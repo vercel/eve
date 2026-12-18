@@ -108,6 +108,12 @@ export function createChannelAddress<TState = undefined>(input: {
   if (isReservedSessionCommandToken(namespacedToken)) {
     throw new Error(`Channel address "${namespacedToken}" uses eve's reserved session namespace.`);
   }
+  const toSession = (sessionId: string) =>
+    createSession(sessionId, input.runtime, {
+      ...metadata,
+      preserveAuthAttributes: input.adapter.preserveAuthAttributes,
+      turnPolicy: input.turnPolicy,
+    });
 
   return {
     continuationToken: input.continuationToken,
@@ -122,6 +128,7 @@ export function createChannelAddress<TState = undefined>(input: {
       const caller = sessionCallbackToTurnCaller(options.callback);
       const store = contextStorage.getStore();
       const schedule = store === undefined ? undefined : readSessionSchedule(store);
+      const preserveAuthAttributes = input.adapter.preserveAuthAttributes;
       const commandWithoutCaller = {
         ...(schedule !== undefined && { schedule }),
         idempotencyKey: options.idempotencyKey,
@@ -132,6 +139,8 @@ export function createChannelAddress<TState = undefined>(input: {
           ...payload,
           message: serializeFilePartsInMessage(payload.message),
         },
+        ...(preserveAuthAttributes !== undefined &&
+          preserveAuthAttributes.length > 0 && { preserveAuthAttributes }),
         requestId: metadata.requestId,
         ...(payload.message === undefined
           ? { turnPolicy: undefined }
@@ -193,8 +202,6 @@ export function createChannelAddress<TState = undefined>(input: {
     },
     async create(options) {
       const history = prepareSessionHistory(options.history);
-      const toSession = (sessionId: string) =>
-        createSession(sessionId, input.runtime, { ...metadata, turnPolicy: input.turnPolicy });
       let owner: { readonly sessionId: string } | undefined;
       try {
         owner = await input.runtime.resolveContinuation(namespacedToken, { runnable: true });
@@ -275,12 +282,7 @@ export function createChannelAddress<TState = undefined>(input: {
     },
     async resolveSession() {
       const owner = await input.runtime.resolveContinuation(namespacedToken);
-      return owner === undefined
-        ? undefined
-        : createSession(owner.sessionId, input.runtime, {
-            ...metadata,
-            turnPolicy: input.turnPolicy,
-          });
+      return owner === undefined ? undefined : toSession(owner.sessionId);
     },
   };
 }

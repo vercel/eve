@@ -1,7 +1,8 @@
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { exactRegex } from "#internal/bundler/filters.js";
+import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
 
 const WORKFLOW_TEST_OUTPUT_DIR = ".workflow-vitest";
@@ -71,7 +72,7 @@ function createWorkflowTransformPlugin(): Plugin {
       }
 
       const transformed = await applyWorkflowTransform(
-        createRelativeTransformFilename(PACKAGE_ROOT, id),
+        workflowTransformFilename(PACKAGE_ROOT, id, PACKAGE_ROOT),
         code,
         "step",
         id,
@@ -81,28 +82,6 @@ function createWorkflowTransformPlugin(): Plugin {
       return transformed.code === code ? null : { code: transformed.code, map: null };
     },
   };
-}
-
-function createRelativeTransformFilename(workingDir: string, filePath: string): string {
-  const normalizedWorkingDir = workingDir.replaceAll("\\", "/").replace(/\/$/, "");
-  const normalizedFilepath = filePath.replaceAll("\\", "/");
-  const lowerWorkingDir = normalizedWorkingDir.toLowerCase();
-  const lowerFilepath = normalizedFilepath.toLowerCase();
-
-  if (lowerFilepath.startsWith(`${lowerWorkingDir}/`)) {
-    return normalizedFilepath.substring(normalizedWorkingDir.length + 1);
-  }
-
-  const relativePath = relative(workingDir, filePath).replaceAll("\\", "/");
-
-  if (!relativePath.startsWith("../")) {
-    return relativePath;
-  }
-
-  return relativePath
-    .split("/")
-    .filter((part) => part !== "..")
-    .join("/");
 }
 
 function isJavaScriptLikePath(path: string): boolean {

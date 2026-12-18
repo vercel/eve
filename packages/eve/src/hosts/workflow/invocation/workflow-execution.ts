@@ -1,3 +1,4 @@
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { interactionJson } from "#protocol/interaction-json.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { MessageContent } from "#shared/message-content.js";
@@ -49,10 +50,16 @@ import type { JsonValue } from "#shared/json.js";
 export class WorkflowAgentInvocationExecution {
   readonly #createSession: RouteSessionCreator;
   readonly #from: ChannelFrom;
+  readonly #request: Request;
 
-  constructor(input: { readonly createSession: RouteSessionCreator; readonly from: ChannelFrom }) {
+  constructor(input: {
+    readonly createSession: RouteSessionCreator;
+    readonly from: ChannelFrom;
+    readonly request: Request;
+  }) {
     this.#createSession = input.createSession;
     this.#from = input.from;
+    this.#request = input.request;
   }
 
   async create(input: {
@@ -71,7 +78,7 @@ export class WorkflowAgentInvocationExecution {
       input: { message: input.message },
     });
 
-    const run = await readOwnedInvocationRun(handle.sessionId, input.auth);
+    const run = await readOwnedInvocationRun(handle.sessionId, input.auth, this.#request);
     if (run === undefined) {
       throw new Error("Invocation run was unavailable after durable creation.");
     }
@@ -161,7 +168,7 @@ export class WorkflowAgentInvocationExecution {
       }
     | undefined
   > {
-    const run = await readOwnedInvocationRun(input.invocationId, input.auth);
+    const run = await readOwnedInvocationRun(input.invocationId, input.auth, this.#request);
     if (run === undefined) return undefined;
     const base = {
       createdAt: run.createdAt.toISOString(),
@@ -425,7 +432,7 @@ function publicInvocationFailure(
 }
 
 function vercelDeploymentId(): string | undefined {
-  if (process.env.VERCEL !== "1") return undefined;
+  if (!isVercelEnvironment()) return undefined;
   const deploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   return deploymentId && deploymentId.length > 0 ? deploymentId : undefined;
 }

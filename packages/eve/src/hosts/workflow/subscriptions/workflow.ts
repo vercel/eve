@@ -69,6 +69,8 @@ export async function subscriptionWorkflow(input: {
   const sessionKey = { binding, source: SESSION_KEY_SOURCE, key: binding.sessionId };
   const channelKey = { binding, source: sourceRef(binding.source), key: opened.key };
   const joins = sharesKey ? [sessionKey, channelKey] : [sessionKey];
+  if (binding.source.kind === "channel" && binding.source.resolutionKey !== undefined)
+    joins.push({ ...channelKey, key: binding.source.resolutionKey });
   const joined: KeyJoin[] = [];
   try {
     for (const join of joins) {
@@ -158,6 +160,8 @@ export async function subscriptionKeyWorkflow(input: {
       else if (message.kind === "retire") {
         await retireOwnersStep({ bindingIds: [...members] });
         members.clear();
+      } else if (message.event.resolveEvent !== undefined) {
+        await startSubscriptionDeliveryStep({ channelName: source.name, event: message.event });
       } else
         for (const gone of await fanOutEventStep({
           bindingIds: [...members],

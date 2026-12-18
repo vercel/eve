@@ -8,7 +8,6 @@ import {
   WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA,
   WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,
   WEB_SEARCH_PARALLEL_OUTPUT_SCHEMA,
-  WEB_SEARCH_TOOL_NAME,
 } from "#execution/model-port/provider-tool-schemas.js";
 import type { JsonObject } from "#shared/json.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
@@ -22,16 +21,6 @@ type WebSearchBackend =
   | GatewaySchemaBackend;
 
 type GatewaySchemaBackend = "browserbase" | "tako";
-
-const UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME: Readonly<Record<string, string>> = {
-  web_search_20250305: WEB_SEARCH_TOOL_NAME,
-  web_search: WEB_SEARCH_TOOL_NAME,
-  "web_search_call.action.sources": WEB_SEARCH_TOOL_NAME,
-};
-
-export function resolveFrameworkToolFromUpstreamType(type: string): string | null {
-  return UPSTREAM_TOOL_TYPE_TO_FRAMEWORK_NAME[type] ?? null;
-}
 
 export function resolveWebSearchOutputSchema(
   backend: Exclude<WebSearchBackend, GatewaySchemaBackend>,

@@ -9,7 +9,7 @@ import type { SessionStateMap } from "#harness/types.js";
 import type { Answer } from "#shared/input.js";
 import { answerFromText } from "#shared/resolve-text.js";
 import { inputTextKey, readAnswerText } from "#shared/input-text.js";
-import { DENY_OPTION_ID } from "#shared/input.js";
+import { DENY_OPTION_ID } from "#protocol/interaction-options.js";
 
 export interface RoutedChildDelivery {
   readonly workflowAsk?: WorkflowAskRoute;

@@ -1,4 +1,5 @@
 import {
+  expectBoolean,
   expectObjectRecord,
   expectOnlyKnownKeys,
   expectString,
@@ -36,6 +37,13 @@ export function normalizeInstructionsDefinition(
     content: expectString(record.content, message),
     role,
   };
+}
+
+export function normalizeExperimentalCacheAwareWaits(value: unknown, message: string): boolean {
+  return expectBoolean(
+    value,
+    `${message} "modelOptions.experimentalCacheAwareWaits" must be a boolean.`,
+  );
 }
 
 export function normalizeAgentPromptCache(

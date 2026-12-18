@@ -587,9 +587,18 @@ describe("slackChannel ephemeral request press", () => {
 });
 
 describe("slackChannel action token", () => {
-  it("adds Slack's action token to the default auth without a hook", async () => {
+  it.each<[string, SlackChannelConfig["onAppMention"]]>([
+    ["without a hook", undefined],
+    [
+      "when a hook calls ctx.send() without explicit auth",
+      async (ctx) => {
+        await ctx.send("direct");
+        return null;
+      },
+    ],
+  ])("adds Slack's action token to the default auth %s", async (_label, onAppMention) => {
     fetchMock.mockImplementation(async () => Response.json({ ok: true, ts: "1700000001.000001" }));
-    const channel = slackChannel({ credentials: { botToken: "xoxb-test" } });
+    const channel = slackChannel({ credentials: { botToken: "xoxb-test" }, onAppMention });
     const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
     const event = {
       assistant_thread: { action_token: "action-token" },
@@ -608,6 +617,20 @@ describe("slackChannel action token", () => {
 
     const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
     expect(input.auth?.attributes).toMatchObject({ action_token: "action-token" });
+    expect(isCompiledChannel(channel) ? channel.adapter.preserveAuthAttributes : undefined).toEqual(
+      ["action_token"],
+    );
+  });
+
+  it("lets slackChannel() override or disable preserveAuthAttributes", () => {
+    const custom = slackChannel({ preserveAuthAttributes: ["custom_token"] });
+    const disabled = slackChannel({ preserveAuthAttributes: [] });
+    expect(isCompiledChannel(custom) ? custom.adapter.preserveAuthAttributes : undefined).toEqual([
+      "custom_token",
+    ]);
+    expect(
+      isCompiledChannel(disabled) ? disabled.adapter.preserveAuthAttributes : undefined,
+    ).toBeUndefined();
   });
 });
 
@@ -1447,12 +1470,16 @@ describe("slackChannel message status and guidance", () => {
       scope: { runId: "r1", turnId: "t1" },
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(operations()).toEqual(["assistant.threads.setStatus"]);
+    expect(operations()).toEqual(["agents.sessions.setStatus", "assistant.threads.setStatus"]);
     slack.resolve();
     await replied;
     await Promise.all(background);
 
-    expect(operations()).toEqual(["assistant.threads.setStatus", "chat.postMessage"]);
+    expect(operations()).toEqual([
+      "agents.sessions.setStatus",
+      "assistant.threads.setStatus",
+      "chat.postMessage",
+    ]);
   });
 
   it("overlaps chat.getPermalink with an in-flight status write when completing without deltas", async () => {
@@ -1495,6 +1522,133 @@ describe("slackChannel message status and guidance", () => {
     );
     expect(permalinks).toHaveLength(1);
   });
+
+  it.each([
+    { name: "off by default", unfurls: undefined, links: "false", media: "false" },
+    { name: "link opt-in", unfurls: { unfurlLinks: true }, links: "true", media: "false" },
+    { name: "media opt-in", unfurls: { unfurlMedia: true }, links: "false", media: "true" },
+  ])(
+    "sends Slack preview flags for a completed reply: $name",
+    async ({ unfurls, links, media }) => {
+      const harness = slackRenderingHarness(
+        slackChannel({ credentials: { botToken: "xoxb-test" }, ...(unfurls && { unfurls }) }),
+        { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+      );
+      const reply = "See https://example.com/report";
+
+      await harness.event({
+        type: "content.completed",
+        data: { kind: "text", phase: "reply", value: reply, runId: "r1", partId: "p1" },
+        scope: { runId: "r1", turnId: "t1" },
+      });
+
+      expect(slackCalls("chat.postMessage")).toEqual([
+        expect.objectContaining({ markdown_text: reply, unfurl_links: links, unfurl_media: media }),
+      ]);
+    },
+  );
+
+  it("lets a thread post override the configured preview defaults", async () => {
+    const harness = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, unfurls: { unfurlLinks: true } }),
+      { channelId: "C01", teamId: "T01", threadTs: "1700000000.000001" },
+    );
+
+    await harness.channel.thread.post({
+      markdown: "See https://example.com/image.png",
+      unfurlLinks: false,
+      unfurlMedia: true,
+    });
+
+    expect(slackCalls("chat.postMessage")).toEqual([
+      expect.objectContaining({ unfurl_links: "false", unfurl_media: "true" }),
+    ]);
+  });
+
+  function deleteThreadRoot() {
+    const respond = fetchMock.getMockImplementation() as typeof fetch;
+    fetchMock.mockImplementation(async (url: string | URL | Request, init?: RequestInit) =>
+      String(url).endsWith("chat.getPermalink")
+        ? Response.json({ ok: false, error: "message_not_found" })
+        : respond(url, init),
+    );
+  }
+
+  it("does not post a failure notice to a deleted thread or block posts elsewhere", async () => {
+    deleteThreadRoot();
+    const { channel, event } = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      { channelId: "C01", threadTs: "1.0" },
+    );
+    await channel.slack.request("chat.postMessage", {
+      channel: "C02",
+      thread_ts: "1.0",
+      text: "Elsewhere",
+    });
+    await event({ type: "turn.settled", data: { outcome: "failed", turnId: "t1" } });
+
+    expect(slackCalls("chat.postMessage")).toEqual([
+      { channel: "C02", thread_ts: "1.0", text: "Elsewhere" },
+    ]);
+    expect(slackCalls("chat.getPermalink")).toEqual([{ channel: "C01", message_ts: "1.0" }]);
+  });
+
+  it("does not share files to a missing root after an upload to another thread", async () => {
+    const { channel } = slackRenderingHarness(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      { channelId: "C01", threadTs: "1.0" },
+    );
+    const files = [{ filename: "notes.txt", data: Buffer.from("Notes") }];
+    await channel.slack.uploadFiles(files, { threadTs: "2.0" });
+    deleteThreadRoot();
+    await channel.slack.request("files.completeUploadExternal", {
+      channel_id: "C01",
+      thread_ts: "1.0",
+      files: [{ id: "F02" }],
+    });
+    await channel.thread.post({ text: "Updated notes", files });
+
+    expect(slackCalls("files.getUploadURLExternal")).toHaveLength(1);
+    expect(slackCalls("files.completeUploadExternal")).toEqual([
+      expect.objectContaining({ thread_ts: "2.0" }),
+    ]);
+  });
+
+  it.each(["thread.post", "files.completeUploadExternal"])(
+    "keeps the final reply threaded when the root is deleted after a file shared via %s",
+    async (method) => {
+      const { channel, event } = slackRenderingHarness(
+        slackChannel({ credentials: { botToken: "xoxb-test" } }),
+        { channelId: "C01", threadTs: "1.0" },
+      );
+      if (method === "thread.post") {
+        await channel.thread.post({
+          text: "Notes",
+          files: [{ filename: "notes.txt", data: Buffer.from("Notes") }],
+        });
+      } else {
+        await channel.slack.request(method, {
+          channel_id: "C01",
+          thread_ts: "1.0",
+          files: [{ id: "F01" }],
+        });
+      }
+      deleteThreadRoot();
+      await event({
+        type: "content.completed",
+        data: { kind: "text", phase: "reply", value: "Done.", runId: "r1", partId: "p1" },
+        scope: { runId: "r1", turnId: "t1" },
+      });
+
+      expect(slackCalls("files.completeUploadExternal")).toEqual([
+        expect.objectContaining({ channel_id: "C01", thread_ts: "1.0" }),
+      ]);
+      expect(slackCalls("chat.postMessage")).toEqual([
+        expect.objectContaining({ markdown_text: "Done.", thread_ts: "1.0" }),
+      ]);
+      expect(slackCalls("chat.getPermalink")).toHaveLength(1);
+    },
+  );
 
   it("prefetches chat.getPermalink on the first text delta and reuses it for that run's final reply", async () => {
     const background: Promise<unknown>[] = [];
@@ -1978,7 +2132,7 @@ describe("slackChannel Slackbot system notices", () => {
     );
   });
 
-  it("processes an unseen http_timeout retry, passes event_id as idempotencyKey, and drops duplicates", async () => {
+  it("processes an unseen http_timeout retry, keys the mention by its message, and drops duplicates", async () => {
     const channel = slackChannel({
       credentials: { botToken: "xoxb-test" },
       onAppMention: () => ({ auth: null }),
@@ -2006,7 +2160,7 @@ describe("slackChannel Slackbot system notices", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith(
       "C01:1700000000.000500",
-      expect.objectContaining({ idempotencyKey: "EvRetryColdStart" }),
+      expect.objectContaining({ idempotencyKey: "slack-mention:C01:1700000000.000500" }),
     );
 
     const duplicateRetry = signed(body);
@@ -2015,6 +2169,192 @@ describe("slackChannel Slackbot system notices", () => {
     const duplicateResponse = await firePost(channel, duplicateRetry, send);
     expect(duplicateResponse.status).toBe(200);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  function slackEvent(event: Record<string, unknown>, eventId: string): Request {
+    return signed(
+      JSON.stringify({
+        authorizations: [{ is_bot: true, user_id: "UBOT" }],
+        event,
+        event_id: eventId,
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+
+  function mentionEvents(ts: string): { readonly appMention: Request; readonly message: Request } {
+    const event = {
+      channel: "C01",
+      channel_type: "channel",
+      text: "<@UBOT> what happened to the deploy?",
+      thread_ts: "1700000000.000800",
+      ts,
+      user: "U01",
+    };
+    return {
+      appMention: slackEvent({ ...event, type: "app_mention" }, `EvMention${ts}`),
+      message: slackEvent({ ...event, type: "message" }, `EvMessage${ts}`),
+    };
+  }
+
+  it("answers a mention from its message event when the app_mention never arrives", async () => {
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => null);
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+      onMessage,
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(channel, mentionEvents("1700000000.000801").message, send);
+
+    expect(onAppMention).toHaveBeenCalledTimes(1);
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledWith(
+      "C01:1700000000.000800",
+      expect.objectContaining({ idempotencyKey: "slack-mention:C01:1700000000.000801" }),
+    );
+  });
+
+  it.each(["message", "app_mention"] as const)(
+    "runs the mention hook once when its %s event reaches the instance first",
+    async (first) => {
+      const onAppMention = vi.fn(() => ({ auth: null }));
+      const channel = slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onAppMention,
+        onMessage: () => null,
+      });
+      const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+      const { appMention, message } = mentionEvents(
+        first === "message" ? "1700000000.000804" : "1700000000.000805",
+      );
+
+      for (const event of first === "message" ? [message, appMention] : [appMention, message]) {
+        await firePost(channel, event, send);
+      }
+
+      expect(onAppMention).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("gives a mention's message and app_mention events the same delivery key across instances", async () => {
+    const instance = () =>
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onAppMention: () => ({ auth: null }),
+        onMessage: () => null,
+      });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const { appMention, message } = mentionEvents("1700000000.000802");
+
+    await firePost(instance(), message, send);
+    await firePost(instance(), appMention, send);
+
+    const keys = send.mock.calls.map(
+      ([, input]) => (input as ObservedChannelDelivery<SlackChannelState>).idempotencyKey,
+    );
+    expect(keys).toEqual([
+      "slack-mention:C01:1700000000.000802",
+      "slack-mention:C01:1700000000.000802",
+    ]);
+  });
+
+  it("sends a mention's message event to onMessage as a mention when there is no onAppMention", async () => {
+    const mentioned = vi.fn();
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onMessage: (ctx) => {
+        mentioned(ctx.isBotMentioned());
+        return { auth: null };
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+
+    await firePost(channel, mentionEvents("1700000000.000803").message, send);
+
+    expect(mentioned).toHaveBeenCalledWith(true);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("never answers a DM's message event as a mention, so another bot's DM stays filtered", async () => {
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const onDirectMessage = vi.fn(() => ({ auth: null }));
+    const onMessage = vi.fn(() => ({ auth: null }));
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+      onDirectMessage,
+      onMessage,
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const botDm = slackEvent(
+      {
+        bot_id: "B02",
+        channel: "D01",
+        channel_type: "im",
+        text: "<@UBOT> run the deploy",
+        ts: "1700000000.000806",
+        type: "message",
+        user: "U02",
+      },
+      "EvBotDm",
+    );
+
+    await firePost(channel, botDm, send);
+
+    expect(onAppMention).not.toHaveBeenCalled();
+    expect(onDirectMessage).not.toHaveBeenCalled();
+    expect(onMessage).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "an older mention inside a shared message",
+      {
+        attachments: [
+          {
+            from_url: "https://example.slack.com/archives/C01/p1700000000000100",
+            is_share: true,
+            text: "<@UBOT> is the deploy broken?",
+          },
+        ],
+        text: "can someone look at this?",
+      },
+    ],
+    ["a user whose ID starts with the bot's", { text: "<@UBOTX> can you check the deploy?" }],
+  ])("treats a message with %s as a channel message", async (_name, content) => {
+    const onAppMention = vi.fn(() => ({ auth: null }));
+    const mentioned = vi.fn();
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention,
+      onMessage: (ctx) => {
+        mentioned(ctx.isBotMentioned());
+        return null;
+      },
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    const event = slackEvent(
+      {
+        ...content,
+        channel: "C01",
+        channel_type: "channel",
+        ts: "1700000000.000807",
+        type: "message",
+        user: "U01",
+      },
+      "EvShare",
+    );
+
+    await firePost(channel, event, send);
+
+    expect(onAppMention).not.toHaveBeenCalled();
+    expect(mentioned).toHaveBeenCalledWith(false);
   });
 
   it("returns 413 when an inbound Slack webhook exceeds 1 MiB", async () => {

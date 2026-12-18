@@ -10,11 +10,8 @@ import {
   PendingDataPublicationsKey,
 } from "#context/keys.js";
 import type { JsonValue, Scope } from "#protocol/session-events/envelope.js";
-import {
-  validateCustomDataPayload,
-  type DataEmittedData,
-  type EmitDataOptions,
-} from "#protocol/session-events/families/data.js";
+import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
+import type { DataEmittedData, EmitDataOptions } from "#protocol/session-events/families/data.js";
 import { normalizeMessage } from "#harness/messages.js";
 import {
   HOOK_CONTINUE_KEYS,
@@ -27,13 +24,12 @@ import { principalOf } from "#execution/session/principal.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionView as SessionTables } from "#protocol/session-projection/tables.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
+import type { SessionStreamEvent, WrittenEvent } from "#protocol/session-event.js";
 import type { TurnSettledData } from "#protocol/session-events/families/turn.js";
 import type { ResolvedHookDefinition } from "#runtime/types.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
-import type { WrittenEvent } from "#execution/publish-session-events.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { continuationKey } from "#definitions/continuation.js";
 import {
@@ -57,7 +53,10 @@ import type { CommitInput, Effect, HarnessLayer } from "#definitions/harness/sta
 
 const neverAborted = new AbortController().signal;
 
-export function hookLayer(hook: ResolvedHookDefinition): HarnessLayer {
+export function hookLayer(
+  hook: ResolvedHookDefinition,
+  agent?: HookContext["agent"],
+): HarnessLayer {
   const definition = { id: `hook:${hook.slug}`, label: hook.logicalPath };
   return {
     ...definition,
@@ -74,6 +73,7 @@ export function hookLayer(hook: ResolvedHookDefinition): HarnessLayer {
               label: definition.label,
               run: () =>
                 runHandler({
+                  ...(agent !== undefined && { agent }),
                   at: meta?.at,
                   commit,
                   ctx,
@@ -95,6 +95,7 @@ export function hookLayer(hook: ResolvedHookDefinition): HarnessLayer {
 }
 
 async function runHandler(call: {
+  readonly agent?: HookContext["agent"];
   readonly at: string | undefined;
   readonly commit: CommitInput;
   readonly ctx: ContextContainer;
@@ -222,7 +223,7 @@ async function runHandler(call: {
   const hookContext: HookContext = {
     ...base,
     ...frame,
-    agent: agentOf(ctx),
+    agent: agentOf(ctx, call.agent),
     cancel,
     emitData,
     end,
@@ -288,7 +289,8 @@ function actsFor(ctx: ContextContainer, auth: DeliverHookPayload["auth"]): strin
   return principalOf(auth === undefined ? ctx.get(AuthKey) : auth);
 }
 
-function agentOf(ctx: ContextContainer): HookContext["agent"] {
+function agentOf(ctx: ContextContainer, bound?: HookContext["agent"]): HookContext["agent"] {
+  if (bound !== undefined) return bound;
   const agent = sessionAgent(ctx);
   return { name: agent.id, nodeId: agent.nodeId };
 }

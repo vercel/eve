@@ -122,6 +122,8 @@ The Workflow World enforces deletion. A World older than spec version 4 rejects
 `0`, and a spec version 4 World without retention support keeps the data.
 Confirm support with your World provider. See
 [Workflow data retention](https://workflow-sdk.dev/docs/observability/retention).
+The Postgres world's default period is set by its
+[retention settings](/docs/guides/deployment/self-hosted-operations#expire-postgres-run-data).
 
 > ⚠️ **At `0`, ended session transcripts become unreadable.** Deletion races reads of finished runs, including a [stranded session](/docs/concepts/execution-model-and-durability#what-a-replacement-session-receives) that eve ends before starting its replacement. Depending on the World, reading deleted session history returns an empty stream or fails with `410` (`code: "session_expired"` over HTTP). Persist anything you need to keep from inside a tool, or set `retention: "default"` before those sessions start to keep transcripts readable independently of tracing.
 

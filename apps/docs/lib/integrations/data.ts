@@ -3228,6 +3228,99 @@ vercel env pull
 
 Each user signs in to their own Fireflies account, and write tools act as that user. The Fred session tools appear only when the user keeps the Fred permissions on the Fireflies consent screen, and Fred calls count against Fred usage limits. Available tools vary by Fireflies plan and feature rollout. See the [Fireflies MCP tools reference](https://docs.fireflies.ai/mcp-tools/overview) and [Connections docs](/docs/connections).`,
   },
+  fly: {
+    logo: "fly",
+    docsHref: "https://mcp.fly.io",
+    keywords: [
+      "mcp",
+      "fly",
+      "fly.io",
+      "sprites",
+      "machines",
+      "volumes",
+      "postgres",
+      "infrastructure",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: { user: { service: "mcp.fly.io", name: "fly" } },
+    quickStart: `Create \`agent/connections/fly.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/fly.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+const NO_APPROVAL_TOOLS = new Set([
+  // Account and context reads
+  "get_fly_context",
+  "list_organizations",
+  "get_organization",
+  "get_launch_requirements",
+  // App, Machine, volume, secret metadata, network, and Postgres reads
+  "list_apps",
+  "get_app",
+  "list_machines",
+  "get_machine",
+  "get_machine_configuration",
+  "list_machine_events",
+  "list_machine_versions",
+  "list_machine_processes",
+  "wait_for_machine_state",
+  "get_machine_lease",
+  "get_machine_metadata",
+  "get_machine_metadata_key",
+  "get_machine_memory",
+  "list_volumes",
+  "get_volume",
+  "list_volume_snapshots",
+  "list_app_secrets",
+  "get_app_secret",
+  "list_app_ips",
+  "list_app_certificates",
+  "get_app_certificate",
+  "list_postgres_clusters",
+  "get_postgres_plans",
+  "get_postgres_cluster",
+  "list_postgres_backups",
+  "list_postgres_databases",
+  "list_postgres_extensions",
+  "list_postgres_users",
+  "list_postgres_active_queries",
+  "list_postgres_slow_queries",
+  // Sprite reads
+  "list_sprites",
+  "search_sprite_mentions",
+  "open_sprite_inspector",
+  "get_sprite_info",
+  "exec_list",
+  "file_read",
+  "file_list",
+  "service_list",
+  "service_get",
+  "service_logs",
+  "checkpoint_list",
+  "checkpoint_get",
+  "policy_network_get",
+]);
+
+export default defineMcpClientConnection({
+  url: "https://mcp.fly.io",
+  description:
+    "Fly.io: manage Sprites, apps, Machines, volumes, app secrets, and Managed Postgres.",
+  auth: connect("fly"),
+  approval: ({ toolName }) =>
+    NO_APPROVAL_TOOLS.has(toolName.split("__").pop() ?? toolName)
+      ? "not-applicable"
+      : "user-approval",
+});
+\`\`\`
+
+Only the read-only tools listed above run without an approval prompt. Sprites are persistent environments, so running or stopping commands, changing files or services, and creating or restoring checkpoints require user approval. All other tools not listed above, including tools Fly.io adds later, also require approval.`,
+    configureNote:
+      'Authorization requires an authenticated eve user; during OAuth consent the user chooses organizations, apps, and Sprite scopes on one screen. Start with a read-only prompt such as `"List the Sprites I can access and show the organization name."` Secret tools return metadata only (never secret values).',
+  },
   gitlab: {
     logo: "gitlab",
     docsHref: "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
@@ -3587,6 +3680,65 @@ Each user signs in with their Atlassian account and picks the sites they want th
 
 Keep the fail-closed approval policy unless you have reviewed a tool's effects. Some reads reached through \`executeRead\` are enriched Teamwork Graph tools that consume Rovo credits. See the [supported tools list](https://support.atlassian.com/atlassian-ai-gateway/docs/supported-tools/) and [Connections docs](/docs/connections).`,
   },
+  keenable: {
+    logo: "keenable",
+    docsHref: "https://docs.keenable.ai/mcp-server",
+    keywords: ["mcp", "web search", "search", "fetch", "markdown", "research", "oauth", "connect"],
+    authModes: ["user"],
+    connectors: { user: { uid: "keenable/keenable", service: "keenable", name: "keenable" } },
+    quickStart: `Create \`agent/connections/keenable.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/keenable.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://api.keenable.ai/mcp",
+  description: "Keenable: search the web and fetch pages as clean markdown.",
+  auth: connect("keenable"),
+
+  // For a single-key setup without Vercel Connect, switch the URL to
+  // "https://api.keenable.ai/mcp-public" and replace auth above with:
+  // headers: () => ({ "X-Keenable-Title": "eve", "X-API-Key": process.env.KEENABLE_API_KEY! }),
+
+  tools: { allow: ["search_web_pages", "fetch_page_content"] },
+});
+\`\`\`
+
+The allowlist pins the connection to Keenable's two read-only web search and page fetch tools (\`search_web_pages\` and \`fetch_page_content\`).`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create keenable --name keenable --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Keenable account. For local development or single-key deployments without Vercel Connect, switch the URL to \`https://api.keenable.ai/mcp-public\` (keyless up to Keenable's per-IP rate limit, or pass \`KEENABLE_API_KEY\` in \`X-API-Key\` from the [Keenable console](https://app.keenable.ai/console) to raise the limit).
+
+See the [Keenable MCP docs](https://docs.keenable.ai/mcp-server) and [Connections docs](/docs/connections).`,
+  },
+  klaviyo: {
+    logo: "klaviyo",
+    docsHref: "https://developers.klaviyo.com/en/docs/klaviyo_mcp_server",
+    connectors: { user: { service: "mcp.klaviyo.com", name: "klaviyo" } },
+    keywords: [
+      "mcp",
+      "email marketing",
+      "sms",
+      "campaigns",
+      "flows",
+      "segments",
+      "profiles",
+      "ecommerce",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    configureNote:
+      "Each user signs in to their own Klaviyo account and needs the Owner, Admin, or Manager role. Klaviyo's tools can send campaigns and change customer data, so add an approval gate or append `?read-only=true` to the URL for read-only access. Tools that read profiles, events, and reviews return customer-supplied text; append `&disable-tools-with-user-generated-content=true` to exclude them.",
+  },
   "local-falcon": {
     logo: "local-falcon",
     docsHref: "/docs/connections/mcp",
@@ -3651,6 +3803,38 @@ Keep the fail-closed approval policy unless you have reviewed a tool's effects. 
     docsHref: "/docs/connections/mcp",
     keywords: ["mcp", "books", "courses", "learning", "oauth", "connect"],
     authModes: ["user"],
+  },
+  parallel: {
+    logo: "parallel",
+    docsHref: "https://docs.parallel.ai/integrations/mcp/quickstart",
+    keywords: ["mcp", "web search", "fetch", "extract", "research", "api key"],
+    authModes: ["apiKey"],
+    apiKey: {
+      env: "PARALLEL_API_KEY",
+      header: "authorization",
+    },
+    quickStart: `Create \`agent/connections/parallel.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/parallel.ts
+import { defineMcpClientConnection } from "eve/connections";
+
+const apiKey = process.env.PARALLEL_API_KEY;
+
+export default defineMcpClientConnection({
+  url: "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch",
+  description:
+    "Parallel: search the web and fetch page content as LLM-ready excerpts or full Markdown.",
+  auth: apiKey ? { getToken: async () => ({ token: apiKey }) } : undefined,
+  tools: { allow: ["web_search", "web_fetch"] },
+});
+\`\`\`
+
+The URL query and tool allowlist pin the connection to Parallel's search and page fetch tools, \`parallel__web_search\` and \`parallel__web_fetch\`. Research, decisions, image search, and vertical search stay out of the default surface.
+
+**Overlap with \`web_search\`:** Models running through Vercel AI Gateway already have Parallel-backed web search via \`tool/web_search\`. This connection is mainly useful for direct-provider agents and for page fetch; on a Gateway agent, adding both exposes two search tools.`,
+    configureNote:
+      "Create an API key on [Parallel Platform](https://platform.parallel.ai), or install the [Parallel integration](https://vercel.com/marketplace/parallel) from the Vercel Marketplace, which adds `PARALLEL_API_KEY` to your project. eve sends the key as an Authorization Bearer token, and calls are billed to your Parallel account at API rates. Without a key, the connection still works on Parallel's free tier at lower rate limits. Add `approval: always()` from `eve/tools/approval` if you want user confirmation before billed calls. Vercel Connect is not required.",
   },
   planetscale: {
     logo: "planetscale",
@@ -3831,6 +4015,58 @@ The MCP server can edit and publish content; use [tool filters and approval gate
       },
     ],
   },
+  search1api: {
+    logo: "search1api",
+    docsHref: "https://s1.dev/mcp-server",
+    keywords: [
+      "mcp",
+      "web search",
+      "news",
+      "crawl",
+      "sitemap",
+      "trending",
+      "research",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "search1api/search1api", service: "search1api", name: "search1api" },
+    },
+    quickStart: `Create \`agent/connections/search1api.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/search1api.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+import { always } from "eve/tools/approval";
+
+export default defineMcpClientConnection({
+  url: "https://mcp.search1api.com/mcp",
+  description:
+    "Search1API: search the live web and news, crawl pages, map sites, and track trending topics.",
+  auth: connect("search1api"),
+
+  // For a single-account Search1API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.SEARCH1API_KEY!}\` }),
+
+  approval: always(),
+});
+\`\`\`
+
+eve requires user approval for every tool call by default because search and crawl calls consume Search1API credits.`,
+    configure: `Link your project, register the MCP connector, and pull OIDC locally:
+
+\`\`\`bash
+vercel link
+vercel connect create search1api --name search1api --connection-method mcp
+vercel env pull
+\`\`\`
+
+The MCP method signs each user in to their own Search1API account and charges calls to their credits. For a single-account setup without Vercel Connect, replace \`auth: connect("search1api")\` with the commented \`headers\` function using a \`SEARCH1API_KEY\` bearer token from [app.s1.dev](https://app.s1.dev).
+
+See the [Search1API MCP docs](https://s1.dev/mcp-server) and [Connections docs](/docs/connections).`,
+  },
   sentry: {
     logo: "sentry",
     docsHref: "/docs/connections/mcp",
@@ -3893,6 +4129,48 @@ SHOPIFY_STORE_DOMAIN=your-store.myshopify.com
 During local development, the connection uses Shopify's public example because Shopify cannot reach localhost. To test your profile locally, expose \`/.well-known/ucp\` with [ngrok](https://ngrok.com/). In production, the connection uses the anonymous profile at \`/.well-known/ucp\`.
 
 See Shopify's [agent profile documentation](https://shopify.dev/docs/agents/profiles) for profile requirements.`,
+  },
+  specstream: {
+    logo: "specstream",
+    docsHref: "https://specstream.ai/docs/mcp",
+    keywords: [
+      "mcp",
+      "web search",
+      "search",
+      "deep search",
+      "read pages",
+      "markdown",
+      "research",
+      "oauth",
+      "connect",
+    ],
+    authModes: ["user"],
+    connectors: {
+      user: { uid: "specstream/specstream", service: "specstream", name: "specstream" },
+    },
+    quickStart: `Create \`agent/connections/specstream.ts\`. The connection name is derived from the filename:
+
+\`\`\`ts
+// agent/connections/specstream.ts
+import { connect } from "@vercel/connect/eve";
+import { defineMcpClientConnection } from "eve/connections";
+import { always } from "eve/tools/approval";
+
+export default defineMcpClientConnection({
+  url: "https://api.specstream.ai/mcp",
+  description: "SpecStream: search the live web and read pages as markdown.",
+  auth: connect("specstream"),
+
+  // For a single-account SpecStream API key, replace the auth line above with:
+  // headers: () => ({ Authorization: \`Bearer \${process.env.SPECSTREAM_API_KEY!}\` }),
+
+  approval: always(),
+});
+\`\`\`
+
+eve requires user approval for every tool call by default because SpecStream bills per search, page read, and Deep Search run.`,
+    configureNote:
+      'For a single-account setup without Vercel Connect, replace `auth: connect("specstream")` with the commented `headers` function using a `SPECSTREAM_API_KEY` bearer token from [SpecStream workspace settings](https://specstream.ai/workspace/settings) (keys can carry their own spending limit).',
   },
   stripe: {
     logo: "stripe",
@@ -4305,6 +4583,123 @@ export default otelIntegration({
 });
 \`\`\``,
     configure: `Open Oodle’s eve integration tile to get your OTLP collector domain, API key, and instance ID. Set \`OODLE_OTLP_ENDPOINT\` to the domain only, without a scheme or path; the template adds \`https://\` and \`/v1/traces\`. Set \`OODLE_API_KEY\` and \`OODLE_INSTANCE\` to the supplied values. The registry template redacts inputs and outputs before export. See [Oodle’s eve guide](https://docs.oodle.ai/integrations/agent-observability/eve) for Oodle setup and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+  },
+  langfuse: {
+    logo: "langfuse",
+    docsHref: "https://langfuse.com/docs/opentelemetry/get-started",
+    keywords: [
+      "otel",
+      "opentelemetry",
+      "tracing",
+      "observability",
+      "evals",
+      "llm observability",
+      "otlp",
+    ],
+    install: `Add Langfuse instrumentation from eve's registry. Langfuse ingests OpenTelemetry spans over OTLP:
+
+\`\`\`bash
+eve add instrumentation/langfuse
+\`\`\``,
+    quickStart: `Create \`agent/instrumentation/langfuse.ts\` and send traces to Langfuse's OTLP endpoint:
+
+\`\`\`ts
+// agent/instrumentation/langfuse.ts
+import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { otelIntegration } from "eve/instrumentation/otel";
+
+const baseUrl = (process.env.LANGFUSE_BASE_URL || "https://cloud.langfuse.com").replace(
+  /\\/+$/u,
+  "",
+);
+
+export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
+  traceExporter: new OTLPHttpProtoTraceExporter({
+    url: \`\${baseUrl}/api/public/otel/v1/traces\`,
+    headers: {
+      Authorization: \`Bearer \${process.env.LANGFUSE_SECRET_KEY!}\`,
+      "langfuse-project-id": process.env.LANGFUSE_PROJECT_ID!,
+      "x-langfuse-ingestion-version": "4",
+    },
+  }),
+});
+\`\`\``,
+    configure: `Create an API key in your Langfuse project settings and set \`LANGFUSE_SECRET_KEY\` and \`LANGFUSE_PROJECT_ID\`. The template targets Langfuse Cloud and self-hosted Langfuse v4 (older v3 deployments use HTTP Basic authentication with public and secret keys). It defaults to the EU Cloud region (\`https://cloud.langfuse.com\`); set \`LANGFUSE_BASE_URL\` to \`https://us.cloud.langfuse.com\` for US Cloud or your self-hosted v4 URL. The \`x-langfuse-ingestion-version: 4\` header enables real-time ingestion on Langfuse v4, and the registry template redacts inputs and outputs before export. See [Langfuse's OpenTelemetry docs](https://langfuse.com/docs/opentelemetry/get-started) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+  },
+  langsmith: {
+    logo: "langsmith",
+    docsHref: "https://docs.langchain.com/langsmith/trace-with-opentelemetry",
+    keywords: ["otel", "opentelemetry", "tracing", "observability", "evals", "langchain", "otlp"],
+    install: `Add LangSmith instrumentation from eve's registry. LangSmith ingests OpenTelemetry spans over OTLP:
+
+\`\`\`bash
+eve add instrumentation/langsmith
+\`\`\``,
+    quickStart: `Create \`agent/instrumentation/langsmith.ts\` and send traces to LangSmith's OTLP endpoint:
+
+\`\`\`ts
+// agent/instrumentation/langsmith.ts
+import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { otelIntegration } from "eve/instrumentation/otel";
+
+const endpoint = (process.env.LANGSMITH_ENDPOINT || "https://api.smith.langchain.com").replace(
+  /\\/+$/u,
+  "",
+);
+
+const headers: Record<string, string> = {
+  "x-api-key": process.env.LANGSMITH_API_KEY!,
+};
+if (process.env.LANGSMITH_PROJECT) {
+  headers["Langsmith-Project"] = process.env.LANGSMITH_PROJECT;
+}
+
+export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
+  traceExporter: new OTLPHttpProtoTraceExporter({
+    url: \`\${endpoint}/otel/v1/traces\`,
+    headers,
+  }),
+});
+\`\`\``,
+    configure: `Set \`LANGSMITH_API_KEY\` from your LangSmith workspace settings and optionally set \`LANGSMITH_PROJECT\` to route traces to a specific project (or replace it with \`Langsmith-Agent-Id\` and \`Langsmith-Agent-Environment\` headers for LangSmith agent addressing). The template defaults to \`https://api.smith.langchain.com\`; set \`LANGSMITH_ENDPOINT\` for EU (\`https://eu.api.smith.langchain.com\`), APAC, AWS US, or BYOC deployments. The registry template redacts inputs and outputs before export. See [LangSmith's OpenTelemetry docs](https://docs.langchain.com/langsmith/trace-with-opentelemetry) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
+  },
+  laminar: {
+    logo: "laminar",
+    docsHref: "https://docs.lmnr.ai/tracing/otel",
+    keywords: ["otel", "opentelemetry", "tracing", "observability", "evals", "lmnr", "otlp"],
+    install: `Add Laminar instrumentation from eve's registry. Laminar ingests OpenTelemetry spans directly over OTLP:
+
+\`\`\`bash
+eve add instrumentation/laminar
+\`\`\``,
+    quickStart: `Create \`agent/instrumentation/laminar.ts\` and send traces to Laminar's OTLP endpoint:
+
+\`\`\`ts
+// agent/instrumentation/laminar.ts
+import { OTLPHttpProtoTraceExporter } from "@vercel/otel";
+import { otelIntegration } from "eve/instrumentation/otel";
+
+const baseUrl = (process.env.LMNR_BASE_URL || "https://api.lmnr.ai").replace(/\\/+$/u, "");
+
+export default otelIntegration({
+  exportPolicy: {
+    span: () => ({ redact: true, inputs: true, outputs: true }),
+  },
+  traceExporter: new OTLPHttpProtoTraceExporter({
+    url: \`\${baseUrl}/v1/traces\`,
+    headers: {
+      Authorization: \`Bearer \${process.env.LMNR_PROJECT_API_KEY!}\`,
+    },
+  }),
+});
+\`\`\``,
+    configure: `Create a project API key in Laminar and set \`LMNR_PROJECT_API_KEY\`. The template defaults to Laminar Cloud (\`https://api.lmnr.ai\`); set \`LMNR_BASE_URL\` if you run a self-hosted Laminar instance. The registry template redacts inputs and outputs before export. See [Laminar's OpenTelemetry docs](https://docs.lmnr.ai/tracing/otel) and the [OpenTelemetry guide](/docs/observability/otel) for trace topology and content policy.`,
   },
   jaeger: {
     logo: "jaeger",

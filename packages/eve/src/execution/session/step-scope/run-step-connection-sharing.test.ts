@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { ConnectionRegistryKey } from "#context/keys.js";
+import { ConnectionRegistryKey, LiveCacheScopeKey } from "#context/keys.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
@@ -81,6 +81,7 @@ async function step(current: Session): Promise<void> {
 describe("MCP clients shared across the steps of a turn", () => {
   let server: StatefulMcpServer;
   let rpcMethods: string[];
+  let observedHeaders: { readonly method: string; readonly headers: Headers }[];
 
   const sessions = () =>
     new Set(server.requests.map((request) => request.sessionId).filter((id) => id !== null));
@@ -93,6 +94,7 @@ describe("MCP clients shared across the steps of a turn", () => {
   beforeEach(() => {
     server = createStatefulMcpServer();
     rpcMethods = [];
+    observedHeaders = [];
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       if (request.method === "POST") {
@@ -100,7 +102,10 @@ describe("MCP clients shared across the steps of a turn", () => {
           .clone()
           .json()
           .catch(() => undefined)) as { readonly method?: string } | undefined;
-        if (typeof body?.method === "string") rpcMethods.push(body.method);
+        if (typeof body?.method === "string") {
+          rpcMethods.push(body.method);
+          observedHeaders.push({ headers: new Headers(request.headers), method: body.method });
+        }
       }
       return await server.fetch(request);
     });
@@ -231,15 +236,17 @@ describe("MCP clients shared across the steps of a turn", () => {
     expect(rpcMethods).toContain("tools/call");
   });
 
-  it("caches tool schemas for dynamic connections across steps without pooling their live client", async () => {
-    const dynamicConnection: ResolvedConnectionDefinition = {
-      ...connection,
-      connectionName: "dyn",
-      instanceId: "connection:dyn-1",
-    };
-
-    const runDynamicStep = (callTool: boolean) =>
+  it("pools dynamic MCP clients across steps with refreshed headers and reconnects when identity changes", async () => {
+    let headerMap: Record<string, string> = { "x-initial-token": "step-1" };
+    const runDynamicStep = (instanceId: string, callTool: boolean) =>
       runInScope(session(1), async (registry) => {
+        const currentHeaders = headerMap;
+        const dynamicConnection: ResolvedConnectionDefinition = {
+          ...connection,
+          connectionName: "dyn",
+          headers: () => currentHeaders,
+          instanceId,
+        };
         await registry.replaceDynamicConnections(new Map([["resolver", [dynamicConnection]]]));
         const client = registry.getClient("dyn");
         const tools = await client.getToolMetadata();
@@ -247,12 +254,42 @@ describe("MCP clients shared across the steps of a turn", () => {
         if (callTool) await client.executeTool("ping", {}, { callId: "call-dyn" });
       });
 
-    await runDynamicStep(false);
+    await runDynamicStep("connection:dyn-1", false);
     expect(rpcMethods).toContain("tools/list");
 
     rpcMethods.length = 0;
-    await runDynamicStep(true);
-    expect(rpcMethods).not.toContain("tools/list");
+    observedHeaders.length = 0;
+    headerMap = { "x-step-token": "step-2" };
+    await runDynamicStep("connection:dyn-1", true);
+    expect(rpcMethods).toEqual(["tools/call"]);
+    expect(observedHeaders.at(-1)?.headers.get("x-step-token")).toBe("step-2");
+    expect(observedHeaders.at(-1)?.headers.get("x-initial-token")).toBeNull();
+
+    rpcMethods.length = 0;
+    await runDynamicStep("connection:dyn-2", true);
+    expect(rpcMethods).toContain("initialize");
+    expect(rpcMethods).toContain("tools/call");
+
+    rpcMethods.length = 0;
+    const otherScopeCtx = new ContextContainer();
+    otherScopeCtx.set(LiveCacheScopeKey, "other-runtime");
+    await runInScope(
+      session(1),
+      async (registry) => {
+        await registry.replaceDynamicConnections(
+          new Map([
+            [
+              "resolver",
+              [{ ...connection, connectionName: "dyn", instanceId: "connection:dyn-2" }],
+            ],
+          ]),
+        );
+        const client = registry.getClient("dyn");
+        await client.getToolMetadata();
+        await client.executeTool("ping", {}, { callId: "call-other-scope" });
+      },
+      otherScopeCtx,
+    );
     expect(rpcMethods).toContain("initialize");
     expect(rpcMethods).toContain("tools/call");
   });

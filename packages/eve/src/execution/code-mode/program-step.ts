@@ -117,6 +117,16 @@ export async function runProgramStep(
   let current = program;
   const parked = new Map<number, ParkedCall>();
   const inline = createLimiter(PROGRAM_MAX_INLINE_CALLS);
+  const programEnd = new AbortController();
+  const abortSignal = runtime.config.abortSignal
+    ? AbortSignal.any([runtime.config.abortSignal, programEnd.signal])
+    : programEnd.signal;
+  const pendingExecutions = new Set<Promise<unknown>>();
+  const trackExecution = (execution: Promise<unknown>) => {
+    pendingExecutions.add(execution);
+    const remove = () => pendingExecutions.delete(execution);
+    void execution.then(remove, remove);
+  };
   const telemetry = attemptTelemetry(runtime, store, program.callId);
   const steering = runtime.config.steeringSignal;
   const stopped = () => steering?.aborted === true;
@@ -211,7 +221,8 @@ export async function runProgramStep(
       return await executeToolCall(
         action,
         {
-          abortSignal: runtime.config.abortSignal,
+          abortSignal,
+          trackExecution,
           approvalMemory: humanInputContext(store).approvalMemory,
           beforeToolStart: async () => {
             await runtime.config.checkpoint?.(store.session());
@@ -287,7 +298,8 @@ export async function runProgramStep(
         return await executeToolCall(
           action,
           {
-            abortSignal: runtime.config.abortSignal,
+            abortSignal,
+            trackExecution,
             approvalMemory: humanInputContext(store).approvalMemory,
             beforeToolStart: async () => {
               await runtime.config.checkpoint?.(store.session());
@@ -363,6 +375,9 @@ export async function runProgramStep(
   } catch (error) {
     throwIfTurnAborted(runtime.config.abortSignal);
     throw error;
+  } finally {
+    programEnd.abort();
+    if (pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
   }
   throwIfTurnAborted(runtime.config.abortSignal);
 
@@ -680,6 +695,16 @@ function attemptTelemetry(runtime: StepRuntime, store: SessionStore, callId: str
     stepIndex: run.step,
     turnId: runTurn(view, run.runId),
   }).telemetry;
+}
+
+async function drainCancelledCalls(pending: Set<Promise<unknown>>): Promise<void> {
+  const deadline = Promise.withResolvers<void>();
+  const timer = setTimeout(deadline.resolve, 5_000);
+  try {
+    await Promise.race([Promise.allSettled(pending), deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function createLimiter(limit: number): <T>(task: () => Promise<T>) => Promise<T> {

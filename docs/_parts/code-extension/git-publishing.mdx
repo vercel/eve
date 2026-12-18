@@ -12,18 +12,20 @@ export default git({});
 
 Configure `github` to get GitHub tokens through Vercel Connect instead. The extension then adds the authenticated `git__gh` tool and tells the agent to use it for every authenticated GitHub operation. `git__pr` switches to `gh-signed-commit` for repositories that require verified signatures.
 
+After opening or updating a PR, `git__pr` tells the agent to check for [GitHub pull request artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) with the same `gh api` credentials. No eve configuration is needed. An empty list counts as read access. The agent can then publish a Markdown report or self-contained HTML demo for the tested commit. If the PR's base or head changed, or GitHub denies access, the agent skips the artifact and keeps the PR. For reviews, the skill limits evidence to the current head commit.
+
 `gh-signed-commit` adds non-executable regular files, edits regular files without changing their mode, and deletes tracked entries. It rejects new executable files, symlinks, submodules, and file-mode changes before contacting GitHub. Your staged changes remain intact. For those changes, use native `git commit -S` with a configured signing key, then `git push` through the authenticated tool.
 
 `gh-signed-commit` also creates signed merge commits. Pass `--merge <ref>` to merge `<ref>` into `--branch` on GitHub, without a clone or with a shallow one. When the merge conflicts, run `git merge <ref>` locally, resolve and stage the files with `git add`, and run `gh-signed-commit --repo owner/name --branch <branch>`. On a temporary branch, it publishes a commit that restores the conflicting paths to the merge base, GitHub's two-parent merge commit, and a commit with your resolution. It then fast-forwards `<branch>` to the result, so the branch only ever points at your resolution, and leaves it unchanged when any step fails.
 
-| Option                 | Required      | Effect                                                                                     |
-| ---------------------- | ------------- | ------------------------------------------------------------------------------------------ |
-| `github.connector`     | With `github` | Connector that mints a GitHub token                                                        |
-| `github.broker`        | With `github` | `broker(sandbox, rules)` callback that installs, then removes, the GitHub credential rules |
-| `github.principalType` | With `github` | `"app"` for GitHub App installation tokens, or `"user"` for the caller's own token         |
-| `github.authorize`     | With `github` | `authorize(request)` returns `true` to let a `gh` call run                                 |
-| `github.attribution`   | No            | `attribution(ctx)` returns the current turn's `{ name, email }` co-author, or `null`       |
-| `github.permissions`   | No            | With `"app"`, the installation permissions each token carries, such as `"contents:write"`  |
+| Option                 | Required      | Effect                                                                                               |
+| ---------------------- | ------------- | ---------------------------------------------------------------------------------------------------- |
+| `github.connector`     | With `github` | Connector that mints a GitHub token                                                                  |
+| `github.broker`        | With `github` | `broker(sandbox, rules)` callback that installs, then removes, the GitHub credential rules           |
+| `github.principalType` | With `github` | `"app"` for GitHub App installation tokens, or `"user"` for the caller's own token                   |
+| `github.authorize`     | With `github` | `authorize(request)` returns `true` to let a `gh` call run                                           |
+| `github.attribution`   | No            | `attribution(ctx)` returns the current turn's `{ name, email, commentFooter? }` co-author, or `null` |
+| `github.permissions`   | No            | With `"app"`, the installation permissions each token carries, such as `"contents:write"`            |
 
 With `"app"`, each token carries every permission the App holds unless `github.permissions` lists the ones it needs. Set it to keep tokens narrower than the App's installation without rewriting the credential rules in your broker.
 
@@ -106,10 +108,21 @@ export default git({
 
 The GitHub App is the author of commits that the `gh` tool makes. Return a verified user from
 `github.attribution` to add that person's `Co-authored-by` trailer. eve adds it to
-`gh-signed-commit` messages and to `gh pr create` bodies passed through `--body` or `--body-file`.
-The callback receives the tool context, including `ctx.session.auth.current` and `ctx.getToken`.
-Return `null` to omit attribution. eve keeps existing co-author trailers. Commands without a body
-flag and direct `gh api` calls get no attribution.
+`gh-signed-commit` messages, to `gh pr create`, `gh pr comment`, `gh pr review`, and
+`gh issue comment` bodies, and to the `body` field of `gh api` calls to comment, review, or reply
+endpoints. The callback receives the tool context, including `ctx.session.auth.current` and
+`ctx.getToken`. Return `null` to omit attribution. eve keeps existing co-author trailers.
+
+Set `commentFooter` on the returned co-author, such as `"<sub>Sent using V</sub>"`, to end every
+comment, review, and review reply with that line instead of the co-author trailer. eve adds it to
+`gh pr comment`, `gh issue comment`, `gh discussion comment`, and `gh pr review` bodies, to the
+`-c/--comment` of `gh pr` and `gh issue` `close` and `reopen`, and to the `body` and
+`comments[][body]` fields of `gh api` calls to the REST comment, review, and reply endpoints,
+whether passed inline, as `@file`, or in `--input` JSON. Body files get a footered copy, so the
+agent's own file is unchanged. A body that already ends with the footer is left alone. With a
+footer set, eve refuses a command that would post a comment it cannot footer: a body read from
+standard input, a missing or oversized (>1 MiB) body file, a GraphQL comment or review mutation,
+or a `.../reviews/<id>/events` submission. The refusal names the REST form to use instead.
 
 For example, resolve the author through your application's user mapping:
 
@@ -128,4 +141,4 @@ export default git({
 });
 ```
 
-For a custom GitHub command tool, `eve/extensions/git/sandbox` exports `executeGitHubShell(input, config, dependencies)` and `githubShellApproval(input)`. `executeGitHubShell` parses the command, gets the token, calls `authorize`, and installs the credential rules. `dependencies` supply the session ID and sandbox access. Use `githubShellApproval` as the tool's approval policy so invalid commands are still rejected. When the command's own input is refused before it runs, such as shell syntax, a `workingDirectory` outside the workspace, a `gh-signed-commit` directory that is not a repository root, or a missing `--body-file`, `executeGitHubShell` throws `GitHubCommandInputError`; detect it with `isGitHubCommandInputError(error)` to tell the agent's mistakes apart from configuration, Connect, and sandbox failures.
+For a custom GitHub command tool, `eve/extensions/git/sandbox` exports `executeGitHubShell(input, config, dependencies)` and `githubShellApproval(input)`. `executeGitHubShell` parses the command, gets the token, calls `authorize`, and installs the credential rules. `dependencies` supply the session ID and sandbox access. Use `githubShellApproval` as the tool's approval policy so invalid commands are still rejected. When the command's own input is refused before it runs, such as shell syntax, a `workingDirectory` outside the workspace, a `gh-signed-commit` directory that is not a repository root, a missing or oversized `--body-file`, or a comment the footer cannot be added to, `executeGitHubShell` throws `GitHubCommandInputError`; detect it with `isGitHubCommandInputError(error)` to tell the agent's mistakes apart from configuration, Connect, and sandbox failures.

@@ -12,6 +12,11 @@ export interface McpServer {
   readonly args: readonly string[];
 }
 
+/** The compose services that host a task's MCP servers: one service can serve several servers. */
+export function mcpServiceHosts(servers: readonly McpServer[]): string[] {
+  return [...new Set(servers.map((server) => new URL(server.url).hostname))];
+}
+
 export interface TaskArtifact {
   readonly source: string;
   readonly destination: string;

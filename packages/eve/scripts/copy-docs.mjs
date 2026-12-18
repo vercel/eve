@@ -261,6 +261,7 @@ function generateApiIndex() {
       match: (s) =>
         [
           "eve/client",
+          "eve/client/errors",
           "eve/react",
           "eve/vue",
           "eve/svelte",

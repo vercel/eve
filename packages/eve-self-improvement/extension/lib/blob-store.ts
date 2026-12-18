@@ -1,8 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { BlobNotFoundError, BlobPreconditionFailedError, del, get, list, put } from "@vercel/blob";
+import type { FrictionReport } from "./friction-types.js";
 import { digest } from "./config.js";
-import type { Storage } from "./storage.js";
+import type { RecoveryWrite, Storage } from "./storage.js";
 import type { Active, Experiment, Lease, Observation } from "./types.js";
 
 export interface BlobObject {
@@ -170,6 +171,16 @@ const initial = (): Control => ({
   experiment: null,
   records: {},
 });
+function isRecoveryKey(key: string) {
+  return key.startsWith("recovery:");
+}
+function activeRecoveryRevision(entry: Entry | undefined, now: number): string | null | undefined {
+  if (!entry || entry.expiresAt <= now) return null;
+  const value = entry.value as { revision?: unknown } | null;
+  return value && typeof value === "object" && typeof value.revision === "string"
+    ? value.revision
+    : undefined;
+}
 
 export class BlobStore implements Storage {
   readonly prefix: string;
@@ -232,6 +243,7 @@ export class BlobStore implements Storage {
   }
   async put(key: string, value: unknown, days = this.ledgerDays): Promise<void> {
     if (key === "active") throw new Error("Use fenced save for the active experiment");
+    if (isRecoveryKey(key)) throw new Error("Use fenced save for recovery pointers");
     await this.change((state) => {
       Object.defineProperty(state.records, key, {
         value: { value, expiresAt: this.now() + days * DAY },
@@ -275,13 +287,22 @@ export class BlobStore implements Storage {
       };
     });
   }
-  async save(lease: Lease, experiment: Experiment | null): Promise<void> {
+  async save(lease: Lease, experiment: Experiment | null, recovery?: RecoveryWrite): Promise<void> {
+    if (recovery && !isRecoveryKey(recovery.key))
+      throw new Error("Recovery ledger writes require a recovery: key");
     await this.change((state) => {
       this.checkLease(state, lease);
+      const expiresAt = this.now() + this.ledgerDays * DAY;
+      if (recovery) {
+        const currentRevision = activeRecoveryRevision(state.records[recovery.key], this.now());
+        if (currentRevision !== recovery.expected)
+          throw new Error("Self-improvement recovery pointer changed; reconcile before retrying");
+        state.records[recovery.key] = { value: recovery.value, expiresAt };
+      }
       state.experiment = experiment;
       state.records[experiment ? `experiment:${experiment.id}` : "last-idle"] = {
         value: experiment,
-        expiresAt: this.now() + this.ledgerDays * DAY,
+        expiresAt,
       };
       return { value: undefined, write: true };
     });
@@ -334,6 +355,37 @@ export class BlobStore implements Storage {
   private async index(sample: { expiresAt: number; index: string }) {
     if (sample.expiresAt > this.now())
       await this.objects.write(sample.index, "{}", null, this.ttl(sample.expiresAt) + 1);
+  }
+  async markFriction(week: number, marks: readonly string[]): Promise<void> {
+    const prefix = `${this.prefix}friction/${week}/`;
+    const ttl = this.ttl(week * 1000 + 14 * DAY);
+    await Promise.all(
+      marks.map(async (mark) => {
+        const path = prefix + mark;
+        if (!(await this.objects.write(path, "{}", null, ttl)) && !(await this.objects.read(path)))
+          throw new Error("Friction membership was not recorded");
+      }),
+    );
+  }
+  async frictionMarks(week: number, limit: number): Promise<string[]> {
+    const prefix = `${this.prefix}friction/${week}/`;
+    const marks: string[] = [];
+    for await (const page of this.pages(prefix)) {
+      for (const item of page) {
+        marks.push(item.path.slice(prefix.length));
+        if (marks.length >= limit) return marks;
+      }
+    }
+    return marks;
+  }
+  async sealFriction(report: FrictionReport): Promise<FrictionReport> {
+    const key = `friction:${report.window.from}`;
+    return this.change<FrictionReport>((state) => {
+      const saved = state.records[key];
+      if (saved) return { value: saved.value as FrictionReport, write: false };
+      state.records[key] = { value: report, expiresAt: this.now() + this.ledgerDays * DAY };
+      return { value: report, write: true };
+    });
   }
   async observe(value: Observation): Promise<void> {
     await this.observeMany([value]);

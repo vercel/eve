@@ -1,7 +1,5 @@
 import type { JsonObject } from "#shared/json.js";
 
-export const WEB_SEARCH_TOOL_NAME = "web_search";
-
 export { resolveWebSearchActivityLabel } from "#tools/provided/web-search.js";
 
 export const WEB_SEARCH_OPENAI_OUTPUT_SCHEMA: JsonObject = {

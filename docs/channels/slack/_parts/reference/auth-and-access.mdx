@@ -77,11 +77,21 @@ export default slackChannel({
     }
     return { auth: ctx.defaultAuth };
   },
+  onStop(ctx, event) {
+    if (
+      !event.userId ||
+      !allowedUsers.has(event.userId) ||
+      !allowedConversations.has(event.channelId)
+    ) {
+      return null;
+    }
+    return { auth: ctx.defaultAuth };
+  },
 });
 ```
 
 - Override every enabled inbound handler, because an omitted `onDirectMessage` keeps eve's default DM behavior.
-- Apply the same policy in `onAnswers`, so someone who can't start a turn can't resume one by clicking an approval button.
+- Apply the same policy in `onAnswers` and `onStop`, so someone who can't start a turn can't resume one by clicking an approval button or cancel a running turn with Slack's Stop button.
 - If access depends on organization membership, resolve it from Slack's shared-channel and user data.
 - Keep authorization checks in sensitive tools too. The allowlist controls who starts a turn; tool checks control what that user may read or change.
 
@@ -93,6 +103,13 @@ export default slackChannel({
 - Return `null` or throw to reject it and keep the request and its controls open.
 - `ctx.defaultAuth` identifies the person who clicked but doesn't authorize them.
 - Without `onAnswers`, Slack accepts every answer with the clicking user's auth.
+
+`onStop` runs when someone clicks Slack's native Stop button (`agent_session_stopped`), before eve cancels the active turn:
+
+- Return `{ auth }` to cancel the active turn (attributing the cancellation to `auth`) or clear stale Slack status when no turn is running.
+- Return `null` or throw to ignore the click and leave the turn running.
+- `ctx.defaultAuth` identifies the person who clicked, or is `null` when Slack omits `user`.
+- Without `onStop`, an authored `onEvent` handles `agent_session_stopped` first. Otherwise, eve cancels only when the clicking user matches the active turn's owner (or any authenticated Slack user on unguarded channels when the turn has no owner), and ignores clicks with no user ID.
 
 While `onAnswers` or `approvalChannel` is set, only the Slack controls answer a pending request. A message typed in the thread or DM reaches the agent as a new message under the [turn policy](#control-overlapping-turns). With the default `"steer"` policy, it withdraws an open question.
 
@@ -114,7 +131,7 @@ Match `principalId` against an allowlist to authorize specific people, and check
 
 #### Use Slack's action token
 
-Slack sends an `action_token` with mentions and DMs. The [Real-time Search API](https://docs.slack.dev/apis/web-api/real-time-search-api) needs it to search for the person who wrote the message with a bot token. eve reads it into `message.actionToken`, including the copy Slack nests under `assistant_thread`, and `defaultSlackAuth` adds it to the turn's auth as the `action_token` attribute. With the default hooks, or a hook that returns `defaultSlackAuth`, a tool reads it without any channel code:
+Slack sends an `action_token` with mentions and DMs. The [Real-time Search API](https://docs.slack.dev/apis/web-api/real-time-search-api) needs it to search for the person who wrote the message with a bot token. eve reads it into `message.actionToken`, including the copy Slack nests under `assistant_thread`, and `defaultSlackAuth` (as well as `ctx.send()` when a message hook omits `auth`) adds it to the turn's auth as the `action_token` attribute. With the default hooks, or a hook that returns `defaultSlackAuth`, a tool reads it without any channel code:
 
 ```ts title="agent/tools/search_slack.ts"
 import { defineTool } from "eve/tools";
@@ -130,4 +147,4 @@ export default defineTool({
 });
 ```
 
-Each message carries its own token, and Slack rejects a token once it expires. Slack also rejects a token sent with another app's bot token, so a remote agent that receives it with a forwarded principal can't search with it.
+`slackChannel` sets `preserveAuthAttributes: ["action_token"]` by default, so `action_token` survives when the same person steers a running turn or sends an edit or follow-up coalesced into the same batch without a new token. Override `preserveAuthAttributes` on `slackChannel(config)` if your hooks store an ephemeral token under a custom attribute key, or pass `[]` to replace auth whole on every delivery. A new turn started between turns always replaces the turn's auth whole. Each message carries its own token, and Slack rejects a token once it expires. Slack also rejects a token sent with another app's bot token, so a remote agent that receives it with a forwarded principal can't search with it.

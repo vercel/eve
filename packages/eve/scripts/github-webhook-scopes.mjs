@@ -12,14 +12,7 @@ const UNSCOPED_EVENTS = new Set([
   "installation_repositories",
   "installation_target",
 ]);
-const scopesModulePath = join(
-  packageRoot,
-  "src",
-  "public",
-  "channels",
-  "github",
-  "webhook-scopes.ts",
-);
+const scopesModulePath = join(packageRoot, "src", "channels", "github", "webhook-scopes.ts");
 
 export function deriveWebhookScopes() {
   const document = require("@octokit/openapi-webhooks/generated/api.github.com.json");
@@ -67,20 +60,25 @@ export function deriveWebhookScopes() {
         if (hasNumber(items(nested))) numbers.add(`${key}.pull_requests`);
       }
     }
-    scopes[name] = { repo: top.has("repository"), numbers: [...numbers].sort() };
+    scopes[name] = {
+      repo: top.has("repository"),
+      numbers: [...numbers].sort(),
+      ...(name === "status" && { commitHead: true }),
+    };
   }
   return Object.fromEntries(Object.entries(scopes).sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 export function renderWebhookScopes(scopes) {
   const rows = Object.entries(scopes).map(
-    ([name, { repo, numbers }]) =>
-      `  ${JSON.stringify(name)}: { repo: ${repo}, numbers: [${numbers.map((path) => JSON.stringify(path)).join(", ")}] },`,
+    ([name, { repo, numbers, commitHead }]) =>
+      `  ${JSON.stringify(name)}: { repo: ${repo}, numbers: [${numbers.map((path) => JSON.stringify(path)).join(", ")}]${commitHead ? ", commitHead: true" : ""} },`,
   );
   return [
     "export interface GitHubWebhookScope {",
     "  readonly repo: boolean;",
     "  readonly numbers: readonly string[];",
+    "  readonly commitHead?: boolean;",
     "}",
     "",
     "export const GITHUB_WEBHOOK_SCOPES = {",

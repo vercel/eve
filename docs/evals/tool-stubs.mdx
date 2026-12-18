@@ -230,7 +230,7 @@ turn.calledTool("list_tasks", { status: "failed", count: 1 });
 
 ## Supported tools and subagents
 
-Stubs replace the execution of existing ordinary, dynamic, and workflow tools. The real tool's input schema, approvals, and output processing still apply. A stub doesn't add a tool or show one to the model.
+Stubs replace the execution of existing ordinary, dynamic, and workflow tools. The real tool's input schema, approvals, and output processing still apply. A stub doesn't add a tool or show one to the model. [Web search](#web-search) works differently.
 
 An ordinary tool with stub rules can emit an extra `call.progress` event containing the final response, even when no rule matches. Assert final results on `call.settled`, which stays correct.
 
@@ -252,7 +252,7 @@ const stubs = [
 
 Repeated sessions of a subagent at the same path share that rule's sequence. Remote agents don't receive stub rules, so replace the whole remote agent tool.
 
-### Connections and provider tools
+### Connections
 
 Use the qualified operation name, such as `linear__list_issues` or `researcher/linear__list_issues`. Put operation arguments in `match` and its JSON result in `outcome.response`, or in each sequence entry's `response`.
 
@@ -260,7 +260,25 @@ A stubbed connection must still be reachable, because eve lists the connection's
 
 A rule names the tool itself, whether the model calls it directly or through [`eve__tool`](/docs/concepts/built-in-tools#eve__search-eve__tool-and-eve__skill). The model uses `eve__tool` for deferred tools and connection operations. A call through `eve__tool` matches by the name and `input` of the tool it reaches. `eve__search`, `eve__tool`, and `eve__skill` can't be stubbed.
 
-Tools the model provider runs, such as provider-hosted web search, can't be stubbed. A search tool in your own agent can.
+### Web search
+
+Stub the built-in `web_search` tool to give the model fixed search results. eve then gives the model a `web_search` tool that takes `{ query: string }` and returns your outcome. The model provider never runs a search. This works with AI Gateway and with direct provider models.
+
+```ts
+const stubs = [
+  {
+    id: "search",
+    tool: "web_search",
+    outcome: { response: { results: [{ title: "Release notes", url: "https://example.com" }] } },
+  },
+];
+```
+
+Every `web_search` call must use the stub, so a `web_search` rule can't set `match` conditions. Omit `match` or set it to `{}`.
+
+The model reads your `response` as JSON. Provider search adds citations to the reply; a stubbed search doesn't. An agent-wide `approval` policy doesn't gate a stubbed search, just as it doesn't gate provider search. A model without web search in production doesn't get `web_search` in a stubbed session either. A `mockModel` needs the `provider` and `modelId` of a model with web search, such as `{ provider: "gateway", modelId: "openai/gpt-5" }`.
+
+A `web_search` rule covers only the agent at its path. To stub a local subagent's search too, add a `researcher/web_search` rule. Sessions without a `web_search` rule use the provider search.
 
 ## Troubleshooting
 
@@ -269,5 +287,6 @@ Tools the model provider runs, such as provider-hosted web search, can't be stub
 | `403` with `Tool stubbing is not permitted for this caller.`           | Grant `allowToolStubs: true` to the eval runner's subject; see [Permit tool replacement](#permit-tool-replacement). |
 | `Tool stub "<id>" names an unknown or unsupported tool path "<tool>".` | Fix the tool name or subagent path. For a remote agent, stub the whole remote agent tool.                           |
 | `Persistent tool "<tool>" requires an unconditional stub.`             | Remove `match` from every rule for that tool, or set it to `{}`.                                                    |
+| `Tool stub "<id>" must be unconditional: ...`                          | Remove `match` from that `web_search` rule, or set it to `{}`.                                                      |
 | Warning `Tool stubs did not match any calls: <ids>.`                   | Check the rule order, the `match` constraints, and the tool name. eve ran the real tool for calls no rule matched.  |
 | `Tool stub session exceeded 10,000 calls. Start a new eval session.`   | Split the eval into several sessions.                                                                               |

@@ -7,10 +7,6 @@ const DIST_IMPORT_OVERRIDES = new Map<string, string>([
     "#framework/adapters/next/with-eve-loader.js",
     "framework/adapters/next/with-eve-loader.dist.js",
   ],
-  [
-    "#sandbox/runtime/bindings/just-bash-loader.js",
-    "sandbox/runtime/bindings/just-bash-loader.dist.js",
-  ],
 ]);
 
 export function resolveEveDistImport(

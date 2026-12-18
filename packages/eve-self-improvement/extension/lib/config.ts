@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AccessOperation, AccessRequest, SelfImprovementOptions } from "./types.js";
+import { issueCodes, type FrictionOptions } from "./friction-types.js";
 import type { AgentStaticModelDefinition } from "eve";
 
+type TranscriptOptions = NonNullable<
+  NonNullable<SelfImprovementOptions["telemetry"]>["transcripts"]
+>;
 const segment = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/);
 const origin = z.string().refine((value) => {
   try {
@@ -113,6 +117,10 @@ export const configSchema = z
             expectedOutput: z.unknown(),
           })
           .optional(),
+        recovery:
+          callback<
+            NonNullable<NonNullable<SelfImprovementOptions["verification"]>["recovery"]>
+          >().optional(),
         change:
           callback<
             NonNullable<NonNullable<SelfImprovementOptions["verification"]>["change"]>
@@ -134,10 +142,26 @@ export const configSchema = z
     signals: callback<NonNullable<SelfImprovementOptions["signals"]>>().optional(),
     telemetry: z
       .object({
+        friction: z
+          .object({
+            include: callback<FrictionOptions["include"]>(),
+            authorize: callback<FrictionOptions["authorize"]>(),
+            classify: callback<NonNullable<FrictionOptions["classify"]>>().optional(),
+            fileTool: segment.max(128).optional(),
+            shareWithCycles: z.array(z.enum(issueCodes)).max(issueCodes.length).optional(),
+          })
+          .optional(),
         classify:
           callback<
             NonNullable<NonNullable<SelfImprovementOptions["telemetry"]>["classify"]>
           >().optional(),
+        transcripts: z
+          .object({
+            model: z.string().trim().min(1),
+            sampleRate: z.number().positive().max(1).default(1),
+            selectRequest: callback<NonNullable<TranscriptOptions["selectRequest"]>>().optional(),
+          })
+          .optional(),
         traces: z
           .object({
             maxRuns: z.number().int().min(1).max(2000).default(200),

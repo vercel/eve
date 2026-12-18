@@ -15,6 +15,7 @@ import {
   defineBoardReleaseTaskTool,
   defineBoardReplyTool,
   defineBoardActorsTool,
+  defineBoardAssignTaskTool,
   defineBoardBlockTaskTool,
   defineBoardCancelScheduleTool,
   defineBoardReactTool,
@@ -893,5 +894,27 @@ test("the task tools accept only results, reasons, and hold kinds the board stor
   assert.equal(
     accepts(defineBoardBlockTaskTool(), { kind: "Needs input", reason: "Which region?" }),
     false,
+  );
+});
+
+test("create_task takes a for actor and assign_task moves it within the principal and refuses another principal's task", async () => {
+  const { as } = await startBoard();
+  const created = await run(
+    defineBoardCreateTaskTool(settings),
+    { channel: "work/a", for: `${EVE_PRINCIPAL}+reviewer`, text: "Review it." },
+    "a1",
+  );
+  assert.equal(created.task.for, `${EVE_PRINCIPAL}+reviewer`);
+
+  const assign = defineBoardAssignTaskTool(settings);
+  const moved = await run(assign, { actor: `${EVE_PRINCIPAL}+merger`, id: created.id }, "a2");
+  assert.equal(moved.task.for, `${EVE_PRINCIPAL}+merger`);
+  const opened = await run(assign, { actor: null, id: created.id }, "a3");
+  assert.equal(opened.task.for, null);
+
+  const { task: alices } = await as("alice", "/tasks", { channel: "work/a", text: "Alice's." });
+  await assert.rejects(
+    run(assign, { actor: `${EVE_PRINCIPAL}+merger`, id: String(alices.id) }, "a4"),
+    /owner|own/iu,
   );
 });

@@ -1,6 +1,7 @@
 import type { MessageContent, MessageFilePart } from "#shared/message-content.js";
 
 import { getKnownByteLength } from "#attachments/data.js";
+import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
 
 import type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";
 export type { UploadPolicy, UploadPolicyConfig, UploadPolicyInput } from "#shared/upload-policy.js";
@@ -57,9 +58,10 @@ export function isMediaTypeAllowed(mediaType: string, policy: UploadPolicy): boo
     return true;
   }
 
-  const normalized = mediaType.toLowerCase();
+  const normalized = mediaTypeEssence(mediaType);
+  if (normalized === "") return false;
   for (const pattern of policy.allowedMediaTypes) {
-    const normalizedPattern = pattern.toLowerCase();
+    const normalizedPattern = mediaTypeEssence(pattern);
     if (normalizedPattern === normalized) {
       return true;
     }
@@ -142,4 +144,26 @@ export function formatUploadPolicyViolation(violation: UploadPolicyViolation): s
       ? ` Allowed: ${violation.allowedMediaTypes.join(", ")}.`
       : "";
   return `${fileLabel} has media type "${violation.mediaType}" which is not allowed by this route.${allowed}`;
+}
+
+export function uploadPolicyRejectionNote(
+  part: { readonly filename?: string },
+  policy: UploadPolicy | undefined,
+  mediaType?: string,
+  byteLength?: number,
+): { readonly text: string; readonly type: "text" } | undefined {
+  if (policy === undefined) return;
+  const reject = (reason: string) => ({
+    text: `Attachment ${part.filename?.trim() || "file"} was not accepted: ${reason}`,
+    type: "text" as const,
+  });
+  if (policy === "disabled") return reject("file uploads are disabled on this channel.");
+  if (byteLength !== undefined && byteLength > policy.maxBytes) {
+    return reject(
+      `it is ${byteLength} bytes, over this channel's ${policy.maxBytes}-byte upload limit.`,
+    );
+  }
+  if (mediaType !== undefined && !isMediaTypeAllowed(mediaType, policy)) {
+    return reject(`this channel doesn't accept ${mediaType} files.`);
+  }
 }

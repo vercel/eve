@@ -68,6 +68,7 @@ Events that also appear in the session stream use the same names and outcomes th
 | Message          | `delivery.consumed`, `delivery.settled`                | An inbound message eve recorded. The final `outcome` is `handled`, `awaiting-input`, `applied`, `ignored`, `refused`, or `failed`. `delivery.consumed` carries channel metadata when available.                                                                                          |
 | Model run        | `model.started`, `model.retried`, `model.settled`      | Each attempt of a model run. `model.retried` ends a failed attempt before another try. `model.settled.outcome` is `completed`, `failed`, `interrupted`, `abandoned`, or `cancelled` (the turn was cancelled).                                                                            |
 | Provider call    | `model.call.started`, `model.call.settled`             | One provider call; a model attempt can make several. The final `outcome` is `"completed"` or `"failed"`. Completion carries usage, finish reason, and optional `providerMetadata`.                                                                                                       |
+| Decision         | `decision.started`, `decision.settled`                 | One decision, including any AI SDK retries. The final `outcome` is `completed`, `refused`, or `failed`.                                                                                                                                                                                  |
 | Call             | `call.requested`, `call.settled`                       | A tool, skill, or agent call, including direct `invokeTool` calls. `capability` names its kind and name. The final `outcome` is `completed`, `failed`, `rejected`, `interrupted`, or `abandoned`.                                                                                        |
 | User input       | `interaction.opened`, `interaction.settled`            | An approval, question, budget prompt, or sign-in, keyed by `interactionId`. `kind` says which. A sign-in's `signIn.name` names the connection or tool that needs it, never its URL or code. The final event carries `outcome`, `responder` (who answered), and, when recorded, `answer`. |
 | Memory operation | `memory.operation.started`, `memory.operation.settled` | A memory search or write, with operation name, phase, and slot. The final `outcome` is `"completed"` or `"failed"`.                                                                                                                                                                      |
@@ -76,7 +77,11 @@ A message that pauses for a person ends with `awaiting-input`, and the work afte
 
 Each call emits one `call.*` pair, and SDK callbacks don't add a second one. A subagent's `call.settled` includes its reported usage. A call that runs as a task names it as `taskId` on `call.settled`, including a call that continues an existing task.
 
-The event's `scope` field holds the session and run IDs the event belongs to. `turnId` can be absent for compaction or direct calls. Treat `idempotencyKey` as opaque. `runId` and `attempt` identify a run; runtime-context resolvers receive them as `run: { id, attempt }`.
+To trace `decide()` and `auto()` without `otel.ts`, handle `decision.started` and `decision.settled`. Both events include `model`, `purpose`, and, when available, `sessionId` and `turnId`. The `purpose` is `custom` for `decide()`, `model-selection` or `tool-approval` for `auto()`, and `agent-routing` for agent routing.
+
+When your policy records inputs, read `input.state` and `input.questions` on `decision.started`. When it records outputs, read `output.answers` on completion or `output.refused` for the IDs of questions the model declined. Completed calls include `usage` even when you omit content.
+
+For events with a `scope`, that field holds the session and run IDs the event belongs to. `turnId` can be absent for compaction or direct calls. Treat `idempotencyKey` as opaque. `runId` and `attempt` identify a run; runtime-context resolvers receive them as `run: { id, attempt }`.
 
 eve rebuilds a thrown tool error from its saved record, so check `error.name`, not `instanceof`.
 
@@ -128,7 +133,7 @@ The channel sets the audience once, when it creates the session. The audience co
 
 Some tools read AI SDK telemetry directly instead of eve events. Examples are Sentry's AI SDK integration and integrations added with `registerTelemetry()` from `ai`. These tools get content from the model call itself.
 
-A model call, including a `decide()` call, includes prompts and responses when the process-wide `otel(...)` policy or any file's `tracePolicy` allows them. Without `otel(...)`, eve applies the default rules in the table above.
+A model call, including a `decide()` call, includes prompts and responses when the process-wide `otel(...)` policy allows them. Without `otel(...)`, eve applies the default rules in the table above. An individual `defineInstrumentation(...)` file's `tracePolicy` controls only that file's eve event handlers and does not change AI SDK telemetry capture or AI Gateway transcripts.
 
 Every AI SDK telemetry integration in the process receives the same model call content. To keep content from one integration, use that integration's own settings to drop it.
 

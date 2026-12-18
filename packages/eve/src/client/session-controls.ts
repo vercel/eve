@@ -1,6 +1,6 @@
 import { PrewarmResponseSchema, type PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import { createClientError } from "#client/client-error.js";
-import type { ClientRedirectPolicy } from "#client/types.js";
+import type { ClientSessionContext } from "#client/session.js";
 import { createClientUrl } from "#client/url.js";
 import { DeliveryResponseSchema, type DeliveryReceipt } from "#protocol/delivery.js";
 import {
@@ -19,11 +19,7 @@ const paths = {
 };
 
 export async function prewarmClientSession(input: {
-  readonly context: {
-    readonly baseUrl: string;
-    readonly redirect?: ClientRedirectPolicy;
-    resolveHeaders(): Promise<Headers>;
-  };
+  readonly context: ClientSessionContext;
   readonly sessionId: string;
   readonly signal?: AbortSignal;
 }): Promise<PrewarmSessionResult> {
@@ -33,6 +29,7 @@ export async function prewarmClientSession(input: {
       headers: await input.context.resolveHeaders(),
       method: "POST",
       signal: input.signal,
+      credentials: input.context.credentials,
       redirect: input.context.redirect,
     },
   );
@@ -50,11 +47,7 @@ export async function prewarmClientSession(input: {
 }
 
 export async function sendClientControl(input: {
-  readonly context: {
-    readonly baseUrl: string;
-    readonly redirect?: ClientRedirectPolicy;
-    resolveHeaders(): Promise<Headers>;
-  };
+  readonly context: ClientSessionContext;
   readonly kind: keyof typeof paths;
   readonly sessionId: string;
   readonly options?: {
@@ -74,6 +67,7 @@ export async function sendClientControl(input: {
       headers,
       method: "POST",
       signal,
+      credentials: input.context.credentials,
       redirect: input.context.redirect,
     },
   );

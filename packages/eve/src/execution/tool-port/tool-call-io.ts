@@ -1,5 +1,6 @@
-import { asSchema, TypeValidationError } from "ai";
+import type { Schema } from "ai";
 
+import { TypeValidationError } from "#compiled/@ai-sdk/provider/index.js";
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
@@ -18,7 +19,7 @@ import { toErrorMessage } from "#shared/errors.js";
 import { defaultToolModelOutput } from "#tools/model-output.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
-import { toModelSchema } from "#tools/schema.js";
+import { resolveModelSchema } from "#tools/schema.js";
 
 export type ToolCallInputCheck =
   | { readonly kind: "valid"; readonly value: JsonObject }
@@ -40,10 +41,10 @@ export async function checkToolCallInput(
   } catch (error) {
     return invalidInput(definition.name, error);
   }
-  let result: Awaited<ReturnType<NonNullable<ReturnType<typeof asSchema>["validate"]>>>;
+  let result: Awaited<ReturnType<NonNullable<Schema["validate"]>>>;
   try {
-    const schema = asSchema(toModelSchema(definition.inputSchema, "input"));
-    if (schema.validate === undefined) return { kind: "valid", value };
+    const schema = resolveModelSchema(definition.inputSchema, "input");
+    if (schema?.validate === undefined) return { kind: "valid", value };
     result = await schema.validate(value);
   } catch (error) {
     return { error, kind: "threw" };

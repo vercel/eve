@@ -1,17 +1,10 @@
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
-import { SessionNotActiveError } from "#shared/session-not-active-error.js";
-import {
-  buildSlackWorkspaceHandle,
-  slackCodeChannelContinuationToken,
-} from "#channels/slack/api.js";
+import type { SlackThreadCache } from "#channels/slack/api.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
-import {
-  isSlackCodeChannel,
-  isSlackCodeChannelOriginContext,
-  setSlackCodeChannelStatus,
-} from "#channels/slack/code-channel.js";
+import { isSlackCodeChannelOriginContext } from "#channels/slack/code-channel.js";
 import { defaultOnMessage, defaultOnMessageEdited } from "#channels/slack/defaults.js";
+import { handleSlackSessionStopped, parseSlackStopEvent } from "#channels/slack/stop.js";
 import {
   parseMessageEditEvent,
   parseMessageEvent,
@@ -29,6 +22,8 @@ import {
   dispatchSlackEvent,
   dispatchSlackMessage,
   mentionsBot,
+  messageMentionsBot,
+  slackMentionKey,
   type SlackCodeChannelOnly,
   type SlackMessageKind,
 } from "#channels/slack/dispatch.js";
@@ -68,6 +63,7 @@ export async function handleEventPost(input: {
   readonly received: SlackRenderChain["received"];
   readonly userResolver: SlackUserResolver | undefined;
   readonly conversationKindReader: SlackConversationKindReader;
+  readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
   readonly handledEvents: Set<string>;
 }): Promise<Response> {
@@ -95,56 +91,25 @@ export async function handleEventPost(input: {
   const receivingBotUserId = slackEventReceivingBotUserId(envelope);
   const installationTeamId = slackEventInstallationTeamId(envelope);
 
-  const stopped = envelope.event;
-  const stoppedChannelId = stopped.channel;
-  if (
-    config.codeChannels === true &&
-    stopped.type === "agent_session_stopped" &&
-    typeof stoppedChannelId === "string"
-  ) {
-    if (isDuplicateEvent(envelope, payload.retry, input.handledEvents)) {
-      return new Response("ok");
-    }
-    const workspaceRequest = buildSlackWorkspaceHandle({
-      api: input.api,
-      botToken: config.credentials?.botToken,
-      installationTeamId,
-      teamId: typeof envelope.team_id === "string" ? envelope.team_id : undefined,
-    }).request;
-    const onEvent = config.onEvent;
-    input.waitUntil(
-      (async () => {
-        if (
-          stopped.thread_ts !== undefined &&
-          !(await isSlackCodeChannel(stoppedChannelId, workspaceRequest))
-        ) {
-          if (onEvent === undefined) return;
-          await dispatchSlackEvent({
-            api: input.api,
-            from: input.from,
-            resolveSession: input.resolveSession,
-            codeChannels: true,
-            credentials: config.credentials,
-            envelope,
-            handler: onEvent,
-            installationTeamId,
-          });
-          return;
-        }
-        if (!(await cancelledARunningTurn(input.from, stoppedChannelId))) {
-          await setSlackCodeChannelStatus(workspaceRequest, stoppedChannelId, "active");
-        }
-      })().catch((error: unknown) => {
-        logError(log, "agent_session_stopped handling failed", error, {
-          channelId: stoppedChannelId,
-        });
-      }),
-    );
-    return new Response("ok");
-  }
-
   let dispatch: (() => Promise<void>) | null = null;
   let builtinDefault: (() => Promise<void>) | null = null;
+
+  const stopEvent = parseSlackStopEvent(envelope, installationTeamId, config.codeChannels === true);
+  if (stopEvent !== undefined) {
+    const runStop = () =>
+      handleSlackSessionStopped({
+        api: input.api,
+        config,
+        event: stopEvent,
+        resolveSession: input.resolveSession,
+      }).catch((error: unknown) => {
+        logError(log, "agent_session_stopped handling failed", error, {
+          channelId: stopEvent.channelId,
+        });
+      });
+    if (config.onStop !== undefined) dispatch = runStop;
+    else builtinDefault = runStop;
+  }
 
   const dispatchInput = (kind: SlackMessageKind, message: SlackMessage) => ({
     api: input.api,
@@ -163,6 +128,7 @@ export async function handleEventPost(input: {
     received: input.received,
     resolvesTypedInput: config.onAnswers === undefined && config.approvalChannel === undefined,
     threadContext: config.threadContext,
+    threadCache: input.threadCache,
     uploadPolicy: input.uploadPolicy,
     userResolver: input.userResolver,
     conversationKindReader: input.conversationKindReader,
@@ -175,7 +141,9 @@ export async function handleEventPost(input: {
       codeChannelOnly?: SlackCodeChannelOnly,
     ) =>
     () =>
-      dispatchSlackMessage({ ...dispatchInput(kind, message), codeChannelOnly, handler });
+      kind === "app_mention" && isHandledMention(message, input.handledEvents)
+        ? Promise.resolve()
+        : dispatchSlackMessage({ ...dispatchInput(kind, message), codeChannelOnly, handler });
 
   if (payload.kind === "app_mention" || payload.kind === "direct_message") {
     const kind = payload.kind;
@@ -201,10 +169,16 @@ export async function handleEventPost(input: {
   }
 
   const onMessage = config.onMessage;
-  if (dispatch === null && onMessage !== undefined) {
+  if (dispatch === null && builtinDefault === null) {
     const message = parseMessageEvent(envelope);
     if (message !== null && !isIgnoredSlackMessage({ appId, botUserId }, message)) {
-      if (botUserId === undefined || !message.text.includes(`<@${botUserId}`)) {
+      if (messageMentionsBot(message, botUserId)) {
+        if (message.raw.channel_type !== "im") {
+          const handler = config.onAppMention ?? onMessage;
+          if (handler !== undefined) dispatch = dispatchMessage("app_mention", message, handler);
+          else builtinDefault = dispatchMessage("app_mention", message, defaultOnMessage);
+        }
+      } else if (onMessage !== undefined) {
         dispatch = dispatchMessage("channel_message", message, onMessage);
       }
     }
@@ -233,7 +207,7 @@ export async function handleEventPost(input: {
       message.author?.isBot === false &&
       !isIgnoredSlackMessage({ appId, botUserId }, message) &&
       !isSlackCodeChannelOriginContext(message.raw) &&
-      (botUserId === undefined || !message.text.includes(`<@${botUserId}`))
+      !messageMentionsBot(message, botUserId)
     ) {
       const onAppMention = config.onAppMention;
       if (onAppMention !== undefined) {
@@ -275,6 +249,19 @@ function isDuplicateEvent(
   return false;
 }
 
+function isHandledMention(message: SlackMessage, handledEvents: Set<string>): boolean {
+  const key = slackMentionKey(message);
+  if (handledEvents.has(key)) {
+    log.debug("skipped a mention another event already delivered", {
+      channel: message.channelId,
+      ts: message.ts,
+    });
+    return true;
+  }
+  markEventHandled(key, handledEvents);
+  return false;
+}
+
 const SLACK_SYSTEM_USER_IDS: ReadonlySet<string> = new Set(["USLACK", "USLACKBOT"]);
 
 function isIgnoredSlackMessage(
@@ -294,7 +281,7 @@ function isIgnoredSlackMessage(
 
 function slackEditKind(edit: SlackMessageEdit, botUserId: string | undefined): SlackMessageKind {
   if (edit.message.raw.channel_type === "im") return "direct_message";
-  if (mentionsBot(edit.message.text, botUserId) || mentionsBot(edit.previousText, botUserId)) {
+  if (messageMentionsBot(edit.message, botUserId) || mentionsBot(edit.previousText, botUserId)) {
     return "app_mention";
   }
   return "channel_message";
@@ -315,19 +302,5 @@ export async function verifyInbound(
     if (error instanceof WebhookBodyTooLargeError) throw error;
     log.warn("slack inbound verification failed", { error });
     return null;
-  }
-}
-
-async function cancelledARunningTurn(
-  from: ChannelFrom<SlackChannelState>,
-  channelId: string,
-): Promise<boolean> {
-  try {
-    const delivery = await from(slackCodeChannelContinuationToken(channelId)).cancel();
-    const { outcome } = await delivery.result({ signal: AbortSignal.timeout(10_000) });
-    return outcome !== "ignored";
-  } catch (error) {
-    if (error instanceof SessionNotActiveError) return false;
-    throw error;
   }
 }

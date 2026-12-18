@@ -7,12 +7,13 @@ import type { HistoryMessageKind } from "#shared/history-message.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type {
   SessionHistoryAssistantPart,
   SessionHistoryMessage,
   SessionHistoryToolPart,
-} from "#internal/session-history.js";
+} from "#shared/session-history.js";
 
 export type FrameworkMessageKind = Exclude<HistoryMessageKind, "user">;
 
@@ -62,9 +63,6 @@ export function createImportedHistoryMessages(
   const lowered: HarnessModelMessage[] = [];
   for (const message of history) {
     if (message.role === "user") {
-      if (lowered.at(-1)?.role === "tool") {
-        lowered.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
-      }
       const content =
         message.text !== undefined
           ? message.text
@@ -176,15 +174,26 @@ export function createFrameworkUserMessage(
 }
 
 const TURN_ANCHOR_KEY = "eve.turn";
+export const MESSAGE_ORIGIN_KEY = "eve.origin";
+export const AUTHOR_KIND_KEY = "eve.kind";
 
-export function anchorToTurn<T extends UserModelMessage>(message: T, turnId: string): T {
-  return { ...message, metadata: { ...message.metadata, [TURN_ANCHOR_KEY]: turnId } };
+export function anchorToTurn<T extends HarnessModelMessage>(message: T, turnId: string): T {
+  const metadata = (message as { readonly metadata?: Record<string, unknown> }).metadata;
+  return { ...message, metadata: { ...metadata, [TURN_ANCHOR_KEY]: turnId } };
 }
 
 export function turnAnchorOf(message: HarnessModelMessage): string | undefined {
-  if (message.role !== "user") return undefined;
-  const turnId = message.metadata?.[TURN_ANCHOR_KEY];
+  const turnId = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    TURN_ANCHOR_KEY
+  ];
   return typeof turnId === "string" ? turnId : undefined;
+}
+
+export function messageOriginOf(message: HarnessModelMessage): "injected" | undefined {
+  const origin = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
+    MESSAGE_ORIGIN_KEY
+  ];
+  return origin === "injected" ? "injected" : undefined;
 }
 
 export function isUserMessageKind(value: unknown): value is UserMessageKind {
@@ -254,23 +263,23 @@ function intersectAllowedMediaTypes(
 ): readonly string[] | "*" {
   if (a === "*") return b;
   if (b === "*") return a;
+  const left = a.map(mediaTypeEssence);
+  const right = b.map(mediaTypeEssence);
   const matches = (pattern: string, candidate: string): boolean => {
-    const p = pattern.toLowerCase();
-    const c = candidate.toLowerCase();
-    if (p === "*/*" || p === c) return true;
-    return p.endsWith("/*") && c.startsWith(p.slice(0, -1));
+    if (pattern === "*/*" || pattern === candidate) return true;
+    return pattern.endsWith("/*") && candidate.startsWith(pattern.slice(0, -1));
   };
   const out = new Set<string>();
-  for (const item of a) {
-    if (b.some((other) => matches(other, item))) out.add(item);
+  for (const item of left) {
+    if (right.some((other) => matches(other, item))) out.add(item);
   }
-  for (const item of b) {
-    if (a.some((other) => matches(other, item))) out.add(item);
+  for (const item of right) {
+    if (left.some((other) => matches(other, item))) out.add(item);
   }
   return [...out];
 }
 
-function mergeUploadPolicies(
+export function mergeUploadPolicies(
   a: UploadPolicy | undefined,
   b: UploadPolicy | undefined,
 ): UploadPolicy | undefined {
@@ -374,10 +383,6 @@ export function normalizeMessage(content: MessageContent | undefined): MessageCo
 }
 
 export const TOOL_RESULT_BOUNDARY = "…";
-
-export function followsToolResults(messages: readonly ModelMessage[]): boolean {
-  return messages.findLast((message) => message.role !== "user")?.role === "tool";
-}
 
 export function normalizeModelMessages(messages: readonly ModelMessage[]): ModelMessage[] {
   return messages.flatMap((message) => {

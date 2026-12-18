@@ -1,6 +1,6 @@
 # eve Agent with Python
 
-This repository is a web chat for an eve agent with a Python backend. The agent lives in `agent/`, the Next.js app that serves the chat and the other pages lives in `apps/web/`, and the FastAPI backend lives in `apps/api/`. `vercel.ts` deploys all three as services of one Vercel project. Use Node.js 24, pnpm, and uv. The root `package.json` holds every JavaScript dependency, and `apps/web` has no `package.json` of its own. The backend's Python dependencies are in `apps/api/pyproject.toml` and `apps/api/uv.lock`.
+This repository is a web chat for an eve agent with a Python backend. The agent lives in `agent/`, the Next.js app that serves the chat and the other pages lives in `apps/web/`, and the FastAPI backend lives in `apps/api/`. `vercel.ts` deploys all three as services of one Vercel project. Use Node.js 26, pnpm, and uv. The root `package.json` holds every JavaScript dependency, and `apps/web` has no `package.json` of its own. The backend's Python dependencies are in `apps/api/pyproject.toml` and `apps/api/uv.lock`.
 
 These instructions are for agents maintaining the repository. The agent's behavior is defined in [agent/instructions.md](agent/instructions.md) and the tools under `agent/tools/`.
 

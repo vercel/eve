@@ -1,3 +1,4 @@
+import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
 import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
@@ -24,7 +25,7 @@ import type {
 } from "#tools/agent-models.js";
 import { builtinsLayer } from "./builtins.js";
 import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
-import { catalogLayerFor } from "./catalog.js";
+import { catalogLayerFor, standaloneCatalogLayer } from "./catalog.js";
 import { connectionsLayer } from "./connections.js";
 import {
   DynamicModelSelectionError,
@@ -39,7 +40,7 @@ import {
 } from "#definitions/harness/stack.js";
 import { instructionsLayer, workspaceLayer } from "./instructions.js";
 import { skillsLayer } from "./skills.js";
-import { authoredStaticToolsLayer, staticToolsLayer } from "./tools.js";
+import { staticToolsLayer } from "./tools.js";
 
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
@@ -87,6 +88,10 @@ const PARENT_MODEL_SLOT = {
 export const parentModelLayer: HarnessLayer = {
   ...PARENT_MODEL_SLOT,
   resolveModel: async (run, below) => {
+    if (run.where.model?.purpose === "compaction") {
+      const reference = run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model;
+      return reference !== undefined ? { reference } : await below();
+    }
     const reference = givenModel(run.container);
     if (reference === undefined) return await below();
     if (reference.sourceModelResolver !== true) return { reference };
@@ -176,7 +181,22 @@ export const staticModelLayer = (bundle: CompiledBundle): HarnessLayer | undefin
     : {
         id: "eve.model",
         label: "agent.ts#model",
-        resolveModel: () => ({ reference: bundle.turnAgent.model! }),
+        resolveModel: (run, below) =>
+          run.where.model?.purpose === "compaction"
+            ? below()
+            : { reference: bundle.turnAgent.model! },
+      };
+
+export const compactionModelLayer = (
+  reference: RuntimeModelReference | undefined,
+): HarnessLayer | undefined =>
+  reference === undefined
+    ? undefined
+    : {
+        id: "eve.model.compaction",
+        label: "agent.ts#compaction.model",
+        resolveModel: (run, below) =>
+          run.where.model?.purpose === "compaction" ? { reference } : below(),
       };
 
 export async function loadDynamicModelLayer(
@@ -243,9 +263,10 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
     files.dynamicSubagents.length > 0 ||
     files.scheduleTools.length > 0;
   return {
+    activeStages: harness.activeStages,
     layers: [
       parentModelLayer,
-      catalogLayerFor({ trackDynamicTools }),
+      harness.naked ? standaloneCatalogLayer : catalogLayerFor({ trackDynamicTools }),
       ...harness.layers,
       ...(!harness.naked ? [builtinsLayer] : []),
       approvalsLayer,
@@ -257,7 +278,7 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
       ...[...contents.tools].reverse(),
       ...[...files.memory].reverse(),
       ...[...files.dynamicSubagents].reverse(),
-      harness.naked ? authoredStaticToolsLayer : staticToolsLayer,
+      staticToolsLayer,
       ...[...contents.connections].reverse(),
       ...[...contents.instructions].reverse(),
       instructionsLayer,

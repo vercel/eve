@@ -8,6 +8,8 @@ import {
 } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
+import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
+import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
 
@@ -27,6 +29,7 @@ function channel(method: ChannelRouteMethod, urlPath: string): ChannelRouteDescr
 
 function makeTarget(
   input: {
+    readonly channels?: readonly unknown[];
     readonly connections?: readonly { connectionName: string; experimental_events?: true }[];
     readonly effective?: readonly ChannelRouteDescriptor[];
     readonly preflight?: readonly string[];
@@ -64,6 +67,7 @@ function makeTarget(
               ? [{ definition: { provider: { kind: "vercel" } }, kind: "schedules" }]
               : [],
         },
+        ...(input.channels !== undefined && { channels: input.channels }),
       },
     } as never,
   };
@@ -273,4 +277,61 @@ describe("createHostRouteTable", () => {
       });
     },
   );
+
+  it.each([
+    { mode: "development", vercel: false, world: "@workflow/world-postgres", served: false },
+    { mode: "production", vercel: false, world: "@workflow/world-local", served: false },
+    { mode: "production", vercel: false, world: "@workflow/world-postgres", served: true },
+    { mode: "production", vercel: true, world: "@workflow/world-postgres", served: false },
+  ] as const)(
+    "routes the Postgres world's backlog endpoints for $mode with world $world (vercel: $vercel): $served",
+    ({ mode, served, vercel, world }) => {
+      const routes = summarize(table({ ...makeTarget({ world }), mode, vercel }).routes);
+
+      expect(routes.includes(`workflow-backlog GET ${WORKFLOW_BACKLOG_PATH}/**`)).toBe(served);
+      expect(routes.at(-1)).toMatch(/^workflow /);
+    },
+  );
+
+  it("marks only CORS-free built-in GET/HEAD health routes for the fast path and preserves their channel name", () => {
+    const builtInHandler = markBuiltInHealthHandler(async () => new Response("ok"));
+    const customHandler = async () => new Response("custom");
+    const target = makeTarget({
+      channels: [
+        { handler: builtInHandler, method: "GET", urlPath: "/eve/v1/health" },
+        { handler: builtInHandler, method: "HEAD", urlPath: "/eve/v1/health" },
+        { handler: builtInHandler, method: "GET", urlPath: "/cors/health" },
+        { handler: customHandler, method: "GET", urlPath: "/custom/health" },
+      ],
+      effective: [
+        { ...channel("GET", "/eve/v1/health"), name: "ops-api" },
+        { ...channel("HEAD", "/eve/v1/health"), name: "ops-api" },
+        { ...channel("GET", "/cors/health"), cors: {}, name: "cors-eve" },
+        { ...channel("GET", "/custom/health"), name: "custom" },
+      ],
+    });
+
+    const table = createHostRouteTable({
+      ...target,
+      mode: "production",
+      scheduleRegistrations: [],
+      vercel: true,
+    });
+    const byRoute = new Map(
+      table.routes
+        .filter((route) => route.kind === "channel")
+        .map((route) => [`${route.method} ${route.path}`, route]),
+    );
+
+    expect(byRoute.get("GET /eve/v1/health")).toMatchObject({
+      builtInHealth: true,
+      channelName: "ops-api",
+    });
+    expect(byRoute.get("HEAD /eve/v1/health")).toMatchObject({
+      builtInHealth: true,
+      channelName: "ops-api",
+    });
+    expect(byRoute.get("GET /cors/health")).not.toHaveProperty("builtInHealth");
+    expect(byRoute.get("GET /custom/health")).not.toHaveProperty("builtInHealth");
+  });
 });

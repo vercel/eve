@@ -7,6 +7,8 @@ import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { sessions } from "#public/server/index.js";
 
 let failAnchorStreamWrites = false;
 let terminalEvents: string[] = [];
@@ -69,6 +71,16 @@ it("does not report an expired session as failed when its terminal stream close 
       await expect(run.returnValue).rejects.toThrow("Agent workflow failed");
       expect(failedStreamWrites).toBeGreaterThan(0);
       expect(terminalEvents).toEqual(["completed"]);
+
+      const signal = AbortSignal.timeout(2_000);
+      const followed: SessionStreamEvent[] = [];
+      for await (const event of sessions.attach(run.runId).stream({ signal })) {
+        followed.push(event);
+      }
+      expect(signal.aborted).toBe(false);
+      expect(followed.filter((event) => event.type === "session.ended")).toMatchObject([
+        { data: { outcome: "completed" } },
+      ]);
     } finally {
       await run.cancel().catch(() => undefined);
     }

@@ -32,7 +32,7 @@ import {
   type TaskTable,
 } from "#execution/tasks/table.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
-import { hasWorkflowAdmission } from "#execution/tasks/workflow-admission.js";
+import { hasWorkflowAdmission } from "#execution/core/background-tasks.js";
 import { captureAgentSessionContext } from "#execution/agent-sessions/context.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import {

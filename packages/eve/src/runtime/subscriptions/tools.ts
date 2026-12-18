@@ -5,7 +5,11 @@ import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { principalOf } from "#execution/session/principal.js";
-import { channelEventKey, channelSubscriptionId } from "#runtime/subscriptions/keys.js";
+import {
+  channelEventKey,
+  channelSubscriptionId,
+  resolutionKey,
+} from "#runtime/subscriptions/keys.js";
 import {
   heldByCaller,
   type ChannelSubscriptionSource,
@@ -14,12 +18,13 @@ import {
 } from "#runtime/subscriptions/state.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
-import type {
-  ChannelOnSubscribe,
-  ChannelSubscriptionsDefinition,
+import {
+  SCOPE_RESOLUTION,
+  type ChannelOnSubscribe,
+  type ChannelSubscriptionsDefinition,
 } from "#shared/channel-subscriptions.js";
 import { isObject } from "#shared/guards.js";
-import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { SEARCH_TOOL_NAME, STOP_SUBSCRIPTION_TOOL } from "#protocol/catalog-tools.js";
 import {
   checkEventInput,
   closestEventsHint,
@@ -36,8 +41,7 @@ import {
   MIN_TTL_MS,
 } from "#runtime/subscriptions/actions.js";
 
-export const SUBSCRIBE_TOOL = "eve__subscribe";
-export const STOP_SUBSCRIPTION_TOOL = "eve__subscription_stop";
+export { SUBSCRIBE_TOOL } from "#protocol/catalog-tools.js";
 
 export interface OfferedSubscription {
   readonly channelName: string;
@@ -190,7 +194,10 @@ export async function subscribeToChannel(
     });
     if (grant !== undefined) subscriptionInput = await checked(grant.input);
   }
-  const key = channelEventKey(event, subscriptionInput);
+  const bundle = requireCompiledBundle(sessionCtx);
+  const { agentId } = bundle.compiledArtifactsSource;
+  const key = channelEventKey(event, subscriptionInput, agentId);
+  const group = definition[SCOPE_RESOLUTION]?.group(subscriptionInput, "subscribe");
   const binding: SubscriptionBinding = {
     id: channelSubscriptionId({ channelName, key, sessionId, executionPrincipal }),
     source: {
@@ -198,6 +205,7 @@ export async function subscribeToChannel(
       name: channelName,
       event,
       key,
+      ...(group && { resolutionKey: resolutionKey(event, group, agentId) }),
       input: structuredClone(subscriptionInput),
       ttlMs: input.ttlMs,
     },
@@ -206,7 +214,7 @@ export async function subscribeToChannel(
     auth: structuredClone(auth),
     traceSeed: sessionCtx.get(SessionTraceSeedKey),
   };
-  const opened = await host.start(binding, requireCompiledBundle(sessionCtx), signal);
+  const opened = await host.start(binding, bundle, signal);
   return opened === undefined ? pending(binding) : active(binding, opened);
 }
 

@@ -82,7 +82,9 @@ export default customSkills({
 
 The resolver runs before every model call and tool call. Besides the session and conversation, it receives `ctx.turn`, the turn being run, and `ctx.session.parent` in a delegated session such as a subagent's, so it can pick scopes from state your app records per turn, such as which persona a turn speaks as.
 
-A scope's `key` says where its skills are stored and must be unique per owner. `label` is how the model and approval cards name who the skills are for. `shared` marks a scope many people use, which the default approval rule treats more carefully. `readOnly` lists and loads skills but refuses changes, and `loadPrefix` keeps the scope's load names apart from other scopes'.
+A scope's `key` says where its skills are stored and must be unique per owner. `label` is how the model and approval cards name who the skills are for. `shared` marks a scope many people use, which the default approval rule treats more carefully; non-shared scopes are also withheld from per-turn prompt and skill projection while another person's message steers the turn. `readOnly` lists and loads skills but refuses changes, and `loadPrefix` keeps the scope's load names apart from other scopes'.
+
+To project only a subset of a scope's live skills on a turn — for example, narrowing skills by persona, feature flag, or per-caller opt-in — pass `filter` on the scope. `filter` runs after the turn's skill snapshot is memoized, so mid-turn filter changes take effect immediately without reloading storage or pulling newly saved skills into the current turn, while lifecycle checks (name uniqueness, limits, `list`, and `read`) still see the scope's full catalog.
 
 ## Turn it on per session
 

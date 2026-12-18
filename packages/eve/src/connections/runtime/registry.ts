@@ -5,8 +5,9 @@ import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import type { McpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import type { McpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { OpenApiConnectionClient } from "#connections/runtime/openapi-client.js";
-import type { ConnectionClient } from "#shared/connection-types.js";
+import type { ConnectionClient, HeadersDefinition } from "#shared/connection-types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import { sha256Base64Url } from "#shared/sha256.js";
 
 export interface ConnectionClientSharing {
   readonly catalogCache?: McpToolCatalogCache;
@@ -17,6 +18,7 @@ export interface ConnectionClientSharing {
 export class ConnectionRegistryImpl implements ConnectionRegistry {
   #clients = new Map<string, ConnectionClient>();
   #connections: readonly ResolvedConnectionDefinition[];
+  #dynamicPoolKeys = new Map<string, string>();
   readonly #staticConnections: readonly ResolvedConnectionDefinition[];
   readonly #sharing: ConnectionClientSharing | undefined;
   readonly #pooled = new Set<McpConnectionClient>();
@@ -33,8 +35,10 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
 
   async replaceDynamicConnections(
     connectionsByResolver: ReadonlyMap<string, readonly ResolvedConnectionDefinition[]>,
+    dynamicVersions?: ReadonlyMap<string, string>,
   ): Promise<void> {
-    const next = this.#buildEffectiveConnections(connectionsByResolver);
+    const { connections: next, dynamicPoolKeys: nextDynamicPoolKeys } =
+      this.#buildEffectiveConnections(connectionsByResolver, dynamicVersions);
     const previousByName = new Map(
       this.#connections.map((connection) => [connection.connectionName, connection]),
     );
@@ -42,19 +46,38 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
     const staleClients: ConnectionClient[] = [];
 
     for (const [name, client] of this.#clients) {
-      if (previousByName.get(name) === nextByName.get(name)) continue;
+      const nextConnection = nextByName.get(name);
+      const previousKey = this.#dynamicPoolKeys.get(name);
+      const nextKey = nextDynamicPoolKeys.get(name);
+      if (previousByName.get(name) === nextConnection && previousKey === nextKey) continue;
+      if (
+        previousKey !== undefined &&
+        previousKey === nextKey &&
+        nextConnection !== undefined &&
+        client instanceof McpConnectionClient &&
+        client.canRefreshConnection
+      ) {
+        client.setConnection(nextConnection);
+        continue;
+      }
       this.#clients.delete(name);
       staleClients.push(client);
     }
 
     this.#connections = next;
+    this.#dynamicPoolKeys = nextDynamicPoolKeys;
     await Promise.allSettled(staleClients.map((client) => this.#returnClient(client, true)));
   }
 
   #buildEffectiveConnections(
     effectiveResolvers: ReadonlyMap<string, readonly ResolvedConnectionDefinition[]>,
-  ): readonly ResolvedConnectionDefinition[] {
+    dynamicVersions?: ReadonlyMap<string, string>,
+  ): {
+    readonly connections: readonly ResolvedConnectionDefinition[];
+    readonly dynamicPoolKeys: Map<string, string>;
+  } {
     const dynamicNames = new Map<string, string>();
+    const dynamicPoolKeys = new Map<string, string>();
     const connections = new Map(
       this.#staticConnections.map((connection) => [connection.connectionName, connection]),
     );
@@ -68,10 +91,16 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
         }
         dynamicNames.set(definition.connectionName, resolverSlug);
         connections.set(definition.connectionName, definition);
+        const poolKey = dynamicPoolKeyFor(
+          resolverSlug,
+          definition,
+          dynamicVersions?.get(definition.connectionName),
+        );
+        if (poolKey !== undefined) dynamicPoolKeys.set(definition.connectionName, poolKey);
       }
     }
     for (const name of dynamicNames.keys()) assertNoNestedConnection(name, connections.keys());
-    return [...connections.values()];
+    return { connections: [...connections.values()], dynamicPoolKeys };
   }
 
   getClient(connectionName: string): ConnectionClient {
@@ -122,11 +151,20 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
     if (sharing === undefined || this.#disposed) {
       return new McpConnectionClient(connection);
     }
-    if (!this.#staticConnections.includes(connection)) {
+    if (this.#staticConnections.includes(connection)) {
+      const client = sharing.pool.acquire(sharing.scope, connection, {
+        catalogCache: sharing.catalogCache,
+      });
+      this.#pooled.add(client);
+      return client;
+    }
+    const dynamicKey = this.#dynamicPoolKeys.get(connection.connectionName);
+    if (dynamicKey === undefined) {
       return new McpConnectionClient(connection, { catalogCache: sharing.catalogCache });
     }
     const client = sharing.pool.acquire(sharing.scope, connection, {
       catalogCache: sharing.catalogCache,
+      key: dynamicKey,
     });
     this.#pooled.add(client);
     return client;
@@ -139,6 +177,59 @@ export class ConnectionRegistryImpl implements ConnectionRegistry {
       await client.close();
     }
   }
+}
+
+function dynamicPoolKeyFor(
+  resolverSlug: string,
+  connection: ResolvedConnectionDefinition,
+  version: string | undefined,
+): string | undefined {
+  if (connection.protocol !== "mcp" || connection.experimental_events !== undefined) {
+    return undefined;
+  }
+  const authorization = connection.authorization;
+  const authSummary =
+    authorization === undefined
+      ? null
+      : typeof authorization === "function"
+        ? "resolver"
+        : {
+            connector: authorization.vercelConnect?.connector ?? null,
+            principalType: authorization.principalType,
+          };
+  const providedArgs = Object.keys(connection.toolCall?.providedArguments ?? {}).sort();
+  return sha256Base64Url(
+    JSON.stringify([
+      resolverSlug,
+      connection.connectionName,
+      connection.url,
+      connection.instanceId ?? null,
+      version ?? null,
+      authSummary,
+      staticHeadersSummary(connection.headers),
+      connection.forwardPrincipal === true,
+      connection.protocolVersionDiscovery ?? null,
+      providedArgs,
+    ]),
+  ).slice(0, 22);
+}
+
+function staticHeadersSummary(headers: Readonly<HeadersDefinition> | undefined): {
+  readonly dynamic: "fn" | readonly string[];
+  readonly static: readonly (readonly [string, string])[];
+} | null {
+  if (headers === undefined) return null;
+  if (typeof headers === "function") return { dynamic: "fn", static: [] };
+  const staticEntries: [string, string][] = [];
+  const dynamicNames: string[] = [];
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (typeof value === "string") staticEntries.push([lower, value]);
+    else dynamicNames.push(lower);
+  }
+  staticEntries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  dynamicNames.sort();
+  return { dynamic: dynamicNames, static: staticEntries };
 }
 
 function assertNoNestedConnection(dynamicName: string, connectionNames: Iterable<string>): void {

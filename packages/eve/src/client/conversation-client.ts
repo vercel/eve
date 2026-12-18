@@ -101,7 +101,9 @@ export class ConversationClient {
     const covered = this.#conversation.view.position;
     if (!this.#conversation.observe(event)) return false;
     const { next, position, endOfLine } = event.meta;
-    if (position.line < covered)
+    const trailing =
+      isProgressType(event.type) && position.line === covered - 1 && position.index > 0;
+    if (position.line < covered && !trailing)
       throw new TypeError(
         "Saved events overlap source lines already covered by the conversation. " +
           "Save the ordered events as eve read them, or read the session again from position 0.",

@@ -59,6 +59,22 @@ function fixture() {
     },
   };
 }
+function recoveryWrite(revision: string, expected: string | null, key = recoveryKey()) {
+  return {
+    key,
+    expected,
+    value: {
+      revision,
+      head: "a".repeat(40),
+      heads: ["a".repeat(40)],
+      seal: digest(["seal", revision]),
+      count: revision.length,
+    },
+  };
+}
+function recoveryKey(seed = "shared") {
+  return `recovery:${digest(["recovery", seed])}`;
+}
 
 test("Postgres requires explicit configuration; host environment cannot switch the default ledger", () => {
   const names = [
@@ -125,6 +141,112 @@ test("Blob saves active state and history together and reconciles a lost commit 
   assert.equal(await db.get("active"), null);
   assert.equal((await db.get<{ status: string }>("experiment:fixture"))!.status, "rejected");
 });
+test("Blob recovery pointers are fenced, reserved and scoped without side effects on rejection", async () => {
+  const { db, objects, time } = fixture();
+  const other = new BlobStore(objects, "other", 7, 90, db.now);
+  const key = recoveryKey();
+  const initial = recoveryWrite("rev-1", null, key);
+  const claim = (await db.acquire("root", 1000))!;
+  await db.save(claim.lease, experiment(), initial);
+  assert.deepEqual(await db.get(key), initial.value);
+  await assert.rejects(db.put(key, { revision: "unfenced" }), /fenced save/);
+  const beforeActive = structuredClone((await db.active())!.experiment);
+  const beforeHistory = structuredClone((await db.get("experiment:fixture"))!);
+  await assert.rejects(
+    db.save(
+      claim.lease,
+      { ...experiment(), status: "review" },
+      recoveryWrite("rev-2", "wrong", key),
+    ),
+    /recovery pointer changed/,
+  );
+  assert.deepEqual((await db.active())!.experiment, beforeActive);
+  assert.deepEqual(await db.get("experiment:fixture"), beforeHistory);
+  assert.deepEqual(await db.get(key), initial.value);
+  time(epoch + 1001);
+  await db.acquire("resumed");
+  await assert.rejects(
+    db.save(
+      claim.lease,
+      { ...experiment(), status: "review" },
+      recoveryWrite("rev-2", "rev-1", key),
+    ),
+    /lease/,
+  );
+  assert.deepEqual((await db.active())!.experiment, beforeActive);
+  assert.deepEqual(await db.get("experiment:fixture"), beforeHistory);
+  assert.deepEqual(await db.get(key), initial.value);
+  const otherClaim = (await other.acquire("other-root"))!;
+  await other.save(
+    otherClaim.lease,
+    { ...experiment(), status: "review" },
+    recoveryWrite("other-rev", null, key),
+  );
+  assert.equal((await db.get<{ revision: string }>(key))!.revision, "rev-1");
+  assert.equal((await other.get<{ revision: string }>(key))!.revision, "other-rev");
+  time(epoch + 90 * DAY);
+  assert.equal(await db.get(key), null);
+  const renewed = (await db.acquire("renewed"))!;
+  await assert.rejects(
+    db.save(renewed.lease, experiment(), recoveryWrite("rev-2", "rev-1", key)),
+    /recovery pointer changed/,
+  );
+  const fresh = recoveryWrite("fresh", null, key);
+  await db.save(renewed.lease, experiment(), fresh);
+  assert.deepEqual(await db.get(key), fresh.value);
+});
+
+test("same-revision Blob recovery races have exactly one winner", async () => {
+  const { db, objects } = fixture();
+  const key = recoveryKey("race");
+  const claim = (await db.acquire("root"))!;
+  await db.save(claim.lease, experiment(), recoveryWrite("rev-1", null, key));
+  const write = objects.write.bind(objects);
+  let waiting = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  objects.write = async (path, text, etag) => {
+    if (path.endsWith("control.json") && waiting < 2) {
+      waiting++;
+      if (waiting === 2) release();
+      await gate;
+    }
+    return write(path, text, etag);
+  };
+  const review = { ...experiment(), status: "review" as const, updatedAt: 2 };
+  const rejected = {
+    ...experiment(),
+    status: "rejected" as const,
+    updatedAt: 3,
+    reason: "same-revision race",
+  };
+  const results = await Promise.allSettled([
+    db.save(claim.lease, review, recoveryWrite("rev-2a", "rev-1", key)),
+    new BlobStore(objects, db.scope, 7, 90, db.now).save(
+      claim.lease,
+      rejected,
+      recoveryWrite("rev-2b", "rev-1", key),
+    ),
+  ]);
+  assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(results.filter((result) => result.status === "rejected").length, 1);
+  const loser = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+  assert.match(String(loser.reason), /recovery pointer changed/);
+  const savedRecovery = (await db.get<{ revision: string }>(key))!;
+  const active = (await db.active())!.experiment!;
+  const history = (await db.get<{ status: string }>("experiment:fixture"))!;
+  if (savedRecovery.revision === "rev-2a") {
+    assert.equal(active.status, "review");
+    assert.equal(history.status, "review");
+    return;
+  }
+  assert.equal(savedRecovery.revision, "rev-2b");
+  assert.equal(active.status, "rejected");
+  assert.equal(history.status, "rejected");
+});
+
 test("a provider retry returning conflict after a committed claim still returns its real lease", async () => {
   const { db, objects } = fixture();
   const write = objects.write.bind(objects);
@@ -546,4 +668,24 @@ test("Blob observations name single-observation objects from before batching", a
   assert.deepEqual(result.reasons, [
     "Turn telemetry could not read 1 of 2 stored objects: 1× single-observation object from before batching",
   ]);
+});
+
+test("weekly friction membership is scoped, retry-safe and paginated; concurrent readers seal one snapshot", async () => {
+  const { db, objects } = fixture();
+  const start = Math.floor(epoch / 1000);
+  const other = new BlobStore(objects, "another");
+  const marks = Array.from({ length: 49 }, (_, i) => `people.${i.toString(16).padStart(32, "0")}`);
+  await db.markFriction(start, marks);
+  await db.markFriction(start, marks.slice(0, 3));
+  await other.markFriction(start, ["gap"]);
+  await db.markFriction(start + 604800, ["gap"]);
+  assert.deepEqual(await db.frictionMarks(start, 100), marks);
+  assert.equal((await db.frictionMarks(start, 11)).length, 11);
+  const window = { from: start, to: start + 604800 };
+  const [one, two] = await Promise.all([
+    db.sealFriction({ window, status: "withheld" }),
+    db.sealFriction({ window, status: "ready", people: 25, top: [], unlinked: [], discovery: [] }),
+  ]);
+  assert.deepEqual(one, two);
+  assert.deepEqual(await db.get(`friction:${start}`), one);
 });

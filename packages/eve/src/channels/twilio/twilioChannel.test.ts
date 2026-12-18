@@ -47,7 +47,7 @@ async function post(compiled: unknown, request: Request) {
   );
   if (!route || !isHttpRouteDefinition(route)) throw new Error(`No POST route for ${pathname}.`);
   const send = vi.fn();
-  const waitUntil = vi.fn();
+  const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
   const response = await route.handler(request, {
     ...mockAgentRouteArgs(),
     attachSession: vi.fn() as never,
@@ -57,7 +57,7 @@ async function post(compiled: unknown, request: Request) {
     requestIp: null,
     waitUntil,
   });
-  return { response, waitUntil };
+  return { response, send, waitUntil };
 }
 
 describe("twilioChannel allowFrom", () => {
@@ -74,6 +74,35 @@ describe("twilioChannel allowFrom", () => {
 
     expect(response.status).toBe(403);
     expect(onVoice).not.toHaveBeenCalled();
+  });
+});
+
+describe("twilioChannel MMS", () => {
+  it("delivers a media-only message with an inbound status to the agent", async () => {
+    const mediaUrl = "https://api.twilio.com/media/photo.jpg";
+    const { response, send, waitUntil } = await post(
+      channel(),
+      signed("messages", {
+        Body: "",
+        From: ALICE,
+        MediaContentType0: "image/jpeg",
+        MediaUrl0: mediaUrl,
+        MessageSid: "MM1",
+        NumMedia: "1",
+        SmsStatus: "received",
+        To: AGENT,
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(waitUntil).toHaveBeenCalledOnce();
+    await waitUntil.mock.calls[0]?.[0];
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({
+        message: [{ data: new URL(mediaUrl), mediaType: "image/jpeg", type: "file" }],
+      }),
+    );
   });
 });
 

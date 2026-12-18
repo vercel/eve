@@ -13,7 +13,7 @@ import {
 } from "#context/keys.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { runStep } from "#execution/session/step-scope/run-step.js";
-import { deserializeContext, serializeContext } from "#context/serialize.js";
+import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { positionState } from "#testing/session-machine.js";
 import type { HarnessSession } from "#harness/types.js";
 

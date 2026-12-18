@@ -1,0 +1,33 @@
+schema_version = "1.4"
+
+[task]
+name = "loca-compaction/loca-canvas-list-test"
+version = "1.0.0"
+description = "LOCA-bench Canvas task at the 64K setting: from the course data of 36 Canvas courses, the student's submissions and the exemptions in his memory notes, list the unfinished quizzes and assignments that must still be done in quiz_info.csv and assignment_info.csv, sorted by deadline."
+authors = []
+keywords = ["loca-bench", "mcp", "compaction", "long-context", "canvas", "csv"]
+
+[metadata]
+suite = "loca-compaction"
+source_task = "canvas_list_test_s2l"
+context_setting = "64K"
+seed = 42
+
+[verifier]
+timeout_sec = 180.0
+
+[agent]
+timeout_sec = 1800.0
+
+[environment]
+network_mode = "public"
+build_timeout_sec = 900.0
+cpus = 1
+memory_mb = 2048
+storage_mb = 4096
+
+[[environment.mcp_servers]]
+name = "canvas"
+transport = "streamable-http"
+url = "http://loca:8001/mcp"
+args = []
