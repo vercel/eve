@@ -1,4 +1,5 @@
 import { gateway, generateSpeech } from "ai";
+import { issueTurn } from "../lib/issue-intake.ts";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
@@ -18,6 +19,7 @@ export default defineTool({
     "During a ui-demo recording, says one line out loud and captions it, just before the action it describes. Lines are short, first-person, and written to be heard: 'Opening the settings page'. Follow the ui-demo skill.",
   inputSchema: z.object({ line: z.string().trim().min(1).max(200) }),
   async execute({ line }, ctx) {
+    if (issueTurn(ctx.session)) return "Narration isn't available in issue sessions";
     const sandbox = await ctx.getSandbox();
     if (!sandbox) throw new Error("narrate needs the sandbox the recording runs in");
     let voice = "";
