@@ -34,6 +34,7 @@ import {
   type SlackViewResponse,
 } from "#channels/slack/slackChannel.js";
 import type { SlackMessage, SlackMessageEdit } from "#channels/slack/inbound.js";
+import { slackModelInput, type SlackModelInput } from "#channels/slack/model-context.js";
 
 const SIGNING_SECRET = "test-signing-secret";
 
@@ -2409,6 +2410,267 @@ describe("slackChannel Slackbot system notices", () => {
       2,
       "C01:1700000000.000700",
       expect.objectContaining({ idempotencyKey: "EvMultiSend:1" }),
+    );
+  });
+});
+
+describe("slackModelInput", () => {
+  const rootTs = "1700000000.000001";
+  const replyTs = "1700000000.000005";
+  const guidance = "This reply doesn't mention you. Answer only if it's meant for you.";
+  const earlier = [
+    { text: "Is the *api* deploy green?", thread_ts: rootTs, ts: rootTs, user: "U_ALICE" },
+    {
+      app_id: "A01",
+      bot_id: "B_AGENT",
+      text: "Yes, _all_ checks passed.",
+      thread_ts: rootTs,
+      ts: "1700000000.000002",
+      user: "U_BOT",
+    },
+    { text: "Thanks <@U_BOT>!", thread_ts: rootTs, ts: "1700000000.000003", user: "U_CAROL" },
+  ];
+  const earlierMessages = [
+    {
+      isMe: false,
+      text: "Is the *api* deploy green?",
+      threadTs: rootTs,
+      ts: rootTs,
+      user: "U_ALICE",
+    },
+    {
+      botId: "B_AGENT",
+      isMe: true,
+      text: "Yes, _all_ checks passed.",
+      threadTs: rootTs,
+      ts: "1700000000.000002",
+      user: "U_BOT",
+    },
+    {
+      isMe: false,
+      text: "Thanks <@U_BOT>!",
+      threadTs: rootTs,
+      ts: "1700000000.000003",
+      user: "U_CAROL",
+    },
+  ];
+  const replyText = "Bob, can you *roll back* `web`?";
+  const bob = { author: { userId: "U_BOB" }, channelId: "C01", teamId: "T01" };
+
+  function event(fields: Record<string, unknown>, eventId: string): Request {
+    return signed(
+      JSON.stringify({
+        api_app_id: "A01",
+        authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+        event: { channel: "C01", channel_type: "channel", ...fields },
+        event_id: eventId,
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+
+  function threadReply(): Request {
+    return event(
+      { text: replyText, thread_ts: rootTs, ts: replyTs, type: "message", user: "U_BOB" },
+      "EvReply",
+    );
+  }
+
+  function serveThread(profile?: Record<string, string>): void {
+    fetchMock.mockImplementation(async (request: string | URL | Request) => {
+      const url = String(request);
+      if (url.includes("conversations.replies"))
+        return Response.json({
+          messages: [
+            ...earlier,
+            { text: replyText, thread_ts: rootTs, ts: replyTs, user: "U_BOB" },
+          ],
+          ok: true,
+        });
+      if (url.includes("users.info")) return Response.json({ ok: true, user: { profile } });
+      if (url.includes("conversations.info"))
+        return Response.json({ channel: { is_private: false }, ok: true });
+      return Response.json({ ok: true, ts: "1700000001.000001" });
+    });
+  }
+
+  async function delivered(
+    config: SlackChannelConfig,
+    request: Request,
+    session: "existing" | "new",
+  ): Promise<SlackModelInput> {
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, ...config }),
+      request,
+      send,
+      () => Promise.resolve(session === "existing" ? { id: "s1" } : undefined),
+    );
+    expect(send).toHaveBeenCalledOnce();
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    if (!("message" in input) || typeof input.message !== "string")
+      throw new Error("Expected a text delivery.");
+    return {
+      message: input.message,
+      ...(input.history !== undefined && { history: input.history }),
+    };
+  }
+
+  it("matches a top-level mention", async () => {
+    const text = "<@U_BOT> Who owns the *deploy*?";
+    const input = await delivered(
+      { onAppMention: () => ({ auth: null }) },
+      event({ text, ts: rootTs, type: "app_mention", user: "U_BOB" }, "EvMention"),
+      "new",
+    );
+
+    expect(input).toEqual(
+      slackModelInput({
+        botUserId: "U_BOT",
+        isMentioned: true,
+        message: { ...bob, text, threadTs: rootTs, ts: rootTs },
+      }),
+    );
+    expect(input.message).toMatch(/^<slack_message>/u);
+  });
+
+  it("matches an unmentioned reply with guidance in a thread with a session", async () => {
+    serveThread();
+    const input = await delivered(
+      { onMessage: () => ({ auth: null, guidance }), threadContext: {} },
+      threadReply(),
+      "existing",
+    );
+
+    expect(input).toEqual(
+      slackModelInput({
+        botUserId: "U_BOT",
+        guidance,
+        isMentioned: false,
+        message: { ...bob, text: replyText, threadTs: rootTs, ts: replyTs },
+        thread: { messages: earlierMessages, startsSession: false },
+      }),
+    );
+    expect(input.message).toMatch(/^<slack_thread_context>/u);
+    expect(input.message).toContain("<guidance>");
+  });
+
+  it("matches a reply that starts the thread's session", async () => {
+    serveThread();
+    const input = await delivered(
+      { onMessage: () => ({ auth: null }), threadContext: {} },
+      threadReply(),
+      "new",
+    );
+
+    expect(input).toEqual(
+      slackModelInput({
+        botUserId: "U_BOT",
+        isMentioned: false,
+        message: { ...bob, text: replyText, threadTs: rootTs, ts: replyTs },
+        thread: { messages: earlierMessages, startsSession: true },
+      }),
+    );
+    expect(input.history?.map(({ role }) => role)).toEqual(["user", "assistant", "user"]);
+  });
+
+  it("matches the history a hook returns", async () => {
+    serveThread();
+    const history = [{ role: "user" as const, text: "Earlier question" }];
+    const input = await delivered(
+      { onMessage: () => ({ auth: null, history }), threadContext: {} },
+      threadReply(),
+      "new",
+    );
+
+    expect(input).toEqual(
+      slackModelInput({
+        botUserId: "U_BOT",
+        history,
+        isMentioned: false,
+        message: { ...bob, text: replyText, threadTs: rootTs, ts: replyTs },
+        thread: { messages: earlierMessages, startsSession: true },
+      }),
+    );
+  });
+
+  it("matches an edit with guidance", async () => {
+    const previous = { text: "Roll back *web*", thread_ts: rootTs, ts: replyTs, user: "U_BOB" };
+    const edited = { ...previous, edited: { ts: "1700000000.000009" }, text: replyText };
+    const input = await delivered(
+      { onMessageEdited: () => ({ auth: null, guidance }), threadContext: {} },
+      event(
+        {
+          message: edited,
+          previous_message: previous,
+          subtype: "message_changed",
+          ts: "1700000000.000009",
+          type: "message",
+        },
+        "EvEdit",
+      ),
+      "existing",
+    );
+
+    expect(input).toEqual(
+      slackModelInput({
+        botUserId: "U_BOT",
+        edit: { editedTs: "1700000000.000009", previousText: "Roll back *web*" },
+        guidance,
+        isMentioned: false,
+        message: { ...bob, text: replyText, threadTs: rootTs, ts: replyTs },
+      }),
+    );
+    expect(input.message).toMatch(/^<slack_message_edit>/u);
+  });
+
+  it("matches a mention from an author with profile fields", async () => {
+    serveThread({ display_name: "bob", email: "bob@example.com", real_name: "Bob Doe" });
+    const text = "<@U_BOT> Can you check?";
+    const input = await delivered(
+      {
+        messageContext: { users: { email: true } },
+        onAppMention: () => ({ auth: null }),
+        threadContext: {},
+      },
+      event(
+        { text, thread_ts: rootTs, ts: replyTs, type: "app_mention", user: "U_BOB" },
+        "EvAuthor",
+      ),
+      "existing",
+    );
+    const profile = { displayName: "bob", email: "bob@example.com", realName: "Bob Doe" };
+
+    expect(input).toEqual(
+      slackModelInput({
+        botUserId: "U_BOT",
+        isMentioned: true,
+        message: {
+          ...bob,
+          author: {
+            displayName: "bob",
+            email: "bob@example.com",
+            fullName: "Bob Doe",
+            userId: "U_BOB",
+          },
+          text,
+          threadTs: rootTs,
+          ts: replyTs,
+        },
+        thread: {
+          messages: earlierMessages,
+          startsSession: false,
+          users: new Map([
+            ["U_ALICE", profile],
+            ["U_BOT", profile],
+            ["U_CAROL", profile],
+          ]),
+        },
+      }),
+    );
+    expect(input.message).toContain(
+      "display_name: bob\nreal_name: Bob Doe\nemail: bob@example.com",
     );
   });
 });
