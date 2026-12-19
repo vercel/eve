@@ -2,20 +2,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { defineDynamic } from "#dynamic/definition.js";
-import { mockModel } from "#evals/mock-model.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
+import { ResponseSegment } from "#client/session-utils.js";
 import { type Channel, defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic } from "#dynamic/definition.js";
+import { createAgent } from "#embed/create-agent.js";
+import { mockModel } from "#evals/mock-model.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { defineTool } from "#tools/definition.js";
 
-const platformCall = () => new Promise((resolve) => setTimeout(resolve, 200));
+const platformCall = () => new Promise((resolve) => setTimeout(resolve, 30));
 
 const routes = [POST("/messages", async () => new Response(null, { status: 204 }))];
 
@@ -23,60 +22,72 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function nextTurn(reader: ReadableStreamDefaultReader<SessionStreamEvent>) {
+  const segment = new ResponseSegment();
+  const events: SessionStreamEvent[] = [];
+  for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    events.push(next.value);
+    if (segment.observe(next.value)) return events;
+  }
+  throw new Error("Session stream closed before turn settled.");
+}
+
 async function converse(input: {
   readonly name: string;
   readonly channel: Channel<any>;
   readonly hooks?: Readonly<Record<string, unknown>>;
   readonly tools?: Readonly<Record<string, unknown>>;
   readonly respond?: Parameters<typeof mockModel>[0];
-  readonly then?: readonly string[];
+  readonly followUps?: readonly string[];
 }): Promise<void> {
-  const app = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamic(() => ({
-          model: mockModel(input.respond ?? "Hi Alice."),
-          modelContextWindowTokens: 200_000,
-        })),
-        experimental: { workflow: { modelCallsPerStep: 4 } },
-      }),
-      limits: { sessionTimeoutMs: false },
-      name: input.name,
-    },
+  const agent = await createAgent({
+    appRoot: "/virtual/eve-memory-app",
     channels: { chat: input.channel },
+    defaultTools: false,
+    experimental: { workflow: { modelCallsPerStep: 4 } },
     ...(input.hooks !== undefined && { hooks: input.hooks }),
+    limits: { sessionTimeoutMs: false },
+    model: defineDynamic(() => ({
+      model: mockModel(input.respond ?? "Hi Alice."),
+      modelContextWindowTokens: 200_000,
+    })),
+    name: input.name,
+    sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     ...(input.tools !== undefined && { tools: input.tools }),
   });
-  await app.run(async () => {
+  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+  try {
     const token = `channel:chat:${input.name}`;
-    const run = await startInProcessTestSession({
+    const handle = await runtime.createSession({
+      adapter: { kind: "channel:chat", state: {} },
+      auth: null,
+      channelName: "chat",
+      continuationToken: token,
       input: { message: "Alice: hello" },
-      kind: "initial",
-      ownerDeploymentId: "dpl_inline",
-      serializedContext: buildSerializedContext({
-        channelKind: "channel:chat",
-        continuationToken: token,
-      }),
     });
-    const stream = captureTurnEvents(run);
+    const reader = handle.events.getReader();
     try {
-      await stream.nextTurn();
-      for (const message of input.then ?? []) {
-        await resumeRoutedHook(sessionInboxHookToken(token), {
-          delivery: createChannelDeliveryMetadata({
-            channelKind: "channel:chat",
-            channelName: "chat",
-          }),
-          kind: "send",
-          payload: { message },
+      await nextTurn(reader);
+      for (const message of input.followUps ?? []) {
+        await runtime.dispatchContinuation({
+          command: {
+            delivery: createChannelDeliveryMetadata({
+              channelKind: "channel:chat",
+              channelName: "chat",
+            }),
+            kind: "send",
+            payload: { message },
+          },
+          continuationToken: token,
         });
-        await stream.nextTurn();
+        await nextTurn(reader);
       }
     } finally {
-      stream.dispose();
-      await run.cancel().catch(() => {});
+      reader.releaseLock();
     }
-  });
+  } finally {
+    await runtime.dispose();
+  }
 }
 
 describe("channel event delivery", () => {
@@ -117,14 +128,12 @@ describe("channel event delivery", () => {
     await converse({
       name: "channel-wait-until",
       channel,
-      tools: {
-        lookup: lookup,
-      },
+      tools: { lookup },
       respond: ({ lastUserMessage, toolResults }) =>
         lastUserMessage === "Alice: hello" && toolResults.length === 0
           ? { toolCalls: [{ name: "lookup" }] }
           : "Sunny.",
-      then: ["Alice: thanks"],
+      followUps: ["Alice: thanks"],
     });
 
     expect(seen).toEqual([
@@ -138,7 +147,7 @@ describe("channel event delivery", () => {
       "model.started 3",
       "background 3",
     ]);
-  }, 60_000);
+  });
 
   it("drains a cancelled turn's waitUntil work before its checkpoint", async () => {
     const seen: string[] = [];
@@ -170,10 +179,8 @@ describe("channel event delivery", () => {
     await converse({
       name: "channel-wait-until-cancel",
       channel,
-      hooks: {
-        stop: stop,
-      },
-      then: ["Alice: never mind", "Alice: still there?"],
+      hooks: { stop },
+      followUps: ["Alice: never mind", "Alice: still there?"],
     });
 
     expect(seen).toEqual([
@@ -181,7 +188,7 @@ describe("channel event delivery", () => {
       "turn_1 started after [turn_0]",
       "turn_2 started after [turn_0, turn_1]",
     ]);
-  }, 60_000);
+  });
 
   it("logs a failed waitUntil promise without failing the turn", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -198,14 +205,14 @@ describe("channel event delivery", () => {
       },
     });
 
-    await converse({ name: "channel-wait-until-failure", channel, then: ["Alice: thanks"] });
+    await converse({ name: "channel-wait-until-failure", channel, followUps: ["Alice: thanks"] });
 
     expect(settled).toEqual(["completed", "completed"]);
     expect(errors).toHaveBeenCalledWith(
       expect.stringContaining("a channel event handler's waitUntil work failed"),
       expect.objectContaining({ eventType: "turn.started" }),
     );
-  }, 60_000);
+  });
 
   it("opens a fresh turn on the Workflow host when a channel deliver hook returns context-only on an idle session", async () => {
     const prompts: string[] = [];
@@ -232,11 +239,11 @@ describe("channel event delivery", () => {
         prompts.push(JSON.stringify(call));
         return prompts.length === 1 ? "Initial reply." : "Acknowledged deployment alert.";
       },
-      then: ["context-only-trigger"],
+      followUps: ["context-only-trigger"],
     });
 
     expect(settledTurns).toHaveLength(2);
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain("Background alert: deployment succeeded.");
-  }, 60_000);
+  });
 });
