@@ -1,6 +1,6 @@
 import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { ConnectionRegistryKey, SessionIdKey } from "#context/keys.js";
+import { ConnectionRegistryKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { catalogLayer } from "#compiler/stack/catalog.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
@@ -18,7 +18,7 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import { defineHarness, stagesOf, type Harness } from "#shared/harness-definition.js";
 
 export interface TestKernelConfig extends Omit<KernelConfig, "ctx" | "harness"> {
   readonly compactOnly?: boolean;
@@ -59,9 +59,15 @@ export function createTestKernel({
   const applyTools = (stack: HarnessStack) =>
     tools === undefined ? stack : withCompiledStaticTools(stack, tools);
   const run: StepFn = async (session, input) => {
+    const defaultSession = {
+      auth: { current: null, initiator: null },
+      sessionId: session.sessionId,
+      turn: { id: "turn_0", sequence: 0 },
+    };
     const ambient = ctx ?? contextStorage.getStore();
     if (ambient !== undefined) {
       if (!ambient.has(SessionIdKey)) ambient.set(SessionIdKey, session.sessionId);
+      if (!ambient.has(SessionKey)) ambient.set(SessionKey, defaultSession);
       if (!ambient.has(ConnectionRegistryKey)) {
         ambient.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
       }
@@ -77,6 +83,7 @@ export function createTestKernel({
     }
     const own = new ContextContainer();
     own.set(SessionIdKey, session.sessionId);
+    own.set(SessionKey, defaultSession);
     own.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
     const harness = applyTools(explicitStack ?? testHarness(agent, extraHarnesses));
     const folding = createKernel({
@@ -114,25 +121,31 @@ function testHarness(
     model: agent.model.id,
     reasoning: agent.reasoning,
   });
+  const layers: HarnessLayer[] = [
+    catalogLayer,
+    connectionsLayer,
+    ...stack.layers.map((layer): HarnessLayer => {
+      if (layer.id === "core.model") {
+        return {
+          ...layer,
+          resolveModel: (run, below) =>
+            run.where.model?.purpose === "compaction"
+              ? agent.compactionModel !== undefined
+                ? { reference: agent.compactionModel }
+                : below()
+              : { reference: agent.model },
+        };
+      }
+      return layer;
+    }),
+  ];
+  let activeStages = stack.activeStages;
+  for (const layer of layers) {
+    if (layer.definition !== undefined) activeStages |= stagesOf(layer.definition);
+  }
   return {
     ...stack,
-    layers: [
-      catalogLayer,
-      connectionsLayer,
-      ...stack.layers.map((layer): HarnessLayer => {
-        if (layer.id === "core.model") {
-          return {
-            ...layer,
-            resolveModel: (run, below) =>
-              run.where.model?.purpose === "compaction"
-                ? agent.compactionModel !== undefined
-                  ? { reference: agent.compactionModel }
-                  : below()
-                : { reference: agent.model },
-          };
-        }
-        return layer;
-      }),
-    ],
+    activeStages,
+    layers,
   };
 }

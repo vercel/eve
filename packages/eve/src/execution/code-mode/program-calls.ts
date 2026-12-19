@@ -13,9 +13,17 @@ export { collectProgramWorkflowCalls, type ProgramWorkflowCall };
 
 export type ProgramCallKind = "inline" | "workflow" | "agent" | "serve" | "program";
 
+const CORE_SUBAGENT_TOOL = Symbol.for("eve:core-subagent-tool");
+
 export function programCallKind(definition: HarnessToolDefinition): ProgramCallKind {
   if (definition.execute !== undefined) return "inline";
-  if (isAgentTool(definition) || isAgentModelsWorkflowId(definition.workflowId)) return "agent";
+  if (
+    isAgentTool(definition) ||
+    isAgentModelsWorkflowId(definition.workflowId) ||
+    Reflect.get(definition, CORE_SUBAGENT_TOOL) === true
+  ) {
+    return "agent";
+  }
   if (isWorkflowProgramTool(definition)) return "program";
   return entryPointOf(definition) === "serve" ? "serve" : "workflow";
 }

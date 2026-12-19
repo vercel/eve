@@ -553,17 +553,18 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const activeStep = createKernel(activeKernelConfig);
 
       const runBody = async (): Promise<void> => {
+        const activeContinuations = activeKernelConfig.continuations;
         const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
-          if (!input.continuations?.length) return from;
+          if (!activeContinuations?.length) return from;
           const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
           if (pending.length === 0) return from;
           return (
             await createKernel({
               ...activeKernelConfig,
               control: async (runtime, store) => {
-                for (const { callId, kind } of pending) {
-                  await input
-                    .continuations!.find((d) => d.kind === kind)
+                for (const { callId, kind } of [...pending].reverse()) {
+                  await activeContinuations
+                    .find((d) => d.kind === kind)
                     ?.cancel(runtime, store, callId);
                 }
                 return { outcome: { kind: "idle" }, session: store.session() };
@@ -573,7 +574,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         };
         const recovery =
           input.stop === undefined && (input.control === undefined || input.control === "compact")
-            ? await settleInterruptedCalls(ctx, session, publish, input.continuations)
+            ? await settleInterruptedCalls(ctx, session, publish, activeContinuations)
             : { exhausted: false, session };
         session = recovery.session;
         const endNow = async (

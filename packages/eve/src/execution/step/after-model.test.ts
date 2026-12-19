@@ -7,7 +7,8 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
+import { missingStructuredOutputNotice } from "#execution/core/structured-output-harness.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { eventsOf } from "#harness/publication.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
@@ -193,7 +194,9 @@ describe("handleStepResult missing outputSchema retries", () => {
     const initial = openTurnSession("turn_0");
     const first = await runProseStep(initial);
     expect(first.step.outcome.kind).toBe("continue");
-    expect(JSON.stringify(first.step.session.history)).toContain(FINAL_OUTPUT_MISSING);
+    expect(JSON.stringify(first.step.session.history)).toContain(
+      missingStructuredOutputNotice(REPLY_TOOL_NAME),
+    );
 
     const afterCompaction: HarnessSession = { ...first.step.session, history: [] };
     const second = await runProseStep(afterCompaction);

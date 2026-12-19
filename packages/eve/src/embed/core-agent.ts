@@ -55,7 +55,7 @@ function coreAgentApprovalLayer(approval: ApprovalPolicy): HarnessLayer {
           { ...entry, definition: wrapped.get(toolName) ?? entry.definition },
         ]),
       );
-      return { ...lower, agentApproval: approval, entries };
+      return { ...lower, agentApproval: approval, catalog: undefined, entries };
     },
   };
 }

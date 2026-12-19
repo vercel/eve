@@ -4,7 +4,6 @@ import { decideAfterModel, type AfterModelDecisionInput } from "#kernel/after-mo
 
 function base(overrides: Partial<AfterModelDecisionInput> = {}): AfterModelDecisionInput {
   return {
-    calledFinalOutput: false,
     endsTurn: false,
     hasQueuedTurnInput: false,
     lastResponseRoleIsTool: false,
@@ -19,16 +18,13 @@ describe("decideAfterModel", () => {
     expect(decideAfterModel(base({ lastResponseRoleIsTool: true }))).toEqual({ kind: "continue" });
     expect(decideAfterModel(base({ hasQueuedTurnInput: true }))).toEqual({ kind: "continue" });
     expect(decideAfterModel(base({ endsTurn: true, lastResponseRoleIsTool: true }))).toEqual({
-      deliverFinalOutput: false,
       kind: "settle_turn",
     });
   });
 
-  it("keeps looping past premature final output while background tasks are still working", () => {
+  it("holds for working background tasks when not continuing", () => {
     expect(
-      decideAfterModel(
-        base({ calledFinalOutput: true, lastResponseRoleIsTool: true, workingTaskIds: ["task-1"] }),
-      ),
+      decideAfterModel(base({ lastResponseRoleIsTool: true, workingTaskIds: ["task-1"] })),
     ).toEqual({ kind: "continue" });
     expect(decideAfterModel(base({ workingTaskIds: ["task-1", "task-2"] }))).toEqual({
       kind: "hold_tasks",
@@ -36,13 +32,8 @@ describe("decideAfterModel", () => {
     });
   });
 
-  it("settles the turn and records whether final output is delivered", () => {
+  it("settles the turn when idle", () => {
     expect(decideAfterModel(base())).toEqual({
-      deliverFinalOutput: false,
-      kind: "settle_turn",
-    });
-    expect(decideAfterModel(base({ calledFinalOutput: true }))).toEqual({
-      deliverFinalOutput: true,
       kind: "settle_turn",
     });
   });

@@ -1,3 +1,5 @@
+import { withStackCodeModeContinuation } from "#execution/code-mode/continuation-driver.js";
+import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
 import {
   isFrameworkTool,
   isInteractionOnly,
@@ -164,6 +166,9 @@ function createRegisteredHarnessToolDefinition(input: {
     rootOnly: input.rootOnly,
     toModelOutput: def.toModelOutput,
     ...(def.workflowProgram !== undefined && { workflowProgram: def.workflowProgram }),
+    ...(def.workflowProgram?.tools === true && {
+      [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation,
+    }),
   };
   return definition;
 }
