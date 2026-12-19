@@ -881,10 +881,10 @@ describe("McpToolCatalogCache", () => {
       expect(serializeContext(stepA1.ctx)["eve.mcpToolCatalogAgentScope"]).toBeUndefined();
     } finally {
       await Promise.all([
-        stepA1.scope.dispose(),
-        stepA2.scope.dispose(),
-        stepB.scope.dispose(),
-        stepAOther.scope.dispose(),
+        stepA1.scope.dispose?.(),
+        stepA2.scope.dispose?.(),
+        stepB.scope.dispose?.(),
+        stepAOther.scope.dispose?.(),
         lifecycle1.close(),
         lifecycle2.close(),
       ]);

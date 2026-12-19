@@ -1,4 +1,4 @@
-import { coreHost, mergeCoreHost, NOOP_ATTACHMENTS } from "#context/core-host.js";
+import { mergeCoreHost, NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { createRuntimeAttachmentStager } from "./attachments.js";
 import { memory } from "./fenced-strategy.js";
 import {
@@ -31,8 +31,7 @@ export function createRuntimeWithInit(
   }
   const strategy = getSessionStrategyInternals(options.sessions ?? memory());
   let backend!: RuntimeBackend;
-  const baseAttachments =
-    extras.hostPorts?.host?.attachments ?? coreHost().host?.attachments ?? NOOP_ATTACHMENTS;
+  const baseAttachments = extras.hostPorts?.host?.attachments ?? NOOP_ATTACHMENTS;
   const hostPorts = mergeCoreHost(extras.hostPorts ?? {}, {
     host: {
       attachments: createRuntimeAttachmentStager(baseAttachments, () => backend?.blobs),

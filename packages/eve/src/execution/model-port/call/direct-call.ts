@@ -171,6 +171,7 @@ export async function createDirectModelCaller(
           active,
           config.runtimeIdentity,
           turnReference.gatewayAgentTag,
+          runtime.hostPorts.provider.gateway,
         );
         const attemptNumber = attemptIndex++;
         const activeSnapshot = modelSnapshotOf(
@@ -277,6 +278,7 @@ export async function createDirectModelCaller(
               active.model,
               active.profile,
               runtime.instrumentation?.gatewayTraceContextHeaders,
+              runtime.hostPorts.provider.gateway,
             ),
             onError: () => {},
             onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
@@ -309,7 +311,11 @@ export async function createDirectModelCaller(
           }),
         };
       },
-      { abortSignal: config.abortSignal, renew: () => activeRenew },
+      {
+        abortSignal: config.abortSignal,
+        modelErrors: runtime.hostPorts.provider.modelErrors,
+        renew: () => activeRenew,
+      },
     );
 
     return runCallStage<DirectModelResult, AttemptModelTarget>(

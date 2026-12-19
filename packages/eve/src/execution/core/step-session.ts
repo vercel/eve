@@ -14,7 +14,7 @@ import {
   isDynamicModelSelectionError,
   type StepSource,
 } from "#definitions/harness/stack.js";
-import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
+import { CoreHostKey, resolveCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
@@ -136,6 +136,9 @@ export function createStepRuntimeAndStore(input: {
     publish: input.publish,
   };
 
+  const hostPorts = resolveCoreHost(input.config.hostPorts ?? {});
+  if (ctx !== undefined) ctx.setVirtualContext(CoreHostKey, hostPorts);
+
   const runtime: StepRuntime = {
     config: input.config,
     consumeDeferCallerSteeredClear: input.consumeDeferCallerSteeredClear ?? (() => false),
@@ -144,10 +147,7 @@ export function createStepRuntimeAndStore(input: {
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
     finalReplyOnly: hasDelegatedCaller || ctx?.get(ScheduleIdKey) !== undefined,
     hasDelegatedCaller,
-    hostPorts:
-      input.config.hostPorts === undefined
-        ? resolvedCoreHost()
-        : resolveCoreHost(input.config.hostPorts),
+    hostPorts,
     instrumentation: input.instrumentation,
     isFrameworkTool: input.isFrameworkTool,
     setFrameworkTools: input.setFrameworkTools,

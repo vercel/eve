@@ -4,7 +4,7 @@ import {
   stageHistoryAttachments,
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
-import { registerCoreHost } from "#context/core-host.js";
+import { CORE_HOST_REALM, registerCoreHost } from "#context/core-host.js";
 import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { eveGatewayModelPort } from "#internal/gateway-model.js";
 import {
@@ -36,7 +36,6 @@ import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 
-const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
 const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () => ({
   done: false,
 }));
@@ -60,14 +59,10 @@ export function ensureEveCoreHostRegistered(): void {
     ...createEveAuthPorts(),
     host: {
       attachments: {
-        bindSandboxAbortSignal,
-        forwardSessionFastPaths,
         hydrateSandboxAttachments,
-        isSandboxFrameworkTool,
         stageAttachmentsToSandbox,
         stageHistoryAttachments,
         stageToolResultMedia,
-        wrapSandboxLifecycle: withRuntimeSandboxLifecycle,
       },
       inspectTaskPromotion: (value) => {
         if (!isTaskPromotion(value)) return undefined;
@@ -78,6 +73,12 @@ export function ensureEveCoreHostRegistered(): void {
           ...(value.preview !== undefined && { preview: value.preview }),
           workflowId: value.workflowId,
         };
+      },
+      sandbox: {
+        bindSandboxAbortSignal,
+        forwardSessionFastPaths,
+        isSandboxFrameworkTool,
+        wrapSandboxLifecycle: withRuntimeSandboxLifecycle,
       },
     },
     provider: {
