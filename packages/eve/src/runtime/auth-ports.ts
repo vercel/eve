@@ -29,8 +29,10 @@ export interface EveAuthPortsOptions {
 }
 
 export interface EveAuthPorts {
-  readonly authorization: AuthorizationPort;
-  readonly modelCredentials: ModelCredentialsPort;
+  readonly auth: {
+    readonly authorization: AuthorizationPort;
+    readonly modelCredentials: ModelCredentialsPort;
+  };
 }
 
 export function dropClosedSignInResults(ctx: ContextContainer): void {
@@ -107,38 +109,40 @@ export function createEveAuthPorts(options: EveAuthPortsOptions = {}): EveAuthPo
   const baseUrl = options.callbackBaseUrl?.trim().replace(/\/+$/, "");
   const configuredBaseUrl = baseUrl && baseUrl.length > 0 ? baseUrl : undefined;
   return {
-    authorization: {
-      buildApprovalResponseAuth,
-      consumeCallbacks(step) {
-        if (configuredBaseUrl !== undefined && step.ctx.get(CallbackBaseUrlKey) === undefined) {
-          step.ctx.set(CallbackBaseUrlKey, configuredBaseUrl);
-        }
-        return consumeAuthorizationCallbacks(step);
-      },
-      createToolAuth({ responder, scope }) {
-        const auth = createAuthorizationContext({ scope });
-        return {
-          ...(responder !== undefined && {
-            approval: {
-              responder: {
-                ...responder,
-                getToken: (provider, opts) => auth.getResponderToken(responder, provider, opts),
+    auth: {
+      authorization: {
+        buildApprovalResponseAuth,
+        consumeCallbacks(step) {
+          if (configuredBaseUrl !== undefined && step.ctx.get(CallbackBaseUrlKey) === undefined) {
+            step.ctx.set(CallbackBaseUrlKey, configuredBaseUrl);
+          }
+          return consumeAuthorizationCallbacks(step);
+        },
+        createToolAuth({ responder, scope }) {
+          const auth = createAuthorizationContext({ scope });
+          return {
+            ...(responder !== undefined && {
+              approval: {
+                responder: {
+                  ...responder,
+                  getToken: (provider, opts) => auth.getResponderToken(responder, provider, opts),
+                },
               },
-            },
-          }),
-          getToken: auth.getToken,
-          requireAuth: auth.requireAuth,
-          run: auth.run,
-        };
+            }),
+            getToken: auth.getToken,
+            requireAuth: auth.requireAuth,
+            run: auth.run,
+          };
+        },
+        handleAuthorizationError,
+        settleEndingSignIns,
+        stepSignInWaiter,
       },
-      handleAuthorizationError,
-      settleEndingSignIns,
-      stepSignInWaiter,
-    },
-    modelCredentials: {
-      credentialedModel: (resolved) => credentialedModel(resolved as never),
-      credentialFailureMessage,
-      prepareModelSignIn,
+      modelCredentials: {
+        credentialedModel: (resolved) => credentialedModel(resolved as never),
+        credentialFailureMessage,
+        prepareModelSignIn,
+      },
     },
   };
 }

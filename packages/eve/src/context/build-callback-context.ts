@@ -77,7 +77,7 @@ export function sandboxOf(ctx: Pick<ContextReader, "get">): SessionContext["getS
         await access.delete(options);
       };
       const stop = async () => await access.stop();
-      const wrap = resolvedCoreHost().attachments.wrapSandboxLifecycle;
+      const wrap = resolvedCoreHost().host.attachments.wrapSandboxLifecycle;
       return wrap !== undefined
         ? wrap(sandbox, deleteSandbox, stop)
         : wrapSandboxFallback(sandbox, deleteSandbox, stop);

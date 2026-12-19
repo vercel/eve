@@ -153,7 +153,7 @@ function coreRejection(signals: ErrorSignals): UpstreamRejectionSummary | null {
 }
 
 const gwOf = (signals: ErrorSignals, known: SemanticErrorSummary | null) =>
-  coreHost().modelErrors?.describeGatewayFailure?.(signals, known);
+  coreHost().provider?.modelErrors?.describeGatewayFailure?.(signals, known);
 
 export function describeModelCallError(error: unknown): {
   readonly message: string;

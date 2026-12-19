@@ -1,5 +1,6 @@
 import { connectionToolName } from "#shared/connection-ownership.js";
 import type { AlsContext } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import type { OfferedCatalogTools } from "#context/keys.js";
 import type { ToolEntry } from "#definitions/harness/stack.js";
 import type { Route, RouteMiss } from "./step-catalog.js";
@@ -26,7 +27,6 @@ import type { DynamicToolEntry, ToolContext } from "#tools/definition.js";
 import { defineJsonSchema, toInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 
 import {
-  createSearchTool,
   searchCatalog,
   searchDescription,
   SEARCH_INPUT_SCHEMA,
@@ -65,30 +65,29 @@ export function programInputIssue(
 export async function programSearch(
   callable: CoreCallable,
   input: unknown,
-  ctx?: AlsContext,
+  ctx?: ContextReader,
   excludedTools?: readonly string[],
 ): Promise<SearchOutput> {
   const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
-  const tool = createSearchTool({
-    connections: callable.connections,
-    deferred: [...callable.deferred.values()],
-    describe: callable.describe,
-    reach: {
-      connections: callable.connections.length > 0,
-      skills: skills.length > 0,
-      subscriptions: false,
-      tools: callable.connections.length > 0 || callable.deferred.size > 0,
+  return await searchCatalog(
+    {
+      connections: callable.connections,
+      deferred: [...callable.deferred.values()],
+      describe: callable.describe,
+      reach: {
+        connections: callable.connections.length > 0,
+        skills: skills.length > 0,
+        subscriptions: false,
+        tools: callable.connections.length > 0 || callable.deferred.size > 0,
+      },
+      registry: callable.registry,
+      skills,
+      subscriptions: { channels: [], connections: [] },
     },
-    registry: callable.registry,
-    skills,
-    subscriptions: { channels: [], connections: [] },
-  });
-  return (await tool.execute!(input ?? {}, {
+    (input ?? {}) as { readonly limit?: number; readonly query?: string },
     ctx,
     excludedTools,
-    messages: [],
-    toolCallId: "",
-  })) as SearchOutput;
+  );
 }
 
 export function catalogReach(callable: Callable): OfferedCatalogTools {
@@ -176,6 +175,7 @@ export function dynamicCallRoute(): Route {
       required: ["name"],
       additionalProperties: false,
     },
+    prewarmTargetField: "name",
     target: (input, { callable }) => {
       const name = targetName(input);
       if (name === undefined) return miss(`Name the tool to call.`);

@@ -1,63 +1,49 @@
 import { randomBytes } from "node:crypto";
 
-import { asSchema } from "ai";
-
-import { isMcpContentBlockList } from "#connections/runtime/tool-result.js";
-import {
-  programEntry,
-  programInputIssue,
-  programSearch,
-} from "#execution/catalog/catalog-tools.js";
-import { connectionToolOutputSchema } from "#execution/catalog/connection-entry.js";
+import { previewProgramSearch } from "#execution/code-mode/admission.js";
 import {
   PROGRAM_MAX_CALLS,
   PROGRAM_MAX_INLINE_CALLS,
   PROGRAM_TIMEOUT_MS,
 } from "#execution/code-mode/limits.js";
-import { programCallKind, splitProgramAgentInput } from "#execution/code-mode/program-calls.js";
 import {
   programFailure,
   programResult,
   truncateProgramModelOutput,
 } from "#execution/code-mode/result.js";
 import { ProgramCallError, runProgramSandbox } from "#execution/code-mode/sandbox.js";
-import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
+import {
+  liveRegistrationFields,
+  withRegistration,
+  type DurableCancelProjection,
+  type DurableCancelView,
+  type DurableRegistration,
+} from "#execution/core/tool-registration.js";
+import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
 import {
   DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
   parseWorkflowProgramOptions,
 } from "#execution/dynamic-workflow/schema.js";
-import { toJsonValue } from "#harness/call-facts.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { MAX_NOTED_CALLS, truncateNotedInput } from "#harness/interrupted-attempt.js";
-import { isRunnableTool } from "#harness/tools.js";
 import {
-  attachDurableToolHooks,
-  BUILTIN_DURABLE_BODY,
-  BUILTIN_DURABLE_ON_STEER,
-  BUILTIN_DURABLE_TOOL,
-  defineDurableTool,
   DurableBatchTimeoutError,
   DurableJournalLimitError,
-  DurableToolOutputError,
-  readDurableCursor,
-  saveDurableCursor,
-  tryInlineDurableSearch,
   withStackDurableBatchContinuation,
   type DurableToolBody,
-  type DurableToolCallHooks,
   type DurableToolOutcome,
   type DurableToolRequest,
+  type InternalDurableToolRequest,
 } from "#execution/durable/index.js";
+import { toJsonValue } from "#harness/call-facts.js";
+import { MAX_NOTED_CALLS, truncateNotedInput } from "#harness/interrupted-attempt.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { StepCatalog } from "#shared/step-catalog.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { frameworkTool } from "#tools/provided/framework-tool.js";
-import { defineJsonSchema, toModelSchema, toOutputSchema } from "#tools/schema.js";
-import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 export const PROGRAM_STEERED_MESSAGE = "Stopped early because a new message arrived.";
 
@@ -202,105 +188,21 @@ function formatProgramOutcome(
   };
 }
 
-async function resolveProgramOutputSchema(
-  catalog: StepCatalog,
-  name: string,
-  directSchema: HarnessToolDefinition["outputSchema"],
-  output: JsonValue,
-): Promise<HarnessToolDefinition["outputSchema"]> {
-  if (directSchema !== undefined) return directSchema;
-  if (catalog.callable.registry === undefined) return undefined;
-  const remote = await connectionToolOutputSchema(
-    catalog.callable.registry,
-    catalog.callable.connections,
-    name,
-  );
-  if (remote === undefined) return undefined;
-  if (
-    remote.protocol === "openapi" &&
-    (!isObject(output) ||
-      typeof output.status !== "number" ||
-      output.status < 200 ||
-      output.status >= 300 ||
-      output.status === 204 ||
-      output.status === 205)
-  ) {
-    return undefined;
+function codeModeOnCancel({ batches, cursor }: DurableCancelView): DurableCancelProjection {
+  const saved = readCodeModeCursor(cursor);
+  const counts: Record<string, number> = saved === undefined ? {} : { ...saved.counts };
+  const unfinished: ProgramUnfinishedCall[] =
+    saved === undefined ? [] : saved.unfinished.map((item) => ({ ...item }));
+  for (const batch of batches) {
+    for (const call of batch.calls) {
+      recordCallOutcome(counts, unfinished, call.name, call.input, call.outcome);
+    }
   }
-  if (remote.protocol === "mcp" && isMcpContentBlockList(output)) {
-    return undefined;
-  }
-  return toOutputSchema(remote.schema);
+  return {
+    isError: true,
+    output: formatProgramOutcome({ error: PROGRAM_STEERED_MESSAGE }, counts, unfinished),
+  };
 }
-
-const CODE_MODE_HOOKS: DurableToolCallHooks = {
-  checkEntry(catalog, name, input) {
-    const resolved = programEntry(catalog.callable, name);
-    if ("issue" in resolved) return { issue: resolved.issue };
-    const kind = programCallKind(resolved.entry);
-    const split = kind === "agent" ? splitProgramAgentInput(name, input) : { input };
-    if ("issue" in split) return { issue: split.issue };
-    return {
-      entry: resolved.entry,
-      input: split.input,
-      isAgent: kind === "agent",
-      ...("outputSchema" in split &&
-        split.outputSchema !== undefined && { outputSchema: split.outputSchema }),
-    };
-  },
-  formatInputIssue(catalog, entry, message) {
-    return programInputIssue(catalog.callable, entry, message);
-  },
-  onCancel({ batches, cursor }) {
-    const saved = readCodeModeCursor(cursor);
-    const counts: Record<string, number> = saved === undefined ? {} : { ...saved.counts };
-    const unfinished: ProgramUnfinishedCall[] =
-      saved === undefined ? [] : saved.unfinished.map((item) => ({ ...item }));
-    for (const batch of batches) {
-      for (const call of batch.calls) {
-        recordCallOutcome(counts, unfinished, call.name, call.input, call.outcome);
-      }
-    }
-    return {
-      isError: true,
-      output: formatProgramOutcome({ error: PROGRAM_STEERED_MESSAGE }, counts, unfinished),
-    };
-  },
-  async search(catalog, input, ctx) {
-    return toJsonValue(await programSearch(catalog.callable, input, ctx));
-  },
-  async tryInlineSearch(catalog, excluded, input, ctx) {
-    if (excluded.has(SEARCH_TOOL_NAME)) {
-      throw new ProgramCallError(`"${SEARCH_TOOL_NAME}" is not available in this call.`);
-    }
-    const searchEntry = catalog.get(SEARCH_TOOL_NAME);
-    if (
-      searchEntry !== undefined &&
-      searchEntry.approval !== undefined &&
-      isRunnableTool(searchEntry)
-    ) {
-      return undefined;
-    }
-    try {
-      return toJsonValue(await programSearch(catalog.callable, input, ctx));
-    } catch (error) {
-      throw new ProgramCallError(toErrorMessage(error));
-    }
-  },
-  async validateOutput(catalog, name, entry, value) {
-    const outputSchema = await resolveProgramOutputSchema(
-      catalog,
-      name,
-      entry?.outputSchema,
-      value,
-    );
-    if (outputSchema === undefined) return undefined;
-    const schema = asSchema(toModelSchema(outputSchema, "output"));
-    const checked = await schema.validate?.(value);
-    if (checked === undefined || checked.success) return undefined;
-    return `InvalidToolOutput: "${name}" returned a value that doesn't match its output schema: ${toErrorMessage(checked.error)}`;
-  },
-};
 
 const codeModeBodies = new Map<number, DurableToolBody<CodeModeToolInput>>();
 
@@ -310,7 +212,7 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
   const body: DurableToolBody<CodeModeToolInput> = async (input, ctx) => {
     const code = isObject(input) && typeof input.js === "string" ? input.js : "";
     const signingKey = await ctx.step("key", () => randomBytes(32).toString("base64url"));
-    const savedCursor = readCodeModeCursor(readDurableCursor(ctx));
+    const savedCursor = readCodeModeCursor(ctx.cursor.read());
     const counts: Record<string, number> =
       savedCursor === undefined ? {} : { ...savedCursor.counts };
     const unfinished: ProgramUnfinishedCall[] =
@@ -324,8 +226,8 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
     let previousBatchId: string | undefined;
 
     const isSteered = () => ctx.steeringSignal?.aborted === true;
-    const programError = (error: string, logs?: readonly string[]) =>
-      new DurableToolOutputError(
+    const failProgram = (error: string, logs?: readonly string[]): never =>
+      ctx.fail(
         formatProgramOutcome({ error, ...(logs !== undefined && { logs }) }, counts, unfinished),
         error,
       );
@@ -386,7 +288,7 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
               if (request.index > PROGRAM_MAX_CALLS) {
                 throw new ProgramCallError(callLimitMessage("search"));
               }
-              const fast = await tryInlineDurableSearch(ctx, searchInput);
+              const fast = await previewProgramSearch(ctx.toolDirectory, searchInput);
               if (fast !== undefined) return fast;
               pendingByIndex.set(request.index, {
                 id: String(request.index),
@@ -426,9 +328,9 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
     try {
       let remainingTimeoutMs = PROGRAM_TIMEOUT_MS;
       for (let round = savedCursor?.round ?? 0; ; round += 1) {
-        if (isSteered()) throw programError(PROGRAM_STEERED_MESSAGE);
+        if (isSteered()) failProgram(PROGRAM_STEERED_MESSAGE);
         if (remainingTimeoutMs <= 0) {
-          throw programError(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
+          failProgram(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
         }
         const roundStart = Date.now();
         let vm: InterruptedVmStep;
@@ -445,7 +347,7 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
               unfinished,
             );
           }
-          if (stepResult.status === "failed") throw programError(stepResult.error, stepResult.logs);
+          if (stepResult.status === "failed") return failProgram(stepResult.error, stepResult.logs);
           vm = stepResult;
           const nextCursor: CodeModeCursor = {
             counts: { ...counts },
@@ -453,22 +355,22 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
             unfinished: unfinished.map((item) => ({ ...item })),
             vm,
           };
-          await saveDurableCursor(ctx, nextCursor, {
+          await ctx.cursor.save(nextCursor, {
             ...(previousBatchId !== undefined && { compactBatchesBefore: [previousBatchId] }),
           });
         }
-        if (isSteered()) throw programError(PROGRAM_STEERED_MESSAGE);
+        if (isSteered()) failProgram(PROGRAM_STEERED_MESSAGE);
         if (remainingTimeoutMs <= 0) {
-          throw programError(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
+          failProgram(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
         }
         const batchId = `batch:${String(round)}`;
-        const requests: DurableToolRequest[] = vm.pending.map((entry) =>
+        const requests: InternalDurableToolRequest[] = vm.pending.map((entry) =>
           entry.kind === "call"
             ? { id: entry.id, input: entry.input, kind: "call", name: entry.name }
             : { id: entry.id, input: entry.input, kind: "search" },
         );
         const batchStart = Date.now();
-        const outcomes = await ctx.callTools(batchId, requests, {
+        const outcomes = await ctx.callTools(batchId, requests as readonly DurableToolRequest[], {
           maxConcurrency: PROGRAM_MAX_INLINE_CALLS,
           maxSubagents,
           timeoutMs: remainingTimeoutMs,
@@ -493,24 +395,40 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
       }
     } catch (error) {
       if (error instanceof DurableJournalLimitError || error instanceof DurableBatchTimeoutError) {
-        throw programError(toErrorMessage(error));
+        failProgram(toErrorMessage(error));
       }
       throw error;
     }
   };
-  attachDurableToolHooks(body, CODE_MODE_HOOKS);
   codeModeBodies.set(maxSubagents, body);
   return body;
 }
 
-export function codeModeDurableProperties(maxSubagents?: number): Record<symbol, unknown> {
+function codeModeRegistration(
+  maxSubagents?: number,
+  exclude?: readonly string[],
+): DurableRegistration {
   const limit = maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS;
   return {
-    [BUILTIN_DURABLE_BODY]: codeModeBody(limit),
-    [BUILTIN_DURABLE_ON_STEER]: "cancel",
-    [BUILTIN_DURABLE_TOOL]: true,
-    [STACK_CONTINUATION_BUILDER]: withStackDurableBatchContinuation,
+    admission: "program",
+    build: withStackDurableBatchContinuation,
+    kind: "durable",
+    mode: "full",
+    onCancel: codeModeOnCancel,
+    onSteer: "cancel",
+    program: { ...(exclude !== undefined && { exclude }), maxSubagents: limit, tools: true },
+    run: codeModeBody(limit),
   };
+}
+
+export function programFields(
+  workflowProgram: WorkflowProgramOptions | undefined,
+): ReturnType<typeof liveRegistrationFields> {
+  if (workflowProgram === undefined) return {};
+  if (workflowProgram.tools !== true) return { workflowProgram };
+  return liveRegistrationFields(
+    codeModeRegistration(workflowProgram.maxSubagents, workflowProgram.exclude),
+  );
 }
 
 export function codeModeTool(
@@ -537,18 +455,14 @@ export function codeModeTool(
     "There is no fetch, file system, timers, or imports. `console.log` output is captured and returned with the result.",
     `The program may make at most ${String(PROGRAM_MAX_CALLS)} total calls and invoke at most ${String(parsed.maxSubagents)} agents.`,
   ].join(" ");
-  const tool = defineDurableTool<CodeModeToolInput>({
+  const tool: object = {
     description,
     inputSchema: codeModeInputSchema,
-    onSteer: "cancel",
-    run: codeModeBody(parsed.maxSubagents),
     toModelOutput: truncateProgramModelOutput,
-  });
-  return attachWorkflowProgramOptions(frameworkTool(tool), {
-    ...(parsed.exclude !== undefined && { exclude: parsed.exclude }),
-    maxSubagents: parsed.maxSubagents,
-    tools: true,
-  });
+    [TOOL_BRAND]: true,
+    ...withRegistration(codeModeRegistration(parsed.maxSubagents, parsed.exclude)),
+  };
+  return frameworkTool(tool as ToolDefinition<CodeModeToolInput, JsonValue>);
 }
 
 export function codeModeHarness(options?: CodeModeHarnessOptions): Harness {

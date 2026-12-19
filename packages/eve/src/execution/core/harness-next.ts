@@ -89,7 +89,7 @@ export async function runNextStage(
   const stack = withOutputSchemaLayer(
     runtime.config.harness,
     store.session().outputSchema,
-    runtime.config.backgroundTasks,
+    runtime.hostPorts.host.backgroundTasks,
   );
   const nextLayers = hasStage(stack, "next")
     ? stack.layers.flatMap((layer, index) => {
@@ -100,7 +100,8 @@ export async function runNextStage(
           : [];
       })
     : [];
-  const workingTasks = runtime.config.backgroundTasks?.workingTaskIds(store.session()) ?? [];
+  const workingTasks =
+    runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
   const currentState = store.view().turn.next ?? {
     continuations: {},
     steps: 0,

@@ -128,14 +128,18 @@ describe("harness fallback, request redaction, and output sizing regressions", (
         modelContextWindowTokens: 200_000,
       },
       hostPorts: {
-        modelCredentials: {
-          credentialedModel: async (resolved) => ({
-            model:
-              resolved === uncredentialedBackup.model ? backup.model : (resolved as LanguageModel),
-          }),
-          credentialFailureMessage: () => "",
-          prepareModelSignIn: async () => {
-            throw new Error("unexpected sign-in");
+        auth: {
+          modelCredentials: {
+            credentialedModel: async (resolved) => ({
+              model:
+                resolved === uncredentialedBackup.model
+                  ? backup.model
+                  : (resolved as LanguageModel),
+            }),
+            credentialFailureMessage: () => "",
+            prepareModelSignIn: async () => {
+              throw new Error("unexpected sign-in");
+            },
           },
         },
       },

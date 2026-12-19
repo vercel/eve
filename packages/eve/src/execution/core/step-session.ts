@@ -81,20 +81,25 @@ export interface StepRuntime {
 }
 
 export function stepSourceOf(
-  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,
+  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly" | "hostPorts">,
   store: Pick<SessionStore, "session" | "view">,
-): StepSource & { readonly config: KernelConfig; readonly session: HarnessSession } {
-  const { config, ctx, endsTurn, finalReplyOnly } = runtime;
+): StepSource & {
+  readonly config: KernelConfig;
+  readonly hostPorts: ResolvedCoreHost;
+  readonly session: HarnessSession;
+} {
+  const { config, ctx, endsTurn, finalReplyOnly, hostPorts } = runtime;
   const harness = withOutputSchemaLayer(
     config.harness,
     store.session().outputSchema,
-    config.backgroundTasks,
+    hostPorts.host.backgroundTasks,
   );
   return {
     config: harness === config.harness ? config : { ...config, harness },
     ctx,
     endsTurn,
     finalReplyOnly,
+    hostPorts,
     get session() {
       return store.session();
     },

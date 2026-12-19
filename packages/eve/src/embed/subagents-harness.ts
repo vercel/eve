@@ -1,6 +1,4 @@
-import { combineApproval } from "#approval/agent.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
-import type { HarnessStack } from "#definitions/harness/stack.js";
 import {
   CORE_SUBAGENT_TOOL_NAME,
   CORE_TASK_CANCEL_TOOL_NAME,
@@ -8,16 +6,11 @@ import {
   type CoreSubagentDefinition,
 } from "#embed/bare-core-agent.js";
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
-import {
-  STACK_CONTINUATION_BUILDER,
-  type StackContinuationBuilder,
-} from "#execution/core/continuation-driver.js";
+import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
+import { withRegistration } from "#execution/core/tool-registration.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { defineHarness, type Harness, type HarnessDefinition } from "#shared/harness-definition.js";
 import type { ToolDefinition } from "#tools/definition.js";
-
-const CORE_SUBAGENT_TOOL = Symbol.for("eve:core-subagent-tool");
-const SUBAGENT_DEFS = Symbol.for("eve:subagent-defs");
 
 export function assertNoSubagentToolCollision(
   id: string,
@@ -36,11 +29,6 @@ export function assertNoSubagentToolCollision(
   }
 }
 
-export type ExtractedSubagents = readonly [
-  definitions: Readonly<Record<string, CoreSubagentDefinition>>,
-  parentApproval: ApprovalPolicy | undefined,
-];
-
 export function subagentToolsHarness(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   builder?: StackContinuationBuilder,
@@ -52,8 +40,15 @@ export function subagentToolsHarness(
   const mark = <T extends object>(tool: T, isAgent?: true) =>
     Object.assign(tool, {
       [TOOL_BRAND]: true,
-      ...(isAgent && { [CORE_SUBAGENT_TOOL]: true }),
-      ...(builder && { [STACK_CONTINUATION_BUILDER]: builder }),
+      ...(isAgent === true &&
+        withRegistration({
+          ...(builder !== undefined && { build: builder }),
+          delegation: {
+            ...(parentApproval !== undefined && { parentApproval }),
+            targets: subagents,
+          },
+          kind: "delegate",
+        })),
     }) as T & ToolDefinition<any, any>;
   const definition: HarnessDefinition = {
     provideTools: {
@@ -83,25 +78,5 @@ export function subagentToolsHarness(
       }),
     },
   };
-  return defineHarness(
-    Object.assign(definition, {
-      [SUBAGENT_DEFS]: [subagents, parentApproval] as ExtractedSubagents,
-    }),
-  );
-}
-
-export function extractSubagentDefinitionsFromStack(
-  stack: HarnessStack,
-): ExtractedSubagents | undefined {
-  let definitions: Record<string, CoreSubagentDefinition> | undefined;
-  let parentApproval: ApprovalPolicy | undefined;
-  for (const layer of stack.layers) {
-    const entry = layer.definition
-      ? (Reflect.get(layer.definition, SUBAGENT_DEFS) as ExtractedSubagents | undefined)
-      : undefined;
-    if (!entry) continue;
-    definitions = { ...entry[0], ...definitions };
-    parentApproval = combineApproval(parentApproval, entry[1]);
-  }
-  return definitions && [definitions, parentApproval];
+  return defineHarness(definition);
 }

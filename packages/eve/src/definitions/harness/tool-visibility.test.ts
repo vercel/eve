@@ -167,9 +167,11 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
         },
       },
       hostPorts: {
-        stepLifecycle: {
-          seedContext(ctx) {
-            ctx.set(ConnectionRegistryKey, registry);
+        host: {
+          stepLifecycle: {
+            seedContext(ctx) {
+              ctx.set(ConnectionRegistryKey, registry);
+            },
           },
         },
       },

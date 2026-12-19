@@ -7,7 +7,7 @@ import type { ContextReader } from "#context/key.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
-import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
+import { programOf, registrationOf, TOOL_REGISTRATION } from "#execution/core/tool-registration.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { currentView } from "#harness/session-machine/current.js";
@@ -17,6 +17,7 @@ import type { EmitDataOptions } from "#protocol/session-events/families/data.js"
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import { eveModelMessageText } from "#shared/eve-message.js";
+import { CATALOG_BOUND_TOOL } from "#shared/step-catalog.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import {
   isBrandedTool,
@@ -278,15 +279,8 @@ export function sectionsOf(
   });
 }
 
-const sym = Symbol.for;
-const BUILTIN_DURABLE_BODY = /*#__PURE__*/ sym("eve:builtin-durable-body");
-const BUILTIN_DURABLE_ON_STEER = /*#__PURE__*/ sym("eve:builtin-durable-on-steer");
-const BUILTIN_DURABLE_TOOL = /*#__PURE__*/ sym("eve:builtin-durable-tool");
-const CATALOG_BOUND_TOOL = /*#__PURE__*/ sym("eve:catalog-bound-tool");
-const CORE_SUBAGENT_TOOL = /*#__PURE__*/ sym("eve:core-subagent-tool");
-const FRAMEWORK_TOOL = /*#__PURE__*/ sym("eve.framework-tool");
-const TOOL_WHEN = /*#__PURE__*/ sym("eve:tool-when");
-const WORKFLOW_PROGRAM_OPTIONS = /*#__PURE__*/ sym("eve.workflow-program-options");
+const FRAMEWORK_TOOL = /*#__PURE__*/ Symbol.for("eve.framework-tool");
+const TOOL_WHEN = /*#__PURE__*/ Symbol.for("eve:tool-when");
 
 export function coreToolDefinition(
   name: string,
@@ -296,13 +290,11 @@ export function coreToolDefinition(
 ): HarnessToolDefinition {
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
   const outputSchema = toOutputSchema(def.outputSchema);
-  const get = (key: symbol) => Reflect.get(def, key);
+  const reg = registrationOf(def);
   const workflowProgram =
-    (get(WORKFLOW_PROGRAM_OPTIONS) as HarnessToolDefinition["workflowProgram"]) ??
-    ("workflowProgram" in def
-      ? (def as { readonly workflowProgram?: HarnessToolDefinition["workflowProgram"] })
-          .workflowProgram
-      : undefined);
+    programOf(reg) ??
+    (def as { readonly workflowProgram?: HarnessToolDefinition["workflowProgram"] })
+      .workflowProgram;
   const execute = workflowProgram?.tools === true ? undefined : def.execute;
   const fail = (msg: string) => () => {
     throw new Error(`Tool "${name}" ${msg}`);
@@ -327,20 +319,13 @@ export function coreToolDefinition(
     if (def[k] !== undefined) (out as Record<PropertyKey, unknown>)[k] = def[k];
   }
   if (outputSchema !== undefined) out.outputSchema = outputSchema;
+  const get = (k: symbol) => Reflect.get(def, k);
   if (get(FRAMEWORK_TOOL) === true) out.frameworkTool = true;
+  if (reg !== undefined) out[TOOL_REGISTRATION] = reg;
   if (workflowProgram !== undefined) out.workflowProgram = workflowProgram;
-  for (const key of [BUILTIN_DURABLE_TOOL, CATALOG_BOUND_TOOL, CORE_SUBAGENT_TOOL] as const) {
-    if (get(key) === true) out[key] = true;
-  }
-  for (const [key, type] of [
-    [BUILTIN_DURABLE_BODY, "function"],
-    [BUILTIN_DURABLE_ON_STEER, "string"],
-    [STACK_CONTINUATION_BUILDER, "function"],
-    [TOOL_WHEN, "function"],
-  ] as const) {
-    const val = get(key);
-    if (typeof val === type) out[key] = val;
-  }
+  if (get(CATALOG_BOUND_TOOL) === true) out[CATALOG_BOUND_TOOL] = true;
+  const toolWhen = get(TOOL_WHEN);
+  if (typeof toolWhen === "function") out[TOOL_WHEN] = toolWhen;
   if (execute !== undefined) {
     out.execute = (
       toolInput: unknown,
@@ -372,7 +357,7 @@ export function coreToolDefinition(
               });
               store.setVirtualContext(PendingDataPublicationsKey, pending);
             };
-      const toolAuth = coreHost().authorization?.createToolAuth?.({
+      const toolAuth = coreHost().auth?.authorization?.createToolAuth?.({
         ...(options.approval !== undefined && { responder: options.approval.responder }),
         scope: name,
       });

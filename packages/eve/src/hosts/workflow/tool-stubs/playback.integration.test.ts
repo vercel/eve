@@ -283,7 +283,10 @@ describe("durable tool stub playback", () => {
           context.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
           const prepared = await previewPrompt(
             {
-              config: { backgroundTasks: defaultBackgroundTasksPort, harness: stack },
+              config: {
+                harness: stack,
+                hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+              },
               ctx: context,
               finalReplyOnly: false,
               session: snapshot,

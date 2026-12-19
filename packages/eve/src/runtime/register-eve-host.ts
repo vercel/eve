@@ -58,46 +58,50 @@ export function ensureEveCoreHostRegistered(): void {
   if (registration.done) return;
   registration.done = true;
   registerCoreHost({
-    attachments: {
-      bindSandboxAbortSignal,
-      forwardSessionFastPaths,
-      hydrateSandboxAttachments,
-      isSandboxFrameworkTool,
-      stageAttachmentsToSandbox,
-      stageHistoryAttachments,
-      stageToolResultMedia,
-      wrapSandboxLifecycle: withRuntimeSandboxLifecycle,
-    },
     ...createEveAuthPorts(),
-    gateway: eveGatewayModelPort,
-    inspectTaskPromotion: (value) => {
-      if (!isTaskPromotion(value)) return undefined;
-      const onCancel = readTaskPromotionCancel(value);
-      return {
-        handoff: value.handoff,
-        ...(onCancel !== undefined && { onCancel }),
-        ...(value.preview !== undefined && { preview: value.preview }),
-        workflowId: value.workflowId,
-      };
+    host: {
+      attachments: {
+        bindSandboxAbortSignal,
+        forwardSessionFastPaths,
+        hydrateSandboxAttachments,
+        isSandboxFrameworkTool,
+        stageAttachmentsToSandbox,
+        stageHistoryAttachments,
+        stageToolResultMedia,
+        wrapSandboxLifecycle: withRuntimeSandboxLifecycle,
+      },
+      inspectTaskPromotion: (value) => {
+        if (!isTaskPromotion(value)) return undefined;
+        const onCancel = readTaskPromotionCancel(value);
+        return {
+          handoff: value.handoff,
+          ...(onCancel !== undefined && { onCancel }),
+          ...(value.preview !== undefined && { preview: value.preview }),
+          workflowId: value.workflowId,
+        };
+      },
     },
-    modelErrors: eveModelErrorsPort,
-    nativeCompaction: {
-      defaultStrategy: defaultCompaction,
-      nativeFor: nativeCompactionFor,
-      prepareNative: prepareNativeCompactionRequest,
-      warnUnreadable: unreadableCompactionWarning,
+    provider: {
+      gateway: eveGatewayModelPort,
+      modelErrors: eveModelErrorsPort,
+      nativeCompaction: {
+        defaultStrategy: defaultCompaction,
+        nativeFor: nativeCompactionFor,
+        prepareNative: prepareNativeCompactionRequest,
+        warnUnreadable: unreadableCompactionWarning,
+      },
+      normalizeProviderToolHistory,
+      webSearchProvider: {
+        resolveWebSearchBackend,
+        resolveWebSearchProviderTool: (backend) => resolveWebSearchProviderTool(backend as never),
+      },
     },
-    normalizeProviderToolHistory,
     telemetry: {
       ...eveLoggingTelemetrySink,
       packageUserAgent: () => {
         const { name, version } = resolveInstalledPackageInfo();
         return `${name}/${version}`;
       },
-    },
-    webSearchProvider: {
-      resolveWebSearchBackend,
-      resolveWebSearchProviderTool: (backend) => resolveWebSearchProviderTool(backend as never),
     },
   });
 }
