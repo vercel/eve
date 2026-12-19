@@ -2168,8 +2168,8 @@ importers:
   packages/eve-board:
     dependencies:
       '@vercel/board':
-        specifier: ^0.83.1
-        version: 0.83.1(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(4361848e2b8aebf7ee638154ef35f1b5))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
+        specifier: ^0.87.1
+        version: 0.87.1(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(4361848e2b8aebf7ee638154ef35f1b5))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -9608,8 +9608,8 @@ packages:
     resolution: {integrity: sha512-pOGnsjMjWsTs50Ke6HyKsiNgKalrtQy6676mY1MxnKnXhfWR+mDSgYsXy2sz6lJ1T3wxOWgu7NZVqUtUV0odbg==}
     engines: {node: '>=22.0.0'}
 
-  '@vercel/board@0.83.1':
-    resolution: {integrity: sha512-wMDT6qbIcOiNXL3ZsZSyA5ykfysBuuhzCQsoPIuota8hVXblZ1BHnIsmIkAJsDn1lNteVGJx8JikkwyAoDolcA==}
+  '@vercel/board@0.87.1':
+    resolution: {integrity: sha512-wM2jvWco5j85qWLjTgWYBEHWWCSbB84X68UOXf/FTA5pOpG/7ZOIZQIR4FzWEE/RI4M/O0OZAliz8RIzjYgnkg==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -25743,9 +25743,9 @@ snapshots:
       throttleit: 2.1.0
       undici: 6.28.1
 
-  '@vercel/board@0.83.1(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(4361848e2b8aebf7ee638154ef35f1b5))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
+  '@vercel/board@0.87.1(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(4361848e2b8aebf7ee638154ef35f1b5))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
     dependencies:
-      '@vercel/oidc': 3.8.10
+      '@vercel/oidc': 6.0.5
       jose: 6.2.17
       zod: 4.6.7
     optionalDependencies:

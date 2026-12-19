@@ -3,7 +3,7 @@ import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
-import type { SessionUsageLimit } from "#shared/agent-definition.js";
+import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import {
   registerCodeWorkflow,
   type CodeWorkflowFunction as WorkflowFunction,
@@ -158,7 +158,7 @@ function createSessionAgentFromBundle(
 
 function resolveSessionUsageLimit(
   bundle: Pick<CompiledBundle, "graph" | "resolvedAgent">,
-): SessionUsageLimit | undefined {
+): SessionUsageLimitSetting | undefined {
   const limit =
     bundle.resolvedAgent.config?.limits?.sessionUsage ??
     bundle.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.limits?.sessionUsage;

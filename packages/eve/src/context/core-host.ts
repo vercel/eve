@@ -33,6 +33,18 @@ import type { WebSearchSelection } from "#shared/web-search.js";
 export interface TelemetryHost {
   recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
   packageUserAgent?(): string;
+  redactSpanAttributes?(
+    key: string,
+    value: string | number | boolean | readonly string[] | readonly number[] | readonly boolean[],
+    context: { readonly spanName: string },
+  ):
+    | string
+    | number
+    | boolean
+    | readonly string[]
+    | readonly number[]
+    | readonly boolean[]
+    | undefined;
 }
 
 export interface ResolvedTelemetryHost {

@@ -219,6 +219,28 @@ describe("normalizeAgentDefinition", () => {
     expect(definition.limits?.sessionUsage).toBe(sessionUsage);
   });
 
+  it("accepts structured limits.sessionUsage configs with optional onExceed", () => {
+    const limit = ({ window }: { window: { inputTokens: number } }) => window.inputTokens >= 1_000;
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", limits: { sessionUsage: { limit } } },
+        FAILURE_MESSAGE,
+      ).limits,
+    ).toEqual({ sessionUsage: { limit } });
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", limits: { sessionUsage: { limit, onExceed: "ask" } } },
+        FAILURE_MESSAGE,
+      ).limits,
+    ).toEqual({ sessionUsage: { limit, onExceed: "ask" } });
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", limits: { sessionUsage: { limit, onExceed: "fail" } } },
+        FAILURE_MESSAGE,
+      ).limits,
+    ).toEqual({ sessionUsage: { limit, onExceed: "fail" } });
+  });
+
   it.each(["sessionTimeoutMs", "sessionUsage"])("accepts false to disable %s", (limit) => {
     const definition = normalizeAgentDefinition(
       {
@@ -280,6 +302,9 @@ describe("normalizeAgentDefinition", () => {
     ["sessionUsage", true],
     ["sessionUsage", 40_000_000],
     ["sessionUsage", { inputTokens: 40_000_000 }],
+    ["sessionUsage", { limit: "() => true" }],
+    ["sessionUsage", { limit: (): boolean => true, onExceed: "stop" }],
+    ["sessionUsage", { limit: (): boolean => true, extra: true }],
     ["sessionUsage", "() => true"],
   ])("rejects invalid session runtime limit %s=%j", (key, value) => {
     expect(() =>

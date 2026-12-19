@@ -9,7 +9,7 @@ On Kubernetes, [deploy with the Helm chart](#deploy-with-the-helm-chart), which 
 
 ## Deploy with the Helm chart
 
-`@workflow/world-postgres` 5.6.3 and later ships a Helm chart that pins each release's runs to its image tag. It keeps the workers of earlier releases running until their runs finish, scales them with [KEDA](https://keda.sh) between zero and a maximum on their due work, and deletes them once they have none left. It runs your agent's image in three roles, set in `WORKFLOW_ROLE`, and eve 1.17 and later reads it:
+`@workflow/world-postgres` 5.6.3 and later ships a Helm chart that pins each release's runs to its image tag. It keeps the workers of earlier releases running until their runs finish, scales them with [KEDA](https://keda.sh) between zero and a maximum on their due work, and deletes them once they have none left. It runs your agent's image in three roles, set in `WORKFLOW_ROLE`, and eve 1.19 and later reads it:
 
 | `WORKFLOW_ROLE` | Pods                                       | What eve does                                                                                                                               |
 | --------------- | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |

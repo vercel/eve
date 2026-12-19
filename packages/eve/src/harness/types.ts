@@ -16,7 +16,7 @@ import type { SandboxState } from "#shared/sandbox-session.js";
 import type { JsonObject } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
-import type { SessionUsageLimit } from "#shared/agent-definition.js";
+import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
@@ -260,7 +260,7 @@ export interface KernelConfig {
   readonly now?: () => number;
   readonly environment?: string;
   readonly eveVersion?: string;
-  readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly sessionUsageLimit?: SessionUsageLimitSetting;
   readonly externalUsage?: (
     sessionId: string,
   ) => Promise<import("#shared/token-usage.js").TokenUsage | undefined>;

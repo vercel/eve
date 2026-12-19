@@ -189,4 +189,14 @@ describe("collectOtelPipeline", () => {
 
     expect(collected.configuration.instrumentations).toStrictEqual([instrumentation]);
   });
+
+  it("carries redactSpanAttributes from otel() onto OtelConfiguration", () => {
+    const redactSpanAttributes = (
+      key: string,
+      value: string | number | boolean | readonly string[] | readonly number[] | readonly boolean[],
+    ) => (key === "secret" ? undefined : value);
+    const collected = collectOtelPipeline([otel({ redactSpanAttributes })]);
+
+    expect(collected.configuration.redactSpanAttributes).toBe(redactSpanAttributes);
+  });
 });

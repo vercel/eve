@@ -16,7 +16,7 @@ import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
   PublicAgentDynamicModelResult,
-  SessionUsageLimit,
+  SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
 import { parseJsonValue } from "#shared/json.js";
 import type {
@@ -294,14 +294,14 @@ export interface AgentSettingsFields {
   readonly compactionThresholdPercent?: number;
   readonly eagerToolExecution?: boolean;
   readonly sessionTimeoutMs?: number | false;
-  readonly sessionUsage?: () => SessionUsageLimit | false | undefined;
+  readonly sessionUsage?: () => SessionUsageLimitSetting | false | undefined;
   readonly modelCallsPerStep?: number;
   readonly reasoning?: AgentReasoningDefinition;
   readonly retention?: AgentWorkflowRetentionDefinition;
 }
 
 export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
-  let sessionUsage: { readonly limit: SessionUsageLimit | undefined } | undefined;
+  let sessionUsage: { readonly limit: SessionUsageLimitSetting | undefined } | undefined;
   return {
     compaction: {
       model: fields.compactionModel,
