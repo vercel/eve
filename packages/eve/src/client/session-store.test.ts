@@ -2016,4 +2016,37 @@ describe("SessionStore with a follow predicate", () => {
 
     expect(current.snapshot.session?.sessionId).toBe("session_ext");
   });
+
+  it("rejects invalid snapshot events asynchronously without tearing down the active session", async () => {
+    const server = agent();
+    const current = store();
+    attachSessionStore(current);
+
+    await current.send({ message: "Keep this session" });
+    server.append(testTurnFacts(0, "Original answer.", ["d_0"]));
+    await vi.waitFor(() => expect(current.snapshot.status).toBe("idle"));
+    const previousSnapshot = current.snapshot;
+
+    const badEvents: SessionStreamEvent[] = linesOf(
+      testTurnFacts(0, "Corrupt.", ["d_bad"]),
+      "2026-10-10T00:00:00.000Z",
+    ).flatMap((line, index) =>
+      eventsOfLine(line, index, "2026-10-10T00:00:00.000Z").map((event) => ({
+        ...event,
+        meta: { ...event.meta, next: -1 },
+      })),
+    );
+
+    const replacement = current.replaceSession({
+      session: { sessionId: "session_bad", streamIndex: 0 },
+      events: badEvents,
+    });
+    expect(replacement).toBeInstanceOf(Promise);
+    await expect(replacement).rejects.toThrow();
+    expect(current.snapshot).toBe(previousSnapshot);
+    expect(current.snapshot.session?.sessionId).toBe("session_1");
+    expect(current.snapshot.messages.at(-1)?.parts).toMatchObject([
+      { type: "text", text: "Original answer." },
+    ]);
+  });
 });

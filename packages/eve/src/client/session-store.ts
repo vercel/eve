@@ -60,7 +60,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   #externalSession: boolean;
   readonly #subscribers = new Set<() => void>();
   readonly #turnWaiters = new Set<() => void>();
-  readonly #conversationClient: ConversationClient;
+  #conversationClient: ConversationClient;
   readonly #messageSubmissions: OptimisticMessageSubmissions;
   readonly #pending = new Set<Promise<string | undefined>>();
   readonly #accepted = new Set<string>();
@@ -429,17 +429,28 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
         new Error("replaceSession() requires a store backed by an eve Client."),
       );
     }
+    let stagedConversation: ConversationClient;
+    let stagedEvents: SessionStreamEvent[];
+    let stagedSession: SessionStoreTransport;
+    try {
+      stagedConversation = new ConversationClient(() => this.#publish());
+      stagedEvents = snapshot.events.filter((event) => stagedConversation.hydrate(event));
+      const attached = this.#client.sessions.attach(snapshot.session.sessionId, {
+        streamIndex: snapshot.session.streamIndex,
+        inbox: snapshot.session.inbox,
+      });
+      stagedSession = createHttpSessionTransport(attached);
+    } catch (error) {
+      return Promise.reject(toError(error));
+    }
     this.#replacing = true;
     try {
       this.#streamingWhenDetached = false;
       this.#stop();
       this.#clearSessionState(true);
-      this.#events = snapshot.events.filter((event) => this.#conversationClient.hydrate(event));
-      const attached = this.#client.sessions.attach(snapshot.session.sessionId, {
-        streamIndex: snapshot.session.streamIndex,
-        inbox: snapshot.session.inbox,
-      });
-      this.#session = createHttpSessionTransport(attached);
+      this.#conversationClient = stagedConversation;
+      this.#events = stagedEvents;
+      this.#session = stagedSession;
       this.#error = this.#recordedFailure();
       if (this.#attached && !options?.resume) this.#followAgents();
     } finally {

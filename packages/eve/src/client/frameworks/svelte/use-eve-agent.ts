@@ -182,16 +182,10 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
   #snapshot: SessionStoreSnapshot<TData>;
   readonly #store: SessionStore<TData>;
   readonly #onCancelMountResume: () => void;
-  readonly #hasExternalSession: boolean;
   readonly #subscribe: () => void;
 
-  constructor(
-    store: SessionStore<TData>,
-    hasExternalSession: boolean,
-    onCancelMountResume: () => void,
-  ) {
+  constructor(store: SessionStore<TData>, onCancelMountResume: () => void) {
     this.#store = store;
-    this.#hasExternalSession = hasExternalSession;
     this.#onCancelMountResume = onCancelMountResume;
     this.#snapshot = store.snapshot;
     this.#subscribe = createSubscriber((update) => {
@@ -255,8 +249,10 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
     this.#store.newSession();
   };
   replaceSession = (snapshot: SessionSnapshot, options?: ReplaceSessionOptions): Promise<void> => {
-    if (!this.#hasExternalSession) this.#onCancelMountResume();
-    return this.#store.replaceSession(snapshot, options);
+    const previous = this.#store.snapshot;
+    const result = this.#store.replaceSession(snapshot, options);
+    if (this.#store.snapshot !== previous) this.#onCancelMountResume();
+    return result;
   };
   end = (): Promise<Delivery> => this.#store.end();
   clear = (): Promise<Delivery> => this.#store.clear();
@@ -321,7 +317,6 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     onSessionChange: options.onSessionChange,
     prepareSend: options.prepareSend,
   });
-  const hasExternalSession = options.session !== undefined;
   let mountResumeCancelled = false;
   if ("window" in globalThis)
     onMount(() => {
@@ -330,7 +325,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       return () => detachSessionStore(store);
     });
 
-  return new SvelteEveAgent<TData>(store, hasExternalSession, () => {
+  return new SvelteEveAgent<TData>(store, () => {
     mountResumeCancelled = true;
   });
 }
