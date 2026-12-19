@@ -5,6 +5,8 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 
 import type { AlsContext } from "#context/container.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { LockQueue } from "#execution/tool-port/tool-scheduling.js";
+import type { ToolCallScheduleDirective } from "#shared/harness-definition.js";
 import {
   executeCalls,
   type CallBatch,
@@ -100,7 +102,9 @@ export async function runApprovedCalls(input: {
   readonly publish: HandleEventFn;
   readonly abortSignal: AbortSignal | undefined;
   readonly telemetry?: TelemetryOptions;
+  readonly lockQueue?: LockQueue;
   readonly responderOf?: (approval: ApprovedCall) => SessionAuthContext | undefined;
+  readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
 }): Promise<
@@ -134,6 +138,8 @@ export async function runApprovedCalls(input: {
       messages: input.messages,
       mode: "recheck" as const,
       publish: input.publish,
+      ...(input.lockQueue !== undefined && { lockQueue: input.lockQueue }),
+      ...(input.schedule !== undefined && { schedule: input.schedule }),
       telemetry: input.telemetry,
       tools: input.tools,
       view: input.view,
