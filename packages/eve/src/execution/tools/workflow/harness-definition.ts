@@ -1,5 +1,4 @@
-import { withStackCodeModeContinuation } from "#execution/code-mode/continuation-driver.js";
-import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
+import { codeModeDurableProperties } from "#execution/code-mode/harness.js";
 import { TASK_TOOL_DESCRIPTION } from "#execution/tasks/render.js";
 import { withTaskIdInput } from "#execution/tasks/task-id-input.js";
 import { entryPointOf } from "#execution/tasks/tool-entry-point.js";
@@ -62,9 +61,8 @@ export function createPreparedWorkflowToolHarnessDefinition(
       ...(tool.kind === "authored-tool" &&
         tool.workflowProgram !== undefined && { workflowProgram: tool.workflowProgram }),
       ...(tool.kind === "authored-tool" &&
-        tool.workflowProgram?.tools === true && {
-          [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation,
-        }),
+        tool.workflowProgram?.tools === true &&
+        codeModeDurableProperties(tool.workflowProgram.maxSubagents)),
     },
     workflowId,
   });

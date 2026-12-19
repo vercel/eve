@@ -347,6 +347,10 @@ export function isActiveContext(ctx: AlsContext): boolean {
   return storage.getStore()?.context === ctx;
 }
 
+export function readActiveContextKey<T>(key: ContextKey<T>): T | undefined {
+  return contextStorage.getStore()?.get(key);
+}
+
 export function runWithIsolatedAsyncContext<T>(
   fn: () => Promise<T>,
   options?: IsolatedAsyncContextOptions,
