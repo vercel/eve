@@ -21,6 +21,7 @@ export { defaultContinuationHarness } from "#execution/core/continuation-harness
 export { defaultStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 
+/** Default core operational harness stack combining recovery, structured output, continuation, compaction, and prompt caching. */
 export const defaultCoreHarness: Harness = /*#__PURE__*/ defineHarness({
   use: [
     defaultRecoveryHarness,

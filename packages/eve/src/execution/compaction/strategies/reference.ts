@@ -34,11 +34,13 @@ const REFERENCES_HEADING =
 const REFERENCES_USAGE =
   "When this summary lacks an exact value, inspect the relevant file instead of loading a whole file.";
 
+/** Options for {@link referenceCompaction}. */
 export interface ReferenceCompactionOptions extends TextCompactionOptions {
   readonly directory?: string;
   readonly ensureSandbox?: boolean;
 }
 
+/** Creates a harness that compacts history using external reference handles. */
 export function referenceCompaction(options: ReferenceCompactionOptions = {}): Harness {
   const {
     directory: configured = DEFAULT_DIRECTORY,

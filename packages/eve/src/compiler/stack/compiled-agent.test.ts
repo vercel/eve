@@ -1,17 +1,34 @@
 import { describe, expect, it } from "vitest";
 
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { agentPlanOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import {
+  createCompactionHarness,
+  createPromptCacheHarness,
+  createStructuredOutputHarness,
+  defaultCoreHarness,
+  defineHarness,
+  defineState,
+  isHarness,
+  isModelCallError,
+  textCompaction,
+  type HarnessMount,
+} from "#public/experimental/harness/index.js";
+import { createModelCallError } from "#shared/model-error.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
 
 const source = { kind: "bundled" } as const;
-const sandboxRegistry = { sandbox: { definition: { kind: "independent" } } };
+const sandboxRegistry = {
+  sandbox: { definition: { environment: { provider: "default" }, kind: "independent" } },
+};
 const rootUsage = () => true;
 
 function bundle(input: {
   readonly connections?: readonly unknown[];
   readonly definitions?: readonly { readonly kind: string }[];
+  readonly harness?: HarnessMount;
   readonly nodeId?: string;
 }): CompiledBundle {
   const agent = {
@@ -19,6 +36,7 @@ function bundle(input: {
       compaction: { thresholdPercent: 0.8 },
       experimental: {
         eagerToolExecution: true,
+        ...(input.harness !== undefined && { harness: input.harness }),
         workflow: { modelCallsPerStep: 3, retention: 0 },
       },
       limits: { sessionTimeoutMs: 60_000 },
@@ -92,5 +110,48 @@ describe("fromCompiledBundle", () => {
     const compiled = bundle({});
     expect(fromCompiledBundle(compiled)).toBe(fromCompiledBundle(compiled));
     expect(fromCompiledBundle(compiled).compiled).toBe(compiled);
+  });
+});
+
+describe("eve/experimental/harness and experimental.harness", () => {
+  it("exports core harness primitives, compaction harnesses, and prompt-cache builders", () => {
+    const counter = defineState("test/counter", () => 0);
+    expect(typeof counter.get).toBe("function");
+    expect(typeof counter.update).toBe("function");
+    expect(isHarness(defaultCoreHarness)).toBe(true);
+    expect(isHarness(createCompactionHarness())).toBe(true);
+    expect(isHarness(createStructuredOutputHarness({ type: "object" }))).toBe(true);
+    expect(isHarness(textCompaction())).toBe(true);
+    expect(isHarness(createPromptCacheHarness())).toBe(true);
+    expect(
+      isModelCallError(
+        createModelCallError({
+          message: "rate limited",
+          reason: { kind: "rate_limit" },
+          retryable: true,
+        }),
+      ),
+    ).toBe(true);
+    expect(isModelCallError(new Error("plain"))).toBe(false);
+  });
+
+  it("mounts experimental.harness outermost ahead of eve.directory and supports replace/false mounts", async () => {
+    const userHarness = defineHarness({ instructions: "outer" });
+    const wrappedPlan = await agentPlanOf(bundle({ harness: userHarness }));
+    const wrappedStack = buildAgentStack(wrappedPlan);
+    const labels = wrappedStack.layers.map((layer) => layer.label);
+    const userIndex = labels.indexOf("researcher");
+    const directoryIndex = labels.indexOf("eve.directory");
+
+    expect(userIndex).toBeGreaterThanOrEqual(0);
+    expect(directoryIndex).toBeGreaterThan(userIndex);
+
+    const replacedStack = buildAgentStack(
+      await agentPlanOf(bundle({ harness: { replace: userHarness } })),
+    );
+    expect(replacedStack.naked).toBe(true);
+
+    const disabledStack = buildAgentStack(await agentPlanOf(bundle({ harness: false })));
+    expect(disabledStack.naked).toBe(true);
   });
 });

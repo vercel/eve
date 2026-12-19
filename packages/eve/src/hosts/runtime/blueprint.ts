@@ -208,6 +208,12 @@ export function toCoreAgentInput(
             ];
           }),
         );
+  if (def.harness !== undefined && def.experimental?.harness !== undefined) {
+    throw new Error(
+      `defineAgent(${JSON.stringify(name)}): cannot set both "harness" and "experimental.harness".`,
+    );
+  }
+  const configuredHarness = def.harness ?? def.experimental?.harness;
   const instructions = toStaticInstructions(def.instructions, name);
   const hasLimits =
     def.limits?.sessionTimeoutMs !== undefined || effectiveSessionUsage !== undefined;
@@ -216,7 +222,7 @@ export function toCoreAgentInput(
       compaction: { threshold: def.compaction.threshold },
     }),
     ...(def.defaultTools !== undefined && { defaultTools: def.defaultTools }),
-    ...(def.harness !== undefined && { harness: def.harness }),
+    ...(configuredHarness !== undefined && { harness: configuredHarness }),
     id: name,
     ...(instructions !== undefined && { instructions }),
     ...(hasLimits && {

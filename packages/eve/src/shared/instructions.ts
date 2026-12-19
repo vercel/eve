@@ -1,8 +1,10 @@
+/** A single system instruction block, optionally marked with a prompt-cache breakpoint. */
 export interface InstructionBlock {
   readonly text: string;
   readonly cacheControl?: true;
 }
 
+/** Accepted input shape for system instructions: a string or array of strings and {@link InstructionBlock} items. */
 export type InstructionsInput = string | readonly (string | InstructionBlock)[];
 
 export function normalizeInstructionsInput(

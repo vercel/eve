@@ -1,3 +1,4 @@
+/** Structured classification of a model-call failure surfaced to harness `call` layers. */
 export type ModelErrorReason =
   | { readonly kind: "rate_limit"; readonly retryAfterMs?: number; readonly status?: number }
   | { readonly kind: "transient"; readonly status?: number }
@@ -14,6 +15,7 @@ export type ModelErrorReason =
     }
   | { readonly kind: "unknown"; readonly status?: number };
 
+/** Normalized error thrown by a model call, carrying retryability and a {@link ModelErrorReason}. */
 export interface ModelCallError extends Error {
   readonly kind: "eve.model_error";
   readonly retryable: boolean;
@@ -33,6 +35,7 @@ const MODEL_ERROR_REASON_KINDS: ReadonlySet<string> = /*#__PURE__*/ new Set<
   "unknown",
 ]);
 
+/** Type guard checking whether an unknown error is a {@link ModelCallError}. */
 export function isModelCallError(error: unknown): error is ModelCallError {
   const reasonKind = (error as { readonly reason?: { readonly kind?: unknown } } | null)?.reason
     ?.kind;

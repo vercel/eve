@@ -6,6 +6,7 @@ import {
   normalizeScheduleDefinition,
 } from "#internal/authored-definition/core.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 
 const FAILURE_MESSAGE = "Expected the agent config to match the public eve shape.";
 
@@ -170,10 +171,10 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow(/Unknown key "compaction"/);
     expect(() =>
       normalizeAgentDefinition(
-        { model: "openai/gpt-5.4", experimental: { harness: {} } },
+        { model: "openai/gpt-5.4", experimental: { unknownExperimental: {} } },
         FAILURE_MESSAGE,
       ),
-    ).toThrow(/Unknown key "harness"/);
+    ).toThrow(/Unknown key "unknownExperimental"/);
   });
 
   it("rejects a strategy set under the stable compaction key", () => {
@@ -347,6 +348,34 @@ describe("normalizeAgentDefinition", () => {
     );
 
     expect(definition.experimental?.workflow?.modelCallsPerStep).toBe(4);
+  });
+
+  it("accepts experimental.harness HarnessMount values and rejects invalid shapes", () => {
+    const harness = defineHarness({ instructions: "custom" });
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness } },
+        FAILURE_MESSAGE,
+      ).experimental?.harness,
+    ).toBe(harness);
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness: { replace: harness } } },
+        FAILURE_MESSAGE,
+      ).experimental?.harness,
+    ).toEqual({ replace: harness });
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness: false } },
+        FAILURE_MESSAGE,
+      ).experimental?.harness,
+    ).toBe(false);
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness: { instructions: "not-branded" } } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/experimental\.harness/);
   });
 
   it.each([0, 1.5, -1, Number.POSITIVE_INFINITY, "4"])(
