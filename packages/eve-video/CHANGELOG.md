@@ -1,5 +1,17 @@
 # @eve/video
 
+## 0.1.2
+
+Released 2026-12-19 · [Compare with 0.1.1](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.1...%40eve%2Fvideo%400.1.2)
+
+### Features
+
+- Update `@vercel/blob` to `3.0.0` and `@vercel/oidc` to `6.0.5` for DPoP local OIDC token refresh support and aligned vendored OIDC copies. ([#8068](https://github.com/vercel/eve/pull/8068))
+
+### Dependencies
+
+- Updated eve to 1.21.0.
+
 ## 0.1.1
 
 Released 2026-12-13 · [Compare with 0.1.0](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.0...%40eve%2Fvideo%400.1.1)
