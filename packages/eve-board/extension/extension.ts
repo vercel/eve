@@ -6,6 +6,7 @@ import type {
   BoardChannelsAuthorize,
   BoardClaimAuthorize,
   BoardToolAuthorize,
+  BoardToolsAuthorize,
 } from "./lib/authorize.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
@@ -69,6 +70,7 @@ const boardId = z.string().regex(BOARD_ID_PATTERN, 'a board ID starting with "br
 const boardName = z.string().refine(isVercelBoardName, "1 to 64 characters without /");
 
 const boardEntry = z.object({
+  authorizeTools: z.never().optional(),
   /** Which of the team's boards, by its immutable ID (`brd_…`). Mutually exclusive with `name` and `url`. */
   id: boardId.optional(),
   /** Which of the team's boards, by name. Defaults to this entry's key when `id` and `url` are omitted. */
@@ -127,6 +129,8 @@ export default defineExtension({
       authorizeChannels: authorizeChannels.optional(),
       /** Decides which `@eve/board` tools are offered on each turn and optionally confines thread-targeted tools to one thread. When omitted, all board tools follow their default visibility; when set, every tool fails closed unless this returns `true` or a valid scope. */
       authorizeTool: authorizeTool.optional(),
+      /** Resolve all tool decisions together per turn. Omitted tools are denied. Mutually exclusive with `authorizeTool`. */
+      authorizeTools: fn<BoardToolsAuthorize>().optional(),
       configurers: removedConfigurers,
       /** Stops the agent's final message from being posted as a reply in the waking thread, for agents that reply through the board tools. Typing status, approval cards and failure notices still post. Defaults to `false`. */
       omitReply: z.boolean().optional(),
@@ -189,6 +193,9 @@ export default defineExtension({
       };
 
       if (value.configurers !== undefined) fail(["configurers"], CONFIGURERS_REMOVED);
+      if (value.authorizeTools !== undefined && value.authorizeTool !== undefined) {
+        fail(["authorizeTools"], "Use either `authorizeTools` or `authorizeTool`, not both.");
+      }
       checkIdConflicts(value, [], "Cannot ");
       if (value.multiTenant?.accept !== undefined && value.url !== undefined) {
         fail(

@@ -28,6 +28,9 @@ export type {
   BoardToolAuthorize,
   BoardToolAuthorizeRequest,
   BoardToolDecision,
+  BoardToolDecisions,
+  BoardToolsAuthorize,
+  BoardToolsAuthorizeRequest,
   BoardToolName,
   BoardToolScope,
 } from "./authorize.ts";

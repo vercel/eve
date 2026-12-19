@@ -30,7 +30,6 @@ import {
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
-  authorizedBoardTools,
   gateBoardTool,
   holdsSessionTask,
   holdsTask,
@@ -1538,40 +1537,131 @@ test("schedule supports channel-targeted posts with can, watchChannel, authorize
   );
 });
 
+const makeSlotMemo = () => {
+  const kept = new Map<string, unknown>();
+  return {
+    kept,
+    memo: async <T>(key: unknown, fn: () => T | Promise<T>): Promise<T> => {
+      const k = JSON.stringify(key);
+      if (kept.has(k)) return kept.get(k) as T;
+      const value = await fn();
+      kept.set(k, value);
+      return value;
+    },
+  };
+};
+const resolveDynamic = async (
+  sentinel: unknown,
+  turnId: string | null,
+  slotMemo = makeSlotMemo(),
+  sessionId = "sess-1",
+) =>
+  await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
+    Symbol.for("eve.dynamic")
+  ]!({
+    channel: { kind: "eve", metadata: {} },
+    memo: slotMemo.memo,
+    session: { auth: { current: null }, id: sessionId },
+    turn: turnId === null ? null : { id: turnId },
+  });
+
+test("authorizeTools shares one scoped allowlist across instructions and concurrent tool slots per session turn", async () => {
+  const instructions = (await import("../extension/instructions/boards.ts")).default;
+  const reply = (await import("../extension/tools/reply.ts")).default;
+  const read = (await import("../extension/tools/read.ts")).default;
+  const scope = { thread: "42", attachments: false };
+  const calls: unknown[] = [];
+  extension({
+    authorizeTools: async (request) => {
+      calls.push(request);
+      return { reply: scope, post: scope, read: false };
+    },
+  });
+  try {
+    let received: unknown;
+    const scoped = gateBoardTool(
+      "reply",
+      () => extension.config,
+      (_, allowed) => {
+        received = allowed;
+        return null;
+      },
+    );
+    const post = (await import("../extension/tools/post.ts")).default;
+    const remove = (await import("../extension/tools/unwatch.ts")).default;
+    const memo = makeSlotMemo();
+    const [guidance, canReply, canRead, canPost, canRemove] = await Promise.all([
+      resolveDynamic(instructions, "one", memo),
+      resolveDynamic(reply, "one"),
+      resolveDynamic(read, "one"),
+      resolveDynamic(post, "one"),
+      resolveDynamic(remove, "one"),
+      resolveDynamic(scoped, "one"),
+    ]);
+    assert.deepEqual(calls, [{ auth: null, channel: { kind: "eve", metadata: {} } }]);
+    assert.equal(memo.kept.size, 1);
+    assert.notEqual(guidance, null);
+    assert.notEqual(canReply, null);
+    assert.deepEqual(received, scope);
+    assert.equal(canRead, null);
+    assert.equal(canPost, null);
+    assert.equal(canRemove, null);
+    await resolveDynamic(reply, "two");
+    await resolveDynamic(reply, "one", makeSlotMemo(), "sess-2");
+    assert.equal(calls.length, 3);
+  } finally {
+    extension({});
+  }
+});
+
+test("authorizeTools without a turn resolves the inventory once per request, not per tool", async () => {
+  let calls = 0;
+  const instructions = (await import("../extension/instructions/boards.ts")).default;
+  extension({ authorizeTools: () => ({ read: ++calls === 1 }) });
+  try {
+    assert.notEqual(await resolveDynamic(instructions, null), null);
+    assert.equal(await resolveDynamic(instructions, null), null);
+    assert.equal(calls, 2);
+  } finally {
+    extension({});
+  }
+});
+
+test("authorizeTools denies inherited, malformed and failed decisions", async () => {
+  const read = (await import("../extension/tools/read.ts")).default;
+  const instructions = (await import("../extension/instructions/boards.ts")).default;
+  for (const authorizeTools of [
+    () => Object.create({ read: true }),
+    () => ({ read: { thread: "" } }),
+    () => null as never,
+    () => {
+      throw new Error("authorization unavailable");
+    },
+  ]) {
+    extension({ authorizeTools });
+    try {
+      assert.equal(await resolveDynamic(read, "denied"), null);
+      assert.equal(await resolveDynamic(instructions, "denied"), null);
+    } finally {
+      extension({});
+    }
+  }
+});
+
+test("board rejects competing tool policies and per-board batch callbacks", () => {
+  const schema = extension.schema as { safeParse(input: unknown): { success: boolean } };
+  const authorizeTools = () => ({});
+  assert.equal(schema.safeParse({ authorizeTools }).success, true);
+  assert.equal(schema.safeParse({ authorizeTools, authorizeTool: () => true }).success, false);
+  assert.equal(schema.safeParse({ boards: { work: { authorizeTools } } }).success, false);
+});
+
 test("boards instructions omit guidance when all board tools are denied and share per-tool decisions while persisting per-slot memos", async () => {
   const calls = new Map<string, number>();
   const authorize = ({ tool }: { tool: string }) => {
     calls.set(tool, (calls.get(tool) ?? 0) + 1);
     return tool === "reply" || tool === "react" ? { attachments: false, thread: "42" } : false;
   };
-  const makeSlotMemo = () => {
-    const kept = new Map<string, unknown>();
-    return {
-      kept,
-      memo: async <T>(key: unknown, fn: () => T | Promise<T>): Promise<T> => {
-        const k = JSON.stringify(key);
-        if (kept.has(k)) return kept.get(k) as T;
-        const value = await fn();
-        kept.set(k, value);
-        return value;
-      },
-    };
-  };
-  const resolveDynamic = async (
-    sentinel: unknown,
-    turnId: string,
-    slotMemo = makeSlotMemo(),
-    sessionId = "sess-1",
-  ) =>
-    await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
-      Symbol.for("eve.dynamic")
-    ]!({
-      channel: { kind: "eve", metadata: {} },
-      memo: slotMemo.memo,
-      session: { auth: { current: null }, id: sessionId },
-      turn: { id: turnId },
-    });
-
   extension({ authorizeTool: authorize, omitReply: true });
   try {
     const boardsInstructionsMod = (await import("../extension/instructions/boards.ts")).default;

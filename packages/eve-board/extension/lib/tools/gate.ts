@@ -7,6 +7,8 @@ import {
   type BoardToolAuthorize,
   type BoardToolName,
   type BoardToolScope,
+  type BoardToolsAuthorize,
+  type BoardToolsAuthorizeRequest,
 } from "../authorize.ts";
 import { getCached, setCached } from "../client.ts";
 import type { Settings } from "./shared.ts";
@@ -15,9 +17,15 @@ const log = createLogger("board.tools");
 const THREAD_SCOPED_TOOLS: ReadonlySet<string> = new Set(BOARD_THREAD_SCOPED_TOOL_NAMES);
 const MAX_TURN_DECISIONS = 512;
 
+type AllowedTools = Partial<Record<BoardToolName, NormalizedDecision>>;
+type TurnDecisions = {
+  all?: Promise<AllowedTools>;
+  byTool: Map<BoardToolName, Promise<NormalizedDecision>>;
+};
+
 const turnDecisionsByCallback = new WeakMap<
-  BoardToolAuthorize,
-  Map<string, Map<BoardToolName, Promise<NormalizedDecision>>>
+  BoardToolAuthorize | BoardToolsAuthorize,
+  Map<string, TurnDecisions>
 >();
 
 export type NormalizedDecision =
@@ -25,9 +33,9 @@ export type NormalizedDecision =
   | { readonly allowed: true; readonly scope?: BoardToolScope };
 
 function turnDecisionsOf(
-  authorizeTool: BoardToolAuthorize,
+  authorizeTool: BoardToolAuthorize | BoardToolsAuthorize,
   ctx: Pick<DynamicContext, "session" | "turn">,
-): Map<BoardToolName, Promise<NormalizedDecision>> | null {
+): TurnDecisions | null {
   const turnId = ctx.turn?.id;
   if (turnId == null) return null;
   const sessionId = (ctx.session as { readonly id?: string }).id ?? "";
@@ -39,7 +47,7 @@ function turnDecisionsOf(
   }
   let decisions = getCached(byTurn, key);
   if (decisions === undefined) {
-    decisions = new Map();
+    decisions = { byTool: new Map() };
     setCached(byTurn, key, decisions, MAX_TURN_DECISIONS);
   }
   return decisions;
@@ -72,24 +80,62 @@ function normalizeDecision(tool: BoardToolName, decision: unknown): NormalizedDe
   return { allowed: true, scope };
 }
 
+function requestOf(ctx: DynamicContext): BoardToolsAuthorizeRequest {
+  return {
+    auth: ctx.session.auth.current ?? null,
+    channel: { kind: ctx.channel.kind, metadata: ctx.channel.metadata ?? {} },
+  };
+}
+
+async function fromAllowlist<T>(
+  authorize: BoardToolsAuthorize,
+  ctx: DynamicContext,
+  slot: BoardToolName | "instructions",
+  select: (allowed: AllowedTools) => T,
+): Promise<T> {
+  const check = async (): Promise<AllowedTools> => {
+    try {
+      const result = await authorize(requestOf(ctx));
+      if (!result || typeof result !== "object" || Array.isArray(result)) return {};
+      const allowed: AllowedTools = {};
+      for (const name of BOARD_TOOL_NAMES) {
+        if (!Object.hasOwn(result, name)) continue;
+        const decision = normalizeDecision(name, result[name]);
+        if (decision.allowed) allowed[name] = decision;
+      }
+      return allowed;
+    } catch (error) {
+      log.error("board tools authorization callback failed", {
+        error,
+        errorId: crypto.randomUUID(),
+      });
+      return {};
+    }
+  };
+  const turn = turnDecisionsOf(authorize, ctx);
+  if (!turn || !ctx.turn) return select(await check());
+  return await ctx.memo(["authorize-tools", slot, ctx.turn.id], async () => {
+    turn.all ??= check();
+    return select(await turn.all);
+  });
+}
+
 export async function authorizeBoardTool(
   tool: BoardToolName,
   settings: Settings,
   ctx: DynamicContext,
 ): Promise<NormalizedDecision> {
-  const authorizeTool = settings().authorizeTool;
+  const { authorizeTool, authorizeTools } = settings();
+  if (authorizeTools !== undefined) {
+    return fromAllowlist(authorizeTools, ctx, tool, (allowed) =>
+      Object.hasOwn(allowed, tool) ? allowed[tool]! : { allowed: false },
+    );
+  }
   if (authorizeTool === undefined) return { allowed: true };
-  const decisions = turnDecisionsOf(authorizeTool, ctx);
+  const decisions = turnDecisionsOf(authorizeTool, ctx)?.byTool;
   const check = async (): Promise<NormalizedDecision> => {
     try {
-      return normalizeDecision(
-        tool,
-        await authorizeTool({
-          auth: ctx.session.auth.current ?? null,
-          channel: { kind: ctx.channel.kind, metadata: ctx.channel.metadata ?? {} },
-          tool,
-        }),
-      );
+      return normalizeDecision(tool, await authorizeTool({ ...requestOf(ctx), tool }));
     } catch (error) {
       log.error("board tool authorization callback failed", {
         error,
@@ -102,7 +148,7 @@ export async function authorizeBoardTool(
   const turnId = ctx.turn?.id;
   if (turnId == null) return await check();
   const shared = (): Promise<NormalizedDecision> => {
-    if (decisions === null) return check();
+    if (!decisions) return check();
     let pending = decisions.get(tool);
     if (pending === undefined) {
       pending = check();
@@ -117,7 +163,13 @@ export async function authorizedBoardTools(
   settings: Settings,
   ctx: DynamicContext,
 ): Promise<ReadonlySet<BoardToolName>> {
-  const authorizeTool = settings().authorizeTool;
+  const { authorizeTool, authorizeTools } = settings();
+  if (authorizeTools !== undefined) {
+    const names = await fromAllowlist(authorizeTools, ctx, "instructions", (allowed) =>
+      BOARD_TOOL_NAMES.filter((name) => Object.hasOwn(allowed, name)),
+    );
+    return new Set(names);
+  }
   if (authorizeTool === undefined) return new Set(BOARD_TOOL_NAMES);
   const results = await Promise.all(
     BOARD_TOOL_NAMES.map(

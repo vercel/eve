@@ -149,10 +149,8 @@ export interface BoardToolScope {
 /** Decision returned by {@link BoardToolAuthorize}: `true` allows normally, a {@link BoardToolScope} confines thread-targeted tools, and any other value denies. */
 export type BoardToolDecision = boolean | BoardToolScope;
 
-/** Context passed to `authorizeTool` before offering a board tool on a turn. */
-export interface BoardToolAuthorizeRequest {
-  /** Which `@eve/board` tool is being resolved. */
-  readonly tool: BoardToolName;
+/** Caller and channel shared by all board tools on the current turn. */
+export interface BoardToolsAuthorizeRequest {
   /** The session's current caller, or `null` when the session has none. */
   readonly auth: SessionAuthContext | null;
   /** The active session's channel kind and metadata. */
@@ -160,6 +158,20 @@ export interface BoardToolAuthorizeRequest {
     readonly kind: string;
     readonly metadata: Readonly<Record<string, unknown>>;
   };
+}
+
+/** Per-turn allowlist. Omitted tools are denied. */
+export type BoardToolDecisions = Readonly<Partial<Record<BoardToolName, BoardToolDecision>>>;
+
+/** Resolve the entire board tool allowlist together, instead of once per tool. */
+export type BoardToolsAuthorize = (
+  request: BoardToolsAuthorizeRequest,
+) => BoardToolDecisions | Promise<BoardToolDecisions>;
+
+/** Context for the single-tool callback. */
+export interface BoardToolAuthorizeRequest extends BoardToolsAuthorizeRequest {
+  /** Which `@eve/board` tool is being resolved. */
+  readonly tool: BoardToolName;
 }
 
 /**
