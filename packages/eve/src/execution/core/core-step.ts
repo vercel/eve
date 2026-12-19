@@ -87,6 +87,7 @@ import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
+import { earliestWakeAt } from "#kernel/continuation.js";
 import { activeStepAdmission } from "#kernel/admission.js";
 import { omitClientContext, readClientContext } from "#shared/client-context.js";
 import { inputTextKey } from "#shared/input-text.js";
@@ -814,6 +815,15 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
           }
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
+        }
+        const detachedWakeAt = earliestWakeAt(
+          sessionView(currentProjection(ctx), slice.session.state).turn.detached ?? [],
+        );
+        if (detachedWakeAt !== undefined) {
+          computedIdleWakeAt =
+            computedIdleWakeAt === undefined
+              ? detachedWakeAt
+              : Math.min(computedIdleWakeAt, detachedWakeAt);
         }
       } catch (error) {
         await lifecycleScope?.rollback?.(error);

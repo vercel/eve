@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import type { AlsContext } from "#context/container.js";
-import { resolveKey, type ContextKey } from "#context/key.js";
+import { ContextKey, resolveKey } from "#context/key.js";
 import {
   ParentSessionKey,
   ScheduleIdKey,
@@ -11,8 +11,8 @@ import {
 } from "#context/keys.js";
 import {
   DefinitionFailedError,
-  evaluateStepValues,
   isDynamicModelSelectionError,
+  resolveStep,
   type StepSource,
 } from "#definitions/harness/stack.js";
 import { CoreHostKey, resolveCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
@@ -56,6 +56,11 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 const log = /*#__PURE__*/ createLogger("harness.step");
+
+export const LiveStepScopeKey = /*#__PURE__*/ new ContextKey<{
+  readonly runtime: StepRuntime;
+  readonly store: SessionStore;
+}>("eve.liveStepScope");
 
 export interface SessionStore {
   readonly session: () => HarnessSession;
@@ -153,6 +158,8 @@ export function createStepRuntimeAndStore(input: {
     isFrameworkTool: input.isFrameworkTool,
     setFrameworkTools: input.setFrameworkTools,
   };
+
+  if (ctx !== undefined) ctx.setVirtualContext(LiveStepScopeKey, { runtime, store });
 
   return { runtime, store };
 }
@@ -273,14 +280,13 @@ export async function prepareModelCall(
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
   try {
-    const turnContext = await evaluateStepValues(
-      stepSourceOf(runtime, store),
-      {
+    const { turnContext } = await resolveStep(stepSourceOf(runtime, store), {
+      evaluate: {
         abortSignal: runtime.config.abortSignal,
         conversation,
       },
-      { evaluateTurnContext: onTurnContext !== undefined },
-    );
+      evaluateTurnContext: onTurnContext !== undefined,
+    });
     onTurnContext?.(turnContext);
   } catch (error) {
     if (!(error instanceof DefinitionFailedError)) throw error;

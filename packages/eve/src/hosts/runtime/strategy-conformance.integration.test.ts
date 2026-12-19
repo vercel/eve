@@ -1105,7 +1105,7 @@ describe("runtime strategy conformance battery", () => {
       readonly createAgent: typeof import("#hosts/runtime/create-runtime.js").createAgent;
       readonly createScriptedModel: typeof import("#testing/scripted-model.js").createScriptedModel;
       readonly createSimulatedWorld: typeof import("#testing/simulated-world.js").createSimulatedWorld;
-      readonly defineBuiltinDurableTool: typeof import("#hosts/fenced/durable-tools.js").defineBuiltinDurableTool;
+      readonly defineResumableTool: typeof import("#hosts/fenced/durable-tools.js").defineResumableTool;
       readonly defineTool: typeof import("#tools/definition.js").defineTool;
       readonly indexedDb: typeof import("#hosts/runtime/fenced-strategy.js").indexedDb;
       readonly memory: typeof import("#hosts/runtime/fenced-strategy.js").memory;
@@ -1178,7 +1178,7 @@ describe("runtime strategy conformance battery", () => {
         createAgent: createRuntimeMod.createAgent,
         createScriptedModel: scriptedMod.createScriptedModel,
         createSimulatedWorld: simWorldMod.createSimulatedWorld,
-        defineBuiltinDurableTool: durableToolsMod.defineBuiltinDurableTool,
+        defineResumableTool: durableToolsMod.defineResumableTool,
         defineTool: toolMod.defineTool,
         indexedDb: fencedStratMod.indexedDb,
         memory: fencedStratMod.memory,
@@ -1310,14 +1310,15 @@ describe("runtime strategy conformance battery", () => {
             }).model,
             modelContextWindowTokens: 128_000,
             tools: {
-              bg_wait: mods.defineBuiltinDurableTool({
+              bg_wait: mods.defineResumableTool({
                 description: "Sleeps then records background resume on step 1.",
                 inputSchema: z.object({}),
-                run: async (_input, ctx) => {
-                  await ctx.sleep(5_000);
+                onSteer: "keep",
+                resume: () => {
                   executionOrder.push("background");
-                  return { resumed: true };
+                  return { done: { resumed: true } };
                 },
+                start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 5_000 } }),
               }),
               hold_scope: mods.defineTool({
                 description: "Holds fallback exclusive scope.",

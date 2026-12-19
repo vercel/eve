@@ -1,6 +1,5 @@
 import { type ControlDelivery, type Commit, type HandleEventFn } from "#harness/types.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
-import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
   AuthKey,
   InitiatorAuthKey,
@@ -62,7 +61,6 @@ export async function publishTerminalSessionEventWithHost(
     (input.serializedContext["eve.sessionId"] as string | undefined) ??
     input.sessionState?.sessionId ??
     "";
-  if (sessionId.length > 0) forgetSessionLive(sessionId);
   const fields = { errorId: input.errorId, sessionId };
   const type = "session.ended";
   let projection =

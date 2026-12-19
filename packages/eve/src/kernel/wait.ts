@@ -48,13 +48,14 @@ export function sessionWait(
   const due = dueContinuations(continuations, now);
   const continuation = due.find(isRunnableContinuation);
   if (continuation !== undefined) return { kind: "runnable", continuation };
+  const foreground = due.filter((entry) => entry.detached !== true);
   const reasons: WaitReason[] = [];
-  if (due.length > 0) reasons.push("continuation");
+  if (foreground.length > 0) reasons.push("continuation");
   if (facts.ownOpenRequestIds.size > 0 || facts.hasOtherPersonWait) reasons.push("person");
   if (facts.taskCallIds.length > 0) reasons.push("tasks");
   const steers =
     facts.hasQueuedTurnInput &&
-    due.every((entry) => entry.onSteer === "cancel") &&
+    foreground.every((entry) => entry.onSteer === "cancel") &&
     !holdsMessages(facts.tables, facts.ownOpenRequestIds);
   if (reasons.length > 0 && !steers) {
     const wakeAt = earliestWakeAt(due);

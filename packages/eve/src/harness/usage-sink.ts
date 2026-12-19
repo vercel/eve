@@ -63,6 +63,10 @@ export function withUsageInEffect<T>(fn: () => T): T {
   return activeSink() === undefined ? fn() : withContextScopeValue(USAGE_IN_EFFECT, true, fn);
 }
 
+export function hasActiveUsageSink(): boolean {
+  return activeSink() !== undefined;
+}
+
 export async function recordUsage(
   usage: Partial<Usage>,
   options: { readonly kind?: "auxiliary" | "decision" } = {},

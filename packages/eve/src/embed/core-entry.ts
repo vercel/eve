@@ -18,17 +18,30 @@ export {
   type CoreSessionSendOptions,
   type CoreSessionStreamOptions,
 } from "#embed/core-session.js";
+export { subagentsHarness, type SubagentsHarnessOptions } from "#embed/subagents-harness.js";
 export {
-  createCoreSubagentDriver,
-  subagentsHarness,
+  childIdOf,
+  rootSessionIdOf,
+  SUBAGENT_SESSION_MARKER,
+  type ChildApprovalRelay,
+  type ChildSessionApprovalRequest,
+  type ChildSessionEvent,
+  type ChildSessionsHostPort,
+  type ChildSessionsPort,
+  type ChildSessionStatus,
+  type ChildSettlePolicy,
   type ChildUsageAttribution,
-  type CoreSubagentDriverOptions,
-  type SubagentsHarnessOptions,
-} from "#embed/core-subagents.js";
+  type OpenChildSessionOptions,
+} from "#execution/core/sessions-port.js";
 export {
-  defineBuiltinDurableTool,
-  type BuiltinDurableBody,
-  type BuiltinDurableContext,
+  defineResumableTool,
+  type ResumableToolConfig,
+  type ResumableToolContext,
+  type ResumableToolSpec,
+  type ToolQuestion,
+  type ToolTransition,
+  type ToolWait,
+  type ToolWakeEvent,
 } from "#hosts/fenced/durable-tools.js";
 export {
   createFencedActorRuntime,

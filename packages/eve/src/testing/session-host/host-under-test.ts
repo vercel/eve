@@ -1,7 +1,6 @@
 import type { AnyEventRequest } from "@workflow/world";
 import { vi } from "vitest";
 
-import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { forgetRunnableOwnerRun } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
@@ -54,7 +53,6 @@ async function makeWorkflowHost(setup: HostSetup = {}): Promise<HostUnderTest> {
   const restart = async (options?: { readonly beforeStart?: () => Promise<void> }) => {
     const recovered = await testWorld.restart(options);
     for (const runId of recovered) {
-      forgetSessionLive(runId);
       forgetRunnableOwnerRun(runId);
     }
   };
@@ -149,7 +147,6 @@ function workflowFaults(
       stepName !== undefined &&
       plan.loseCompletion?.({ name: stepName, runId }) === true
     ) {
-      forgetSessionLive(runId);
       testWorld.redeliverNextFailure();
       throw new Error("Process exited after publication, before checkpoint");
     }

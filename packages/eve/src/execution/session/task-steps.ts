@@ -3,7 +3,7 @@ import { getBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.
 import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { renderTaskCancelResult, renderUnknownCancelTaskError } from "#execution/tasks/render.js";
 import { sessionTaskTable } from "#execution/tasks/session.js";
-import { cancelTasksStep, retireIdleTasksStep } from "#hosts/workflow/tasks/steps.js";
+import { cancelTasksStep, retireIdleTasksStep } from "#hosts/workflow/tools/task-runs.js";
 import {
   idleTasks,
   taskCancelResult,

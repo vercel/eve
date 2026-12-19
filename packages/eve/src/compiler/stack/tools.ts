@@ -12,7 +12,7 @@ import {
 } from "#execution/tool-auth.js";
 import { programFields } from "#execution/code-mode/harness.js";
 import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
-import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
+import { withStackResumableBatchContinuation } from "#execution/code-mode/batch.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -26,7 +26,7 @@ import { parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
-import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
+import { isFrameworkTool } from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
@@ -43,12 +43,12 @@ import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
-import type { WorkflowToolEntryPoint } from "#execution/core/workflow-entry-point.js";
+import type { WorkflowToolEntryPoint } from "#execution/core/tool-registration.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
   digestOf,
-  dynamicSlotLayer,
+  dynamicLayer,
   entryVersions,
   mergeToolEntries,
   sessionConnectionNames,
@@ -137,7 +137,7 @@ export function toolsLayer(
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   return {
-    ...dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+    ...dynamicLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
       finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
       tools: (lower, kept, run) => {
         const declarations = Array.isArray(kept?.value) ? kept.value : [];
@@ -153,7 +153,6 @@ export function toolsLayer(
                     readonly description?: string;
                     readonly endsTurn?: boolean;
                     readonly name: string;
-                    readonly promotesToTask?: boolean;
                   };
                   return [
                     info.name,
@@ -165,7 +164,6 @@ export function toolsLayer(
                         ...(info.endsTurn === true && { endsTurn: true }),
                         inputSchema: UNSPECIFIED_INPUT_SCHEMA,
                         name: info.name,
-                        ...(info.promotesToTask === true && { promotesToTask: true }),
                         version: versionOf(decl),
                       },
                       source: id,
@@ -185,7 +183,7 @@ export function toolsLayer(
         return { ...lower, entries: mergeToolEntries(lower.entries, added) };
       },
     }),
-    continuationBuilder: withStackDurableBatchContinuation,
+    continuationBuilder: withStackResumableBatchContinuation,
   };
 }
 
@@ -459,7 +457,6 @@ function liveTool(
   const prewarm = readToolPrewarm(entry);
   return {
     ...common,
-    ...(isPromotesToTask(entry.execute) && { promotesToTask: true }),
     execute: createToolExecuteWithAuth({
       execute: (input, context) => entry.execute(input as never, context),
       scope: name,
@@ -482,6 +479,6 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
   if (tool.deferred === true) result.deferred = true;
   if (tool.endsTurn === true) result.endsTurn = true;
   if (tool.availableInSubagents === false) result.availableInSubagents = false;
-  if (startsTasks(tool) || tool.promotesToTask === true) result.promotesToTask = true;
+  if (startsTasks(tool)) result.startsTasks = true;
   return result;
 }

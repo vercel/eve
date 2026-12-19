@@ -15,7 +15,7 @@ import {
   modelSnapshotOf,
   runRequestStage,
   stepCatalogFromTable,
-  stepDraft,
+  resolveStep,
   type CallAttemptMeta,
   type CallAttemptRequest,
   type HarnessStack,
@@ -430,7 +430,7 @@ export async function resolveModelSwitchTarget(
   let { catalog, instructions, tools } = base;
   if (active.model !== base.active.model || active.reference.id !== base.active.reference.id) {
     const destStep = stepSourceOf(runtime, store);
-    const destDraft = await stepDraft(destStep, undefined, snapshot);
+    const { draft: destDraft } = await resolveStep(destStep, { model: snapshot });
     const destTable = await destDraft.tools();
     const subagent = destStep.session.rootSessionId !== undefined;
     tools = toPublicTools(destTable, subagent);

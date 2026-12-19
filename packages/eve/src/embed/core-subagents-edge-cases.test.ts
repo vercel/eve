@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createEveAuthPorts } from "#runtime/auth-ports.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import {
@@ -70,7 +70,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy it."},
+            input: { prompt: "Deploy it." },
             name: "deployer",
           },
         },
@@ -132,12 +132,12 @@ describe("core subagent edge cases", () => {
           toolCalls: [
             {
               id: "call_bg_slow",
-              input: { background: true, prompt: "Keep working."},
+              input: { background: true, prompt: "Keep working." },
               name: "slow_worker",
             },
             {
               id: "call_fg_approval",
-              input: { prompt: "Deploy it."},
+              input: { prompt: "Deploy it." },
               name: "gated_worker",
             },
           ],
@@ -203,7 +203,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_bg",
-            input: { background: true, prompt: "Wait then deploy."},
+            input: { background: true, prompt: "Wait then deploy." },
             name: "child",
           },
         },
@@ -250,7 +250,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy and publish."},
+            input: { prompt: "Deploy and publish." },
             name: "releaser",
           },
         },
@@ -296,22 +296,25 @@ describe("core subagent edge cases", () => {
   });
 
   it("stops a subagent waiting on a relayed options-only question when the user moves on", async () => {
-    const confirmTool = defineBuiltinDurableTool({
+    const confirmTool = defineResumableTool({
       description: "Ask an options-only confirmation.",
       inputSchema: { properties: {}, type: "object" },
       onSteer: "cancel",
-      run: async (_input, ctx) => ({
-        answer:
-          (
-            await ctx.ask({
-              allowFreeform: false,
-              options: [
-                { id: "yes", label: "Yes" },
-                { id: "no", label: "No" },
-              ],
-              prompt: "Apply to web?",
-            })
-          ).optionId ?? "",
+      resume: (_state, event) => ({
+        done: { answer: event.kind === "answer" ? (event.answer.optionId ?? "") : "" },
+      }),
+      start: () => ({
+        state: null,
+        wait: {
+          ask: {
+            allowFreeform: false,
+            options: [
+              { id: "yes", label: "Yes" },
+              { id: "no", label: "No" },
+            ],
+            prompt: "Apply to web?",
+          },
+        },
       }),
     });
     const session = openSubagentSession(
@@ -320,7 +323,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Ask to apply."},
+            input: { prompt: "Ask to apply." },
             name: "asker",
           },
         },
@@ -359,12 +362,12 @@ describe("core subagent edge cases", () => {
           toolCalls: [
             {
               id: "call_a",
-              input: { background: true, prompt: "Deploy a."},
+              input: { background: true, prompt: "Deploy a." },
               name: "a",
             },
             {
               id: "call_b",
-              input: { background: true, prompt: "Deploy b."},
+              input: { background: true, prompt: "Deploy b." },
               name: "b",
             },
           ],
@@ -423,7 +426,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_a",
-            input: { background: true, prompt: "Deploy a."},
+            input: { background: true, prompt: "Deploy a." },
             name: "worker",
           },
         },
@@ -465,7 +468,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy it."},
+            input: { prompt: "Deploy it." },
             name: "deployer",
           },
         },
@@ -517,7 +520,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy and publish."},
+            input: { prompt: "Deploy and publish." },
             name: "releaser",
           },
         },

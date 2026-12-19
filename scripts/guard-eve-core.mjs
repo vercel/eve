@@ -50,6 +50,7 @@ const ALLOWED_CORE_PREFIXES = [
   "execution/invocation/metadata.ts",
   "execution/model-port/",
   "execution/step/",
+  "execution/tasks/render.ts",
   "execution/tool-port/",
   "internal/runtime-model.ts",
   "models/definition.ts",

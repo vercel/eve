@@ -15,7 +15,6 @@ import { defineModel } from "#models/definition.js";
 import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
-import { forgetSessionLive } from "./cached-slot.js";
 import { compactionModelLayer, parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -103,7 +102,6 @@ describe("the model a session runs", () => {
 
 describe("parentModelLayer with sourceModelResolver", () => {
   afterEach(() => {
-    forgetSessionLive("child-session");
     vi.unstubAllEnvs();
   });
 

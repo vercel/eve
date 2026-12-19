@@ -3,8 +3,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { EMPTY_STACK, evaluateStepValues } from "#definitions/harness/stack.js";
-import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { EMPTY_STACK, resolveStep } from "#definitions/harness/stack.js";
 import { toolsLayer } from "#compiler/stack/tools.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
@@ -693,21 +692,19 @@ describe("runNextStage actions", () => {
       { postLayers: [dynamicLayer] },
     );
     await contextStorage.run(customSetup.runtime.ctx, () =>
-      evaluateStepValues(
+      resolveStep(
         {
           config: customSetup.runtime.config,
           ctx: customSetup.runtime.ctx,
           finalReplyOnly: false,
           session: customSetup.store.session(),
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
       ),
     );
     expect(dynamicRuns).toBe(1);
     expect(toolsStageRuns).toBe(1);
     expect(instructionsStageRuns).toBe(1);
-
-    forgetSessionLive("s-next");
     for (const reason of ["input", "call", "tasks"] as const) {
       await contextStorage.run(customSetup.runtime.ctx, () =>
         runNextStage(customSetup.runtime, customSetup.store, {
@@ -797,7 +794,7 @@ describe("runNextStage actions", () => {
     setup.store.setSession({ ...setup.store.session(), outputSchema: schema });
 
     await contextStorage.run(setup.runtime.ctx, () =>
-      evaluateStepValues(
+      resolveStep(
         {
           config: setup.runtime.config,
           ctx: setup.runtime.ctx,
@@ -805,7 +802,7 @@ describe("runNextStage actions", () => {
           hostPorts: setup.runtime.hostPorts,
           session: setup.store.session(),
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
       ),
     );
     expect(seenToolsInDraft).toContain(REPLY_TOOL_NAME);

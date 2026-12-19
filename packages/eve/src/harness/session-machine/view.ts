@@ -108,6 +108,12 @@ export function isBetweenTurns(projection: SessionProjection): boolean {
   return activeTurnIdOf(projection) === undefined;
 }
 
+export function detachedContinuations(
+  state: SessionStateMap | undefined,
+): readonly ToolContinuation[] {
+  return readTurnState(state).detached ?? [];
+}
+
 export function queuedInput(state: SessionStateMap | undefined): HarnessStepInput | undefined {
   return readTurnState(state).queued;
 }

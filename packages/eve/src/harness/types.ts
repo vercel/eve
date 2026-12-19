@@ -264,24 +264,10 @@ export type BackgroundTaskOutputObserver = <T>(
   recover?: (error: unknown) => T,
 ) => Promise<T>;
 
-export type TaskPromotionCancel = () => Promise<void> | void;
-
-export interface PromotedTaskCall {
-  readonly callId: string;
-  readonly clearance: import("#harness/clearance.js").Clearance;
-  readonly handoff: JsonObject;
-  readonly input: unknown;
-  readonly onCancel?: TaskPromotionCancel;
-  readonly preview?: string;
-  readonly toolName: string;
-  readonly workflowId: string;
-}
-
 export interface BackgroundTaskDispatchInput {
   readonly calls: readonly import("#execution/tool-port/coordination.js").CoordinationToolCall[];
   readonly clearances: Readonly<Record<string, import("#harness/clearance.js").Clearance>>;
   readonly owner?: string;
-  readonly promoted?: readonly PromotedTaskCall[];
   readonly tools: HarnessToolLookup;
   readonly turnId: string;
 }

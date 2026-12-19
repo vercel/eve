@@ -1,8 +1,17 @@
 import { transition, type Transition } from "#harness/session-machine/commit.js";
-import { coalesceTurnInputs } from "#harness/messages.js";
+import {
+  coalesceTurnInputs,
+  frameworkMessageKindForStepInput,
+  markFrameworkStepInput,
+} from "#harness/messages.js";
 import { type HarnessStepInput } from "#harness/types.js";
 import { type TurnState, type SessionView } from "#harness/session-machine/view.js";
 import { preserveClientContext } from "#shared/client-context.js";
+
+function preserveFrameworkKind<T extends object>(target: T, source: object | undefined): T {
+  const kind = frameworkMessageKindForStepInput(source);
+  return kind === undefined ? target : markFrameworkStepInput(target, kind);
+}
 
 export type ResolvedStepInput = HarnessStepInput & { readonly messageConsumed?: boolean };
 
@@ -24,7 +33,10 @@ export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStep
   if (input.message !== undefined && input.messageConsumed !== true) result.message = input.message;
   if (input.metadata !== undefined && input.messageConsumed !== true)
     result.metadata = input.metadata;
-  const turnInput = preserveClientContext(result, input);
+  const turnInput = preserveFrameworkKind(
+    preserveClientContext(result, input),
+    result.message !== undefined ? input : undefined,
+  );
   if (isEmptyInput(turnInput)) return undefined;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
   return turnInput;
@@ -64,7 +76,10 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
   if (input.metadata !== undefined) result.metadata = input.metadata;
   if (input.outputSchema !== undefined) result.outputSchema = input.outputSchema;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
-  return preserveClientContext(result, input);
+  return preserveFrameworkKind(
+    preserveClientContext(result, input),
+    result.message !== undefined ? input : undefined,
+  );
 }
 
 export function clearQueuedInput(view: SessionView): Transition {

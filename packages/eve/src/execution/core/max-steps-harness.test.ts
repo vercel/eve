@@ -1,4 +1,4 @@
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
@@ -169,15 +169,18 @@ describe("createMaxStepsHarness", () => {
 
   it("enforces replacement step limit on durable tool continuation loops (vercel/eve/1297)", async () => {
     let wakeAt = 1_000;
-    const looper = defineBuiltinDurableTool<Record<string, never>>({
-      description: "Loops via ctx.sleep continuations.",
+    const looper = defineResumableTool<
+      Record<string, never>,
+      { readonly i: number },
+      { readonly done: boolean }
+    >({
+      description: "Loops via sleep continuations.",
       inputSchema: { additionalProperties: false, properties: {}, type: "object" },
-      run: async (_input, ctx) => {
-        for (let i = 0; i < 10; i += 1) {
-          await ctx.sleep(1);
-        }
-        return { done: true };
-      },
+      resume: (state, _event, ctx) =>
+        state.i < 10
+          ? { state: { i: state.i + 1 }, wait: { wakeAt: ctx.now() + 1 } }
+          : { done: { done: true } },
+      start: (_input, ctx) => ({ state: { i: 1 }, wait: { wakeAt: ctx.now() + 1 } }),
     });
     const model = createScriptedModel([
       { toolCalls: [{ id: "d-1", input: {}, name: "looper" }] },

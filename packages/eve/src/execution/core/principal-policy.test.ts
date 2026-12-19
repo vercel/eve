@@ -386,7 +386,7 @@ describe("core principal policy", () => {
         {
           toolCall: {
             id: "call-sub",
-            input: { prompt: "Report access."},
+            input: { prompt: "Report access." },
             name: "worker",
           },
         },
@@ -469,7 +469,7 @@ describe("core principal policy", () => {
         {
           toolCall: {
             id: "call-bg",
-            input: { background: true, prompt: "Hold open."},
+            input: { background: true, prompt: "Hold open." },
             name: "worker",
           },
         },
@@ -533,7 +533,9 @@ describe("core principal policy", () => {
     );
     expect(bobDelivery?.data.turnId).toBe(turns[0]!.data.turnId);
     expect(
-      ofType(events, "call.requested").some((event) => event.data.capability.name === "eve__task_wait"),
+      ofType(events, "call.requested").some(
+        (event) => event.data.capability.name === "eve__task_wait",
+      ),
     ).toBe(true);
   });
 });

@@ -21,11 +21,11 @@ import {
 } from "#testing/catalog-fixtures.js";
 import { captureLogRecords } from "#testing/log-records.js";
 
-import { writeDefinitionsState } from "#definitions/cached-slot.js";
+import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { harnessContext } from "#definitions/harness/context.js";
-import { evaluateStepValues, runCallStage } from "#definitions/harness/stack.js";
+import { resolveStep, runCallStage } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey, SessionKey, ToolStubsKey } from "#context/keys.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
@@ -233,14 +233,14 @@ describe("buildStepCatalog", () => {
         await sessionHarness(ctx),
         toolMap(inlineTool("refund_invoice", { deferred: true })),
       );
-      await evaluateStepValues(
+      await resolveStep(
         {
           config: { harness: activeHarness },
           ctx,
           finalReplyOnly: false,
           session: {},
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
       );
       const advertisedTools = Object.fromEntries([
         ...[...reachingEverything.advertised].map(([name, def]) => [
@@ -346,24 +346,9 @@ describe("buildStepCatalog", () => {
     const OFFERED = true;
     const NOT_OFFERED = false;
 
-    it("are offered while a tool the session sees starts or promotes tasks, deferred or not", async () => {
+    it("are offered while a tool the session sees starts tasks, deferred or not", async () => {
       expect(await offeredFor({ tools: [inlineTool("add")] })).toEqual(NOT_OFFERED);
       expect(await offeredFor({ tools: [workflowTool("deploy_service")] })).toEqual(NOT_OFFERED);
-      expect(await offeredFor({ tools: [inlineTool("bash", { promotesToTask: true })] })).toEqual(
-        OFFERED,
-      );
-      expect(
-        await offeredFor({
-          session: CHILD,
-          tools: [inlineTool("bash", { deferred: true, promotesToTask: true })],
-        }),
-      ).toEqual(OFFERED);
-      expect(
-        await offeredFor({
-          session: CHILD,
-          tools: [inlineTool("bash", { availableInSubagents: false, promotesToTask: true })],
-        }),
-      ).toEqual(NOT_OFFERED);
       expect(
         await offeredFor({ tools: [workflowTool("research", "task", { deferred: true })] }),
       ).toEqual(OFFERED);
@@ -695,7 +680,7 @@ describe("buildStepCatalog", () => {
     it("versions a dynamic connection's entries by its target and memo results", async () => {
       const { ctx } = await linearCatalog();
       const versionFor = async (tenant: string) => {
-        writeDefinitionsState(ctx, {
+        ctx.set(DefinitionsStateKey, {
           latest: {},
           memos: { "connection::linear": { tenant } },
           slots: {

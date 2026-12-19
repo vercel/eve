@@ -8,6 +8,7 @@ export type ContinuationWait =
 
 export interface ContinuationSummary {
   readonly callId: string;
+  readonly detached?: true;
   readonly kind: string;
   readonly version: number;
   readonly onSteer: ContinuationSteerPolicy;
@@ -37,10 +38,12 @@ export function nextContinuationForStep(
   options: { readonly steered: boolean },
 ): ContinuationStepDecision | undefined {
   const cancellable = options.steered
-    ? continuations.find((c) => c.onSteer === "cancel")
+    ? continuations.find((c) => c.detached !== true && c.onSteer === "cancel")
     : undefined;
   if (cancellable !== undefined) return { action: "cancel", continuation: cancellable };
-  const runnable = continuations.find(isRunnableContinuation);
+  const runnable =
+    continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??
+    continuations.find(isRunnableContinuation);
   return runnable === undefined ? undefined : { action: "resume", continuation: runnable };
 }
 
