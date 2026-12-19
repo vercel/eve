@@ -5,10 +5,9 @@ import { z } from "zod";
 import { botLogin, connectors, factory } from "../../app/api/board/[[...path]]/factory.ts";
 import { issueRepos } from "../../app/api/board/[[...path]]/channels.ts";
 import { githubScope } from "../../lib/github.ts";
-import { threadOf } from "../lib/board.ts";
+import { agentBoard, threadOf } from "../lib/board.ts";
 import { issueTurn } from "../lib/issue-intake.ts";
 import { proposal, publicationRequest, publish, workspaceMember } from "../lib/issue-publisher.ts";
-import { agentBoard } from "../lib/vb-tool.ts";
 
 const publishChange = defineTool({
   description:

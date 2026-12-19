@@ -23,7 +23,7 @@ import {
 import { byAgent, NAME, WATCHER } from "./identity.ts";
 import { policy } from "./policy.ts";
 import { threadServices } from "./services.ts";
-import { agentBoard } from "./vb-tool.ts";
+import { agentBoard } from "./board.ts";
 import { stale } from "./tokens.ts";
 
 function writableRepos() {
@@ -39,7 +39,7 @@ type SandboxLike = {
   run(input: { command: string }): PromiseLike<{ exitCode: number; stderr: string }>;
 };
 
-export type CredentialCache = { until: number; trigger: string | null };
+export type CredentialCache = { until: number; trigger: string | null; writeAuthorized?: boolean };
 
 const isAgentOrWatcher =
   (principal: string) => (message: { by: { principal: string; profile: string | null } }) =>
@@ -126,7 +126,17 @@ export async function resolveGitHubAccess(
 const given = defineState<CredentialCache>("factory.credentials", () => ({
   until: 0,
   trigger: null,
+  writeAuthorized: false,
 }));
+
+/** Whether the current turn's most recent `syncCredentials` verified write authorization. Fails closed outside a session. */
+export function isWriteAuthorized(): boolean {
+  try {
+    return given.get().writeAuthorized === true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Re-evaluates thread authorization against the current board state and updates the sandbox
@@ -211,6 +221,7 @@ export async function syncCredentials(deps: {
   cache.set({
     until: trigger === null ? 0 : github ? now + GITHUB_MS : Infinity,
     trigger,
+    writeAuthorized,
   });
 }
 

@@ -269,12 +269,11 @@ export async function publish(input: z.infer<typeof proposal>, deps: Publish) {
   }
   const built = await github<{ sha: string }>(`${base}/git/trees`, {
     base_tree: tree,
-    tree: changes.map(({ path, content }) => ({
-      path,
-      type: "blob",
-      mode: "100644",
-      ...(content === null ? { sha: null } : { content }),
-    })),
+    tree: changes.map(({ path, content }) =>
+      content === null
+        ? { path, type: "blob", mode: "100644", sha: null }
+        : { path, type: "blob", mode: "100644", content },
+    ),
   });
   const commit = await github<{ sha: string }>(`${base}/git/commits`, {
     message: input.title,

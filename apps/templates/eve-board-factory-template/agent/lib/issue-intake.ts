@@ -78,7 +78,9 @@ export async function issueWake(
     }
   }
   const start = status === "bug" && entry.autofix === true;
-  await board.label(thread, { set: { triage: status, ...(start ? { autofix: "started" } : {}) } });
+  const labels: Record<string, string> = { triage: status };
+  if (start) labels.autofix = "started";
+  await board.label(thread, { set: labels });
   if (start)
     return wake(
       "report",
