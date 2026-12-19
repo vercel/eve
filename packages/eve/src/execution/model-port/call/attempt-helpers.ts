@@ -17,6 +17,7 @@ import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { fromAiSdkMessages, toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import {
+  compileAttemptPromptCache,
   modelIdentity,
   type ModelProfile,
   resolveBaseModelProfile,
@@ -32,8 +33,14 @@ import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
+import type {
+  HarnessPromptCacheIntent,
+  HarnessRequest,
+  HarnessTool,
+  InstructionBlock,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
 import { isModelCallError } from "#shared/model-error.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
@@ -167,25 +174,42 @@ export async function prepareAndMaterializeShapedAttempt(
   input: {
     readonly instructions: readonly InstructionBlock[];
     readonly messages: readonly ModelMessage[];
+    readonly promptCache?: HarnessPromptCacheIntent;
     readonly providerOptions: Record<string, JsonObject> | undefined;
   },
 ): Promise<{
+  readonly disablePromptCaching: boolean;
   readonly instructions: ReturnType<typeof modelInstructions>;
   readonly messages: ModelMessage[];
+  readonly profile: ModelProfile;
   readonly providerOptions: Record<string, JsonObject> | undefined;
 }> {
-  const native = prepareNativeRequest(runtime.hostPorts.provider.nativeCompaction, active.profile, {
-    messages: input.messages,
-    providerOptions: input.providerOptions,
-  });
+  const compiled = compileAttemptPromptCache(
+    active.profile,
+    input.promptCache,
+    input.providerOptions,
+  );
+  const native = prepareNativeRequest(
+    runtime.hostPorts.provider.nativeCompaction,
+    compiled.profile,
+    {
+      messages: input.messages,
+      providerOptions: compiled.providerOptions,
+    },
+  );
   return {
-    instructions: modelInstructions({ instructions: input.instructions, profile: active.profile }),
+    disablePromptCaching: compiled.disableProviderCaching,
+    instructions: modelInstructions({
+      instructions: input.instructions,
+      profile: compiled.profile,
+    }),
     messages: await materializeAttempt(
       native.messages,
-      active.profile,
+      compiled.profile,
       runtime.ctx,
       runtime.hostPorts.host.attachments,
     ),
+    profile: compiled.profile,
     providerOptions: native.providerOptions,
   };
 }
@@ -209,16 +233,17 @@ export function refreshSwitchedRequest(input: {
   const maxOutputTokens = explicit.has("maxOutputTokens")
     ? current.maxOutputTokens
     : input.defaultMaxOutputTokens;
-  return {
+  return definedFields<HarnessRequest>({
     instructions: explicit.has("instructions")
       ? current.instructions
       : (input.defaultInstructions ?? current.instructions),
+    maxOutputTokens,
     messages: current.messages,
+    promptCache: current.promptCache,
+    providerOptions,
+    reasoning,
     tools: explicit.has("tools") ? current.tools : (input.defaultTools ?? current.tools),
-    ...(reasoning !== undefined && { reasoning }),
-    ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-    ...(providerOptions !== undefined && { providerOptions }),
-  };
+  });
 }
 
 export function prepareNativeRequest(
@@ -249,7 +274,7 @@ export async function resolveAttemptModel(
     typeof override === "string" ? await resolveRuntimeModel({ id: override }) : override,
     modelCredentials,
   );
-  return {
+  return definedFields<AttemptModelTarget>({
     model: loaded.model,
     profile: resolveBaseModelProfile(
       loaded.model,
@@ -259,9 +284,9 @@ export async function resolveAttemptModel(
     reference: {
       id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
     },
-    ...(loaded.renew !== undefined && { renew: loaded.renew }),
-    ...(loaded.scoped !== undefined && { scoped: loaded.scoped }),
-  };
+    renew: loaded.renew,
+    scoped: loaded.scoped,
+  });
 }
 
 export function rewriteTurnHistory(

@@ -16,7 +16,6 @@ import {
 } from "#definitions/harness/stack.js";
 import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
-import { withOutputSchemaLayer } from "#execution/core/structured-output-harness.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
@@ -89,13 +88,8 @@ export function stepSourceOf(
   readonly session: HarnessSession;
 } {
   const { config, ctx, endsTurn, finalReplyOnly, hostPorts } = runtime;
-  const harness = withOutputSchemaLayer(
-    config.harness,
-    store.session().outputSchema,
-    hostPorts.host.backgroundTasks,
-  );
   return {
-    config: harness === config.harness ? config : { ...config, harness },
+    config,
     ctx,
     endsTurn,
     finalReplyOnly,

@@ -28,7 +28,6 @@ export {
 } from "#shared/model-error.js";
 
 const HARNESS: unique symbol = Symbol.for("eve:harness");
-export const MODEL_ONLY_NEXT_STAGE: unique symbol = Symbol.for("eve:model-only-next");
 export { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 
 export const HARNESS_STAGE = {
@@ -115,9 +114,15 @@ export interface HarnessModelOptions {
   readonly providerOptions?: Readonly<Record<string, JsonObject>>;
 }
 
+export interface HarnessPromptCacheIntent {
+  readonly mode?: "auto" | "off";
+  readonly ttl?: AnthropicPromptCacheTtl;
+}
+
 export interface HarnessRequest extends HarnessModelOptions {
   readonly instructions: readonly InstructionBlock[];
   readonly messages: readonly EveModelMessage[];
+  readonly promptCache?: HarnessPromptCacheIntent;
   readonly tools: Readonly<Record<string, HarnessTool>>;
 }
 
@@ -159,8 +164,21 @@ export interface HarnessCompactionCallResult {
   readonly finishReason: string;
 }
 
+export interface HarnessNativeCompaction {
+  isEnabled(): Promise<boolean>;
+  compact(options?: {
+    readonly threshold?: number;
+  }): Promise<readonly EveModelMessage[] | undefined>;
+  preserveNativeRecords(
+    summarize: (
+      ctx: HarnessCompactContext,
+    ) => Promise<readonly EveModelMessage[] | undefined> | readonly EveModelMessage[] | undefined,
+  ): Promise<readonly EveModelMessage[] | undefined>;
+}
+
 export interface HarnessCompactContext extends HarnessContext {
   readonly model: HarnessModelSnapshot;
+  readonly native?: HarnessNativeCompaction;
   readonly requested: boolean;
   readonly overflow: boolean;
   readonly tokens: number;
@@ -194,6 +212,22 @@ export interface HarnessLastStep {
     readonly input: unknown;
   }[];
   readonly endedTurn?: boolean;
+  readonly invalidToolCalls?: readonly {
+    readonly callId: string;
+    readonly toolName: string;
+    readonly error?: string;
+  }[];
+  readonly providerExecutedToolCalls?: readonly {
+    readonly callId: string;
+    readonly toolName: string;
+  }[];
+  readonly usage?: {
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly reasoningTokens?: number;
+    readonly cacheReadTokens?: number;
+    readonly cacheWriteTokens?: number;
+  };
 }
 
 export type HarnessAction =
@@ -209,7 +243,7 @@ export type HarnessAction =
   | { readonly fail: string | { readonly code?: string; readonly message: string } }
   | { readonly wait: "tasks" };
 
-export interface HarnessNextContext extends HarnessContext {
+export interface HarnessNextContext extends HarnessObserverContext {
   readonly reason: "input" | "model" | "call" | "tasks";
   readonly calls: readonly HarnessNextCall[];
   readonly lastStep: HarnessLastStep | undefined;
@@ -234,6 +268,7 @@ export interface HarnessAnnouncement {
   readonly initial?: string;
   readonly kind?: "context.instruction" | "context.state";
   readonly metadata?: Readonly<Record<string, JsonValue>>;
+  readonly placement?: "before_input" | "after_input";
   render(previous: string | undefined): string | undefined;
 }
 
@@ -264,6 +299,7 @@ interface HarnessCallContextBase {
   readonly model: HarnessModelSnapshot;
   readonly request: HarnessRequest;
   readonly sessionId: string;
+  readonly step: number;
   readonly turnId: string;
 }
 

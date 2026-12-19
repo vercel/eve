@@ -13,7 +13,8 @@ export function announce(
   announcements: Readonly<Record<string, Announcement>>,
 ): CallRecord {
   if (awaitsProviderToolResult(draft.record)) return draft;
-  const added: HarnessModelMessage[] = [];
+  const before: HarnessModelMessage[] = [];
+  const after: HarnessModelMessage[] = [];
   let announced = draft.historyState.announcements;
   let messages = draft.historyState.messages;
   let changed = false;
@@ -29,19 +30,31 @@ export function announce(
         content,
         announcement.metadata,
       );
-      added.push(message);
+      (announcement.placement === "after_input" ? after : before).push(message);
       messages = { ...messages, [key]: announcementDigest(message.kind, message.content) };
     }
     announced = { ...announced, [key]: announcement.value };
     changed = true;
   }
   if (!changed) return draft;
-  const at = draft.record.findIndex((message) => currentInput.has(message));
-  const index = at === -1 ? draft.record.length : at;
+  const firstInput = draft.record.findIndex((message) => currentInput.has(message));
+  const record =
+    firstInput === -1
+      ? [...draft.record, ...before, ...after]
+      : (() => {
+          const lastInput = draft.record.findLastIndex((message) => currentInput.has(message));
+          return [
+            ...draft.record.slice(0, firstInput),
+            ...before,
+            ...draft.record.slice(firstInput, lastInput + 1),
+            ...after,
+            ...draft.record.slice(lastInput + 1),
+          ];
+        })();
   return {
     ...draft,
     historyState: { ...draft.historyState, announcements: announced, messages },
-    record: [...draft.record.slice(0, index), ...added, ...draft.record.slice(index)],
+    record,
   };
 }
 

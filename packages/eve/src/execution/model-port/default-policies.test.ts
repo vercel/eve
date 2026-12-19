@@ -6,6 +6,7 @@ import { deserializeValidatedCoreEntries } from "#context/serialize.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { EmptyModelResponseError } from "#execution/model-port/call/errors.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { createModelCallError } from "#shared/model-error.js";
 import {
   defineHarness,
   type HarnessCompactionCallContext,
@@ -52,6 +53,7 @@ function makeTurnCallCtx(
     request: makeRequest(request),
     rewriteHistory: () => {},
     sessionId: "sess-policy",
+    step: 0,
     turnId: "turn-policy",
     ...rest,
   };
@@ -69,6 +71,7 @@ function makeCompactionCallCtx(
     purpose: "compaction",
     request: makeRequest(request),
     sessionId: "sess-policy",
+    step: 0,
     turnId: "turn-policy",
     ...rest,
   };
@@ -554,5 +557,72 @@ describe("policy-as-harness default model-call layers", () => {
       ),
     ).rejects.toBe(rejected);
     expect(calls).toBe(1);
+  });
+
+  it("recovers from semantic ModelErrorReason facts without inspecting raw provider bodies", async () => {
+    let toolAttempts = 0;
+    const toolReq = await inContext(new ContextContainer(), () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (req) => {
+          if (++toolAttempts === 1) {
+            throw createModelCallError({
+              message: "Tool unsupported",
+              reason: { kind: "request_rejected", status: 400, unsupportedTools: ["web_search"] },
+              retryable: false,
+            });
+          }
+          return req;
+        },
+      ),
+    );
+    expect(toolAttempts).toBe(2);
+    expect(Object.keys(toolReq.tools ?? {})).toEqual(["lookup"]);
+
+    let imageAttempts = 0;
+    const imageMessages: EveModelMessage[] = [
+      {
+        content: [
+          { text: "check", type: "text" },
+          { mediaType: "image/png", source: { data: "abc", kind: "base64" }, type: "file" },
+        ],
+        role: "user",
+      },
+    ];
+    const imageReq = await inContext(new ContextContainer(), () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { messages: imageMessages } }),
+        async (req) => {
+          if (++imageAttempts === 1) {
+            throw createModelCallError({
+              message: "Image rejected",
+              reason: { imageRejected: true, kind: "request_rejected", status: 400 },
+              retryable: false,
+            });
+          }
+          return req;
+        },
+      ),
+    );
+    expect(imageAttempts).toBe(2);
+    expect(JSON.stringify(imageReq.messages)).toContain("Omitted image");
+
+    let capAttempts = 0;
+    const cap = await inContext(new ContextContainer(), () =>
+      runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
+        if (++capAttempts === 1) {
+          throw createModelCallError({
+            message: "Too many tokens",
+            reason: { kind: "request_rejected", maxOutputTokensLimit: 4096, status: 400 },
+            retryable: false,
+          });
+        }
+        return req.maxOutputTokens;
+      }),
+    );
+    expect(capAttempts).toBe(2);
+    expect(cap).toBe(4096);
   });
 });

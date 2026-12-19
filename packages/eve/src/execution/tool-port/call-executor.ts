@@ -66,6 +66,7 @@ import type { PromotedTaskCall } from "#harness/types.js";
 import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 import { snapshotValue } from "#shared/value-delta.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 
@@ -333,16 +334,16 @@ export async function runClearedToolCall(
     throwIfTurnAborted(input.abortSignal);
     await telemetry.started();
     let executionMs = 0;
-    const executeOptions = {
-      ...(input.responder !== undefined && { approval: { responder: input.responder } }),
-      ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
+    const executeOptions = definedFields({
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
+      approval: input.responder !== undefined ? { responder: input.responder } : undefined,
       ctx: input.ctx,
+      excludedTools: input.excludedTools,
       messages: [...input.messages],
       toolCallId: callId,
-      ...(input.toolDirectory !== undefined && { toolDirectory: input.toolDirectory }),
-    };
+      toolDirectory: input.toolDirectory,
+    });
     try {
       await telemetry.execute(async () => {
         const startedAt = performance.now();
@@ -423,16 +424,16 @@ export async function runClearedToolCall(
         throw error;
       }
       return {
-        promoted: {
+        promoted: definedFields({
           callId,
           clearance,
           handoff: promotion.handoff,
           input: args,
-          ...(onCancel !== undefined && { onCancel }),
-          ...(promotion.preview !== undefined && { preview: promotion.preview }),
+          onCancel,
+          preview: promotion.preview,
           toolName,
           workflowId: promotion.workflowId,
-        },
+        }),
         settled,
         toolResults,
       };
@@ -840,15 +841,16 @@ export async function executeCalls(
           {
             ...options,
             abortSignal: effectiveAbortSignal,
-            allowTaskPromotion,
-            definition,
-            searchable,
-            trackExecution,
-            ...("directory" in options.tools && {
-              toolDirectory: (options.tools as StepCatalog).directory,
+            ...definedFields({
+              allowTaskPromotion,
+              beforeResult: call.beforeResult,
+              definition,
+              responder: call.responder,
+              searchable,
+              toolDirectory:
+                "directory" in options.tools ? (options.tools as StepCatalog).directory : undefined,
+              trackExecution,
             }),
-            ...(call.responder !== undefined && { responder: call.responder }),
-            ...(call.beforeResult !== undefined && { beforeResult: call.beforeResult }),
           },
           options.mode,
         );

@@ -23,6 +23,7 @@ const session: HarnessCallContext = {
   request: { instructions: [], messages: [], tools: {} },
   rewriteHistory: () => {},
   sessionId: "session-alice",
+  step: 0,
   turnId: "turn-1",
 };
 const stack = stackOf([{ harness: defaultEveHarness, label: "eve" }]);

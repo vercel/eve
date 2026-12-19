@@ -9,6 +9,7 @@ import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { appendMissingToolResultMessages } from "#execution/model-port/call/response.js";
 import type { ModelResponse } from "#execution/model-port/call/run.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonValue } from "#shared/json.js";
 import {
   failTurnForEffect,
@@ -24,11 +25,17 @@ import {
   isToolResultError,
 } from "#harness/action-result-helpers.js";
 import { parkBatch } from "#execution/hitl/intake.js";
-import { getInvalidToolCallInputError } from "#execution/tool-port/tool-call-input-errors.js";
+import {
+  getInvalidToolCallInputError,
+  isInvalidToolCall,
+} from "#execution/tool-port/tool-call-input-errors.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { OUTPUT_SCHEMA_NOT_FULFILLED } from "#execution/core/structured-output-harness.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#context/logging.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import { toErrorMessage } from "#shared/errors.js";
+import type { HarnessLastStep } from "#shared/harness-definition.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
@@ -51,17 +58,17 @@ export async function handleStepResult(
     responseMessages: result.response.messages,
   });
 
-  const providerExecutedOutcomeIds = new Set<string>();
+  const providerExecutedOutcomes = new Map<string, string>();
   for (const part of [...(result.content ?? []), ...(result.toolResults ?? [])]) {
     if (
       (part.type === "tool-result" || part.type === "tool-error") &&
       part.providerExecuted === true
     ) {
-      providerExecutedOutcomeIds.add(part.toolCallId);
+      providerExecutedOutcomes.set(part.toolCallId, part.toolName);
     }
   }
   const normalizeHistory =
-    providerExecutedOutcomeIds.size > 0
+    providerExecutedOutcomes.size > 0
       ? coreHost().provider?.normalizeProviderToolHistory
       : undefined;
   const normalizedProviderHistory =
@@ -69,7 +76,7 @@ export async function handleStepResult(
       ? normalizeHistory({
           messages: rawResponseMessages,
           profile: input.profile,
-          providerExecutedOutcomeIds,
+          providerExecutedOutcomeIds: new Set(providerExecutedOutcomes.keys()),
         })
       : { messages: rawResponseMessages, outcomeEndsResponse: false };
   const responseMessages = await runtime.hostPorts.host.attachments.stageToolResultMedia(
@@ -107,7 +114,7 @@ export async function handleStepResult(
   ) {
     const endsTurn =
       !normalizedProviderHistory.outcomeEndsResponse &&
-      (await stepEndsTurn(result, responseMessages, input.endsTurnTools));
+      (await stepEndsTurn(result, stepToolOutputs(result, responseMessages), input.endsTurnTools));
     return await parkBatch(
       runtime,
       store,
@@ -136,7 +143,8 @@ export async function handleStepResult(
 
   const workingTasks =
     runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
-  const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
+  const toolOutputs = stepToolOutputs(result, responseMessages);
+  const endsTurn = await stepEndsTurn(result, toolOutputs, input.endsTurnTools);
   const decision = decideAfterModel({
     endsTurn,
     hasQueuedTurnInput: hasQueuedTurnInput(store.view()),
@@ -148,37 +156,30 @@ export async function handleStepResult(
     changeHistory(store.session(), { extend: [...promptMessages, ...responseMessages] }),
   );
 
+  const structuredReplyValue =
+    store.session().outputSchema !== undefined && endsTurn
+      ? completedReplyValue(result, toolOutputs)
+      : undefined;
+
   return await runNextStage(runtime, store, {
-    defaultAction: () => {
-      if (decision.kind === "continue") return { model: true };
-      if (decision.kind === "hold_tasks") return { wait: "tasks" };
-      return { settle: { ...(stepOutput !== null && !endsTurn && { text: stepOutput }) } };
-    },
-    lastStep: () => ({
-      endedTurn: endsTurn,
-      finishReason: result.finishReason,
-      text: result.text ?? "",
-      toolCalls: ((result.toolCalls ?? []) as TypedToolCall<ToolSet>[]).map((call) => ({
-        callId: call.toolCallId,
-        input: call.input,
-        tool: call.toolName,
-      })),
-    }),
+    defaultAction: () =>
+      decision.kind === "continue"
+        ? { model: true }
+        : decision.kind === "hold_tasks"
+          ? { wait: "tasks" }
+          : structuredReplyValue !== undefined
+            ? { settle: { value: structuredReplyValue } }
+            : { settle: { ...(stepOutput !== null && !endsTurn && { text: stepOutput }) } },
+    lastStep: () =>
+      buildLastStep(result, endsTurn, invalidInputToolErrors, providerExecutedOutcomes),
     modelResult: result,
     modelTextEmitted: !endsTurn && stepOutput !== null && stepOutput.length > 0,
     reason: "model",
     settle: (settled) => settleTurn(runtime, store, settled),
-    ...(input.snapshot !== undefined && { snapshot: input.snapshot }),
   });
 }
 
-async function stepEndsTurn(
-  result: HarnessStepResult,
-  responseMessages: readonly ModelMessage[],
-  endsTurnTools: EndsTurnTools,
-): Promise<boolean> {
-  const toolCalls = result.toolCalls ?? [];
-  if (toolCalls.length === 0) return false;
+function stepToolOutputs(result: HarnessStepResult, responseMessages: readonly ModelMessage[]) {
   const outputs = new Map<string, ToolResultPart["output"]>();
   for (const message of responseMessages) {
     if (message.role !== "tool") continue;
@@ -189,6 +190,85 @@ async function stepEndsTurn(
   const executeOutputs = new Map(
     (result.toolResults ?? []).map((toolResult) => [toolResult.toolCallId, toolResult.output]),
   );
+  return { executeOutputs, outputs };
+}
+
+function completedReplyValue(
+  result: HarnessStepResult,
+  { executeOutputs, outputs }: ReturnType<typeof stepToolOutputs>,
+): JsonValue | undefined {
+  for (const call of [...((result.toolCalls ?? []) as TypedToolCall<ToolSet>[])].reverse()) {
+    if (call.toolName !== REPLY_TOOL_NAME) continue;
+    const output = outputs.get(call.toolCallId);
+    if (output === undefined || isToolResultError(output)) continue;
+    if (executeOutputs.has(call.toolCallId))
+      return executeOutputs.get(call.toolCallId) as JsonValue;
+    if (output.type === "json") return output.value as JsonValue;
+  }
+  return undefined;
+}
+
+function buildLastStep(
+  result: HarnessStepResult,
+  endedTurn: boolean,
+  invalidErrors: readonly {
+    readonly error: unknown;
+    readonly toolCallId: string;
+    readonly toolName: string;
+  }[],
+  providerOutcomes: ReadonlyMap<string, string>,
+): HarnessLastStep {
+  const calls = (result.toolCalls ?? []) as TypedToolCall<ToolSet>[];
+  const invalid = new Map<string, NonNullable<HarnessLastStep["invalidToolCalls"]>[number]>();
+  const provider = new Map<
+    string,
+    NonNullable<HarnessLastStep["providerExecutedToolCalls"]>[number]
+  >([...providerOutcomes].map(([callId, toolName]) => [callId, { callId, toolName }]));
+  const toolCalls = calls.map((c) => {
+    const callId = c.toolCallId;
+    const toolName = c.toolName;
+    if (isInvalidToolCall(c)) {
+      invalid.set(callId, {
+        callId,
+        ...("error" in c && c.error !== undefined && { error: toErrorMessage(c.error) }),
+        toolName,
+      });
+    }
+    if (c.providerExecuted) provider.set(callId, { callId, toolName });
+    return { callId, input: c.input, tool: toolName };
+  });
+  for (const { error, toolCallId: callId, toolName } of invalidErrors) {
+    if (!invalid.has(callId))
+      invalid.set(callId, { callId, error: toErrorMessage(error), toolName });
+  }
+  const u = result.usage;
+  const usage =
+    u &&
+    definedFields({
+      cacheReadTokens: u.inputTokenDetails?.cacheReadTokens,
+      cacheWriteTokens: u.inputTokenDetails?.cacheWriteTokens,
+      inputTokens: u.inputTokens,
+      outputTokens: u.outputTokens,
+      reasoningTokens: u.outputTokenDetails?.reasoningTokens,
+    });
+  return definedFields<HarnessLastStep>({
+    endedTurn,
+    finishReason: result.finishReason,
+    invalidToolCalls: invalid.size ? [...invalid.values()] : undefined,
+    providerExecutedToolCalls: provider.size ? [...provider.values()] : undefined,
+    text: result.text ?? "",
+    toolCalls,
+    usage: usage && Object.keys(usage).length ? usage : undefined,
+  });
+}
+
+async function stepEndsTurn(
+  result: HarnessStepResult,
+  { executeOutputs, outputs }: ReturnType<typeof stepToolOutputs>,
+  endsTurnTools: EndsTurnTools,
+): Promise<boolean> {
+  const toolCalls = result.toolCalls ?? [];
+  if (toolCalls.length === 0) return false;
   return await callsEndTurn(
     toolCalls.map((toolCall) => {
       const output = outputs.get(toolCall.toolCallId);
