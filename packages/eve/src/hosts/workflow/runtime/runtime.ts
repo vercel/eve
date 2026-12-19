@@ -12,23 +12,24 @@ export type {
 } from "#compiled/@workflow/core/runtime/start.js";
 
 async function resolveCurrentDeploymentIdForStart(rawWorld: unknown): Promise<string | undefined> {
-  const vercelDeploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (
-    vercelDeploymentId !== undefined &&
-    vercelDeploymentId.length > 0 &&
-    vercelDeploymentId !== "latest"
-  ) {
-    return vercelDeploymentId;
-  }
   try {
     const world = (rawWorld !== undefined ? rawWorld : await workflowRuntime.getWorld()) as
       | { readonly getDeploymentId?: () => Promise<string> | string }
       | undefined;
     const id = (await world?.getDeploymentId?.())?.trim();
-    return id !== undefined && id.length > 0 && id !== "latest" ? id : undefined;
-  } catch {
+    if (id !== undefined && id.length > 0 && id !== "latest") {
+      return id;
+    }
+  } catch {}
+  if (rawWorld !== undefined) {
     return undefined;
   }
+  const vercelDeploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  return vercelDeploymentId !== undefined &&
+    vercelDeploymentId.length > 0 &&
+    vercelDeploymentId !== "latest"
+    ? vercelDeploymentId
+    : undefined;
 }
 
 export const start: typeof workflowRuntime.start = (async (
@@ -57,13 +58,13 @@ export const start: typeof workflowRuntime.start = (async (
       raw.deploymentId.length > 0 &&
       (configuredVm === "quickjs" || envVm === "quickjs")
     ) {
-      const currentDeploymentId = await resolveCurrentDeploymentIdForStart(raw.world);
-      if (
-        raw.deploymentId === "latest" ||
-        currentDeploymentId === undefined ||
-        raw.deploymentId !== currentDeploymentId
-      ) {
+      if (raw.deploymentId === "latest") {
         runtime = "node";
+      } else {
+        const currentDeploymentId = await resolveCurrentDeploymentIdForStart(raw.world);
+        if (currentDeploymentId === undefined || raw.deploymentId !== currentDeploymentId) {
+          runtime = "node";
+        }
       }
     }
   }

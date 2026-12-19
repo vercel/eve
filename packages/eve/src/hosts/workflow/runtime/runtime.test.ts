@@ -190,6 +190,60 @@ describe("workflow runtime start()", () => {
       deploymentId: "dpl_unknown",
       runtime: "node",
     });
+
+    runtimeGetWorldMock.mockClear();
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "latest" });
+    expect(runtimeGetWorldMock).not.toHaveBeenCalled();
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "latest",
+      runtime: "node",
+    });
+  });
+
+  it("prefers world.getDeploymentId() over VERCEL_DEPLOYMENT_ID for non-Vercel and explicit worlds", async () => {
+    runtimeStartMock.mockResolvedValue({ runId: "run_world_dpl" });
+    runtimeGetWorldMock.mockResolvedValue({ getDeploymentId: async () => "postgres" });
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_vercel_env");
+    installWorkflowVm("quickjs");
+
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "postgres" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "postgres",
+      runtime: "quickjs",
+    });
+
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_vercel_env" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_vercel_env",
+      runtime: "node",
+    });
+
+    const explicitWorld = { getDeploymentId: async () => "custom_dpl" };
+    await start(oneArgWorkflow, ["hello"], {
+      deploymentId: "custom_dpl",
+      world: explicitWorld as never,
+    });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "custom_dpl",
+      runtime: "quickjs",
+      world: explicitWorld,
+    });
+
+    const failingWorld = { getDeploymentId: async () => undefined };
+    await start(oneArgWorkflow, ["hello"], {
+      deploymentId: "dpl_vercel_env",
+      world: failingWorld as never,
+    });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_vercel_env",
+      runtime: "node",
+      world: failingWorld,
+    });
   });
 
   it.each(["foo", "QuickJS", " quickjs "])("rejects invalid WORKFLOW_VM value %j", async (bad) => {

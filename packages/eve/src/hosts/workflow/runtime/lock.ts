@@ -77,6 +77,7 @@ export interface LockFailedError extends Error {
 }
 
 const WORKFLOW_LOCK_SYMBOL = Symbol.for("WORKFLOW_LOCK");
+const workflowGlobal = globalThis as typeof globalThis & Record<symbol, unknown>;
 
 /**
  * Holds one of at most `concurrency` slots on a lock key shared across every run of the agent.
@@ -94,10 +95,10 @@ export async function lock(key: string, options?: LockOptions): Promise<LockSlot
       key,
       sanitizeWorkflowLockOptions(options),
       (lockKey, fencingToken, leaseExpiresAt) =>
-        new SdkLockLostError(lockKey, fencingToken, leaseExpiresAt),
+        new LockLostError(lockKey, fencingToken, leaseExpiresAt),
     )) as LockSlot;
   }
-  if (typeof (globalThis as Record<PropertyKey, unknown>)[WORKFLOW_LOCK_SYMBOL] !== "function") {
+  if (typeof workflowGlobal[WORKFLOW_LOCK_SYMBOL] !== "function") {
     return (await experimental_lock(key)) as LockSlot;
   }
   return (await experimental_lock(key, sanitizeWorkflowLockOptions(options))) as LockSlot;
@@ -108,25 +109,29 @@ export const LockWaitlistFullError: {
   new (key: string): LockWaitlistFullError;
   is(value: unknown): value is LockWaitlistFullError;
   readonly prototype: LockWaitlistFullError;
-} = SdkLockWaitlistFullError;
+} = (workflowGlobal[Symbol.for("@workflow/errors//LockWaitlistFullError")] ??
+  SdkLockWaitlistFullError) as typeof SdkLockWaitlistFullError;
 
 /** Error thrown when a held {@link lock} slot's lease expires. */
 export const LockLostError: {
   new (key: string, fencingToken: number, leaseExpiresAt: Date): LockLostError;
   is(value: unknown): value is LockLostError;
   readonly prototype: LockLostError;
-} = SdkLockLostError;
+} = (workflowGlobal[Symbol.for("@workflow/errors//LockLostError")] ??
+  SdkLockLostError) as typeof SdkLockLostError;
 
 /** Error thrown by {@link lock} when `concurrency` exceeds the World's maximum. */
 export const LockConcurrencyTooHighError: {
   new (key: string, concurrency: number, maxConcurrency?: number): LockConcurrencyTooHighError;
   is(value: unknown): value is LockConcurrencyTooHighError;
   readonly prototype: LockConcurrencyTooHighError;
-} = SdkLockConcurrencyTooHighError;
+} = (workflowGlobal[Symbol.for("@workflow/errors//LockConcurrencyTooHighError")] ??
+  SdkLockConcurrencyTooHighError) as typeof SdkLockConcurrencyTooHighError;
 
 /** Error thrown by {@link lock} when a call ends before holding a slot. */
 export const LockFailedError: {
   new (key: string, reason: string): LockFailedError;
   is(value: unknown): value is LockFailedError;
   readonly prototype: LockFailedError;
-} = SdkLockFailedError;
+} = (workflowGlobal[Symbol.for("@workflow/errors//LockFailedError")] ??
+  SdkLockFailedError) as typeof SdkLockFailedError;

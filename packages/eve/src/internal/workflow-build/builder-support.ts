@@ -396,6 +396,9 @@ async function prepareQuickJSFlowAssets(input: {
   readonly outfile: string;
   readonly workflowVm?: AgentWorkflowVmDefinition;
 }): Promise<WorkflowQuickJSAssets | undefined> {
+  const effectiveVm = resolveEffectiveWorkflowVm(input.workflowVm);
+  const prebuildBaseline = shouldPrebuildQuickJSBaseline(effectiveVm);
+
   const assetsDir = join(dirname(input.outfile), WORKFLOW_FLOW_ASSETS_DIR);
   const baselineHeaderPath = join(
     dirname(input.outfile),
@@ -406,8 +409,6 @@ async function prepareQuickJSFlowAssets(input: {
     rm(baselineHeaderPath, { force: true }),
   ]);
 
-  const effectiveVm = resolveEffectiveWorkflowVm(input.workflowVm);
-  const prebuildBaseline = shouldPrebuildQuickJSBaseline(effectiveVm);
   if (effectiveVm !== "quickjs" && !prebuildBaseline) {
     return undefined;
   }

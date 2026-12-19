@@ -603,8 +603,15 @@ export default defineChannel({
             'import { probeQuickjsLock } from "../../lib/probe";',
             'export default defineChannel({ routes: [GET("/quickjs-probe", async () => {',
             "  const started = await start(probeQuickjsLock);",
-            "  const value = await getRun(started.runId).returnValue;",
-            "  return Response.json({ runId: started.runId, value });",
+            "  try {",
+            "    const value = await getRun(started.runId).returnValue;",
+            "    return Response.json({ runId: started.runId, value });",
+            "  } catch (error) {",
+            "    return Response.json(",
+            "      { runId: started.runId, error: error instanceof Error ? error.message : String(error) },",
+            "      { status: 500 },",
+            "    );",
+            "  }",
             "})] });",
           ].join("\n"),
           "lib/probe.ts": [
@@ -625,20 +632,31 @@ export default defineChannel({
       const probeIsolatedOutput = async (
         builtOutputDir: string,
         prefix: string,
-        expectedContext: Record<string, unknown>,
-        checkHealth = false,
+        expected:
+          | { readonly ok: true; readonly context: Record<string, unknown> }
+          | { readonly ok: false; readonly errorMessage: string },
+        options?: { readonly checkHealth?: boolean; readonly runtimeVm?: string },
       ) => {
         const isolatedRoot = await mkdtemp(join(tmpdir(), prefix));
+        const savedVm = process.env.WORKFLOW_VM;
+        if (options?.runtimeVm === undefined) delete process.env.WORKFLOW_VM;
+        else process.env.WORKFLOW_VM = options.runtimeVm;
         try {
           await cp(builtOutputDir, join(isolatedRoot, ".output"), { recursive: true });
           const server = await startProductionServer(isolatedRoot, { port: 0, host: "127.0.0.1" });
           try {
-            if (checkHealth) {
+            if (options?.checkHealth === true) {
               expect((await fetch(new URL("/eve/v1/health", server.url))).status).toBe(200);
             }
             const response = await fetch(new URL("/quickjs-probe", server.url), {
               signal: AbortSignal.timeout(30_000),
             });
+            if (!expected.ok) {
+              expect(response.status).toBe(500);
+              const failed = (await response.json()) as { readonly error: string };
+              expect(failed.error).toContain(expected.errorMessage);
+              return;
+            }
             expect(response.status).toBe(200);
             const body = (await response.json()) as {
               readonly runId: string;
@@ -652,7 +670,7 @@ export default defineChannel({
             });
             try {
               const run = await world.runs.get(body.runId, { resolveData: "none" });
-              expect(run.executionContext).toMatchObject(expectedContext);
+              expect(run.executionContext).toMatchObject(expected.context);
             } finally {
               await world.close?.();
             }
@@ -660,6 +678,8 @@ export default defineChannel({
             await server.close();
           }
         } finally {
+          if (savedVm === undefined) delete process.env.WORKFLOW_VM;
+          else process.env.WORKFLOW_VM = savedVm;
           await rm(isolatedRoot, { force: true, recursive: true });
         }
       };
@@ -682,12 +702,22 @@ export default defineChannel({
         outputDir,
         "eve-quickjs-isolated-",
         {
-          allowSpeculativeDecisions: true,
-          quickjsClock: "delivery",
-          snapshotThreshold: 1000,
-          workflowVm: "quickjs",
+          ok: true,
+          context: {
+            allowSpeculativeDecisions: true,
+            quickjsClock: "delivery",
+            snapshotThreshold: 1000,
+            workflowVm: "quickjs",
+          },
         },
-        true,
+        { checkHealth: true },
+      );
+
+      await probeIsolatedOutput(
+        outputDir,
+        "eve-quickjs-rollback-node-",
+        { ok: true, context: { workflowVm: "node" } },
+        { runtimeVm: "node" },
       );
 
       process.env.WORKFLOW_VM = "node";
@@ -699,8 +729,16 @@ export default defineChannel({
       expect(nodeServerSource).not.toContain("quickjs-baseline.bin");
 
       await probeIsolatedOutput(nodeOutputDir, "eve-node-override-isolated-", {
-        workflowVm: "node",
+        ok: true,
+        context: { workflowVm: "node" },
       });
+
+      await probeIsolatedOutput(
+        nodeOutputDir,
+        "eve-node-runtime-quickjs-error-",
+        { ok: false, errorMessage: "QuickJS workflow VM is not bundled in this build." },
+        { runtimeVm: "quickjs" },
+      );
     } finally {
       if (previousVm === undefined) delete process.env.WORKFLOW_VM;
       else process.env.WORKFLOW_VM = previousVm;

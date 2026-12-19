@@ -1,5 +1,5 @@
 const WORKFLOW_MODULE =
-  "(?:workflow-test-world|workflow-test-helpers|session-test-helpers|test-session-hosts|durable-session-workflow|rate-limit-workflow|remote-reply-workflow|session-hook-pump-workflow|session-inbox-workflow|install-workflow-world|@workflow\\/world|eve\\/workflow|eve\\/experimental\\/workflow|workflow\\/api|workflow\\/runtime(?:[\"']|\\/(?:runtime|workflow-runtime|workflow-reference))|execution\\/workflow-runtime)";
+  "(?:workflow-test-world|workflow-test-helpers|session-test-helpers|test-session-hosts|durable-session-workflow|lock-workflow|rate-limit-workflow|remote-reply-workflow|session-hook-pump-workflow|session-inbox-workflow|install-workflow-world|@workflow\\/world|eve\\/workflow|eve\\/experimental\\/workflow|workflow\\/api|workflow\\/runtime(?:[\"']|\\/(?:runtime|workflow-runtime|workflow-reference))|execution\\/workflow-runtime)";
 
 const WORKFLOW_IMPORT = new RegExp(
   `(?:(?:^|\\n)import\\s+(?:[^;]*?\\bfrom\\s+)?|(?<!\\btypeof\\s+)\\bimport\\s*\\(\\s*)["'][^"']*${WORKFLOW_MODULE}[^"']*["']`,

@@ -14,8 +14,9 @@ export function sanitizeWorkflowLockOptions(options: unknown): WorkflowLockOptio
       throw new RangeError("lock(): unknown option. The options are concurrency and lease.");
     }
   }
+  const { concurrency, lease } = record;
   return {
-    ...(record.concurrency !== undefined && { concurrency: record.concurrency as number }),
-    ...(record.lease !== undefined && { lease: record.lease as string | number }),
+    ...(concurrency !== undefined && { concurrency: concurrency as number }),
+    ...(lease !== undefined && { lease: lease as string | number }),
   };
 }

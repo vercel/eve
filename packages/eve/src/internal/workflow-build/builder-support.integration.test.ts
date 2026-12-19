@@ -154,8 +154,16 @@ describe("bundleFinalWorkflowOutput", () => {
     });
   });
 
-  it("rejects invalid WORKFLOW_VM values and fails the build when a QuickJS bundle throws at evaluation", async () => {
+  it("rejects invalid WORKFLOW_VM values without deleting existing assets and fails the build when a QuickJS bundle throws at evaluation", async () => {
     await withTempOutfile("eve-workflow-quickjs-errors-", async (_dir, target) => {
+      const built = await bundleFinalWorkflowOutput({
+        code: "globalThis.__private_workflows = new Map();",
+        outfile: target,
+        queueNamespace: "evetest",
+        workflowVm: "quickjs",
+      });
+      expect(built.quickjsAssetsDir).toBeDefined();
+
       vi.stubEnv("WORKFLOW_VM", "QuickJS");
       await expect(
         bundleFinalWorkflowOutput({
@@ -164,6 +172,7 @@ describe("bundleFinalWorkflowOutput", () => {
           queueNamespace: "evetest",
         }),
       ).rejects.toThrow("Invalid WORKFLOW_VM value");
+      expect((await readdir(built.quickjsAssetsDir!)).length).toBeGreaterThan(0);
 
       vi.stubEnv("WORKFLOW_VM", "");
       await expect(
