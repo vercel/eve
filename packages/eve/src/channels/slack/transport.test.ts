@@ -214,4 +214,244 @@ describe("Slack API timeout and 429 Retry-After handling", () => {
     ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("never retries transient status writes on short 429s and suppresses follow-ups during cooldown", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response("", {
+        headers: { "retry-after": "2" },
+        status: 429,
+      }),
+    );
+    const api = { fetch: fetchMock as never };
+
+    for (const operation of ["assistant.threads.setStatus", "agents.sessions.setStatus"]) {
+      fetchMock.mockClear();
+      await expect(
+        callSlackApi({
+          api,
+          body: { channel_id: "C01", status: "Working...", thread_ts: "1700000000.000001" },
+          botToken: "xoxb-status",
+          operation,
+        }),
+      ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+      await expect(
+        callSlackApi({
+          api,
+          body: { channel_id: "C01", status: "", thread_ts: "1700000000.000001" },
+          botToken: "xoxb-status",
+          operation,
+        }),
+      ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    fetchMock.mockResolvedValueOnce(Response.json({ ok: true }));
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel_id: "C01", status: "Working...", thread_ts: "1700000000.000001" },
+        botToken: "xoxb-status",
+        operation: "assistant.threads.setStatus",
+      }),
+    ).resolves.toEqual({ ok: true });
+  });
+
+  it("shares per-method read cooldowns, fails fast on 10s read 429s, and allows one recovery probe", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response("", {
+        headers: { "retry-after": "10" },
+        status: 429,
+      }),
+    );
+    const api = { fetch: fetchMock as never };
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C01", ts: "1700000000.000001" },
+        botToken: "xoxb-read",
+        operation: "conversations.replies",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C02", ts: "1700000000.000002" },
+        botToken: "xoxb-read",
+        operation: "conversations.replies",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    fetchMock.mockResolvedValueOnce(Response.json({ messages: [], ok: true }));
+    const recovery = callSlackApi({
+      api,
+      body: { channel: "C03", ts: "1700000000.000003" },
+      botToken: "xoxb-read",
+      operation: "conversations.replies",
+    });
+    const bystander = callSlackApi({
+      api,
+      body: { channel: "C04", ts: "1700000000.000004" },
+      botToken: "xoxb-read",
+      operation: "conversations.replies",
+    });
+
+    await expect(bystander).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(recovery).resolves.toEqual({ messages: [], ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("isolates cooldowns across bot tokens, methods, and custom apiBaseUrl without blocking chat.postMessage", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "15" }, status: 429 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, user: { id: "U01" } }))
+      .mockResolvedValueOnce(Response.json({ channel: { id: "C01" }, ok: true }))
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "2" }, status: 429 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, ts: "1.0" }));
+    const api = { apiBaseUrl: "https://sim.example/api", fetch: fetchMock as never };
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C01" },
+        botToken: "xoxb-workspace-a",
+        operation: "conversations.info",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { user: "U01" },
+        botToken: "xoxb-workspace-a",
+        operation: "users.info",
+      }),
+    ).resolves.toEqual({ ok: true, user: { id: "U01" } });
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C01" },
+        botToken: "xoxb-workspace-b",
+        operation: "conversations.info",
+      }),
+    ).resolves.toEqual({ channel: { id: "C01" }, ok: true });
+
+    const post = callSlackApi({
+      api,
+      body: { channel: "C02", text: "hi" },
+      botToken: "xoxb-workspace-a",
+      operation: "chat.postMessage",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(post).resolves.toEqual({ ok: true, ts: "1.0" });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+  });
+
+  it("does not queue concurrent retries during a short read cooldown or queue recovery for chat.getPermalink", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "2" }, status: 429 }))
+      .mockResolvedValueOnce(Response.json({ ok: true, user: { id: "U01" } }))
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "10" }, status: 429 }));
+    const api = { fetch: fetchMock as never };
+
+    const first = callSlackApi({
+      api,
+      body: { user: "U01" },
+      botToken: "xoxb-short",
+      operation: "users.info",
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    const second = callSlackApi({
+      api,
+      body: { user: "U02" },
+      botToken: "xoxb-short",
+      operation: "users.info",
+    });
+
+    await expect(second).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(first).resolves.toEqual({ ok: true, user: { id: "U01" } });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C01", message_ts: "1.0" },
+        botToken: "xoxb-short",
+        operation: "chat.getPermalink",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C01", message_ts: "2.0" },
+        botToken: "xoxb-short",
+        operation: "chat.getPermalink",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a longer cooldown and avoids retrying when a concurrent in-flight read returns a shorter 429", async () => {
+    vi.useFakeTimers();
+    let resolveSlow!: (response: Response) => void;
+    const slowResponse = new Promise<Response>((resolve) => {
+      resolveSlow = resolve;
+    });
+    const fetchMock = vi
+      .fn()
+      .mockReturnValueOnce(slowResponse)
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "30" }, status: 429 }))
+      .mockResolvedValueOnce(Response.json({ channel: { id: "C03" }, ok: true }));
+    const api = { fetch: fetchMock as never };
+
+    const slowCall = callSlackApi({
+      api,
+      body: { channel: "C01" },
+      botToken: "xoxb-race",
+      operation: "conversations.info",
+    });
+    const longCall = callSlackApi({
+      api,
+      body: { channel: "C02" },
+      botToken: "xoxb-race",
+      operation: "conversations.info",
+    });
+
+    await expect(longCall).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    resolveSlow(new Response("", { headers: { "retry-after": "2" }, status: 429 }));
+    await expect(slowCall).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(28_000);
+    const recovery = callSlackApi({
+      api,
+      body: { channel: "C03" },
+      botToken: "xoxb-race",
+      operation: "conversations.info",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(recovery).resolves.toEqual({ channel: { id: "C03" }, ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });
