@@ -51,7 +51,7 @@ export default board({
 });
 ```
 
-- Top-level `can`, `team`, `profile`, `watchChannel`, `authorize`, and `authorizeClaim` apply to every board; `boards["*"]` overrides those defaults for unconfigured discovered boards.
+- Top-level `can`, `team`, `profile`, `watchChannel`, `authorize`, `authorizeClaim`, and `authorizeChannels` apply to every board; `boards["*"]` overrides those defaults for unconfigured discovered boards.
 - When a `boards` entry omits `id`, `name`, and `url`, its key is used as the board name (with `ensure: false`). Pin security-sensitive overrides by `id` (`brd_…`) so renames never change which policy applies.
 - Overrides apply whether the agent addresses the board by configured key, display name, or immutable ID (`brd_…`).
 - Each board registers its own wake path (`/eve/v1/board/<key>/wake` or `/eve/v1/board/<id>/wake`), so a wake pulls only the board that matched. Keep Vercel Deployment Protection enabled on production and preview deployments so unauthenticated callers cannot probe the wake route.
