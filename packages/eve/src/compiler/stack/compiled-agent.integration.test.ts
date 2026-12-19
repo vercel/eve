@@ -98,6 +98,7 @@ describe("a compiled agent's definitions", () => {
     expect(ids).toMatchInlineSnapshot(`
       [
         "eve.model.parent",
+        "harness:eve.directory.prune:16",
         "harness:eve.directory:15",
         "harness:eve:14",
         "harness:eve:13",

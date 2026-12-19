@@ -46,7 +46,6 @@ export {
   type HarnessToolScheduleContext,
   type InstructionsInput,
   type InternalHarnessDefinition,
-  type InternalHarnessRequestContext,
   type LengthCallAdmissionResult,
   type RenderAttachment,
   type RequestAttachments,

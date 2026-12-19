@@ -208,8 +208,7 @@ export function withClientContext(
 function isAnnouncement(message: HarnessModelMessage): boolean {
   return (
     message.role === "user" &&
-    (message.kind === "context.state" || message.kind === "context.instruction") &&
-    turnAnchorOf(message) === undefined
+    (message.kind === "context.state" || message.kind === "context.instruction")
   );
 }
 

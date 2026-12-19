@@ -1,5 +1,8 @@
 import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
-import { buildDirectoryHarness } from "#execution/catalog/directory-harness.js";
+import {
+  buildDirectoryHarness,
+  createDirectoryPruneHarness,
+} from "#execution/catalog/directory-harness.js";
 import {
   createSkillsHarness,
   createSkillsSearchSource,
@@ -36,6 +39,30 @@ export function createRuntimeDirectoryHarness(
   >,
 ): Harness {
   return buildDirectoryHarness({
+    prune: false,
+    sources: [
+      createSkillsSearchSource(
+        options?.readSkills !== undefined ? { readSkills: options.readSkills } : undefined,
+      ),
+      createSubscriptionsSearchSource(
+        options?.readSubscriptions !== undefined
+          ? { access: options.readSubscriptions }
+          : undefined,
+      ),
+    ],
+    ...(options?.trackDynamicTools !== undefined && {
+      trackDynamicTools: options.trackDynamicTools,
+    }),
+  });
+}
+
+export function createRuntimeDirectoryPruneHarness(
+  options?: Pick<
+    DefaultRuntimeHarnessOptions,
+    "readSkills" | "readSubscriptions" | "trackDynamicTools"
+  >,
+): Harness {
+  return createDirectoryPruneHarness({
     sources: [
       createSkillsSearchSource(
         options?.readSkills !== undefined ? { readSkills: options.readSkills } : undefined,

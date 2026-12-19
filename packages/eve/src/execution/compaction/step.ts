@@ -68,7 +68,13 @@ import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js
 
 export interface StrategyRun extends Pick<
   HarnessCompactContext,
-  "abortSignal" | "fixedTokens" | "getSandbox" | "overflow" | "requested"
+  | "abortSignal"
+  | "changeId"
+  | "fixedTokens"
+  | "getSandbox"
+  | "overflow"
+  | "requested"
+  | "triggerInputTokens"
 > {
   readonly base: () => Promise<HarnessContext>;
   readonly defaultThreshold?: number;
@@ -118,6 +124,7 @@ export async function compactionContext(
     ...base,
     abortSignal: run.abortSignal,
     call: (request) => run.call(request),
+    ...(run.changeId !== undefined && { changeId: run.changeId }),
     estimate: (messages) =>
       estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[], run.estimateRatio),
     fixedTokens: run.fixedTokens,
@@ -135,6 +142,7 @@ export async function compactionContext(
     requested: run.requested,
     ...(run.defaultThreshold !== undefined && { threshold: run.defaultThreshold }),
     tokens: input.tokens,
+    ...(run.triggerInputTokens !== undefined && { triggerInputTokens: run.triggerInputTokens }),
     tuning: {
       estimateRatio: run.estimateRatio,
       recompacting: run.recompacting,
@@ -228,6 +236,7 @@ export async function historyBeforeCall(
 interface LazyChange {
   readonly changeId: string;
   readonly runId: string;
+  readonly triggerInputTokens: number | null;
   readonly opened: boolean;
   open(): Promise<void>;
 }
@@ -246,6 +255,7 @@ export function lazyChange(
   return {
     changeId: input.changeId,
     runId: input.runId,
+    triggerInputTokens: input.started.trigger?.inputTokens ?? null,
     get opened() {
       return opened;
     },
@@ -260,6 +270,23 @@ export function lazyChange(
       if (captureFailure !== undefined) throw captureFailure;
     },
   };
+}
+
+const beforeCompactionCalls = new WeakMap<object, Set<() => Promise<void>>>();
+
+export function onBeforeCompactionCall(container: object, fn: () => Promise<void>): () => void {
+  const set = beforeCompactionCalls.get(container) ?? new Set();
+  beforeCompactionCalls.set(container, set);
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+  };
+}
+
+async function runBeforeCompactionCalls(container: object): Promise<void> {
+  const set = beforeCompactionCalls.get(container);
+  if (set === undefined) return;
+  for (const fn of set) await fn();
 }
 
 export async function decideHistory(
@@ -346,6 +373,7 @@ export async function decideHistory(
   ): Promise<HarnessCompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
     await change.open();
+    await runBeforeCompactionCalls(ctx);
     const defaultChoice = await compactionChoice();
     const executor =
       executors.get(request.model) ??
@@ -483,9 +511,11 @@ export async function decideHistory(
         );
       },
       call: run.call,
+      changeId: change.changeId,
       defaultThreshold,
       estimateRatio: scale,
       fixedTokens,
+      triggerInputTokens: change.triggerInputTokens,
       getSandbox: async (options) => {
         const access = ctx.get(SandboxKey);
         return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;

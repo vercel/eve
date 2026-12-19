@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { buildDirectoryHarness } from "#compiler/stack/catalog.js";
+import {
+  buildDirectoryHarness,
+  createDirectoryPruneHarness,
+} from "#execution/catalog/directory-harness.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -850,6 +853,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       agent: {
         defaultTools: false,
         harness: defineHarness([
+          createDirectoryPruneHarness(),
           defineHarness({
             tools: {
               outer_direct: defineTool({
