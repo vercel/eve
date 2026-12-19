@@ -41,6 +41,8 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { askStepApprovals, humanInputContext, stopForSignIn } from "#execution/hitl/intake.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import { frameworkToolNames } from "#execution/model-port/call/tools.js";
+import { startContinuation } from "#execution/core/continuation-driver.js";
+import type { ToolContinuation } from "#kernel/continuation.js";
 import {
   collectProgramWorkflowCalls,
   programCallKind,
@@ -95,7 +97,11 @@ const PROGRAM_TOOL_PRELUDE = [
 
 type ParkedCall = { readonly call: ToolCallPart } & (
   | { readonly kind: "approval"; readonly ask: ApprovalAsk }
-  | { readonly kind: "dispatch"; readonly clearance: Clearance }
+  | {
+      readonly kind: "dispatch";
+      readonly clearance: Clearance;
+      readonly continuation?: ToolContinuation;
+    }
   | { readonly kind: "sign-in"; readonly signIn: ToolSignIn }
 );
 
@@ -177,7 +183,32 @@ export async function runProgramStep(
       "outputSchema" in split && split.outputSchema !== undefined
         ? { ...checked, outputSchema: split.outputSchema }
         : checked;
-    if (kind === "agent") {
+    const childContinuation =
+      !isRunnableTool(entry) && entry.workflowId === undefined
+        ? startContinuation(runtime.config.continuations, {
+            callId,
+            definition: entry,
+            event: program.event,
+            ...(program.excludedTools !== undefined && { excludedTools: program.excludedTools }),
+            input: toolInput,
+            toolName: name,
+          })
+        : undefined;
+    if (
+      childContinuation?.kind === "core-subagent" &&
+      "outputSchema" in split &&
+      split.outputSchema !== undefined
+    ) {
+      throw new ProgramCallError(
+        `Tool "${name}" does not support outputSchema on core-subagent continuations.`,
+      );
+    }
+    const isAgentCall =
+      kind === "agent" ||
+      (childContinuation?.kind === "core-subagent" &&
+        isObject(childContinuation.state) &&
+        childContinuation.state.op === undefined);
+    if (isAgentCall) {
       if (current.agentCalls >= program.maxSubagents) {
         throw new ProgramCallError(agentLimitMessage(program.maxSubagents, name));
       }
@@ -217,6 +248,7 @@ export async function runProgramStep(
           : {
               call: toolCall,
               clearance: requireDecisionClearance(decision.clearance, callId),
+              ...(childContinuation !== undefined && { continuation: childContinuation }),
               kind: "dispatch",
             },
       );
@@ -503,23 +535,34 @@ async function parkProgram(
           {
             callId: call.call.toolCallId,
             clearance: call.clearance,
+            ...(call.continuation !== undefined && { continuation: call.continuation }),
             input: call.call.input as JsonObject,
             toolName: call.call.toolName,
           },
         ]
       : [],
   );
+  const childContinuations =
+    signIn === undefined
+      ? dispatchCalls.flatMap((call) =>
+          call.continuation === undefined ? [] : [call.continuation],
+        )
+      : [];
+  const workflowDispatchCalls = dispatchCalls.filter((call) => call.continuation === undefined);
   const batch = {
     event: program.event,
     excludedTools: program.excludedTools,
     messages: batchMessages(calls.map(({ call }) => call)),
     program: { callId: program.callId },
-    tasks: signIn === undefined ? collectProgramWorkflowCalls(dispatchCalls, catalog) : [],
+    tasks: signIn === undefined ? collectProgramWorkflowCalls(workflowDispatchCalls, catalog) : [],
   };
   if (requests.length > 0) {
     await askStepApprovals(runtime, store, { ...batch, requests, tools: catalog });
   } else {
     await store.apply(suspendStep(store.view(), batch));
+  }
+  if (childContinuations.length > 0) {
+    await store.apply(saveContinuations(store.view(), childContinuations));
   }
   const signInInterrupt =
     signIn === undefined

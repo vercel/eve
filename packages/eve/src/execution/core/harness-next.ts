@@ -10,6 +10,7 @@ import {
   stepCatalog,
   stepDraft,
 } from "#definitions/harness/stack.js";
+import { withOutputSchemaLayer } from "#execution/core/structured-output-harness.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -52,7 +53,7 @@ import {
 } from "#shared/harness-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonObject } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 
 const MAX_HARNESS_NEXT_STEPS = 25;
 
@@ -75,6 +76,7 @@ export interface RunNextInput {
   readonly settle: (input: {
     readonly result?: HarnessStepResult;
     readonly stepOutput: string | null;
+    readonly structuredOutput?: JsonValue;
   }) => Promise<StepResult>;
   readonly abortSignal?: AbortSignal;
 }
@@ -84,7 +86,11 @@ export async function runNextStage(
   store: SessionStore,
   input: RunNextInput,
 ): Promise<StepResult> {
-  const stack = runtime.config.harness;
+  const stack = withOutputSchemaLayer(
+    runtime.config.harness,
+    store.session().outputSchema,
+    runtime.config.backgroundTasks,
+  );
   const nextLayers = hasStage(stack, "next")
     ? stack.layers.flatMap((layer, index) => {
         const fn = layer.definition?.next;
@@ -188,7 +194,9 @@ export async function runNextStage(
 
   if ("fail" in action) {
     const message = typeof action.fail === "string" ? action.fail : action.fail.message;
-    return failTurn(runtime, store, new Error(message), "HARNESS_FAILED");
+    const code =
+      typeof action.fail === "string" ? "HARNESS_FAILED" : (action.fail.code ?? "HARNESS_FAILED");
+    return failTurn(runtime, store, new Error(message), code);
   }
 
   if ("wait" in action) {
@@ -217,7 +225,26 @@ export async function runNextStage(
 
   if ("settle" in action) {
     commitNextInput(store, input);
+    const structuredOutput = typeof action.settle === "string" ? undefined : action.settle.value;
     const text = typeof action.settle === "string" ? action.settle : action.settle.text;
+    if (structuredOutput !== undefined && turnId !== undefined) {
+      const partId = `harness_result_${turnId}_${store.position().sequence}`;
+      await store.publish(
+        completeParts([{ kind: "result", partId, phase: "reply", value: structuredOutput }], {
+          turnId,
+        }),
+      );
+      store.setSession(
+        changeHistory(store.session(), {
+          append: [{ content: JSON.stringify(structuredOutput), role: "assistant" }],
+        }),
+      );
+      return await input.settle({
+        result: input.modelResult,
+        stepOutput: null,
+        structuredOutput,
+      });
+    }
     if (text !== undefined && text.length > 0 && !input.modelTextEmitted && turnId !== undefined) {
       const partId = `harness_reply_${turnId}_${store.position().sequence}`;
       await store.publish(
@@ -538,7 +565,10 @@ function validActionValue(key: (typeof ACTION_KEYS)[number], value: unknown): bo
     case "settle":
       return typeof value === "string" || (isObject(value) && optionalString(value.text));
     case "fail":
-      return typeof value === "string" || (isObject(value) && typeof value.message === "string");
+      return (
+        typeof value === "string" ||
+        (isObject(value) && typeof value.message === "string" && optionalString(value.code))
+      );
     case "wait":
       return value === "tasks";
   }

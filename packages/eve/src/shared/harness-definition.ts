@@ -143,9 +143,11 @@ export interface HarnessNextCall {
 export interface HarnessLastStep {
   readonly text: string;
   readonly finishReason: string;
-  readonly toolCalls: readonly { readonly tool: string; readonly input: unknown }[];
-  readonly hasOutputSchema?: boolean;
-  readonly deliveredFinalOutput?: boolean;
+  readonly toolCalls: readonly {
+    readonly callId?: string;
+    readonly tool: string;
+    readonly input: unknown;
+  }[];
   readonly endedTurn?: boolean;
 }
 
@@ -158,8 +160,8 @@ export type HarnessAction =
         readonly tag?: string;
       }[];
     }
-  | { readonly settle: string | { readonly text?: string } }
-  | { readonly fail: string | { readonly message: string } }
+  | { readonly settle: string | { readonly text?: string; readonly value?: JsonValue } }
+  | { readonly fail: string | { readonly code?: string; readonly message: string } }
   | { readonly wait: "tasks" };
 
 export interface HarnessNextContext extends HarnessContext {

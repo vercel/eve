@@ -86,6 +86,7 @@ export interface ContinuationTransitionHooks {
   recoverInterrupted?(
     continuation: ToolContinuation,
     calls: ReadonlyMap<string, InterruptedCall>,
+    options?: { readonly fullProjection?: true },
   ): ToolContinuation;
 }
 import { activeTurnId, turnPosition, type SessionView } from "./view.js";
@@ -315,12 +316,59 @@ export function interruptStartedCalls(
       ) &&
       !inWorkPhase(work.get(row.callId), "awaiting_sign_in", "running_driver", "running_task"),
   );
-  if (calls.length === 0) return undefined;
+  const ownedCalls = Object.values(tables.calls).filter(
+    (row) =>
+      "callId" in row.owner &&
+      row.taskId === undefined &&
+      (row.status === "running" || row.status === "settled") &&
+      !work.has(row.callId),
+  );
+  const childRunning = ownedCalls.filter((row) => row.status === "running");
+  const recoverHooks = new Map(
+    (continuations ?? []).flatMap((hook) =>
+      hook.recoverInterrupted === undefined ? [] : [[hook.kind, hook.recoverInterrupted] as const],
+    ),
+  );
+  const ownerBatch = new Set(
+    view.turn.batches.flatMap((batch) => (batch.owner === undefined ? [] : [batch.owner])),
+  );
   const attemptOf = (row: (typeof calls)[number]): InterruptedCall => ({
+    ...(row.error !== undefined && { error: row.error.message }),
     input: row.input,
     name: row.capability.name,
-    started: true,
+    ...(row.outcome !== undefined && { outcome: row.outcome }),
+    ...(row.output !== undefined && { output: row.output }),
+    started:
+      row.status === "running" ||
+      row.clearedBy !== undefined ||
+      row.outcome === "completed" ||
+      row.outcome === "failed",
   });
+  const ownedAttempts = new Map(ownedCalls.map((row) => [row.callId, attemptOf(row)]));
+  let recoveredChanged = false;
+  let recoveredTurn = view.turn;
+  if (recoverHooks.size > 0 && ownedAttempts.size > 0) {
+    const batches = view.turn.batches.map((batch) => {
+      let next = batch;
+      for (const [callId, entryWork] of Object.entries(batch.work)) {
+        if (ownerBatch.has(callId) || !inWorkPhase(entryWork, "running_driver")) continue;
+        const recover = recoverHooks.get(entryWork.phase.driver.kind);
+        if (recover === undefined) continue;
+        const entry: ToolContinuation = { callId, ...entryWork.phase.driver };
+        const updated = recover(entry, ownedAttempts, { fullProjection: true });
+        if (updated !== entry) {
+          const { callId: _callId, ...nextDriver } = updated;
+          next = setWorkPhase(next, callId, (current) =>
+            reduceWorkPhase(current.phase, { driver: nextDriver, type: "start_driver" }),
+          );
+          recoveredChanged = true;
+        }
+      }
+      return next;
+    });
+    if (recoveredChanged) recoveredTurn = { ...view.turn, batches };
+  }
+  if (calls.length === 0 && childRunning.length === 0 && !recoveredChanged) return undefined;
   const results = calls.flatMap((row) =>
     work.has(row.callId)
       ? [
@@ -335,8 +383,9 @@ export function interruptStartedCalls(
         ]
       : [],
   );
+  const baseView = recoveredChanged ? { ...view, turn: recoveredTurn } : view;
   const settled =
-    results.length === 0 ? unchanged(view, []) : settle(view, { results }, continuations);
+    results.length === 0 ? unchanged(baseView, []) : settle(baseView, { results }, continuations);
   const note = interruptedAttemptNote(
     new Map(calls.flatMap((row) => (work.has(row.callId) ? [] : [[row.callId, attemptOf(row)]]))),
   );
@@ -352,7 +401,7 @@ export function interruptStartedCalls(
   return transition({
     ...settled,
     events: [
-      ...calls.map(({ callId }) =>
+      ...[...calls, ...childRunning].map(({ callId }) =>
         fact("call.settled", { callId, outcome: "interrupted", reason: "step-interrupted" }),
       ),
       ...[...runs].flatMap((runId) => runSettledFacts({ outcome: "interrupted", runId })),

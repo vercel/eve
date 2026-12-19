@@ -18,9 +18,11 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
 import { authoredEvaluate, dynamicSlotLayer } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
+import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {
   DynamicModelSelectionError,
   evaluateStepValues,
+  runRequestStage,
   stackOf,
   stepDraft,
   stepMessages,
@@ -29,6 +31,9 @@ import {
   type ModelChoice,
   type ValueRun,
 } from "#definitions/harness/stack.js";
+import { announce } from "#definitions/messages.js";
+import type { Announcement } from "#harness/announcements.js";
+import type { HarnessAnnouncementInput, HarnessRequest } from "#shared/harness-definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -285,7 +290,44 @@ export async function announcedNext(
       },
       call,
     );
-    const { historyState, record } = await stepMessages(draft, { call, project: (r) => [...r] });
+    const base = await stepMessages(draft, { call, project: (r) => [...r] });
+    const pending: HarnessAnnouncementInput[] = [];
+    const toolTable = await draft.tools();
+    const tools = toPublicTools(toolTable);
+    const baseRequest: HarnessRequest = { instructions: [], messages: [], tools };
+    const shaped = await runRequestStage(
+      activeHarness,
+      () => ({
+        ...harnessContext(ctx, { history: base.record, instructions: [], tools }),
+        announce: (entry) => {
+          pending.push(entry);
+        },
+        attempt: 1,
+        model: { id: "test-model" },
+        purpose: "turn",
+        step: 0,
+      }),
+      async () => baseRequest,
+      { toolTable },
+    );
+    const requestAnnouncements: Record<string, Announcement> = {};
+    for (const entry of pending) {
+      const resolved = typeof entry === "function" ? entry(shaped) : entry;
+      if (resolved === undefined) continue;
+      const { key, metadata, ...rest } = resolved;
+      requestAnnouncements[key] = {
+        ...rest,
+        ...(metadata !== undefined && { metadata: { ...metadata } }),
+      };
+    }
+    const { historyState, record } =
+      Object.keys(requestAnnouncements).length > 0
+        ? announce(
+            { historyState: base.historyState, record: base.record },
+            call.currentInput,
+            requestAnnouncements,
+          )
+        : base;
     ctx.set(HistoryStateKey, historyState);
     return record.map(({ content }) => (typeof content === "string" ? content : ""));
   });

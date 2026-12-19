@@ -57,6 +57,10 @@ export { cacheAwareWaitsHarness } from "#execution/core/cache-aware-waits.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultEveHarness } from "#execution/core/default-harness.js";
+export {
+  structuredOutputHarness,
+  type StructuredOutputHarnessOptions,
+} from "#execution/core/structured-output-harness.js";
 export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {

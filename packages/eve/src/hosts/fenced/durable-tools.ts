@@ -1,5 +1,9 @@
 import type { ToolResultPart } from "ai";
 
+const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
+const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
+const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
+
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import {
   answerOf,
@@ -424,10 +428,6 @@ export function createBuiltinDurableDriver(
   };
 }
 
-const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
-const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
-const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
-
 function extractBuiltinDurableRegistrationsFromStack(stack: HarnessStack): {
   readonly bodies: Record<string, BuiltinDurableBody<any>>;
   readonly definitions: Record<string, HarnessToolDefinition>;
@@ -464,6 +464,7 @@ export function withStackDurableContinuation(
 }
 
 export function defineBuiltinDurableTool<Input = unknown>(config: {
+  readonly approval?: ToolDefinition<Input, JsonValue>["approval"];
   readonly description: string;
   readonly inputSchema: ToolSchemaSource;
   readonly onSteer?: ContinuationSteerPolicy;
@@ -471,6 +472,7 @@ export function defineBuiltinDurableTool<Input = unknown>(config: {
   readonly toModelOutput?: ToolDefinition<Input, JsonValue>["toModelOutput"];
 }): ToolDefinition<Input, JsonValue> {
   const tool = {
+    ...(config.approval !== undefined && { approval: config.approval }),
     description: config.description,
     inputSchema: config.inputSchema,
     ...(config.toModelOutput !== undefined && { toModelOutput: config.toModelOutput }),
