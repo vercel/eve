@@ -297,6 +297,8 @@ export function defineBoardActorsTool(settings: Settings) {
   });
 }
 
+const activeDefaultDownloads = new Set<string>();
+
 export function defineBoardDownloadTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     deferred: true,
@@ -357,12 +359,29 @@ export function defineBoardDownloadTool(settings: Settings, scope?: BoardToolSco
         rawName === "" || rawName === "." || rawName === ".." ? "attachment" : rawName;
       const destination = path ?? `files/${safeName}`;
       const sandbox = await ctx.getSandbox();
-      if (path === undefined && (await sandbox.readBinaryFile({ path: destination })) !== null) {
-        throw new Error(
-          `${destination} already exists in the sandbox. Pass \`path\` explicitly to overwrite it.`,
-        );
+      if (path === undefined) {
+        const lockKey = `${ctx.session.id}\0${destination}`;
+        if (activeDefaultDownloads.has(lockKey)) {
+          throw new Error(
+            `${destination} already exists in the sandbox. Pass \`path\` explicitly to overwrite it.`,
+          );
+        }
+        activeDefaultDownloads.add(lockKey);
+        try {
+          const existing = await sandbox.readFile({ path: destination });
+          if (existing !== null) {
+            await existing.cancel().catch(() => {});
+            throw new Error(
+              `${destination} already exists in the sandbox. Pass \`path\` explicitly to overwrite it.`,
+            );
+          }
+          await sandbox.writeBinaryFile({ content, path: destination });
+        } finally {
+          activeDefaultDownloads.delete(lockKey);
+        }
+      } else {
+        await sandbox.writeBinaryFile({ content, path: destination });
       }
-      await sandbox.writeBinaryFile({ content, path: destination });
       return { bytes: content.byteLength, name: picked!.name, path: destination };
     },
   });

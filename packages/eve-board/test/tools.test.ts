@@ -1437,6 +1437,54 @@ test("download saves thread attachments into the sandbox, enforces exclusive def
     runWithFiles(noAttachDownload, { filename: "log.txt" }, "dl15"),
     /File attachments are not allowed/u,
   );
+
+  const raceFiles = new Map<string, Uint8Array>();
+  let releaseFirstWrite: (() => void) | undefined;
+  let readBinaryCalls = 0;
+  const raceSandbox = {
+    readBinaryFile: async () => {
+      readBinaryCalls += 1;
+      throw new Error("should not buffer existing files via readBinaryFile");
+    },
+    readFile: async ({ path }: { path: string }) => {
+      const existing = raceFiles.get(path);
+      if (existing === undefined) return null;
+      return new ReadableStream<Uint8Array>({
+        pull() {
+          throw new Error("should cancel existence check without pulling bytes");
+        },
+      });
+    },
+    writeBinaryFile: async ({ content, path }: { content: Uint8Array; path: string }) => {
+      if (releaseFirstWrite === undefined) {
+        await new Promise<void>((resolve) => {
+          releaseFirstWrite = resolve;
+        });
+      }
+      raceFiles.set(path, content);
+    },
+  };
+  const runRace = (callId: string) =>
+    (downloadTool as { execute: (input: unknown, ctx: unknown) => Promise<unknown> }).execute(
+      { filename: "log.txt", id: rootA.id },
+      {
+        abortSignal: new AbortController().signal,
+        callId,
+        channel: { kind: "channel:board__board", metadata: {} },
+        getSandbox: async () => raceSandbox,
+        session: { auth: { current: null, initiator: null }, id: "race-session" },
+      },
+    );
+  const first = runRace("dl-race-1");
+  while (releaseFirstWrite === undefined) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  await assert.rejects(runRace("dl-race-2"), /already exists in the sandbox/u);
+  releaseFirstWrite();
+  await first;
+  await assert.rejects(runRace("dl-race-3"), /already exists in the sandbox/u);
+  assert.equal(readBinaryCalls, 0);
+  assert.deepEqual(raceFiles.get("files/log.txt"), Buffer.from([104, 105]));
 });
 
 test("schedule supports channel-targeted posts with can, watchChannel, authorizeClaim, and thread-scope enforcement", async () => {
