@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import type { AuthorizationPort } from "#context/core-host.js";
-import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#embed/default-tools.js";
+import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { memory } from "#embed/core-session.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
@@ -243,7 +243,7 @@ describe("durable tools on createCoreSession (unit)", () => {
   it("ends the default sleep tool early on steer without cancelling the turn", async () => {
     let clock = 1_000;
     const session = coreTestSession({
-      agent: { name: "sleep-steer-core" },
+      agent: { name: "sleep-steer-core", tools: { sleep: DEFAULT_SLEEP } },
       now: () => clock,
       steps: [
         { toolCall: { id: "c-sleep", input: { seconds: 30 }, name: "sleep" } },
@@ -310,10 +310,10 @@ describe("durable tools on createCoreSession (unit)", () => {
       steps: [
         { toolCall: { id: "parent-note-1", input: { note: "root-1" }, name: "record_note" } },
         {
-          toolCall: { id: "child-1", input: { prompt: "first", target: "worker" }, name: "agent" },
+          toolCall: { id: "child-1", input: { prompt: "first" }, name: "worker" },
         },
         {
-          toolCall: { id: "child-2", input: { prompt: "second", target: "worker" }, name: "agent" },
+          toolCall: { id: "child-2", input: { prompt: "second" }, name: "worker" },
         },
         (options) =>
           JSON.stringify(
@@ -467,9 +467,9 @@ describe("durable tools on createCoreSession (unit)", () => {
           { id: "sleepy", input: { service }, kind: "call", name: "child_durable" },
           {
             id: "worker",
-            input: { prompt: `Check ${service}`, target: "helper" },
+            input: { prompt: `Check ${service}` },
             kind: "call",
-            name: "agent",
+            name: "helper",
           },
         ]);
         return { nested: nested ?? null, sub: sub ?? null };
@@ -1086,9 +1086,9 @@ describe("durable tools on createCoreSession (unit)", () => {
               { id: "lead", input: {}, kind: "call", name: "crash_first" },
               {
                 id: "worker",
-                input: { prompt: "Inspect service.", target: "helper" },
+                input: { prompt: "Inspect service." },
                 kind: "call",
-                name: "agent",
+                name: "helper",
               },
             ],
             { maxConcurrency: 1, maxSubagents: 1 },
@@ -1391,7 +1391,7 @@ describe("durable tools on createCoreSession (unit)", () => {
   it("aligns default sleep rounding (Math.ceil) and interrupted model output with provided tools", async () => {
     const clock = 1_000;
     const session = coreTestSession({
-      agent: { name: "sleep-ceil-core" },
+      agent: { name: "sleep-ceil-core", tools: { sleep: DEFAULT_SLEEP } },
       now: () => clock,
       steps: [{ toolCall: { id: "c-sleep-ceil", input: { seconds: 2.5001 }, name: "sleep" } }],
     });

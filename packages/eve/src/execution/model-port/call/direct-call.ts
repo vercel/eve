@@ -34,6 +34,7 @@ import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 
 import {
+  mergeRequestHeaders,
   modelAttempts,
   prepareAndMaterializeShapedAttempt,
   refreshSwitchedRequest,
@@ -263,7 +264,7 @@ export async function createDirectModelCaller(
           definedFields({ reasoning }),
           definedFields({
             abortSignal: config.abortSignal,
-            headers,
+            headers: mergeRequestHeaders(headers, shaped.headers),
             maxOutputTokens:
               !activeIsNative && typeof shaped.maxOutputTokens === "number"
                 ? shaped.maxOutputTokens

@@ -34,7 +34,6 @@ type ContentPart = Exclude<ModelMessage["content"], string>[number];
 
 export type CompactionStage = "summary-only" | "tail" | "text-tail";
 
-/** Where a compaction puts its summary: `"top"` before the messages it keeps, `"bottom"` after them. */
 export type CheckpointPlacement = "top" | "bottom";
 
 export interface CompactionBudget {

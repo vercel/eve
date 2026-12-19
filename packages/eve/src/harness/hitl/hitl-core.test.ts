@@ -1,3 +1,4 @@
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -237,7 +238,7 @@ describe("core HITL approvals, responder authorization, and ask_question", () =>
       ],
       {
         harness: defineHarness({
-          provideTools: {
+          tools: {
             dynamic_guarded_echo: defineTool({
               approval: () => "user-approval",
               description: "Dynamic guarded echo.",
@@ -306,7 +307,7 @@ describe("core HITL approvals, responder authorization, and ask_question", () =>
           return answer !== undefined ? `Chosen: ${answer}` : "Missing label";
         },
       ],
-      { defaultTools: true },
+      { tools: { ask_question: DEFAULT_ASK_QUESTION } },
     );
 
     expect((await session.send("Ask which environment.")).status).toBe("parked");

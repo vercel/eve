@@ -1824,8 +1824,8 @@ describe("createCoreSession unified session surface", () => {
       {
         toolCall: {
           id: "sub-stream-1",
-          input: { prompt: "Check weather", target: "researcher" },
-          name: "agent",
+          input: { prompt: "Check weather" },
+          name: "researcher",
         },
       },
       "It is sunny and 72F.",
@@ -2238,8 +2238,8 @@ describe("createCoreSession unified session surface", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "Run worker tools.", target: "worker" },
-          name: "agent",
+          input: { prompt: "Run worker tools." },
+          name: "worker",
         },
       },
       "All checks finished.",
@@ -2252,21 +2252,22 @@ describe("createCoreSession unified session surface", () => {
 
     const session = coreTestSession({
       agent: {
-        approval: ({ toolName }) => (toolName === "agent" ? "approved" : "user-approval"),
+        approval: ({ toolName }) => (toolName === "worker" ? "approved" : "user-approval"),
         defaultTools: false,
-        harness: defineHarness({
-          extends: false,
-          provideTools: {
-            extra_tool: defineTool({
-              description: "Harness-provided tool.",
-              execute: async () => {
-                executed.push("extra_tool");
-                return { ok: true };
-              },
-              inputSchema: z.object({}),
-            }),
-          },
-        }),
+        harness: {
+          replace: defineHarness({
+            tools: {
+              extra_tool: defineTool({
+                description: "Harness-provided tool.",
+                execute: async () => {
+                  executed.push("extra_tool");
+                  return { ok: true };
+                },
+                inputSchema: z.object({}),
+              }),
+            },
+          }),
+        },
         model: parentModel.model,
         subagents: {
           worker: {
@@ -2593,8 +2594,8 @@ describe("createCoreSession unified session surface", () => {
       {
         toolCall: {
           id: "del-1",
-          input: { prompt: "Run auth probe.", target: "worker" },
-          name: "agent",
+          input: { prompt: "Run auth probe." },
+          name: "worker",
         },
       },
       "Delegation authorized!",
@@ -2959,15 +2960,16 @@ describe("CoreSessionHandle multi-actor and lifecycle controls", () => {
     }
   });
 
-  it("is idempotent when close() is reentered from closeSignal or an onClose disposer", async () => {
+  it("is idempotent when close() is reentered and leaves caller-supplied storage open", async () => {
     const store = memory();
-    let closeCount = 0;
+    let storageCloseCount = 0;
+    let disposerCount = 0;
     const session = createCoreSession({
       agent: { model: createScriptedModel(["ok"]).model },
       storage: {
         ...store,
         close() {
-          closeCount += 1;
+          storageCloseCount += 1;
           store.close?.();
         },
       },
@@ -2976,10 +2978,12 @@ describe("CoreSessionHandle multi-actor and lifecycle controls", () => {
       void session.close();
     });
     session.onClose(() => {
+      disposerCount += 1;
       void session.close();
     });
 
     await session.close();
-    expect(closeCount).toBe(1);
+    expect(disposerCount).toBe(1);
+    expect(storageCloseCount).toBe(0);
   });
 });

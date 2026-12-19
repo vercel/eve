@@ -59,10 +59,13 @@ export function sessionFrameOf(
     input.at ??
     (reactionsKey === undefined ? undefined : ctx.get(reactionsKey)?.at) ??
     view.session.startedAt;
+  const markerIdx = id.lastIndexOf("::sub::");
+  const parentSessionId = parent?.sessionId ?? (markerIdx > 0 ? id.slice(0, markerIdx) : undefined);
   return {
     channel: channelOf(ctx),
     ...(conversation !== undefined && { conversation }),
     now: new Date(at ?? 0),
+    ...(parentSessionId !== undefined && { parentSessionId }),
     session: {
       auth: sessionAuthSummary(ctx),
       id,

@@ -70,8 +70,8 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy it.", target: "deployer" },
-            name: "agent",
+            input: { prompt: "Deploy it."},
+            name: "deployer",
           },
         },
         "The child is done.",
@@ -132,18 +132,18 @@ describe("core subagent edge cases", () => {
           toolCalls: [
             {
               id: "call_bg_slow",
-              input: { background: true, prompt: "Keep working.", target: "slow_worker" },
-              name: "agent",
+              input: { background: true, prompt: "Keep working."},
+              name: "slow_worker",
             },
             {
               id: "call_fg_approval",
-              input: { prompt: "Deploy it.", target: "gated_worker" },
-              name: "agent",
+              input: { prompt: "Deploy it."},
+              name: "gated_worker",
             },
           ],
         },
         {
-          toolCall: { id: "call_wait_slow", input: { taskId: "call_bg_slow" }, name: "task_wait" },
+          toolCall: { id: "call_wait_slow", input: {}, name: "eve__task_wait" },
         },
         ({ prompt }) =>
           JSON.stringify(prompt).includes("Child B finished.")
@@ -203,12 +203,12 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_bg",
-            input: { background: true, prompt: "Wait then deploy.", target: "child" },
-            name: "agent",
+            input: { background: true, prompt: "Wait then deploy."},
+            name: "child",
           },
         },
         { toolCall: { id: "call_parent", input: {}, name: "parent_deploy" } },
-        { toolCall: { id: "call_wait", input: { taskId: "call_bg" }, name: "task_wait" } },
+        { toolCall: { id: "call_wait", input: {}, name: "eve__task_wait" } },
         "Both deployed.",
       ],
       {
@@ -250,8 +250,8 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy and publish.", target: "releaser" },
-            name: "agent",
+            input: { prompt: "Deploy and publish."},
+            name: "releaser",
           },
         },
         "Status is green.",
@@ -320,8 +320,8 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Ask to apply.", target: "asker" },
-            name: "agent",
+            input: { prompt: "Ask to apply."},
+            name: "asker",
           },
         },
         "OK.",
@@ -359,20 +359,20 @@ describe("core subagent edge cases", () => {
           toolCalls: [
             {
               id: "call_a",
-              input: { background: true, prompt: "Deploy a.", target: "a" },
-              name: "agent",
+              input: { background: true, prompt: "Deploy a."},
+              name: "a",
             },
             {
               id: "call_b",
-              input: { background: true, prompt: "Deploy b.", target: "b" },
-              name: "agent",
+              input: { background: true, prompt: "Deploy b."},
+              name: "b",
             },
           ],
         },
         {
           toolCalls: [
-            { id: "wait_a", input: { taskId: "call_a" }, name: "task_wait" },
-            { id: "wait_b", input: { taskId: "call_b" }, name: "task_wait" },
+            { id: "wait_a", input: {}, name: "eve__task_wait" },
+            { id: "wait_b", input: {}, name: "eve__task_wait" },
           ],
         },
         "Both deployed.",
@@ -423,12 +423,12 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_a",
-            input: { background: true, prompt: "Deploy a.", target: "worker" },
-            name: "agent",
+            input: { background: true, prompt: "Deploy a."},
+            name: "worker",
           },
         },
         "Started worker.",
-        { toolCall: { id: "call_wait", input: { taskId: "call_a" }, name: "task_wait" } },
+        { toolCall: { id: "call_wait", input: {}, name: "eve__task_wait" } },
         ({ prompt }) => ((parentRead = JSON.stringify(prompt)), "Reported."),
       ],
       {
@@ -465,8 +465,8 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy it.", target: "deployer" },
-            name: "agent",
+            input: { prompt: "Deploy it."},
+            name: "deployer",
           },
         },
         "The child is done.",
@@ -517,8 +517,8 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy and publish.", target: "releaser" },
-            name: "agent",
+            input: { prompt: "Deploy and publish."},
+            name: "releaser",
           },
         },
         "Release done.",

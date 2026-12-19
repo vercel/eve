@@ -1,3 +1,4 @@
+import { DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -575,6 +576,7 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
               ),
             ).model,
             modelContextWindowTokens: 128_000,
+            tools: { sleep: DEFAULT_SLEEP },
           }),
         sessions: vercel({ world: queueCapableWorld }),
       });

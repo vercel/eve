@@ -13,7 +13,7 @@ import type { HarnessToolLookup } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { estimateBase64ByteLength, utf8ByteLength } from "#shared/bytes.js";
-import type { HarnessToolOutputOutcome } from "#shared/harness-definition.js";
+import type { HarnessToolResultOutcome } from "#shared/harness-definition.js";
 import { definedFields } from "#shared/objects.js";
 import type { ToolModelOutput, ToolModelOutputPart } from "#tools/model-output.js";
 
@@ -94,7 +94,7 @@ function toContentView(value: readonly Part[]): ToolModelOutput {
   return parts.length ? { type: "content", value: parts } : { type: "text", value: "" };
 }
 
-const outcomeOf = (output: Out | ToolModelOutput): HarnessToolOutputOutcome =>
+const outcomeOf = (output: Out | ToolModelOutput): HarnessToolResultOutcome =>
   output.type === "execution-denied" ? "denied" : output.type.startsWith("error-") ? "error" : "ok";
 
 function capOversizedText(value: string, toolName: string): string | undefined {
@@ -140,7 +140,7 @@ export const projectModelOutput = (
   input: {
     readonly authoredProjection: boolean;
     readonly callId: string;
-    readonly outcome?: HarnessToolOutputOutcome;
+    readonly outcome?: HarnessToolResultOutcome;
     readonly output: ToolModelOutput;
     readonly toolName: string;
     readonly withStorage?: boolean;
@@ -183,7 +183,7 @@ export async function projectAndFinalizeToolOutput(
     !definition?.frameworkAction &&
     !startsTasks(definition) &&
     scope.stack !== undefined &&
-    hasStage(scope.stack, "projectToolOutput")
+    hasStage(scope.stack, "toolResult")
   ) {
     const view: ToolModelOutput =
       output.type === "content"

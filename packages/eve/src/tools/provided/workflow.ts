@@ -103,8 +103,8 @@ export function workflow(
       defineWorkflowTool<WorkflowToolInput, JsonValue>({
         description: cm.description,
         execute: providedWorkflowTools.workflowExecute,
-        inputSchema: cm.inputSchema as never,
-        toModelOutput: cm.toModelOutput as never,
+        inputSchema: cm.inputSchema as typeof workflowInputSchema,
+        toModelOutput: cm.toModelOutput as typeof truncateProgramModelOutput,
       }),
     );
     for (const sym of Object.getOwnPropertySymbols(cm)) {

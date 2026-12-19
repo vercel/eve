@@ -1,4 +1,3 @@
-import { compactionStrategy } from "#shared/compaction-strategy.js";
 import { validateScheduleTimezone } from "#shared/schedule-timezone.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import { normalizeAgentApproval } from "#internal/authored-definition/approval.js";
@@ -294,19 +293,8 @@ function normalizeAgentExperimentalDefinition(
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["compaction", "eagerToolExecution", "workflow"], message);
+  expectOnlyKnownKeys(record, ["eagerToolExecution", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
-
-  if (record.compaction !== undefined) {
-    try {
-      normalizedDefinition.compaction = compactionStrategy(
-        record.compaction,
-        "experimental.compaction",
-      );
-    } catch (error) {
-      throw new Error(`${message} ${(error as Error).message}`, { cause: error });
-    }
-  }
 
   if (record.eagerToolExecution !== undefined) {
     normalizedDefinition.eagerToolExecution = expectBoolean(record.eagerToolExecution, message);

@@ -74,8 +74,7 @@ describe("adversarial defineHarness DST", () => {
           },
         };
 
-        const harness = defineHarness({
-          ...(naked && { extends: false as const }),
+        const baseHarness = defineHarness({
           ...(scenario === "loop-cap" && {
             next: () => ({ model: { message: "keep looping" } }),
           }),
@@ -91,6 +90,7 @@ describe("adversarial defineHarness DST", () => {
           instructions: async (_ctx, below) => [...(await below()), `seed=${seedIndex}`],
           on,
         });
+        const harness = naked ? { replace: baseHarness } : baseHarness;
 
         const { model } = createScriptedModel(() => {
           modelCalls += 1;
@@ -183,7 +183,7 @@ describe("adversarial defineHarness DST", () => {
     const session = createCoreSession({
       agent: {
         harness: defineHarness({
-          provideTools: {
+          tools: {
             ship: defineTool({
               approval: () => "user-approval",
               description: "Ship revision 1",
@@ -194,7 +194,7 @@ describe("adversarial defineHarness DST", () => {
               inputSchema: z.object({ target: z.string() }),
             }),
           },
-          tools: async (_ctx, below) => {
+          selectTools: async (_ctx, below) => {
             const base = await below();
             return {
               ...base,

@@ -127,6 +127,21 @@ function waitingDeliveries(
   );
 }
 
+const MAX_TURN_METADATA_BYTES = 65_536;
+
+function normalizeTurnMetadata(metadata: JsonObject | undefined): JsonObject | undefined {
+  if (metadata === undefined) return undefined;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    throw new Error("Turn metadata must be a JSON object.");
+  }
+  const s = JSON.stringify(metadata);
+  if (!s) throw new Error("Turn metadata must be JSON-serializable.");
+  if (new TextEncoder().encode(s).byteLength > MAX_TURN_METADATA_BYTES) {
+    throw new Error(`Turn metadata exceeds ${MAX_TURN_METADATA_BYTES} bytes.`);
+  }
+  return JSON.parse(s) as JsonObject;
+}
+
 export function consumed(delivery: ConsumedDelivery, turnId: string): SessionEvent {
   return fact("delivery.consumed", {
     deliveryId: delivery.deliveryId,
@@ -141,6 +156,7 @@ export function receive(
   input: {
     readonly deliveries?: readonly ConsumedDelivery[];
     readonly cause?: Cause;
+    readonly metadata?: JsonObject;
     readonly parent?: { readonly sessionId: string; readonly callId: string };
     readonly predecessor?: SessionPredecessor;
     readonly runtime?: RuntimeIdentity;
@@ -154,13 +170,22 @@ export function receive(
   const first = deliveries[0];
   const cause: Cause =
     first === undefined ? (input.cause ?? { policy: "system" }) : { deliveryId: first.deliveryId };
-  const { parent, predecessor, runtime, trace } = input;
+  const { metadata, parent, predecessor, runtime, trace } = input;
   const events: SessionEvent[] = [];
   if (!position.sessionStarted) {
     events.push(fact("session.started", { parent, predecessor, runtime, trace }));
   }
   if (position.turnId === "") {
-    events.push(fact("turn.started", { cause, follows: followedTurn(projection), trace, turnId }));
+    const safeMetadata = normalizeTurnMetadata(metadata);
+    events.push(
+      fact("turn.started", {
+        cause,
+        follows: followedTurn(projection),
+        ...(safeMetadata !== undefined && { metadata: safeMetadata }),
+        trace,
+        turnId,
+      }),
+    );
   }
   events.push(...deliveries.map((delivery) => consumed(delivery, turnId)));
   return unchanged(view, events);

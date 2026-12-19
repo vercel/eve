@@ -1,3 +1,4 @@
+import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -996,6 +997,7 @@ describe("runtime strategy conformance battery", () => {
             instructions: "Ask when unclear; follow user steers immediately.",
             model: scripted.model,
             modelContextWindowTokens: 128_000,
+            tools: { ask_question: DEFAULT_ASK_QUESTION },
           }),
           sessions: fixture.createStrategy(),
         });
@@ -1052,6 +1054,7 @@ describe("runtime strategy conformance battery", () => {
             instructions: "Sleep when requested; cancel sleep if steered.",
             model: scripted.model,
             modelContextWindowTokens: 128_000,
+            tools: { sleep: DEFAULT_SLEEP },
           }),
           sessions: fixture.createStrategy(),
         });
@@ -1421,8 +1424,8 @@ describe("runtime strategy conformance battery", () => {
           return {
             toolCall: {
               id: "mid-to-leaf",
-              input: { prompt: "Run leaf", target: "leaf" },
-              name: "agent",
+              input: { prompt: "Run leaf" },
+              name: "leaf",
             },
           };
         }).model,
@@ -1447,21 +1450,21 @@ describe("runtime strategy conformance battery", () => {
             toolCalls: [
               {
                 id: "par-1",
-                input: { prompt: "Task Alpha", target: "worker" },
-                name: "agent",
+                input: { prompt: "Task Alpha" },
+                name: "worker",
               },
               {
                 id: "par-2",
-                input: { prompt: "Task Beta", target: "worker" },
-                name: "agent",
+                input: { prompt: "Task Beta" },
+                name: "worker",
               },
             ],
           },
           {
             toolCall: {
               id: "nest-1",
-              input: { prompt: "Coordinate nested work", target: "middle" },
-              name: "agent",
+              input: { prompt: "Coordinate nested work" },
+              name: "middle",
             },
           },
           "All nested and parallel subagents finished.",

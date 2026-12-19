@@ -6,6 +6,7 @@ import {
   ParentSessionKey,
   ScheduleIdKey,
   SessionCallbackKey,
+  SessionKey,
   SessionPredecessorKey,
 } from "#context/keys.js";
 import {
@@ -216,6 +217,7 @@ export async function openTurn(
   opened: {
     readonly input: readonly HarnessModelMessage[];
     readonly message?: HarnessStepInput["message"];
+    readonly metadata?: HarnessStepInput["metadata"];
     readonly deliveries?: HarnessStepInput["deliveries"];
   },
 ): Promise<StepResult | undefined> {
@@ -233,6 +235,7 @@ export async function openTurn(
     await store.apply(
       receive(store.view(), {
         deliveries: opened.deliveries,
+        ...(opened.metadata !== undefined && { metadata: opened.metadata }),
         predecessor: ctx?.get(SessionPredecessorKey),
         runtime: config.runtimeIdentity,
         trace,
@@ -243,7 +246,21 @@ export async function openTurn(
     failure = { error };
   }
   if (failure !== undefined) return failBoundaryEvent(runtime, store, failure.error);
-  runtime.instrumentation?.setTurnId(store.position().turnId);
+  const openedTurnId = store.position().turnId;
+  const persistedMeta =
+    openedTurnId !== undefined
+      ? store.view().projection.view.turns[openedTurnId]?.metadata
+      : undefined;
+  if (persistedMeta !== undefined && ctx !== undefined) {
+    const curSession = ctx.get(SessionKey);
+    if (curSession !== undefined) {
+      ctx.setVirtualContext(SessionKey, {
+        ...curSession,
+        turn: { ...curSession.turn, metadata: persistedMeta },
+      });
+    }
+  }
+  runtime.instrumentation?.setTurnId(openedTurnId);
   return undefined;
 }
 

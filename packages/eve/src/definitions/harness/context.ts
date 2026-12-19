@@ -191,7 +191,7 @@ export function toPublicTool(name: string, { definition, source }: ToolEntry): H
     name,
     ...(src !== undefined && { source: src }),
     ...(definitionStartsTasks(definition) && { startsTasks: true }),
-    visibility: definition.deferred === true ? "hidden" : "direct",
+    visibility: definition.deferred === true ? "deferred" : "direct",
   };
 }
 
@@ -206,19 +206,19 @@ export function toPublicTools(table: ToolTable, subagent = false): Record<string
       description,
       name,
       source: `connection:${name}`,
-      visibility: "hidden",
+      visibility: "deferred",
     };
   }
   return tools;
 }
 
 function resolveToolHidden(t: HarnessTool, label: string, name: string): boolean {
-  if (t.visibility !== "direct" && t.visibility !== "hidden") {
+  if (t.visibility !== "direct" && t.visibility !== "deferred") {
     throw new Error(
       `"${label}" set invalid visibility "${String(t.visibility)}" on tool "${name}".`,
     );
   }
-  return t.visibility === "hidden";
+  return t.visibility === "deferred";
 }
 
 export function mergeProvidedTools(
@@ -254,7 +254,7 @@ export function mergeProvidedTools(
   };
 }
 
-const PROVIDE_TOOLS_HINT = "Declare executable tools statically in provideTools.";
+const PROVIDE_TOOLS_HINT = "Declare executable tools statically in tools.";
 
 export function fromPublicTools(
   table: ToolTable,
@@ -446,6 +446,7 @@ export function coreToolDefinition(
     "endsTurn",
     "frameworkAction",
     "label",
+    "promotesToTask",
     "skillLoad",
     "toModelOutput",
   ] as const) {

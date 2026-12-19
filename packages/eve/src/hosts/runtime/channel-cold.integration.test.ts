@@ -1,3 +1,4 @@
+import { DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -203,6 +204,7 @@ function makeAgent(responses: Parameters<typeof createScriptedModel>[0]) {
         execute: async ({ target }) => ({ deployed: target }),
         inputSchema: z.object({ target: z.string() }),
       }),
+      sleep: DEFAULT_SLEEP,
     },
   });
 }

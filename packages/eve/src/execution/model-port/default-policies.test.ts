@@ -5,7 +5,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeValidatedCoreEntries } from "#context/serialize.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { EmptyModelResponseError } from "#execution/model-port/call/errors.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import { createModelCallError } from "#shared/model-error.js";
 import {
   defineHarness,
@@ -77,7 +77,7 @@ function makeCompactionCallCtx(
   };
 }
 
-const DEFAULT_STACK = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
+const DEFAULT_STACK = stackOf([{ harness: defaultCoreHarness, label: "eve" }]);
 const MENU_TOOLS: Readonly<Record<string, HarnessTool>> = {
   lookup: {
     description: "Look up a record.",
@@ -170,7 +170,7 @@ describe("policy-as-harness default model-call layers", () => {
     expect(JSON.stringify(compactionReq.messages)).toContain("Omitted image");
   });
 
-  it("lets a user defineHarness({ call }) layer intercept image errors before defaultEveHarness", async () => {
+  it("lets a user defineHarness({ call }) layer intercept image errors before defaultCoreHarness", async () => {
     const custom = defineHarness({
       async call(ctx, below) {
         try {
@@ -186,7 +186,7 @@ describe("policy-as-harness default model-call layers", () => {
       },
     });
     const stack = stackOf([
-      { harness: defaultEveHarness, label: "eve" },
+      { harness: defaultCoreHarness, label: "eve" },
       { harness: custom, label: "user" },
     ]);
     let calls = 0;
@@ -215,7 +215,7 @@ describe("policy-as-harness default model-call layers", () => {
     });
     const stack = stackOf([
       { harness: fallback, label: "user" },
-      { harness: defaultEveHarness, label: "eve" },
+      { harness: defaultCoreHarness, label: "eve" },
     ]);
 
     const seenModels: (string | undefined)[] = [];
@@ -537,10 +537,11 @@ describe("policy-as-harness default model-call layers", () => {
   });
 
   it("drops all default recovery and discretionary sizing layers under extends: false", async () => {
-    const stack = stackOf([
-      { harness: defineHarness({ extends: false }), label: "user" },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
-    ]);
+    const stack = stackOf(
+      [{ harness: defaultCoreHarness, implicit: true, label: "eve" }],
+      undefined,
+      { replaceDefaults: true },
+    );
     const cap = await inContext(new ContextContainer(), () =>
       runCallStage(stack, makeTurnCallCtx(), async (req) => req.maxOutputTokens),
     );

@@ -355,6 +355,7 @@ const PENDING_DELIVERY_KEYS = [
   "message",
   "context",
   "history",
+  "metadata",
   "outputSchema",
   "answers",
   "authorizationCallbacks",

@@ -179,7 +179,7 @@ export async function searchDirectoryCatalog(input: {
     !exclude?.has(name) && (namespace === undefined || inNamespace(name, namespace));
 
   const hidden = directory.entries.filter(
-    (entry) => entry.visibility === "hidden" && inScope(entry.name),
+    (entry) => entry.visibility === "deferred" && inScope(entry.name),
   );
   const described = await Promise.all(
     hidden.map(async (entry) => (await directory.describe(entry.name)) ?? entry),
@@ -236,7 +236,7 @@ export async function searchDirectoryCatalog(input: {
   } else if (connectionNamespaces.length > 0) {
     for (const entry of await directory.list({
       ...(namespace !== undefined && { namespace }),
-      visibility: "hidden",
+      visibility: "deferred",
     })) {
       addCandidate(directoryEntryCandidate(entry));
     }

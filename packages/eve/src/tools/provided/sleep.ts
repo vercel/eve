@@ -1,11 +1,13 @@
 import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
+import { toInterruptibleModelOutput, type InterruptedOutput } from "#tools/provided/interrupted.js";
 import {
-  INTERRUPTED_OUTPUT_SCHEMA,
-  toInterruptibleModelOutput,
-  type InterruptedOutput,
-} from "#tools/provided/interrupted.js";
-import { defineJsonSchema, SLEEP_STRICT_SCHEMA, SLEEP_TOOL_DESCRIPTION } from "#tools/schema.js";
+  defineJsonSchema,
+  PORTABLE_BUILTIN_TOOL,
+  SLEEP_OUTPUT_SCHEMA_DATA,
+  SLEEP_SCHEMA,
+  SLEEP_TOOL_DESCRIPTION,
+} from "#tools/schema.js";
 import { frameworkTool, interactionOnly } from "./framework-tool.js";
 
 /** Input to the `sleep` tool: how many seconds to wait. */
@@ -19,19 +21,9 @@ export interface SleepToolInput {
  */
 export type SleepToolOutput = { waitedSeconds: number } | InterruptedOutput;
 
-export const SLEEP_INPUT_SCHEMA = defineJsonSchema<SleepToolInput>(SLEEP_STRICT_SCHEMA);
+export const SLEEP_INPUT_SCHEMA = defineJsonSchema<SleepToolInput>(SLEEP_SCHEMA);
 
-const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>({
-  oneOf: [
-    {
-      additionalProperties: false,
-      properties: { waitedSeconds: { exclusiveMinimum: 0, type: "number" } },
-      required: ["waitedSeconds"],
-      type: "object",
-    },
-    INTERRUPTED_OUTPUT_SCHEMA,
-  ],
-});
+const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>(SLEEP_OUTPUT_SCHEMA_DATA);
 
 /**
  * Defines the opt-in durable `sleep` tool.
@@ -47,12 +39,15 @@ const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>({
  * Each call runs as a durable workflow, so the wait does not hold an
  * application runtime open. A new message ends the wait early.
  */
-export const sleep: WorkflowExecuteToolDefinition<SleepToolInput, SleepToolOutput> = frameworkTool(
-  defineWorkflowTool({
-    description: SLEEP_TOOL_DESCRIPTION,
-    execute: interactionOnly(providedWorkflowTools.sleep),
-    inputSchema: SLEEP_INPUT_SCHEMA,
-    outputSchema: SLEEP_OUTPUT_SCHEMA,
-    toModelOutput: toInterruptibleModelOutput,
-  }),
+export const sleep: WorkflowExecuteToolDefinition<SleepToolInput, SleepToolOutput> = Object.assign(
+  frameworkTool(
+    defineWorkflowTool({
+      description: SLEEP_TOOL_DESCRIPTION,
+      execute: interactionOnly(providedWorkflowTools.sleep),
+      inputSchema: SLEEP_INPUT_SCHEMA,
+      outputSchema: SLEEP_OUTPUT_SCHEMA,
+      toModelOutput: toInterruptibleModelOutput,
+    }),
+  ),
+  { [PORTABLE_BUILTIN_TOOL]: "sleep" as const },
 );

@@ -1,18 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import { catalogFloorLayer } from "#compiler/stack/catalog.js";
-import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
-import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { stackOf } from "#definitions/harness/stack.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { memory } from "#embed/core-session.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { createNodeHarnessTools } from "#execution/node-step.js";
-import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
 import { filterConversationHistory } from "#shared/eve-message.js";
 import {
   defineHarness,
@@ -95,66 +87,6 @@ describe("defineHarness stages end-to-end", () => {
     ).toEqual([expect.objectContaining({ level: "warn" })]);
   });
 
-  it("translates defineAgent experimental.compaction into an internal harness compact stage", async () => {
-    const seenCounts: number[] = [];
-    const scripted = scriptedModel([
-      { toolCall: { id: "c1", input: {}, name: "ping" } },
-      "after hosted compaction",
-    ]);
-    const graph = await buildAgentGraph(
-      {
-        appRoot: "/virtual/eve-memory-app",
-        root: {
-          ...defineAgent({
-            defaultTools: false,
-            experimental: {
-              compaction: async (ctx) => {
-                seenCounts.push(ctx.history.length);
-                if (ctx.history.length < 3) return undefined;
-                return [
-                  {
-                    content: "Translated experimental.compaction checkpoint.",
-                    kind: "context.compaction",
-                    role: "user",
-                  },
-                ];
-              },
-            },
-            model: defineDynamicModel(() => ({
-              model: markMockModel(scripted.model),
-              modelContextWindowTokens: 200_000,
-            })),
-          }),
-          name: "hosted-compaction",
-          tools: {
-            ping: simpleTool("Produce verbose output.", () => "verbose tool output"),
-          },
-        },
-      },
-      { sourcePrefix: "memory:hosted-compaction:" },
-    );
-    const harness = withCompiledStaticTools(
-      await fromAgentGraph(graph).harness(),
-      createNodeHarnessTools({ node: graph.root }),
-    );
-    const runtime = createFencedActorRuntime({
-      cacheScope: "hosted-compaction",
-      harness,
-      resolveModel: async () => scripted.model,
-      storage: memory(),
-    });
-    const result = await runtime.deliver("hosted-compaction", { message: "turn one" });
-
-    expect(result.settledTurn?.isError).not.toBe(true);
-    expect(result.settledTurn?.output).toBe("after hosted compaction");
-    expect(seenCounts).toEqual([1, 3, 1]);
-    expect(scripted.calls).toHaveLength(2);
-    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain(
-      "Translated experimental.compaction checkpoint.",
-    );
-    expect(JSON.stringify(scripted.calls[1]?.prompt)).not.toContain("verbose tool output");
-  });
-
   it("shapes instructions, tools (filter + add + defer), turnContext, and request", async () => {
     const seenHistoryLengths = { instructions: [] as number[], tools: [] as number[] };
     let contextRuns = 0;
@@ -168,7 +100,7 @@ describe("defineHarness stages end-to-end", () => {
         seenHistoryLengths.instructions.push(ctx.history.length);
         return [...(await below()), "Harness rule: stay brief."];
       },
-      provideTools: {
+      tools: {
         ping: simpleTool("Returns pong.", () => ({ pong: true })),
       },
       request: async (ctx, below) => {
@@ -186,7 +118,7 @@ describe("defineHarness stages end-to-end", () => {
           tools,
         };
       },
-      tools: async (ctx, below) => {
+      selectTools: async (ctx, below) => {
         seenHistoryLengths.tools.push(ctx.history.length);
         const current = await below();
         return Object.fromEntries(
@@ -194,7 +126,7 @@ describe("defineHarness stages end-to-end", () => {
             .filter(([name]) => name !== "blocked_tool")
             .map(([name, tool]) => [
               name,
-              name === "deferred_tool" ? { ...tool, visibility: "hidden" as const } : tool,
+              name === "deferred_tool" ? { ...tool, visibility: "deferred" as const } : tool,
             ]),
         );
       },
@@ -328,7 +260,7 @@ describe("defineHarness stages end-to-end", () => {
       {
         agent: {
           harness: defineHarness({
-            provideTools: {
+            tools: {
               deferred_helper: defineTool({
                 deferred: true,
                 description: "Deferred helper so eve__tool stays available.",
@@ -437,7 +369,7 @@ describe("defineHarness stages end-to-end", () => {
                 if (ctx.history.length < 3) return undefined;
                 return await below();
               },
-              provideTools: {
+              tools: {
                 ping: simpleTool("Produce verbose output.", () => "verbose tool output"),
               },
               turnContext: async (ctx, below) => [
@@ -511,7 +443,7 @@ describe("defineHarness stages end-to-end", () => {
         }
         return await below();
       },
-      provideTools: {
+      tools: {
         get_status: defineTool({
           description: "Check service status.",
           execute: async (input: { readonly scope: string }) => {
@@ -571,7 +503,7 @@ describe("defineHarness stages end-to-end", () => {
                 }
                 return { call: [{ input: {}, tag: "verify", tool: "run_tests" }] };
               },
-              provideTools: {
+              tools: {
                 blocked_action: simpleTool(
                   "Always denied.",
                   () => {
@@ -627,25 +559,26 @@ describe("defineHarness stages end-to-end", () => {
     const reply = await sendCoreTurn(
       {
         agent: {
-          harness: defineHarness({
-            async call(ctx, below) {
-              try {
-                return await below();
-              } catch (err) {
-                if (!isModelCallError(err)) throw err;
-                observedReasons.push({ reason: err.reason, retryable: err.retryable });
-                switch (err.reason.kind) {
-                  case "rate_limit":
-                  case "transient":
-                    if (ctx.hasEmittedOutput) throw err;
-                    return await below({ model: fallback.model });
-                  default:
-                    throw err;
+          harness: {
+            replace: defineHarness({
+              async call(ctx, below) {
+                try {
+                  return await below();
+                } catch (err) {
+                  if (!isModelCallError(err)) throw err;
+                  observedReasons.push({ reason: err.reason, retryable: err.retryable });
+                  switch (err.reason.kind) {
+                    case "rate_limit":
+                    case "transient":
+                      if (ctx.hasEmittedOutput) throw err;
+                      return await below({ model: fallback.model });
+                    default:
+                      throw err;
+                  }
                 }
-              }
-            },
-            extends: false,
-          }),
+              },
+            }),
+          },
           model: primary.model,
         },
       },
@@ -664,18 +597,19 @@ describe("defineHarness stages end-to-end", () => {
     let turnContextRuns = 0;
     const session = coreTestSession({
       agent: {
-        harness: defineHarness({
-          extends: false,
-          provideTools: {
-            ping: simpleTool("Ping.", () => "pong"),
-          },
-          turnContext: () => {
-            turnContextRuns += 1;
-            return turnContextRuns === 1
-              ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
-              : [];
-          },
-        }),
+        harness: {
+          replace: defineHarness({
+            tools: {
+              ping: simpleTool("Ping.", () => "pong"),
+            },
+            turnContext: () => {
+              turnContextRuns += 1;
+              return turnContextRuns === 1
+                ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
+                : [];
+            },
+          }),
+        },
       },
       modelOptions: ANTHROPIC_MODEL,
       steps: [
@@ -728,20 +662,21 @@ describe("defineHarness stages end-to-end", () => {
     const makeSession = () =>
       coreTestSession({
         agent: {
-          harness: defineHarness({
-            extends: false,
-            provideTools: {
-              deploy: simpleTool("Deploy.", () => "deployed", {
-                approval: () => "user-approval",
-              }),
-            },
-            turnContext: () => {
-              turnContextRuns += 1;
-              return turnContextRuns === 1
-                ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
-                : [];
-            },
-          }),
+          harness: {
+            replace: defineHarness({
+              tools: {
+                deploy: simpleTool("Deploy.", () => "deployed", {
+                  approval: () => "user-approval",
+                }),
+              },
+              turnContext: () => {
+                turnContextRuns += 1;
+                return turnContextRuns === 1
+                  ? [{ content: "cwd: /workspace", kind: "environment", role: "user" }]
+                  : [];
+              },
+            }),
+          },
           model,
         },
         sessionId,
@@ -789,7 +724,7 @@ describe("defineHarness stages end-to-end", () => {
             }
             return below();
           },
-          provideTools: {
+          tools: {
             prefetch: simpleTool("Prefetch context.", () => "prefetched"),
           },
           turnContext: () => {

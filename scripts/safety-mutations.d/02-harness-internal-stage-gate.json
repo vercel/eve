@@ -5,5 +5,5 @@
   "find": "if (!STAGES.has(key) || (!allowInternal && INTERNAL_STAGES.has(key))) {",
   "replace": "if (false) {",
   "test": "src/definitions/harness/stack.test.ts",
-  "filter": "accepts only the valid stages, extends: false, and stage values of the right type"
+  "filter": "accepts only the valid stages and stage values of the right type"
 }

@@ -57,6 +57,7 @@ import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { withPublished } from "#testing/session-machine.js";
 import {
+  activeStagesOf,
   defineHarness,
   EMPTY_TOOL_DIRECTORY,
   HARNESS_STAGE,
@@ -67,56 +68,50 @@ import {
 import { defineTool } from "#tools/definition.js";
 
 describe("defineHarness and stack composition", () => {
-  it("flattens nested harnesses and rejects unknown stages or misplaced extends: false", () => {
+  it("flattens nested harnesses and rejects unknown stages", () => {
     const inner = defineHarness({ instructions: "Inner." });
     const outer = defineHarness([{ instructions: "Outer." }, inner]);
     expect(outer.layers).toHaveLength(2);
-    expect(outer.activeStages).toBe(HARNESS_STAGE.instructions);
+    expect(activeStagesOf(outer)).toBe(HARNESS_STAGE.instructions);
 
     expect(() => defineHarness({ bogus: true } as never)).toThrow('no "bogus" stage');
-    expect(() =>
-      defineHarness([{ extends: false, instructions: "Naked." }, { instructions: "Under." }]),
-    ).toThrow("must be the last layer");
+    expect(() => defineHarness({ extends: false } as never)).toThrow('no "extends" stage');
   });
 
-  it("accepts only the valid stages, extends: false, and stage values of the right type", () => {
+  it("accepts only the valid stages and stage values of the right type", () => {
     const valid = defineHarness({
       call: async (_ctx, below) => await below(),
-      extends: false,
       instructions: "Hi.",
-      provideTools: {
+      tools: {
         ping: defineTool({
           description: "Ping.",
           execute: async () => "pong",
           inputSchema: {},
         }),
       },
-      tools: async (_ctx, below) => await below(),
+      selectTools: async (_ctx, below) => await below(),
     });
     expect(valid.layers).toHaveLength(1);
-    expect(valid.activeStages).toBe(
+    expect(activeStagesOf(valid)).toBe(
       HARNESS_STAGE.call |
         HARNESS_STAGE.instructions |
-        HARNESS_STAGE.provideTools |
-        HARNESS_STAGE.tools,
+        HARNESS_STAGE.tools |
+        HARNESS_STAGE.selectTools,
     );
 
-    for (const removed of ["context", "intake", "name", "disable"]) {
+    for (const removed of ["context", "intake", "name", "disable", "extends"]) {
       expect(() => defineHarness({ [removed]: async () => ({}) } as never)).toThrow(
         `no "${removed}" stage`,
       );
     }
-    expect(() => defineHarness({ extends: true } as never)).toThrow(
-      'Harness layer "extends" only accepts false',
-    );
     expect(() => defineHarness({ next: "settle" } as never)).toThrow(
       'Harness layer "next" must be of type function; got string.',
     );
-    expect(() => defineHarness({ tools: {} } as never)).toThrow(
-      'Harness layer "tools" must be of type function; got object.',
+    expect(() => defineHarness({ selectTools: {} } as never)).toThrow(
+      'Harness layer "selectTools" must be of type function; got object.',
     );
-    expect(() => defineHarness({ provideTools: { bad: { description: "x" } } } as never)).toThrow(
-      'Harness layer "provideTools.bad" must be a defineTool() definition.',
+    expect(() => defineHarness({ tools: { bad: { description: "x" } } } as never)).toThrow(
+      'Harness layer "tools.bad" must be a defineTool() definition.',
     );
     expect(() => defineHarness({ instructions: 3 } as never)).toThrow(
       'Harness layer "instructions" must be of type function, string, or array; got number.',
@@ -186,10 +181,9 @@ describe("defineHarness and stack composition", () => {
     expect(makeCtx).toHaveBeenCalledTimes(1);
   });
 
-  it("drops implicit defaults after extends: false and rejects later explicit siblings across nested use with the offending path", () => {
+  it("drops implicit defaults under replaceDefaults / HarnessMount { replace } and false", () => {
     const concise = defineHarness({ instructions: "Concise." });
     const standalone = defineHarness({
-      extends: false,
       instructions: "Only.",
       use: [concise],
     });
@@ -197,37 +191,20 @@ describe("defineHarness and stack composition", () => {
     const validNested = defineHarness({ use: [companyPolicy, standalone] });
     expect(validNested.layers).toHaveLength(1);
 
-    const wrapper = defineHarness({ use: [concise, standalone] });
-    expect(() => defineHarness({ use: [standalone, companyPolicy] })).toThrow(
-      /extends: false.*use\[0\].*must be the last layer.*use\[1\]/,
-    );
-    expect(() => defineHarness({ use: [wrapper, companyPolicy] })).toThrow(
-      /extends: false.*use\[0\]\.use\[1\].*must be the last layer.*use\[1\]/,
-    );
-    expect(() => defineHarness([wrapper, companyPolicy])).toThrow(
-      /extends: false.*\[0\]\.use\[1\].*must be the last layer.*\[1\]/,
-    );
-    expect(() => defineHarness({ extends: false, use: [standalone, concise] })).toThrow(
-      /extends: false.*use\[0\].*must be the last layer.*use\[1\]/,
-    );
-
-    expect(() =>
-      stackOf([
+    const stack = stackOf(
+      [
         { harness: validNested, label: "agent.ts" },
-        { harness: defineHarness({ instructions: "Later." }), label: "ext.ts" },
-      ]),
-    ).toThrow(/extends: false.*agent\.ts\.use\[1\].*must be the last layer.*ext\.ts/);
-
-    const stack = stackOf([
-      { harness: validNested, label: "agent.ts" },
-      { harness: defineHarness({ instructions: "Ignored." }), implicit: true, label: "eve" },
-    ]);
+        { harness: defineHarness({ instructions: "Ignored." }), implicit: true, label: "eve" },
+      ],
+      undefined,
+      { replaceDefaults: true },
+    );
     expect(stack.naked).toBe(true);
     expect(stack.layers).toHaveLength(3);
 
     const ids = buildAgentStack({
       connections: { dynamic: [], hasAny: true },
-      harness: validNested,
+      harness: { replace: validNested },
       hooks: [],
       id: "agent.ts",
       instructions: { dynamic: [], static: [] },
@@ -247,7 +224,7 @@ describe("defineHarness and stack composition", () => {
     expect(ids).not.toContain("eve.catalog");
   });
 
-  it("flows agent-authored static tools into below() under extends: false while excluding framework tools", async () => {
+  it("flows agent-authored static tools into below() under { replace } while excluding framework tools", async () => {
     let seenBelow: readonly string[] = [];
     const container = new ContextContainer();
     container.set(SessionIdKey, "s-naked-tools");
@@ -258,14 +235,15 @@ describe("defineHarness and stack composition", () => {
     enterSessionProjection(container, undefined);
     const fullStack = buildAgentStack({
       connections: { dynamic: [] },
-      harness: defineHarness({
-        extends: false,
-        tools: async (_ctx, below) => {
-          const lower = await below();
-          seenBelow = Object.keys(lower);
-          return lower;
-        },
-      }),
+      harness: {
+        replace: defineHarness({
+          selectTools: async (_ctx, below) => {
+            const lower = await below();
+            seenBelow = Object.keys(lower);
+            return lower;
+          },
+        }),
+      },
       hooks: [],
       id: "agent.ts",
       instructions: { dynamic: [] },
@@ -295,11 +273,11 @@ describe("defineHarness and stack composition", () => {
       },
     );
     const table = await draft.tools();
-    expect(seenBelow).toEqual(["authored_lookup"]);
-    expect([...table.entries.keys()]).toEqual(["authored_lookup"]);
+    expect(seenBelow).toEqual(["authored_lookup", "bash"]);
+    expect([...table.entries.keys()]).toEqual(["authored_lookup", "bash"]);
   });
 
-  it("wires defaultEveHarness into createCoreAgent() and lets callers wrap with call() or opt out via extends: false", async () => {
+  it("wires defaultCoreHarness into createCoreAgent() and lets callers wrap with call() or opt out via harness: false", async () => {
     const core = createCoreAgent({ model: "openai/gpt-5.4" });
     const stack = core.harness;
     expect(hasStage(stack, "call")).toBe(true);
@@ -341,14 +319,14 @@ describe("defineHarness and stack composition", () => {
     expect(order).toEqual(["custom-call", "bottom"]);
 
     const nakedCore = createCoreAgent({
-      harness: defineHarness({ extends: false }),
+      harness: false,
       model: "openai/gpt-5.4",
     });
     const nakedStack = nakedCore.harness;
     expect(nakedStack.naked).toBe(true);
     expect(hasStage(nakedStack, "call")).toBe(false);
-    expect(nakedCore.tools.has("ask_question")).toBe(true);
-    expect(nakedCore.tools.has("sleep")).toBe(true);
+    expect(nakedCore.tools.has("ask_question")).toBe(false);
+    expect(nakedCore.tools.has("sleep")).toBe(false);
 
     const noToolsCore = createCoreAgent({
       defaultTools: false,
@@ -393,14 +371,14 @@ describe("defineHarness and stack composition", () => {
             order.push("model");
             return "openai/gpt-5.4-mini";
           },
-          provideTools: {
+          tools: {
             alpha: defineTool({
               description: "Alpha tool.",
               execute: async () => "ok",
               inputSchema: {},
             }),
           },
-          tools: async (ctx, below) => {
+          selectTools: async (ctx, below) => {
             order.push(`tools:${ctx.model?.id ?? "none"}`);
             return await below();
           },
@@ -446,7 +424,7 @@ describe("defineHarness and stack composition", () => {
     });
   });
 
-  it("keeps outer string instructions and provideTools outside inner function layers", async () => {
+  it("keeps outer string instructions and tools outside inner function layers", async () => {
     const seenByInner: { instructions?: readonly InstructionBlock[]; tools?: readonly string[] } =
       {};
     const stack = stackOf([
@@ -454,7 +432,7 @@ describe("defineHarness and stack composition", () => {
         harness: defineHarness([
           {
             instructions: "Outer.",
-            provideTools: {
+            tools: {
               outer_tool: defineTool({
                 description: "Outer tool.",
                 execute: async () => "ok",
@@ -467,7 +445,7 @@ describe("defineHarness and stack composition", () => {
               seenByInner.instructions = await below();
               return [];
             },
-            tools: async (_ctx, below) => {
+            selectTools: async (_ctx, below) => {
               seenByInner.tools = Object.keys(await below());
               return {};
             },
@@ -500,13 +478,13 @@ describe("defineHarness and stack composition", () => {
         harness: defineHarness([
           {
             instructions: () => ["Only outer."],
-            tools: () => ({}),
+            selectTools: () => ({}),
           },
           {
             instructions: () => {
               throw new Error("inner instructions should not run");
             },
-            tools: () => {
+            selectTools: () => {
               throw new Error("inner tools should not run");
             },
           },
@@ -930,7 +908,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       baseTable,
       {
         write: current.write!,
-        read: { ...current.read!, description: "Read only.", visibility: "hidden" },
+        read: { ...current.read!, description: "Read only.", visibility: "deferred" },
       },
       "agent.ts",
     );
@@ -952,10 +930,10 @@ describe("fromPublicTools and mergeProvidedTools", () => {
         },
         "agent.ts",
       ),
-    ).toThrow("Declare executable tools statically in provideTools");
+    ).toThrow("Declare executable tools statically in tools");
   });
 
-  it("rejects provideTools colliding with an existing tool name", () => {
+  it("rejects tools colliding with an existing tool name", () => {
     const provided = new Map([
       [
         "write",
@@ -1016,7 +994,9 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       return { catalog, run: <T>(fn: () => T) => contextStorage.run(ctx, fn) };
     };
 
-    const { catalog: emptyCatalog } = await buildWithHarness(defineHarness({ tools: () => ({}) }));
+    const { catalog: emptyCatalog } = await buildWithHarness(
+      defineHarness({ selectTools: () => ({}) }),
+    );
     expect([...emptyCatalog.advertised.keys()]).toEqual([]);
     expect(emptyCatalog.connections).toEqual([]);
     expect(emptyCatalog.get("linear")).toBeUndefined();
@@ -1031,13 +1011,13 @@ describe("fromPublicTools and mergeProvidedTools", () => {
 
     const { catalog: allowedCatalog, run: runAllowed } = await buildWithHarness(
       defineHarness({
-        tools: async (_ctx, below) => {
+        selectTools: async (_ctx, below) => {
           const all = await below();
           expect(all.linear).toEqual({
             description: "Linear issue tracker.",
             name: "linear",
             source: "connection:linear",
-            visibility: "hidden",
+            visibility: "deferred",
           });
           return {
             [CALL_TOOL_NAME]: all[CALL_TOOL_NAME]!,
@@ -1154,14 +1134,14 @@ describe("fromPublicTools and mergeProvidedTools", () => {
             }
             return await below();
           },
-          tools: async (_ctx, below) => {
+          selectTools: async (_ctx, below) => {
             const snap = stageState.get();
             observedInProjections.push(`tools:${snap.count}`);
             snap.count = 888;
             try {
               stageState.update((s) => ({ count: s.count + 1 }));
             } catch (error) {
-              denied.tools = error instanceof Error ? error.message : String(error);
+              denied.selectTools = error instanceof Error ? error.message : String(error);
             }
             return await below();
           },
@@ -1184,7 +1164,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     const second = await session.send("Again");
     expect(second.settledTurn?.output).toBe("Done 2.");
 
-    for (const stage of ["model", "tools", "instructions", "request"] as const) {
+    for (const stage of ["model", "selectTools", "instructions", "request"] as const) {
       expect(denied[stage]).toContain(`defineHarness({ ${stage} })`);
       expect(denied[stage]).toContain("read-only");
     }
@@ -1236,7 +1216,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     const stack = buildAgentStack({
       connections: { dynamic: [] },
       harness: defineHarness({
-        tools: async (_ctx, below) => {
+        selectTools: async (_ctx, below) => {
           const lower = await below();
           seenNames.push(...Object.keys(lower));
           const { [SEARCH_TOOL_NAME]: _s, [CALL_TOOL_NAME]: _c, ...rest } = lower;
@@ -1320,7 +1300,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     const userStack = stackOf([
       {
         harness: defineHarness({
-          tools: async (ctx, below) => {
+          selectTools: async (ctx, below) => {
             const lower = await below();
             namespacesAfterBelow = ctx.namespaces;
             return lower;
@@ -1396,14 +1376,14 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     const stack = stackOf([
       {
         harness: defineHarness({
-          provideTools: {
+          tools: {
             read: defineTool({
               description: "Read.",
               execute: async () => "ok",
               inputSchema: {},
             }),
           },
-          tools: async (_ctx, below) => {
+          selectTools: async (_ctx, below) => {
             const lower = await below();
             return { read: lower.read! };
           },
@@ -1500,7 +1480,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     const announcements = announcementsFromDirectory(
       {
         describe: async () => undefined,
-        entries: [{ description: "Hidden.", name: "ops__restart", visibility: "hidden" }],
+        entries: [{ description: "Hidden.", name: "ops__restart", visibility: "deferred" }],
         has: () => true,
         list: async () => [],
         namespaces: [],

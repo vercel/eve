@@ -163,6 +163,7 @@ const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = /*#__PURE__*/ new
   "history",
   inputTextKey,
   "message",
+  "metadata",
   "outputSchema",
   "preserveAuthAttributes",
   "turnPolicy",
@@ -495,6 +496,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const currentSteeredBy = ctx.get(SteeredByKey);
       const parent = ctx.get(ParentSessionKey);
       const predecessor = ctx.get(SessionPredecessorKey);
+      const activeTurn = activeTurnId(position);
+      const turnMetadata =
+        proj.view.turns[activeTurn]?.metadata ?? (between ? effectiveInput?.metadata : undefined);
       ctx.setVirtualContext(SessionKey, {
         auth: {
           current: auth,
@@ -505,7 +509,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         ...(parent !== undefined && { parent }),
         ...(predecessor !== undefined && { predecessor }),
         sessionId: input.session.sessionId,
-        turn: { id: activeTurnId(position), sequence: position.sequence },
+        turn: {
+          id: activeTurn,
+          sequence: position.sequence,
+          ...(turnMetadata !== undefined && { metadata: turnMetadata }),
+        },
       });
       const effectiveUploadPolicy = between
         ? effectiveInput?.uploadPolicy

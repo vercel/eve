@@ -5,7 +5,7 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import type { HarnessCallContext, HarnessCallOverrides } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
 import { EmptyModelResponseError, toModelCallError as rawToModelCallError } from "./errors.js";
@@ -29,7 +29,7 @@ const session: HarnessCallContext = {
   step: 0,
   turnId: "turn-1",
 };
-const stack = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
+const stack = stackOf([{ harness: defaultCoreHarness, label: "eve" }]);
 const busy = () => Object.assign(new Error("The provider is busy."), { isRetryable: true });
 const inContext = <T>(fn: () => Promise<T>) => contextStorage.run(new ContextContainer(), fn);
 

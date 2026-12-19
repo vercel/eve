@@ -1,49 +1,58 @@
 import { describe, expect, it } from "vitest";
 
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { type CompactionContext, withCompactionInternals } from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type { Harness, HarnessCompactContext } from "#shared/harness-definition.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 import { referenceCompaction } from "./reference.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
-const user = (text: string): StoredHistoryMessage => ({
+const user = (text: string): EveModelMessage => ({
   content: text,
   kind: "user",
   role: "user",
 });
-const answer = (text: string): StoredHistoryMessage => ({
+const answer = (text: string): EveModelMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
 });
 const filler = "Alice reviewed the quarterly numbers. ".repeat(400);
 
+const run = (harness: Harness, ctx: HarnessCompactContext) =>
+  harness.layers[0]!.compact!(ctx, async () => undefined);
+
 function context(
-  history: readonly StoredHistoryMessage[],
+  history: readonly EveModelMessage[],
   sandbox: SandboxSession,
   recompacting: boolean,
-): CompactionContext {
-  return withCompactionInternals(
-    {
-      abortSignal: new AbortController().signal,
-      call: async () => ({ finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" }),
-      estimate: estimateTokens,
-      fixedTokens: 0,
-      getSandbox: async () => sandbox,
-      history: [...history],
-      model: { contextWindowTokens: 100_000, modelId: "gpt-5", provider: "openai.responses" },
-      overflow: false,
-      requested: true,
-      session: { id: "session-1" },
-      tokens: 100_000,
-    },
-    { recompacting },
-  );
+): HarnessCompactContext {
+  return {
+    abortSignal: new AbortController().signal,
+    call: async () => ({ finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" }),
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
+    fixedTokens: 0,
+    getSandbox: async () => sandbox,
+    history: [...history],
+    input: "",
+    instructions: [],
+    model: { contextWindowTokens: 100_000, id: "gpt-5", provider: "openai.responses" },
+    now: new Date(0),
+    overflow: false,
+    requested: true,
+    session: { id: "session-1" } as never,
+    tokens: 100_000,
+    tools: {},
+    tuning: { estimateRatio: 1, recompacting, summaryRatio: 1 },
+    turn: null,
+    view: {} as never,
+  };
 }
 
 describe("referenceCompaction() in a real local sandbox", () => {
@@ -53,7 +62,8 @@ describe("referenceCompaction() in a real local sandbox", () => {
     await provider.prepare({ appRoot });
     const { sandbox } = await provider.openSession({ appRoot, sandboxName: "session-1" });
     const strategy = referenceCompaction();
-    const first = await strategy(
+    const first = await run(
+      strategy,
       context([user("What did Alice report?"), answer(filler), user("Now.")], sandbox, false),
     );
 
@@ -62,7 +72,8 @@ describe("referenceCompaction() in a real local sandbox", () => {
     expect(await sandbox.readTextFile({ path: firstPath })).toContain("What did Alice report?");
 
     await sandbox.removePath({ force: true, path: firstPath });
-    const second = await strategy(
+    const second = await run(
+      strategy,
       context([...first!, answer(filler), user("Later.")], sandbox, true),
     );
 

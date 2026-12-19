@@ -29,8 +29,6 @@ import {
   type AgentPlan,
 } from "./compiled-stack.js";
 import { connectionLayerFor } from "./connections.js";
-import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
-import { defineHarness } from "#shared/harness-definition.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { hookLayer } from "./hooks.js";
 import { dynamicInstructionsLayer } from "./instructions.js";
@@ -191,11 +189,6 @@ export async function agentPlanOf(bundle: CompiledBundle): Promise<AgentPlan> {
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
   const compactionModel = compactionModelLayer(bundle.turnAgent.compactionModel);
-  const compaction = agent.config?.experimental?.compaction;
-  const harness =
-    compaction === undefined
-      ? undefined
-      : defineHarness({ compact: adaptCompactionStrategy(compaction) });
   const sandboxProvider = owningSandboxProviderFromBundle(bundle);
   const agentApproval =
     bundle.graph?.nodesByNodeId !== undefined
@@ -249,7 +242,6 @@ export async function agentPlanOf(bundle: CompiledBundle): Promise<AgentPlan> {
       ),
       hasAny: true,
     },
-    ...(harness !== undefined && { harness }),
     hooks: declared(agent, "hook").map((hook) => hookLayer(hook, hookAgent)),
     id: agent.config?.source?.logicalPath ?? bundle.turnAgent?.id ?? "agent.ts",
     instructions: {

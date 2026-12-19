@@ -7,16 +7,15 @@ export {
   type CoreSubagentDefinition,
 } from "#embed/bare-core-agent.js";
 export { createCoreAgent } from "#embed/core-agent.js";
-export { defaultToolsHarness } from "#embed/default-tools.js";
 export {
   createCoreSession,
   memory,
   type CoreSessionDeliverInput,
-  type CoreSessionDeliverOptions,
   type CoreSessionExternalUsageProvider,
   type CoreSessionHandle,
   type CoreSessionOptions,
   type CoreSessionReader,
+  type CoreSessionSendOptions,
   type CoreSessionStreamOptions,
 } from "#embed/core-session.js";
 export {
@@ -76,23 +75,23 @@ export {
   type ContinuationStartInput,
 } from "#execution/core/continuation-driver.js";
 export {
-  cacheAwareWaitsHarness,
+  createPromptCacheHarness,
   defaultPromptCacheHarness,
-  promptCacheHarness,
+  type PromptCacheHarnessOptions,
 } from "#execution/core/cache-aware-waits.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
-export { defaultCoreHarness, defaultEveHarness } from "#execution/core/default-harness.js";
+export { defaultCoreHarness } from "#execution/core/default-harness.js";
 export {
+  createStructuredOutputHarness,
   defaultStructuredOutputHarness,
-  structuredOutputHarness,
   type StructuredOutputHarnessOptions,
 } from "#execution/core/structured-output-harness.js";
 export { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
+  CompactionOverflowError,
   defineHarness,
-  EMPTY_TOOL_DIRECTORY,
   isModelCallError,
   type Harness,
   type HarnessAction,
@@ -106,16 +105,19 @@ export {
   type HarnessLastStep,
   type HarnessModelContext,
   type HarnessModelPromptCache,
+  type HarnessMount,
   type HarnessNativeCompaction,
   type HarnessNextContext,
   type HarnessOn,
   type HarnessPromptCacheIntent,
   type HarnessRequestContext,
+  type HarnessStage,
   type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
   type HarnessToolsContext,
   type InstructionBlock,
+  type InstructionsInput,
   type ModelCallError,
   type ModelErrorReason,
   type ToolDirectory,
