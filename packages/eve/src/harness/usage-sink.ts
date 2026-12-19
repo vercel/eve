@@ -25,7 +25,7 @@ const USAGE_IN_EFFECT = Symbol.for("eve.usageInEffect");
 
 const sinks = new WeakMap<AlsContext, UsageSink>();
 
-const log = createLogger("harness.usage-sink");
+const log = /*#__PURE__*/ createLogger("harness.usage-sink");
 
 function activeSink(): UsageSink | undefined {
   const ctx = contextStorage.getStore();

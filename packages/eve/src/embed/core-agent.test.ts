@@ -3,11 +3,17 @@ import { z } from "#compiled/zod/index.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { hasStage } from "#definitions/harness/stack.js";
+import { createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
+import { defaultToolsHarness } from "#embed/default-tools.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
+import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -341,5 +347,107 @@ describe("createCoreAgent", () => {
     ] as const) {
       expect((await checkToolCallInput(tool, badInput, "bad")).kind).toBe("invalid");
     }
+  });
+
+  it("preserves default tools while letting provideTools override durable sleep without duplicate registration", async () => {
+    let clock = 2_000;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "sleep-override-1", input: { ms: 250 }, name: "sleep" } },
+      "Override sleep settled.",
+    ]);
+    const core = createCoreAgent({
+      harness: defineHarness({
+        provideTools: {
+          sleep: defineBuiltinDurableTool<{ readonly ms: number }>({
+            description: "Custom durable sleep.",
+            inputSchema: z.object({ ms: z.number() }),
+            run: async ({ ms }, ctx) => {
+              await ctx.sleep(ms);
+              return { customMs: ms };
+            },
+          }),
+        },
+      }),
+      model: scripted.model,
+      name: "core-override-sleep",
+    });
+
+    expect(core.tools.has("ask_question")).toBe(true);
+    expect(core.tools.has("sleep")).toBe(false);
+
+    const runtime = createFencedActorRuntime({
+      ...core,
+      now: () => clock,
+      storage: createMemoryStorage(),
+    });
+    const parked = await runtime.deliver("sess-override-sleep", { message: "pause" });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(2_250);
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "ask_question",
+      "sleep",
+    ]);
+
+    clock = 2_250;
+    const resumed = await runtime.wake("sess-override-sleep");
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn).toEqual({ output: "Override sleep settled." });
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"customMs":250');
+  });
+});
+
+describe("createBareCoreAgent", () => {
+  it("runs a minimal text turn without defaultEveHarness or defaultTools", async () => {
+    const scripted = createScriptedModel(["Hello from bare core."]);
+    const bare = createBareCoreAgent({
+      instructions: "Be direct.",
+      model: scripted.model,
+      name: "bare-agent",
+    });
+
+    expect(hasStage(bare.harness, "call")).toBe(false);
+    expect(hasStage(bare.harness, "compact")).toBe(false);
+    expect(hasStage(bare.harness, "next")).toBe(false);
+    expect(bare.tools.size).toBe(0);
+
+    const { result } = await runCoreTurn(bare, "Say hello");
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Hello from bare core." },
+    });
+    expect(scripted.calls[0]?.tools ?? []).toEqual([]);
+    expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Be direct.");
+  });
+
+  it("auto-registers durable tools when composed with defaultToolsHarness", async () => {
+    let clock = 10_000;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "bare-sleep-1", input: { seconds: 3 }, name: "sleep" } },
+      "Bare sleep finished.",
+    ]);
+    const bare = createBareCoreAgent({
+      harness: defaultToolsHarness,
+      model: scripted.model,
+      name: "bare-with-default-tools",
+    });
+    const runtime = createFencedActorRuntime({
+      ...bare,
+      now: () => clock,
+      storage: createMemoryStorage(),
+    });
+
+    const parked = await runtime.deliver("sess-bare-sleep", { message: "sleep 3s" });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(13_000);
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "ask_question",
+      "sleep",
+    ]);
+
+    clock = 13_000;
+    const resumed = await runtime.wake("sess-bare-sleep");
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn).toEqual({ output: "Bare sleep finished." });
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"waitedSeconds":3');
   });
 });

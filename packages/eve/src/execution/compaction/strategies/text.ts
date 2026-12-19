@@ -29,7 +29,7 @@ import {
   extractPreviousCheckpoint,
 } from "./default-engine.js";
 
-const log = createLogger("harness.compaction");
+const log = /*#__PURE__*/ createLogger("harness.compaction");
 
 const RECENT_WINDOW_SIZE = 10;
 

@@ -811,6 +811,40 @@ describe("runRequestStage", () => {
     await expect(
       contextStorage.run(ctx, () => runRequestStage(writeStateStack, makeRequestCtx, baseRequest)),
     ).rejects.toThrow(/defineHarness\(\{ request \}\)/);
+
+    const inPlaceMutationStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async (_ctx, below) => {
+            const req = await below();
+            (req as { maxOutputTokens?: number }).maxOutputTokens = -1;
+            return req;
+          },
+        }),
+        label: "mutate.ts",
+      },
+    ]);
+    await expect(
+      runRequestStage(inPlaceMutationStack, makeRequestCtx, baseRequest),
+    ).rejects.toThrow(DefinitionFailedError);
+    await expect(
+      runRequestStage(inPlaceMutationStack, makeRequestCtx, baseRequest),
+    ).rejects.toThrow(/mutate\.ts.*maxOutputTokens/);
+
+    const undefinedReturnStack = stackOf([
+      {
+        harness: defineHarness({
+          request: async () => undefined as never,
+        }),
+        label: "undef.ts",
+      },
+    ]);
+    await expect(
+      runRequestStage(undefinedReturnStack, makeRequestCtx, baseRequest),
+    ).rejects.toThrow(DefinitionFailedError);
+    await expect(
+      runRequestStage(undefinedReturnStack, makeRequestCtx, baseRequest),
+    ).rejects.toThrow(/undef\.ts.*must return a request object/);
   });
 });
 
