@@ -13,7 +13,88 @@ const repoRoot = resolve(import.meta.dirname, "..");
 const docsRoot = join(repoRoot, "apps", "docs");
 const templatesRoot = join(repoRoot, "apps", "templates");
 
+const supportAgentCoreFiles = [
+  "agent/agent.ts",
+  "agent/channels/home.ts",
+  "agent/channels/orders.ts",
+  "agent/hooks/human-takeover.ts",
+  "agent/instructions.md",
+  "agent/lib/dashboard-auth.ts",
+  "agent/lib/dashboard.ts",
+  "agent/lib/demo-store.ts",
+  "agent/lib/helpdesk.ts",
+  "agent/lib/order-updates.ts",
+  "agent/lib/orders.ts",
+  "agent/lib/policy.ts",
+  "agent/lib/session.ts",
+  "agent/skills/refund-policy.md",
+  "agent/skills/shipping-policy.md",
+  "agent/tools/cancel_order.ts",
+  "agent/tools/escalate_to_human.ts",
+  "agent/tools/list_orders.ts",
+  "agent/tools/lookup_order.ts",
+  "agent/tools/request_return.ts",
+  "evals/cancel-policy-gating.eval.ts",
+  "evals/escalation-handoff.eval.ts",
+  "evals/evals.config.ts",
+  "evals/order-verification.eval.ts",
+  "evals/return-policy-gating.eval.ts",
+  "pnpm-workspace.yaml",
+];
+
 const copies = [
+  {
+    template: "eve-support-agent-imessage-template",
+    from: "eve-support-agent-template",
+    files: [".gitignore", "tsconfig.json", ...supportAgentCoreFiles],
+  },
+  {
+    template: "eve-support-agent-telegram-template",
+    from: "eve-support-agent-template",
+    files: [".gitignore", "tsconfig.json", ...supportAgentCoreFiles],
+  },
+  {
+    template: "eve-support-agent-web-template",
+    from: "eve-support-agent-template",
+    files: supportAgentCoreFiles,
+  },
+  {
+    template: "eve-support-agent-web-template",
+    registry: "channel/web",
+    files: [
+      "app/_components/agent-chat.tsx",
+      "app/_components/agent-message.tsx",
+      "app/apple-icon.tsx",
+      "app/globals.css",
+      "app/icon.svg",
+      "app/page.tsx",
+      "app/s/[sessionId]/page.tsx",
+      "app/s/page.tsx",
+      "components.json",
+      "components/ai-elements/code-block.tsx",
+      "components/ai-elements/conversation.tsx",
+      "components/ai-elements/message.tsx",
+      "components/ai-elements/prompt-input.tsx",
+      "components/ai-elements/tool.tsx",
+      "components/ui/button-group.tsx",
+      "components/ui/button.tsx",
+      "components/ui/collapsible.tsx",
+      "components/ui/dropdown-menu.tsx",
+      "components/ui/input-group.tsx",
+      "components/ui/input.tsx",
+      "components/ui/questionnaire.tsx",
+      "components/ui/select.tsx",
+      "components/ui/separator.tsx",
+      "components/ui/textarea.tsx",
+      "components/ui/tooltip.tsx",
+      "components/ui/trace.tsx",
+      "css.d.ts",
+      "lib/utils.ts",
+      "next-env.d.ts",
+      "postcss.config.mjs",
+      "tsconfig.json",
+    ],
+  },
   {
     template: "eve-voice-template",
     registry: "channel/web",
@@ -97,7 +178,7 @@ for (const copy of copies) {
     const contents = readFileSync(source, "utf8");
 
     for (const [, specifier] of contents.matchAll(/from "([^"./@][^"]*|@[^"/]+\/[^"]+)"/g)) {
-      if (specifier.startsWith("node:")) continue;
+      if (specifier.startsWith("node:") || specifier.startsWith("#")) continue;
       const name = specifier.startsWith("@")
         ? specifier.split("/").slice(0, 2).join("/")
         : specifier.split("/")[0];
