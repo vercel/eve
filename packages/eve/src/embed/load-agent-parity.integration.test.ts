@@ -19,7 +19,7 @@ import { createAgent, toAgentSpec } from "#embed/create-agent.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";

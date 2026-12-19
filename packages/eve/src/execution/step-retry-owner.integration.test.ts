@@ -8,7 +8,7 @@ import {
   textStreamResult,
   toolCallStreamResult,
   toolCallsStreamResult,
-} from "#testing/approval-resume.js";
+} from "#testing/scripted-model.js";
 import { withInterruptedSession } from "#testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
