@@ -648,7 +648,12 @@ function createUIMessageStreamResponseInternal(
                 }
               } else {
                 enqueue({
-                  data: { interactionId, ...(origin !== undefined && { origin }), request, subject },
+                  data: {
+                    interactionId,
+                    ...(origin !== undefined && { origin }),
+                    request,
+                    subject,
+                  },
                   id: interactionId,
                   type: "data-eve-interaction",
                 });

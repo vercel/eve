@@ -145,8 +145,10 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
 
   before(async () => {
     const json = (res: ServerResponse, st: number, body: unknown) =>
-      void (res.writeHead(st, { "content-type": "application/json" }),
-      res.end(JSON.stringify(body)));
+      void (
+        res.writeHead(st, { "content-type": "application/json" }),
+        res.end(JSON.stringify(body))
+      );
     server = createServer((req, res) => {
       void (async () => {
         const body = await readBody(req);

@@ -324,20 +324,20 @@ function findRoute(method: string, path: string) {
 }
 
 function unexpectedRouteContext() {
-  return ({
-	attachSession: unexpectedRouteRequest,
-	describe: unexpectedRouteRequest,
-	from: unexpectedRouteRequest,
-	invokeTool: unexpectedRouteRequest,
-	listSkillFiles: unexpectedRouteRequest,
-	params: { sessionId: 'session/one' },
-	readSkill: unexpectedRouteRequest,
-	requestIp: null,
-	experimental: { subscriptions: { emit: async () => false } },
-	resolveSession: unexpectedRouteRequest,
-	to: unexpectedRouteRequest,
-	waitUntil: unexpectedRouteRequest
-}) satisfies RouteHandlerArgs;
+  return {
+    attachSession: unexpectedRouteRequest,
+    describe: unexpectedRouteRequest,
+    from: unexpectedRouteRequest,
+    invokeTool: unexpectedRouteRequest,
+    listSkillFiles: unexpectedRouteRequest,
+    params: { sessionId: "session/one" },
+    readSkill: unexpectedRouteRequest,
+    requestIp: null,
+    experimental: { subscriptions: { emit: async () => false } },
+    resolveSession: unexpectedRouteRequest,
+    to: unexpectedRouteRequest,
+    waitUntil: unexpectedRouteRequest,
+  } satisfies RouteHandlerArgs;
 }
 
 function unexpectedRouteRequest(): never {
