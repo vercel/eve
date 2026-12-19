@@ -125,15 +125,16 @@ export async function shapeAttemptRequest(
       reasoning: override.reasoning,
       tools: bottomTools,
     });
-    const sessionOutputSchema = store.session().outputSchema;
     const shaped = await runRequestStage(
       stack,
       () => ({
         ...harnessContext(runtime.ctx, {
+          finalReplyOnly: runtime.finalReplyOnly,
           history: request.history,
           instructions: activeInitialInstructions,
           model: activeSnapshot,
-          ...(sessionOutputSchema !== undefined && { outputSchema: sessionOutputSchema }),
+          outputSchema: store.session().outputSchema,
+          session: store.session(),
           tools: activeDraftTools,
           view: store.view().projection.view,
         }),
@@ -210,14 +211,10 @@ export async function shapeAttemptRequest(
   }
 
   if (pendingAnnouncements.length > 0 && shapedRequest !== undefined) {
-    let finalRequest = shapedRequest;
-    if (effectiveProviderOptions !== shapedRequest.providerOptions) {
-      const { providerOptions: _, ...rest } = shapedRequest;
-      finalRequest =
-        effectiveProviderOptions === undefined
-          ? rest
-          : { ...rest, providerOptions: effectiveProviderOptions };
-    }
+    const finalRequest =
+      effectiveProviderOptions === shapedRequest.providerOptions
+        ? shapedRequest
+        : definedFields({ ...shapedRequest, providerOptions: effectiveProviderOptions });
     const attemptAnnouncements: Record<string, Announcement> = {};
     for (const entry of pendingAnnouncements) {
       const resolved = typeof entry === "function" ? entry(finalRequest) : entry;

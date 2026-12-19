@@ -199,7 +199,7 @@ describe("strictestApproval", () => {
     };
     const lowered = combineApproval(parent, child);
     const recombined = combineApproval(parent, lowered);
-    expect(await recombined!(ctx("bash"))).toBe("user-approval");
+    expect(await decide(recombined, "bash")).toBe("user-approval");
     expect(parentCalls).toBe(1);
     expect(childCalls).toBe(1);
   });

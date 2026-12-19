@@ -145,7 +145,7 @@ import type {
 } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { SessionUsageLimit } from "#shared/agent-definition.js";
+import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
 const log = /*#__PURE__*/ createLogger("execution.core-step");
@@ -194,7 +194,7 @@ export interface CoreStepInput {
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;
   readonly resolveModel: KernelConfig["resolveModel"];
-  readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly sessionUsageLimit?: SessionUsageLimitSetting;
   readonly continuations?: readonly ContinuationDriver[];
   readonly externalUsage?: KernelConfig["externalUsage"];
   readonly hostPorts?: HostPorts;

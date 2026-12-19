@@ -157,8 +157,8 @@ export function narrowRequestTools(
         ? { ...existing, description: tool.description }
         : existing;
   }
-  if (Object.hasOwn(base, REPLY_TOOL_NAME) && !Object.hasOwn(out, REPLY_TOOL_NAME)) {
-    out[REPLY_TOOL_NAME] = base[REPLY_TOOL_NAME]!;
+  if (Object.hasOwn(available, REPLY_TOOL_NAME) && !Object.hasOwn(out, REPLY_TOOL_NAME)) {
+    out[REPLY_TOOL_NAME] = available[REPLY_TOOL_NAME]!;
   }
   return out;
 }

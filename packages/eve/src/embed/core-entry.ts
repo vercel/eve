@@ -91,6 +91,8 @@ export {
   type HarnessOn,
   type HarnessPromptCacheIntent,
   type HarnessRequestContext,
+  type HarnessTaskEntry,
+  type HarnessTasksSnapshot,
   type HarnessTool,
   type HarnessToolsContext,
   type ToolDirectory,

@@ -128,9 +128,25 @@ export interface HarnessRequest extends HarnessModelOptions {
   readonly tools: Readonly<Record<string, HarnessTool>>;
 }
 
+export interface HarnessTaskEntry {
+  readonly id: string;
+  readonly tool: string;
+  readonly label?: string;
+  readonly status: "working" | "waiting_on_person" | "idle";
+  readonly waitingOn?: readonly string[];
+}
+
+export interface HarnessTasksSnapshot {
+  readonly working: readonly HarnessTaskEntry[];
+  readonly idle: readonly HarnessTaskEntry[];
+  readonly pendingResults: number;
+  readonly finalReplyOnly?: boolean;
+}
+
 export interface HarnessObserverContext extends SessionFrame {
   readonly input: string;
   readonly history: readonly EveModelMessage[];
+  readonly tasks?: HarnessTasksSnapshot;
 }
 
 export interface HarnessModelContext extends HarnessObserverContext {
@@ -250,7 +266,6 @@ export interface HarnessNextContext extends HarnessObserverContext {
   readonly calls: readonly HarnessNextCall[];
   readonly lastStep: HarnessLastStep | undefined;
   readonly continuations: number;
-  readonly workingTasks: readonly string[];
 }
 
 export type HarnessOn = {

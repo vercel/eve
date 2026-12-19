@@ -1,7 +1,7 @@
 import type { ToolResultPart } from "ai";
 
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import type { ContextReader } from "#context/key.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { CallResolver, HarnessToolLookup, HarnessToolMap } from "#harness/types.js";
@@ -82,7 +82,7 @@ export interface RouteToolConfig {
 }
 
 export interface Callable {
-  readonly agentApproval: ApprovalPolicy | undefined;
+  readonly agentApproval: Approval | undefined;
   readonly entries: HarnessToolMap;
   readonly deferred: HarnessToolMap;
   readonly connections: readonly ResolvedConnectionDefinition[];

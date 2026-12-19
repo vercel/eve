@@ -288,11 +288,11 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
           ctx.announce(subscribableSourcesAnnouncement(access));
         } else if (readOfferedState(offeredState)) {
           ctx.announce({
-            initial: [],
+            initial: "",
             key: "subscriptions",
             kind: "context.state",
             render: () => "Available subscription sources: none.",
-            value: [],
+            value: "",
           });
         }
       }

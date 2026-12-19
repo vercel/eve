@@ -184,10 +184,12 @@ export async function createDirectModelCaller(
           config.harness,
           () => ({
             ...harnessContext(runtime.ctx, {
+              finalReplyOnly: runtime.finalReplyOnly,
               history: initialAiMessages,
               instructions: initialInstructions,
               model: activeSnapshot,
-              ...(session.outputSchema !== undefined && { outputSchema: session.outputSchema }),
+              outputSchema: session.outputSchema,
+              session,
               sessionId: session.sessionId,
               tools: initialTools,
               view: store.view().projection.view,

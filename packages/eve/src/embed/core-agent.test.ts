@@ -10,6 +10,7 @@ import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defaultToolsHarness } from "#embed/default-tools.js";
 import { createKernel } from "#execution/core/kernel-host.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
 import { structuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
@@ -586,5 +587,78 @@ describe("structuredOutputHarness", () => {
     expect(parked.status).toBe("parked");
     expect(deferredRuns).toBe(0);
     askSession.close();
+  });
+});
+
+describe("agent-level Approval configuration", () => {
+  it("composes agent-level Approval prompt as fallback when a tool lacks its own prompt and preserves tool-level prompt", async () => {
+    const scripted = createScriptedModel([
+      { toolCall: { id: "call-1", input: { target: "prod" }, name: "deploy" } },
+      { toolCall: { id: "call-2", input: { target: "prod" }, name: "custom_deploy" } },
+      "All deployed.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        approval: {
+          prompt: ({ input, toolName }) =>
+            `Agent gate for ${toolName}(${String((input as { target?: string }).target)})`,
+          request: () => "user-approval",
+        },
+        defaultTools: false,
+        model: scripted.model,
+        name: "approval-fallback",
+        tools: {
+          custom_deploy: defineTool({
+            approval: {
+              prompt: ({ input }) => `Tool-specific prompt for ${input.target}`,
+              request: () => "approved",
+            },
+            description: "Deploy with custom prompt.",
+            execute: () => ({ ok: true }),
+            inputSchema: z.object({ target: z.string() }),
+          }),
+          deploy: defineTool({
+            description: "Deploy without tool prompt.",
+            execute: () => ({ ok: true }),
+            inputSchema: z.object({ target: z.string() }),
+          }),
+        },
+      },
+      storage: memory(),
+    });
+    try {
+      const parked1 = await session.send("Deploy prod");
+      expect(parked1.status).toBe("parked");
+      const [ask1] = await session.pending();
+      expect(ask1?.request.prompt).toBe("Agent gate for deploy(prod)");
+
+      const parked2 = await session.answer(ask1!.interactionId, { optionId: "approve" });
+      expect(parked2.status).toBe("parked");
+      const [ask2] = await session.pending();
+      expect(ask2?.request.prompt).toBe("Tool-specific prompt for prod");
+
+      const done = await session.answer(ask2!.interactionId, { optionId: "approve" });
+      expect(done.status).toBe("idle");
+      expect(done.settledTurn?.output).toBe("All deployed.");
+    } finally {
+      session.close();
+    }
+  });
+
+  it("populates plain registration field on HarnessToolDefinition so struct spreads preserve it", () => {
+    const durable = defineBuiltinDurableTool({
+      description: "Wait briefly.",
+      inputSchema: z.object({}),
+      run: async () => "ok",
+    });
+    const core = createCoreAgent({
+      defaultTools: false,
+      model: "openai/gpt-5.4",
+      tools: { wait_brief: durable },
+    });
+    const def = core.tools.get("wait_brief");
+    expect(def?.registration?.kind).toBe("durable");
+    const { ...spread } = def!;
+    expect(registrationOf(spread)?.kind).toBe("durable");
   });
 });

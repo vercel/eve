@@ -1,9 +1,8 @@
 import { settleMirroredInteractions } from "#harness/session-machine/transitions.js";
-import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ToolResultPart } from "ai";
 
 import { combineApproval } from "#approval/agent.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import { withoutActiveContextScope } from "#context/container.js";
 import {
   bindCoreAgentStepLifecycle,
@@ -70,7 +69,7 @@ import {
   answeredInteractionIds,
   openInteractions,
 } from "#protocol/session-projection/selectors.js";
-import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import type { CallRow, InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -162,10 +161,11 @@ export interface CoreSubagentDriverOptions {
 }
 
 export interface SubagentsHarnessOptions extends Partial<CoreSubagentDriverOptions> {
-  readonly parentApproval?: ApprovalPolicy;
+  readonly parentApproval?: Approval;
 }
 
 export interface CorePendingRequest {
+  readonly call?: CallRow;
   readonly row: InteractionRow;
   readonly runtime: CoreActorRuntime;
   readonly sessionId: string;
@@ -500,7 +500,10 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
     subagent: (target) => options.subagent?.(target),
     async pending(sessionId) {
       const record = await base.getRecord(sessionId);
-      const own = record ? openInteractions(storedProjection(record.state).view) : [];
+      const ownView = record ? storedProjection(record.state).view : undefined;
+      const own = ownView ? openInteractions(ownView) : [];
+      const callFor = (view: SessionView | undefined, row: InteractionRow): CallRow | undefined =>
+        "callId" in row.subject ? view?.calls[row.subject.callId] : undefined;
       const adopted = new Set<string>();
       const seen = new Set<string>();
       const found: CorePendingRequest[] = [];
@@ -529,17 +532,28 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
             interactionId: `${ownerPrefix}${taskId}~${childRow.interactionId}`,
             origin,
           };
+          const mirrorCall =
+            mirror === undefined ? undefined : (entry.call ?? callFor(ownView, mirror));
           found.push(
             mirror === undefined
               ? { ...entry, row, targetInteractionId }
-              : { row, runtime: self, sessionId, targetInteractionId: mirror.interactionId },
+              : {
+                  ...(mirrorCall !== undefined && { call: mirrorCall }),
+                  row,
+                  runtime: self,
+                  sessionId,
+                  targetInteractionId: mirror.interactionId,
+                },
           );
         }
       }
       return [
         ...own
           .filter((row) => !adopted.has(row.interactionId))
-          .map((row) => ({ row, runtime: self, sessionId })),
+          .map((row) => {
+            const call = callFor(ownView, row);
+            return { ...(call !== undefined && { call }), row, runtime: self, sessionId };
+          }),
         ...found,
       ];
     },
@@ -607,7 +621,7 @@ export function createCoreActorRuntime(
   const baseRoute = childRouteOf.get(options) ?? [];
   childRouteOf.set(subagentOpts, baseRoute);
   let extractedTargets: Record<string, CoreSubagentDefinition> | undefined;
-  let extractedApproval: ApprovalPolicy | undefined;
+  let extractedApproval: Approval | undefined;
   for (const { registration } of registrations(core.harness)) {
     if (registration.kind !== "delegate") continue;
     extractedTargets = { ...registration.delegation.targets, ...extractedTargets };
@@ -676,7 +690,7 @@ export function createCoreActorRuntime(
 export function createCoreSubagentDriver(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   options: CoreSubagentDriverOptions,
-  parentApproval?: ApprovalPolicy,
+  parentApproval?: Approval,
 ): CoreSubagentDriver {
   const childOptions = {
     ...driverOptionsOf(options),
@@ -706,7 +720,7 @@ export function createSubagentDriver(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   host: SubagentHost,
   baseRoute: readonly string[],
-  parentApproval?: ApprovalPolicy,
+  parentApproval?: Approval,
 ): CoreSubagentDriver {
   const runtimes = new Map<string, CoreActorRuntime>();
   const running = new Map<string, Promise<unknown>>();

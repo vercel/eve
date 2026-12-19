@@ -333,7 +333,7 @@ async function runApproved(
       const result = await runApprovedCalls({
         abortSignal: runtime.config.abortSignal,
         allowTaskPromotion:
-          parked.owner === undefined && runtime.config.backgroundTasks !== undefined,
+          parked.owner === undefined && runtime.hostPorts.host.backgroundTasks !== undefined,
         approvalMemory: approvalMemory(store.view()),
         approvals,
         beforeToolStart: async () => {

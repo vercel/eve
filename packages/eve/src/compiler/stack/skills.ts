@@ -6,6 +6,7 @@ import {
   SandboxKey,
   type DurableDynamicSkillMetadata,
 } from "#context/keys.js";
+import type { SandboxAccess } from "#shared/sandbox-session.js";
 import { skillFilePath } from "#execution/skills/instructions.js";
 import { writeAuthoredSkills } from "#execution/skills/runtime-access.js";
 import { announcementDigest } from "#harness/announcements.js";
@@ -57,10 +58,20 @@ export function modelSkillRootOf(container: Pick<ContextReader, "get">): string 
   return modelSkillRootForProvider(owningSandboxProviderOf(container));
 }
 
+export interface StaticSkillEntry {
+  readonly content: string;
+  readonly deferred?: boolean;
+  readonly description: string;
+  readonly name: string;
+  readonly owner?: AgentSourceOwner;
+  readonly sourceId?: string;
+}
+
 export interface SkillsLayerOptions {
   readonly nodeId?: string;
   readonly sandboxProvider?: string;
-  readonly skills?: CompiledBundle["resolvedAgent"]["skills"];
+  readonly skills?: readonly StaticSkillEntry[];
+  readonly syncStaticToSandbox?: (access: SandboxAccess) => ReadonlySet<string>;
 }
 
 export function skillsLayerFor(options?: SkillsLayerOptions): HarnessLayer {
@@ -70,32 +81,42 @@ export function skillsLayerFor(options?: SkillsLayerOptions): HarnessLayer {
     resolveTools: async (run, below) => {
       const lower = await below();
       const bundle = options === undefined ? compiledBundleOf(run.container) : undefined;
-      const own =
+      const own: readonly StaticSkillEntry[] =
         options !== undefined ? (options.skills ?? []) : (bundle?.resolvedAgent.skills ?? []);
       const nodeId = options !== undefined ? (options.nodeId ?? null) : (bundle?.nodeId ?? null);
       const skillRoot =
         options !== undefined
           ? modelSkillRootForProvider(options.sandboxProvider)
           : modelSkillRootOf(run.container);
+      const syncStatic = options?.syncStaticToSandbox;
+      const sandboxAccess = syncStatic === undefined ? undefined : run.container.get(SandboxKey);
+      const syncedNames =
+        syncStatic !== undefined && sandboxAccess !== undefined
+          ? syncStatic(sandboxAccess)
+          : undefined;
       const added = new Map(
-        own.map((skill) => [
-          skill.name,
-          {
-            deferred: skill.deferred === true,
-            description: skill.description,
-            markdown: skill.content,
-            name: skill.name,
-            path: skillFilePath(skill.name, skillRoot),
-            provenance:
-              skill.owner === undefined
-                ? undefined
-                : {
+        own.map((skill) => {
+          const includePath =
+            syncStatic === undefined || (syncedNames !== undefined && syncedNames.has(skill.name));
+          return [
+            skill.name,
+            {
+              deferred: skill.deferred === true,
+              description: skill.description,
+              markdown: skill.content,
+              name: skill.name,
+              ...(includePath && { path: skillFilePath(skill.name, skillRoot) }),
+              ...(skill.owner !== undefined &&
+                skill.sourceId !== undefined && {
+                  provenance: {
                     identity: skill.sourceId,
                     revision: announcementDigest("skill", skill.content),
                     scope: staticSkillScope(skill.owner, nodeId),
                   },
-          },
-        ]),
+                }),
+            },
+          ];
+        }),
       );
       const skills = mergeSkills(lower.skills, added);
       writeAuthoredSkills(run.container, {
