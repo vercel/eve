@@ -4,7 +4,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { HTTP_ADAPTER, HTTP_ADAPTER_KIND } from "#channel/http.js";
 import { SCHEDULE_ADAPTER, SCHEDULE_ADAPTER_KIND } from "#channel/schedule.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
-import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
+import { subagentAdapter } from "#hosts/runtime/workflow-host.js";
 import { RuntimeRegistryError } from "#internal/runtime-registry.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
@@ -35,7 +35,7 @@ describe("createRuntimeAdapterRegistry", () => {
       const registry = createRuntimeAdapterRegistry({ channels: [] });
 
       expect(registry.adaptersByKind.get(HTTP_ADAPTER_KIND)).toBe(HTTP_ADAPTER);
-      expect(registry.adaptersByKind.get(SUBAGENT_ADAPTER_KIND)).toBe(SUBAGENT_ADAPTER);
+      expect(registry.adaptersByKind.get(SUBAGENT_ADAPTER_KIND)).toBe(subagentAdapter);
       expect(registry.adaptersByKind.get(SCHEDULE_ADAPTER_KIND)).toBe(SCHEDULE_ADAPTER);
     });
 

@@ -1,6 +1,6 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
-import { readInProcessRun } from "#execution/hosts.js";
-import { getRun } from "#hosts/workflow/world.js";
+import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
+import { readToolStubVerification } from "#hosts/runtime/workflow-tool-stubs.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
@@ -170,9 +170,8 @@ const lazyRoute =
       await load()
     )(req, ctx);
 
-const lazyWorkflowWebhookHandler = lazyRoute(
-  async () => (await import("#hosts/workflow/webhook-route.js")).handleWorkflowWebhookRequest,
-);
+const lazyWorkflowWebhookHandler = async (req: Request, ctx: RouteContext) =>
+  await workflowCallbacks.handleWorkflowWebhookRequest(req, ctx);
 
 const lazyConnectionCallbackHandler = lazyRoute(
   async () =>
@@ -267,10 +266,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       POST(EVE_CONNECTION_CALLBACK_ROUTE_PATTERN, lazyConnectionCallbackHandler),
       POST(
         EVE_CALLBACK_ROUTE_PATTERN,
-        lazyRoute(
-          async () =>
-            (await import("#hosts/workflow/subagent-callback.js")).handleSessionCallbackRequest,
-        ),
+        async (req, ctx) => await workflowCallbacks.handleSessionCallbackRequest(req, ctx),
       ),
       GET(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
       POST(WORKFLOW_WEBHOOK_ROUTE_PATTERN, lazyWorkflowWebhookHandler),
@@ -745,18 +741,11 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         const denied = await admit(req, sessionId, authResult, sessionNotFoundResponse);
         if (denied !== undefined) return denied;
         try {
-          if (readInProcessRun(sessionId) === undefined && !(await getRun(sessionId).exists)) {
+          const verification = await readToolStubVerification(sessionId);
+          if (verification === undefined) {
             return sessionNotFoundResponse();
           }
-          const { readMatchedStubRules, readStubFailure } =
-            await import("#hosts/workflow/tool-stub-submission.js");
-          return Response.json(
-            {
-              error: (await readStubFailure(sessionId)) ?? null,
-              matchedRuleIds: await readMatchedStubRules(sessionId),
-            },
-            { headers: { "cache-control": "no-store" } },
-          );
+          return Response.json(verification, { headers: { "cache-control": "no-store" } });
         } catch (error) {
           const errorId = logError(log, "tool-stub verification request failed", error, {
             sessionId,

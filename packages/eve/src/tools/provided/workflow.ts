@@ -5,10 +5,7 @@ import {
   parseWorkflowProgramOptions,
   type WorkflowProgramOptions,
 } from "#execution/dynamic-workflow/schema.js";
-import {
-  runWorkflowProgramExecute,
-  runWorkflowProgramTask,
-} from "#hosts/workflow/dynamic-workflow/tool.js";
+import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import type { JsonValue } from "#public/events/index.js";
 import {
   defineWorkflowTool,
@@ -97,7 +94,7 @@ export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | Work
     const wf: WorkflowExecuteTool = frameworkTool(
       defineWorkflowTool<WorkflowToolInput, JsonValue>({
         description: cm.description,
-        execute: runWorkflowProgramExecute,
+        execute: providedWorkflowTools.workflowExecute,
         inputSchema: cm.inputSchema as never,
         toModelOutput: cm.toModelOutput as never,
       }),
@@ -127,7 +124,7 @@ export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | Work
       ? frameworkTool(
           defineWorkflowTool({
             description,
-            execute: runWorkflowProgramExecute,
+            execute: providedWorkflowTools.workflowExecute,
             inputSchema: workflowInputSchema,
             toModelOutput: truncateProgramModelOutput,
           }),
@@ -136,7 +133,7 @@ export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | Work
           defineWorkflowTool({
             description,
             inputSchema: workflowInputSchema,
-            task: runWorkflowProgramTask,
+            task: providedWorkflowTools.workflowTask,
             toModelOutput: truncateProgramModelOutput,
           }),
         );

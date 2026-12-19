@@ -4,7 +4,7 @@ import {
   toInterruptibleModelOutput,
   type InterruptedOutput,
 } from "#tools/provided/interrupted.js";
-import { executeSleepTool } from "#hosts/workflow/tools/provided/sleep-workflow.js";
+import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
 const MAX_SLEEP_SECONDS = Math.floor(Number.MAX_SAFE_INTEGER / 1_000);
@@ -66,7 +66,7 @@ const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>({
 export const sleep: WorkflowExecuteToolDefinition<SleepToolInput, SleepToolOutput> = frameworkTool(
   defineWorkflowTool({
     description: SLEEP_TOOL_DESCRIPTION,
-    execute: interactionOnly(executeSleepTool),
+    execute: interactionOnly(providedWorkflowTools.sleep),
     inputSchema: SLEEP_INPUT_SCHEMA,
     outputSchema: SLEEP_OUTPUT_SCHEMA,
     toModelOutput: toInterruptibleModelOutput,
