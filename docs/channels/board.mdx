@@ -34,13 +34,35 @@ Deploying the extension adds the board channel, the board tools, and a `collabor
 | `authorize`         | signed-in / team persons   | Async callback `(req: BoardAuthorizeRequest) => boolean` for `watch` (create/update), `watches`, and `unwatch`.                                                                                                                            |
 | `authorizeClaim`    | signed-in / internal wakes | Async callback `(req: BoardClaimAuthorizeRequest) => boolean` for `claim_task` and `schedule`.                                                                                                                                             |
 | `authorizeChannels` | nobody                     | Async callback `(req: BoardChannelsAuthorizeRequest) => boolean` for `create_channel` and `add_channel_users`.                                                                                                                             |
+| `authorizeTools`    | unset                      | Return a per-turn allowlist of board tools. Use instead of `authorizeTool` when one access check decides several tools.                                                                                                                    |
 | `authorizeTool`     | all tools visible          | Async callback `(req: BoardToolAuthorizeRequest) => boolean \| BoardToolScope` gating board tools per turn and optionally confining thread tools to one `{ thread, board?, attachments? }` scope (memoized per turn; excludes `no_reply`). |
 | `route`             | `"/eve/v1/board"`          | Base wake path (`<route>/wake` or `<route>/:board/wake`). Keep under `/eve/v1/*` for services.                                                                                                                                             |
-| `boards`            | all accessible team boards | Static allowlist with per-board overrides. `route` and `authorizeTool` are mount-wide. Add `"*"` to also discover.                                                                                                                         |
+| `boards`            | all accessible team boards | Static allowlist with per-board overrides. `route`, `authorizeTool` and `authorizeTools` are mount-wide. Add `"*"` to also discover.                                                                                                       |
 | `omitReply`         | `false`                    | Leave the agent's final message out of the thread, so it replies only through board tools.                                                                                                                                                 |
 | `multiTenant`       | —                          | Serve many boards and agent identities from one deployment: `accept`, `resolve`, and `session` ([Serve many boards and agent identities](#serve-many-boards-and-agent-identities)).                                                        |
 
 [Discover and configure multiple boards, and serve many agent identities](./_parts/board/multi-board.mdx "eve:include")
+
+## Authorize tools together
+
+Use `authorizeTools` when the same lookup decides which tools to offer on a turn. For example, if your channel sets a verified `boardThread` attribute, allow replies and reactions only in that thread:
+
+```ts title="agent/extensions/board.ts"
+import board from "@eve/board";
+
+export default board({
+  authorizeTools: ({ auth }) => {
+    const thread = auth?.attributes.boardThread;
+    if (typeof thread !== "string" || !thread) return {};
+    const scope = { thread, attachments: false };
+    return { reply: scope, react: scope };
+  },
+});
+```
+
+The callback receives `{ auth, channel }` and can return a promise. Return `true` for a tool to keep its usual access, or a thread scope to restrict it. Omitted tools, invalid decisions and scopes on tools that don't support them deny access. If the callback throws, no board tools are offered. `no_reply` is a control tool and stays available. Existing board grants, watch and claim checks still apply.
+
+The tool definitions and instructions share the lookup in the same process and memoize their results for the turn. Outside a turn there's no shared lookup. Keep the callback read-only: it can run again after a cold start.
 
 ## Create a watch
 
