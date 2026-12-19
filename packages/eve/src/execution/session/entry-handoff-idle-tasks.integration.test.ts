@@ -17,7 +17,7 @@ import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-hel
 import { captureTurnEvents } from "#testing/events.js";
 import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
