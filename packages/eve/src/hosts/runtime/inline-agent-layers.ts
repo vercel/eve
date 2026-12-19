@@ -139,6 +139,7 @@ import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import {
   clearSandboxRunning,
   isRetiredSandboxSessionState,
+  recordPendingSandboxStopReason,
   recordReportedSandboxSession,
   type SandboxState,
 } from "#sandbox/state.js";
@@ -432,10 +433,11 @@ export function createRuntimeStepLifecycle(
         ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
       }
       stoppedIdleInStep = true;
-      const cleared = recordReportedSandboxSession(
-        clearSandboxRunning(targetSession.sandboxState),
-        stopped?.usage.providerSessionId,
-      );
+      const withoutRunning = clearSandboxRunning(targetSession.sandboxState);
+      const cleared =
+        stopped !== undefined
+          ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
+          : recordPendingSandboxStopReason(withoutRunning, "idle");
       ctx.set(PersistedSandboxStateKey, cleared ?? null);
       ctx.delete(SandboxIdleDeadlineKey);
       return { ...targetSession, sandboxState: cleared };

@@ -1413,9 +1413,24 @@ describe("createVercelSandbox", () => {
         { snapshotId: "snapshot-a" },
         state,
       );
-      expect(reported).toEqual([{ reason: "timeout", usage: expected }]);
+      expect(reported).toEqual([{ reason: undefined, usage: expected }]);
 
       await expect(end(state)).resolves.toEqual(expected);
+    });
+
+    it("does not poll Sandbox.get during explicit connection.stop or session end when stop returns stopping", async () => {
+      const { end, fake, start } = session();
+      const { connection, state } = await start();
+      const sandbox = fake.sandboxes.get(state.sandboxName)!;
+      sandbox.stop.mockResolvedValue({ id: "sbx_stopping", status: "stopping" });
+      fake.sandboxModule.Sandbox.get.mockClear();
+
+      await expect(connection.stop()).resolves.toBeUndefined();
+      expect(fake.sandboxModule.Sandbox.get).not.toHaveBeenCalled();
+
+      await expect(end(state)).resolves.toBeUndefined();
+      expect(fake.sandboxModule.Sandbox.get).toHaveBeenCalledTimes(1);
+      expect(sandbox.delete).toHaveBeenCalledTimes(1);
     });
   });
 

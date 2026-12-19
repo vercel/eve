@@ -7,7 +7,7 @@ import type {
 } from "#sandbox/runtime/bindings/vercel-sdk-types.js";
 
 const DEFAULT_USAGE_POLL_INTERVAL_MS = 1_000;
-const DEFAULT_USAGE_MAX_ATTEMPTS = 15;
+const DEFAULT_USAGE_MAX_ATTEMPTS = 5;
 
 interface VercelSessionUsageLike {
   readonly id?: unknown;

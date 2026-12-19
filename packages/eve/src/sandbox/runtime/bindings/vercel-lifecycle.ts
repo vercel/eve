@@ -32,15 +32,12 @@ export async function deleteNamedVercelSandbox(input: {
   if (sandbox === null) return undefined;
   let usage: SandboxUsage | undefined;
   try {
-    usage =
-      sandbox.status === "running" || sandbox.status === "pending"
-        ? await stopVercelSandboxWithUsage({
-            createOptions: input.createOptions,
-            sandbox,
-            sandboxModule: input.sandboxModule,
-            signal: input.signal,
-          })
-        : extractVercelSessionUsage(sandbox);
+    if (sandbox.status === "running" || sandbox.status === "pending") {
+      const stopResult = await stopVercelSandbox(sandbox, input.signal);
+      usage = extractVercelSessionUsage(sandbox, stopResult);
+    } else {
+      usage = extractVercelSessionUsage(sandbox);
+    }
     await sandbox.delete({ deleteOrphanSnapshots: true, signal: input.signal });
   } catch (error) {
     if (!isVercelSandboxMissingError(error)) throw error;
@@ -70,6 +67,17 @@ export async function stopVercelSandbox(
     return undefined;
   }
   return await sandbox.stop(signal === undefined ? undefined : { signal });
+}
+
+export async function stopVercelSandboxImmediateUsage(
+  sandbox: VercelSandbox,
+  signal?: AbortSignal,
+): Promise<SandboxUsage | undefined> {
+  if (sandbox.status !== "running" && sandbox.status !== "pending") {
+    return extractVercelSessionUsage(sandbox);
+  }
+  const stopResult = await sandbox.stop(signal === undefined ? undefined : { signal });
+  return extractVercelSessionUsage(sandbox, stopResult);
 }
 
 export async function stopVercelSandboxWithUsage(input: {

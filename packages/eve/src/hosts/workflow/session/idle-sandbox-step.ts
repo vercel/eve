@@ -15,7 +15,11 @@ import { createLogger } from "#context/logging.js";
 import { commitSandboxStoppedFact } from "#harness/session-machine/sandbox.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SandboxStoppedData } from "#protocol/session-events/families/sandbox.js";
-import { clearSandboxRunning, recordReportedSandboxSession } from "#sandbox/state.js";
+import {
+  clearSandboxRunning,
+  recordPendingSandboxStopReason,
+  recordReportedSandboxSession,
+} from "#sandbox/state.js";
 
 const log = createLogger("execution.session.idle-sandbox");
 
@@ -101,10 +105,11 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
     }
   }
   const latest = readDurableSession(sessionState);
-  const nextSandboxState = recordReportedSandboxSession(
-    clearSandboxRunning(latest.sandboxState),
-    stopped?.usage.providerSessionId,
-  );
+  const cleared = clearSandboxRunning(latest.sandboxState);
+  const nextSandboxState =
+    stopped !== undefined
+      ? recordReportedSandboxSession(cleared, stopped.usage.providerSessionId)
+      : recordPendingSandboxStopReason(cleared, "idle");
   return {
     serializedContext,
     sessionState: replaceDurableSessionSnapshot({

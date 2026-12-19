@@ -25,7 +25,7 @@ export interface SandboxUsage {
 
 /**
  * Why a sandbox run stopped. Open string: `"idle"`, `"requested"`, `"session-end"`, `"deleted"`,
- * or `"timeout"` today.
+ * `"timeout"`, or `"stopped"` (when a prior stop was observed out of band) today.
  */
 export type SandboxStopReason =
   | "idle"
@@ -33,6 +33,7 @@ export type SandboxStopReason =
   | "session-end"
   | "deleted"
   | "timeout"
+  | "stopped"
   | (string & {});
 
 /** The payload of `sandbox.stopped`: raw compute usage reported when one sandbox run ended. */

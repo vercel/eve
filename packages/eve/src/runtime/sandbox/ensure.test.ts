@@ -924,8 +924,8 @@ describe("idle stop marker", () => {
         resume: async (ctx) => {
           resumeCount += 1;
           if (resumeCount === 1) {
-            ctx.reportStoppedUsage?.(idleUsage, "timeout");
-            ctx.reportStoppedUsage?.(timeoutUsage, "timeout");
+            ctx.reportStoppedUsage?.(idleUsage);
+            ctx.reportStoppedUsage?.(timeoutUsage);
           }
           return {
             ...mockSandbox().connection,
@@ -988,21 +988,39 @@ describe("idle stop marker", () => {
       },
     });
     await second.get();
-    expect(reported).toEqual([{ provider: "test-usage", reason: "timeout", usage: timeoutUsage }]);
+    expect(reported).toEqual([{ provider: "test-usage", reason: "stopped", usage: timeoutUsage }]);
 
     await second.stop();
     expect(reported).toEqual([
-      { provider: "test-usage", reason: "timeout", usage: timeoutUsage },
+      { provider: "test-usage", reason: "stopped", usage: timeoutUsage },
       { provider: "test-usage", reason: "requested", usage: stopUsage },
     ]);
 
     await second.delete?.();
     expect(reported).toEqual([
-      { provider: "test-usage", reason: "timeout", usage: timeoutUsage },
+      { provider: "test-usage", reason: "stopped", usage: timeoutUsage },
       { provider: "test-usage", reason: "requested", usage: stopUsage },
       { provider: "test-usage", reason: "deleted", usage: deleteUsage },
     ]);
     await second.release();
+
+    const deferredReported: unknown[] = [];
+    const deferredResume = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => deferredReported.push(data),
+      registry,
+      sessionId: "session-usage",
+      state: { pendingStopReason: "idle", session: afterStart.session },
+    });
+    resumeCount = 0;
+    await deferredResume.get();
+    expect(deferredReported).toEqual([
+      { provider: "test-usage", reason: "idle", usage: idleUsage },
+      { provider: "test-usage", reason: "stopped", usage: timeoutUsage },
+    ]);
+    const afterDeferred = await deferredResume.captureState();
+    expect(afterDeferred.pendingStopReason).toBeUndefined();
+    await deferredResume.release();
 
     const shared = await ensureSandboxAccess({
       nodeId: "root",

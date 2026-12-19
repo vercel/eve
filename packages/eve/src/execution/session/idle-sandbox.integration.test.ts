@@ -656,8 +656,8 @@ describe("idle sandbox stop step", () => {
           idleTimeoutMs: 0,
           onResume: (_id, ctx) => {
             resumeCalls += 1;
-            if (resumeCalls === 1) ctx.reportStoppedUsage?.(idleUsage, "timeout");
-            if (resumeCalls === 2) ctx.reportStoppedUsage?.(timeoutUsage, "timeout");
+            if (resumeCalls === 1) ctx.reportStoppedUsage?.(idleUsage);
+            if (resumeCalls === 2) ctx.reportStoppedUsage?.(timeoutUsage);
           },
           onSessionEnd: async () => endUsage,
           onSessionIdle: async () => idleUsage,
@@ -695,7 +695,7 @@ describe("idle sandbox stop step", () => {
         ).toEqual([
           {
             provider: "eve-test-memory",
-            reason: "timeout",
+            reason: "stopped",
             usage: timeoutUsage,
           },
           {
@@ -707,7 +707,7 @@ describe("idle sandbox stop step", () => {
         expect(hookEvents).toEqual([
           { provider: "eve-test-memory", reason: "idle", usage: idleUsage },
           { provider: "eve-test-memory", reason: "requested", usage: stopUsage },
-          { provider: "eve-test-memory", reason: "timeout", usage: timeoutUsage },
+          { provider: "eve-test-memory", reason: "stopped", usage: timeoutUsage },
           { provider: "eve-test-memory", reason: "session-end", usage: endUsage },
         ]);
       },

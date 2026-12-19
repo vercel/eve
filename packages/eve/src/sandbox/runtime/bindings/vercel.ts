@@ -57,6 +57,7 @@ import {
   deleteNamedVercelSandbox,
   deleteUnusableVercelSandbox,
   stopVercelSandbox,
+  stopVercelSandboxImmediateUsage,
   stopVercelSandboxWithUsage,
 } from "#sandbox/runtime/bindings/vercel-lifecycle.js";
 import { extractVercelSessionUsage } from "#sandbox/runtime/bindings/vercel-usage.js";
@@ -213,7 +214,7 @@ export function createVercelSandbox(
           if (sandbox.status === "stopped") {
             const stoppedUsage = extractVercelSessionUsage(sandbox);
             if (stoppedUsage !== undefined) {
-              context.reportStoppedUsage?.(stoppedUsage, "timeout");
+              context.reportStoppedUsage?.(stoppedUsage);
             }
           }
           const canSkipBaseSetup =
@@ -226,11 +227,7 @@ export function createVercelSandbox(
           if (!canSkipBaseSetup) {
             await ensureVercelSandboxBaseRuntime(sandbox);
           }
-          return createVercelConnection(
-            sandbox,
-            { ok: true },
-            { createOptions, loadSandboxModule },
-          );
+          return createVercelConnection(sandbox);
         });
       } catch (error) {
         if (isVercelSnapshotNotFoundError(error)) {
@@ -245,11 +242,7 @@ export function createVercelSandbox(
       const sandboxName = vercelSessionName(context.session.id);
       const sandbox = await openSession(context, options, artifact, sandboxName);
       return {
-        connection: createVercelConnection(
-          sandbox,
-          { ok: true },
-          { createOptions, loadSandboxModule },
-        ),
+        connection: createVercelConnection(sandbox),
         state: { sandboxName, version: 3 },
       };
     },
@@ -683,15 +676,9 @@ function isVercelSandboxReusable(sandbox: VercelSandbox): boolean {
   return startedAt + session.timeout > Date.now() + VERCEL_SANDBOX_REUSE_MARGIN_MS;
 }
 
-interface VercelConnectionUsageContext {
-  readonly createOptions: VercelCreateOptions;
-  readonly loadSandboxModule: () => Promise<VercelModule>;
-}
-
 function createVercelConnection(
   sandbox: VercelSandbox,
   health: { ok: boolean } = { ok: true },
-  usageContext?: VercelConnectionUsageContext,
 ): SandboxConnection<VercelSandboxExtensions> {
   let timeout: ReturnType<typeof createVercelTimeout> | undefined;
   let disposed = false;
@@ -725,15 +712,7 @@ function createVercelConnection(
         timeout = undefined;
         await current?.close();
         if (!stop) return undefined;
-        if (usageContext === undefined) {
-          await stopVercelSandbox(sandbox);
-          return undefined;
-        }
-        return await stopVercelSandboxWithUsage({
-          createOptions: usageContext.createOptions,
-          sandbox,
-          sandboxModule: await usageContext.loadSandboxModule(),
-        });
+        return await stopVercelSandboxImmediateUsage(sandbox);
       })
       .finally(() => {
         if (closing === next) closing = undefined;
@@ -918,7 +897,7 @@ function createVercelConnection(
     },
     {
       isReusable: () => health.ok && isVercelSandboxReusable(sandbox),
-      reopen: () => createVercelConnection(sandbox, health, usageContext),
+      reopen: () => createVercelConnection(sandbox, health),
     },
   );
 }

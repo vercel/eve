@@ -146,6 +146,7 @@ export async function ensureSandboxAccess(
   const wasRunning = input.state?.running !== undefined;
   let running = wasRunning;
   let lastReportedSessionId = input.state?.lastReportedSessionId;
+  let pendingStopReason = input.state?.pendingStopReason;
   let unhealthy = false;
   const canReportUsage = input.ownsSandbox !== false && !isToolSessionId(input.sessionId);
   const acceptUsage = (
@@ -154,6 +155,7 @@ export async function ensureSandboxAccess(
     usage: SandboxUsage | void,
   ): SandboxStoppedData | undefined => {
     if (!canReportUsage || !isNonEmptySandboxUsage(usage)) return undefined;
+    pendingStopReason = undefined;
     if (
       usage.providerSessionId !== undefined &&
       usage.providerSessionId === lastReportedSessionId
@@ -175,10 +177,13 @@ export async function ensureSandboxAccess(
     return data;
   };
   const captured = (): SandboxState => {
-    const reported = lastReportedSessionId === undefined ? {} : { lastReportedSessionId };
+    const metadata = {
+      ...(lastReportedSessionId !== undefined && { lastReportedSessionId }),
+      ...(pendingStopReason !== undefined && { pendingStopReason }),
+    };
     return running && idle !== undefined && recordedSandboxStopsIdle(idle.provider, persisted)
-      ? { ...reported, running: { idleTimeoutMs: idle.idleTimeoutMs }, session: persisted }
-      : { ...reported, session: persisted };
+      ? { ...metadata, running: { idleTimeoutMs: idle.idleTimeoutMs }, session: persisted }
+      : { ...metadata, session: persisted };
   };
   if (registered === null) {
     return {
@@ -245,8 +250,8 @@ export async function ensureSandboxAccess(
     return {
       kind: isToolSessionId(input.sessionId) ? "tool-session" : "session",
       ...(resolvedProviderName !== undefined && {
-        reportStoppedUsage: (usage: SandboxUsage, reason: SandboxStopReason = "timeout") => {
-          emitUsage(resolvedProviderName, reason, usage);
+        reportStoppedUsage: (usage: SandboxUsage, reason?: SandboxStopReason) => {
+          emitUsage(resolvedProviderName, reason ?? pendingStopReason ?? "stopped", usage);
         },
       }),
       resolveProjectPath: (path) => resolve(appRoot, path),
@@ -616,7 +621,11 @@ export async function ensureSandboxAccess(
         });
       }
       forgetSandbox(provider.providerName);
-      return acceptUsage(recorded?.providerName ?? provider.providerName, "session-end", usage);
+      return acceptUsage(
+        recorded?.providerName ?? provider.providerName,
+        pendingStopReason ?? "session-end",
+        usage,
+      );
     },
     async get() {
       await preparations;
@@ -703,7 +712,15 @@ export async function ensureSandboxAccess(
             signal,
           },
         );
-        return acceptUsage(recorded?.providerName ?? idle.provider.providerName, "idle", usage);
+        const accepted = acceptUsage(
+          recorded?.providerName ?? idle.provider.providerName,
+          "idle",
+          usage,
+        );
+        if (accepted === undefined && !isNonEmptySandboxUsage(usage)) {
+          pendingStopReason = "idle";
+        }
+        return accepted;
       } finally {
         discardPooled(idle.provider);
       }
@@ -775,7 +792,10 @@ export async function ensureSandboxAccess(
         } finally {
           await close();
         }
-        emitUsage(effectiveProviderName, "requested", usage);
+        const emitted = emitUsage(effectiveProviderName, "requested", usage);
+        if (emitted === undefined && !isNonEmptySandboxUsage(usage)) {
+          pendingStopReason = "requested";
+        }
       },
     };
     return current;
