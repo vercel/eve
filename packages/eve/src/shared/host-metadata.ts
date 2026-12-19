@@ -10,7 +10,11 @@ import type {
   AgentSourceOwner,
   CompiledModuleBinding,
 } from "#shared/agent-source.js";
-import type { AgentWorkflowWorldDefinition, ModelRouting } from "#shared/agent-definition.js";
+import type {
+  AgentWorkflowVmDefinition,
+  AgentWorkflowWorldDefinition,
+  ModelRouting,
+} from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { JsonObject } from "#shared/json.js";
 import { stripLogicalPathExtension } from "#shared/logical-path.js";
@@ -119,6 +123,7 @@ export interface HostBuildMetadata {
   readonly externalDependencies: readonly string[];
   readonly nodes: Readonly<Record<string, HostNodeMetadata>>;
   readonly subagents: readonly HostSubagentMetadata[];
+  readonly workflowVm?: AgentWorkflowVmDefinition;
   readonly workflowWorld?: AgentWorkflowWorldDefinition;
 }
 

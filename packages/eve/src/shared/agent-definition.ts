@@ -349,6 +349,20 @@ export const AGENT_WORKFLOW_RETENTION_VALUES = [0, "default"] as const;
 export type AgentWorkflowRetentionDefinition = (typeof AGENT_WORKFLOW_RETENTION_VALUES)[number];
 
 /**
+ * Supported Workflow SDK virtual-machine engines.
+ */
+export const AGENT_WORKFLOW_VM_VALUES = ["node", "quickjs"] as const;
+
+/**
+ * JavaScript engine that executes durable workflow functions.
+ *
+ * `"node"` uses Node.js `node:vm` (default). `"quickjs"` opts into the
+ * experimental QuickJS WebAssembly VM with VM-memory snapshotting and a
+ * build-time prebuilt baseline heap. Step functions always run on Node.js.
+ */
+export type AgentWorkflowVmDefinition = (typeof AGENT_WORKFLOW_VM_VALUES)[number];
+
+/**
  * Advanced durable-runtime configuration for eve's Workflow SDK integration.
  */
 export interface AgentWorkflowDefinition {
@@ -391,6 +405,18 @@ export interface AgentWorkflowDefinition {
    * @default Derived from the session's resolved trace policy.
    */
   readonly retention?: AgentWorkflowRetentionDefinition;
+  /**
+   * Workflow virtual-machine engine used to execute durable workflow functions
+   * (`"node"` or `"quickjs"`). Root agent config only.
+   *
+   * Setting `"quickjs"` opts into the experimental QuickJS WebAssembly VM,
+   * bundles its engine assets and prebuilt baseline heap at build time, and
+   * starts runs on QuickJS when the `WORKFLOW_VM` environment variable is not set.
+   * `WORKFLOW_VM` overrides this setting when set at build or runtime.
+   *
+   * @default "node"
+   */
+  readonly vm?: AgentWorkflowVmDefinition;
   /**
    * Workflow world module used for durable workflow storage, queueing, hooks,
    * and streaming.

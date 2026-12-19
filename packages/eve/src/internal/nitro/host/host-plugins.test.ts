@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
-import { createModulePathMatcher } from "#internal/nitro/host/host-plugins.js";
+import {
+  createModulePathMatcher,
+  replaceWorkflowFlowAssetsPlaceholder,
+} from "#internal/nitro/host/host-plugins.js";
+import { WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER } from "#internal/workflow-build/builder-support.js";
 
 describe("createModulePathMatcher", () => {
   it("matches Windows module ids across separators, drive-letter case, and specifier forms", () => {
@@ -120,5 +124,21 @@ describe("createModulePathMatcher", () => {
       expect(matchers[platform].match(specifier, importer), specifier).toBeNull();
       expect(admitted(platform, specifier), specifier).toEqual([false, false]);
     }
+  });
+});
+
+describe("replaceWorkflowFlowAssetsPlaceholder", () => {
+  it("computes the chunk-relative path to __workflow_assets across nesting depths", () => {
+    const input = `new URL("${WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER}/" + name, import.meta.url)`;
+    expect(replaceWorkflowFlowAssetsPlaceholder(input, "index.mjs")).toBe(
+      'new URL("./__workflow_assets/" + name, import.meta.url)',
+    );
+    expect(replaceWorkflowFlowAssetsPlaceholder(input, "_chunks/workflows.mjs")).toBe(
+      'new URL("../__workflow_assets/" + name, import.meta.url)',
+    );
+    expect(replaceWorkflowFlowAssetsPlaceholder(input, "chunks/_/workflows.mjs")).toBe(
+      'new URL("../../__workflow_assets/" + name, import.meta.url)',
+    );
+    expect(replaceWorkflowFlowAssetsPlaceholder("const x = 1;", "index.mjs")).toBeUndefined();
   });
 });

@@ -1,4 +1,6 @@
-import { posix, win32 } from "node:path";
+import { existsSync } from "node:fs";
+import { cp } from "node:fs/promises";
+import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -21,6 +23,10 @@ import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
+import {
+  WORKFLOW_FLOW_ASSETS_DIR,
+  WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER,
+} from "#internal/workflow-build/builder-support.js";
 import type { NitroBuildPlugin } from "nitro/types";
 import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
@@ -39,11 +45,12 @@ export interface HostPluginsInput {
 }
 
 export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
-  const { stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
+  const { quickjsAssetsDir, stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
   const plugins: (NitroBuildPlugin | null)[] = [
     stepTargets.length === 0
       ? null
       : createStepTransformPlugin(input.appRoot, stepTargets, input.extensionMounts),
+    quickjsAssetsDir === undefined ? null : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
     createSideEffectModulesPlugin(input.appRoot, [
       ...stepTargets,
       stepsPath,
@@ -218,6 +225,36 @@ function createStepTransformPlugin(
         );
         return result.code === code ? null : { code: result.code, map: null };
       },
+    },
+  };
+}
+
+export function replaceWorkflowFlowAssetsPlaceholder(
+  code: string,
+  chunkFileName: string,
+): string | undefined {
+  if (!code.includes(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER)) return undefined;
+  const chunkDir = posix.dirname(chunkFileName.replaceAll("\\", "/"));
+  const rel = posix.relative(chunkDir, WORKFLOW_FLOW_ASSETS_DIR);
+  const replacement = rel.startsWith(".") ? rel : `./${rel}`;
+  return code.replaceAll(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER, replacement);
+}
+
+function createWorkflowFlowAssetsPlugin(quickjsAssetsDir: string): NitroBuildPlugin {
+  return {
+    name: "eve:workflow-flow-assets",
+    renderChunk: {
+      filter: { code: WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER },
+      handler(code: string, chunk: { fileName: string }) {
+        const replaced = replaceWorkflowFlowAssetsPlaceholder(code, chunk.fileName);
+        return replaced === undefined ? null : { code: replaced, map: null };
+      },
+    },
+    async writeBundle(options: { dir?: string }) {
+      if (options.dir === undefined || !existsSync(quickjsAssetsDir)) return;
+      await cp(quickjsAssetsDir, join(options.dir, WORKFLOW_FLOW_ASSETS_DIR), {
+        recursive: true,
+      });
     },
   };
 }

@@ -86,11 +86,17 @@ describe("withSessionStateDelta", () => {
     expect(next.kept).toBe(kept);
   });
 
-  it("returns structural deltas where Workflow stores values in full", async () => {
+  it("also returns frozen next versions under WORKFLOW_VM=quickjs", async () => {
     vi.stubEnv("WORKFLOW_VM", "quickjs");
-    const history = [message("user", "hello")];
+    const kept = message("user", "hello");
+    const history = Object.freeze([kept]);
     const next = [...history, message("assistant", "hi")];
     const result = await run({ history }, async () => ({ history: next }));
-    expect(result.stateDelta.history).toEqual(diffValue(history, next));
+    const delta = result.stateDelta.history;
+    expect(delta?.kind).toBe("value");
+    const value = (delta as { value: typeof history }).value;
+    expect(value).toEqual(next);
+    expect(value[0]).toBe(kept);
+    expect(deeplyFrozen(value)).toBe(true);
   });
 });

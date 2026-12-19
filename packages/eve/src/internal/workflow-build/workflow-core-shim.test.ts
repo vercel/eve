@@ -4,17 +4,25 @@ import { HookConflictError } from "#compiled/@workflow/errors/index.js";
 import {
   createHook,
   createWebhook,
+  lock,
   rateLimit,
   sleep,
 } from "#internal/workflow-build/workflow-core-shim.js";
 
+const WORKFLOW_LOCK = Symbol.for("WORKFLOW_LOCK");
 const WORKFLOW_RATE_LIMIT = Symbol.for("WORKFLOW_RATE_LIMIT");
 const WORKFLOW_SLEEP = Symbol.for("WORKFLOW_SLEEP");
 const workflowGlobal = globalThis as typeof globalThis & Record<symbol, unknown>;
+const originalLock = workflowGlobal[WORKFLOW_LOCK];
 const originalRateLimit = workflowGlobal[WORKFLOW_RATE_LIMIT];
 const originalSleep = workflowGlobal[WORKFLOW_SLEEP];
 
 afterEach(() => {
+  if (originalLock === undefined) {
+    delete workflowGlobal[WORKFLOW_LOCK];
+  } else {
+    workflowGlobal[WORKFLOW_LOCK] = originalLock;
+  }
   if (originalRateLimit === undefined) {
     delete workflowGlobal[WORKFLOW_RATE_LIMIT];
   } else {
@@ -25,6 +33,26 @@ afterEach(() => {
   } else {
     workflowGlobal[WORKFLOW_SLEEP] = originalSleep;
   }
+});
+
+describe("workflow core shim lock", () => {
+  it("forwards lock key and options to the workflow VM implementation", async () => {
+    const slot = { key: "exporter", concurrency: 1, fencingToken: 7 };
+    const lockImpl = vi.fn(async () => slot);
+    workflowGlobal[WORKFLOW_LOCK] = lockImpl;
+    const options = { concurrency: 1, lease: "10m" };
+
+    await expect(lock("exporter", options)).resolves.toBe(slot);
+    expect(lockImpl).toHaveBeenCalledExactlyOnceWith("exporter", options);
+  });
+
+  it("rejects use outside a workflow body", () => {
+    delete workflowGlobal[WORKFLOW_LOCK];
+
+    expect(() => lock("exporter")).toThrow(
+      "`lock()` can only be called inside a workflow function",
+    );
+  });
 });
 
 describe("workflow core shim rateLimit", () => {

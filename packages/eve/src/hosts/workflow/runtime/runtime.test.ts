@@ -14,6 +14,7 @@ vi.mock("#hosts/in-process-workflow-shim.js", () => ({
 }));
 
 const { start } = await import("#hosts/workflow/runtime/runtime.js");
+const { installWorkflowVm } = await import("#hosts/workflow/runtime/vm-mode.js");
 
 async function noArgWorkflow(): Promise<string> {
   return "ok";
@@ -25,9 +26,12 @@ async function oneArgWorkflow(value: string): Promise<string> {
 
 beforeEach(() => {
   vi.stubEnv("WORKFLOW_ALLOW_SPECULATIVE_DECISIONS", "");
+  vi.stubEnv("WORKFLOW_VM", "");
+  installWorkflowVm(undefined);
 });
 
 afterEach(() => {
+  installWorkflowVm(undefined);
   runtimeStartMock.mockReset();
   activeShimMock.mockReset();
   vi.unstubAllEnvs();
@@ -100,6 +104,30 @@ describe("workflow runtime start()", () => {
       [oneArgWorkflow, ["hello"]],
       [noArgWorkflow, undefined],
     ]);
+  });
+
+  it("applies installed workflow VM when WORKFLOW_VM and explicit runtime are unset", async () => {
+    runtimeStartMock.mockResolvedValue({ runId: "run_1" });
+    installWorkflowVm("quickjs");
+
+    await start(oneArgWorkflow, ["hello"]);
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      runtime: "quickjs",
+    });
+
+    vi.stubEnv("WORKFLOW_VM", "node");
+    await start(oneArgWorkflow, ["hello"]);
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+    });
+
+    vi.stubEnv("WORKFLOW_VM", "");
+    await start(oneArgWorkflow, ["hello"], { runtime: "node" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      runtime: "node",
+    });
   });
 });
 

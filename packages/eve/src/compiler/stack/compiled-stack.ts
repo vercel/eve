@@ -15,6 +15,7 @@ import type { SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
+  AgentWorkflowVmDefinition,
   PublicAgentDynamicModelResult,
   SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
@@ -298,6 +299,7 @@ export interface AgentSettingsFields {
   readonly modelCallsPerStep?: number;
   readonly reasoning?: AgentReasoningDefinition;
   readonly retention?: AgentWorkflowRetentionDefinition;
+  readonly workflowVm?: AgentWorkflowVmDefinition;
 }
 
 export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
@@ -321,5 +323,6 @@ export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
     modelCallsPerStep: fields.modelCallsPerStep,
     reasoning: fields.reasoning,
     retention: fields.retention,
+    workflowVm: fields.workflowVm,
   };
 }

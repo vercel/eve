@@ -1,4 +1,5 @@
 import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
+import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
   installWorkflowHost,
@@ -219,6 +220,8 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
         attributes: normalizeEveAttributes(attributes),
       };
       if (retention !== undefined) startOptions.experimental_retention = retention;
+      const runtime = resolveWorkflowVmForStart(undefined, agent.settings.workflowVm);
+      if (runtime !== undefined) startOptions.runtime = runtime;
       run = await startWorkflowOnDeployment(
         workflowEntryReference,
         [workflowInput],

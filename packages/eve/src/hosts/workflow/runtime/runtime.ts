@@ -1,5 +1,6 @@
 import * as workflowRuntime from "#compiled/@workflow/core/runtime.js";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
+import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
 
 export * from "#compiled/@workflow/core/runtime.js";
 export type {
@@ -22,10 +23,16 @@ export const start: typeof workflowRuntime.start = (async (
       : options
   ) as Record<string, unknown> | undefined;
   const env = process.env.WORKFLOW_ALLOW_SPECULATIVE_DECISIONS;
-  const opts =
-    raw?.allowSpeculativeDecisions !== undefined || env === "0" || env === "false"
-      ? raw
-      : { ...raw, allowSpeculativeDecisions: true };
+  const addSpeculative =
+    raw?.allowSpeculativeDecisions === undefined && env !== "0" && env !== "false";
+  const runtime = resolveWorkflowVmForStart(raw?.runtime);
+  let opts = raw;
+  if (addSpeculative || runtime !== undefined) {
+    const next: Record<string, unknown> = { ...raw };
+    if (addSpeculative) next.allowSpeculativeDecisions = true;
+    if (runtime !== undefined) next.runtime = runtime;
+    opts = next;
+  }
   return await (workflowRuntime.start as (...args: unknown[]) => Promise<unknown>)(
     workflow,
     args ?? [],
@@ -38,3 +45,15 @@ export function setWorld(world: unknown): void {
 }
 
 export { resolveRunEncryptionKey } from "#compiled/@workflow/core/runtime/helpers.js";
+
+export async function readQuickJSFlowAssets(): Promise<Record<string, Uint8Array>> {
+  const { readQuickJSAssets } = await import("#compiled/@workflow/core/runtime/quickjs-assets.js");
+  return await readQuickJSAssets();
+}
+
+export async function createQuickJSFlowBaseline(workflowCode: string) {
+  const { createPrebuiltQuickJSBaseline, QUICKJS_BASELINE_ASSET } =
+    await import("#compiled/@workflow/core/runtime/quickjs-baseline.js");
+  const built = await createPrebuiltQuickJSBaseline(workflowCode);
+  return built === undefined ? undefined : { assetName: QUICKJS_BASELINE_ASSET, built };
+}

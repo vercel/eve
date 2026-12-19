@@ -1,6 +1,10 @@
 import {
   FatalError as SdkFatalError,
   HookConflictError,
+  LockConcurrencyTooHighError as SdkLockConcurrencyTooHighError,
+  LockFailedError as SdkLockFailedError,
+  LockLostError as SdkLockLostError,
+  LockWaitlistFullError as SdkLockWaitlistFullError,
   RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
   RetryableError as SdkRetryableError,
 } from "#compiled/@workflow/errors/index.js";
@@ -8,6 +12,7 @@ import {
 const WORKFLOW_CONTEXT_SYMBOL = Symbol.for("WORKFLOW_CONTEXT");
 const WORKFLOW_CREATE_HOOK = Symbol.for("WORKFLOW_CREATE_HOOK");
 const WORKFLOW_GET_STREAM_ID = Symbol.for("WORKFLOW_GET_STREAM_ID");
+const WORKFLOW_LOCK = Symbol.for("WORKFLOW_LOCK");
 const WORKFLOW_RATE_LIMIT = Symbol.for("WORKFLOW_RATE_LIMIT");
 const WORKFLOW_SLEEP = Symbol.for("WORKFLOW_SLEEP");
 const WORKFLOW_USE_STEP = Symbol.for("WORKFLOW_USE_STEP");
@@ -21,6 +26,16 @@ export const RetryableError = (workflowGlobal[Symbol.for("@workflow/errors//Retr
 export const RateLimitMaxWaitError = (workflowGlobal[
   Symbol.for("@workflow/errors//RateLimitMaxWaitError")
 ] ?? SdkRateLimitMaxWaitError) as typeof SdkRateLimitMaxWaitError;
+export const LockWaitlistFullError = (workflowGlobal[
+  Symbol.for("@workflow/errors//LockWaitlistFullError")
+] ?? SdkLockWaitlistFullError) as typeof SdkLockWaitlistFullError;
+export const LockLostError = (workflowGlobal[Symbol.for("@workflow/errors//LockLostError")] ??
+  SdkLockLostError) as typeof SdkLockLostError;
+export const LockConcurrencyTooHighError = (workflowGlobal[
+  Symbol.for("@workflow/errors//LockConcurrencyTooHighError")
+] ?? SdkLockConcurrencyTooHighError) as typeof SdkLockConcurrencyTooHighError;
+export const LockFailedError = (workflowGlobal[Symbol.for("@workflow/errors//LockFailedError")] ??
+  SdkLockFailedError) as typeof SdkLockFailedError;
 
 interface WorkflowHook<T> extends AsyncIterable<T> {
   readonly token: string;
@@ -124,6 +139,20 @@ export function sleep(duration: string | number | Date): Promise<void> {
 
   return sleepFn(duration);
 }
+
+export function lock(key: string, options?: unknown): Promise<unknown> {
+  const lockFn = workflowGlobal[WORKFLOW_LOCK] as
+    | ((lockKey: string, lockOptions?: unknown) => Promise<unknown>)
+    | undefined;
+
+  if (lockFn === undefined) {
+    throw new Error("`lock()` can only be called inside a workflow function");
+  }
+
+  return lockFn(key, options);
+}
+
+export const experimental_lock = lock;
 
 export function rateLimit(options: unknown): Promise<void> {
   const rateLimitFn = workflowGlobal[WORKFLOW_RATE_LIMIT] as
