@@ -45,7 +45,12 @@ import {
 } from "#execution/tools/workflow/messages.js";
 import type { TurnPause } from "#execution/session/pending-turn-state.js";
 import type {
+  RefreshChannelStatusInput,
+  RefreshChannelStatusResult,
+} from "#execution/session/status-keepalive-step.js";
+import type {
   RuntimeActionResultStepInput,
+  SuspendedStatusKeepalive,
   TurnOutcome,
   TurnStepInput,
   TurnStepPayload,
@@ -89,8 +94,13 @@ export interface SessionTurnHost {
     input: CoordinationDispatchInput,
   ): Promise<WithSessionStateDelta<CoordinationDispatchResult>>;
   applyRunMessages(input: ApplyRunMessagesInput): Promise<ApplyRunMessagesResult>;
+  refreshChannelStatus?(
+    input: RefreshChannelStatusInput,
+  ): Promise<WithSessionStateDelta<RefreshChannelStatusResult>>;
   until(at: number): Promise<void>;
 }
+
+const STATUS_KEEPALIVE_TIMER_ID = "__eve_status_keepalive__";
 
 export interface SessionExecutionInput {
   readonly capabilities?: SessionCapabilities;
@@ -294,7 +304,7 @@ export class SessionExecution {
 
   private async resume(
     turn: ActiveTurn,
-    paused: TurnPause,
+    paused: TurnPause & { readonly statusKeepalive?: SuspendedStatusKeepalive },
     heldSince: number,
   ): Promise<TurnStepPayload | TaskWake | undefined | "cancelled"> {
     const earlierCaller = earlierRemoteCaller(this.input.cursor.serializedContext);
@@ -317,6 +327,14 @@ export class SessionExecution {
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
     const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
+    const keepalive =
+      (paused.on === "tasks" || paused.on === "calls") &&
+      paused.statusKeepalive !== undefined &&
+      this.input.host.refreshChannelStatus !== undefined
+        ? paused.statusKeepalive
+        : undefined;
+    let keepaliveRefreshes = 0;
+    let keepaliveTimer: Promise<string> | undefined;
     let interrupted = false;
     while (true) {
       if (
@@ -344,7 +362,19 @@ export class SessionExecution {
       const runtimeResults = await calls?.ready(interrupted);
       if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
 
-      const next = await turn.nextRuntimeEvent(calls?.timers() ?? []);
+      if (keepalive !== undefined) {
+        if (turn.awaitsPerson || keepaliveRefreshes >= keepalive.maxRefreshes) {
+          keepaliveTimer = undefined;
+        } else {
+          keepaliveTimer ??= this.input.host
+            .until(Date.now() + keepalive.intervalMs)
+            .then(() => STATUS_KEEPALIVE_TIMER_ID);
+        }
+      }
+      const timers = calls?.timers() ?? [];
+      const next = await turn.nextRuntimeEvent(
+        keepaliveTimer === undefined ? timers : [...timers, keepaliveTimer],
+      );
       if (next === "cancelled") return next;
       switch (next.kind) {
         case "steering":
@@ -352,6 +382,19 @@ export class SessionExecution {
           interrupted = true;
           continue;
         case "timeout":
+          if (next.callId === STATUS_KEEPALIVE_TIMER_ID) {
+            keepaliveTimer = undefined;
+            keepaliveRefreshes += 1;
+            if (keepalive !== undefined && !turn.awaitsPerson) {
+              const refreshed = await this.input.cursor
+                .advance(({ serializedContext, sessionState }) =>
+                  this.input.host.refreshChannelStatus!({ serializedContext, sessionState }),
+                )
+                .catch(() => ({ active: false }));
+              if (!refreshed.active) keepaliveRefreshes = keepalive.maxRefreshes;
+            }
+            continue;
+          }
           calls?.timedOut(next.callId);
           continue;
         case "runtime-action-result":

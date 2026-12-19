@@ -70,6 +70,15 @@ export type ChannelInstrumentationMetadataProjector = (
   state: Record<string, unknown> | undefined,
 ) => ChannelInstrumentationMetadata;
 
+export interface ChannelStatusKeepalive<
+  TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext,
+> {
+  readonly intervalMs: number;
+  readonly maxRefreshes: number;
+  readonly shouldRefresh?: (state: StateOf<TCtx>) => boolean;
+  readonly refresh: (ctx: TCtx) => Promise<boolean> | boolean;
+}
+
 export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext> = {
   readonly kind: string;
 
@@ -81,6 +90,8 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
   createAdapterContext?(base: ChannelAdapterContext<StateOf<TCtx>>): TCtx;
 
   close?(state: StateOf<TCtx>): void;
+
+  statusKeepalive?: ChannelStatusKeepalive<TCtx>;
 
   readonly fetchFile?: FetchFileFunction;
 
