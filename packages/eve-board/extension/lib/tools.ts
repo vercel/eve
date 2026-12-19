@@ -2,6 +2,7 @@ export {
   defineBoardActorsTool,
   defineBoardBoardsTool,
   defineBoardChannelsTool,
+  defineBoardDownloadTool,
   defineBoardLabelTool,
   defineBoardNoteTool,
   defineBoardPostTool,

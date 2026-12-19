@@ -439,6 +439,19 @@ export function runTool(
     },
     getSandbox: async () => ({
       readBinaryFile: async ({ path }: { path: string }) => options.files?.get(path) ?? null,
+      readFile: async ({ path }: { path: string }) => {
+        const data = options.files?.get(path);
+        if (data === undefined) return null;
+        return new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(data);
+            controller.close();
+          },
+        });
+      },
+      writeBinaryFile: async ({ content, path }: { content: Uint8Array; path: string }) => {
+        if (options.files instanceof Map) options.files.set(path, content);
+      },
     }),
     session: {
       auth: { current: options.auth === undefined ? PERSON_AUTH : options.auth, initiator: null },
