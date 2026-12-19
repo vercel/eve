@@ -15,7 +15,9 @@
   "SandboxSessionEndOptions",
   "SandboxSessionGoneError",
   "SandboxSessionIdleOptions",
+  "SandboxStopReason",
   "SandboxTemplateNotProvisionedError",
+  "SandboxUsage",
   "WithPrepareOption",
   "defineSandboxProvider"
 ]

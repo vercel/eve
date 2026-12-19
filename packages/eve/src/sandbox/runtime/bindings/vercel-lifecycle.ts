@@ -1,9 +1,14 @@
+import type { SandboxUsage } from "#public/sandbox/provider.js";
 import {
   getVercelSandboxFetch,
   resolveVercelSandboxCredentials,
 } from "#sandbox/runtime/bindings/vercel-credentials.js";
 import { isVercelSandboxMissingError } from "#sandbox/runtime/bindings/vercel-errors.js";
 import { getNamedVercelSandbox } from "#sandbox/runtime/bindings/vercel-lookup.js";
+import {
+  extractVercelSessionUsage,
+  readVercelStoppedSessionUsage,
+} from "#sandbox/runtime/bindings/vercel-usage.js";
 import type {
   VercelCreateOptions,
   VercelModule,
@@ -15,7 +20,7 @@ export async function deleteNamedVercelSandbox(input: {
   readonly sandboxModule: VercelModule;
   readonly sandboxName: string;
   readonly signal?: AbortSignal;
-}): Promise<void> {
+}): Promise<SandboxUsage | undefined> {
   const sandbox = await getNamedVercelSandbox({
     createOptions:
       input.signal === undefined
@@ -24,13 +29,23 @@ export async function deleteNamedVercelSandbox(input: {
     sandboxModule: input.sandboxModule,
     sandboxName: input.sandboxName,
   });
-  if (sandbox === null) return;
+  if (sandbox === null) return undefined;
+  let usage: SandboxUsage | undefined;
   try {
-    await stopVercelSandbox(sandbox);
+    usage =
+      sandbox.status === "running" || sandbox.status === "pending"
+        ? await stopVercelSandboxWithUsage({
+            createOptions: input.createOptions,
+            sandbox,
+            sandboxModule: input.sandboxModule,
+            signal: input.signal,
+          })
+        : extractVercelSessionUsage(sandbox);
     await sandbox.delete({ deleteOrphanSnapshots: true, signal: input.signal });
   } catch (error) {
     if (!isVercelSandboxMissingError(error)) throw error;
   }
+  return usage;
 }
 
 export async function deleteUnusableVercelSandbox(input: {
@@ -50,9 +65,30 @@ export async function deleteUnusableVercelSandbox(input: {
 export async function stopVercelSandbox(
   sandbox: VercelSandbox,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<unknown> {
   if (sandbox.status !== "running" && sandbox.status !== "pending") {
-    return;
+    return undefined;
   }
-  await sandbox.stop(signal === undefined ? undefined : { signal });
+  return await sandbox.stop(signal === undefined ? undefined : { signal });
+}
+
+export async function stopVercelSandboxWithUsage(input: {
+  readonly createOptions: VercelCreateOptions;
+  readonly sandbox: VercelSandbox;
+  readonly sandboxModule: VercelModule;
+  readonly signal?: AbortSignal;
+}): Promise<SandboxUsage | undefined> {
+  if (input.sandbox.status !== "running" && input.sandbox.status !== "pending") {
+    return extractVercelSessionUsage(input.sandbox);
+  }
+  const stopResult = await input.sandbox.stop(
+    input.signal === undefined ? undefined : { signal: input.signal },
+  );
+  return await readVercelStoppedSessionUsage({
+    createOptions: input.createOptions,
+    sandbox: input.sandbox,
+    sandboxModule: input.sandboxModule,
+    signal: input.signal,
+    stopResult,
+  });
 }

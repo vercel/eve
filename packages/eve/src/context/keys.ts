@@ -30,6 +30,7 @@ import type { HandleEventFn } from "#harness/types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { Scope } from "#protocol/session-events/envelope.js";
 import type { DataEmittedData } from "#protocol/session-events/families/data.js";
+import type { SandboxStoppedData } from "#protocol/session-events/families/sandbox.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
 import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
 import type { SandboxAccess, SandboxSessionEndReason } from "#shared/sandbox-session.js";
@@ -137,7 +138,7 @@ export const EarlierRemoteCallerKey = new ContextKey<number>(
 export const SessionKey = new ContextKey<Session>("eve.session");
 export const SandboxKey = new ContextKey<SandboxAccess>("eve.sandbox");
 export const SandboxTerminalCleanupKey = new ContextKey<
-  (reason: SandboxSessionEndReason) => Promise<void>
+  (reason: SandboxSessionEndReason) => Promise<SandboxStoppedData | void>
 >("eve.internal.sandboxTerminalCleanup");
 export const HandleEventKey = new ContextKey<HandleEventFn>("eve.internal.handleEvent");
 export const ToolChannelKey = new ContextKey<{
@@ -173,6 +174,10 @@ export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, str
 export const PendingDataPublicationsKey = new ContextKey<
   { readonly data: DataEmittedData; readonly scope?: Scope }[]
 >("eve.pendingDataPublications");
+
+export const PendingSandboxStoppedKey = new ContextKey<SandboxStoppedData[]>(
+  "eve.pendingSandboxStopped",
+);
 
 export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
 export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");

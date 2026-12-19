@@ -20,6 +20,7 @@ export const authoringEventTypes = [
   "call.started",
   "call.progress",
   "call.settled",
+  "sandbox.stopped",
   "usage.recorded",
   "context.started",
   "context.settled",

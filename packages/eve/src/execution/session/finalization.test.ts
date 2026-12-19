@@ -109,22 +109,51 @@ describe("session finalization", () => {
     },
   ])("ends the sandbox when the session is $reason", async ({ outcome, reason }) => {
     const sessionState = sessionWithUnreportedUsage();
+    const sessionWritable = new WritableStream();
     await finalizeSession(outcome, {
       caller: undefined,
       cursor: { serializedContext: { key: "value" }, sessionState },
-      sessionWritable: new WritableStream(),
+      sessionWritable,
     });
 
     expect(endSessionSandboxStep).toHaveBeenCalledExactlyOnceWith({
       reason,
       serializedContext: { key: "value" },
       sessionState,
+      sessionWritable,
     });
     if (outcome.kind === "ended") {
       expect(emitTerminalSessionCompletionStep).toHaveBeenCalledWith(
         expect.objectContaining({ cause: { hook: "finish-job" } }),
       );
     }
+  });
+
+  it("threads updated session state from endSessionSandboxStep into terminal completion", async () => {
+    const initialState = sessionWithUnreportedUsage();
+    const updatedState = createDurableSessionState({
+      session: { ...baseSession(), continuationToken: "after-sandbox-usage" },
+    });
+    vi.mocked(endSessionSandboxStep).mockResolvedValueOnce({
+      serializedContext: { updated: true },
+      sessionState: updatedState,
+    });
+
+    await finalizeSession(
+      { cause: { hook: "finish-job" }, kind: "ended" },
+      {
+        caller: undefined,
+        cursor: { serializedContext: { key: "value" }, sessionState: initialState },
+        sessionWritable: new WritableStream(),
+      },
+    );
+
+    expect(emitTerminalSessionCompletionStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serializedContext: { updated: true },
+        sessionState: updatedState,
+      }),
+    );
   });
 
   it.each([

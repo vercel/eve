@@ -179,6 +179,7 @@ export interface SandboxRunning {
 export interface SandboxState {
   readonly session: SandboxSessionState | null;
   readonly running?: SandboxRunning;
+  readonly lastReportedSessionId?: string;
 }
 
 export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;

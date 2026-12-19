@@ -19,7 +19,18 @@ export type {
 };
 
 export function clearSandboxRunning(state: SandboxState | undefined): SandboxState | undefined {
-  return state?.running === undefined ? state : { session: state.session };
+  if (state?.running === undefined) return state;
+  return state.lastReportedSessionId === undefined
+    ? { session: state.session }
+    : { lastReportedSessionId: state.lastReportedSessionId, session: state.session };
+}
+
+export function recordReportedSandboxSession(
+  state: SandboxState | undefined,
+  providerSessionId: string | undefined,
+): SandboxState | undefined {
+  if (providerSessionId === undefined || state === undefined) return state;
+  return { ...state, lastReportedSessionId: providerSessionId };
 }
 
 export function markSandboxRunning<Session extends { readonly sandboxState?: SandboxState }>(
@@ -27,9 +38,14 @@ export function markSandboxRunning<Session extends { readonly sandboxState?: San
   idleTimeoutMs: number | undefined,
 ): Session {
   if (idleTimeoutMs === undefined) return session;
+  const lastReportedSessionId = session.sandboxState?.lastReportedSessionId;
   return {
     ...session,
-    sandboxState: { session: session.sandboxState?.session ?? null, running: { idleTimeoutMs } },
+    sandboxState: {
+      ...(lastReportedSessionId !== undefined && { lastReportedSessionId }),
+      running: { idleTimeoutMs },
+      session: session.sandboxState?.session ?? null,
+    },
   };
 }
 
@@ -70,6 +86,7 @@ export function resolvePersistedSandboxSessionState(
 
 interface RecordedSandboxProvider {
   readonly implementation: SandboxProviderRuntime["implementation"];
+  readonly providerName?: string;
   readonly state: SandboxPreparedArtifact | null;
 }
 

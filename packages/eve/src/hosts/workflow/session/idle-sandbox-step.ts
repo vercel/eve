@@ -6,18 +6,22 @@ import {
   replaceDurableSessionSnapshot,
   type DurableSessionState,
 } from "#execution/durable-session-store.js";
+import { enterSessionStep, publishSessionEvents } from "#execution/publish-session-events.js";
 import type { EnsuredSandboxAccess } from "#runtime/sandbox/ensure.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import type { SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { createLogger } from "#context/logging.js";
-import { clearSandboxRunning } from "#sandbox/state.js";
+import { commitSandboxStoppedFact } from "#harness/session-machine/sandbox.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import type { SandboxStoppedData } from "#protocol/session-events/families/sandbox.js";
+import { clearSandboxRunning, recordReportedSandboxSession } from "#sandbox/state.js";
 
 const log = createLogger("execution.session.idle-sandbox");
 
 const IDLE_STOP_TIMEOUT_MS = 120_000;
 
-async function withinIdleStopTimeout(stop: (signal: AbortSignal) => Promise<void>): Promise<void> {
+async function withinIdleStopTimeout<T>(stop: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_resolve, reject) => {
@@ -30,7 +34,7 @@ async function withinIdleStopTimeout(stop: (signal: AbortSignal) => Promise<void
     }, IDLE_STOP_TIMEOUT_MS);
   });
   try {
-    await Promise.race([stop(controller.signal), timedOut]);
+    return await Promise.race([stop(controller.signal), timedOut]);
   } finally {
     clearTimeout(timer);
   }
@@ -39,6 +43,7 @@ async function withinIdleStopTimeout(stop: (signal: AbortSignal) => Promise<void
 interface IdleSandboxInput {
   readonly serializedContext: Record<string, unknown>;
   readonly sessionState: DurableSessionState;
+  readonly sessionWritable?: WritableStream<Uint8Array>;
 }
 
 export async function stopIdleSessionSandboxStep(
@@ -49,16 +54,19 @@ export async function stopIdleSessionSandboxStep(
 }
 stopIdleSessionSandboxStep.maxRetries = 0;
 
-async function stopIdleSessionSandbox(
-  input: IdleSandboxInput,
-): Promise<{ readonly sessionState: DurableSessionState }> {
+async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
+  readonly serializedContext?: Record<string, unknown>;
+  readonly sessionState: DurableSessionState;
+}> {
   const durable = readDurableSession(input.sessionState);
+  let stopped: SandboxStoppedData | undefined;
   try {
     const ctx = await deserializeContext(input.serializedContext);
     await withContextScope(ctx, hydrateDurableSession(durable), async (session) => {
       const access = ctx.get(SandboxKey) as EnsuredSandboxAccess | undefined;
-      if (access !== undefined)
-        await withinIdleStopTimeout((signal) => access.stopIdle({ signal }));
+      if (access !== undefined) {
+        stopped = await withinIdleStopTimeout((signal) => access.stopIdle({ signal }));
+      }
       return { result: undefined, session };
     });
   } catch (error) {
@@ -67,10 +75,41 @@ async function stopIdleSessionSandbox(
       sessionId: input.sessionState.sessionId,
     });
   }
+  let serializedContext = input.serializedContext;
+  let sessionState = input.sessionState;
+  if (
+    stopped !== undefined &&
+    input.sessionWritable !== undefined &&
+    storedProjection(durable.state).view.session.status === "open"
+  ) {
+    try {
+      const published = await publishSessionEvents(
+        enterSessionStep({
+          serializedContext,
+          sessionState,
+          sessionWritable: input.sessionWritable,
+        }),
+        [commitSandboxStoppedFact(stopped)],
+      );
+      serializedContext = published.serializedContext;
+      sessionState = published.sessionState;
+    } catch (error) {
+      log.warn("failed to record sandbox usage after idle stop", {
+        error,
+        sessionId: input.sessionState.sessionId,
+      });
+    }
+  }
+  const latest = readDurableSession(sessionState);
+  const nextSandboxState = recordReportedSandboxSession(
+    clearSandboxRunning(latest.sandboxState),
+    stopped?.usage.providerSessionId,
+  );
   return {
+    serializedContext,
     sessionState: replaceDurableSessionSnapshot({
-      session: { ...durable, sandboxState: clearSandboxRunning(durable.sandboxState) },
-      state: input.sessionState,
+      session: { ...latest, sandboxState: nextSandboxState },
+      state: sessionState,
     }),
   };
 }

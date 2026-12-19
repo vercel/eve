@@ -10,6 +10,7 @@ import { deliverySchemas } from "./families/delivery.js";
 import { interactionSchemas } from "./families/interaction.js";
 import { modelSchemas } from "./families/model.js";
 import { responseSchemas } from "./families/response.js";
+import { sandboxSchemas } from "./families/sandbox.js";
 import { sessionSchemas } from "./families/session.js";
 import { taskSchemas } from "./families/task.js";
 import { turnSchemas } from "./families/turn.js";
@@ -28,6 +29,7 @@ export const FACT_SCHEMAS = {
   ...childSchemas,
   ...contextSchemas,
   ...dataSchemas,
+  ...sandboxSchemas,
   ...usageSchemas,
 } satisfies { readonly [TType in FactType]: z.ZodType };
 

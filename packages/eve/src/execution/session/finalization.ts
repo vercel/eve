@@ -68,7 +68,7 @@ export async function finalizeSession(
   outcome: SessionTerminalOutcome,
   context: SessionFinalizationContext,
 ): Promise<WorkflowEntryResult> {
-  const { serializedContext, sessionState } = context.cursor;
+  let { serializedContext, sessionState } = context.cursor;
   const sessionId = sessionState?.sessionId ?? (serializedContext["eve.sessionId"] as string);
   if (sessionState !== undefined && mayHaveLiveRuns(sessionState)) {
     try {
@@ -82,11 +82,16 @@ export async function finalizeSession(
   }
   if (sessionState !== undefined) {
     try {
-      await endSessionSandboxStep({
+      const updated = await endSessionSandboxStep({
         reason: outcome.kind === "done" || outcome.kind === "ended" ? "completed" : outcome.kind,
         serializedContext,
         sessionState,
+        sessionWritable: context.sessionWritable,
       });
+      if (updated !== undefined) {
+        serializedContext = updated.serializedContext;
+        sessionState = updated.sessionState;
+      }
     } catch (error) {
       await reportSessionSandboxCleanupFailureStep({
         error: normalizeSerializableError(error),

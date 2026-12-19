@@ -197,6 +197,14 @@ export type {
 } from "#protocol/session-events/families/data.js";
 
 export type {
+  SandboxUsage,
+  SandboxStopReason,
+  SandboxStoppedData,
+  SandboxStopped,
+  SandboxFact,
+} from "#protocol/session-events/families/sandbox.js";
+
+export type {
   UsageOwner,
   UsageRecordedData,
   UsageRecorded,

@@ -19,6 +19,7 @@ import {
   type SandboxPrepareContext,
   type SandboxProviderImplementation,
   type SandboxSessionContext,
+  type SandboxUsage,
 } from "#public/sandbox/provider.js";
 import type {
   VercelSandboxMountMode,
@@ -56,7 +57,9 @@ import {
   deleteNamedVercelSandbox,
   deleteUnusableVercelSandbox,
   stopVercelSandbox,
+  stopVercelSandboxWithUsage,
 } from "#sandbox/runtime/bindings/vercel-lifecycle.js";
+import { extractVercelSessionUsage } from "#sandbox/runtime/bindings/vercel-usage.js";
 import {
   getNamedVercelSandbox,
   isVercelSnapshotCreated,
@@ -130,8 +133,8 @@ export function createVercelSandbox(
   return {
     async onSessionEnd(context, state, { signal }) {
       try {
-        await retryVercelRateLimit(async () => {
-          await deleteNamedVercelSandbox({
+        return await retryVercelRateLimit(async () => {
+          return await deleteNamedVercelSandbox({
             createOptions,
             sandboxModule: await loadSandboxModule(),
             sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
@@ -144,17 +147,23 @@ export function createVercelSandbox(
     },
     async onSessionIdle(context, state, { signal }) {
       try {
-        await retryVercelRateLimit(async () => {
+        return await retryVercelRateLimit(async () => {
+          const sandboxModule = await loadSandboxModule();
           const sandbox = await getNamedVercelSandbox({
             createOptions: signal === undefined ? createOptions : { ...createOptions, signal },
-            sandboxModule: await loadSandboxModule(),
+            sandboxModule,
             sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
           });
-          if (sandbox === null) return;
-          await stopVercelSandbox(sandbox, signal);
+          if (sandbox === null) return undefined;
+          return await stopVercelSandboxWithUsage({
+            createOptions,
+            sandbox,
+            sandboxModule,
+            signal,
+          });
         }, signal);
       } catch (error) {
-        if (isVercelSandboxMissingError(error)) return;
+        if (isVercelSandboxMissingError(error)) return undefined;
         throw toVercelRateLimitRetryableError(error) ?? error;
       }
     },
@@ -185,7 +194,7 @@ export function createVercelSandbox(
         );
       }
     },
-    async resume(_context, artifact, stateValue) {
+    async resume(context, artifact, stateValue) {
       const prepared = requirePreparedVercelTemplate(artifact);
       const state = requireVercelSessionState(stateValue);
       try {
@@ -201,6 +210,12 @@ export function createVercelSandbox(
               `Vercel sandbox session "${state.sandboxName}" no longer exists.`,
             );
           }
+          if (sandbox.status === "stopped") {
+            const stoppedUsage = extractVercelSessionUsage(sandbox);
+            if (stoppedUsage !== undefined) {
+              context.reportStoppedUsage?.(stoppedUsage, "timeout");
+            }
+          }
           const canSkipBaseSetup =
             sandbox.status === "running" &&
             usesEveBase &&
@@ -211,7 +226,11 @@ export function createVercelSandbox(
           if (!canSkipBaseSetup) {
             await ensureVercelSandboxBaseRuntime(sandbox);
           }
-          return createVercelConnection(sandbox);
+          return createVercelConnection(
+            sandbox,
+            { ok: true },
+            { createOptions, loadSandboxModule },
+          );
         });
       } catch (error) {
         if (isVercelSnapshotNotFoundError(error)) {
@@ -225,7 +244,14 @@ export function createVercelSandbox(
     async start(context, options, artifact) {
       const sandboxName = vercelSessionName(context.session.id);
       const sandbox = await openSession(context, options, artifact, sandboxName);
-      return { connection: createVercelConnection(sandbox), state: { sandboxName, version: 3 } };
+      return {
+        connection: createVercelConnection(
+          sandbox,
+          { ok: true },
+          { createOptions, loadSandboxModule },
+        ),
+        state: { sandboxName, version: 3 },
+      };
     },
     toolSessions: true,
   };
@@ -657,13 +683,19 @@ function isVercelSandboxReusable(sandbox: VercelSandbox): boolean {
   return startedAt + session.timeout > Date.now() + VERCEL_SANDBOX_REUSE_MARGIN_MS;
 }
 
+interface VercelConnectionUsageContext {
+  readonly createOptions: VercelCreateOptions;
+  readonly loadSandboxModule: () => Promise<VercelModule>;
+}
+
 function createVercelConnection(
   sandbox: VercelSandbox,
   health: { ok: boolean } = { ok: true },
+  usageContext?: VercelConnectionUsageContext,
 ): SandboxConnection<VercelSandboxExtensions> {
   let timeout: ReturnType<typeof createVercelTimeout> | undefined;
   let disposed = false;
-  let closing: Promise<void> | undefined;
+  let closing: Promise<SandboxUsage | undefined> | undefined;
   const noteError = (error: unknown, signal?: AbortSignal) => {
     if (!disposed && signal?.aborted !== true && isVercelSandboxConnectionUnhealthyError(error)) {
       health.ok = false;
@@ -685,14 +717,23 @@ function createVercelConnection(
       );
     return (timeout ??= createVercelTimeout(sandbox));
   };
-  const close = (stop = false): Promise<void> => {
+  const close = (stop = false): Promise<SandboxUsage | undefined> => {
     const next = Promise.resolve(closing)
       .catch(() => undefined)
-      .then(async () => {
+      .then(async (): Promise<SandboxUsage | undefined> => {
         const current = timeout;
         timeout = undefined;
         await current?.close();
-        if (stop) await stopVercelSandbox(sandbox);
+        if (!stop) return undefined;
+        if (usageContext === undefined) {
+          await stopVercelSandbox(sandbox);
+          return undefined;
+        }
+        return await stopVercelSandboxWithUsage({
+          createOptions: usageContext.createOptions,
+          sandbox,
+          sandboxModule: await usageContext.loadSandboxModule(),
+        });
       })
       .finally(() => {
         if (closing === next) closing = undefined;
@@ -877,7 +918,7 @@ function createVercelConnection(
     },
     {
       isReusable: () => health.ok && isVercelSandboxReusable(sandbox),
-      reopen: () => createVercelConnection(sandbox, health),
+      reopen: () => createVercelConnection(sandbox, health, usageContext),
     },
   );
 }

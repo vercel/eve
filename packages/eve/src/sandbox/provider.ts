@@ -3,7 +3,10 @@ import {
   type SandboxEnvironment,
   type SandboxSelectorContext,
 } from "#context/sandbox-environment.js";
+import type { SandboxStopReason, SandboxUsage } from "#protocol/session-events/families/sandbox.js";
 import type { SandboxPreparedArtifact, SandboxProviderFiles } from "#shared/sandbox-provider.js";
+
+export type { SandboxStopReason, SandboxUsage };
 import type {
   SandboxProcess,
   SandboxRemovePathOptions,
@@ -56,8 +59,8 @@ export interface SandboxConnection<Extensions extends object = {}> {
   writeFiles(options: SandboxWriteFilesOptions): Promise<void>;
   /** `force` ignores a missing path; `recursive` removes a non-empty directory. */
   removePath(options: SandboxRemovePathOptions): Promise<void>;
-  /** Releases compute and keeps the sandbox's files. */
-  stop(): Promise<void>;
+  /** Releases compute and keeps the sandbox's files. May return raw usage for the stopped run. */
+  stop(): Promise<SandboxUsage | void>;
   /** Releases what this process holds, such as a local interpreter, without touching the sandbox. */
   close?(): Promise<void>;
   /**
@@ -83,6 +86,11 @@ export interface SandboxSessionContext {
   readonly storagePath: string;
   /** Resolves a path relative to the app's project root on the host. */
   resolveProjectPath(path: string): string;
+  /**
+   * Reports raw usage for a prior run that stopped outside an explicit stop call, such as a
+   * provider timeout discovered during `resume()`. Providers that don't track usage can ignore it.
+   */
+  reportStoppedUsage?(usage: SandboxUsage, reason?: SandboxStopReason): void;
 }
 
 /**
@@ -176,12 +184,13 @@ export interface SandboxProviderImplementation<
    * Deletes whatever exists for `ctx.session.id`. `state` is `null` when the
    * session never recorded it. Must succeed when nothing exists and be
    * idempotent. `sandbox.delete()` also lands here, with `reason: "deleted"`.
+   * May return raw usage for a run stopped as part of cleanup.
    */
   onSessionEnd(
     ctx: SandboxSessionContext,
     state: Readonly<State> | null,
     options: SandboxSessionEndOptions,
-  ): Promise<void>;
+  ): Promise<SandboxUsage | void>;
   /**
    * Stops compute for `ctx.session.id` if it is running, and keeps its files.
    * Never starts or resumes it. `state` is `null` when the session never
@@ -189,13 +198,14 @@ export interface SandboxProviderImplementation<
    * exist. eve calls it once the session has been idle for the environment's
    * `idleTimeoutMs`, and never for a keyed `invokeTool` sandbox. eve waits up
    * to 120 seconds, then aborts `options.signal` and moves on. Without it,
-   * eve never stops the sandbox and the provider's own timeout applies.
+   * eve never stops the sandbox and the provider's own timeout applies. May
+   * return raw usage for the stopped run.
    */
   onSessionIdle?(
     ctx: SandboxSessionContext,
     state: Readonly<State> | null,
     options: SandboxSessionIdleOptions,
-  ): Promise<void>;
+  ): Promise<SandboxUsage | void>;
   /**
    * Lets a keyed `invokeTool` call keep its sandbox between calls. eve never
    * ends a keyed sandbox, so the provider must bound its retention.

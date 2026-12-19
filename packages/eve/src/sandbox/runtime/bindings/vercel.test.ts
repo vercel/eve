@@ -1351,6 +1351,72 @@ describe("createVercelSandbox", () => {
       expect(fake.sandboxes.size).toBe(0);
       await expect(end(null)).resolves.toBeUndefined();
     });
+
+    it("returns raw stopped session usage from idle stop, connection.stop, resume, and session end", async () => {
+      const { end, fake, idle, start } = session();
+      const { connection, state } = await start();
+      const sandbox = fake.sandboxes.get(state.sandboxName)!;
+      const stoppedPayload = {
+        activeCpuDurationMs: 180,
+        duration: 7_500,
+        id: "sbx_vercel_1",
+        memory: 4096,
+        networkTransfer: { egress: 300, ingress: 1200 },
+        region: "fra1",
+        status: "stopped" as const,
+        vcpus: 2,
+      };
+      sandbox.stop.mockResolvedValue(stoppedPayload);
+
+      const expected = {
+        activeCpuMs: 180,
+        durationMs: 7_500,
+        memoryMb: 4096,
+        networkEgressBytes: 300,
+        networkIngressBytes: 1200,
+        providerSessionId: "sbx_vercel_1",
+        region: "fra1",
+        vcpus: 2,
+      };
+
+      await expect(idle(state)).resolves.toEqual(expected);
+      await expect(connection.stop()).resolves.toEqual(expected);
+
+      sandbox.status = "stopped";
+      sandbox.currentSession = vi.fn(() => ({
+        activeCpuUsageMs: 180,
+        duration: 7_500,
+        memory: 4096,
+        networkTransfer: { egress: 300, ingress: 1200 },
+        region: "fra1",
+        sessionId: "sbx_vercel_1",
+        status: "stopped" as const,
+        vcpus: 2,
+      })) as never;
+      const reported: unknown[] = [];
+      const implementation = createVercelImplementation({
+        createOptions: { projectId: "prj_1", teamId: "team_1", token: "tok_1" },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+      await implementation.resume(
+        {
+          kind: "session",
+          reportStoppedUsage: (usage, reason) => reported.push({ reason, usage }),
+          resolveProjectPath: (path) => path,
+          session: {
+            auth: { current: null, initiator: null },
+            id: "session-key",
+            turn: { id: "turn_1", sequence: 1 },
+          },
+          storagePath: "/tmp/test-app-root",
+        },
+        { snapshotId: "snapshot-a" },
+        state,
+      );
+      expect(reported).toEqual([{ reason: "timeout", usage: expected }]);
+
+      await expect(end(state)).resolves.toEqual(expected);
+    });
   });
 
   describe("tool sessions", () => {
