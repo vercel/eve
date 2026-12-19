@@ -11,6 +11,7 @@ import {
   bundleExtensionDistributionGraph,
   type ExtensionDistributionGraphEntry,
 } from "#internal/authored-module-loader.js";
+import { parseWithRolldownAst } from "#internal/bundler/rolldown.js";
 import { emitExtensionDeclarations } from "#internal/nitro/host/extension-declarations.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 
@@ -183,7 +184,98 @@ function isAuthoredModule(logicalPath: string): boolean {
   );
 }
 
-const STATIC_IMPORT_SPECIFIER_PATTERN = /(?:from\s+|import\s*\(\s*)(?:"([^"\n]+)"|'([^'\n]+)')/g;
+type RelativeImport = { readonly asset: boolean; readonly path: string };
+
+type AstNode = { readonly type: string; readonly [key: string]: unknown };
+
+const IMPORT_SOURCE_NODE_TYPES = new Set([
+  "ExportAllDeclaration",
+  "ExportNamedDeclaration",
+  "ImportDeclaration",
+]);
+
+function isAstNode(value: unknown): value is AstNode {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    typeof (value as { readonly type?: unknown }).type === "string"
+  );
+}
+
+function stringLiteral(node: unknown): string | undefined {
+  return isAstNode(node) && node.type === "Literal" && typeof node.value === "string"
+    ? node.value
+    : undefined;
+}
+
+function keyName(node: unknown): string | undefined {
+  if (isAstNode(node) && node.type === "Identifier" && typeof node.name === "string") {
+    return node.name;
+  }
+  return stringLiteral(node);
+}
+
+function hasAssetTypeEntry(entries: unknown): boolean {
+  if (!Array.isArray(entries)) return false;
+  return entries.some((entry) => {
+    if (!isAstNode(entry) || keyName(entry.key) !== "type") return false;
+    const type = stringLiteral(entry.value);
+    return type === "text" || type === "bytes";
+  });
+}
+
+function importOptionsWithEntries(options: unknown): unknown {
+  if (!isAstNode(options) || options.type !== "ObjectExpression") return undefined;
+  if (!Array.isArray(options.properties)) return undefined;
+  const withProperty = options.properties.find(
+    (property) => isAstNode(property) && keyName(property.key) === "with",
+  );
+  if (!isAstNode(withProperty) || !isAstNode(withProperty.value)) return undefined;
+  return withProperty.value.type === "ObjectExpression" ? withProperty.value.properties : undefined;
+}
+
+function addRelativeImport(imports: RelativeImport[], source: unknown, attributed: boolean): void {
+  const specifier = stringLiteral(source);
+  if (!specifier?.startsWith(".")) return;
+  if (specifier.endsWith("?raw")) {
+    imports.push({ asset: true, path: specifier.slice(0, -4) });
+    return;
+  }
+  imports.push({ asset: attributed, path: specifier });
+}
+
+function collectRelativeImportsFromAst(node: unknown, imports: RelativeImport[]): void {
+  if (Array.isArray(node)) {
+    for (const child of node) collectRelativeImportsFromAst(child, imports);
+    return;
+  }
+  if (!isAstNode(node)) return;
+  if (IMPORT_SOURCE_NODE_TYPES.has(node.type)) {
+    addRelativeImport(imports, node.source, hasAssetTypeEntry(node.attributes));
+  } else if (node.type === "ImportExpression") {
+    addRelativeImport(
+      imports,
+      node.source,
+      hasAssetTypeEntry(importOptionsWithEntries(node.options)),
+    );
+  }
+  for (const value of Object.values(node)) {
+    if (value !== null && typeof value === "object") collectRelativeImportsFromAst(value, imports);
+  }
+}
+
+async function collectRelativeImports(file: ExtensionSourceFile): Promise<RelativeImport[]> {
+  const code = await readFile(file.absolutePath, "utf8");
+  let ast: unknown;
+  try {
+    ast = await parseWithRolldownAst(file.absolutePath, code);
+  } catch {
+    return [];
+  }
+  const imports: RelativeImport[] = [];
+  collectRelativeImportsFromAst(ast, imports);
+  return imports;
+}
 
 async function collectRawOnlyAssetLogicalPaths(input: {
   readonly candidateModuleFiles: readonly ExtensionSourceFile[];
@@ -197,17 +289,16 @@ async function collectRawOnlyAssetLogicalPaths(input: {
   const sources = await Promise.all(
     input.candidateModuleFiles.map(async (file) => ({
       file,
-      code: await readFile(file.absolutePath, "utf8"),
+      imports: await collectRelativeImports(file),
     })),
   );
   const rawTargets = new Set<string>();
-  for (const { file, code } of sources) {
-    for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
-      const specifier = match[1] ?? match[2];
-      if (!specifier || !specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+  for (const { file, imports } of sources) {
+    for (const specifier of imports) {
+      if (!specifier.asset) continue;
       const target = relative(
         input.sourceRoot,
-        resolve(dirname(file.absolutePath), specifier.slice(0, -4)),
+        resolve(dirname(file.absolutePath), specifier.path),
       ).replaceAll("\\", "/");
       if (candidateByLogicalPath.has(target)) rawTargets.add(target);
     }
@@ -218,14 +309,13 @@ async function collectRawOnlyAssetLogicalPaths(input: {
     input.declarationLogicalPath,
     ...collectManifestModuleLogicalPaths(input.manifest, input.sourceRoot),
   ]);
-  for (const { file, code } of sources) {
+  for (const { file, imports } of sources) {
     if (rawTargets.has(file.logicalPath)) continue;
-    for (const match of code.matchAll(STATIC_IMPORT_SPECIFIER_PATTERN)) {
-      const specifier = match[1] ?? match[2];
-      if (!specifier || specifier.endsWith("?raw") || !specifier.startsWith(".")) continue;
+    for (const specifier of imports) {
+      if (specifier.asset) continue;
       const target = relative(
         input.sourceRoot,
-        resolve(dirname(file.absolutePath), specifier),
+        resolve(dirname(file.absolutePath), specifier.path),
       ).replaceAll("\\", "/");
       if (candidateByLogicalPath.has(target)) protectedLogicalPaths.add(target);
     }

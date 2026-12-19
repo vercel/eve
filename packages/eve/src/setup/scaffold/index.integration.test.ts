@@ -249,7 +249,7 @@ describe("ensureChannel", () => {
     const patchedPackageJson = JSON.parse(
       await readFile(join(projectRoot, "package.json"), "utf8"),
     ) as { devDependencies: Record<string, string> };
-    expect(patchedPackageJson.devDependencies.typescript).toBe("6.0.3");
+    expect(patchedPackageJson.devDependencies.typescript).toBe("7.1.2");
     await expect(readFile(join(projectRoot, "app/page.tsx"), "utf8")).resolves.toContain(
       "AgentChat",
     );
@@ -996,7 +996,7 @@ describe("scaffoldExtensionProject", () => {
     });
     expect(packageJson.devDependencies?.eve).toBe("0.25.0");
     expect(packageJson.peerDependenciesMeta).toBeUndefined();
-    expect(packageJson.devDependencies?.typescript).toBe("7.0.2");
+    expect(packageJson.devDependencies?.typescript).toBe("7.1.2");
     expect(packageJson.dependencies?.ai).toBeUndefined();
     expect(packageJson.scripts?.dev).toBeUndefined();
 
@@ -1057,7 +1057,7 @@ describe("scaffoldBaseProject", () => {
         start: "eve start",
         typecheck: "tsc",
       },
-      devDependencies: { typescript: "7.0.2" },
+      devDependencies: { typescript: "7.1.2" },
       engines: { node: "26.x" },
     });
     expect(packageJson).toContain('"@types/node": "26.x"');

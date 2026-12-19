@@ -12,11 +12,13 @@
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 
 import { collectComments } from "./comment-policy.mjs";
+import { createParser } from "./guard-ast.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const MAIN_REPOSITORY = "https://github.com/vercel/eve.git";
@@ -25,23 +27,12 @@ const DOCS_RE = /^docs\/.*\.mdx?$/;
 const INCLUDE_DIRECTIVE_RE = /^\[[^\]]+\]\(\.\/_parts\/[^\s)]+\s+"eve:include"\)$/gm;
 const CHANGESET_RE = /^\.changeset\/(?!README\.md$)[^/]+\.md$/;
 
-const require = createRequire(import.meta.url);
-const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
-
-/** @param {string} path */
-function scriptKind(path) {
-  if (path.endsWith(".tsx")) return ts.ScriptKind.TSX;
-  if (path.endsWith(".jsx")) return ts.ScriptKind.JSX;
-  if (/\.[cm]?js$/.test(path)) return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
-}
-
 /**
  * The file's tokens with their exact text. Comments and whitespace are trivia,
  * not tokens, so two versions that differ only in comments have equal tokens,
  * while any change inside a string or template literal changes a token.
  *
- * @param {import("typescript").SourceFile} file
+ * @param {import("typescript/ast").SourceFile} file
  */
 function codeTokens(file) {
   const tokens = [];
@@ -51,10 +42,7 @@ function codeTokens(file) {
     const children = node.getChildren(file);
     if (children.length > 0) {
       for (const child of children) visit(child);
-    } else if (
-      node.kind !== ts.SyntaxKind.SyntaxList &&
-      node.kind !== ts.SyntaxKind.EndOfFileToken
-    ) {
+    } else if (node.kind !== ts.SyntaxKind.SyntaxList && node.kind !== ts.SyntaxKind.EndOfFile) {
       tokens.push(`${node.kind}:${node.getText(file)}`);
     }
   };
@@ -62,7 +50,7 @@ function codeTokens(file) {
   return tokens.join("\0");
 }
 
-/** @param {import("typescript").SourceFile} file */
+/** @param {import("typescript/ast").SourceFile} file */
 function jsDocLines(file) {
   return collectComments(file)
     .filter((comment) => comment.text.startsWith("/**") && !comment.text.startsWith("/**/"))
@@ -239,6 +227,8 @@ export function measureDocsGrowth(range) {
 
   const jsdoc = { added: 0, deleted: 0, files: new Map() };
   let changesCode = false;
+  using api = new API();
+  const parse = createParser(api);
   for (const path of new Set(paths)) {
     if (!path.startsWith("packages/") || /(^|\/)(README|CHANGELOG)\.md$/.test(path)) continue;
     if (!SOURCE_RE.test(path)) {
@@ -247,14 +237,8 @@ export function measureDocsGrowth(range) {
     }
     const before = readBase(path);
     const after = readTarget(path);
-    const beforeFile =
-      before === undefined
-        ? undefined
-        : ts.createSourceFile(path, before, ts.ScriptTarget.Latest, false, scriptKind(path));
-    const afterFile =
-      after === undefined
-        ? undefined
-        : ts.createSourceFile(path, after, ts.ScriptTarget.Latest, false, scriptKind(path));
+    const beforeFile = before === undefined ? undefined : parse(path, before);
+    const afterFile = after === undefined ? undefined : parse(path, after);
     if (
       beforeFile === undefined ||
       afterFile === undefined ||

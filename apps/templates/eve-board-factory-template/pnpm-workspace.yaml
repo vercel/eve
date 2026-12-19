@@ -5,6 +5,8 @@ virtualStoreType: project
 minimumReleaseAgeExclude:
   - eve
   - "@vercel/board@0.74.1"
+  - "typescript@7.1.2"
+  - "@typescript/*@7.1.2"
 
 overrides:
   "@mongodb-js/zstd:optional": "-"

@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import test, { after } from "node:test";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { collectComments } from "./comment-policy.mjs";
-import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
+import { createSourceFileCache, createTsProgram, declarationsOf } from "./guard-ast.mjs";
 import { checkRule93PackagingAndCiIntegrity } from "./guard-invariants.mjs";
 import {
   checkAdapterBoundary,
@@ -36,8 +38,11 @@ import {
   WORKFLOW_ENTRY_CALLERS,
 } from "./guard-syntax-rules.mjs";
 
+const api = new API();
+after(() => api.close());
+
 const makeFile = (posix, content) =>
-  createSourceFileCache().createFile(posix, `/repo/${posix}`, content);
+  createSourceFileCache(api).createFile(posix, `/repo/${posix}`, content);
 
 test("rule 13 detects parenthesized, unparenthesized, and multiline spread ternaries without false positives", () => {
   const state = { baseline: {}, current: new Map() };
@@ -377,7 +382,7 @@ if (cond) /a[/*]b/.test(url); // after-regex`,
   }
 });
 
-test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs (combined vs standalone parity)", () => {
+test("createTsProgram isolates NodeNext and Bundler programs in one API session (combined vs standalone parity)", () => {
   const dir = mkdtempSync(join(tmpdir(), "eve-guard-ast-parity-"));
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", type: "module" }));
@@ -390,27 +395,31 @@ test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs 
     );
 
     const resolveSharedGlobal = (program) => {
-      const checker = program.getTypeChecker();
+      const { checker } = program.getProject();
       const entrySf = program.getSourceFile(entryPath);
       const moduleSym = checker.getSymbolAtLocation(entrySf);
       const apiSym = checker.getExportsOfModule(moduleSym).find((s) => s.name === "PublicApi");
-      const apiDecl = apiSym.declarations[0];
+      const [apiDecl] = declarationsOf(apiSym);
       const prop = apiDecl.members[0];
       const typeNode = prop.type;
       const refSym = checker.getSymbolAtLocation(typeNode.typeName);
       return {
-        resolvedToGlobal:
-          refSym?.declarations?.some((d) => d.getSourceFile().fileName === globalPath) ?? false,
+        resolvedToGlobal: declarationsOf(refSym).some(
+          (d) => d.getSourceFile().fileName === globalPath,
+        ),
         isExternalModule: ts.isExternalModule(program.getSourceFile(globalPath)),
       };
     };
 
-    const standalone = createTsProgram([entryPath], { bundler: true });
-    const standaloneResult = resolveSharedGlobal(standalone);
+    const standaloneResult = (() => {
+      using standaloneApi = new API();
+      using standalone = createTsProgram(standaloneApi, [entryPath], { bundler: true });
+      return resolveSharedGlobal(standalone);
+    })();
 
-    const sharedCache = createSourceFileCache();
-    createTsProgram([entryPath, globalPath], { sourceFileCache: sharedCache, bundler: false });
-    const combined = createTsProgram([entryPath], { sourceFileCache: sharedCache, bundler: true });
+    using nodeNext = createTsProgram(api, [entryPath, globalPath]);
+    using combined = createTsProgram(api, [entryPath], { bundler: true });
+    assert.equal(nodeNext.getSourceFile(globalPath)?.fileName, globalPath);
     const combinedResult = resolveSharedGlobal(combined);
 
     assert.equal(standaloneResult.resolvedToGlobal, true);
