@@ -10,8 +10,8 @@ import type {
   DurableToolOutcome,
 } from "#hosts/fenced/durable-tools.js";
 import type { ContinuationSteerPolicy } from "#kernel/continuation.js";
-import type { JsonValue } from "#shared/json.js";
-import type { Route } from "#shared/step-catalog.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { Route, StepCatalog } from "#shared/step-catalog.js";
 
 export interface DurableBatchCallRecord {
   readonly callId: string;
@@ -35,8 +35,34 @@ export interface DurableCancelProjection {
   readonly output: JsonValue;
 }
 
+export interface DurableToolAdmission {
+  readonly checkEntry?: (
+    catalog: StepCatalog,
+    name: string,
+    input: unknown,
+  ) =>
+    | {
+        readonly entry: HarnessToolDefinition;
+        readonly input: unknown;
+        readonly isAgent?: boolean;
+        readonly outputSchema?: JsonObject;
+      }
+    | { readonly code?: string; readonly issue: string };
+  readonly formatInputIssue?: (
+    catalog: StepCatalog,
+    entry: HarnessToolDefinition,
+    message: string,
+  ) => string;
+  readonly resolveOutputSchema?: (
+    catalog: StepCatalog,
+    name: string,
+    entry: HarnessToolDefinition | undefined,
+    value: JsonValue,
+  ) => Promise<HarnessToolDefinition["outputSchema"]>;
+}
+
 export interface FullDurableSpec {
-  readonly admission: "default" | "program";
+  readonly admission?: DurableToolAdmission;
   readonly onCancel?: (view: DurableCancelView) => DurableCancelProjection;
   readonly program?: WorkflowProgramOptions & { readonly tools: true };
   readonly run: DurableToolBody<any>;
@@ -81,6 +107,7 @@ export interface RegisteredToolEntry {
   readonly registration: ToolRegistration;
 }
 
+export const FRAMEWORK_TOOL: unique symbol = /*#__PURE__*/ Symbol.for("eve.framework-tool");
 export const TOOL_REGISTRATION: unique symbol = /*#__PURE__*/ Symbol.for("eve:tool-registration");
 
 export const registrationOf = (value: object): ToolRegistration | undefined =>

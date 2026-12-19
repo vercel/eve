@@ -12,6 +12,7 @@ import { startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.j
 import type { HarnessToolLookup } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import { estimateBase64ByteLength } from "#shared/bytes.js";
 import { definedFields } from "#shared/objects.js";
 import type { ToolModelOutput, ToolModelOutputPart } from "#tools/model-output.js";
 
@@ -61,11 +62,10 @@ const inlineDataOf = (p: Part) => {
     : undefined;
 };
 
-const decodedBytes = (data: string): number => {
+const decodedBytes = (data: string) => {
   const i = data.startsWith("data:") ? data.indexOf(",") : -1;
   if (i >= 0 && !data.slice(5, i).endsWith(";base64")) return data.length - i - 1;
-  const s = (i >= 0 ? data.slice(i + 1) : data).replace(/\s+/g, "");
-  return Math.max(0, ((s.length * 3) >> 2) - (s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0));
+  return estimateBase64ByteLength(i >= 0 ? data.slice(i + 1) : data);
 };
 
 function toContentView(value: readonly Part[]): ToolModelOutput {
@@ -178,7 +178,7 @@ export async function projectAndFinalizeToolOutput(
   );
   const stagedPart = stagedMsg?.role === "tool" ? stagedMsg.content[0] : undefined;
   const base = stagedPart?.type === "tool-result" ? stagedPart.output : current;
-  if (base.type !== "content" || !base.value.some(inlineDataOf)) return base;
+  if (base.type !== "content") return base;
   let total = 0;
   let changed = false;
   const next = base.value.map((part): Part => {

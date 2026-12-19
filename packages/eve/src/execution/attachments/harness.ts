@@ -1,4 +1,3 @@
-import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import {
   defineInternalHarness,
   type AttachmentRenderDecision,
@@ -6,9 +5,10 @@ import {
   type Harness,
 } from "#shared/harness-definition.js";
 
-function renderDefaultAttachment(file: AttachmentView): AttachmentRenderDecision {
+export function renderDefaultAttachment(file: AttachmentView): AttachmentRenderDecision {
+  const name = file.storage === "sandbox" ? file.path : (file.filename ?? "file");
+  const label = `Attached file ${name} (${file.mediaType})`;
   if (file.storage === "sandbox") {
-    const label = `Attached file ${file.path} (${file.mediaType})`;
     return file.canInline
       ? {
           fallback: `FileNotFound: Current snapshot may be newer and does not contain ${file.path}.`,
@@ -17,8 +17,10 @@ function renderDefaultAttachment(file: AttachmentView): AttachmentRenderDecision
         }
       : { kind: "note", text: label };
   }
-  const fallback = `Attachment ${file.filename ?? "file"} (${file.mediaType}) could not be loaded from storage.`;
-  return { fallback, kind: "inline" };
+  return {
+    fallback: `Attachment ${name} (${file.mediaType}) could not be loaded from storage.`,
+    kind: "inline",
+  };
 }
 
 export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineInternalHarness({
@@ -35,8 +37,3 @@ export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineInternalHa
     return req;
   },
 });
-
-export const sandboxAttachmentsLayer: HarnessLayer = /*#__PURE__*/ {
-  ...stackOf([{ harness: sandboxAttachmentsHarness, label: "eve.attachments" }]).layers[0]!,
-  id: "eve.attachments",
-};

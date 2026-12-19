@@ -38,6 +38,10 @@ import {
 import type { SandboxSession } from "#definitions/authoring/sandbox.js";
 import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import type { SandboxAccess } from "#sandbox/state.js";
+import {
+  MAX_INLINE_HISTORY_FILE_BYTES,
+  MAX_INLINE_HISTORY_RESULT_BYTES,
+} from "#execution/tool-port/project-tool-output.js";
 import type { AttachmentView, RenderAttachment } from "#shared/harness-definition.js";
 
 const ATTACHMENTS_ROOT = ".eve/attachments";
@@ -144,9 +148,6 @@ async function createContentStager(
     );
 }
 
-const MAX_INLINE_FILE_BYTES = 3 * 1024 * 1024;
-const MAX_INLINE_RESULT_BYTES = 10 * 1024 * 1024;
-
 export async function stageToolResultMedia<T extends ModelMessage>(
   messages: readonly T[],
   ctx: ContextAccessor,
@@ -182,25 +183,17 @@ export async function stageToolResultMedia<T extends ModelMessage>(
 export async function hydrateSandboxAttachments(
   input: readonly ModelMessage[],
   ctx: ContextAccessor,
-  render?: RenderAttachment,
+  render: RenderAttachment,
 ): Promise<ModelMessage[]> {
   const messages = replaceUnresolvedFileParts(input);
-  const needsPass =
-    render !== undefined
-      ? messagesContainHydratableAttachment(messages)
-      : messagesContainSandboxRef(messages);
-  if (!needsPass) {
+  if (!messagesContainHydratableAttachment(messages)) {
     return messages;
   }
 
   const read = sandboxRefReader(ctx.get(SandboxKey), ctx.get(SessionIdKey));
   return Promise.all(
     messages.map(async (message) => {
-      const hasMatch =
-        render !== undefined
-          ? messageContainsHydratableAttachment(message)
-          : messageContainsSandboxRef(message);
-      if (!hasMatch) {
+      if (!messageContainsHydratableAttachment(message)) {
         return message;
       }
       const content = await hydrateMessageContent(message.content, read, render);
@@ -287,15 +280,6 @@ function hasFileParts(content: Exclude<UserContent, string>): boolean {
   return false;
 }
 
-function messagesContainSandboxRef(messages: readonly ModelMessage[]): boolean {
-  for (const message of messages) {
-    if (messageContainsSandboxRef(message)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function messagesContainHydratableAttachment(messages: readonly ModelMessage[]): boolean {
   for (const message of messages) {
     if (messageContainsHydratableAttachment(message)) {
@@ -330,22 +314,6 @@ function messageContainsHydratableAttachment(message: ModelMessage): boolean {
         (item) => isToolOutputRefFile(item) || isInlineToolOutputFile(item),
       )
     ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function messageContainsSandboxRef(message: ModelMessage): boolean {
-  const content = message.content;
-  if (!Array.isArray(content)) {
-    return false;
-  }
-  for (const part of content) {
-    if (isSandboxRefFilePart(part)) {
-      return true;
-    }
-    if (part.type === "tool-result" && contentOutputParts(part.output).some(isToolOutputRefFile)) {
       return true;
     }
   }
@@ -421,8 +389,8 @@ async function stageToolOutputFiles(
     if (
       mode === "inline" &&
       data.kind === "bytes" &&
-      data.bytes.byteLength <= MAX_INLINE_FILE_BYTES &&
-      cumulativeInlineBytes + data.bytes.byteLength <= MAX_INLINE_RESULT_BYTES
+      data.bytes.byteLength <= MAX_INLINE_HISTORY_FILE_BYTES &&
+      cumulativeInlineBytes + data.bytes.byteLength <= MAX_INLINE_HISTORY_RESULT_BYTES
     ) {
       cumulativeInlineBytes += data.bytes.byteLength;
       value.push(part);
@@ -507,7 +475,7 @@ function inlineAttachmentView(
 async function hydrateMessageContent(
   content: unknown,
   read: SandboxRefReader,
-  render?: RenderAttachment,
+  render: RenderAttachment,
 ): Promise<unknown> {
   if (!Array.isArray(content)) {
     return content;
@@ -516,34 +484,24 @@ async function hydrateMessageContent(
     content.map(async (part): Promise<unknown[]> => {
       if (isSandboxRefFilePart(part)) {
         const ref = decodeSandboxRef(part.data as URL);
-        if (render !== undefined) {
-          const view = sandboxAttachmentView(ref, "user", part.filename);
-          const decision = render(view);
-          if (decision.kind === "note") {
-            return [{ text: decision.text, type: "text" }];
-          }
-          if (!view.canInline) {
-            return [{ text: decision.fallback, type: "text" }];
-          }
-          const bytes = await read(ref);
-          if (bytes === null) {
-            return [{ text: decision.fallback, type: "text" }];
-          }
-          const filePart = { ...part, data: bytes, mediaType: ref.mediaType };
-          return decision.label !== undefined
-            ? [{ text: decision.label, type: "text" }, filePart]
-            : [filePart];
+        const view = sandboxAttachmentView(ref, "user", part.filename);
+        const decision = render(view);
+        if (decision.kind === "note") {
+          return [{ text: decision.text, type: "text" }];
         }
-        const label = renderSandboxRefAsTextPart(ref);
-        if (!inlinesSandboxRefAsBytes(ref)) {
-          return [label];
+        if (!view.canInline) {
+          return [{ text: decision.fallback, type: "text" }];
         }
         const bytes = await read(ref);
-        return bytes === null
-          ? [renderMissingSandboxRef(ref)]
-          : [label, { ...part, data: bytes, mediaType: ref.mediaType }];
+        if (bytes === null) {
+          return [{ text: decision.fallback, type: "text" }];
+        }
+        const filePart = { ...part, data: bytes, mediaType: ref.mediaType };
+        return decision.label !== undefined
+          ? [{ text: decision.label, type: "text" }, filePart]
+          : [filePart];
       }
-      if (render !== undefined && isInlineUserFilePart(part)) {
+      if (isInlineUserFilePart(part)) {
         const data = readFileData(part.data);
         if (data.kind === "bytes") {
           const decision = render(
@@ -577,53 +535,39 @@ async function hydrateMessageContent(
 async function hydrateToolOutput(
   output: ToolResultOutput,
   read: SandboxRefReader,
-  render?: RenderAttachment,
+  render: RenderAttachment,
 ): Promise<ToolResultOutput> {
   if (output.type !== "content") {
     return output;
   }
-  const hasTarget =
-    render !== undefined
-      ? output.value.some((item) => isToolOutputRefFile(item) || isInlineToolOutputFile(item))
-      : output.value.some(isToolOutputRefFile);
-  if (!hasTarget) {
+  if (!output.value.some((item) => isToolOutputRefFile(item) || isInlineToolOutputFile(item))) {
     return output;
   }
   const value = await Promise.all(
     output.value.map(async (part): Promise<ToolOutputContentPart[]> => {
       if (isToolOutputRefFile(part) && part.data.type === "url") {
         const ref = decodeSandboxRef(part.data.url);
-        if (render !== undefined) {
-          const view = sandboxAttachmentView(ref, "tool", part.filename);
-          const decision = render(view);
-          if (decision.kind === "note") {
-            return [{ text: decision.text, type: "text" }];
-          }
-          if (!view.canInline) {
-            return [{ text: decision.fallback, type: "text" }];
-          }
-          const bytes = await read(ref);
-          if (bytes === null) {
-            return [{ text: decision.fallback, type: "text" }];
-          }
-          const hydratedPart: ToolOutputContentPart = {
-            ...part,
-            data: { data: Buffer.from(bytes).toString("base64"), type: "data" },
-          };
-          return decision.label !== undefined
-            ? [{ text: decision.label, type: "text" }, hydratedPart]
-            : [hydratedPart];
+        const view = sandboxAttachmentView(ref, "tool", part.filename);
+        const decision = render(view);
+        if (decision.kind === "note") {
+          return [{ text: decision.text, type: "text" }];
         }
-        const label = renderSandboxRefAsTextPart(ref);
-        if (!inlinesSandboxRefAsBytes(ref)) return [label];
+        if (!view.canInline) {
+          return [{ text: decision.fallback, type: "text" }];
+        }
         const bytes = await read(ref);
-        if (bytes === null) return [renderMissingSandboxRef(ref)];
-        return [
-          label,
-          { ...part, data: { data: Buffer.from(bytes).toString("base64"), type: "data" } },
-        ];
+        if (bytes === null) {
+          return [{ text: decision.fallback, type: "text" }];
+        }
+        const hydratedPart: ToolOutputContentPart = {
+          ...part,
+          data: { data: Buffer.from(bytes).toString("base64"), type: "data" },
+        };
+        return decision.label !== undefined
+          ? [{ text: decision.label, type: "text" }, hydratedPart]
+          : [hydratedPart];
       }
-      if (render !== undefined && isInlineToolOutputFile(part)) {
+      if (isInlineToolOutputFile(part)) {
         const rec = part as {
           readonly data: { readonly data: string; readonly type: "data" } | string;
           readonly filename?: string;
@@ -677,17 +621,6 @@ async function readSandboxRefBytes(
     return null;
   }
   return bytes;
-}
-
-function renderMissingSandboxRef(ref: SandboxRef): TextPart {
-  return {
-    text: `FileNotFound: Current snapshot may be newer and does not contain ${ref.path}.`,
-    type: "text",
-  };
-}
-
-function renderSandboxRefAsTextPart(ref: SandboxRef): TextPart {
-  return { text: `Attached file ${ref.path} (${ref.mediaType})`, type: "text" };
 }
 
 async function stageFilePart(

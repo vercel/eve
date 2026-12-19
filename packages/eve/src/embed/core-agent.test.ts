@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { toolCatalogHarness } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness } from "#compiler/stack/catalog.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { hasStage } from "#definitions/harness/stack.js";
@@ -279,7 +279,7 @@ describe("createCoreAgent", () => {
     const approvalLayer = { id: "inline-agent-approval", label: "approval" };
     const optedInCatalog = createCoreAgent({
       defaultTools: false,
-      harness: toolCatalogHarness(),
+      harness: buildDirectoryHarness(),
       model: createScriptedModel(["ok"]).model,
       preLayers: [approvalLayer],
     });
@@ -716,7 +716,7 @@ describe("structuredOutputHarness", () => {
     const denySession = createCoreSession({
       agent: {
         approval: () => ({ reason: "blocked by policy", type: "denied" }),
-        harness: toolCatalogHarness(),
+        harness: buildDirectoryHarness(),
         model: denyModel.model,
         name: "catalog-deny",
         tools,
@@ -736,7 +736,7 @@ describe("structuredOutputHarness", () => {
     const askSession = createCoreSession({
       agent: {
         approval: () => "user-approval",
-        harness: toolCatalogHarness(),
+        harness: buildDirectoryHarness(),
         model: askModel.model,
         name: "catalog-ask",
         tools,

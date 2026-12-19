@@ -160,9 +160,8 @@
     },
     "tool-catalog.offered": {
       "connections": true,
+      "kinds": [],
       "search": true,
-      "skills": false,
-      "subscriptions": false,
       "tools": true
     }
   },

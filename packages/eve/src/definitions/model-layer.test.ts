@@ -16,11 +16,7 @@ import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { forgetSessionLive } from "./cached-slot.js";
-import {
-  compactionModelLayer,
-  parentModelLayer,
-  parentModelLayerFor,
-} from "#compiler/stack/compiled-stack.js";
+import { compactionModelLayer, parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
@@ -72,7 +68,7 @@ describe("the model a session runs", () => {
         {
           activeStages: 0,
           layers: [
-            parentModelLayer,
+            parentModelLayerFor(),
             { id: "model:agent", label: "agent#model", resolveModel: () => agentDynamic },
           ],
           naked: false,
@@ -172,7 +168,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     const choice = await chooseModel(
-      { activeStages: 0, layers: [parentModelLayer], naked: false },
+      { activeStages: 0, layers: [parentModelLayerFor()], naked: false },
       ctx,
       {
         container: ctx,
@@ -232,7 +228,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     const choice = await chooseModel(
-      { activeStages: 0, layers: [parentModelLayer], naked: false },
+      { activeStages: 0, layers: [parentModelLayerFor()], naked: false },
       ctx,
       {
         container: ctx,
@@ -277,7 +273,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     await expect(
-      chooseModel({ activeStages: 0, layers: [parentModelLayer], naked: false }, removedCtx, {
+      chooseModel({ activeStages: 0, layers: [parentModelLayerFor()], naked: false }, removedCtx, {
         container: removedCtx,
         mode: "evaluate",
         where: {},
@@ -349,7 +345,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
       {
         activeStages: 0,
         layers: [
-          parentModelLayer,
+          parentModelLayerFor(),
           {
             id: "eve.model",
             label: "agent.ts#model",
@@ -400,7 +396,7 @@ describe("chooseModel with purpose: compaction", () => {
     const stack = {
       activeStages: userHarness.activeStages,
       layers: [
-        parentModelLayer,
+        parentModelLayerFor(),
         ...userHarness.layers,
         compactionModelLayer({ id: "anthropic/claude-haiku-4.5" })!,
         {

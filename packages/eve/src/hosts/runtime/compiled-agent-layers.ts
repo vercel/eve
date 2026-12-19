@@ -1,7 +1,7 @@
 import { strictestApproval } from "#approval/agent.js";
 import { resolveApprovalPolicy, type Approval, type ApprovalPolicy } from "#approval/definition.js";
 import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#approval/steered-marker.js";
-import { planToCoreAgentLayers } from "#compiler/stack/agent-plan.js";
+import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
 import { agentPlanOf } from "#compiler/stack/compiled-agent.js";
 import { staticToolsLayerFor } from "#compiler/stack/tools.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
@@ -15,41 +15,14 @@ import {
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import type { KernelConfig } from "#harness/types.js";
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import { createAgentNodeBundle, type AgentGraph, type AgentNodeBundle } from "#runtime/graph.js";
-import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
+import { createAgentNodeBundle, type AgentGraph } from "#runtime/graph.js";
+import { definedFields } from "#shared/objects.js";
+
 import type { RuntimeStepLifecycle } from "./step-lifecycle.js";
 
 export interface ToCompiledCoreAgentOptions {
   readonly nodeId?: string;
   readonly resolveModel?: KernelConfig["resolveModel"];
-}
-
-function resolveCompiledSessionUsage(
-  bundle: Pick<AgentNodeBundle, "graph" | "resolvedAgent">,
-): SessionUsageLimitSetting | false | undefined {
-  return (
-    bundle.resolvedAgent.config?.limits?.sessionUsage ??
-    bundle.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.limits?.sessionUsage
-  );
-}
-
-function compiledConnectionsOf(bundle: AgentNodeBundle) {
-  const node = (bundle.node ?? bundle.graph.root).agent;
-  if (node === undefined) return undefined;
-  const hasDynamic = node.definitions.some(({ kind }) => kind === "connection");
-  return node.connections.length === 0 && !hasDynamic ? undefined : node.connections;
-}
-
-function compiledStaticToolsOf(bundle: AgentNodeBundle) {
-  const node = bundle.node ?? bundle.graph.root;
-  const subagentToolNames = new Set(bundle.subagentRegistry.preparedTools.map((tool) => tool.name));
-  return new Map(
-    [...createNodeHarnessTools({ node })].filter(([name, definition]) => {
-      if (subagentToolNames.has(name)) return false;
-      const handling = definition.behavior?.handling;
-      return !(handling?.kind === "dispatch" && handling.target.kind === "self-agent-call");
-    }),
-  );
 }
 
 function subagentTargetOf(
@@ -107,25 +80,20 @@ async function lowerCompiledNode(
   description?: string,
 ): Promise<CoreAgentInput | CoreSubagentDefinition> {
   const bundle = createAgentNodeBundle(graph, options.nodeId);
-  const agent = bundle.resolvedAgent;
-  const label = agent.config?.name ?? bundle.turnAgent.id;
+  const config = bundle.resolvedAgent.config;
+  const label = config?.name ?? bundle.turnAgent.id;
 
-  if (bundle.subagentRegistry.dynamicResolvers.length > 0) {
-    const names = bundle.subagentRegistry.dynamicResolvers
-      .map((resolver) => `"${resolver.name}"`)
-      .join(", ");
+  if (bundle.subagentRegistry.dynamicResolvers.length) {
+    const names = bundle.subagentRegistry.dynamicResolvers.map((r) => `"${r.name}"`).join(", ");
     throw new Error(
-      `Compiled agent "${label}" uses dynamic subagents (${names}), which are not supported by createRuntime().`,
+      `Compiled agent "${label}" uses dynamic subagents (${names}), which is not supported by createRuntime().`,
     );
   }
 
+  const subagentToolNames = new Set(bundle.subagentRegistry.preparedTools.map((t) => t.name));
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];
-  const visibleSubagentNames = new Set(
-    bundle.subagentRegistry.preparedTools.map((tool) => tool.name),
-  );
-  for (const [subName, registered] of bundle.subagentRegistry.subagentsByName.entries()) {
-    const def = registered.definition;
-    if (def.tool === false || !visibleSubagentNames.has(subName)) continue;
+  for (const [subName, { definition: def }] of bundle.subagentRegistry.subagentsByName) {
+    if (def.tool === false || !subagentToolNames.has(subName)) continue;
     if (def.kind === "remote") {
       throw new Error(
         `Compiled agent "${label}" uses remote subagent "${subName}", which is not supported by createRuntime().`,
@@ -136,17 +104,26 @@ async function lowerCompiledNode(
         `Compiled subagent "${subName}" uses tool: "deferred", which is not supported by createRuntime().`,
       );
     }
-    const lowered = (await lowerCompiledNode(
-      graph,
-      lifecycle,
-      { ...options, nodeId: def.nodeId },
-      def.description,
-    )) as CoreSubagentDefinition;
-    subagentEntries.push([subName, lowered]);
+    subagentEntries.push([
+      subName,
+      (await lowerCompiledNode(
+        graph,
+        lifecycle,
+        { ...options, nodeId: def.nodeId },
+        def.description,
+      )) as CoreSubagentDefinition,
+    ]);
   }
 
+  const node = bundle.node ?? bundle.graph.root;
+  const staticTools = new Map(
+    [...createNodeHarnessTools({ node })].filter(([name, def]) => {
+      if (subagentToolNames.has(name)) return false;
+      const h = def.behavior?.handling;
+      return !(h?.kind === "dispatch" && h.target.kind === "self-agent-call");
+    }),
+  );
   const basePlan = await agentPlanOf(bundle);
-  const staticTools = compiledStaticToolsOf(bundle);
   const agentApproval =
     basePlan.agentApproval !== undefined && subagentEntries.length > 0
       ? wrapCompiledSubagentApproval(
@@ -154,61 +131,56 @@ async function lowerCompiledNode(
           new Set(subagentEntries.map(([name]) => name)),
         )
       : basePlan.agentApproval;
-  const { harness, postLayers, preLayers } = planToCoreAgentLayers({
+  const { harness, postLayers, preLayers } = assembleAgentPlanLayers({
     ...basePlan,
     ...(agentApproval !== undefined && { agentApproval }),
     subagents: [],
     tools: {
       ...basePlan.tools,
-      staticLayer:
-        staticTools.size > 0
-          ? { ...staticToolsLayerFor(staticTools), id: "eve.compiled-tools" }
-          : undefined,
+      staticLayer: staticTools.size
+        ? { ...staticToolsLayerFor(staticTools), id: "eve.compiled-tools" }
+        : undefined,
     },
   });
 
   const resolvedNodeId = bundle.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
-  const sessionTimeoutMs = agent.config?.limits?.sessionTimeoutMs;
-  const sessionUsage = resolveCompiledSessionUsage(bundle);
-  const hasLimits = sessionTimeoutMs !== undefined || sessionUsage !== undefined;
-  const compactionModel = bundle.turnAgent.compactionModel;
-  const compactionThreshold = agent.config?.compaction?.thresholdPercent;
-  const hasCompaction = compactionModel !== undefined || compactionThreshold !== undefined;
+  const limits = definedFields({
+    sessionTimeoutMs: config?.limits?.sessionTimeoutMs,
+    sessionUsage:
+      config?.limits?.sessionUsage ??
+      graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.limits?.sessionUsage,
+  });
+  const compaction = definedFields({
+    model: bundle.turnAgent.compactionModel,
+    threshold: config?.compaction?.thresholdPercent,
+  });
+  const nodeAgent = node.agent;
+  const connections =
+    nodeAgent &&
+    (nodeAgent.connections.length > 0 || nodeAgent.definitions.some((d) => d.kind === "connection"))
+      ? nodeAgent.connections
+      : undefined;
 
-  const hasConnections = compiledConnectionsOf(bundle) !== undefined;
-  const stepLifecycle =
-    lifecycle === undefined
-      ? undefined
-      : lifecycle.bindNode({
-          agentId: bundle.turnAgent.id,
-          ...(agent.config?.name !== undefined && { agentName: agent.config.name }),
-          catalogScopeId: `${bundle.turnAgent.id}:${graph.id}`,
-          ...(hasConnections && { connections: () => compiledConnectionsOf(bundle) }),
-          ...(bundle.turnAgent.model?.id !== undefined && {
-            defaultModelId: bundle.turnAgent.model.id,
-          }),
-          nodeId: resolvedNodeId,
-          sandbox: async () => ({
-            registry: (bundle.node ?? bundle.graph.root).sandboxRegistry,
-            template: {
-              appRoot: graph.appRoot,
-              compiledArtifactsSource: bundle.compiledArtifactsSource,
-              ...(graph.prepareSandboxes !== undefined && {
-                prepareSandboxes: graph.prepareSandboxes,
-              }),
-              ...(graph.sandboxPreparedArtifacts !== undefined && {
-                preparedArtifacts: graph.sandboxPreparedArtifacts,
-              }),
-            },
-          }),
-        });
+  const stepLifecycle = lifecycle?.bindNode(
+    definedFields({
+      agentId: bundle.turnAgent.id,
+      agentName: config?.name,
+      catalogScopeId: `${bundle.turnAgent.id}:${graph.id}`,
+      connections: connections ? () => connections : undefined,
+      defaultModelId: bundle.turnAgent.model?.id,
+      nodeId: resolvedNodeId,
+      sandbox: async () => ({
+        registry: node.sandboxRegistry,
+        template: definedFields({
+          appRoot: graph.appRoot,
+          compiledArtifactsSource: bundle.compiledArtifactsSource,
+          prepareSandboxes: graph.prepareSandboxes,
+          preparedArtifacts: graph.sandboxPreparedArtifacts,
+        }),
+      }),
+    }),
+  );
 
-  const baseResolveModel: KernelConfig["resolveModel"] =
-    options.resolveModel ??
-    ((reference) =>
-      resolveRuntimeModelReference(reference, { graph: bundle.graph, nodeId: bundle.nodeId }));
-
-  const node = bundle.node ?? bundle.graph.root;
   const filteredDisabled = (node.disabledToolNames ?? []).filter(
     (name) => !(name === "agent" && subagentEntries.length > 0),
   );
@@ -233,43 +205,34 @@ async function lowerCompiledNode(
         ]
       : [...preLayers];
 
-  const coreInput: CoreAgentInput = {
-    ...(hasCompaction && {
-      compaction: {
-        ...(compactionModel !== undefined && { model: compactionModel }),
-        ...(compactionThreshold !== undefined && { threshold: compactionThreshold }),
-      },
-    }),
-    ...(agent.config?.defaultTools !== undefined && { defaultTools: agent.config.defaultTools }),
-    ...(agent.config?.experimental?.eagerToolExecution === true && { eagerToolExecution: true }),
+  const coreInput = definedFields<CoreAgentInput>({
+    compaction: Object.keys(compaction).length ? compaction : undefined,
+    defaultTools: config?.defaultTools,
+    eagerToolExecution: config?.experimental?.eagerToolExecution === true ? true : undefined,
     harness,
     id: bundle.turnAgent.id,
-    ...(hasLimits && {
-      limits: {
-        ...(sessionTimeoutMs !== undefined && { sessionTimeoutMs }),
-        ...(sessionUsage !== undefined && { sessionUsage }),
-      },
-    }),
-    ...(agent.config?.name !== undefined && { name: agent.config.name }),
+    limits: Object.keys(limits).length ? limits : undefined,
+    name: config?.name,
     nodeId: resolvedNodeId,
-    ...(postLayers.length > 0 && { postLayers }),
-    ...(effectivePreLayers.length > 0 && { preLayers: effectivePreLayers }),
-    ...(bundle.turnAgent.reasoning !== undefined && { reasoning: bundle.turnAgent.reasoning }),
-    resolveModel: baseResolveModel,
-    ...(subagentEntries.length > 0 && { subagents: Object.fromEntries(subagentEntries) }),
-  };
+    postLayers: postLayers.length ? postLayers : undefined,
+    preLayers: effectivePreLayers.length ? effectivePreLayers : undefined,
+    reasoning: bundle.turnAgent.reasoning,
+    resolveModel:
+      options.resolveModel ??
+      ((ref) => resolveRuntimeModelReference(ref, { graph: bundle.graph, nodeId: bundle.nodeId })),
+    subagents: subagentEntries.length ? Object.fromEntries(subagentEntries) : undefined,
+  });
 
-  const result =
+  return bindCoreAgentStepLifecycle(
     description === undefined
       ? coreInput
-      : ({ ...coreInput, description } as CoreSubagentDefinition);
-  return bindCoreAgentStepLifecycle(result, stepLifecycle);
+      : ({ ...coreInput, description } as CoreSubagentDefinition),
+    stepLifecycle,
+  );
 }
 
-export async function toCompiledCoreAgentInput(
+export const toCompiledCoreAgentInput = (
   graph: AgentGraph,
   lifecycle?: RuntimeStepLifecycle,
   options: ToCompiledCoreAgentOptions = {},
-): Promise<CoreAgentInput> {
-  return await lowerCompiledNode(graph, lifecycle, options);
-}
+): Promise<CoreAgentInput> => lowerCompiledNode(graph, lifecycle, options);

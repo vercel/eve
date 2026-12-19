@@ -7,10 +7,15 @@ import type { ContextReader } from "#context/key.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
-import { programOf, registrationOf, TOOL_REGISTRATION } from "#execution/core/tool-registration.js";
+import {
+  FRAMEWORK_TOOL,
+  programOf,
+  registrationOf,
+  TOOL_REGISTRATION,
+} from "#execution/core/tool-registration.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { appliedSession, currentView } from "#harness/session-machine/current.js";
+import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import { appliedSession, currentView, enteredView } from "#harness/session-machine/current.js";
 import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import { validateCustomDataPayload } from "#protocol/session-events/custom-data.js";
@@ -20,7 +25,6 @@ import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import { eveModelMessageText } from "#shared/eve-message.js";
 import type { JsonObject } from "#shared/json.js";
-import { CATALOG_BOUND_TOOL } from "#shared/step-catalog.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import {
   isBrandedTool,
@@ -45,6 +49,8 @@ import type { Section, ToolEntry, ToolTable } from "./stack.js";
 const REPLY_TOOL_DESCRIPTION =
   "Reply with your final answer in the required structure by calling this tool. Call it when you are done, as your final step; do not answer in prose.";
 
+const activeStore = () => contextStorage.getStore();
+
 export function structuredReplyTool(
   schema: JsonObject,
   options?: {
@@ -59,7 +65,7 @@ export function structuredReplyTool(
     description: REPLY_TOOL_DESCRIPTION,
     endsTurn: true as const,
     execute: async (value: unknown) => {
-      const ctx = contextStorage.getStore();
+      const ctx = activeStore();
       const session = options?.session ?? (ctx && appliedSession<HarnessSession>(ctx));
       const port = options?.backgroundTasks ?? hostOf(ctx).host?.backgroundTasks;
       const working = session?.state && port?.workingTaskIds(session as HarnessSession);
@@ -90,6 +96,25 @@ export type HarnessWhere = {
   readonly tools?: Readonly<Record<string, HarnessTool>>;
   readonly view?: SessionView;
 };
+
+export function tasksSnapshotOf(
+  container: ContextReader | undefined = activeStore(),
+  options?: {
+    readonly backgroundTasks?: BackgroundTasksPort;
+    readonly finalReplyOnly?: boolean;
+    readonly session?: Pick<HarnessSession, "state">;
+    readonly view?: SessionView;
+  },
+): HarnessTasksSnapshot | undefined {
+  if (container === undefined) return undefined;
+  const session = options?.session ?? appliedSession<HarnessSession>(container);
+  if (session === undefined) return undefined;
+  return (options?.backgroundTasks ?? hostOf(container).host?.backgroundTasks)?.snapshot?.(
+    session,
+    options?.view ?? enteredView(container),
+    { finalReplyOnly: options?.finalReplyOnly },
+  );
+}
 
 export function harnessObserverContext(
   container: ContextReader,
@@ -127,17 +152,14 @@ export function harnessObserverContext(
         : (frame.turn?.input ?? [])
             .flatMap((p) => (p.kind === "text" ? [p.text ?? ""] : []))
             .join("\n");
-  const session = where.session ?? appliedSession<HarnessSession>(container);
   const tasks =
     where.tasks ??
-    (session &&
-      (where.backgroundTasks ?? hostOf(container).host?.backgroundTasks)?.snapshot?.(
-        session,
-        view,
-        {
-          finalReplyOnly: where.finalReplyOnly,
-        },
-      ));
+    tasksSnapshotOf(container, {
+      backgroundTasks: where.backgroundTasks,
+      finalReplyOnly: where.finalReplyOnly,
+      session: where.session,
+      view,
+    });
   return {
     ...frame,
     history,
@@ -155,19 +177,30 @@ export function harnessContext(container: ContextReader, where: HarnessWhere): H
   };
 }
 
+function definitionStartsTasks(definition: HarnessToolDefinition): boolean {
+  if (definition.promotesToTask === true) return true;
+  const handling = definition.behavior?.handling;
+  if (handling?.kind !== "dispatch") return false;
+  return handling.target.kind !== "workflow-tool-call" || handling.target.entryPoint !== "execute";
+}
+
 export function toPublicTool(name: string, { definition, source }: ToolEntry): HarnessTool {
   const src = source ?? definition.source;
   return {
     description: definition.description,
     name,
     ...(src !== undefined && { source: src }),
+    ...(definitionStartsTasks(definition) && { startsTasks: true }),
     visibility: definition.deferred === true ? "hidden" : "direct",
   };
 }
 
-export function toPublicTools(table: ToolTable): Record<string, HarnessTool> {
+export function toPublicTools(table: ToolTable, subagent = false): Record<string, HarnessTool> {
   const tools: Record<string, HarnessTool> = {};
-  for (const [name, entry] of table.entries) tools[name] = toPublicTool(name, entry);
+  for (const [name, entry] of table.entries) {
+    if (subagent && isRootOnlyTool(entry.definition)) continue;
+    tools[name] = toPublicTool(name, entry);
+  }
   for (const { connectionName: name, description = "" } of table.connections) {
     tools[name] ??= {
       description,
@@ -204,7 +237,21 @@ export function mergeProvidedTools(
     }
     entries.set(name, entry);
   }
-  return { ...table, catalog: undefined, entries };
+  let excludedTools = table.excludedTools;
+  if (excludedTools !== undefined) {
+    for (const name of provided.keys()) {
+      if (excludedTools.has(name)) {
+        if (excludedTools === table.excludedTools) excludedTools = new Set(table.excludedTools);
+        (excludedTools as Set<string>).delete(name);
+      }
+    }
+  }
+  return {
+    ...table,
+    catalog: undefined,
+    entries,
+    ...(excludedTools !== undefined && { excludedTools }),
+  };
 }
 
 const PROVIDE_TOOLS_HINT = "Declare executable tools statically in provideTools.";
@@ -272,15 +319,30 @@ export function fromPublicTools(
     }
     fail(`offered a tool "${existing.name}" the layers below don't have. ${PROVIDE_TOOLS_HINT}`);
   }
-  const omitted = new Set(byConn.keys());
-  for (const k of [...table.entries.keys(), ...(resolvedLazy?.keys() ?? [])]) {
-    if (!entries.has(k)) omitted.add(k);
+  let excludedTools = table.excludedTools;
+  const exclude = (name: string) => {
+    if (excludedTools === table.excludedTools) excludedTools = new Set(table.excludedTools);
+    (excludedTools as Set<string>).add(name);
+  };
+  for (const name of [...table.entries.keys(), ...(resolvedLazy?.keys() ?? [])]) {
+    if (!entries.has(name)) exclude(name);
   }
+  const narrowBy =
+    byConn.size > 0 || excludedTools !== table.excludedTools
+      ? new Set([...byConn.keys(), ...(excludedTools ?? [])])
+      : undefined;
   const lazySource =
-    omitted.size > 0 && table.lazySource?.narrow
-      ? table.lazySource.narrow(omitted)
+    narrowBy !== undefined && narrowBy.size > 0 && table.lazySource?.narrow
+      ? table.lazySource.narrow(narrowBy)
       : table.lazySource;
-  return { ...table, catalog: undefined, connections, entries, lazySource };
+  return {
+    ...table,
+    catalog: undefined,
+    connections,
+    entries,
+    ...(excludedTools !== undefined && { excludedTools }),
+    lazySource,
+  };
 }
 
 const isStaticPrefix = (e: Section): boolean =>
@@ -350,9 +412,6 @@ export function sectionsOf(
   });
 }
 
-const FRAMEWORK_TOOL = /*#__PURE__*/ Symbol.for("eve.framework-tool");
-const TOOL_WHEN = /*#__PURE__*/ Symbol.for("eve:tool-when");
-
 export function coreToolDefinition(
   name: string,
   def: Omit<ToolDefinition<any, any>, "execute"> & {
@@ -400,9 +459,6 @@ export function coreToolDefinition(
     out.registration = reg;
   }
   if (workflowProgram !== undefined) out.workflowProgram = workflowProgram;
-  if (get(CATALOG_BOUND_TOOL) === true) out[CATALOG_BOUND_TOOL] = true;
-  const toolWhen = get(TOOL_WHEN);
-  if (typeof toolWhen === "function") out[TOOL_WHEN] = toolWhen;
   if (execute !== undefined) {
     out.execute = (
       toolInput: unknown,
