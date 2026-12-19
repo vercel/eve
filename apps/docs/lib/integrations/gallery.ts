@@ -30,6 +30,10 @@ export const compareForGallery = (left: Integration, right: Integration): number
   featuredRank(left) - featuredRank(right) ||
   left.name.localeCompare(right.name, "en", { sensitivity: "base" });
 
+/** Whether a category filter or non-empty search query is narrowing the gallery. */
+export const hasActiveFilters = (filter: GalleryFilter, query: string): boolean =>
+  filter !== "all" || query.trim().length > 0;
+
 /**
  * Integrations shown for a gallery filter and search query. "All" keeps the
  * type grouping of `integrations`; every other tab uses `compareForGallery`,

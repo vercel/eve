@@ -1,9 +1,11 @@
 "use client";
 
 import { track } from "@vercel/analytics";
+import { Button } from "@vercel/geistdocs/components/button";
 import { Input } from "@vercel/geistdocs/components/input";
-import { SearchIcon } from "lucide-react";
+import { SearchIcon, XIcon } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   analyticsEvents,
@@ -12,7 +14,11 @@ import {
   normalizeSearchQuery,
 } from "@/lib/analytics/events";
 import type { Integration } from "@/lib/integrations/data";
-import { filterIntegrations, type GalleryFilter } from "@/lib/integrations/gallery";
+import {
+  filterIntegrations,
+  type GalleryFilter,
+  hasActiveFilters,
+} from "@/lib/integrations/gallery";
 import { cn } from "@/lib/utils";
 import { IntegrationCard } from "./integration-card";
 
@@ -44,13 +50,23 @@ interface GalleryProps {
 }
 
 export const Gallery = ({ filter, integrations }: GalleryProps) => {
+  const router = useRouter();
   const [query, setQuery] = useState("");
   const lastTrackedSearch = useRef("");
+  const filtersActive = hasActiveFilters(filter, query);
 
   const results = useMemo(
     () => filterIntegrations(integrations, filter, query),
     [integrations, filter, query],
   );
+
+  const clearFilters = () => {
+    setQuery("");
+    if (filter !== "all") {
+      track(analyticsEvents.integrationFilterSelected, { filter: "all" });
+      router.push("/integrations", { scroll: false });
+    }
+  };
 
   useEffect(() => {
     const normalizedQuery = normalizeSearchQuery(query);
@@ -78,29 +94,42 @@ export const Gallery = ({ filter, integrations }: GalleryProps) => {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <div className="flex min-w-0 flex-col gap-3 min-[1024px]:flex-row min-[1024px]:items-center min-[1024px]:justify-between">
-        <div
-          aria-label="Integration filter"
-          className="flex w-full gap-0.5 overflow-x-auto rounded-md border bg-background-100 p-1 [scrollbar-width:none] min-[1024px]:w-fit [&::-webkit-scrollbar]:hidden"
-          role="group"
-        >
-          {FILTERS.map(({ value, label }) => (
-            <Link
-              aria-current={filter === value ? "page" : undefined}
-              className={cn(
-                "shrink-0 whitespace-nowrap rounded px-3 py-1 font-medium text-sm no-underline transition-colors",
-                filter === value
-                  ? "bg-gray-100 text-gray-1000"
-                  : "text-gray-900 hover:bg-gray-100/40 hover:text-gray-1000",
-              )}
-              href={value === "all" ? "/integrations" : `/integrations?filter=${value}`}
-              key={value}
-              onClick={() => track(analyticsEvents.integrationFilterSelected, { filter: value })}
-              prefetch={true}
-              scroll={false}
+        <div className="flex min-w-0 flex-wrap items-center gap-2 min-[1024px]:flex-nowrap">
+          <div
+            aria-label="Integration filter"
+            className="flex w-fit max-w-full gap-0.5 overflow-x-auto rounded-md border bg-background-100 p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="group"
+          >
+            {FILTERS.map(({ value, label }) => (
+              <Link
+                aria-current={filter === value ? "page" : undefined}
+                className={cn(
+                  "shrink-0 whitespace-nowrap rounded px-3 py-1 font-medium text-sm no-underline transition-colors",
+                  filter === value
+                    ? "bg-gray-100 text-gray-1000"
+                    : "text-gray-900 hover:bg-gray-100/40 hover:text-gray-1000",
+                )}
+                href={value === "all" ? "/integrations" : `/integrations?filter=${value}`}
+                key={value}
+                onClick={() => track(analyticsEvents.integrationFilterSelected, { filter: value })}
+                prefetch={true}
+                scroll={false}
+              >
+                {label}
+              </Link>
+            ))}
+          </div>
+          {filtersActive && (
+            <Button
+              className="h-9 w-fit cursor-pointer"
+              onClick={clearFilters}
+              prefix={<XIcon aria-hidden="true" className="size-3.5" />}
+              size="small"
+              variant="secondary"
             >
-              {label}
-            </Link>
-          ))}
+              Clear filters
+            </Button>
+          )}
         </div>
         <Input
           aria-label="Search integrations"

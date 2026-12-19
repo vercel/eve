@@ -5,6 +5,7 @@ import {
   FEATURED_SLUGS,
   filterIntegrations,
   type GalleryFilter,
+  hasActiveFilters,
 } from "./gallery";
 
 const alphabetical = (list: string[]) =>
@@ -71,5 +72,13 @@ describe("integrations gallery order", () => {
     for (const type of types) {
       expectGalleryOrder(all.filter((entry) => entry.type === type));
     }
+  });
+
+  it("reports whether a filter tab or search query is active", () => {
+    expect(hasActiveFilters("all", "")).toBe(false);
+    expect(hasActiveFilters("all", "   ")).toBe(false);
+    expect(hasActiveFilters("all", "slack")).toBe(true);
+    expect(hasActiveFilters("channel", "")).toBe(true);
+    expect(hasActiveFilters("connection", "mcp")).toBe(true);
   });
 });
