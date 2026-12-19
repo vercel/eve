@@ -31,46 +31,53 @@ async function hasTasks(run: InternalLayerRun): Promise<boolean> {
   return active || kept?.value === true;
 }
 
-export const builtinsLayer: HarnessLayer = {
-  ...SPEC,
-  resolveAnnouncements: async (run, below) => {
-    const existing = await below();
-    const step = run.where.step;
-    if (step === undefined || !(await hasTasks(run))) return existing;
-    const variant = step.finalReplyOnly ? "final-reply" : "root";
-    const block = step.finalReplyOnly ? FINAL_REPLY_TASK_SYSTEM_BLOCK : TASK_SYSTEM_BLOCK;
-    return {
-      ...existing,
-      "eve.tasks": {
-        initial: "",
-        kind: "context.state",
-        render: () => block,
-        value: variant,
-      },
-    };
-  },
-  resolveTools: async (run, below) => {
-    const tools = await below();
-    const step = run.where.step;
-    if (step === undefined) return tools;
-    const offers =
-      (await hasTasks(run)) ||
-      sessionOffersTasks({
-        ctx: run.container,
-        session: step.session,
-        tools: [...tools.entries.values()].map(({ definition }) => definition),
-      });
-    if (!offers) return tools;
-    const definitions = new Map(
-      [...tools.entries].map(([name, entry]) => [name, entry.definition]),
-    );
-    const added = [...withTaskTools(definitions)].filter(([name]) => !tools.entries.has(name));
-    return {
-      ...tools,
-      entries: new Map([
-        ...tools.entries,
-        ...added.map(([name, definition]): [string, ToolEntry] => [name, { definition }]),
-      ]),
-    };
-  },
-};
+export function builtinsLayerFor(options?: {
+  readonly hasDynamicSubagents?: boolean;
+}): HarnessLayer {
+  const hasDynamicSubagents = options?.hasDynamicSubagents === true;
+  return {
+    ...SPEC,
+    resolveAnnouncements: async (run, below) => {
+      const existing = await below();
+      const step = run.where.step;
+      if (step === undefined || !(await hasTasks(run))) return existing;
+      const variant = step.finalReplyOnly ? "final-reply" : "root";
+      const block = step.finalReplyOnly ? FINAL_REPLY_TASK_SYSTEM_BLOCK : TASK_SYSTEM_BLOCK;
+      return {
+        ...existing,
+        "eve.tasks": {
+          initial: "",
+          kind: "context.state",
+          render: () => block,
+          value: variant,
+        },
+      };
+    },
+    resolveTools: async (run, below) => {
+      const tools = await below();
+      const step = run.where.step;
+      if (step === undefined) return tools;
+      const offers =
+        (await hasTasks(run)) ||
+        sessionOffersTasks({
+          hasDynamicSubagents,
+          session: step.session,
+          tools: [...tools.entries.values()].map(({ definition }) => definition),
+        });
+      if (!offers) return tools;
+      const definitions = new Map(
+        [...tools.entries].map(([name, entry]) => [name, entry.definition]),
+      );
+      const added = [...withTaskTools(definitions)].filter(([name]) => !tools.entries.has(name));
+      return {
+        ...tools,
+        entries: new Map([
+          ...tools.entries,
+          ...added.map(([name, definition]): [string, ToolEntry] => [name, { definition }]),
+        ]),
+      };
+    },
+  };
+}
+
+export const builtinsLayer: HarnessLayer = builtinsLayerFor();

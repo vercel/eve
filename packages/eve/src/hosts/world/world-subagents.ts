@@ -216,9 +216,11 @@ export function createWorldAgentRuntime(
   base = createWorldActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),
+    agentIdentity: core.agentIdentity,
     cacheScope: core.cacheScope,
     continuations,
     ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
+    ...(core.eagerToolExecution === true && { eagerToolExecution: true }),
     ...(externalUsage !== undefined && { externalUsage }),
     harness: core.harness,
     ...(hostPorts !== undefined && { hostPorts }),

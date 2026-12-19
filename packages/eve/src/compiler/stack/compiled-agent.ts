@@ -1,4 +1,5 @@
 import "#runtime/register-eve-host.js";
+import { resolveAgentApproval } from "#approval/agent.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
@@ -21,22 +22,39 @@ import {
   buildAgentStack,
   compactionModelLayer,
   loadDynamicModelLayer,
+  parentModelLayerFor,
   resolveEveDynamicModel,
   settingsOf,
   staticModelLayer,
   type AgentLayers,
 } from "./compiled-stack.js";
-import { connectionLayer } from "./connections.js";
+import { catalogLayerFor, standaloneCatalogLayerFor } from "./catalog.js";
+import { connectionLayerFor } from "./connections.js";
 import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { hookLayer } from "./hooks.js";
-import { dynamicInstructionsLayer } from "./instructions.js";
+import {
+  dynamicInstructionsLayer,
+  instructionsLayerFor,
+  workspaceLayerFor,
+} from "./instructions.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
-import { skillLayer } from "./skills.js";
-import { subagentLayer } from "./subagents.js";
-import { toolLayer, toolsLayer } from "./tools.js";
+import {
+  createSkillFileSync,
+  modelSkillRootForProvider,
+  owningSandboxProviderFromBundle,
+  skillLayer,
+  skillsLayerFor,
+} from "./skills.js";
+import { subagentLayerFor } from "./subagents.js";
+import {
+  dynamicToolNodeInfoOf,
+  toolLayerFor,
+  toolsLayer,
+  type DynamicToolNodeInfo,
+} from "./tools.js";
 
 const agents = new WeakMap<CompiledBundle, SessionAgent>();
 const graphAgents = new WeakMap<AgentGraph, Map<string, SessionAgent>>();
@@ -118,8 +136,8 @@ function createSessionAgentFromBundle(
     },
     delegates: (ctx) => compiledDelegates(bundle, ctx),
     harness: async () => buildAgentStack(await agentContentsOf(bundle)),
-    id: () => bundle.turnAgent.id,
-    name: () => bundle.resolvedAgent.config?.name,
+    id: () => bundle.turnAgent?.id ?? "",
+    name: () => bundle.resolvedAgent?.config?.name,
     nodeId: () => bundle.nodeId,
     reference: () => {
       if (runtimeReferenceId !== undefined) {
@@ -199,31 +217,106 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
     ],
     (result) => resolveEveDynamicModel(result, bundle),
   );
+  const sandboxProvider = owningSandboxProviderFromBundle(bundle);
+  const skillRoot = modelSkillRootForProvider(sandboxProvider);
+  const agentApproval =
+    bundle.graph?.nodesByNodeId !== undefined
+      ? resolveAgentApproval(bundle)
+      : agent.config?.approval;
+  const channels = agent.channels ?? [];
+  const toolNode = dynamicToolNodeInfoOf(bundle);
+  const connectionNode = {
+    staticEntryNames: [
+      ...(bundle.toolRegistry?.toolsByName?.keys() ?? []),
+      ...(bundle.subagentRegistry?.subagentsByName?.keys() ?? []),
+      ...(bundle.subagentRegistry?.dynamicResolvers ?? []).map((dynamic) => dynamic.name),
+    ],
+  };
+  const subagentNode = {
+    modelMetadata: bundle.modelMetadata,
+    ...(bundle.nodeId !== undefined && { nodeId: bundle.nodeId }),
+    ...(bundle.turnAgent?.model !== undefined && { parentModel: bundle.turnAgent.model }),
+    staticToolNames: toolNode.staticToolNames,
+  };
+  const hookAgent =
+    bundle.turnAgent?.id !== undefined
+      ? { name: bundle.turnAgent.id, nodeId: bundle.nodeId }
+      : undefined;
+  const memoryOptions = {
+    ...(agent.metadata?.appRoot !== undefined && { appRoot: agent.metadata.appRoot }),
+    ...(bundle.turnAgent?.compactionModel?.id !== undefined && {
+      compactionModelId: bundle.turnAgent.compactionModel.id,
+    }),
+    ...(bundle.turnAgent?.model?.id !== undefined && {
+      defaultModelId: bundle.turnAgent.model.id,
+    }),
+    ...(bundle.nodeId !== undefined && { nodeId: bundle.nodeId }),
+  };
+  const skillResolvers = declared(agent, "skill");
+  const installSkills = createSkillFileSync(skillResolvers);
+  const toolLayers = declared(agent, "tool").map((resolver) => toolLayerFor(resolver, toolNode));
+  const scheduleToolLayers = scheduleToolsLayers(
+    declared(agent, "schedules").filter((collection) => collection.offersTools === true),
+    toolNode,
+  );
+  const dynamicSubagentLayers = (bundle.subagentRegistry?.dynamicResolvers ?? []).map((resolver) =>
+    subagentLayerFor(resolver, subagentNode),
+  );
+  const trackDynamicTools =
+    toolLayers.length > 0 || dynamicSubagentLayers.length > 0 || scheduleToolLayers.length > 0;
   return {
-    connections: declared(agent, "connection").map(connectionLayer),
+    ...(agentApproval !== undefined && { agentApproval }),
+    channels,
+    connections: declared(agent, "connection").map((resolver) =>
+      connectionLayerFor(resolver, connectionNode),
+    ),
     harness,
+    layers: {
+      catalog: catalogLayerFor({
+        ...(agentApproval !== undefined && { agentApproval }),
+        channels,
+        skillRoot,
+        trackDynamicTools,
+      }),
+      instructions: instructionsLayerFor(agent.instructions ?? []),
+      parentModel: parentModelLayerFor(bundle),
+      skills: skillsLayerFor({
+        ...(bundle.nodeId !== undefined && { nodeId: bundle.nodeId }),
+        sandboxProvider,
+        skills: agent.skills ?? [],
+      }),
+      standaloneCatalog: standaloneCatalogLayerFor({
+        ...(agentApproval !== undefined && { agentApproval }),
+        channels,
+      }),
+      workspace: workspaceLayerFor({
+        sandboxProvider,
+        workspaceSpec: bundle.turnAgent?.workspaceSpec,
+      }),
+    },
     files: {
-      dynamicSubagents: bundle.subagentRegistry.dynamicResolvers.map(subagentLayer),
-      hooks: declared(agent, "hook").map((hook) => hookLayer(hook)),
+      dynamicSubagents: dynamicSubagentLayers,
+      hooks: declared(agent, "hook").map((hook) => hookLayer(hook, hookAgent)),
       memory: [
-        ...declared(agent, "memory").map((memory) => memoryLayer(memory)),
+        ...declared(agent, "memory").map((memory) => memoryLayer(memory, memoryOptions)),
         ...declared(agent, "memory")
           .filter((memory) => memory.offersTools === true)
-          .map((memory) => memoryToolsLayer(memory)),
+          .map((memory) => memoryToolsLayer(memory, memoryOptions)),
       ],
-      scheduleTools: scheduleToolsLayers(
-        declared(agent, "schedules").filter((collection) => collection.offersTools === true),
-      ),
+      scheduleTools: scheduleToolLayers,
     },
     instructions: declared(agent, "instructions").map(dynamicInstructionsLayer),
     model: [compactionModel, staticModel, model].filter((layer) => layer !== undefined),
-    skills: declared(agent, "skill").map(skillLayer),
-    tools: declared(agent, "tool").map(toolLayer),
+    skills: skillResolvers.map((resolver) =>
+      skillLayer(resolver, { install: installSkills, sandboxProvider }),
+    ),
+    tools: toolLayers,
   };
 }
 
 function scheduleToolsLayers(
   collections: readonly ResolvedScheduleCollection[],
+  toolNode?: DynamicToolNodeInfo,
 ): readonly HarnessLayer[] {
   const scoped = new Map<string, ResolvedScheduleCollection[]>();
   const layers: HarnessLayer[] = [];
@@ -232,10 +325,14 @@ function scheduleToolsLayers(
     const source = { logicalPath: `tools/${slug}.ts`, slug };
     if (collection.namedScope === undefined) {
       layers.push(
-        toolsLayer(source, async () => {
-          const { scheduleCollectionTools } = await import("#schedules/tools/collection.js");
-          return scheduleCollectionTools(collection.definition, collection.name);
-        }),
+        toolsLayer(
+          source,
+          async () => {
+            const { scheduleCollectionTools } = await import("#schedules/tools/collection.js");
+            return scheduleCollectionTools(collection.definition, collection.name);
+          },
+          toolNode,
+        ),
       );
       continue;
     }
@@ -247,18 +344,22 @@ function scheduleToolsLayers(
     const opened = [collection];
     scoped.set(slug, opened);
     layers.push(
-      toolsLayer(source, async () => {
-        const { scheduleScopesTools } = await import("#schedules/tools/collection.js");
-        return scheduleScopesTools(
-          opened.map((scope) => ({
-            collection: scope.name,
-            definition: scope.definition,
-            scope: scope.namedScope!.name,
-            description: scope.namedScope!.description,
-          })),
-          slug,
-        );
-      }),
+      toolsLayer(
+        source,
+        async () => {
+          const { scheduleScopesTools } = await import("#schedules/tools/collection.js");
+          return scheduleScopesTools(
+            opened.map((scope) => ({
+              collection: scope.name,
+              definition: scope.definition,
+              scope: scope.namedScope!.name,
+              description: scope.namedScope!.description,
+            })),
+            slug,
+          );
+        },
+        toolNode,
+      ),
     );
   }
   return layers;

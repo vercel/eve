@@ -1,3 +1,4 @@
+import type { ApprovalPolicy } from "#approval/definition.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
@@ -23,9 +24,9 @@ import type {
   AgentToolModelResolver,
   AgentToolResolvedModelSelection,
 } from "#tools/agent-models.js";
-import { builtinsLayer } from "./builtins.js";
+import { builtinsLayerFor } from "./builtins.js";
 import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
-import { catalogLayerFor, standaloneCatalogLayer } from "./catalog.js";
+import { catalogLayerFor, standaloneCatalogLayerFor } from "./catalog.js";
 import { connectionsLayer } from "./connections.js";
 import {
   DynamicModelSelectionError,
@@ -38,13 +39,14 @@ import {
   type InternalLayerRun,
   type ModelChoice,
 } from "#definitions/harness/stack.js";
+import type { CatalogChannel } from "#shared/step-catalog.js";
 import { instructionsLayer, workspaceLayer } from "./instructions.js";
 import { skillsLayer } from "./skills.js";
 import { staticToolsLayer } from "./tools.js";
 
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
-  bundle: CompiledBundle,
+  bundle: Pick<CompiledBundle, "modelMetadata">,
   defaults?: RuntimeModelSelectionDefaults,
 ): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
   const selection = await resolveRuntimeModelSelection({
@@ -85,29 +87,34 @@ const PARENT_MODEL_SLOT = {
   label: "the model the session was given",
 } as const;
 
-export const parentModelLayer: HarnessLayer = {
-  ...PARENT_MODEL_SLOT,
-  resolveModel: async (run, below) => {
-    if (run.where.model?.purpose === "compaction") {
-      const reference = run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model;
-      return reference !== undefined ? { reference } : await below();
-    }
-    const reference = givenModel(run.container);
-    if (reference === undefined) return await below();
-    if (reference.sourceModelResolver !== true) return { reference };
-    return (await resolveParentModelResolver(run, reference)) ?? { reference };
-  },
-};
+export function parentModelLayerFor(bundle?: CompiledBundle): HarnessLayer {
+  return {
+    ...PARENT_MODEL_SLOT,
+    resolveModel: async (run, below) => {
+      if (run.where.model?.purpose === "compaction") {
+        const reference = run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model;
+        return reference !== undefined ? { reference } : await below();
+      }
+      const reference = givenModel(run.container);
+      if (reference === undefined) return await below();
+      if (reference.sourceModelResolver !== true) return { reference };
+      return (await resolveParentModelResolver(run, reference, bundle)) ?? { reference };
+    },
+  };
+}
+
+export const parentModelLayer: HarnessLayer = parentModelLayerFor();
 
 async function resolveParentModelResolver(
   run: InternalLayerRun,
   reference: RuntimeModelReference,
+  closedBundle?: CompiledBundle,
 ): Promise<ModelChoice | undefined> {
   const kept = await cachedSlot(
     run,
     PARENT_MODEL_SLOT,
     async (evaluation) => {
-      const bundle = compiledBundleOf(run.container);
+      const bundle = closedBundle ?? compiledBundleOf(run.container);
       if (bundle === undefined) {
         throw new DynamicModelSelectionError(
           new Error(
@@ -175,7 +182,9 @@ function loadAgentToolModelResolver(
   return models.resolve;
 }
 
-export const staticModelLayer = (bundle: CompiledBundle): HarnessLayer | undefined =>
+export const staticModelLayer = (bundle: {
+  readonly turnAgent: { readonly model?: RuntimeModelReference };
+}): HarnessLayer | undefined =>
   bundle.turnAgent.model === undefined
     ? undefined
     : {
@@ -241,12 +250,24 @@ export async function loadDynamicModelLayer(
 }
 
 export interface AgentLayers {
+  readonly agentApproval?: ApprovalPolicy;
+  readonly channels?: readonly CatalogChannel[];
   readonly model: readonly HarnessLayer[];
   readonly instructions: readonly HarnessLayer[];
   readonly connections: readonly HarnessLayer[];
   readonly tools: readonly HarnessLayer[];
   readonly skills: readonly HarnessLayer[];
   readonly harness?: HarnessStack;
+  readonly layers?: {
+    readonly builtins?: HarnessLayer;
+    readonly catalog?: HarnessLayer;
+    readonly instructions?: HarnessLayer;
+    readonly parentModel?: HarnessLayer;
+    readonly skills?: HarnessLayer;
+    readonly standaloneCatalog?: HarnessLayer;
+    readonly staticTools?: HarnessLayer;
+    readonly workspace?: HarnessLayer;
+  };
   readonly files: {
     readonly hooks: readonly HarnessLayer[];
     readonly dynamicSubagents: readonly HarnessLayer[];
@@ -262,26 +283,37 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
     contents.tools.length > 0 ||
     files.dynamicSubagents.length > 0 ||
     files.scheduleTools.length > 0;
+  const catalogOptions = {
+    ...(contents.agentApproval !== undefined && { agentApproval: contents.agentApproval }),
+    ...(contents.channels !== undefined && { channels: contents.channels }),
+  };
   return {
     activeStages: harness.activeStages,
     layers: [
-      parentModelLayer,
-      harness.naked ? standaloneCatalogLayer : catalogLayerFor({ trackDynamicTools }),
+      contents.layers?.parentModel ?? parentModelLayer,
+      harness.naked
+        ? (contents.layers?.standaloneCatalog ?? standaloneCatalogLayerFor(catalogOptions))
+        : (contents.layers?.catalog ?? catalogLayerFor({ ...catalogOptions, trackDynamicTools })),
       ...harness.layers,
-      ...(!harness.naked ? [builtinsLayer] : []),
+      ...(!harness.naked
+        ? [
+            contents.layers?.builtins ??
+              builtinsLayerFor({ hasDynamicSubagents: files.dynamicSubagents.length > 0 }),
+          ]
+        : []),
       approvalsLayer,
-      ...(!harness.naked ? [workspaceLayer] : []),
-      skillsLayer,
+      ...(!harness.naked ? [contents.layers?.workspace ?? workspaceLayer] : []),
+      contents.layers?.skills ?? skillsLayer,
       ...[...contents.skills].reverse(),
       connectionsLayer,
       ...[...files.scheduleTools].reverse(),
       ...[...contents.tools].reverse(),
       ...[...files.memory].reverse(),
       ...[...files.dynamicSubagents].reverse(),
-      staticToolsLayer,
+      contents.layers?.staticTools ?? staticToolsLayer,
       ...[...contents.connections].reverse(),
       ...[...contents.instructions].reverse(),
-      instructionsLayer,
+      contents.layers?.instructions ?? instructionsLayer,
       ...[...contents.model].reverse(),
       ...[...files.hooks].reverse(),
     ],

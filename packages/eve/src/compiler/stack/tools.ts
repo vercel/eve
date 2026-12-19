@@ -14,7 +14,7 @@ import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
-import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
+import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
@@ -56,10 +56,48 @@ import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness
 import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
-export const staticToolsLayer: HarnessLayer = {
-  id: "eve.tools",
-  label: "the agent's tools",
-};
+export interface DynamicToolNodeInfo {
+  readonly reservedWorkflowNames?: ReadonlySet<string>;
+  readonly staticToolNames?: ReadonlySet<string>;
+}
+
+export function dynamicToolNodeInfoOf(
+  bundle: Pick<CompiledBundle, "subagentRegistry" | "toolRegistry">,
+): DynamicToolNodeInfo {
+  const toolsByName = bundle.toolRegistry?.toolsByName;
+  const subagentRegistry = bundle.subagentRegistry;
+  return {
+    reservedWorkflowNames: new Set([
+      ...[...(toolsByName?.values() ?? [])]
+        .filter(({ prepared }) => workflowIdForHandling(prepared.behavior?.handling) !== undefined)
+        .map(({ prepared }) => prepared.name),
+      ...(subagentRegistry?.preparedTools ?? []).map((tool) => tool.name),
+      ...(subagentRegistry?.dynamicResolvers ?? []).map((dynamic) => dynamic.name),
+    ]),
+    staticToolNames: new Set(toolsByName?.keys() ?? []),
+  };
+}
+
+export function staticToolsLayerFor(tools?: HarnessToolMap): HarnessLayer {
+  if (tools === undefined || tools.size === 0) {
+    return {
+      id: "eve.tools",
+      label: "the agent's tools",
+    };
+  }
+  const added = toolEntries([...tools.values()], "eve.tools");
+  return {
+    id: "eve.tools",
+    label: "the agent's tools",
+    resolveTools: async (_run, below) => {
+      const lower = await below();
+      return { ...lower, entries: mergeToolEntries(lower.entries, added) };
+    },
+    staticTools: added,
+  };
+}
+
+export const staticToolsLayer: HarnessLayer = staticToolsLayerFor();
 
 export function withCompiledStaticTools(stack: HarnessStack, tools: HarnessToolMap): HarnessStack {
   if (tools.size === 0) return stack;
@@ -86,17 +124,23 @@ export function withCompiledStaticTools(stack: HarnessStack, tools: HarnessToolM
   };
 }
 
-export function toolLayer(resolver: ResolvedDynamicDefinition<"tool">): HarnessLayer {
-  return toolsLayer(resolver, authoredEvaluate(resolver.evaluate));
+export function toolLayer(
+  resolver: ResolvedDynamicDefinition<"tool">,
+  node?: DynamicToolNodeInfo,
+): HarnessLayer {
+  return toolsLayer(resolver, authoredEvaluate(resolver.evaluate), node);
 }
+
+export const toolLayerFor = toolLayer;
 
 export function toolsLayer(
   source: ToolSource,
   evaluate: (ctx: InternalContext) => unknown,
+  node?: DynamicToolNodeInfo,
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   return dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
-    finalize: (raw, ctx) => contributeTools(source, raw, ctx),
+    finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
     tools: (lower, kept, run) => {
       const declarations = Array.isArray(kept?.value) ? kept.value : [];
       const versionOf = entryVersions(run.container, id);
@@ -210,17 +254,19 @@ export function contributeTools(
   source: ToolSource,
   result: unknown,
   ctx: ContextContainer,
+  node?: DynamicToolNodeInfo,
 ): {
   readonly digest?: string;
   readonly value: readonly JsonObject[] | null;
   readonly live?: readonly HarnessToolDefinition[];
 } {
   const built = namedTools(source, result).map(({ entry, name }) => {
-    assertToolNameAvailable(ctx, source, name);
+    assertToolNameAvailable(ctx, source, name, node);
     return { ...cachedBuiltTool(source, name, entry), entry, name };
   });
   if (built.length === 0) return { value: null };
-  const staticToolNames = compiledBundleOf(ctx)?.toolRegistry.toolsByName;
+  const staticToolNames =
+    node !== undefined ? node.staticToolNames : compiledBundleOf(ctx)?.toolRegistry.toolsByName;
   for (const { entry, name } of built) {
     if (staticToolNames?.has(name) === true) continue;
     registerDynamicDefinitionSource(entry, { kind: "tool", logicalPath: source.logicalPath, name });
@@ -293,13 +339,26 @@ function compiledWorkflow(source: ToolSource, name: string, entry: object): Comp
   return { entryPoint, workflowId };
 }
 
-function assertToolNameAvailable(ctx: ContextContainer, resolver: ToolSource, name: string): void {
+function assertToolNameAvailable(
+  ctx: ContextContainer,
+  resolver: ToolSource,
+  name: string,
+  node?: DynamicToolNodeInfo,
+): void {
   assertNotConnectionOwned({
     connectionNames: sessionConnectionNames(ctx),
     name,
     remedy: "Rename the map key.",
     subject: "Dynamic tool",
   });
+  if (node !== undefined) {
+    if (node.reservedWorkflowNames?.has(name) === true) {
+      throw new Error(
+        `Dynamic tool "${name}" from "${resolver.logicalPath}" collides with the workflow tool or agent "${name}". Rename the map key.`,
+      );
+    }
+    return;
+  }
   const bundle = compiledBundleOf(ctx);
   if (bundle === undefined) return;
   const { subagentRegistry, toolRegistry } = bundle;

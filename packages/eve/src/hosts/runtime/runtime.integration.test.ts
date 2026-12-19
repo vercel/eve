@@ -7,6 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { contextStorage } from "#context/container.js";
 import { installedInProcessRuntime } from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
@@ -15,6 +16,7 @@ import { loadAgent, postgres, sqlite } from "#hosts/runtime/node-strategies.js";
 import { createRuntime } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -179,6 +181,90 @@ export default defineAgent({
       await rt.close();
     } finally {
       delete (globalThis as Record<string, unknown>).__eveRtLoadModel;
+    }
+  });
+
+  it("runs compiled loadAgent() local subagents and tools through the unified core path without SessionAgentKey", async () => {
+    const appDir = mktemp("eve-rt-load-sub-");
+    const agentDir = join(appDir, "agent");
+    const researcherDir = join(agentDir, "subagents", "researcher");
+    mkdirSync(join(researcherDir, "tools"), { recursive: true });
+    writeFileSync(
+      join(appDir, "package.json"),
+      JSON.stringify({ name: "test-disk-subagent", type: "module" }),
+    );
+    const seenSessionAgents: unknown[] = [];
+    const lookupTopics: string[] = [];
+    (globalThis as Record<string, unknown>).__eveRtCompiledSubagentProbe = (topic: string) => {
+      lookupTopics.push(topic);
+      seenSessionAgents.push(contextStorage.getStore()?.get(SessionAgentKey));
+      return { fact: `answer:${topic}` };
+    };
+    const parentModel = createScriptedModel([
+      {
+        toolCall: {
+          input: { prompt: "Look up X", target: "researcher" },
+          name: "agent",
+        },
+      },
+      "Found: Fact is answer:X.",
+    ]);
+    const childModel = createScriptedModel([
+      { toolCall: { input: { topic: "X" }, name: "lookup" } },
+      "Fact is answer:X.",
+    ]);
+    try {
+      writeFileSync(
+        join(agentDir, "agent.ts"),
+        `import { defineAgent } from "eve";
+export default defineAgent({ model: "openai/gpt-5.4" });
+`,
+      );
+      writeFileSync(join(agentDir, "instructions.md"), "You coordinate subagents.\n");
+      writeFileSync(
+        join(researcherDir, "agent.ts"),
+        `import { defineAgent } from "eve";
+export default defineAgent({
+  description: "Researches facts.",
+  model: "anthropic/claude-sonnet-5",
+});
+`,
+      );
+      writeFileSync(
+        join(researcherDir, "tools", "lookup.ts"),
+        `import { defineTool } from "eve/tools";
+export default defineTool({
+  description: "Look up a topic.",
+  inputSchema: {
+    type: "object",
+    properties: { topic: { type: "string" } },
+    required: ["topic"],
+  },
+  execute: async ({ topic }) => {
+    const probe = (globalThis as Record<string, (t: string) => unknown>).__eveRtCompiledSubagentProbe;
+    return probe(topic);
+  },
+});
+`,
+      );
+      const loaded = await loadAgent(agentDir, { appRoot: appDir });
+      const rt = createRuntime({
+        agent: loaded,
+        resolveModel: (id) => (id === "openai/gpt-5.4" ? parentModel.model : childModel.model),
+        sessions: memory(),
+      });
+      const res = await (await rt.session("s-disk-sub").send("Find X")).result();
+      expect(res.status).toBe("completed");
+      expect(res.reply).toBe("Found: Fact is answer:X.");
+      expect(lookupTopics).toEqual(["X"]);
+      expect(seenSessionAgents).toEqual([undefined]);
+      expect(childModel.calls).toHaveLength(2);
+      expect(parentModel.calls).toHaveLength(2);
+      expect(JSON.stringify(parentModel.calls[1]?.prompt)).toContain("Fact is answer:X.");
+
+      await rt.close();
+    } finally {
+      delete (globalThis as Record<string, unknown>).__eveRtCompiledSubagentProbe;
     }
   });
 

@@ -4,9 +4,15 @@ import { createRuntimeWithInit } from "./create-runtime.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
 import {
   createRuntimeStepLifecycle,
+  toCompiledCoreAgentInput,
   toServerCoreAgentInput,
 } from "#hosts/runtime/inline-agent-layers-loader.js";
-import { getRuntimeBackend, registerRuntimeBackend, type RuntimeBackend } from "./internal.js";
+import {
+  getLoadedAgentInternals,
+  getRuntimeBackend,
+  registerRuntimeBackend,
+  type RuntimeBackend,
+} from "./internal.js";
 import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
 import type { EveRuntime, RuntimeOptions } from "./types.js";
 
@@ -29,7 +35,15 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
       ...coreHost(),
       stepLifecycle: lifecycle.port,
     },
-    toCoreAgent: (agent, name) => toServerCoreAgentInput(agent, name, lifecycle),
+    toCoreAgent: (agent, name) => {
+      const loaded = getLoadedAgentInternals(agent);
+      if (loaded !== undefined) {
+        return toCompiledCoreAgentInput(loaded.graph, lifecycle, {
+          resolveModel: loaded.resolveModel,
+        });
+      }
+      return toServerCoreAgentInput(agent, name, lifecycle);
+    },
   });
   const innerBackend = getRuntimeBackend(base);
   backend = {

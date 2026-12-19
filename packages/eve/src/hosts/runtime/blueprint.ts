@@ -21,6 +21,8 @@ import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.
 import { isDynamicModelDefinition, type PublicAgentDefinition } from "#shared/agent-definition.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import type { ToolDefinition } from "#tools/definition.js";
+import { getLoadedAgentInternals } from "./internal.js";
+import type { LoadedAgent } from "./types.js";
 
 const DEFINED_AGENT = Symbol.for("eve.defined-agent");
 
@@ -183,11 +185,17 @@ function toStaticInstructions(
 }
 
 export function toCoreAgentInput(
-  agent: DefinedAgent<any> | PublicAgentDefinition | InternalAgentDefinition,
+  agent: DefinedAgent<any> | LoadedAgent | PublicAgentDefinition | InternalAgentDefinition,
   name = "agent",
   inheritedApproval?: ApprovalPolicy,
   inheritedSessionUsage?: InheritedSessionUsage,
 ): CoreAgentInput {
+  const loaded = getLoadedAgentInternals(agent);
+  if (loaded !== undefined) {
+    throw new Error(
+      `Loaded agent "${loaded.id}" requires the server runtime ("eve/experimental/runtime").`,
+    );
+  }
   if (!isDefinedAgent(agent) && typeof (agent as { model?: unknown })?.model === "undefined") {
     throw new Error(
       `Expected an agent created with defineAgent({...}) or loadAgent(dir) for "${name}".`,

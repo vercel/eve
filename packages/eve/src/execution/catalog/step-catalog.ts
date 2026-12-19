@@ -1,10 +1,6 @@
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import { resolveApprovalPolicy, type ApprovalPolicy } from "#approval/definition.js";
-import {
-  resolveAgentApproval,
-  withAgentApproval,
-  withAgentApprovalOnEntries,
-} from "#approval/agent.js";
+import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
@@ -21,7 +17,6 @@ import type { Callable as CoreCallable, Route, StepCatalog } from "#shared/step-
 import type { CallResolver, HarnessSession, HarnessToolMap, ToolCallLike } from "#harness/types.js";
 import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { withToolStub } from "#tool-stubs/execute.js";
@@ -56,10 +51,7 @@ export interface CatalogInput {
 }
 
 export function callableOf(input: CatalogInput): Callable {
-  const { connections, skills } = input.table;
-  const bundle = compiledBundleOf(input.ctx);
-  const agentApproval =
-    bundle !== undefined ? resolveAgentApproval(bundle) : input.table.agentApproval;
+  const { agentApproval, connections, skills } = input.table;
   const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
     withToolStub(definition, input.ctx.get(ToolStubsKey));
   const rawEntries = new Map(
@@ -89,7 +81,7 @@ export function callableOf(input: CatalogInput): Callable {
   const programs = [...entries.values()].filter(isProgramTool);
   const callable: Callable = {
     agentApproval,
-    channels: bundle?.resolvedAgent.channels ?? [],
+    channels: (input.table.channels as readonly ResolvedChannelDefinition[] | undefined) ?? [],
     connections,
     deferred:
       input.defer === false
@@ -265,12 +257,12 @@ function routeTool(
 }
 
 export function sessionOffersTasks(input: {
-  readonly ctx: ContextReader;
+  readonly hasDynamicSubagents?: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId">;
   readonly tools: readonly HarnessToolDefinition[];
 }): boolean {
   return (
-    (compiledBundleOf(input.ctx)?.subagentRegistry.dynamicResolvers.length ?? 0) > 0 ||
+    input.hasDynamicSubagents === true ||
     input.tools.some(
       (definition) =>
         isVisible(definition, input.session) &&

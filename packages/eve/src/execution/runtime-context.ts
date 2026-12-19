@@ -2,6 +2,7 @@ import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import {
+  AgentIdentityKey,
   AgentSessionRuntimeOverridesKey,
   AuthKey,
   ToolStubsKey,
@@ -48,6 +49,13 @@ export function buildRunContext(input: {
   if (conversationId !== undefined) ctx.set(ConversationIdKey, conversationId);
 
   ctx.set(SessionAgentKey, agent);
+  const defaultModelId = agent.compiled?.turnAgent?.model?.id;
+  ctx.setVirtualContext(AgentIdentityKey, {
+    ...(defaultModelId !== undefined && { defaultModelId }),
+    id: agent.id,
+    ...(agent.name !== undefined && { name: agent.name }),
+    ...(agent.nodeId !== undefined && { nodeId: agent.nodeId }),
+  });
   setChannelContext(ctx, run.adapter, { channelName: run.channelName });
   ctx.set(
     ConversationContextKey,

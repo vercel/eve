@@ -637,11 +637,13 @@ export async function restoreStack(
   input: {
     readonly abortSignal?: AbortSignal;
     readonly conversation?: readonly ModelMessage[];
+    readonly harness?: HarnessStack;
     readonly restoreLive?: boolean;
     readonly revision?: string;
   } = {},
 ): Promise<void> {
-  announceHeldInstructions(ctx, input.conversation);
+  const stack = input.harness ?? (await sessionHarness(ctx));
+  announceHeldInstructions(ctx, input.conversation, stack);
   const before = readDefinitionsState(ctx);
   if (input.revision !== undefined && input.revision !== before.revision) {
     const moved = before.revision !== undefined && before.memos !== undefined;
@@ -652,7 +654,6 @@ export async function restoreStack(
       revision: input.revision,
     });
   }
-  const stack = await sessionHarness(ctx);
   const invalidated = invalidateHarnessCaches(ctx, stack, input.revision ?? before.revision);
   const cold = process.env.NODE_ENV !== "production" && process.env.EVE_DEFINITIONS_COLD === "1";
   const sessionId = ctx.get(SessionIdKey);
@@ -675,9 +676,10 @@ export async function installStack(ctx: ContextContainer, stack?: HarnessStack):
 function announceHeldInstructions(
   ctx: ContextContainer,
   conversation: readonly ModelMessage[] | undefined,
+  stack?: HarnessStack,
 ): void {
   const history = ctx.get(HistoryStateKey) ?? {};
-  const unannounced = staticUserInstructions(ctx).filter(
+  const unannounced = staticUserInstructions(ctx, stack).filter(
     ({ key }) => history.announcements?.[key] === undefined,
   );
   if (unannounced.length === 0) return;

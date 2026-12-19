@@ -7,6 +7,7 @@ import {
 import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
+  AgentIdentityKey,
   AuthKey,
   CapabilitiesKey,
   InitiatorAuthKey,
@@ -18,6 +19,7 @@ import {
   SessionPredecessorKey,
   SteeredByKey,
   UploadPolicyKey,
+  type AgentIdentity,
 } from "#context/keys.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
@@ -147,6 +149,7 @@ export interface CoreSnapshot {
 }
 
 export interface CoreStepInput {
+  readonly agentIdentity?: AgentIdentity;
   readonly harness: HarnessStack;
   readonly cacheScope?: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
@@ -216,6 +219,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     const stack = input.harness;
     const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
     ctx.set(SessionIdKey, input.session.sessionId);
+    if (input.agentIdentity !== undefined) {
+      ctx.setVirtualContext(AgentIdentityKey, input.agentIdentity);
+    }
     if (input.cacheScope !== undefined) {
       ctx.setVirtualContext(LiveCacheScopeKey, input.cacheScope);
     }
