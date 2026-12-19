@@ -242,6 +242,9 @@ export async function agentPlanOf(bundle: CompiledBundle): Promise<AgentPlan> {
       ),
       hasAny: true,
     },
+    ...(agent.config?.experimental?.harness !== undefined && {
+      harness: agent.config.experimental.harness,
+    }),
     hooks: declared(agent, "hook").map((hook) => hookLayer(hook, hookAgent)),
     id: agent.config?.source?.logicalPath ?? bundle.turnAgent?.id ?? "agent.ts",
     instructions: {

@@ -1,4 +1,11 @@
 import { defineAgent, type AgentReasoningDefinition } from "eve";
+import {
+  createCompactionHarness,
+  nativeCompaction,
+  referenceCompaction,
+  textCompaction,
+  type Harness,
+} from "eve/experimental/harness";
 
 const VALID_REASONING = new Set<AgentReasoningDefinition>([
   "provider-default",
@@ -35,13 +42,9 @@ function positiveNumber(name: string, max?: number): number | undefined {
   return value;
 }
 
-const rawStrategy = process.env.EVE_BENCH_COMPACTION_STRATEGY?.trim();
-if (rawStrategy && rawStrategy !== "default") {
-  throw new Error(
-    VALID_COMPACTION_STRATEGIES.has(rawStrategy)
-      ? `EVE_BENCH_COMPACTION_STRATEGY="${rawStrategy}" requires eve/experimental/harness and experimental.harness.`
-      : `Unsupported EVE_BENCH_COMPACTION_STRATEGY: ${rawStrategy}`,
-  );
+const rawStrategy = process.env.EVE_BENCH_COMPACTION_STRATEGY?.trim() || undefined;
+if (rawStrategy && !VALID_COMPACTION_STRATEGIES.has(rawStrategy)) {
+  throw new Error(`Unsupported EVE_BENCH_COMPACTION_STRATEGY: ${rawStrategy}`);
 }
 const contextWindowTokens = positiveNumber("EVE_BENCH_CONTEXT_WINDOW_TOKENS");
 if (contextWindowTokens !== undefined && !Number.isInteger(contextWindowTokens)) {
@@ -49,9 +52,34 @@ if (contextWindowTokens !== undefined && !Number.isInteger(contextWindowTokens))
 }
 const threshold = positiveNumber("EVE_BENCH_COMPACTION_THRESHOLD", 1);
 
+function compactionHarnessFor(strategy: string | undefined): Harness | undefined {
+  switch (strategy) {
+    case undefined:
+      return undefined;
+    case "default":
+      return createCompactionHarness(threshold === undefined ? undefined : { threshold });
+    case "text":
+      return textCompaction(threshold === undefined ? undefined : { threshold });
+    case "text-bottom":
+      return textCompaction({
+        placement: "bottom",
+        ...(threshold !== undefined && { threshold }),
+      });
+    case "reference":
+      return referenceCompaction(threshold === undefined ? undefined : { threshold });
+    case "native":
+      return nativeCompaction(threshold === undefined ? undefined : { threshold });
+    default:
+      throw new Error(`Unsupported EVE_BENCH_COMPACTION_STRATEGY: ${strategy}`);
+  }
+}
+
+const compactionHarness = compactionHarnessFor(rawStrategy);
+
 export default defineAgent({
   model,
   reasoning: rawReasoning as AgentReasoningDefinition,
   modelContextWindowTokens: contextWindowTokens,
   compaction: threshold === undefined ? undefined : { threshold },
+  ...(compactionHarness !== undefined && { experimental: { harness: compactionHarness } }),
 });

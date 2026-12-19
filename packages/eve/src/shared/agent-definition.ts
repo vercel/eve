@@ -1,6 +1,7 @@
 import type { LanguageModel } from "ai";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
+import type { HarnessMount } from "#shared/harness-definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
@@ -291,6 +292,14 @@ export interface AgentExperimentalDefinition {
    */
   readonly eagerToolExecution?: boolean;
   /**
+   * Composes experimental harness layers around this agent's turn loop.
+   *
+   * Pass a {@link Harness} to wrap eve's default operational harness stack,
+   * `{ replace: harness }` to replace the default stack, or `false` to disable
+   * operational defaults while preserving authored resources and safety floors.
+   */
+  readonly harness?: HarnessMount;
+  /**
    * Durable Workflow runtime configuration.
    */
   readonly workflow?: AgentWorkflowDefinition;
@@ -398,11 +407,8 @@ export interface AgentWorkflowDefinition {
  */
 export type AgentToolExposure = boolean | "deferred";
 
-export type InternalAgentExperimentalDefinition = Omit<
-  AgentExperimentalDefinition,
-  "compaction"
-> & {
-  readonly compaction?: true;
+export type InternalAgentExperimentalDefinition = Omit<AgentExperimentalDefinition, "harness"> & {
+  readonly harness?: true;
 };
 
 export type InternalAgentDefinition = {

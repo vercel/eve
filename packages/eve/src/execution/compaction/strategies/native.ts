@@ -7,6 +7,7 @@ import {
 
 import { assertThreshold } from "./budget.js";
 
+/** Options for {@link nativeCompaction}. */
 export interface NativeCompactionOptions {
   readonly threshold?: number;
 }
@@ -28,6 +29,7 @@ export function nativeCompactionStrategy(
   };
 }
 
+/** Creates a harness that runs provider-native compaction. */
 export function nativeCompaction(options: NativeCompactionOptions = {}): Harness {
   return defineHarness({ compact: nativeCompactionStrategy(options) });
 }

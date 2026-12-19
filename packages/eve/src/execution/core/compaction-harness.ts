@@ -41,6 +41,7 @@ export async function nativeThenText<T>(
   return kept === undefined && (ctx.overflow || ctx.requested) ? await fallback() : kept;
 }
 
+/** Default compaction harness included in {@link defaultCoreHarness}. */
 export const defaultCompactionHarness: Harness = /*#__PURE__*/ defineHarness({
   call: async (ctx, below) => {
     if (ctx.purpose === "turn" && !ctx.hasEmittedOutput && ctx.request.messages.length > 0) {

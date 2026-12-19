@@ -58,6 +58,7 @@ const logIds = (ctx: HarnessCallContext) => ({ sessionId: ctx.sessionId, turnId:
 const actorLabel = (ctx: HarnessCallContext) =>
   ctx.purpose === "compaction" ? "compaction model" : "provider";
 
+/** Default recovery harness included in {@link defaultCoreHarness}. */
 export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
   {
     async call(ctx, below) {

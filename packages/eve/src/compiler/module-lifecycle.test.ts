@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { NodeModuleEvaluationContext } from "#compiler/module-lifecycle.js";
+import {
+  markConfigRuntimeEntries,
+  NodeModuleEvaluationContext,
+} from "#compiler/module-lifecycle.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 import type { AgentModuleBinding } from "#compiler/source-graph.js";
 
 const owner = { kind: "application" as const };
@@ -65,5 +69,23 @@ describe("node module lifecycle", () => {
     expect(() => unused.finalizeBindings()).toThrow(
       'Selected module binding "unused" has no compile or runtime usage.',
     );
+  });
+
+  it("marks agent config source as a runtime entry when experimental.harness is set", () => {
+    const context = new NodeModuleEvaluationContext();
+    context.setBindings({ config: programmaticBinding("agent.ts") });
+    markConfigRuntimeEntries(
+      {
+        experimental: { harness: defineHarness({ instructions: "custom" }) },
+        model: { id: "openai/gpt-5.4" },
+        name: "Agent",
+        source: { logicalPath: "agent.ts", sourceId: "config" },
+      } as never,
+      context,
+    );
+
+    expect(context.finalizeBindings()).toMatchObject({
+      config: { usage: { compile: false, runtimeEntry: true } },
+    });
   });
 });
