@@ -69,6 +69,7 @@ export const BOARD_TOOL_NAMES = [
   "claim_task",
   "complete_task",
   "create_task",
+  "download",
   "fail_task",
   "label",
   "note",
@@ -90,6 +91,7 @@ export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 
 /** Board tools that can be confined to a single thread by a {@link BoardToolScope} decision. */
 export const BOARD_THREAD_SCOPED_TOOL_NAMES = [
+  "download",
   "label",
   "note",
   "react",
@@ -108,7 +110,7 @@ export interface BoardToolScope {
   readonly thread: string;
   /** Optional board key, name, or ID (`brd_…`) the tool is restricted to. */
   readonly board?: string;
-  /** Set to `false` to disallow sandbox file attachments (`attach`) on `reply`. Defaults to `true`. */
+  /** Set to `false` to disallow sandbox file attachments (`attach` on `reply` and `download`). Defaults to `true`. */
   readonly attachments?: boolean;
 }
 
