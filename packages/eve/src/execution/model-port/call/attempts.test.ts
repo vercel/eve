@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { APICallError, jsonSchema, TypeValidationError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -8,7 +9,15 @@ import { AgentSessionRuntimeOverridesKey, SandboxKey } from "#context/keys.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { NOOP_ATTACHMENTS } from "#context/core-host.js";
+import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
+import {
+  hydrateSandboxAttachments,
+  stageAttachmentsToSandbox,
+  stageHistoryAttachments,
+  stageToolResultMedia,
+} from "#execution/attachments/staging.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import {
   streamChunks,
@@ -134,7 +143,7 @@ async function runStep(
   vi.spyOn(Math, "random").mockReturnValue(0);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const events: SessionEvent[] = [];
-  const result = await createTestKernel({
+  const result = await createBareStepRunner({
     agent: { model: { id: "m" } },
     handleEvent: eachEvent(async (event) => {
       events.push(event);
@@ -178,7 +187,7 @@ describe("model attempts", () => {
         }),
       )
       .mockImplementation(async () => reply("Recovered."));
-    const kernel = createTestKernel({
+    const kernel = createBareStepRunner({
       agent: { model: { id: "anthropic/claude-sonnet-5-5" } },
       resolveModel: async () =>
         new MockLanguageModelV4({
@@ -455,7 +464,7 @@ describe("model attempts", () => {
 describe("run attributes", () => {
   it("tags the turn's run with what its model call spent, through the sink it's given", async () => {
     const setAttributes = vi.fn(async () => {});
-    await createTestKernel({
+    await createBareStepRunner({
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () =>
@@ -477,7 +486,7 @@ describe("run attributes", () => {
   it("tags the turn's run with what a discarded failing answer spent", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const setAttributes = vi.fn(async () => {});
-    await createTestKernel({
+    await createBareStepRunner({
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () =>
@@ -508,7 +517,7 @@ describe("run attributes", () => {
       .mockResolvedValueOnce(lookupCall());
 
     await expect(
-      createTestKernel({
+      createBareStepRunner({
         abortSignal: abortController.signal,
         agent: { model: { id: "m" } },
         handleEvent: async () => {},
@@ -539,7 +548,7 @@ describe("run attributes", () => {
       .fn<MockLanguageModelV4["doStream"]>()
       .mockResolvedValueOnce(lookupCall())
       .mockRejectedValueOnce(badRequest());
-    const kernel = createTestKernel({
+    const kernel = createBareStepRunner({
       agent: { model: { id: "m" } },
       handleEvent: async () => {},
       resolveModel: async () => new MockLanguageModelV4({ doStream }),
@@ -565,7 +574,7 @@ describe("a failed model call", () => {
     const events: SessionEvent[] = [];
     const setAttributes = vi.fn(async () => {});
     const message = "Alice asks for the weekly summary.";
-    const result = await createTestKernel({
+    const result = await createBareStepRunner({
       agent: { model: { id: "m" } },
       handleEvent: eachEvent(async (event) => void events.push(event)),
       resolveModel: async () =>
@@ -619,9 +628,21 @@ describe("image rejection recovery", () => {
 
     const ctx = new ContextContainer();
     ctx.set(SandboxKey, sandbox.access);
-    const kernel = createTestKernel({
+    const kernel = createBareStepRunner({
       agent: { model: { id: "anthropic/claude-sonnet-4" } },
       handleEvent: async () => {},
+      harness: [sandboxAttachmentsHarness],
+      hostPorts: {
+        host: {
+          attachments: {
+            ...NOOP_ATTACHMENTS,
+            hydrateSandboxAttachments,
+            stageAttachmentsToSandbox,
+            stageHistoryAttachments,
+            stageToolResultMedia,
+          },
+        },
+      },
       resolveModel: async () => new MockLanguageModelV4({ doStream }),
       tools: new Map(),
     });
@@ -673,7 +694,7 @@ describe("image rejection recovery", () => {
 
     const ctx = new ContextContainer();
     ctx.set(AgentSessionRuntimeOverridesKey, { reasoning: "xhigh" });
-    const kernel = createTestKernel({
+    const kernel = createBareStepRunner({
       agent: { model: { id: "anthropic/claude-opus-5.5", reasoning: "medium" }, reasoning: "high" },
       handleEvent: async () => {},
       resolveModel: async () => new MockLanguageModelV4({ doStream }),

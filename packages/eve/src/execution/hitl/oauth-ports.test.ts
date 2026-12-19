@@ -1,4 +1,3 @@
-// @linux-only: in-memory OAuth responder, tool authorization, and model sign-in AuthorizationPort lifecycle
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 

@@ -16,7 +16,6 @@ import {
   ensureSessionProjection,
   enterSessionProjection,
 } from "#harness/session-machine/current.js";
-import { definitionHarnessOf } from "#testing/definition-session.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -363,8 +362,7 @@ export async function nativeCatalog(input: {
     } as never);
   }
   ensureSessionProjection(input.ctx, undefined);
-  const baseHarness =
-    input.harness ?? definitionHarnessOf(input.ctx) ?? (await sessionHarness(input.ctx));
+  const baseHarness = input.harness ?? (await sessionHarness(input.ctx));
   const harness = withCompiledStaticTools(baseHarness, input.agentTools);
   return await contextStorage.run(input.ctx, async () => {
     const view =

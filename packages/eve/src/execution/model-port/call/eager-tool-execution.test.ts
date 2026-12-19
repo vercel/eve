@@ -17,7 +17,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { gate } from "#testing/core-session.js";
 import { filterEventsByType } from "#testing/events.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
+import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { textStreamResult, type EdgeStreamResult } from "#testing/scripted-model.js";
 import { eachEvent } from "#testing/session-machine.js";
 import { promoteToTask } from "#tools/task-handoff.js";
@@ -123,8 +123,8 @@ function toolResultOrder(messages: readonly ModelMessage[]): string[] {
 
 function makeKernel(options: {
   readonly abortSignal?: AbortSignal;
-  readonly capabilities?: TestKernelConfig["capabilities"];
-  readonly checkpoint?: TestKernelConfig["checkpoint"];
+  readonly capabilities?: BareStepRunnerConfig["capabilities"];
+  readonly checkpoint?: BareStepRunnerConfig["checkpoint"];
   readonly ctx?: ContextContainer;
   readonly doStream: MockLanguageModelV4["doStream"];
   readonly eagerToolExecution?: boolean;
@@ -138,7 +138,7 @@ function makeKernel(options: {
     options.harness === undefined
       ? undefined
       : createCoreAgent({ defaultTools: false, harness: options.harness, model: "m" }).harness;
-  const runStep = createTestKernel({
+  const runStep = createBareStepRunner({
     ...(options.abortSignal !== undefined && { abortSignal: options.abortSignal }),
     agent: { model: { id: "m" } },
     ...(options.capabilities !== undefined && { capabilities: options.capabilities }),

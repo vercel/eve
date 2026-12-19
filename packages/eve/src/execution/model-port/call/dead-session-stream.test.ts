@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import {
   finishChunk,
   streamChunks,
@@ -40,7 +40,7 @@ const unavailable = () =>
 async function runDeadStep(options: {
   readonly doStream: MockLanguageModelV4["doStream"];
   readonly diesAt: (event: SessionEvent) => boolean;
-  readonly agent?: Parameters<typeof createTestKernel>[0]["agent"];
+  readonly agent?: Parameters<typeof createBareStepRunner>[0]["agent"];
   readonly cause?: () => unknown;
   readonly history?: HarnessModelMessage[];
   readonly onDeath?: () => void;
@@ -50,7 +50,7 @@ async function runDeadStep(options: {
   vi.spyOn(console, "error").mockImplementation(() => {});
   let dead: SessionStreamWriteError | undefined;
   let writesAfterDeath = 0;
-  const step = createTestKernel({
+  const step = createBareStepRunner({
     agent: options.agent ?? { model: { id: "m" } },
     handleEvent: eachEvent(async (event) => {
       if (dead !== undefined) {

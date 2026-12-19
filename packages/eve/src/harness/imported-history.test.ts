@@ -6,7 +6,7 @@ import { toImportedHistoryMessages } from "#internal/session-history.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { filterEventsByType } from "#testing/events.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { eachEvent, withPublished } from "#testing/session-machine.js";
 
@@ -47,7 +47,7 @@ const prompted = (call: LanguageModelV4CallOptions | undefined) =>
 function setup(sessionId: string) {
   const llm = createScriptedModel(["ok"]);
   const events: SessionEvent[] = [];
-  const harness = createTestKernel({
+  const harness = createBareStepRunner({
     agent: { model: { id: "m" } },
     handleEvent: eachEvent(async (event) => void events.push(event)),
     resolveModel: async () => llm.model,
