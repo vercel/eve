@@ -4,10 +4,8 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
-import {
-  AGENT_WORKFLOW_VM_VALUES,
-  type AgentWorkflowVmDefinition,
-} from "#shared/agent-definition.js";
+import { type AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
+import { resolveEffectiveWorkflowVm } from "#shared/workflow-vm.js";
 import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 
@@ -386,21 +384,6 @@ export interface WorkflowQuickJSAssets {
   readonly baselineHeaderPath?: string;
 }
 
-function resolveBuildWorkflowVm(
-  configuredVm: AgentWorkflowVmDefinition | undefined,
-): AgentWorkflowVmDefinition {
-  const rawEnv = process.env.WORKFLOW_VM;
-  if (rawEnv !== undefined && rawEnv !== "") {
-    if ((AGENT_WORKFLOW_VM_VALUES as readonly string[]).includes(rawEnv)) {
-      return rawEnv as AgentWorkflowVmDefinition;
-    }
-    throw new Error(
-      `Invalid WORKFLOW_VM value: ${JSON.stringify(rawEnv)}. Expected one of: ${AGENT_WORKFLOW_VM_VALUES.join(", ")}.`,
-    );
-  }
-  return configuredVm ?? "node";
-}
-
 function shouldPrebuildQuickJSBaseline(effectiveVm: AgentWorkflowVmDefinition): boolean {
   const override = process.env.WORKFLOW_QUICKJS_PREBUILT_BASELINE?.trim().toLowerCase();
   if (override === "1" || override === "true") return true;
@@ -424,7 +407,7 @@ async function prepareQuickJSFlowAssets(input: {
     rm(baselineHeaderPath, { force: true }),
   ]);
 
-  const effectiveVm = resolveBuildWorkflowVm(input.workflowVm);
+  const effectiveVm = resolveEffectiveWorkflowVm(input.workflowVm);
   const prebuildBaseline = shouldPrebuildQuickJSBaseline(effectiveVm);
   if (effectiveVm !== "quickjs" && !prebuildBaseline) {
     return undefined;
@@ -555,7 +538,8 @@ export function createWorkflowEntrypointSource(input: {
     );
   } else {
     lines.push(
-      `const __eveWorkflowLoadAsset = (name) => __eveReadFlowAsset(new URL(${JSON.stringify(`${WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER}/`)} + name, import.meta.url)).catch((error) => __eveReadFlowAsset(new URL(${JSON.stringify(`./${WORKFLOW_FLOW_ASSETS_DIR}/`)} + name, import.meta.url)).catch(() => { throw error; }));`,
+      `const __eveWorkflowAssetsDir = ${JSON.stringify(`${WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER}/`)};`,
+      `const __eveWorkflowLoadAsset = (name) => __eveWorkflowAssetsDir.startsWith(${JSON.stringify("__EVE_WORKFLOW_")}) ? __eveReadFlowAsset(new URL(${JSON.stringify(`./${WORKFLOW_FLOW_ASSETS_DIR}/`)} + name, import.meta.url)) : __eveReadFlowAsset(new URL(__eveWorkflowAssetsDir + name, import.meta.url));`,
     );
     const optionEntries = [
       `namespace: ${JSON.stringify(input.queueNamespace)}`,

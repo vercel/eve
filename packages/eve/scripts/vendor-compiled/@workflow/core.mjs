@@ -145,11 +145,16 @@ const QUICKJS_ASSETS_SOURCE = `import { createHash } from "node:crypto";
 import { quickjsAssetDigests } from "./quickjs-assets.generated.js";
 
 function vendoredAssetCandidates(name) {
-  return [
-    new URL(\`../quickjs-assets/\${name}\`, import.meta.url),
-    new URL(\`../../@workflow/core/quickjs-assets/\${name}\`, import.meta.url),
-    new URL(\`./quickjs-assets/\${name}\`, import.meta.url),
-  ];
+  if (typeof import.meta.url !== "string" || import.meta.url.length === 0) return [];
+  try {
+    return [
+      new URL(\`../quickjs-assets/\${name}\`, import.meta.url),
+      new URL(\`../../@workflow/core/quickjs-assets/\${name}\`, import.meta.url),
+      new URL(\`./quickjs-assets/\${name}\`, import.meta.url),
+    ];
+  } catch {
+    return [];
+  }
 }
 
 function installedLoader() {
@@ -161,18 +166,21 @@ function installedLoader() {
   const resolveQuickjsRequire = () => {
     if (quickjsRequire !== undefined) return quickjsRequire;
     const pkg = "quickjs-wasi";
+    if (typeof import.meta.url === "string" && import.meta.url.length > 0) {
+      try {
+        const req = createRequire(import.meta.url);
+        req.resolve(pkg);
+        quickjsRequire = req;
+        return req;
+      } catch {}
+    }
     try {
-      const req = createRequire(import.meta.url);
-      req.resolve(pkg);
-      quickjsRequire = req;
-      return req;
-    } catch {}
-    try {
-      let req = createRequire(\`\${process.cwd()}/package.json\`);
+      let req = createRequire(join(process.cwd(), "package.json"));
       try {
         req = createRequire(req.resolve("workflow"));
       } catch {}
       req = createRequire(req.resolve("@workflow/core"));
+      req.resolve(pkg);
       quickjsRequire = req;
       return req;
     } catch {
@@ -182,14 +190,21 @@ function installedLoader() {
   };
   const resolveEveRoot = () => {
     if (eveRoot !== undefined) return eveRoot;
-    try {
-      const req = createRequire(\`\${process.cwd()}/package.json\`);
-      eveRoot = dirname(req.resolve("eve/package.json"));
-      return eveRoot;
-    } catch {
-      eveRoot = null;
-      return null;
+    const roots = [
+      ...(typeof import.meta.url === "string" && import.meta.url.length > 0
+        ? [import.meta.url]
+        : []),
+      join(process.cwd(), "package.json"),
+    ];
+    for (const anchor of roots) {
+      try {
+        const req = createRequire(anchor);
+        eveRoot = dirname(req.resolve("eve/package.json"));
+        return eveRoot;
+      } catch {}
     }
+    eveRoot = null;
+    return null;
   };
   return async (name) => {
     for (const candidate of vendoredAssetCandidates(name)) {
@@ -271,6 +286,14 @@ export default {
   packageName: "@workflow/core",
   compiledPath: "@workflow/core",
   plugins: [stubCoreWorldFactories(), patchCoreQuickJSAssetsLoader()],
+  requiredFiles: [
+    "quickjs-assets/encoding.so",
+    "quickjs-assets/headers.so",
+    "quickjs-assets/quickjs.wasm",
+    "quickjs-assets/structured-clone.so",
+    "quickjs-assets/url.so",
+    "quickjs-assets/LICENSE",
+  ],
   entries: [
     { entry: "dist/serialization.js", outputPath: "serialization" },
     { entry: "dist/runtime/helpers.js", outputPath: "runtime/helpers" },

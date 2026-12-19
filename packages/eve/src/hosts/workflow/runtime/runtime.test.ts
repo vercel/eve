@@ -129,6 +129,32 @@ describe("workflow runtime start()", () => {
       runtime: "node",
     });
   });
+
+  it("forces node runtime on cross-deployment starts so rollbacks from QuickJS to Node never strand runs", async () => {
+    runtimeStartMock.mockResolvedValue({ runId: "run_handoff" });
+    installWorkflowVm("quickjs");
+    vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "dpl_quickjs_old");
+
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_node_new" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_node_new",
+      runtime: "node",
+    });
+
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_quickjs_old" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_quickjs_old",
+      runtime: "quickjs",
+    });
+  });
+
+  it.each(["foo", "QuickJS", " quickjs "])("rejects invalid WORKFLOW_VM value %j", async (bad) => {
+    runtimeStartMock.mockResolvedValue({ runId: "run_1" });
+    vi.stubEnv("WORKFLOW_VM", bad);
+    await expect(start(oneArgWorkflow, ["hello"])).rejects.toThrow("Invalid WORKFLOW_VM value");
+  });
 });
 
 describe("speculative-safety step retry caps", () => {

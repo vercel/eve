@@ -7,6 +7,7 @@ import {
   LockWaitlistFullError as SdkLockWaitlistFullError,
   RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
 } from "#compiled/@workflow/errors/index.js";
+import { runWithInProcessWorkflowHost } from "#hosts/local/workflow-shim.js";
 import * as sdk from "#hosts/workflow/runtime/index.js";
 
 import * as lockModule from "../../../hosts/workflow/runtime/lock.ts";
@@ -25,12 +26,15 @@ describe("eve/experimental/workflow", () => {
     expect(error.wouldAcquireAt).toEqual(wouldAcquireAt);
   });
 
-  it("re-exports the SDK lock and lock error values", () => {
-    expect(lockModule.lock).toBe(sdk.experimental_lock);
+  it("re-exports the SDK lock error values and rejects internal options at runtime", async () => {
     expect(lockModule.LockWaitlistFullError).toBe(SdkLockWaitlistFullError);
     expect(lockModule.LockLostError).toBe(SdkLockLostError);
     expect(lockModule.LockConcurrencyTooHighError).toBe(SdkLockConcurrencyTooHighError);
     expect(lockModule.LockFailedError).toBe(SdkLockFailedError);
+
+    await expect(
+      Reflect.apply(lockModule.lock, undefined, ["$reserved", { allowReservedKey: true }]),
+    ).rejects.toThrow("lock(): unknown option. The options are concurrency and lease.");
 
     const leaseExpiresAt = new Date("2026-12-18T00:00:00.000Z");
     const waitlistError = new lockModule.LockWaitlistFullError("exporter");
@@ -104,5 +108,43 @@ describe("eve/experimental/workflow", () => {
       });
     };
     expect(checkReservedRejected).toBeTypeOf("function");
+  });
+
+  it("supports mutual exclusion, concurrency, disposal, and reserved-key rejection in the in-process shim", async () => {
+    const fakeHost = { runId: () => "wrun_local_test" } as never;
+    const key = `in-process-lock-${crypto.randomUUID()}`;
+    await runWithInProcessWorkflowHost(fakeHost, async () => {
+      await expect(lockModule.lock("$internal")).rejects.toThrow("reserved prefix");
+
+      const first = await lockModule.lock(key, { concurrency: 1, lease: "5m" });
+      expect(first.key).toBe(key);
+      expect(first.concurrency).toBe(1);
+      expect(first.leaseExpiresAt).toBeInstanceOf(Date);
+
+      let secondAcquired = false;
+      const secondPromise = lockModule.lock(key, { concurrency: 1, lease: "5m" }).then((slot) => {
+        secondAcquired = true;
+        return slot;
+      });
+      await Promise.resolve();
+      expect(secondAcquired).toBe(false);
+
+      const firstRelease = await first.release();
+      expect(firstRelease).toEqual({ released: true, leaseExpired: false });
+      expect(await first.release()).toEqual({ released: false, leaseExpired: false });
+
+      const second = await secondPromise;
+      expect(secondAcquired).toBe(true);
+      expect(second.fencingToken).toBeGreaterThan(first.fencingToken);
+      await second[Symbol.asyncDispose]();
+
+      const [a, b] = await Promise.all([
+        lockModule.lock(`${key}:pair`, { concurrency: 2, lease: "5m" }),
+        lockModule.lock(`${key}:pair`, { concurrency: 2, lease: "5m" }),
+      ]);
+      expect(b.fencingToken).toBeGreaterThan(a.fencingToken);
+      await a.release();
+      await b.release();
+    });
   });
 });

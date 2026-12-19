@@ -22,6 +22,31 @@ interface RequestWithResponse extends Request {
 }
 
 const IN_PROCESS_WORKFLOW_HOST_KEY = Symbol.for("eve.in-process-workflow-host");
+const MAX_IN_PROCESS_LOCK_KEY_BYTES = 512;
+const MIN_IN_PROCESS_LOCK_LEASE_MS = 60_000;
+const MAX_IN_PROCESS_LOCK_LEASE_MS = 24 * 60 * 60_000;
+const DEFAULT_IN_PROCESS_LOCK_LEASE_MS = 60 * 60_000;
+
+interface InProcessLockWaiter {
+  readonly concurrency: number;
+  readonly leaseMs: number;
+  readonly resolve: (slot: unknown) => void;
+}
+
+interface InProcessLockKeyState {
+  readonly held: Set<number>;
+  readonly waiters: InProcessLockWaiter[];
+}
+
+interface InProcessLockRegistry {
+  readonly keys: Map<string, InProcessLockKeyState>;
+  lastToken: number;
+}
+
+const inProcessLocks = eveGlobal<InProcessLockRegistry>("eve.in-process-locks", () => ({
+  keys: new Map<string, InProcessLockKeyState>(),
+  lastToken: 0,
+}));
 const webhooks = eveGlobal(
   "eve.in-process-webhooks",
   () =>
@@ -61,6 +86,126 @@ function parseDurationMs(input: number | string | Date): number {
     0,
     Math.round(Number(match[1]) * DURATION_UNITS[(match[2] ?? "ms").toLowerCase()]!),
   );
+}
+
+function parseLockLeaseMs(lease: string | number | undefined): number {
+  if (lease === undefined) return DEFAULT_IN_PROCESS_LOCK_LEASE_MS;
+  let parsed: number;
+  if (typeof lease === "number") {
+    parsed = lease;
+  } else if (typeof lease === "string") {
+    const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/i.exec(lease.trim());
+    if (match === null) {
+      throw new RangeError(
+        `lock(): invalid lease ${JSON.stringify(lease)}. Expected a duration like "10m" or "1h", or milliseconds.`,
+      );
+    }
+    parsed = Number(match[1]) * DURATION_UNITS[(match[2] ?? "ms").toLowerCase()]!;
+  } else {
+    throw new RangeError(
+      'lock(): invalid lease. Expected a duration like "10m" or "1h", or milliseconds.',
+    );
+  }
+  if (!Number.isFinite(parsed)) {
+    throw new RangeError(
+      'lock(): invalid lease. Expected a duration like "10m" or "1h", or milliseconds.',
+    );
+  }
+  const rounded = Math.round(parsed);
+  if (rounded < MIN_IN_PROCESS_LOCK_LEASE_MS || rounded > MAX_IN_PROCESS_LOCK_LEASE_MS) {
+    throw new RangeError(`lock(): lock lease must be from 1 minute to 1 day, got ${rounded} ms.`);
+  }
+  return rounded;
+}
+
+function acquireInProcessLock(
+  key: string,
+  options?: { readonly concurrency?: number; readonly lease?: string | number },
+): Promise<unknown> {
+  if (typeof key !== "string" || key.length === 0) {
+    throw new RangeError("lock(): lock key must be a non-empty string");
+  }
+  const keyBytes = new TextEncoder().encode(key).length;
+  if (keyBytes > MAX_IN_PROCESS_LOCK_KEY_BYTES) {
+    throw new RangeError(
+      `lock(): lock key is ${keyBytes} bytes, over the limit of ${MAX_IN_PROCESS_LOCK_KEY_BYTES}`,
+    );
+  }
+  if (key.startsWith("$")) {
+    throw new RangeError(
+      `lock(): lock key ${JSON.stringify(key.slice(0, 64))} starts with the reserved prefix "$".`,
+    );
+  }
+  const concurrency = options?.concurrency === undefined ? 1 : options.concurrency;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new RangeError("lock(): lock concurrency must be a whole number of at least 1");
+  }
+  const leaseMs = parseLockLeaseMs(options?.lease);
+
+  let state = inProcessLocks.keys.get(key);
+  if (state === undefined) {
+    state = { held: new Set(), waiters: [] };
+    inProcessLocks.keys.set(key, state);
+  }
+
+  const grant = (keyState: InProcessLockKeyState, grantedConcurrency: number, ttlMs: number) => {
+    const fencingToken = ++inProcessLocks.lastToken;
+    const leaseExpiresAt = new Date(Date.now() + ttlMs);
+    keyState.held.add(fencingToken);
+    let closed = false;
+    let expired = false;
+
+    const cleanup = () => {
+      keyState.held.delete(fencingToken);
+      drainInProcessLockWaiters(key, keyState);
+    };
+
+    const timer = setTimeout(() => {
+      if (closed) return;
+      closed = true;
+      expired = true;
+      cleanup();
+    }, ttlMs);
+    timer.unref?.();
+
+    const release = async () => {
+      if (closed) return { released: false, leaseExpired: expired };
+      closed = true;
+      clearTimeout(timer);
+      cleanup();
+      return { released: true, leaseExpired: false };
+    };
+
+    return {
+      key,
+      concurrency: grantedConcurrency,
+      fencingToken,
+      leaseExpiresAt,
+      release,
+      async [Symbol.asyncDispose]() {
+        await release();
+      },
+    };
+  };
+
+  const drainInProcessLockWaiters = (lockKey: string, keyState: InProcessLockKeyState) => {
+    while (keyState.waiters.length > 0) {
+      const next = keyState.waiters[0]!;
+      if (keyState.held.size >= next.concurrency) break;
+      keyState.waiters.shift();
+      next.resolve(grant(keyState, next.concurrency, next.leaseMs));
+    }
+    if (keyState.held.size === 0 && keyState.waiters.length === 0) {
+      inProcessLocks.keys.delete(lockKey);
+    }
+  };
+
+  if (state.waiters.length === 0 && state.held.size < concurrency) {
+    return Promise.resolve(grant(state, concurrency, leaseMs));
+  }
+  return new Promise((resolve) => {
+    state.waiters.push({ concurrency, leaseMs, resolve });
+  });
 }
 
 function makeThenableHook<T>(
@@ -170,6 +315,10 @@ const workflowShim: InProcessWorkflowShim = {
     };
   },
   hasHost: () => currentHost() !== undefined,
+  lock: (key, options) => {
+    requireHost("lock");
+    return acquireInProcessLock(key, options);
+  },
   resumeHook: (token, payload) => deliverToHostedHook(token, payload),
   resumeWebhook: dispatchInProcessWebhook,
   runBody: async <T>(ctx: ToolContext, fn: () => Promise<T>): Promise<T> =>

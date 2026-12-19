@@ -407,11 +407,12 @@ export async function runVendor({
 }
 
 async function compiledModuleEntrypointsExist({ compiledRoot, modules }) {
-  const paths = modules.flatMap((module) =>
-    (module.entries ?? [{ outputPath: "index" }]).map((entry) =>
+  const paths = modules.flatMap((module) => [
+    ...(module.entries ?? [{ outputPath: "index" }]).map((entry) =>
       join(compiledRoot, module.compiledPath, `${entry.outputPath}.js`),
     ),
-  );
+    ...(module.requiredFiles ?? []).map((file) => join(compiledRoot, module.compiledPath, file)),
+  ]);
   const entries = await Promise.all(
     paths.map(async (path) => {
       const stats = await stat(path).catch(() => null);

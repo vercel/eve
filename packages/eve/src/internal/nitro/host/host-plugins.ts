@@ -50,7 +50,9 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     stepTargets.length === 0
       ? null
       : createStepTransformPlugin(input.appRoot, stepTargets, input.extensionMounts),
-    quickjsAssetsDir === undefined ? null : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
+    quickjsAssetsDir === undefined
+      ? createWorkflowQuickJSStubPlugin()
+      : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
     createSideEffectModulesPlugin(input.appRoot, [
       ...stepTargets,
       stepsPath,
@@ -238,6 +240,45 @@ export function replaceWorkflowFlowAssetsPlaceholder(
   const rel = posix.relative(chunkDir, WORKFLOW_FLOW_ASSETS_DIR);
   const replacement = rel.startsWith(".") ? rel : `./${rel}`;
   return code.replaceAll(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER, replacement);
+}
+
+const WORKFLOW_QUICKJS_STUB_ID = "#eve/workflow-quickjs-stub.mjs";
+
+const WORKFLOW_QUICKJS_STUB_SOURCE = [
+  "const message =",
+  "  'QuickJS workflow VM is not bundled in this build. Set experimental.workflow.vm: \"quickjs\" in agent.ts or WORKFLOW_VM=quickjs at build time and rebuild.';",
+  'export const quickjsWasiVersion = "";',
+  "export function resolveBaselineDictionary() {",
+  "  throw new Error(message);",
+  "}",
+  "export async function runWorkflowWithQuickJS() {",
+  "  throw new Error(message);",
+  "}",
+].join("\n");
+
+function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
+  return {
+    name: "eve:workflow-quickjs-stub",
+    resolveId: {
+      filter: { id: /quickjs-entrypoint/ },
+      handler(id: string, importer?: string) {
+        if (
+          importer !== undefined &&
+          normalizePath(importer).includes("/compiled/") &&
+          normalizePath(id).includes("quickjs-entrypoint")
+        ) {
+          return WORKFLOW_QUICKJS_STUB_ID;
+        }
+        return null;
+      },
+    },
+    load: {
+      filter: { id: exactRegex(WORKFLOW_QUICKJS_STUB_ID) },
+      handler() {
+        return WORKFLOW_QUICKJS_STUB_SOURCE;
+      },
+    },
+  };
 }
 
 function createWorkflowFlowAssetsPlugin(quickjsAssetsDir: string): NitroBuildPlugin {

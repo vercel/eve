@@ -1,6 +1,17 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -625,34 +636,42 @@ export default defineChannel({
       const serverSource = await readServerSources(outputDir);
       expect(serverSource).not.toContain(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER);
 
-      const server = await startProductionServer(appRoot, { port: 0, host: "127.0.0.1" });
+      const isolatedAppRoot = await mkdtemp(join(tmpdir(), "eve-quickjs-isolated-"));
       try {
-        expect((await fetch(new URL("/eve/v1/health", server.url))).status).toBe(200);
-        const response = await fetch(new URL("/quickjs-probe", server.url), {
-          signal: AbortSignal.timeout(30_000),
-        });
-        expect(response.status).toBe(200);
-        const body = (await response.json()) as {
-          readonly runId: string;
-          readonly value: { readonly key: string; readonly token: number };
-        };
-        expect(body.value.key).toBe("quickjs-prod-lock");
-        expect(typeof body.value.token).toBe("number");
-
-        const world = createLocalWorld({ dataDir: join(appRoot, ".eve", ".workflow-data") });
+        await cp(outputDir, join(isolatedAppRoot, ".output"), { recursive: true });
+        const server = await startProductionServer(isolatedAppRoot, { port: 0, host: "127.0.0.1" });
         try {
-          const run = await world.runs.get(body.runId, { resolveData: "none" });
-          expect(run.executionContext).toMatchObject({
-            allowSpeculativeDecisions: true,
-            quickjsClock: "delivery",
-            snapshotThreshold: 1000,
-            workflowVm: "quickjs",
+          expect((await fetch(new URL("/eve/v1/health", server.url))).status).toBe(200);
+          const response = await fetch(new URL("/quickjs-probe", server.url), {
+            signal: AbortSignal.timeout(30_000),
           });
+          expect(response.status).toBe(200);
+          const body = (await response.json()) as {
+            readonly runId: string;
+            readonly value: { readonly key: string; readonly token: number };
+          };
+          expect(body.value.key).toBe("quickjs-prod-lock");
+          expect(typeof body.value.token).toBe("number");
+
+          const world = createLocalWorld({
+            dataDir: join(isolatedAppRoot, ".eve", ".workflow-data"),
+          });
+          try {
+            const run = await world.runs.get(body.runId, { resolveData: "none" });
+            expect(run.executionContext).toMatchObject({
+              allowSpeculativeDecisions: true,
+              quickjsClock: "delivery",
+              snapshotThreshold: 1000,
+              workflowVm: "quickjs",
+            });
+          } finally {
+            await world.close?.();
+          }
         } finally {
-          await world.close?.();
+          await server.close();
         }
       } finally {
-        await server.close();
+        await rm(isolatedAppRoot, { force: true, recursive: true });
       }
     } finally {
       if (previousVm === undefined) delete process.env.WORKFLOW_VM;

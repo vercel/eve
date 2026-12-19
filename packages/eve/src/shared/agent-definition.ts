@@ -407,12 +407,15 @@ export interface AgentWorkflowDefinition {
   readonly retention?: AgentWorkflowRetentionDefinition;
   /**
    * Workflow virtual-machine engine used to execute durable workflow functions
-   * (`"node"` or `"quickjs"`). Root agent config only.
+   * (`"node"` or `"quickjs"`). Root agent config only; subagents inherit the
+   * root agent's selection.
    *
    * Setting `"quickjs"` opts into the experimental QuickJS WebAssembly VM,
    * bundles its engine assets and prebuilt baseline heap at build time, and
    * starts runs on QuickJS when the `WORKFLOW_VM` environment variable is not set.
-   * `WORKFLOW_VM` overrides this setting when set at build or runtime.
+   * Set `WORKFLOW_VM=quickjs` at both build time and runtime to opt in without
+   * changing `agent.ts`, or set `WORKFLOW_VM=node` at runtime to roll back a
+   * QuickJS build to Node without rebuilding.
    *
    * @default "node"
    */

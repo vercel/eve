@@ -139,4 +139,54 @@ describe("bundleFinalWorkflowOutput", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("lets WORKFLOW_VM=node override workflowVm: quickjs without emitting QuickJS assets", async () => {
+    vi.stubEnv("WORKFLOW_VM", "node");
+    const dir = await mkdtemp(join(tmpdir(), "eve-workflow-vm-override-node-"));
+    const target = join(dir, "workflows.mjs");
+
+    try {
+      const result = await bundleFinalWorkflowOutput({
+        code: "globalThis.__private_workflows = new Map();",
+        outfile: target,
+        queueNamespace: "evetest",
+        workflowVm: "quickjs",
+      });
+
+      expect(result.quickjsAssetsDir).toBeUndefined();
+      const source = await readFile(target, "utf8");
+      expect(source).not.toContain("loadAsset");
+      expect(source).not.toContain("quickjsBaseline");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects invalid WORKFLOW_VM values and fails the build when a QuickJS bundle throws at evaluation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "eve-workflow-quickjs-errors-"));
+    const target = join(dir, "workflows.mjs");
+
+    try {
+      vi.stubEnv("WORKFLOW_VM", "QuickJS");
+      await expect(
+        bundleFinalWorkflowOutput({
+          code: "globalThis.__private_workflows = new Map();",
+          outfile: target,
+          queueNamespace: "evetest",
+        }),
+      ).rejects.toThrow("Invalid WORKFLOW_VM value");
+
+      vi.stubEnv("WORKFLOW_VM", "");
+      await expect(
+        bundleFinalWorkflowOutput({
+          code: 'throw new Error("boom during quickjs init");',
+          outfile: target,
+          queueNamespace: "evetest",
+          workflowVm: "quickjs",
+        }),
+      ).rejects.toThrow("The workflow bundle threw while evaluating in the QuickJS engine");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

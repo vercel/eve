@@ -25,7 +25,20 @@ export const start: typeof workflowRuntime.start = (async (
   const env = process.env.WORKFLOW_ALLOW_SPECULATIVE_DECISIONS;
   const addSpeculative =
     raw?.allowSpeculativeDecisions === undefined && env !== "0" && env !== "false";
-  const runtime = resolveWorkflowVmForStart(raw?.runtime);
+  const currentDeploymentId =
+    process.env.VERCEL_DEPLOYMENT_ID?.trim() || process.env.WORKFLOW_DEPLOYMENT_ID?.trim();
+  const targetsOtherDeployment =
+    typeof raw?.deploymentId === "string" &&
+    raw.deploymentId.length > 0 &&
+    currentDeploymentId !== undefined &&
+    currentDeploymentId.length > 0 &&
+    raw.deploymentId !== currentDeploymentId;
+  const runtime =
+    raw?.runtime !== undefined
+      ? undefined
+      : targetsOtherDeployment
+        ? "node"
+        : resolveWorkflowVmForStart(raw?.runtime);
   let opts = raw;
   if (addSpeculative || runtime !== undefined) {
     const next: Record<string, unknown> = { ...raw };

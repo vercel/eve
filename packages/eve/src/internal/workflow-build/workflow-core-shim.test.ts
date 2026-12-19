@@ -53,6 +53,16 @@ describe("workflow core shim lock", () => {
       "`lock()` can only be called inside a workflow function",
     );
   });
+
+  it("rejects allowReservedKey and unknown options before reaching the workflow VM", () => {
+    const lockImpl = vi.fn(async () => ({}));
+    workflowGlobal[WORKFLOW_LOCK] = lockImpl;
+
+    expect(() => lock("$reserved", { allowReservedKey: true })).toThrow(
+      "lock(): unknown option. The options are concurrency and lease.",
+    );
+    expect(lockImpl).not.toHaveBeenCalled();
+  });
 });
 
 describe("workflow core shim rateLimit", () => {

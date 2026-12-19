@@ -5,6 +5,7 @@ import {
   LockLostError as SdkLockLostError,
   LockWaitlistFullError as SdkLockWaitlistFullError,
 } from "#compiled/@workflow/errors/index.js";
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 
 /** Options for {@link lock}. */
 export interface LockOptions {
@@ -74,6 +75,22 @@ export interface LockFailedError extends Error {
   readonly reason: string;
 }
 
+function sanitizeLockOptions(options?: LockOptions): LockOptions | undefined {
+  if (options === undefined) return undefined;
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("lock() expects an options object: { concurrency, lease }");
+  }
+  for (const name of Object.keys(options)) {
+    if (name !== "concurrency" && name !== "lease") {
+      throw new RangeError("lock(): unknown option. The options are concurrency and lease.");
+    }
+  }
+  return {
+    ...(options.concurrency !== undefined && { concurrency: options.concurrency }),
+    ...(options.lease !== undefined && { lease: options.lease }),
+  };
+}
+
 /**
  * Holds one of at most `concurrency` slots on a lock key shared across every run of the agent.
  *
@@ -83,7 +100,12 @@ export interface LockFailedError extends Error {
  * {@link LockFailedError} when a slot cannot be acquired, and throws
  * {@link LockLostError} if a held lease expires before release.
  */
-export const lock = experimental_lock as (key: string, options?: LockOptions) => Promise<LockSlot>;
+export async function lock(key: string, options?: LockOptions): Promise<LockSlot> {
+  const sanitized = sanitizeLockOptions(options);
+  const shim = activeInProcessWorkflowShim();
+  if (shim !== undefined) return (await shim.lock(key, sanitized)) as LockSlot;
+  return (await experimental_lock(key, sanitized)) as LockSlot;
+}
 
 /** Error thrown by {@link lock} when the key's waitlist is full. */
 export const LockWaitlistFullError: {

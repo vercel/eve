@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 
-import { lockUsingWorkflow, lockWorkflow } from "#testing/workflow-fixtures/lock-workflow.js";
+import {
+  lockRejectionWorkflow,
+  lockUsingWorkflow,
+  lockWorkflow,
+} from "#testing/workflow-fixtures/lock-workflow.js";
 import { start } from "#hosts/workflow/runtime/runtime.js";
 
 it.each(["node", "quickjs"] as const)(
@@ -26,6 +30,22 @@ it.each(["node", "quickjs"] as const)(
     const tokens = await Promise.all([a.returnValue, b.returnValue]);
     expect(tokens[0]).not.toBe(tokens[1]);
     expect(Math.min(...tokens)).toBeGreaterThan(result.fencingToken);
+
+    const reservedKeyRun = await start(lockRejectionWorkflow, ["$eve-internal"], { runtime });
+    await expect(reservedKeyRun.returnValue).resolves.toMatchObject({
+      name: "RangeError",
+      message: expect.stringContaining("reserved prefix"),
+    });
+
+    const reservedOptionRun = await start(
+      lockRejectionWorkflow,
+      ["$eve-internal", { allowReservedKey: true }],
+      { runtime },
+    );
+    await expect(reservedOptionRun.returnValue).resolves.toMatchObject({
+      name: "RangeError",
+      message: expect.stringContaining("unknown option"),
+    });
   },
   60_000,
 );

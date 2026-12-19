@@ -18,6 +18,7 @@ import type {
   AgentWorkflowVmDefinition,
   AgentWorkflowWorldDefinition,
 } from "#shared/agent-definition.js";
+import { resolveEffectiveWorkflowVm } from "#shared/workflow-vm.js";
 import { WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
 import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
 import {
@@ -85,7 +86,10 @@ export async function writeCompiledArtifactsFiles(input: {
     workflowWorldPluginPath,
     createWorkflowWorldPluginSource({
       compiledArtifactsBootstrapPath: bootstrapPath,
-      configuredVm: input.compileResult.hostMetadata.workflowVm,
+      configuredVm:
+        input.compileResult.hostMetadata.workflowVm === undefined
+          ? undefined
+          : resolveEffectiveWorkflowVm(input.compileResult.hostMetadata.workflowVm),
       configuredWorld: input.compileResult.hostMetadata.workflowWorld,
       defaultWorld: input.defaultWorkflowWorld,
     }),

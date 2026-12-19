@@ -140,7 +140,25 @@ export function sleep(duration: string | number | Date): Promise<void> {
   return sleepFn(duration);
 }
 
+function sanitizeWorkflowLockOptions(options: unknown): unknown {
+  if (options === undefined) return undefined;
+  if (options === null || typeof options !== "object") {
+    throw new TypeError("lock() expects an options object: { concurrency, lease }");
+  }
+  const record = options as Record<string, unknown>;
+  for (const name of Object.keys(record)) {
+    if (name !== "concurrency" && name !== "lease") {
+      throw new RangeError("lock(): unknown option. The options are concurrency and lease.");
+    }
+  }
+  return {
+    ...(record.concurrency !== undefined && { concurrency: record.concurrency }),
+    ...(record.lease !== undefined && { lease: record.lease }),
+  };
+}
+
 export function lock(key: string, options?: unknown): Promise<unknown> {
+  const sanitized = sanitizeWorkflowLockOptions(options);
   const lockFn = workflowGlobal[WORKFLOW_LOCK] as
     | ((lockKey: string, lockOptions?: unknown) => Promise<unknown>)
     | undefined;
@@ -149,7 +167,7 @@ export function lock(key: string, options?: unknown): Promise<unknown> {
     throw new Error("`lock()` can only be called inside a workflow function");
   }
 
-  return lockFn(key, options);
+  return lockFn(key, sanitized);
 }
 
 export const experimental_lock = lock;
