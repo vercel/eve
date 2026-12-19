@@ -1,5 +1,11 @@
 import type { Approval } from "#approval/definition.js";
-import { activeAlsContext } from "#context/container.js";
+import {
+  activeAlsContext,
+  readActiveContextKey,
+  updateActiveVirtualContext,
+} from "#context/container.js";
+import { ContextKey } from "#context/key.js";
+import { SandboxKey } from "#context/keys.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
 import {
   hasStage,
@@ -41,6 +47,7 @@ export interface AgentPlan {
   readonly nodeId?: string;
   readonly agentApproval?: Approval;
   readonly channels?: readonly CatalogChannel[];
+  readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
   readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
   readonly harness?: Harness;
@@ -102,6 +109,28 @@ function staticSkillsOptionsOf(plan: AgentPlan): SkillsLayerOptions | undefined 
   return undefined;
 }
 
+const WorkspaceHostCwdKey = new ContextKey<string>("eve.step.workspace.hostCwd");
+const cachedHostCwdBySandbox = new WeakMap<object, string>();
+
+async function resolveSandboxHostCwd(): Promise<string | undefined> {
+  const fromContext = readActiveContextKey(WorkspaceHostCwdKey);
+  if (fromContext !== undefined) return fromContext;
+  const access = readActiveContextKey(SandboxKey);
+  if (access === undefined) return undefined;
+  const cached = cachedHostCwdBySandbox.get(access);
+  if (cached !== undefined) return cached;
+  try {
+    const sandbox = await access.get();
+    if (sandbox == null) return undefined;
+    const cwd = sandbox.resolvePath(".");
+    cachedHostCwdBySandbox.set(access, cwd);
+    updateActiveVirtualContext(WorkspaceHostCwdKey, () => cwd);
+    return cwd;
+  } catch {
+    return undefined;
+  }
+}
+
 function planRuntimeOptions(plan: AgentPlan) {
   const staticSkills = staticSkillsOptionsOf(plan);
   const orderedDynamicIds = plan.skills.dynamic.flatMap((layer) =>
@@ -123,10 +152,13 @@ function planRuntimeOptions(plan: AgentPlan) {
   };
   const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>
     readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
+  const resolveHostCwd =
+    plan.resolveHostCwd ?? (plan.sandboxProvider === "host" ? resolveSandboxHostCwd : undefined);
   return {
     hasDynamicSubagents: plan.subagents.length > 0,
     readSkills,
     readSubscriptions,
+    ...(resolveHostCwd !== undefined && { resolveHostCwd }),
     ...(plan.sandboxProvider !== undefined && { sandboxProvider: plan.sandboxProvider }),
     trackDynamicTools:
       plan.tools.dynamic.length > 0 || plan.subagents.length > 0 || plan.schedules.length > 0,

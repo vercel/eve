@@ -64,9 +64,13 @@ export async function compactHistory(
       betweenTurns: true,
       change,
       messages,
+      ...(typeof resolvedModel.model !== "string" && { turnLiveModel: resolvedModel.model }),
       turnModel: () =>
         credentialedModelOf(resolvedModel.model, runtime.hostPorts.auth?.modelCredentials),
       turnReference,
+      ...(resolvedModel.choice.model !== undefined && {
+        turnSourceModel: resolvedModel.choice.model,
+      }),
       promptMessages: messages,
       requested: true,
       requestEnvelopeTokens: compaction.requestEnvelopeTokens,

@@ -542,4 +542,114 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
     await stickySubsSession.send("Check sticky.");
     expect((stickySubsScripted.calls[2]?.tools ?? []).map((t) => t.name)).toContain(SUBSCRIBE_TOOL);
   });
+
+  it("derives allowed subscription connections contextually from finalized toolDirectory during approval evaluation without process-local state", async () => {
+    const { decideApproval } = await import("#harness/tools.js");
+    const { ContextContainer, contextStorage } = await import("#context/container.js");
+    const { SessionIdKey, SessionKey } = await import("#context/keys.js");
+    const { stackOf, stepCatalog } = await import("#definitions/harness/stack.js");
+    const { enterSessionProjection } = await import("#harness/session-machine/current.js");
+    const { EMPTY_TOOL_DIRECTORY } = await import("#shared/harness-definition.js");
+
+    const seenAllowed: (readonly string[] | undefined)[] = [];
+    const subHarness = createSubscriptionsHarness({
+      access: (overrides) => {
+        seenAllowed.push(
+          overrides?.allowedConnections ? [...overrides.allowedConnections].sort() : undefined,
+        );
+        const linear = {
+          approval: {
+            prompt: () => "Approve Linear subscription?",
+            request: () => ({ reason: "Linear policy denied", type: "denied" as const }),
+          },
+          connectionName: "linear",
+          description: "Linear.",
+          experimental_events: {},
+          tools: undefined,
+        };
+        const allowed = overrides?.allowedConnections;
+        return {
+          channels: [],
+          connections: (!allowed || allowed.has("linear") ? [linear] : []) as never,
+          registry: {
+            getClient: () => {
+              throw new Error("no client");
+            },
+            getConnectionApproval: () => ({
+              prompt: () => "Approve Linear subscription?",
+              request: () => "user-approval" as const,
+            }),
+          } as never,
+          subagent: false,
+        };
+      },
+      stickyStateKey: "subs-test/contextual-approval",
+    });
+
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "subs-contextual-1");
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "subs-contextual-1",
+    } as never);
+    enterSessionProjection(ctx, undefined);
+
+    const baseStack = stackOf([{ harness: subHarness, label: "subs" }]);
+    const linearNamespaceLayer = {
+      id: "test.linear-ns",
+      label: "linear ns",
+      resolveTools: async (_run: unknown, below: () => Promise<any>) => ({
+        ...(await below()),
+        lazySource: {
+          describe: async () => undefined,
+          list: async () => [],
+          namespaces: [{ description: "Linear", kind: "connection" as const, name: "linear" }],
+        },
+      }),
+    };
+    const catalog = await contextStorage.run(ctx, () =>
+      stepCatalog({
+        config: {
+          harness: {
+            ...baseStack,
+            layers: [...baseStack.layers, linearNamespaceLayer],
+          },
+        },
+        ctx,
+        finalReplyOnly: false,
+        session: {},
+      }),
+    );
+    const subscribeDef = catalog.get(SUBSCRIBE_TOOL)!;
+    expect(subscribeDef).toBeDefined();
+
+    const linearDir = {
+      ...EMPTY_TOOL_DIRECTORY,
+      namespaces: [{ description: "Linear", kind: "connection" as const, name: "linear" }],
+    };
+    const restrictedDir = {
+      ...EMPTY_TOOL_DIRECTORY,
+      namespaces: [{ description: "Slack", kind: "connection" as const, name: "slack" }],
+    };
+
+    const allowedDecision = await contextStorage.run(ctx, () =>
+      decideApproval(subscribeDef, {
+        callId: "c-allow",
+        input: { event: "issue.created", input: {}, source: "linear", ttlMs: 60_000 },
+        toolDirectory: linearDir,
+      }),
+    );
+    expect(allowedDecision).toMatchObject({ denied: true, reason: "Linear policy denied" });
+
+    const filteredDecision = await contextStorage.run(ctx, () =>
+      decideApproval(subscribeDef, {
+        callId: "c-filter",
+        input: { event: "issue.created", input: {}, source: "linear", ttlMs: 60_000 },
+        toolDirectory: restrictedDir,
+      }),
+    );
+    expect(filteredDecision.denied).toBe(false);
+    expect(seenAllowed).toContainEqual(["linear"]);
+    expect(seenAllowed).toContainEqual(["slack"]);
+  });
 });

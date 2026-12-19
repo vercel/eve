@@ -342,17 +342,19 @@ export function createBuiltinDurableDriver(
     const p = def
       ? await toolCallModelOutput(runtime.ctx, def, output, callId)
       : { type: "json" as const, value: output };
-    const settledOutput = isError
+    const rawOutput = isError
       ? p.type === "text"
         ? errorText(p.value)
         : ({ type: "error-json", value: output } as const)
-      : toolName === undefined || !runtime.config?.harness || !runtime.hostPorts
-        ? p
+      : p;
+    const settledOutput =
+      toolName === undefined || !runtime.config?.harness || !runtime.hostPorts
+        ? rawOutput
         : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
             authoredProjection: def?.toModelOutput !== undefined,
             callId,
             definition: def,
-            output: p,
+            output: rawOutput,
             toolName,
           });
     await settleContinuationCall(
@@ -410,12 +412,14 @@ export function createBuiltinDurableDriver(
         return;
       }
       if (!interruptible) {
-        return await settleContinuationCall(
+        return await settleValue(
           runtime,
           store,
           callId,
           toolName,
-          errorText(DURABLE_CALL_CANCELLED),
+          definition,
+          DURABLE_CALL_CANCELLED,
+          true,
         );
       }
       await settleValue(runtime, store, callId, toolName, definition, { interrupted: true }, false);
@@ -435,12 +439,15 @@ export function createBuiltinDurableDriver(
       const withdraw = () => withdrawAsks(store, asksAbout(store, callId), "asker-ended");
       const finishError = async (error: unknown): Promise<StepResult> => {
         await withdraw();
-        await settleContinuationCall(
+        const def = options.definitions?.[state.toolName];
+        await settleValue(
           runtime,
           store,
           callId,
           state.toolName,
-          errorText(typeof error === "string" ? error : toErrorMessage(error)),
+          def,
+          typeof error === "string" ? error : toErrorMessage(error),
+          true,
         );
         return cont();
       };

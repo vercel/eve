@@ -8,7 +8,7 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
 
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
@@ -27,7 +27,10 @@ export async function resolveModel(
   runtime: StepRuntime,
   store: SessionStore,
 ): Promise<
-  | (CredentialedModel & { readonly reference: RuntimeModelReference })
+  | (CredentialedModel & {
+      readonly reference: RuntimeModelReference;
+      readonly sourceModel?: RuntimeModel;
+    })
   | { readonly failed: StepResult }
 > {
   let resolved: Awaited<ReturnType<typeof resolveEffectiveRuntimeModel>>;
@@ -39,7 +42,11 @@ export async function resolveModel(
   const creds = runtime.hostPorts.auth?.modelCredentials;
   try {
     const loaded = await credentialedModelOf(resolved.model, creds);
-    return { ...loaded, reference: resolved.choice.reference };
+    return {
+      ...loaded,
+      reference: resolved.choice.reference,
+      ...(resolved.choice.model !== undefined && { sourceModel: resolved.choice.model }),
+    };
   } catch (error) {
     const credentialError = credentialErrorIn(error);
     if (credentialError === undefined) throw error;

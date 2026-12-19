@@ -26,16 +26,12 @@ export {
 export {
   createSkillsHarness,
   createSkillsSearchSource,
-  skillsHarness,
-  skillsSearchSource,
   type SkillsHarnessOptions,
   type SkillsSearchSourceOptions,
 } from "#execution/skills/harness.js";
 export {
   createSubscriptionsHarness,
   createSubscriptionsSearchSource,
-  subscriptionsHarness,
-  subscriptionsSearchSource,
   type SubscriptionsHarnessOptions,
   type SubscriptionsSearchSourceOptions,
 } from "#execution/subscriptions/harness.js";
@@ -44,6 +40,7 @@ export {
   type AttachmentRenderDecision,
   type AttachmentView,
   type HarnessProjectToolOutputContext,
+  type HarnessToolOutputOutcome,
   type InternalHarnessDefinition,
   type InternalHarnessRequestContext,
   type RenderAttachment,
@@ -58,7 +55,6 @@ export {
 } from "#execution/tasks/harness.js";
 export {
   createWorkspaceHarness,
-  workspaceHarness,
   type WorkspaceHarnessOptions,
 } from "#compiler/stack/instructions.js";
 export type {

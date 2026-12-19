@@ -1,5 +1,3 @@
-import { updateActiveVirtualContext } from "#context/container.js";
-import { PendingSkillLoadKey } from "#context/keys.js";
 import {
   LISTED_SKILL_DESCRIPTION,
   SEARCHABLE_SKILL_DESCRIPTION,
@@ -40,14 +38,6 @@ export interface AuthoredSkillsSnapshot {
 }
 
 const EMPTY_SKILLS_SNAPSHOT: AuthoredSkillsSnapshot = Object.freeze({ entries: new Map() });
-
-function recordSkillLoadProvenance(callId: string, provenance: SkillLoadProvenance): void {
-  updateActiveVirtualContext(PendingSkillLoadKey, (current) => {
-    const pending = current ?? new Map<string, SkillLoadProvenance>();
-    pending.set(callId, provenance);
-    return pending;
-  });
-}
 
 export interface SkillsHarnessOptions {
   readonly formatChanged?: typeof changedSkillAnnouncements;
@@ -121,15 +111,21 @@ function createSkillTool(resolveSkills: () => AuthoredSkillsSnapshot): DynamicTo
             ),
           );
         }
-        if (skill.source === undefined && skill.provenance !== undefined) {
-          recordSkillLoadProvenance(ctx.callId, skill.provenance);
-        }
         return skill.markdown;
       },
       inputSchema: SKILL_INPUT_SCHEMA,
       label: { start: skillLabel("Load skill"), complete: skillLabel("Loaded skill") },
     }),
-    { [FRAMEWORK_TOOL]: true, [TOOL_BRAND]: true },
+    {
+      [FRAMEWORK_TOOL]: true,
+      [TOOL_BRAND]: true,
+      skillLoad: (input: unknown): SkillLoadProvenance | undefined => {
+        const name = skillTarget(input);
+        if (name === undefined) return undefined;
+        const skill = resolveSkills().entries.get(name);
+        return skill?.source === undefined ? skill?.provenance : undefined;
+      },
+    },
   );
 }
 
@@ -211,8 +207,6 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
   });
 }
 
-export const skillsHarness: Harness = /*#__PURE__*/ createSkillsHarness();
-
 export function createSkillsSearchSource(
   options: SkillsSearchSourceOptions = {},
 ): SearchableSource & Required<Pick<SearchableSource, "search">> {
@@ -236,6 +230,3 @@ export function createSkillsSearchSource(
       candidatesToDirectoryResults("skill", query, deferredSkills().map(skillCandidate), limit),
   };
 }
-
-export const skillsSearchSource: SearchableSource & Required<Pick<SearchableSource, "search">> =
-  /*#__PURE__*/ createSkillsSearchSource();

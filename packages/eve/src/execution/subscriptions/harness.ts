@@ -1,6 +1,6 @@
-import { activeAlsContext, readActiveContextKey } from "#context/container.js";
+import { activeAlsContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import { ConnectionRegistryKey, ParentSessionKey, SessionIdKey } from "#context/keys.js";
+import { ConnectionRegistryKey, ParentSessionKey } from "#context/keys.js";
 import type { SearchableSource } from "#execution/catalog/directory-harness.js";
 import { compareCodeUnits } from "#execution/catalog/rank.js";
 import {
@@ -23,6 +23,7 @@ import {
 import { FRAMEWORK_TOOL } from "#execution/core/tool-registration.js";
 import type { Approval } from "#approval/definition.js";
 import { appliedSession } from "#harness/session-machine/current.js";
+import { approvalToolDirectoryOf } from "#harness/tools.js";
 import type { HarnessSession } from "#harness/types.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
@@ -177,17 +178,39 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
     options.stickyStateKey ?? DEFAULT_STICKY_STATE_KEY,
     () => false,
   );
-  const allowedBySession = new Map<string, ReadonlySet<string>>();
   const scopedAccess = (directory?: ToolDirectory) => {
     if (directory !== undefined && directory !== EMPTY_TOOL_DIRECTORY) {
       return resolveAccess({ allowedConnections: allowedConnectionsOf(directory.namespaces) });
     }
-    const sid = readActiveContextKey(SessionIdKey);
-    const allowed = sid !== undefined ? allowedBySession.get(sid) : undefined;
-    return resolveAccess(allowed !== undefined ? { allowedConnections: allowed } : undefined);
+    return resolveAccess();
   };
   const spec = subscribeToolSpec(() => scopedAccess());
   const stopEntry = stopSubscriptionEntry(spec.gate);
+  const scopedSpec = (directory: ToolDirectory | undefined) =>
+    directory === undefined || directory === EMPTY_TOOL_DIRECTORY
+      ? spec
+      : subscribeToolSpec(() => scopedAccess(directory));
+  const scopedApproval = <TInput>(
+    approvalFor: (directory: ToolDirectory | undefined) => Approval<TInput>,
+  ): Approval<TInput> => ({
+    prompt: (context) => {
+      const approval = approvalFor(approvalToolDirectoryOf(context));
+      return typeof approval === "object" && approval.prompt !== undefined
+        ? approval.prompt(context)
+        : "";
+    },
+    request: (context) => {
+      const approval = approvalFor(approvalToolDirectoryOf(context));
+      return typeof approval === "function" ? approval(context) : approval.request(context);
+    },
+    response: (context) => {
+      const approval = approvalFor(approvalToolDirectoryOf(context));
+      if (typeof approval === "object" && approval.response !== undefined) {
+        return approval.response(context);
+      }
+      return { status: "allowed" };
+    },
+  });
   const flags = {
     ...(options.access === undefined && { agentApprovalIncluded: true }),
     [FRAMEWORK_TOOL]: true,
@@ -204,17 +227,13 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
     provideTools: {
       [SUBSCRIBE_TOOL]: Object.assign(
         defineTool({
-          approval: spec.approval as Approval<SubscribeInput>,
+          approval: scopedApproval<SubscribeInput>(
+            (dir) => scopedSpec(dir).approval as Approval<SubscribeInput>,
+          ),
           availableInSubagents: false,
           description: spec.description,
-          execute: (input: SubscribeInput, toolCtx: ToolContext) => {
-            const directory = toolCtx.toolDirectory;
-            const executeSpec =
-              directory === undefined || directory === EMPTY_TOOL_DIRECTORY
-                ? spec
-                : subscribeToolSpec(() => scopedAccess(directory));
-            return executeSpec.execute(input, toExecuteOptions(toolCtx));
-          },
+          execute: (input: SubscribeInput, toolCtx: ToolContext) =>
+            scopedSpec(toolCtx.toolDirectory).execute(input, toExecuteOptions(toolCtx)),
           inputSchema: SUBSCRIBE_INPUT_SCHEMA,
           label: { start: () => "Subscribe" },
         }),
@@ -222,7 +241,13 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
       ),
       [STOP_SUBSCRIPTION_TOOL]: Object.assign(
         defineTool({
-          approval: stopEntry.approval as Approval<{ readonly id: string }>,
+          approval: scopedApproval<{ readonly id: string }>((dir) =>
+            dir === undefined || dir === EMPTY_TOOL_DIRECTORY
+              ? (stopEntry.approval as Approval<{ readonly id: string }>)
+              : (stopSubscriptionEntry(scopedSpec(dir).gate).approval as Approval<{
+                  readonly id: string;
+                }>),
+          ),
           availableInSubagents: false,
           description: stopEntry.description,
           execute: (input: { readonly id: string }, toolCtx: ToolContext) => {
@@ -230,7 +255,7 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
             const executeStop =
               directory === undefined || directory === EMPTY_TOOL_DIRECTORY
                 ? stopEntry
-                : stopSubscriptionEntry(subscribeToolSpec(() => scopedAccess(directory)).gate);
+                : stopSubscriptionEntry(scopedSpec(directory).gate);
             return executeStop.execute!(input, toExecuteOptions(toolCtx));
           },
           inputSchema: STOP_INPUT_SCHEMA,
@@ -240,14 +265,9 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
       ),
     },
     async request(ctx, below) {
-      const allowed = allowedConnectionsOf(ctx.toolDirectory.namespaces);
-      if (allowedBySession.size >= 1024 && !allowedBySession.has(ctx.session.id)) {
-        allowedBySession.clear();
-      }
-      allowedBySession.set(ctx.session.id, allowed);
       if (ctx.purpose === "turn" && ctx.toolDirectory.has(SUBSCRIBE_TOOL)) {
         const access = resolveAccess({
-          allowedConnections: allowed,
+          allowedConnections: allowedConnectionsOf(ctx.toolDirectory.namespaces),
         });
         if (hasAnySource(access)) ctx.announce(subscribableSourcesAnnouncement(access));
       }
@@ -267,8 +287,6 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
     },
   });
 }
-
-export const subscriptionsHarness: Harness = /*#__PURE__*/ createSubscriptionsHarness();
 
 export function createSubscriptionsSearchSource(
   options: SubscriptionsSearchSourceOptions = {},
@@ -356,6 +374,3 @@ export function createSubscriptionsSearchSource(
     },
   };
 }
-
-export const subscriptionsSearchSource: SearchableSource &
-  Required<Pick<SearchableSource, "search">> = /*#__PURE__*/ createSubscriptionsSearchSource();

@@ -195,4 +195,26 @@ describe("workspace working directory instruction", () => {
     expect(second).toBe(first);
     expect(getSandbox).toHaveBeenCalledTimes(1);
   });
+
+  it("createWorkspaceHarness resolves host cwd and workspaceSpec cleanly without ALS fallbacks", async () => {
+    const { createWorkspaceHarness } = await import("#compiler/stack/instructions.js");
+    const resolveHostCwd = vi.fn(async () => "/explicit/host/cwd");
+    const harness = createWorkspaceHarness({
+      resolveHostCwd,
+      sandboxProvider: "host",
+      workspaceSpec: { rootEntries: ["GUIDE.md"] },
+    });
+    const layer = harness.layers[0]!.instructions as (
+      ctx: { readonly tools: Readonly<Record<string, unknown>> },
+      below: () => Promise<readonly { readonly text: string }[]>,
+    ) => Promise<readonly { readonly text: string }[]>;
+    const blocks = await layer(
+      { tools: { bash: { description: "Run shell.", name: "bash" } } },
+      async () => [{ text: "Base prompt." }],
+    );
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.text).toContain("Current working directory: /explicit/host/cwd");
+    expect(blocks[0]!.text).toContain("GUIDE.md");
+    expect(resolveHostCwd).toHaveBeenCalledTimes(1);
+  });
 });

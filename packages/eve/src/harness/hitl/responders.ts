@@ -27,9 +27,11 @@ import {
 } from "#harness/session-machine/view.js";
 import { workApprovalAsk } from "#harness/session-machine/suspended-steps.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
+import { attachApprovalToolDirectory } from "#harness/tools.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
 const UNAUTHENTICATED_FEEDBACK = "Authentication is required to respond to this approval.";
@@ -306,6 +308,8 @@ async function weigh(input: {
     if (input.ctx !== undefined && isTurnSteered(input.ctx)) {
       markSteeredResponseContext(policyContext);
     }
+    const directory = "directory" in tools ? (tools as StepCatalog).directory : undefined;
+    attachApprovalToolDirectory(policyContext, directory);
     const outcome = await withTimeout(policy(policyContext));
     if (outcome.status === "rejected") return { kind: "refused", reason: outcome.reason ?? "" };
     if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };
