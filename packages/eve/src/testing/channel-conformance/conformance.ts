@@ -103,6 +103,11 @@ const SIGN_IN_SENT_PRIVATELY = {
     "the sign-in goes privately to the person signing in, so the thread shows nothing to press",
 } satisfies Partial<Record<ContractRuleName, string>>;
 
+const SLACK_SIGN_IN_SETTLES_QUIETLY = {
+  "completing a sign-in tells the person it succeeded":
+    "private ephemeral prompts settle via transient thread status and resume into the answer without posting a permanent public connected message",
+} satisfies Partial<Record<ContractRuleName, string>>;
+
 const DISCORD_UNSUPPORTED = {
   "a file sent earlier in the conversation is still there on a later message":
     "each slash command starts its own session, so no later message shares one with the file",
@@ -196,7 +201,7 @@ const channelConformance = {
     {
       driver: slackDriver,
       broken: { ...SLACK_BROKEN, ...SLACK_SIGN_IN_LINGERS },
-      unsupported: SIGN_IN_SENT_PRIVATELY,
+      unsupported: { ...SIGN_IN_SENT_PRIVATELY, ...SLACK_SIGN_IN_SETTLES_QUIETLY },
     },
   ],
   "slack-dm": [
@@ -204,13 +209,14 @@ const channelConformance = {
       dm: true,
       driver: () => slackDriver("private"),
       broken: { ...SLACK_BROKEN, ...SLACK_SIGN_IN_LINGERS },
+      unsupported: SLACK_SIGN_IN_SETTLES_QUIETLY,
     },
   ],
   "slack-code-channel": [
     {
       driver: () => slackDriver("code-channel"),
       broken: { ...SLACK_BROKEN, ...SLACK_SIGN_IN_LINGERS },
-      unsupported: SIGN_IN_SENT_PRIVATELY,
+      unsupported: { ...SIGN_IN_SENT_PRIVATELY, ...SLACK_SIGN_IN_SETTLES_QUIETLY },
     },
   ],
   teams: [
