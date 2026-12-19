@@ -97,6 +97,32 @@ export const sleep = defineTool({
 
 `bash` runs the command for up to its yield window. If it finishes in time, `start` returns `{ done }`. If it is still running, `start` returns `{ detach }` with `{ pid, outputDirectory }` as state; `resume` checks completion and re-parks until done; `onCancel` kills the pid.
 
+```ts
+export const bash = defineTool({
+  description: "Run a shell command in the workspace.",
+  inputSchema: BASH_INPUT_SCHEMA,
+  async start(input, ctx) {
+    const res = await runInSandbox(await ctx.getSandbox(), input);
+    if (res.status === "completed") return { done: res };
+    return {
+      detach: {
+        receipt: `Still running (pid ${res.pid}); continuing in background.`,
+        wait: { wakeAt: ctx.now() + 2_000 },
+        state: { pid: res.pid, outputDirectory: res.outputDirectory },
+      },
+    };
+  },
+  async resume(state, _event, ctx) {
+    const res = await pollSandboxCommand(await ctx.getSandbox(), state);
+    if (res.status === "completed") return { done: res };
+    return { wait: { wakeAt: ctx.now() + 5_000 }, state };
+  },
+  async onCancel(state, ctx) {
+    await killSandboxCommand(await ctx.getSandbox(), state.pid);
+  },
+});
+```
+
 That deletes the private promotion symbol, return-value interceptors, projection-skip WeakSet, and hardcoded Workflow poller—and lets any user tool (`deploy_preview`, `run_sql`, `ci_build`) dynamically promote to a background task on every runtime.
 
 ### Code mode
@@ -111,6 +137,54 @@ A background subagent is just a child session. Pairing resumable tools with a na
 - **Explicit waiting** (`eve__task_wait` or `fx`'s `wait`) is a resumable tool returning `{ wait: { child: names, wakeAt } }`.
 - **Spontaneous wake-ups** deliver a child-settled event into the parent session's inbox (steering an active turn or waking an idle parent), formatted by the parent's harness.
 - **Safety stays in the runtime floor:** auth inheritance, spend roll-up, cascading cancellation, and monotonic approval relay (`relayApprovals: "human" | "parent"`) remain enforced by the host regardless of how a harness shapes the subagent tools.
+
+```ts
+const namedSubagentsHarness = defineHarness({
+  tools: {
+    subagent_message: defineTool({
+      description: "Start a named subagent or steer one that is already running.",
+      inputSchema: MESSAGE_SCHEMA,
+      async execute({ name, message }, ctx) {
+        await ctx.sessions.open(name, {
+          agent: workerAgent,
+          relayApprovals: "parent",
+          onSettle: "deliver",
+        });
+        await ctx.sessions.send(name, message, { steer: true });
+        return { sent: true, name };
+      },
+    }),
+
+    subagent_wait: defineTool({
+      description: "Wait for any running subagent to finish or request approval.",
+      inputSchema: WAIT_SCHEMA,
+      async start({ names, timeoutSeconds }, ctx) {
+        const ready = await ctx.sessions.ready(names);
+        if (ready.length > 0) return { done: ready };
+        return {
+          wait: {
+            child: names,
+            wakeAt: timeoutSeconds ? ctx.now() + timeoutSeconds * 1_000 : undefined,
+          },
+          state: { names },
+        };
+      },
+      async resume(_state, event) {
+        return { done: event.childEvents };
+      },
+    }),
+
+    subagent_stop: defineTool({
+      description: "Cancel a subagent's active turn without closing it.",
+      inputSchema: STOP_SCHEMA,
+      async execute({ name }, ctx) {
+        await ctx.sessions.cancel(name);
+        return { stopped: true, name };
+      },
+    }),
+  },
+});
+```
 
 Both stock eve's `<subagent>` tools and `fx`'s persistent named subagents become plain `defineHarness` layers.
 
