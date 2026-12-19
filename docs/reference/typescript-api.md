@@ -136,8 +136,14 @@ import photo from "../../assets/photo.png" with { type: "bytes" };
 To type `text` and `bytes` imports with TypeScript 7.1 or later, declare them in a `.d.ts` file in your project:
 
 ```ts title="asset-imports.d.ts"
-declare module "*" with { type: "text" } { const content: string; export default content; }
-declare module "*" with { type: "bytes" } { const content: Uint8Array; export default content; }
+declare module "*" with { type: "text" } {
+  const content: string;
+  export default content;
+}
+declare module "*" with { type: "bytes" } {
+  const content: Uint8Array;
+  export default content;
+}
 ```
 
 A workspace package bundled from TypeScript source can import its own assets the same way. Each import may reach files inside the project package or the importing module's package. eve rejects imports that escape both, so package those files with the application or the workspace package.

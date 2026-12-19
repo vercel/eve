@@ -100,22 +100,22 @@ async function deliver(
     create: unsupported,
     end: unsupported,
   }));
-  const response = await route.handler(request, ({
-	from,
-	resolveSession: unsupported,
-	attachSession: unsupported,
-	to: unsupported,
-	describe: unsupported,
-	listSkillFiles: unsupported,
-	readSkill: unsupported,
-	invokeTool: unsupported,
-	params: {},
-	requestIp: null,
-	experimental: { subscriptions: { emit: async () => false } },
-	waitUntil: (task) => {
-		tasks.push(task);
-	}
-}));
+  const response = await route.handler(request, {
+    from,
+    resolveSession: unsupported,
+    attachSession: unsupported,
+    to: unsupported,
+    describe: unsupported,
+    listSkillFiles: unsupported,
+    readSkill: unsupported,
+    invokeTool: unsupported,
+    params: {},
+    requestIp: null,
+    experimental: { subscriptions: { emit: async () => false } },
+    waitUntil: (task) => {
+      tasks.push(task);
+    },
+  });
   if (!(response instanceof Response)) throw new Error("Expected an HTTP webhook response.");
   for (const task of tasks) await task;
   return { response, from, dispatch };

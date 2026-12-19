@@ -48,9 +48,7 @@ describe("session usage policy", () => {
       const prior = { ...NO_USAGE, inputTokens: 35, costUsd: 0.25 };
       const current = { ...NO_USAGE, inputTokens: 45, costUsd: 0.5 };
       const reset = acceptSessionBudget(withSessionUsage(session, prior));
-      const limit = vi.fn<SessionUsageLimit>(
-        ({ window }) => (window.costUsd ?? 0) >= 0.25,
-      );
+      const limit = vi.fn<SessionUsageLimit>(({ window }) => (window.costUsd ?? 0) >= 0.25);
       const result = checkSessionUsageLimit({
         canAsk,
         session: reset,

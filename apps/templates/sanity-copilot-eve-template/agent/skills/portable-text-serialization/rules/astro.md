@@ -16,8 +16,8 @@ npm install astro-portabletext
 
 ```astro
 ---
-import {PortableText} from 'astro-portabletext'
-const {value} = Astro.props
+import { PortableText } from "astro-portabletext";
+const { value } = Astro.props;
 ---
 
 <PortableText value={value} />
@@ -29,12 +29,12 @@ Pass custom components to override default rendering:
 
 ```astro
 ---
-import {PortableText} from 'astro-portabletext'
-import ImageBlock from './ImageBlock.astro'
-import CodeBlock from './CodeBlock.astro'
-import Link from './Link.astro'
+import { PortableText } from "astro-portabletext";
+import ImageBlock from "./ImageBlock.astro";
+import CodeBlock from "./CodeBlock.astro";
+import Link from "./Link.astro";
 
-const {value} = Astro.props
+const { value } = Astro.props;
 
 const components = {
   type: {
@@ -45,11 +45,11 @@ const components = {
     link: Link,
   },
   block: {
-    h1: 'h1',
-    h2: 'h2',
-    blockquote: 'blockquote',
+    h1: "h1",
+    h2: "h2",
+    blockquote: "blockquote",
   },
-}
+};
 ---
 
 <PortableText {value} {components} />
@@ -60,11 +60,11 @@ const components = {
 ```astro
 ---
 // ImageBlock.astro
-const {node} = Astro.props
+const { node } = Astro.props;
 ---
 
 <figure>
-  <img src={urlFor(node).width(800).url()} alt={node.alt || ''} />
+  <img src={urlFor(node).width(800).url()} alt={node.alt || ""} />
   {node.caption && <figcaption>{node.caption}</figcaption>}
 </figure>
 ```
@@ -74,12 +74,14 @@ const {node} = Astro.props
 ```astro
 ---
 // Link.astro
-const {node} = Astro.props
-const href = node?.href || ''
-const rel = href.startsWith('/') ? undefined : 'noreferrer noopener'
+const { node } = Astro.props;
+const href = node?.href || "";
+const rel = href.startsWith("/") ? undefined : "noreferrer noopener";
 ---
 
-<a {href} {rel}><slot /></a>
+<a {href} {rel}>
+  <slot />
+</a>
 ```
 
 ## Using Slots for Customization
@@ -88,15 +90,19 @@ const rel = href.startsWith('/') ? undefined : 'noreferrer noopener'
 
 ```astro
 ---
-import {PortableText} from 'astro-portabletext'
+import { PortableText } from "astro-portabletext";
 ---
 
 <PortableText value={value}>
   <fragment slot="block:h1">
-    <h1 class="text-4xl font-bold"><slot /></h1>
+    <h1 class="text-4xl font-bold">
+      <slot />
+    </h1>
   </fragment>
   <fragment slot="mark:strong">
-    <strong class="font-black"><slot /></strong>
+    <strong class="font-black">
+      <slot />
+    </strong>
   </fragment>
 </PortableText>
 ```
@@ -107,15 +113,13 @@ For more control, use the `usePortableText` render function:
 
 ```astro
 ---
-import {usePortableText} from 'astro-portabletext'
+import { usePortableText } from "astro-portabletext";
 
-const {value} = Astro.props
-const {render} = usePortableText(value)
+const { value } = Astro.props;
+const { render } = usePortableText(value);
 ---
 
-<div class="prose">
-  {render()}
-</div>
+<div class="prose">{render()}</div>
 ```
 
 ## Reference

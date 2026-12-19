@@ -65,8 +65,8 @@
     "@types/node": "catalog:",
     "@vercel/blob": "3.0.0",
     "js-yaml": "5.5.0",
-    "oxfmt": "0.78.0",
-    "oxlint": "1.93.0",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
     "syncpack": "15.3.3",
     "turbo": "2.11.11",
     "typescript": "catalog:"

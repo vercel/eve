@@ -28,13 +28,15 @@ const INCLUDE_DIRECTIVE_RE = /^\[[^\]]+\]\(\.\/_parts\/[^\s)]+\s+"eve:include"\)
 const CHANGESET_RE = /^\.changeset\/(?!README\.md$)[^/]+\.md$/;
 
 /**
- * The file's tokens with their exact text. Comments and whitespace are trivia,
- * not tokens, so two versions that differ only in comments have equal tokens,
- * while any change inside a string or template literal changes a token.
+ * The file's tokens with their exact text. Comments, whitespace, and trailing
+ * commas before `}` or `)` are ignored so formatting- and comment-only edits
+ * have equal tokens, while any change inside a string or template literal
+ * changes a token.
  *
  * @param {import("typescript/ast").SourceFile} file
  */
 function codeTokens(file) {
+  /** @type {{ kind: number; text: string }[]} */
   const tokens = [];
   const visit = (node) => {
     if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode)
@@ -43,11 +45,18 @@ function codeTokens(file) {
     if (children.length > 0) {
       for (const child of children) visit(child);
     } else if (node.kind !== ts.SyntaxKind.SyntaxList && node.kind !== ts.SyntaxKind.EndOfFile) {
-      tokens.push(`${node.kind}:${node.getText(file)}`);
+      tokens.push({ kind: node.kind, text: node.getText(file) });
     }
   };
   visit(file);
-  return tokens.join("\0");
+  return tokens
+    .filter((token, index) => {
+      if (token.kind !== ts.SyntaxKind.CommaToken) return true;
+      const next = tokens[index + 1]?.kind;
+      return next !== ts.SyntaxKind.CloseBraceToken && next !== ts.SyntaxKind.CloseParenToken;
+    })
+    .map((token) => `${token.kind}:${token.text}`)
+    .join("\0");
 }
 
 /** @param {import("typescript/ast").SourceFile} file */
