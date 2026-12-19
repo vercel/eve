@@ -1,4 +1,5 @@
 import { extractMaxOutputTokensRejection } from "#execution/model-port/call/errors.js";
+import { isModelCallError } from "#shared/model-error.js";
 
 export const DEFAULT_MAX_OUTPUT_TOKENS = 32_768;
 export const DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS = 8_192;
@@ -30,11 +31,17 @@ export function nextMaxOutputTokensOverride(
   error: unknown,
   currentOverride: number | null | undefined,
   attemptedMaxOutputTokens: number | undefined,
+  semanticLimit?: number,
 ): { readonly next: number | null; readonly maxAllowed?: number } | undefined {
   if (currentOverride === null) return undefined;
-  const rejection = extractMaxOutputTokensRejection(error);
-  if (rejection === undefined) return undefined;
-  const { maxAllowed } = rejection;
+  const limit =
+    semanticLimit ??
+    (isModelCallError(error) && error.reason.kind === "request_rejected"
+      ? error.reason.maxOutputTokensLimit
+      : undefined);
+  const rejection = limit === undefined ? extractMaxOutputTokensRejection(error) : undefined;
+  if (limit === undefined && rejection === undefined) return undefined;
+  const maxAllowed = limit ?? rejection?.maxAllowed;
   const next =
     maxAllowed !== undefined &&
     (attemptedMaxOutputTokens === undefined || maxAllowed < attemptedMaxOutputTokens) &&

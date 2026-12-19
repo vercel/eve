@@ -22,6 +22,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { stagesOf, type Harness } from "#shared/harness-definition.js";
+import { definedFields } from "#shared/objects.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
 
 const DEFINITION_KEY = Symbol.for("eve.definition-source-key");
@@ -125,11 +126,6 @@ export interface CoreAgent {
 export interface CoreAgentAssemblyDefaults {
   readonly approvalLayer?: (approval: ApprovalPolicy) => HarnessLayer;
   readonly extraBaseLayers?: readonly HarnessLayer[];
-  readonly applyDefaults?: (context: {
-    readonly harnessProvidedToolNames: ReadonlySet<string>;
-    readonly id: string;
-    readonly toolMap: Map<string, HarnessToolDefinition>;
-  }) => void;
   readonly implicitHarness?: Harness;
 }
 
@@ -161,13 +157,11 @@ export function assembleCoreAgent(
       : typeof model === "object" && model !== null && "modelId" in model
         ? String(model.modelId)
         : "custom-model";
-  const modelReference: RuntimeModelReference = {
+  const modelReference: RuntimeModelReference = definedFields({
+    contextWindowTokens: modelContextWindowTokens,
     id: modelId,
-    ...(modelContextWindowTokens !== undefined && {
-      contextWindowTokens: modelContextWindowTokens,
-    }),
-    ...(reasoning !== undefined && { reasoning }),
-  };
+    reasoning,
+  });
 
   const toolMap = new Map<string, HarnessToolDefinition>();
   for (const [name, def] of Object.entries(tools ?? {})) {
@@ -187,14 +181,6 @@ export function assembleCoreAgent(
       : []),
   ]);
 
-  if (defaults?.applyDefaults) {
-    const harnessProvidedToolNames = new Set<string>();
-    for (const layer of [...userHarness.layers, ...preLayers, ...postLayers]) {
-      for (const name of layer.staticTools?.keys() ?? []) harnessProvidedToolNames.add(name);
-    }
-    defaults.applyDefaults({ harnessProvidedToolNames, id, toolMap });
-  }
-
   const instructionList =
     instructions === undefined
       ? []
@@ -207,7 +193,6 @@ export function assembleCoreAgent(
   );
 
   const baseLayers: HarnessLayer[] = [
-    ...(defaults?.extraBaseLayers ?? []),
     {
       id: "eve.tools",
       label: "agent tools",
@@ -219,6 +204,7 @@ export function assembleCoreAgent(
       },
       staticTools: staticEntries,
     },
+    ...(defaults?.extraBaseLayers ?? []),
     ...(instructionList.length > 0
       ? [
           {
@@ -275,29 +261,29 @@ export function assembleCoreAgent(
     reasoning !== undefined ||
     compaction?.threshold !== undefined ||
     compaction?.model !== undefined
-      ? {
-          ...(compaction?.model !== undefined && { compactionModel: compaction.model }),
-          ...(reasoning !== undefined && { reasoning }),
-          ...(compaction?.threshold !== undefined && { thresholdPercent: compaction.threshold }),
-        }
+      ? definedFields({
+          compactionModel: compaction?.model,
+          reasoning,
+          thresholdPercent: compaction?.threshold,
+        })
       : undefined;
-  return {
-    ...(actorName !== undefined && { actorName }),
-    agentIdentity: {
-      ...(model !== undefined && { defaultModelId: modelId }),
+  return definedFields<CoreAgent>({
+    actorName,
+    agentIdentity: definedFields({
+      defaultModelId: model !== undefined ? modelId : undefined,
       id,
-      ...(actorName !== undefined && { name: actorName }),
-      ...(nodeId !== undefined && { nodeId }),
-    },
+      name: actorName,
+      nodeId,
+    }),
     cacheScope: id,
-    ...(defaultSettings && { defaultSettings }),
-    ...(eagerToolExecution === true && { eagerToolExecution: true }),
+    defaultSettings,
+    eagerToolExecution: eagerToolExecution === true ? true : undefined,
     harness: stack,
     modelReference,
     resolveModel: resolveModel ?? (async (reference) => reference.id),
     sessionUsageLimit: limit === false ? () => false : limit,
     tools: toolMap,
-  };
+  });
 }
 
 export function createBareCoreAgent(input: BareCoreAgentInput): CoreAgent {

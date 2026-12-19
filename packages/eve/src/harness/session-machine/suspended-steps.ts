@@ -14,6 +14,7 @@ import {
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import { isObject } from "#shared/guards.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
   ApprovalAsk,
@@ -87,18 +88,18 @@ export function batchContinuations(batches: readonly Batch[]): readonly ToolCont
 export function workApprovalAsk(callId: string, work: Work): ApprovalAsk | undefined {
   if (!inWorkPhase(work, "awaiting_approval")) return undefined;
   const { callerOnly, interactionId, remember, request } = work.phase.approval;
-  return {
-    call: {
+  return definedFields({
+    call: definedFields({
       callId,
       input: work.call.input,
       toolName: work.call.toolName,
-      ...(work.call.version !== undefined && { version: work.call.version }),
-    },
-    ...(callerOnly === true && { callerOnly: true as const }),
+      version: work.call.version,
+    }),
+    callerOnly: callerOnly === true ? (true as const) : undefined,
     interactionId,
-    ...(remember !== undefined && { remember }),
+    remember,
     request,
-  };
+  });
 }
 
 export function batchApprovalAsks(batch: Batch): readonly ApprovalAsk[] {
@@ -112,13 +113,13 @@ export function approvalHold(
   ask: ApprovalAsk,
   responseAuth: boolean,
 ): PhaseOf<"awaiting_approval"> {
-  const approval: ApprovalHold = {
-    ...(ask.callerOnly === true && { callerOnly: true as const }),
+  const approval: ApprovalHold = definedFields({
+    callerOnly: ask.callerOnly === true ? (true as const) : undefined,
     interactionId: ask.interactionId,
-    ...(ask.remember !== undefined && { remember: ask.remember }),
+    remember: ask.remember,
     request: ask.request,
-    ...(responseAuth && { responseAuth: true as const }),
-  };
+    responseAuth: responseAuth ? (true as const) : undefined,
+  });
   return { approval, kind: "awaiting_approval" };
 }
 
@@ -219,15 +220,15 @@ export function createBatch(input: {
     );
     return kept.length === 0 ? [] : [{ ...message, content: kept }];
   });
-  return {
+  return definedFields({
     assistant,
-    ...(endsTurn === true && { endsTurn: true as const }),
-    ...(excludedTools !== undefined && { excludedTools }),
+    endsTurn: endsTurn === true ? (true as const) : undefined,
+    excludedTools,
     key: event,
-    ...(owner !== undefined && { owner }),
-    ...(requester !== undefined && { requester }),
+    owner,
+    requester,
     work,
-  };
+  });
 }
 
 export function renderBatchTranscript(

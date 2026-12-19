@@ -1,16 +1,8 @@
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
-import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
-import {
-  currentModel,
-  hasStage,
-  modelSnapshotOf,
-  once,
-  runOnion,
-  stepCatalog,
-  stepDraft,
-} from "#definitions/harness/stack.js";
-import { withOutputSchemaLayer } from "#execution/core/structured-output-harness.js";
+import { contextStorage } from "#context/container.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
+import { hasStage, once, runOnion, stepCatalog } from "#definitions/harness/stack.js";
 import { enforceBudget, humanInputContext, parkBatch } from "#execution/hitl/intake.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
@@ -40,34 +32,24 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import {
-  MODEL_ONLY_NEXT_STAGE,
-  type HarnessAction,
-  type HarnessContext,
-  type HarnessLastStep,
-  type HarnessModelSnapshot,
-  type HarnessNextCall,
-  type HarnessNextContext,
-  type HarnessTool,
-  type InstructionBlock,
+import type {
+  HarnessAction,
+  HarnessLastStep,
+  HarnessNextCall,
+  HarnessNextContext,
+  HarnessObserverContext,
 } from "#shared/harness-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
 
 const MAX_HARNESS_NEXT_STEPS = 25;
-
-export interface NextStageSnapshot {
-  readonly instructions: readonly InstructionBlock[];
-  readonly model: HarnessModelSnapshot | undefined;
-  readonly tools: Readonly<Record<string, HarnessTool>>;
-}
 
 export interface RunNextInput {
   readonly reason: "input" | "model" | "call" | "tasks";
   readonly defaultAction: () => HarnessAction;
   readonly lastStep?: () => HarnessLastStep;
-  readonly snapshot?: NextStageSnapshot;
   readonly clientContext?: readonly string[];
   readonly turnInput?: readonly ModelMessage[];
   readonly modelResult?: HarnessStepResult;
@@ -86,18 +68,11 @@ export async function runNextStage(
   store: SessionStore,
   input: RunNextInput,
 ): Promise<StepResult> {
-  const stack = withOutputSchemaLayer(
-    runtime.config.harness,
-    store.session().outputSchema,
-    runtime.hostPorts.host.backgroundTasks,
-  );
+  const stack = runtime.config.harness;
   const nextLayers = hasStage(stack, "next")
     ? stack.layers.flatMap((layer, index) => {
         const fn = layer.definition?.next;
-        return typeof fn === "function" &&
-          (input.reason === "model" || !(MODEL_ONLY_NEXT_STAGE in fn))
-          ? [{ fn, key: `${layer.label}:${index}` }]
-          : [];
+        return typeof fn === "function" ? [{ fn, key: `${layer.label}:${index}` }] : [];
       })
     : [];
   const workingTasks =
@@ -113,62 +88,52 @@ export async function runNextStage(
   const calls = settledTurnCalls(view.calls, turnStart, currentState.tags);
   const lastStep = input.lastStep?.();
 
-  const history = store.session().history;
-  let baseCtx: HarnessContext | undefined;
-  const contextOf = async () => {
-    if (baseCtx !== undefined) return baseCtx;
-    let snapshot = input.snapshot;
-    if (snapshot === undefined) {
-      const draft = await stepDraft(stepSourceOf(runtime, store), undefined, undefined, {
-        metadataOnly: true,
-      });
-      snapshot = {
-        instructions: partsOf(await draft.system()),
-        model: modelSnapshotOf(currentModel(runtime.ctx)),
-        tools: toPublicTools(await draft.tools()),
-      };
-    }
-    return (baseCtx = harnessContext(runtime.ctx, {
-      ...snapshot,
+  const session = store.session();
+  const history = session.history;
+  let baseCtx: HarnessObserverContext | undefined;
+  const contextOf = (): HarnessObserverContext =>
+    (baseCtx ??= harnessObserverContext(runtime.ctx, {
       history: input.turnInput === undefined ? history : [...history, ...input.turnInput],
-      sessionId: store.session().sessionId,
+      ...(session.outputSchema !== undefined && { outputSchema: session.outputSchema }),
+      sessionId: session.sessionId,
       view,
     }));
-  };
 
   const incremented = new Set<string>();
   const defaultAction = once(input.defaultAction);
+  const runLayers = () =>
+    runOnion(
+      nextLayers,
+      undefined,
+      async (layer, _, below) => {
+        let belowAction: HarnessAction | undefined;
+        const context: HarnessNextContext = {
+          ...contextOf(),
+          calls,
+          continuations: currentState.continuations[layer.key] ?? 0,
+          lastStep,
+          reason: input.reason,
+          workingTasks,
+        };
+        const chosen = validateAction(
+          await layer.fn(context, async () => (belowAction = await below())),
+        );
+        if (
+          ("model" in chosen || "call" in chosen) &&
+          !("model" in (belowAction ?? (await defaultAction())))
+        ) {
+          incremented.add(layer.key);
+        }
+        return chosen;
+      },
+      defaultAction,
+    );
   let action: HarnessAction;
   try {
     action =
       nextLayers.length === 0
         ? await defaultAction()
-        : await runOnion(
-            nextLayers,
-            undefined,
-            async (layer, _, below) => {
-              let belowAction: HarnessAction | undefined;
-              const context: HarnessNextContext = {
-                ...(await contextOf()),
-                calls,
-                continuations: currentState.continuations[layer.key] ?? 0,
-                lastStep,
-                reason: input.reason,
-                workingTasks,
-              };
-              const chosen = validateAction(
-                await layer.fn(context, async () => (belowAction = await below())),
-              );
-              if (
-                ("model" in chosen || "call" in chosen) &&
-                !("model" in (belowAction ?? (await defaultAction())))
-              ) {
-                incremented.add(layer.key);
-              }
-              return chosen;
-            },
-            defaultAction,
-          );
+        : await contextStorage.run(runtime.ctx, runLayers);
   } catch (error) {
     if (!(error instanceof InvalidHarnessActionError)) throw error;
     return failTurn(runtime, store, error, "HARNESS_FAILED");
@@ -184,12 +149,15 @@ export async function runNextStage(
     readonly tags?: Readonly<Record<string, string>>;
   }) => {
     await store.apply(
-      setNextState(store.view(), {
-        continuations: nextContinuations,
-        ...(patch.lastReason !== undefined && { lastReason: patch.lastReason }),
-        steps: patch.steps ?? currentState.steps,
-        tags: patch.tags ?? currentState.tags,
-      }),
+      setNextState(
+        store.view(),
+        definedFields({
+          continuations: nextContinuations,
+          lastReason: patch.lastReason,
+          steps: patch.steps ?? currentState.steps,
+          tags: patch.tags ?? currentState.tags,
+        }),
+      ),
     );
   };
 
@@ -312,12 +280,13 @@ export async function runNextStage(
 
 function commitNextInput(store: SessionStore, input: RunNextInput): void {
   const turnId = activeTurnIdOf(store.view().projection);
-  if (input.clientContext !== undefined && input.clientContext.length > 0 && turnId !== undefined) {
+  if (input.clientContext?.length && turnId !== undefined) {
     const current = store.session();
-    const existing = getTurnClientContextState(current.state, turnId);
     store.setSession(
       setTurnClientContextState(current, {
-        insertionIndex: existing?.insertionIndex ?? current.history.length,
+        insertionIndex:
+          getTurnClientContextState(current.state, turnId)?.insertionIndex ??
+          current.history.length,
         messages: input.clientContext,
         turnId,
       }),
@@ -331,10 +300,11 @@ function commitNextInput(store: SessionStore, input: RunNextInput): void {
 function harnessMessage(
   message: string | EveModelMessage | undefined,
 ): HarnessModelMessage | undefined {
-  if (message === undefined) return undefined;
-  return typeof message === "string"
-    ? createFrameworkUserMessage("execution.retry", message)
-    : (toAiSdkMessage(message) as HarnessModelMessage);
+  return message === undefined
+    ? undefined
+    : typeof message === "string"
+      ? createFrameworkUserMessage("execution.retry", message)
+      : (toAiSdkMessage(message) as HarnessModelMessage);
 }
 
 async function executeHarnessCalls(
@@ -354,27 +324,24 @@ async function executeHarnessCalls(
   },
 ): Promise<StepResult> {
   const failHarness = (msg: string) => failTurn(runtime, store, new Error(msg), "HARNESS_FAILED");
-  if (requested.length === 0) {
+  if (!requested.length)
     return failHarness('Harness "next" returned `{ call: [] }` with no tool calls.');
-  }
+  const blocked =
+    (await enforceBudget(runtime, store, store.session().history)) ??
+    (await prepareModelCall(runtime, store, {
+      clientContext: undefined,
+      messages: [...store.session().history],
+    }));
+  if (blocked !== undefined) return blocked;
 
-  const overBudget = await enforceBudget(runtime, store, store.session().history);
-  if (overBudget !== undefined) return overBudget;
-
-  const failed = await prepareModelCall(runtime, store, {
-    clientContext: undefined,
-    messages: [...store.session().history],
-  });
-  if (failed !== undefined) return failed;
-
-  const { sequence, stepIndex, turnId } = store.position();
+  const event = store.position();
+  const { turnId } = event;
   const catalog = await stepCatalog(stepSourceOf(runtime, store));
   const nextTags: Record<string, string> = { ...options.tags };
   const toolCalls: TypedToolCall<ToolSet>[] = [];
-
   for (const [index, entry] of requested.entries()) {
     const resolved = catalog.resolve({ input: entry.input ?? {}, toolName: entry.tool });
-    if (resolved === undefined) {
+    if (!resolved) {
       return failHarness(
         `Harness "next" requested tool "${entry.tool}", which is not in this step's catalog.`,
       );
@@ -397,21 +364,20 @@ async function executeHarnessCalls(
 
   await store.publish(
     requestCalls(
-      toolCalls.map((call) => ({
+      toolCalls.map((c) => ({
         action: {
-          callId: call.toolCallId,
-          input: call.input as JsonObject,
+          callId: c.toolCallId,
+          input: c.input as JsonObject,
           kind: "tool-call" as const,
-          toolName: call.toolName,
+          toolName: c.toolName,
         },
         owner: { turnId },
       })),
     ),
   );
 
-  const event = { sequence, stepIndex, turnId };
   const batch = await executeCalls(
-    toolCalls.map(({ input, toolCallId, toolName }) => ({ callId: toolCallId, input, toolName })),
+    toolCalls.map(({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName })),
     {
       abortSignal: options.abortSignal,
       approvalMemory: humanInputContext(store).approvalMemory,
@@ -420,7 +386,7 @@ async function executeHarnessCalls(
       },
       continuations: runtime.config.continuations,
       ctx: runtime.ctx,
-      event,
+      event: { sequence: event.sequence, stepIndex: event.stepIndex, turnId },
       messages: store.session().history,
       mode: "evaluate",
       publish: store.publish,
@@ -429,14 +395,11 @@ async function executeHarnessCalls(
   );
   const parts = [...batch.settled, ...batch.denied].map(({ part }) => part);
   const assistantMessage: ModelMessage = { content: [...toolCalls], role: "assistant" };
-  const responseMessages: ModelMessage[] =
-    parts.length > 0 ? [assistantMessage, { content: parts, role: "tool" }] : [assistantMessage];
+  const responseMessages: ModelMessage[] = parts.length
+    ? [assistantMessage, { content: parts, role: "tool" }]
+    : [assistantMessage];
 
-  await options.saveNextState({
-    lastReason: "call",
-    steps: options.nextSteps,
-    tags: nextTags,
-  });
+  await options.saveNextState({ lastReason: "call", steps: options.nextSteps, tags: nextTags });
   const endsTurn = await callsEndTurn(
     batch.settled.map(({ part }) => ({
       failed: isToolResultError(part.output),
@@ -448,18 +411,18 @@ async function executeHarnessCalls(
   );
 
   if (
-    batch.asks.length > 0 ||
-    batch.workflow.length > 0 ||
-    batch.continuations.length > 0 ||
-    batch.promoted.length > 0 ||
-    batch.signIns.length > 0
+    batch.asks.length ||
+    batch.workflow.length ||
+    batch.continuations.length ||
+    batch.promoted.length ||
+    batch.signIns.length
   ) {
     return await parkBatch(
       runtime,
       store,
       {
         ...(endsTurn && { endsTurn: true as const }),
-        event,
+        event: { sequence: event.sequence, stepIndex: event.stepIndex, turnId },
         messages: responseMessages,
         tools: catalog,
       },
@@ -469,9 +432,9 @@ async function executeHarnessCalls(
         continuations: batch.continuations,
         promoted: batch.promoted,
         signIns: batch.signIns,
-        workflowCalls: batch.workflow.map(({ callId, input, toolName }) => ({
+        workflowCalls: batch.workflow.map(({ callId: toolCallId, input, toolName }) => ({
           input,
-          toolCallId: callId,
+          toolCallId,
           toolName,
         })),
       },
@@ -479,8 +442,9 @@ async function executeHarnessCalls(
   }
 
   store.setSession(changeHistory(store.session(), { append: responseMessages }));
-  if (endsTurn) return await options.settle({ stepOutput: null });
-  return { outcome: { kind: "continue" }, session: store.session() };
+  return endsTurn
+    ? await options.settle({ stepOutput: null })
+    : { outcome: { kind: "continue" }, session: store.session() };
 }
 
 function settledTurnCalls(
@@ -489,29 +453,28 @@ function settledTurnCalls(
   tags: Readonly<Record<string, string>>,
 ): readonly HarnessNextCall[] {
   if (turnStart === undefined) return [];
-  const result: HarnessNextCall[] = [];
-  for (const row of Object.values(calls)) {
-    if (row.introducedAt < turnStart || row.status !== "settled") continue;
-    const status =
-      row.outcome === "completed"
-        ? "completed"
-        : row.outcome === "rejected"
-          ? "denied"
-          : row.outcome === "interrupted" || row.outcome === "abandoned"
-            ? "cancelled"
-            : "failed";
-    const tag = Object.hasOwn(tags, row.callId) ? tags[row.callId] : undefined;
-    result.push({
-      callId: row.callId,
-      ...(row.error !== undefined && { error: row.error.message }),
-      input: row.input,
-      ...(row.output !== undefined && { output: row.output }),
-      status,
-      ...(tag !== undefined && { tag }),
-      tool: row.capability.name,
-    });
-  }
-  return result;
+  return Object.values(calls).flatMap((row) =>
+    row.introducedAt < turnStart || row.status !== "settled"
+      ? []
+      : [
+          definedFields<HarnessNextCall>({
+            callId: row.callId,
+            error: row.error?.message,
+            input: row.input,
+            output: row.output,
+            status:
+              row.outcome === "completed"
+                ? "completed"
+                : row.outcome === "rejected"
+                  ? "denied"
+                  : row.outcome === "interrupted" || row.outcome === "abandoned"
+                    ? "cancelled"
+                    : "failed",
+            tag: Object.hasOwn(tags, row.callId) ? tags[row.callId] : undefined,
+            tool: row.capability.name,
+          }),
+        ],
+  );
 }
 
 class InvalidHarnessActionError extends Error {}

@@ -15,6 +15,7 @@ import type {
 import { isObject } from "#shared/guards.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
 import { createModelCallError } from "#shared/model-error.js";
+import { definedFields } from "#shared/objects.js";
 
 const MESSAGE_OPTIONS_MARKER = "__eveMessageProviderOptions";
 const ENCODED_URL_MARKER = "__eveUrl";
@@ -75,12 +76,12 @@ export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
     rawMeta,
     (k) => k === MESSAGE_ORIGIN_KEY || k === AUTHOR_KIND_KEY,
   );
-  const envelope = {
-    ...(kind !== undefined && { kind }),
-    ...(origin !== undefined && { origin }),
-    ...(raw.summary === true && { summary: true as const }),
-    ...(metadata !== undefined && { metadata }),
-  };
+  const envelope = definedFields({
+    kind,
+    metadata,
+    origin,
+    summary: raw.summary === true ? (true as const) : undefined,
+  });
   const { content, providerOptions, role } = message;
   if (role === "tool") {
     const parts = content.map(fromAiSdkPart) as (EveToolResultPart | EveProviderOpaquePart)[];
@@ -117,15 +118,17 @@ export function toAiSdkMessage(message: EveModelMessage): ModelMessage {
     customKind !== undefined || message.origin === "injected"
       ? {
           ...metadata,
-          ...(customKind !== undefined && { [AUTHOR_KIND_KEY]: customKind }),
-          ...(message.origin === "injected" && { [MESSAGE_ORIGIN_KEY]: "injected" }),
+          ...definedFields({
+            [AUTHOR_KIND_KEY]: customKind,
+            [MESSAGE_ORIGIN_KEY]: message.origin === "injected" ? "injected" : undefined,
+          }),
         }
       : metadata;
-  const extra = {
-    ...(sdkKind !== undefined && { kind: sdkKind }),
-    ...(finalMeta !== undefined && { metadata: finalMeta }),
-    ...(message.summary === true && { summary: true as const }),
-  };
+  const extra = definedFields({
+    kind: sdkKind,
+    metadata: finalMeta,
+    summary: message.summary === true ? (true as const) : undefined,
+  });
   if (typeof message.content === "string") {
     return { ...extra, content: message.content, role: message.role } as ModelMessage;
   }

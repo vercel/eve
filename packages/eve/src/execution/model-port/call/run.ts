@@ -10,7 +10,6 @@ import {
   hasStage,
   modelSnapshotOf,
   runCallStage,
-  stepCatalog,
   stepCatalogFromTable,
   stepDraft,
   stepMessages,
@@ -20,9 +19,12 @@ import {
   type HarnessStepDraft,
 } from "#definitions/harness/stack.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
-import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
+import {
+  compactedTurnInput,
+  historyBeforeCall,
+  OVERFLOW_UNCOMPACTED_MESSAGE,
+} from "#execution/compaction/step.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
-import type { NextStageSnapshot } from "#execution/core/harness-next.js";
 import {
   failBoundaryEvent,
   failTurn,
@@ -79,6 +81,7 @@ import { CompactionOverflowError } from "#shared/compaction-strategy.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
 import { readEnv } from "#shared/node-runtime.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
@@ -124,7 +127,6 @@ export interface ModelResponse {
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly requestEnvelopeTokens?: number;
   readonly result: HarnessStepResult;
-  readonly snapshot?: NextStageSnapshot;
 }
 
 export async function runModelStep(
@@ -199,7 +201,7 @@ export async function runModelStep(
     model,
   );
 
-  let catalog = await stepCatalog(stepSourceOf(runtime, store));
+  let catalog!: StepCatalog;
   let projectedMessages = projectPrompt(prompt);
   let turnMessages = input.turn.messages;
   let request: RequestMessages = {
@@ -220,19 +222,18 @@ export async function runModelStep(
   let started: number | undefined;
   let acceptedOutput = false;
   let earlyUsageRecord: Promise<boolean> | undefined;
-  const baseTarget: AttemptModelTarget = {
+  const baseTarget: AttemptModelTarget = definedFields({
     model,
     profile,
     reference,
-    ...(renewCredential !== undefined && { renew: renewCredential }),
-    ...(resolved.scoped !== undefined && { scoped: resolved.scoped }),
-  };
+    renew: renewCredential,
+    scoped: resolved.scoped,
+  });
   let activeRenew: CredentialedModel["renew"] = renewCredential;
   let lastAttemptModel: LanguageModel = model;
-  let lastAttemptTools = catalog.advertised.size;
+  let lastAttemptTools = 0;
   let succeededModel: AttemptModelTarget = baseTarget;
-  let succeededSnapshot: NextStageSnapshot | undefined;
-  let succeededCatalog: StepCatalog = catalog;
+  let succeededCatalog!: StepCatalog;
 
   const takeUnkeptUsage = () => {
     const usage = unkeptUsage;
@@ -286,6 +287,8 @@ export async function runModelStep(
     const table = await draft.tools();
     draftTools = toPublicTools(table);
     catalog = stepCatalogFromTable(table, store.session().rootSessionId !== undefined);
+    lastAttemptTools = catalog.advertised.size;
+    succeededCatalog = catalog;
     initialInstructions = partsOf(await draft.system());
     const messages = await stepMessages(draft, {
       call,
@@ -378,7 +381,6 @@ export async function runModelStep(
         { abortSignal: runtime.config.abortSignal, conversation },
         { evaluateTurnContext: false, keepModel: true },
       );
-      catalog = await stepCatalog(stepSourceOf(runtime, store));
     } catch (error) {
       compactionFailure = { error };
       throw new CompactionStageError(error);
@@ -445,24 +447,28 @@ export async function runModelStep(
       },
       renew: () => activeRenew,
     });
-    const baseRequest: HarnessRequest = {
+    const baseRequest: HarnessRequest = definedFields<HarnessRequest>({
       instructions: initialInstructions,
       messages: initialMessages,
+      providerOptions: reference.providerOptions as
+        | Readonly<Record<string, JsonObject>>
+        | undefined,
+      reasoning: baseReasoning,
       tools: draftTools,
-      ...(baseReasoning !== undefined && { reasoning: baseReasoning }),
-      ...(reference.providerOptions !== undefined && {
-        providerOptions: reference.providerOptions as Readonly<Record<string, JsonObject>>,
-      }),
-    };
-    const initialPrepared = await prepare(baseRequest, baseTarget, catalog, draftTools);
-    requestEnvelopeTokens = envelopeOf(initialPrepared.envelopeTokens);
-    const initialCompaction = store.session().compaction;
-    entryEstimatedInputTokens = getInputTokenCount(
-      request.history,
-      initialCompaction,
-      requestEnvelopeTokens,
-      initialCompaction.requestEnvelopeTokens,
-    );
+    });
+    const hasCompactStage = hasStage(stack, "compact");
+    if (hasStage(stack, "call")) {
+      const initialPrepared = await prepare(baseRequest, baseTarget, catalog, draftTools);
+      requestEnvelopeTokens = envelopeOf(initialPrepared.envelopeTokens);
+      const initialCompaction = store.session().compaction;
+      entryEstimatedInputTokens = getInputTokenCount(
+        request.history,
+        initialCompaction,
+        requestEnvelopeTokens,
+        initialCompaction.requestEnvelopeTokens,
+      );
+    }
+    const callPosition = store.position();
     result = await runCallStage<HarnessStepResult, ResolvedTurnTarget>(
       stack,
       {
@@ -493,7 +499,8 @@ export async function runModelStep(
           syncRewrittenMessages(prompt.messages, projectedMessages);
         },
         sessionId: store.session().sessionId,
-        turnId: store.position().turnId,
+        step: callPosition.stepIndex,
+        turnId: callPosition.turnId,
       },
       attempts.run,
       {
@@ -502,6 +509,14 @@ export async function runModelStep(
           return async (options, currentRequest, resolvedTarget) => {
             if (prompt.messages.length === 0 || acceptedOutput || retryBlocked !== undefined)
               return false;
+            if (!hasCompactStage) {
+              if (options?.overflow === true) {
+                const error = new CompactionOverLimitError(OVERFLOW_UNCOMPACTED_MESSAGE);
+                compactionFailure = { error };
+                throw new CompactionStageError(error);
+              }
+              return false;
+            }
             await attempts.flushRetry();
             if (draft === undefined) await prepareMessages();
             const active = resolvedTarget?.active ?? baseTarget;
@@ -616,15 +631,6 @@ export async function runModelStep(
       promptMessages: request.history,
       requestEnvelopeTokens,
       result,
-      snapshot: succeededSnapshot ?? {
-        instructions: initialInstructions,
-        model: modelSnapshotOf(
-          succeededModel.reference,
-          modelIdentity(succeededModel.model),
-          succeededModel.profile,
-        ),
-        tools: draftTools,
-      },
     });
   } catch (error) {
     const promoted = result.promotedTasks ?? [];
@@ -683,6 +689,8 @@ export async function runModelStep(
       excludedTools,
       pendingRequest,
       shapedEnvelopeTokens,
+      effectiveProfile,
+      disablePromptCaching,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -746,12 +754,12 @@ export async function runModelStep(
       () =>
         streamModelAttempt(
           { reasoning: effectiveReasoning },
-          {
+          definedFields<Parameters<typeof streamModelAttempt>[1]>({
             abortSignal: generation.signal,
-            messages: callMessages,
             headers: activeHeaders,
             instructions,
-            ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+            maxOutputTokens,
+            messages: callMessages,
             model: withUniqueCallIds(
               withGatewayTraceContext(
                 active.model,
@@ -768,10 +776,6 @@ export async function runModelStep(
               if (summarizeKnownError(event.error)?.tags.includes("config") === true) return;
               logError(log, "tool-loop stream error", event.error);
             },
-            onLanguageModelCallStart: (event: LanguageModelCallStartEvent) => {
-              modelCallId = event.callId;
-              attemptInstrumentation?.onLanguageModelCallStart(event);
-            },
             onLanguageModelCallEnd: (event: LanguageModelCallEndEvent) => {
               attemptInstrumentation?.onLanguageModelCallEnd(event);
               if (generation.interrupted) return;
@@ -780,25 +784,32 @@ export async function runModelStep(
                 usage: event.usage,
               });
             },
+            onLanguageModelCallStart: (event: LanguageModelCallStartEvent) => {
+              modelCallId = event.callId;
+              attemptInstrumentation?.onLanguageModelCallStart(event);
+            },
             prepareStep: async ({ messages }) =>
-              prepareStepRequest({
-                agentTag: activeAgentTag,
-                auth,
-                ctx: runtime.ctx,
-                messages,
-                profile: active.profile,
-                providerOptions: effectiveProviderOptions,
-                session,
-                suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
-              }),
+              prepareStepRequest(
+                definedFields({
+                  agentTag: activeAgentTag,
+                  auth,
+                  ctx: runtime.ctx,
+                  messages,
+                  profile: effectiveProfile,
+                  promptCache: disablePromptCaching ? ("none" as const) : undefined,
+                  providerOptions: effectiveProviderOptions,
+                  session,
+                  suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
+                }),
+              ),
             reasoning: reasoningFor(active.reference),
-            ...(attemptCatalog.deferred.size > 0 && {
-              repairToolCall: repairDeferredToolCall(attemptCatalog),
-            }),
+            repairToolCall: attemptCatalog.deferred.size
+              ? repairDeferredToolCall(attemptCatalog)
+              : undefined,
             runtimeContext,
             telemetry: attemptInstrumentation?.telemetry,
             tools: effectiveTools,
-          },
+          }),
         ),
       () => {
         acceptedOutput = true;
@@ -830,11 +841,6 @@ export async function runModelStep(
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;
     succeededCatalog = attemptCatalog;
-    succeededSnapshot = {
-      instructions: activeInitialInstructions,
-      model: activeSnapshot,
-      tools: activeDraftTools,
-    };
     return step;
   }
 }

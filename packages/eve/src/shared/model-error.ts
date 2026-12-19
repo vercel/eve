@@ -5,7 +5,13 @@ export type ModelErrorReason =
   | { readonly kind: "empty_response"; readonly finishReason?: string }
   | { readonly kind: "content_filtered" }
   | { readonly kind: "auth"; readonly status?: number }
-  | { readonly kind: "request_rejected"; readonly status?: number }
+  | {
+      readonly kind: "request_rejected";
+      readonly status?: number;
+      readonly unsupportedTools?: readonly string[];
+      readonly imageRejected?: true;
+      readonly maxOutputTokensLimit?: number;
+    }
   | { readonly kind: "unknown"; readonly status?: number };
 
 export interface ModelCallError extends Error {
