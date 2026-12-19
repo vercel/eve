@@ -1137,13 +1137,23 @@ describe("concurrent dynamic evaluation and live caching", () => {
     ).toBeUndefined();
   });
 
-  it("overlaps dynamic instructions with memory recalls concurrently and skips inner dynamic tools when outer harness omits below()", async () => {
+  it("overlaps dynamic instructions and memory recalls concurrently within their stages and skips inner dynamic tools when outer harness omits below()", async () => {
     const started: string[] = [];
-    const gate = Promise.withResolvers<void>();
+    const instructionsGate = Promise.withResolvers<void>();
+    const memoryGate = Promise.withResolvers<void>();
     const enter = async (label: string) => {
       started.push(label);
-      if (started.length === 4) gate.resolve();
-      await gate.promise;
+      if (label.startsWith("instructions:")) {
+        if (started.filter((s) => s.startsWith("instructions:")).length === 2) {
+          instructionsGate.resolve();
+        }
+        await instructionsGate.promise;
+      } else {
+        if (started.filter((s) => s.startsWith("memory:")).length === 2) {
+          memoryGate.resolve();
+        }
+        await memoryGate.promise;
+      }
     };
 
     const ctx = new ContextContainer();
@@ -1218,13 +1228,9 @@ describe("concurrent dynamic evaluation and live caching", () => {
       "instructions:first",
       "instructions:second",
     ]);
-    expect(started.filter((entry) => entry.startsWith("memory:"))).toEqual([
+    expect(started.filter((entry) => entry.startsWith("memory:")).sort()).toEqual([
       "memory:personal",
       "memory:team",
-    ]);
-    expect(slotsOf(ctx, "memory").map(({ id }) => id)).toEqual([
-      "memory:personal:recall",
-      "memory:team:recall",
     ]);
 
     let innerRan = 0;

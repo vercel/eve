@@ -65,6 +65,7 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
       stickyStateKey: "skills-test/offered",
     });
     const directoryLayer = buildDirectoryHarness({
+      prune: true,
       sources: [skillsSource],
       stickyStateKey: "skills-test/directory-offered",
     });
@@ -431,6 +432,7 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
       stickyStateKey: "subs-test/offered",
     });
     const directoryLayer = buildDirectoryHarness({
+      prune: true,
       sources: [subsSource],
       stickyStateKey: "subs-test/directory-offered",
     });

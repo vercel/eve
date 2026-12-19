@@ -216,11 +216,38 @@ export async function shapeAttemptRequest(
             out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...after);
           }
           if (before.length) {
-            const at = !turnMessages.length
+            let at = !turnMessages.length
               ? out.length - after.length
               : firstIdx === -1
                 ? Math.max(0, out.length - turnMessages.length - after.length)
                 : firstIdx;
+            const persistedInstructions = new Set<string>();
+            for (const h of request.history) {
+              if (
+                h.role === "user" &&
+                "kind" in h &&
+                (h as { readonly kind?: string }).kind === "context.instruction"
+              ) {
+                const t = messageTextOf(h.content);
+                if (t !== undefined) persistedInstructions.add(t);
+              }
+            }
+            while (
+              at > 0 &&
+              out[at - 1]!.role === "user" &&
+              "kind" in out[at - 1]! &&
+              (out[at - 1] as { readonly kind?: string }).kind === "context.instruction"
+            ) {
+              const t = messageTextOf(out[at - 1]!.content);
+              if (
+                t === undefined ||
+                !t.startsWith("Client context:\n") ||
+                persistedInstructions.has(t)
+              ) {
+                break;
+              }
+              at -= 1;
+            }
             out.splice(at, 0, ...before);
           }
           messages = out;
