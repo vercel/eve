@@ -509,8 +509,8 @@ export class McpConnectionClient implements ConnectionClient {
       });
       for (const tool of listResult.tools) listedTools.set(tool.name, tool);
 
-      cursor = listResult.nextCursor;
-      if (!cursor) return [...listedTools.values()];
+      cursor = listResult.nextCursor ?? undefined;
+      if (cursor === undefined) return [...listedTools.values()];
       if (seenCursors.has(cursor)) {
         throw new Error(
           `MCP connection "${this.#connection.connectionName}" returned a repeated tools/list pagination cursor.`,

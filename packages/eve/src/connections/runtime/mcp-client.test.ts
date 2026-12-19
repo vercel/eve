@@ -916,7 +916,7 @@ describe("McpConnectionClient tools/list pagination", () => {
     return listTools;
   }
 
-  it("aggregates pages until nextCursor is empty, deduplicates repeated names, and caches the catalog", async () => {
+  it("aggregates pages until nextCursor is omitted, deduplicates repeated names, and caches the catalog", async () => {
     const listTools = mockPaginatedClient(async (options) => {
       if (options?.params?.cursor === undefined) {
         return {
@@ -929,7 +929,6 @@ describe("McpConnectionClient tools/list pagination", () => {
       }
       if (options.params.cursor === "page-2") {
         return {
-          nextCursor: "",
           tools: [
             { description: "Latest read", inputSchema: { type: "object" }, name: "getJiraIssue" },
             {
@@ -955,6 +954,32 @@ describe("McpConnectionClient tools/list pagination", () => {
     expect(listTools).toHaveBeenCalledTimes(2);
     expect(listTools).toHaveBeenNthCalledWith(1);
     expect(listTools).toHaveBeenNthCalledWith(2, { params: { cursor: "page-2" } });
+  });
+
+  it("follows an empty-string nextCursor as a valid cursor", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      const cursor = options?.params?.cursor;
+      if (cursor === undefined) {
+        return {
+          nextCursor: "",
+          tools: [{ inputSchema: { type: "object" }, name: "alpha" }],
+        };
+      }
+      if (cursor === "") {
+        return {
+          tools: [{ inputSchema: { type: "object" }, name: "beta" }],
+        };
+      }
+      throw new Error(`Unexpected cursor: ${cursor}`);
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const metadata = await mcpClient.getToolMetadata();
+
+    expect(metadata.map((tool) => tool.name)).toEqual(["alpha", "beta"]);
+    expect(listTools).toHaveBeenCalledTimes(2);
+    expect(listTools).toHaveBeenNthCalledWith(1);
+    expect(listTools).toHaveBeenNthCalledWith(2, { params: { cursor: "" } });
   });
 
   it("does not cache a partial catalog when a later tools/list page fails", async () => {
