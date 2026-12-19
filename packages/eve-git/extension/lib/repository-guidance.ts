@@ -7,7 +7,8 @@ import { validateRepositoryRoot } from "./repository-root.ts";
 import { shellQuote } from "./shell.ts";
 
 const MAX_GUIDANCE_BYTES = 64_000;
-const MAX_TRACKED_REPOSITORIES = 20;
+const MAX_TOTAL_GUIDANCE_BYTES = 128_000;
+const MAX_TRACKED_REPOSITORIES = 5;
 
 const GH_CLONE_VALUE_FLAGS = new Set(["-u", "--upstream-remote-name"]);
 const GIT_GLOBAL_VALUE_FLAGS = new Set([
@@ -72,8 +73,8 @@ export function readClonedRepositories(): readonly string[] {
 
 export function recordClonedRepository(root: string): void {
   clonedRepositoriesState.update((current) => {
-    if (current.includes(root)) return current;
-    const next = [...current, root];
+    const without = current.filter((item) => item !== root);
+    const next = [...without, root];
     return next.length > MAX_TRACKED_REPOSITORIES
       ? next.slice(next.length - MAX_TRACKED_REPOSITORIES)
       : next;
@@ -178,6 +179,23 @@ function parseCloneArgv(argv: readonly string[]): CloneTarget | null {
   return parseGhRepoClone(argv) ?? parseGitClone(argv);
 }
 
+const REDIRECT_TOKEN_PATTERN = /^(?:\d*|&)(?:>>?|<>|>&|&>|<<?-?|<&)/u;
+const STANDALONE_REDIRECT_OPERATOR_PATTERN = /^(?:\d*|&)(?:>>?|<>|>&|&>|<<?-?|<&)$/u;
+
+function stripShellRedirections(tokens: readonly string[]): string[] {
+  const result: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (STANDALONE_REDIRECT_OPERATOR_PATTERN.test(token)) {
+      i += 1;
+      continue;
+    }
+    if (REDIRECT_TOKEN_PATTERN.test(token)) continue;
+    result.push(token);
+  }
+  return result;
+}
+
 function splitShellSegments(command: string): string[][] {
   const segments: string[][] = [];
   let current: string[] = [];
@@ -194,10 +212,11 @@ function splitShellSegments(command: string): string[][] {
   };
   const pushSegment = () => {
     pushToken();
-    if (current.length > 0) {
-      segments.push(current);
-      current = [];
+    const cleaned = stripShellRedirections(current);
+    if (cleaned.length > 0) {
+      segments.push(cleaned);
     }
+    current = [];
   };
 
   for (let i = 0; i < command.length; i += 1) {
@@ -240,6 +259,14 @@ function splitShellSegments(command: string): string[][] {
     if ((ch === "&" && command[i + 1] === "&") || (ch === "|" && command[i + 1] === "|")) {
       pushSegment();
       i += 1;
+      continue;
+    }
+    if (ch === "|") {
+      pushSegment();
+      continue;
+    }
+    if (ch === "&" && command[i + 1] !== ">" && !token.endsWith(">") && !token.endsWith("<")) {
+      pushSegment();
       continue;
     }
     if (/\s/u.test(ch)) {
@@ -347,6 +374,31 @@ export function extractCompletedCloneCandidates(
   }));
 }
 
+export function extractStderrCloneCandidates(
+  callRecord: CompletedToolCallLike | undefined,
+): readonly CloneTarget[] {
+  if (callRecord === undefined || callRecord.kind !== "tool" || callRecord.state !== "completed") {
+    return [];
+  }
+  const name = callRecord.name;
+  if (name === undefined) return [];
+  const isBash = name === "bash";
+  const isGh = name === "gh" || name.endsWith("__gh");
+  if (!isBash && !isGh) return [];
+  const input = asRecord(callRecord.input);
+  const output = asRecord(callRecord.output);
+  if (input === null || output === null || output.exitCode !== 0) return [];
+  if (isBash && typeof output.status === "string" && output.status !== "completed") return [];
+  if (typeof output.stderr !== "string") return [];
+  const raw = extractStderrCloneTargets(output.stderr);
+  const workingDirectory =
+    isGh && typeof input.workingDirectory === "string" && input.workingDirectory.trim() !== ""
+      ? input.workingDirectory.trim()
+      : undefined;
+  if (workingDirectory === undefined) return raw;
+  return raw.map((target) => ({ baseDirectory: workingDirectory, directory: target.directory }));
+}
+
 export async function resolveClonedRoot(
   sandbox: GuidanceSandbox,
   candidate: CloneTarget,
@@ -406,6 +458,36 @@ export async function readRepositoryGuidance(
     files.push({ content, path: filePath });
   }
   return files;
+}
+
+export function applyGuidanceByteBudget(
+  filesByRootNewestFirst: readonly (readonly RepositoryGuidanceFile[])[],
+  maxTotalBytes = MAX_TOTAL_GUIDANCE_BYTES,
+): readonly RepositoryGuidanceFile[] {
+  let remaining = maxTotalBytes;
+  const result: RepositoryGuidanceFile[] = [];
+  for (const files of filesByRootNewestFirst) {
+    for (const file of files) {
+      const bytes = Buffer.from(file.content, "utf8");
+      if (bytes.length <= remaining) {
+        remaining -= bytes.length;
+        result.push(file);
+      } else if (remaining > 0) {
+        const sliced = bytes.subarray(0, remaining).toString("utf8");
+        remaining = 0;
+        result.push({
+          content: `${sliced}\n\n[truncated: read ${file.path} for the rest]`,
+          path: file.path,
+        });
+      } else {
+        result.push({
+          content: `[omitted: guidance budget reached; read ${file.path} if needed]`,
+          path: file.path,
+        });
+      }
+    }
+  }
+  return result;
 }
 
 export function formatRepositoryGuidance(files: readonly RepositoryGuidanceFile[]): string {

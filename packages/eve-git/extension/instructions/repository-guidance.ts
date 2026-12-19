@@ -1,6 +1,7 @@
 import { defineDynamic, defineInstructions } from "eve/instructions";
 
 import {
+  applyGuidanceByteBudget,
   formatRepositoryGuidance,
   readClonedRepositories,
   readRepositoryGuidance,
@@ -13,8 +14,11 @@ export default defineDynamic(async (ctx) => {
   try {
     const files = await ctx.memo(["repository-guidance", ...roots], async () => {
       const sandbox = await ctx.getSandbox();
-      const loaded = await Promise.all(roots.map((root) => readRepositoryGuidance(sandbox, root)));
-      return loaded.flat();
+      const newestFirst = [...roots].reverse();
+      const loaded = await Promise.all(
+        newestFirst.map((root) => readRepositoryGuidance(sandbox, root)),
+      );
+      return applyGuidanceByteBudget(loaded);
     });
     return files.length === 0
       ? null

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  applyGuidanceByteBudget,
   extractCompletedCloneCandidates,
   extractStderrCloneTargets,
   formatRepositoryGuidance,
@@ -57,6 +58,27 @@ test("parseCloneTargets handles bash shell chains with cd", () => {
       shell: true,
     }),
     [{ baseDirectory: "sub", directory: "api-checkout" }],
+  );
+  assert.deepEqual(
+    parseCloneTargets("git clone https://github.com/a/b 2>&1 | tail -5", { shell: true }),
+    [{ directory: "b" }],
+  );
+  assert.deepEqual(
+    parseCloneTargets("git clone https://github.com/a/b >/dev/null 2>&1", { shell: true }),
+    [{ directory: "b" }],
+  );
+  assert.deepEqual(
+    parseCloneTargets("git clone https://github.com/a/b > /dev/null 2>&1", { shell: true }),
+    [{ directory: "b" }],
+  );
+  assert.deepEqual(parseCloneTargets("gh repo clone a/b 2>&1 | tail -2", { shell: true }), [
+    { directory: "b" },
+  ]);
+  assert.deepEqual(
+    parseCloneTargets("git clone https://github.com/a/b target-dir &>/tmp/clone.log | cat", {
+      shell: true,
+    }),
+    [{ directory: "target-dir" }],
   );
 });
 
@@ -159,4 +181,33 @@ test("formatRepositoryGuidance wraps each file in project_instructions tags", ()
       '<project_instructions path="/workspace/eve/REVIEW.md">\nFlag duplicate catalogs.\n</project_instructions>',
     ].join("\n\n"),
   );
+});
+
+test("applyGuidanceByteBudget prioritizes newest roots and truncates or omits older files past the cap", () => {
+  const budgeted = applyGuidanceByteBudget(
+    [
+      [{ path: "/workspace/newest/AGENTS.md", content: "a".repeat(60) }],
+      [
+        { path: "/workspace/middle/AGENTS.md", content: "b".repeat(80) },
+        { path: "/workspace/middle/REVIEW.md", content: "c".repeat(20) },
+      ],
+      [{ path: "/workspace/oldest/AGENTS.md", content: "d".repeat(20) }],
+    ],
+    100,
+  );
+  assert.deepEqual(budgeted, [
+    { path: "/workspace/newest/AGENTS.md", content: "a".repeat(60) },
+    {
+      path: "/workspace/middle/AGENTS.md",
+      content: `${"b".repeat(40)}\n\n[truncated: read /workspace/middle/AGENTS.md for the rest]`,
+    },
+    {
+      path: "/workspace/middle/REVIEW.md",
+      content: "[omitted: guidance budget reached; read /workspace/middle/REVIEW.md if needed]",
+    },
+    {
+      path: "/workspace/oldest/AGENTS.md",
+      content: "[omitted: guidance budget reached; read /workspace/oldest/AGENTS.md if needed]",
+    },
+  ]);
 });
