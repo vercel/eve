@@ -1,53 +1,62 @@
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { HistoryStateKey, SessionIdKey, type OfferedCatalogTools } from "#context/keys.js";
-import { catalogReach, catalogTools } from "#execution/catalog/catalog-tools.js";
+import { ConnectionRegistryKey } from "#context/keys.js";
 import {
-  announcementsFromDirectory,
   buildDirectoryHarness,
   type DirectoryHarnessOptions,
   type DirectorySearchResult,
   type SearchableSource,
 } from "#execution/catalog/directory-harness.js";
-import { buildStepCatalog, type Callable, callableOf } from "#execution/catalog/step-catalog.js";
+import { buildStepCatalog } from "#execution/catalog/step-catalog.js";
 import {
-  changedSkillAnnouncements,
-  dynamicSkillAnnouncements,
-} from "#execution/skills/instructions.js";
-import { cachedSlot, readSlot } from "#definitions/cached-slot.js";
-import type {
-  HarnessLayer,
-  InternalLayerRun,
-  StepInfo,
-  ToolTable,
-} from "#definitions/harness/stack.js";
-import type { Harness, HarnessDefinition } from "#shared/harness-definition.js";
-import type { CatalogChannel, StepCatalog } from "#shared/step-catalog.js";
-import { modelSkillRootOf } from "./skills.js";
+  createSkillsHarness,
+  createSkillsSearchSource,
+  skillsHarness,
+  skillsSearchSource,
+  type SkillsHarnessOptions,
+  type SkillsSearchSourceOptions,
+} from "#execution/skills/harness.js";
+import {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  subscriptionsHarness,
+  subscriptionsSearchSource,
+  type SubscriptionsHarnessOptions,
+  type SubscriptionsSearchSourceOptions,
+} from "#execution/subscriptions/harness.js";
+import { writeSubscriptionAccess } from "#execution/subscriptions/runtime-access.js";
+import { stackOf, type HarnessLayer, type ToolTable } from "#definitions/harness/stack.js";
+import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import type { CatalogChannel } from "#shared/step-catalog.js";
 
 export {
   buildDirectoryHarness,
+  createSkillsHarness,
+  createSkillsSearchSource,
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  skillsHarness,
+  skillsSearchSource,
+  subscriptionsHarness,
+  subscriptionsSearchSource,
   type DirectoryHarnessOptions,
   type DirectorySearchResult,
   type SearchableSource,
+  type SkillsHarnessOptions,
+  type SkillsSearchSourceOptions,
+  type SubscriptionsHarnessOptions,
+  type SubscriptionsSearchSourceOptions,
 };
 
-const SPEC = { id: "eve.catalog", label: "eve's catalog tools" };
-
-export interface CatalogLayerOptions {
+export interface CatalogFloorOptions {
   readonly agentApproval?: ApprovalPolicy;
   readonly channels?: readonly CatalogChannel[];
-  readonly skillRoot?: string;
-  readonly trackDynamicTools?: boolean;
+  readonly defer?: boolean;
 }
-
-const dynamicHistoryByCatalog = /*#__PURE__*/ new WeakMap<
-  StepCatalog,
-  Readonly<Record<string, string>>
->();
 
 function withCatalogMeta(
   table: ToolTable,
-  options?: Pick<CatalogLayerOptions, "agentApproval" | "channels">,
+  options?: Pick<CatalogFloorOptions, "agentApproval" | "channels">,
 ): ToolTable {
   const addApproval = options?.agentApproval !== undefined && table.agentApproval === undefined;
   const addChannels = options?.channels !== undefined && table.channels === undefined;
@@ -59,104 +68,7 @@ function withCatalogMeta(
   };
 }
 
-function requestHook(trackDynamicTools: boolean): NonNullable<HarnessDefinition["request"]> {
-  return async (ctx, below) => {
-    if (ctx.purpose === "turn") {
-      const announcements = announcementsFromDirectory(ctx.toolDirectory, {
-        dynamicHistory: (catalog) => dynamicHistoryByCatalog.get(catalog),
-        trackDynamicTools,
-      });
-      for (const entry of announcements) ctx.announce(entry);
-    }
-    return await below();
-  };
-}
-
-export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
-  const trackDynamicTools = options?.trackDynamicTools !== false;
-  const request = requestHook(trackDynamicTools);
-  return {
-    ...SPEC,
-    definition: { request },
-    resolveTools: async (run, below) => {
-      const table = withCatalogMeta(await below(), options);
-      const step = run.where.step;
-      if (step === undefined) return table;
-      const { callable, offered: offeredTools } = await reached(run, step, table);
-      const announced =
-        run.where.call?.historyState.announcements ??
-        run.container.get(HistoryStateKey)?.announcements;
-      const skillAnnouncements = {
-        ...dynamicSkillAnnouncements(
-          [...callable.skills.values()].filter(({ source }) => source !== undefined),
-          { skillRoot: options?.skillRoot ?? modelSkillRootOf(run.container) },
-        ),
-        ...(offeredTools.skills && run.where.call !== undefined
-          ? changedSkillAnnouncements(callable.skills, run.where.call.record)
-          : {}),
-      };
-      const inputFor = (t: ToolTable) => ({
-        ctx: run.container,
-        endsTurn: step.endsTurn,
-        session: step.session,
-        table: t,
-      });
-      const toolsFor = (c: Callable, o: OfferedCatalogTools) =>
-        catalogTools(c, o, { catalog: {}, skills: skillAnnouncements });
-      const added = [...toolsFor(callable, offeredTools)].filter(
-        ([name]) => !table.entries.has(name),
-      );
-      const addedNames = new Set(added.map(([name]) => name));
-      const withCatalog =
-        added.length === 0 ? table : { ...table, entries: new Map([...table.entries, ...added]) };
-      const buildCatalog = (finalTable: ToolTable) => {
-        const baseTable =
-          addedNames.size === 0
-            ? finalTable
-            : {
-                ...finalTable,
-                entries: new Map([...finalTable.entries].filter(([name]) => !addedNames.has(name))),
-              };
-        const baseCallable = callableOf(inputFor(baseTable));
-        const entries = new Map(finalTable.entries);
-        let changed = false;
-        for (const [name, entry] of toolsFor(
-          baseCallable,
-          union(catalogReach(baseCallable), offeredTools),
-        )) {
-          if (addedNames.has(name) ? entries.has(name) : !entries.has(name)) {
-            entries.set(name, entry);
-            changed = true;
-          }
-        }
-        const rebuiltTable = changed ? { ...finalTable, entries } : finalTable;
-        const built = buildStepCatalog(
-          inputFor(rebuiltTable),
-          changed || addedNames.size > 0 ? undefined : baseCallable,
-        );
-        if (announced !== undefined) dynamicHistoryByCatalog.set(built, announced);
-        return built;
-      };
-      return {
-        ...withCatalog,
-        buildCatalog,
-        catalog: undefined,
-      };
-    },
-  };
-}
-
-export function toolCatalogHarness(
-  options?: Pick<DirectoryHarnessOptions, "sources" | "trackDynamicTools">,
-): Harness {
-  return buildDirectoryHarness(options);
-}
-
-export const catalogLayer: HarnessLayer = catalogLayerFor();
-
-export function standaloneCatalogLayerFor(
-  options?: Pick<CatalogLayerOptions, "agentApproval" | "channels">,
-): HarnessLayer {
+export function catalogFloorLayerFor(options?: CatalogFloorOptions): HarnessLayer {
   return {
     id: "eve.tools.runtime",
     label: "eve's tool runtime",
@@ -164,82 +76,118 @@ export function standaloneCatalogLayerFor(
       const table = withCatalogMeta(await below(), options);
       const step = run.where.step;
       if (step === undefined) return table;
-      const buildCatalog = (finalTable: ToolTable) =>
-        buildStepCatalog({
+      const registry = run.container.get(ConnectionRegistryKey);
+      const subagent = step.session.rootSessionId !== undefined;
+      const channels = (table.channels as readonly ResolvedChannelDefinition[] | undefined) ?? [];
+      writeSubscriptionAccess(run.container, {
+        ...(table.agentApproval !== undefined && { agentApproval: table.agentApproval }),
+        channels,
+        connections: table.connections,
+        ...(registry !== undefined && { registry }),
+        subagent,
+      });
+      const buildCatalog = (finalTable: ToolTable) => {
+        const finalChannels =
+          (finalTable.channels as readonly ResolvedChannelDefinition[] | undefined) ?? [];
+        writeSubscriptionAccess(run.container, {
+          ...(finalTable.agentApproval !== undefined && {
+            agentApproval: finalTable.agentApproval,
+          }),
+          channels: finalChannels,
+          connections: finalTable.connections,
+          ...(registry !== undefined && { registry }),
+          subagent,
+        });
+        return buildStepCatalog({
           ctx: run.container,
-          defer: false,
+          ...(options?.defer === false && { defer: false }),
           endsTurn: step.endsTurn,
           session: step.session,
           table: finalTable,
         });
+      };
       return { ...table, buildCatalog, catalog: undefined };
     },
   };
 }
 
-export const standaloneCatalogLayer: HarnessLayer = standaloneCatalogLayerFor();
+export const catalogFloorLayer: HarnessLayer = /*#__PURE__*/ catalogFloorLayerFor();
 
-async function reached(run: InternalLayerRun, step: StepInfo, table: ToolTable) {
-  const callable = callableOf({
-    ctx: run.container,
-    endsTurn: step.endsTurn,
-    session: step.session,
-    table,
+export function standaloneCatalogLayerFor(
+  options?: Pick<CatalogFloorOptions, "agentApproval" | "channels">,
+): HarnessLayer {
+  return catalogFloorLayerFor({ ...options, defer: false });
+}
+
+export const standaloneCatalogLayer: HarnessLayer = /*#__PURE__*/ standaloneCatalogLayerFor();
+
+export function toolCatalogHarness(
+  options?: Pick<DirectoryHarnessOptions, "sources" | "trackDynamicTools">,
+): Harness {
+  return buildDirectoryHarness(options);
+}
+
+export function defaultRuntimeDiscoveryHarness(
+  options?: Pick<DirectoryHarnessOptions, "trackDynamicTools">,
+): Harness {
+  return defineHarness({
+    use: [
+      buildDirectoryHarness({
+        sources: [skillsSearchSource, subscriptionsSearchSource],
+        ...(options?.trackDynamicTools !== undefined && {
+          trackDynamicTools: options.trackDynamicTools,
+        }),
+      }),
+      skillsHarness,
+      subscriptionsHarness,
+    ],
   });
-  return { callable, offered: await offered(run, callable) };
 }
 
-function sameOffered(a: OfferedCatalogTools, b: OfferedCatalogTools): boolean {
-  return (
-    a.connections === b.connections &&
-    a.searchableSkills === b.searchableSkills &&
-    a.skills === b.skills &&
-    a.subscriptions === b.subscriptions &&
-    a.tools === b.tools
-  );
+export function defaultDirectoryLayers(
+  options?: Pick<DirectoryHarnessOptions, "trackDynamicTools">,
+): readonly HarnessLayer[] {
+  return stackOf([
+    {
+      harness: buildDirectoryHarness({
+        sources: [skillsSearchSource, subscriptionsSearchSource],
+        ...(options?.trackDynamicTools !== undefined && {
+          trackDynamicTools: options.trackDynamicTools,
+        }),
+      }),
+      label: "eve.directory",
+    },
+  ]).layers;
 }
 
-function anyOffered(value: OfferedCatalogTools): boolean {
-  return (
-    value.connections ||
-    value.searchableSkills ||
-    value.skills ||
-    value.subscriptions ||
-    value.tools
-  );
+export function defaultCapabilityLayers(): readonly HarnessLayer[] {
+  return stackOf([
+    {
+      harness: defineHarness({ use: [skillsHarness, subscriptionsHarness] }),
+      label: "eve.capabilities",
+    },
+  ]).layers;
 }
 
-async function offered(run: InternalLayerRun, callable: Callable): Promise<OfferedCatalogTools> {
-  const reach = catalogReach(callable);
-  if (run.container.get(SessionIdKey) === undefined) return reach;
-  const previousSlot = readSlot(run.container, SPEC.id);
-  const previous = previousSlot?.value as OfferedCatalogTools | null | undefined;
-  const combined = union(reach, previous);
-  if (previousSlot === undefined && !anyOffered(combined)) return combined;
-  if (
-    previous !== null &&
-    previous !== undefined &&
-    typeof previous === "object" &&
-    sameOffered(combined, previous)
-  ) {
-    return combined;
-  }
-  const kept = await cachedSlot(run, SPEC, (_evaluation, prev) => {
-    const next = union(reach, prev as OfferedCatalogTools | null | undefined);
-    return anyOffered(next) ? { value: { ...next } } : null;
-  });
-  return union(reach, kept?.value as OfferedCatalogTools | null | undefined);
+export function defaultRuntimeDiscoveryLayers(
+  options?: Pick<DirectoryHarnessOptions, "trackDynamicTools">,
+): readonly HarnessLayer[] {
+  return [...defaultDirectoryLayers(options), ...defaultCapabilityLayers()];
 }
 
-function union(
-  reach: OfferedCatalogTools,
-  before: OfferedCatalogTools | null | undefined,
-): OfferedCatalogTools {
-  return {
-    connections: reach.connections || before?.connections === true,
-    searchableSkills: reach.searchableSkills || before?.searchableSkills === true,
-    skills: reach.skills || before?.skills === true,
-    subscriptions: reach.subscriptions || before?.subscriptions === true,
-    tools: reach.tools || before?.tools === true,
-  };
-}
+const baseDirectoryLayer = /*#__PURE__*/ stackOf([
+  {
+    harness: buildDirectoryHarness({
+      sources: [skillsSearchSource, subscriptionsSearchSource],
+    }),
+    label: "eve.discovery",
+  },
+]).layers[0]!;
+
+export const catalogLayer: HarnessLayer = {
+  ...baseDirectoryLayer,
+  resolveTools: async (run, below) => {
+    const resolved = await baseDirectoryLayer.resolveTools!(run, below);
+    return catalogFloorLayer.resolveTools!(run, async () => resolved);
+  },
+};
