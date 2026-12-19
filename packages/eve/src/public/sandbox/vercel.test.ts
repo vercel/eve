@@ -10,6 +10,7 @@ import {
 describe("VercelSandbox", () => {
   it("creates environments", () => {
     const environment = VercelSandbox.environment({
+      networkId: "icfg_1234567890",
       prepare: async (sandbox) => {
         expectTypeOf(sandbox).toExtend<VercelSandboxSession>();
       },
@@ -17,6 +18,12 @@ describe("VercelSandbox", () => {
     });
     expect(environment.provider).toBe("vercel");
     expectTypeOf(environment.open).toBeFunction();
+    const open = () =>
+      environment.open({
+        networkId: "icfg_1234567890",
+        networkPolicy: "deny-all",
+      });
+    expectTypeOf(open).toBeFunction();
   });
 
   it("accepts the Sandbox SDK's Drive and its snapshot reference as mounts", () => {
