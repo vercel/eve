@@ -1,4 +1,3 @@
-// @linux-only: approval recheck (AI SDK)
 import { jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -6,32 +5,36 @@ import { describe, expect, it, vi } from "vitest";
 import type { ApprovalContext } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { eventsOf } from "#harness/publication.js";
 import { runtimeWait } from "#harness/session-machine/view.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import type { HarnessSession } from "#harness/types.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import {
   createApprovalContext,
   textStreamResult,
   toolCallsStreamResult,
 } from "#testing/approval-resume.js";
+import { filterEventsByType } from "#testing/events.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
-import { eventsOf } from "#harness/publication.js";
-import type { SessionEvent } from "#protocol/session-event.js";
 import { always, once } from "#tools/approval/policies.js";
 
-function workflow(
+const workflow = (
   name: string,
   approval: HarnessToolDefinition["approval"],
   workflowId = `workflow//./agent/tools/${name}//execute`,
-): HarnessToolDefinition {
-  return {
-    approval,
-    description: name,
-    inputSchema: jsonSchema({ type: "object" }),
-    name,
-    workflowId,
-  };
-}
+): HarnessToolDefinition => ({
+  approval,
+  description: name,
+  inputSchema: jsonSchema({ type: "object" }),
+  name,
+  workflowId,
+});
+
+const toolResults = (session: HarnessSession) =>
+  session.history
+    .flatMap((message) => (message.role === "tool" ? message.content : []))
+    .filter((part) => part.type === "tool-result");
 
 function setup(
   tool: HarnessToolDefinition,
@@ -78,7 +81,13 @@ function setup(
     contextStorage.run(recorder.enter(createApprovalContext()), () =>
       createTestKernel(config)(current, recorder.admit(input)),
     );
-  return { events, session, step };
+  const opened = () => filterEventsByType(events, "interaction.opened");
+  const answer = (interactionId: string, optionId = "approve", id = "approve") => ({
+    answers: [
+      { deliveryId: `delivery-${id}`, interactionId, optionId, responseId: `response-${id}` },
+    ],
+  });
+  return { answer, events, opened, session, step };
 }
 
 describe("approved call recheck (real AI SDK)", () => {
@@ -107,29 +116,20 @@ describe("approved call recheck (real AI SDK)", () => {
     const initial = await fixture.step(fixture.session, {
       message: "Help Alice deploy her release.",
     });
-    const first = fixture.events.find((event) => event.type === "interaction.opened");
-    if (first?.type !== "interaction.opened") throw new Error("Expected approval request");
-    await fixture.step(JSON.parse(JSON.stringify(initial.session)) as HarnessSession, {
-      answers: [
-        {
-          deliveryId: "approve-dev",
-          responseId: "answer-dev",
-          optionId: "approve",
-          interactionId: first.data.interactionId,
-        },
-      ],
-    });
+    const first = fixture.opened()[0];
+    if (first === undefined) throw new Error("Expected approval request");
+    await fixture.step(
+      JSON.parse(JSON.stringify(initial.session)) as HarnessSession,
+      fixture.answer(first.data.interactionId, "approve", "dev"),
+    );
+
     expect(execute).toHaveBeenCalledTimes(2);
-    expect(
-      fixture.events.filter((event) => event.type === "call.started").map((event) => event.data),
-    ).toMatchObject([
+    expect(filterEventsByType(fixture.events, "call.started").map((e) => e.data)).toMatchObject([
       { callId: "first", clearedBy: { interactionId: first.data.interactionId } },
       { callId: "remembered", clearedBy: { policy: "approval" } },
     ]);
-    expect(fixture.events.filter((event) => event.type === "interaction.opened")).toHaveLength(2);
-    expect(
-      fixture.events.filter((event) => event.type === "interaction.opened").at(-1)?.data.subject,
-    ).toEqual({ callId: "different-tool" });
+    expect(fixture.opened()).toHaveLength(2);
+    expect(fixture.opened().at(-1)?.data.subject).toEqual({ callId: "different-tool" });
   });
 
   it.each([
@@ -165,21 +165,15 @@ describe("approved call recheck (real AI SDK)", () => {
       const initial = await fixture.step(fixture.session, {
         message: "Help Alice deploy her release.",
       });
-      const request = fixture.events.find((event) => event.type === "interaction.opened")!;
-      await fixture.step(initial.session, {
-        answers: [
-          {
-            interactionId: request.data.interactionId,
-            optionId,
-            deliveryId: "answer-first",
-            responseId: "response-first",
-          },
-        ],
-      });
+      const request = fixture.opened()[0]!;
+      await fixture.step(
+        initial.session,
+        fixture.answer(request.data.interactionId, optionId, "first"),
+      );
+
       expect(execute).toHaveBeenCalledTimes(remembered ? 2 : optionId === "approve" ? 1 : 0);
-      const prompts = fixture.events.filter((event) => event.type === "interaction.opened");
-      expect(prompts).toHaveLength(remembered ? 1 : 2);
-      if (!remembered) expect(prompts.at(-1)?.data.subject).toEqual({ callId: "second" });
+      expect(fixture.opened()).toHaveLength(remembered ? 1 : 2);
+      if (!remembered) expect(fixture.opened().at(-1)?.data.subject).toEqual({ callId: "second" });
     },
   );
 
@@ -211,29 +205,25 @@ describe("approved call recheck (real AI SDK)", () => {
       const initial = await fixture.step(fixture.session, {
         message: "Help Alice deploy her releases.",
       });
-      const requests = fixture.events.filter((event) => event.type === "interaction.opened");
+      const requests = fixture.opened();
       expect(requests).toHaveLength(2);
-      const answer = ([prompt, optionId]: readonly [string, string]) => ({
-        interactionId: requests[prompt === "left" ? 0 : 1]!.data.interactionId,
-        optionId,
-        deliveryId: `answer-${prompt}`,
-        responseId: `response-${prompt}`,
-      });
-      const partial = await fixture.step(initial.session, { answers: [answer(firstAnswer)] });
+      const ans = ([prompt, optionId]: readonly [string, string]) =>
+        fixture.answer(requests[prompt === "left" ? 0 : 1]!.data.interactionId, optionId, prompt);
+
+      const partial = await fixture.step(initial.session, ans(firstAnswer));
       expect(execute).not.toHaveBeenCalled();
-      expect(fixture.events.filter((event) => event.type === "interaction.settled")).toHaveLength(
-        0,
+      expect(filterEventsByType(fixture.events, "interaction.settled")).toHaveLength(0);
+      await fixture.step(
+        JSON.parse(JSON.stringify(partial.session)) as HarnessSession,
+        ans(secondAnswer),
       );
-      await fixture.step(JSON.parse(JSON.stringify(partial.session)) as HarnessSession, {
-        answers: [answer(secondAnswer)],
-      });
+
       const approvals = [firstAnswer, secondAnswer].filter(
         ([, optionId]) => optionId === "approve",
       );
       expect(execute).toHaveBeenCalledTimes(approvals.length + (remembered ? 1 : 0));
-      const prompts = fixture.events.filter((event) => event.type === "interaction.opened");
-      expect(prompts).toHaveLength(remembered ? 2 : 3);
-      if (!remembered) expect(prompts.at(-1)?.data.subject).toEqual({ callId: "later" });
+      expect(fixture.opened()).toHaveLength(remembered ? 2 : 3);
+      if (!remembered) expect(fixture.opened().at(-1)?.data.subject).toEqual({ callId: "later" });
     },
   );
 
@@ -264,18 +254,18 @@ describe("approved call recheck (real AI SDK)", () => {
     const initial = await fixture.step(fixture.session, {
       message: "Help Alice deploy her releases.",
     });
-    const requests = fixture.events.filter((event) => event.type === "interaction.opened");
-    const answer = ([prompt, optionId]: readonly [string, string]) => ({
+    const requests = fixture.opened();
+    const ans = ([prompt, optionId]: readonly [string, string]) => ({
       interactionId: requests[prompt === "left" ? 0 : 1]!.data.interactionId,
       optionId,
       deliveryId: "answers",
       responseId: `response-${prompt}`,
     });
-    await fixture.step(initial.session, { answers: [answer(firstAnswer), answer(secondAnswer)] });
+    await fixture.step(initial.session, { answers: [ans(firstAnswer), ans(secondAnswer)] });
+
     expect(execute).toHaveBeenCalledTimes(1);
-    const prompts = fixture.events.filter((event) => event.type === "interaction.opened");
-    expect(prompts).toHaveLength(3);
-    expect(prompts.at(-1)?.data.subject).toEqual({ callId: "later" });
+    expect(fixture.opened()).toHaveLength(3);
+    expect(fixture.opened().at(-1)?.data.subject).toEqual({ callId: "later" });
   });
 
   it("keeps a human-approved call's model output unchanged when its recheck returns a reason", async () => {
@@ -289,22 +279,14 @@ describe("approved call recheck (real AI SDK)", () => {
         approved ? { type: "approved", reason: "Release window checked." } : "user-approval",
     });
     const initial = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
-    const request = fixture.events.find((event) => event.type === "interaction.opened");
-    if (request?.type !== "interaction.opened") throw new Error("Expected approval request");
+    const request = fixture.opened()[0];
+    if (request === undefined) throw new Error("Expected approval request");
     approved = true;
-    const result = await fixture.step(initial.session, {
-      answers: [
-        {
-          deliveryId: "delivery-approve",
-          optionId: "approve",
-          interactionId: request.data.interactionId,
-          responseId: "response-approve",
-        },
-      ],
-    });
-    expect(
-      result.session.history.flatMap((message) => (message.role === "tool" ? message.content : [])),
-    ).toMatchObject([{ output: { type: "text", value: "deployed" } }]);
+    const result = await fixture.step(initial.session, fixture.answer(request.data.interactionId));
+
+    expect(toolResults(result.session)).toMatchObject([
+      { output: { type: "text", value: "deployed" } },
+    ]);
   });
 
   it.each([
@@ -315,10 +297,7 @@ describe("approved call recheck (real AI SDK)", () => {
     const result = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
     expect(runtimeWait(result.session.state)).toMatchObject({
       tasks: [
-        {
-          admission: { callId: "call-0", fingerprint: expect.any(String) },
-          callId: "call-0",
-        },
+        { admission: { callId: "call-0", fingerprint: expect.any(String) }, callId: "call-0" },
       ],
     });
     expect(runtimeWait(result.session.state)?.tasks[0]?.clearedBy).toEqual(clearedBy);
@@ -328,19 +307,13 @@ describe("approved call recheck (real AI SDK)", () => {
     const fixture = setup(workflow("deploy", always()));
     const initial = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
     expect(runtimeWait(initial.session.state)).toBeUndefined();
-    const request = fixture.events.find((event) => event.type === "interaction.opened");
-    if (request?.type !== "interaction.opened") throw new Error("Expected approval request");
+    const request = fixture.opened()[0];
+    if (request === undefined) throw new Error("Expected approval request");
 
-    const approved = await fixture.step(initial.session, {
-      answers: [
-        {
-          deliveryId: "approve-deploy",
-          interactionId: request.data.interactionId,
-          optionId: "approve",
-          responseId: "answer-deploy",
-        },
-      ],
-    });
+    const approved = await fixture.step(
+      initial.session,
+      fixture.answer(request.data.interactionId),
+    );
     expect(runtimeWait(approved.session.state)).toMatchObject({
       tasks: [
         {
@@ -350,6 +323,7 @@ describe("approved call recheck (real AI SDK)", () => {
       ],
     });
   });
+
   it.each([
     ["length", "a denying policy"],
     ["length", "always()"],
@@ -369,12 +343,8 @@ describe("approved call recheck (real AI SDK)", () => {
 
       expect(runtimeWait(result.session.state)).toBeUndefined();
       expect(policy).not.toHaveBeenCalled();
-      expect(fixture.events.some((event) => event.type === "interaction.opened")).toBe(false);
-      expect(
-        result.session.history.flatMap((message) =>
-          message.role === "tool" ? message.content : [],
-        ),
-      ).toMatchObject([
+      expect(fixture.opened()).toHaveLength(0);
+      expect(toolResults(result.session)).toMatchObject([
         {
           output: {
             type: "error-text",
@@ -385,6 +355,7 @@ describe("approved call recheck (real AI SDK)", () => {
       ]);
     },
   );
+
   it.each(["local", "workflow", "agent"])(
     "rechecks an approved %s call before execution",
     async (kind) => {
@@ -402,28 +373,20 @@ describe("approved call recheck (real AI SDK)", () => {
       const execute = vi.fn(() => "deployed");
       const fixture = setup(kind === "local" ? { ...tool, workflowId: undefined, execute } : tool);
       const initial = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
-      const request = fixture.events.find((event) => event.type === "interaction.opened");
-      expect(request?.type === "interaction.opened" && request.data.request.kind).toBe("approval");
+      const request = fixture.opened()[0];
+      expect(request?.data.request.kind).toBe("approval");
 
       frozen = true;
       const start = fixture.events.length;
-      const approved = await fixture.step(initial.session, {
-        answers: [
-          {
-            deliveryId: "delivery-approve",
-            optionId: "approve",
-            interactionId: request?.type === "interaction.opened" ? request.data.interactionId : "",
-            responseId: "response-approve",
-          },
-        ],
-      });
+      const approved = await fixture.step(
+        initial.session,
+        fixture.answer(request?.data.interactionId ?? ""),
+      );
 
       expect(execute).not.toHaveBeenCalled();
       expect(runtimeWait(approved.session.state)).toBeUndefined();
       expect(policy.mock.calls.at(-1)?.[0].session.auth.current?.principalId).toBe("user-1");
-      expect(
-        fixture.events.slice(start).filter((event) => event.type === "call.settled"),
-      ).toMatchObject([
+      expect(filterEventsByType(fixture.events.slice(start), "call.settled")).toMatchObject([
         {
           data: {
             callId: "call-0",
@@ -432,11 +395,7 @@ describe("approved call recheck (real AI SDK)", () => {
           },
         },
       ]);
-      expect(
-        approved.session.history
-          .flatMap((message) => (message.role === "tool" ? message.content : []))
-          .filter((part) => part.type === "tool-result"),
-      ).toMatchObject([
+      expect(toolResults(approved.session)).toMatchObject([
         { output: { reason: "A change freeze is in effect.", type: "execution-denied" } },
       ]);
     },
@@ -455,25 +414,17 @@ describe("approved call recheck (real AI SDK)", () => {
       };
       const fixture = setup(tool);
       const initial = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
-      const request = fixture.events.find((event) => event.type === "interaction.opened");
+      const request = fixture.opened()[0];
 
       (tool as { version: string }).version = "changed";
       const start = fixture.events.length;
-      const approved = await fixture.step(initial.session, {
-        answers: [
-          {
-            deliveryId: "delivery-approve",
-            optionId: "approve",
-            interactionId: request?.type === "interaction.opened" ? request.data.interactionId : "",
-            responseId: "response-approve",
-          },
-        ],
-      });
+      const approved = await fixture.step(
+        initial.session,
+        fixture.answer(request?.data.interactionId ?? ""),
+      );
 
       expect(runtimeWait(approved.session.state)).toBeUndefined();
-      expect(
-        fixture.events.slice(start).filter((event) => event.type === "call.settled"),
-      ).toMatchObject([
+      expect(filterEventsByType(fixture.events.slice(start), "call.settled")).toMatchObject([
         {
           data: {
             callId: "call-0",

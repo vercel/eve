@@ -4,10 +4,10 @@ import { createGateway } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
-import type { HarnessSession } from "#harness/types.js";
 import { defaultCompaction } from "#execution/compaction/strategies/default.js";
 import { textCompaction } from "#execution/compaction/strategies/text.js";
+import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
+import type { HarnessSession } from "#harness/types.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import {
   INJECTED,
@@ -30,20 +30,15 @@ vi.mock("#execution/model-port/request-envelope.js", async (importOriginal) => {
 
 const run = <T>(fn: () => Promise<T>) => contextStorage.run(new ContextContainer(), fn);
 const ASK = "Which sources back the claim?";
+const FOLLOW_UP = "And the second claim?";
 const eager = { thresholdPercent: 0.02 };
 const item = (body: ResponsesBody) => body.input.find((entry) => entry.type === "compaction");
 const kinds = (body: ResponsesBody) => body.input.map((entry) => entry.type ?? entry.role);
 const reload = (session: HarnessSession) => JSON.parse(JSON.stringify(session)) as HarnessSession;
-
-function anthropicSse(events: readonly Record<string, unknown>[]): Response {
-  const body = events.map(
-    (event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`,
-  );
-  return new Response(body.join(""), {
-    headers: { "content-type": "text/event-stream" },
-    status: 200,
-  });
-}
+const hasSummary = (session: HarnessSession) =>
+  session.history.some((message) => "kind" in message && message.kind === "context.compaction");
+const sse = (body: string) =>
+  new Response(body, { headers: { "content-type": "text/event-stream" }, status: 200 });
 
 const ANTHROPIC_START = {
   message: {
@@ -57,8 +52,15 @@ const ANTHROPIC_START = {
   type: "message_start",
 };
 
-function anthropicText(text = "Noted.") {
-  return anthropicSse([
+const anthropicSse = (events: readonly Record<string, unknown>[]) =>
+  sse(
+    events
+      .map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join(""),
+  );
+
+const anthropicText = (text = "Noted.") =>
+  anthropicSse([
     ANTHROPIC_START,
     { content_block: { text: "", type: "text" }, index: 0, type: "content_block_start" },
     { delta: { text, type: "text_delta" }, index: 0, type: "content_block_delta" },
@@ -66,24 +68,22 @@ function anthropicText(text = "Noted.") {
     { delta: { stop_reason: "end_turn" }, type: "message_delta", usage: { output_tokens: 2 } },
     { type: "message_stop" },
   ]);
-}
 
-function anthropicCompaction(block = { content: "EARLIER-SUMMARY", signature: "SIGNED-STATE" }) {
-  return anthropicSse([
+const anthropicCompaction = (block = { content: "EARLIER-SUMMARY", signature: "SIGNED-STATE" }) =>
+  anthropicSse([
     ANTHROPIC_START,
     { content_block: { ...block, type: "compaction" }, index: 0, type: "content_block_start" },
     { index: 0, type: "content_block_stop" },
     { delta: { stop_reason: "compaction" }, type: "message_delta", usage: { output_tokens: 2 } },
     { type: "message_stop" },
   ]);
-}
 
-function anthropicWithFetch(
+const anthropicWithFetch = (
   bodies: Record<string, unknown>[],
   respond: (body: Record<string, unknown>) => Response = () => anthropicText(),
   modelId = "claude-sonnet-4-5",
-) {
-  return createAnthropic({
+) =>
+  createAnthropic({
     apiKey: "test",
     fetch: async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -91,48 +91,39 @@ function anthropicWithFetch(
       return respond(body);
     },
   }).messages(modelId);
-}
 
 const asksAnthropicToCompact = (body: Record<string, unknown>) => body.compaction !== undefined;
-
 const anthropicBlocks = (body: Record<string, unknown>) =>
   (body.messages as readonly { readonly content: readonly Record<string, unknown>[] }[]).flatMap(
     (message) => message.content,
   );
 
-function googleWithFetch(bodies: { contents: { parts: unknown[]; role: string }[] }[]) {
-  return createGoogleGenerativeAI({
+const googleWithFetch = (bodies: { contents: { parts: unknown[]; role: string }[] }[]) =>
+  createGoogleGenerativeAI({
     apiKey: "test",
     fetch: async (_url, init) => {
       bodies.push(JSON.parse(String(init?.body)));
-      const chunk = {
-        candidates: [
-          { content: { parts: [{ text: "Noted." }], role: "model" }, finishReason: "STOP" },
-        ],
-        usageMetadata: { candidatesTokenCount: 2, promptTokenCount: 10, totalTokenCount: 12 },
-      };
-      return new Response(`data: ${JSON.stringify(chunk)}\n\n`, {
-        headers: { "content-type": "text/event-stream" },
-        status: 200,
-      });
+      return sse(
+        `data: ${JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: "Noted." }], role: "model" }, finishReason: "STOP" },
+          ],
+          usageMetadata: { candidatesTokenCount: 2, promptTokenCount: 10, totalTokenCount: 12 },
+        })}\n\n`,
+      );
     },
   })("gemini-2.5-flash");
-}
 
-const gatewayUsage = {
-  inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 40, total: 40 },
-  outputTokens: { reasoning: undefined, text: 5, total: 5 },
-};
 const gatewayFinish = {
   finishReason: { raw: undefined, unified: "stop" },
   type: "finish",
-  usage: gatewayUsage,
+  usage: {
+    inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 40, total: 40 },
+    outputTokens: { reasoning: undefined, text: 5, total: 5 },
+  },
 };
 const gatewaySse = (parts: readonly Record<string, unknown>[]) =>
-  new Response(parts.map((part) => `data: ${JSON.stringify(part)}\n\n`).join(""), {
-    headers: { "content-type": "text/event-stream" },
-    status: 200,
-  });
+  sse(parts.map((part) => `data: ${JSON.stringify(part)}\n\n`).join(""));
 const gatewayText = (text: string) =>
   gatewaySse([
     { type: "stream-start", warnings: [] },
@@ -162,8 +153,8 @@ interface GatewayBody {
   };
 }
 
-function gatewayWithFetch(bodies: GatewayBody[], respond: (body: GatewayBody) => Response) {
-  return createGateway({
+const gatewayWithFetch = (bodies: GatewayBody[], respond: (body: GatewayBody) => Response) =>
+  createGateway({
     apiKey: "test",
     baseURL: "https://gateway.test/v4/ai",
     fetch: async (_url, init) => {
@@ -172,7 +163,6 @@ function gatewayWithFetch(bodies: GatewayBody[], respond: (body: GatewayBody) =>
       return respond(body);
     },
   })("openai/gpt-5");
-}
 
 const asksToCompact = (body: GatewayBody) =>
   body.providerOptions?.openai?.compactionTrigger === true;
@@ -224,10 +214,13 @@ describe("default compaction on an OpenAI Responses model", () => {
   it("keeps the turn's user message after the record on every request of a tool loop that compacts first", async () => {
     const bodies: ResponsesBody[] = [];
     let calls = 0;
-    const model = openaiWithFetch(bodies, (body) => {
-      if (isCompactionTrigger(body)) return compactionReply();
-      return ++calls === 1 ? functionCallReply("call_1") : textReply("Done.");
-    });
+    const model = openaiWithFetch(bodies, (body) =>
+      isCompactionTrigger(body)
+        ? compactionReply()
+        : ++calls === 1
+          ? functionCallReply("call_1")
+          : textReply("Done."),
+    );
 
     const session = await run(() =>
       turn(kernelFor(undefined, model, [], { thresholdPercent: 0.04 }), fresh(), ASK),
@@ -251,10 +244,13 @@ describe("default compaction on an OpenAI Responses model", () => {
   it("compacts the turn's user message into a second compaction in the same tool loop", async () => {
     const bodies: ResponsesBody[] = [];
     let calls = 0;
-    const model = openaiWithFetch(bodies, (body) => {
-      if (isCompactionTrigger(body)) return compactionReply();
-      return ++calls <= 2 ? functionCallReply(`call_${calls}`) : textReply("Done.");
-    });
+    const model = openaiWithFetch(bodies, (body) =>
+      isCompactionTrigger(body)
+        ? compactionReply()
+        : ++calls <= 2
+          ? functionCallReply(`call_${calls}`)
+          : textReply("Done."),
+    );
 
     await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
 
@@ -266,9 +262,8 @@ describe("default compaction on an OpenAI Responses model", () => {
 
   it("leaves the reasoning setting alone on OpenAI's compaction call so it matches the turn's request", async () => {
     const bodies: ResponsesBody[] = [];
-    const model = openaiWithFetch(bodies);
 
-    await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
+    await run(() => turn(kernelFor(undefined, openaiWithFetch(bodies), [], eager), fresh(), ASK));
 
     const triggers = bodies.filter(isCompactionTrigger);
     expect(triggers.length).toBeGreaterThanOrEqual(1);
@@ -280,9 +275,7 @@ describe("default compaction on an OpenAI Responses model", () => {
     const model = openaiWithFetch(bodies);
 
     const first = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
-    await run(() =>
-      turn(kernelFor(undefined, model, [], eager), reload(first), "And the second claim?"),
-    );
+    await run(() => turn(kernelFor(undefined, model, [], eager), reload(first), FOLLOW_UP));
 
     const afterCompaction = bodies.filter((body) => !isCompactionTrigger(body) && item(body));
     expect(afterCompaction.length).toBeGreaterThanOrEqual(2);
@@ -303,9 +296,7 @@ describe("default compaction on an OpenAI Responses model", () => {
     const options = { ...eager, openaiOptions: {} };
 
     const first = await run(() => turn(kernelFor(undefined, model, [], options), fresh(), ASK));
-    await run(() =>
-      turn(kernelFor(undefined, model, [], options), reload(first), "And the second claim?"),
-    );
+    await run(() => turn(kernelFor(undefined, model, [], options), reload(first), FOLLOW_UP));
 
     expect(bodies[0]!.store).toBeUndefined();
     const afterCompaction = bodies.filter((body) => !isCompactionTrigger(body));
@@ -321,18 +312,13 @@ describe("default compaction on an OpenAI Responses model", () => {
     const bodies: ResponsesBody[] = [];
     const model = openaiWithFetch(bodies, (body) =>
       isCompactionTrigger(body)
-        ? new Response(JSON.stringify({ error: { message: "compaction is unavailable" } }), {
-            headers: { "content-type": "application/json" },
-            status: 400,
-          })
+        ? Response.json({ error: { message: "compaction is unavailable" } }, { status: 400 })
         : textReply("Summary of the conversation so far."),
     );
 
     const session = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
 
-    expect(
-      session.history.some((message) => "kind" in message && message.kind === "context.compaction"),
-    ).toBe(true);
+    expect(hasSummary(session)).toBe(true);
     expect(JSON.stringify(session.history)).not.toContain("openai.compaction");
   });
 
@@ -344,9 +330,7 @@ describe("default compaction on an OpenAI Responses model", () => {
     );
 
     expect(JSON.stringify(bodies)).not.toContain("compaction_trigger");
-    expect(
-      session.history.some((message) => "kind" in message && message.kind === "context.compaction"),
-    ).toBe(true);
+    expect(hasSummary(session)).toBe(true);
   });
 });
 
@@ -362,11 +346,7 @@ describe("a session that holds an OpenAI compaction record and switches model", 
     const bodies: Record<string, unknown>[] = [];
 
     await run(() =>
-      turn(
-        kernelFor(undefined, anthropicWithFetch(bodies)),
-        reload(first),
-        "And the second claim?",
-      ),
+      turn(kernelFor(undefined, anthropicWithFetch(bodies)), reload(first), FOLLOW_UP),
     );
 
     expect(bodies.length).toBeGreaterThan(0);
@@ -385,11 +365,7 @@ describe("a session that holds an OpenAI compaction record and switches model", 
     const googleBodies: { contents: { parts: unknown[]; role: string }[] }[] = [];
 
     await run(() =>
-      turn(
-        kernelFor(undefined, googleWithFetch(googleBodies)),
-        reload(first),
-        "And the second claim?",
-      ),
+      turn(kernelFor(undefined, googleWithFetch(googleBodies)), reload(first), FOLLOW_UP),
     );
 
     expect(googleBodies.length).toBeGreaterThan(0);
@@ -412,17 +388,13 @@ describe("default compaction on an AI Gateway openai/ model", () => {
     const first = await run(() =>
       turn(kernelFor(undefined, model, providers, eager), fresh(), ASK),
     );
-    await run(() =>
-      turn(kernelFor(undefined, model, [], eager), reload(first), "And the second claim?"),
-    );
+    await run(() => turn(kernelFor(undefined, model, [], eager), reload(first), FOLLOW_UP));
 
     expect(bodies.filter(asksToCompact).length).toBeGreaterThanOrEqual(1);
     const later = bodies.filter((body) => !asksToCompact(body));
     expect(later.length).toBeGreaterThanOrEqual(2);
     for (const body of later) expect(JSON.stringify(body.prompt)).toContain("ENCRYPTED-STATE");
-    for (const body of bodies) {
-      expect(body.providerOptions?.gateway?.only).toEqual(["openai"]);
-    }
+    for (const body of bodies) expect(body.providerOptions?.gateway?.only).toEqual(["openai"]);
   });
 
   it("narrows a gateway.only the agent set to OpenAI on the compaction request and on later requests", async () => {
@@ -431,9 +403,7 @@ describe("default compaction on an AI Gateway openai/ model", () => {
     const options = { ...eager, gatewayOptions: { only: ["openai", "azure"] } };
 
     const first = await run(() => turn(kernelFor(undefined, model, [], options), fresh(), ASK));
-    await run(() =>
-      turn(kernelFor(undefined, model, [], options), reload(first), "And the second claim?"),
-    );
+    await run(() => turn(kernelFor(undefined, model, [], options), reload(first), FOLLOW_UP));
 
     expect(bodies.filter(asksToCompact).length).toBeGreaterThanOrEqual(1);
     for (const body of bodies.filter(
@@ -458,11 +428,7 @@ describe("default compaction on an AI Gateway openai/ model", () => {
     };
 
     await run(() =>
-      turn(
-        kernelFor(strategy, model, [], { compactOnly: true }),
-        reload(first),
-        "And the second claim?",
-      ),
+      turn(kernelFor(strategy, model, [], { compactOnly: true }), reload(first), FOLLOW_UP),
     );
 
     const called = bodies.filter((body) => JSON.stringify(body.prompt).includes("STRATEGY-CALL"));
@@ -478,14 +444,13 @@ describe("default compaction on an AI Gateway openai/ model", () => {
     const model = gatewayWithFetch(bodies, respond);
     const first = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
     bodies.length = 0;
-
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     const second = await run(() =>
       turn(
         kernelFor(undefined, model, [], { gatewayOptions: { only: ["azure"] } }),
         reload(first),
-        "And the second claim?",
+        FOLLOW_UP,
       ),
     );
 
@@ -502,16 +467,12 @@ describe("default compaction on an AI Gateway openai/ model", () => {
 
     const session = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
 
-    expect(
-      session.history.some((message) => "kind" in message && message.kind === "context.compaction"),
-    ).toBe(true);
+    expect(hasSummary(session)).toBe(true);
     expect(JSON.stringify(session.history)).not.toContain("openai.compaction");
   });
 });
 
 describe("choosing the compaction on an OpenAI Responses model", () => {
-  const summarized = (session: HarnessSession) =>
-    session.history.some((message) => "kind" in message && message.kind === "context.compaction");
   const triggered = (bodies: ResponsesBody[]) => bodies.some(isCompactionTrigger);
 
   it.each([
@@ -544,7 +505,7 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
     );
 
     expect(triggered(bodies)).toBe(false);
-    expect(summarized(session)).toBe(true);
+    expect(hasSummary(session)).toBe(true);
   });
 
   it("summarizes as text with defaultCompaction({ threshold: 0.02 }) when OpenAI refuses the compaction request", async () => {
@@ -552,12 +513,9 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
     const bodies: ResponsesBody[] = [];
     const model = openaiWithFetch(bodies, (body) =>
       isCompactionTrigger(body)
-        ? new Response(
-            JSON.stringify({ error: { message: "refused", type: "invalid_request_error" } }),
-            {
-              headers: { "content-type": "application/json" },
-              status: 400,
-            },
+        ? Response.json(
+            { error: { message: "refused", type: "invalid_request_error" } },
+            { status: 400 },
           )
         : textReply("Summary of the conversation so far."),
     );
@@ -567,13 +525,18 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
     );
 
     expect(triggered(bodies)).toBe(true);
-    expect(summarized(session)).toBe(true);
+    expect(hasSummary(session)).toBe(true);
   });
 });
 
 describe("default compaction on an Anthropic model", () => {
   const respond = (body: Record<string, unknown>) =>
     asksAnthropicToCompact(body) ? anthropicCompaction() : anthropicText("Two cases.");
+  const expectedBlock = expect.objectContaining({
+    content: "EARLIER-SUMMARY",
+    signature: "SIGNED-STATE",
+    type: "compaction",
+  });
 
   it("compacts with a compaction request, then replays the signed block", async () => {
     const bodies: Record<string, unknown>[] = [];
@@ -588,15 +551,7 @@ describe("default compaction on an Anthropic model", () => {
     expect(JSON.stringify(session.history)).toContain("SIGNED-STATE");
     const answered = bodies.filter((body) => !asksAnthropicToCompact(body));
     expect(answered.length).toBeGreaterThanOrEqual(1);
-    for (const body of answered) {
-      expect(anthropicBlocks(body)).toContainEqual(
-        expect.objectContaining({
-          content: "EARLIER-SUMMARY",
-          signature: "SIGNED-STATE",
-          type: "compaction",
-        }),
-      );
-    }
+    for (const body of answered) expect(anthropicBlocks(body)).toContainEqual(expectedBlock);
   });
 
   it("replays the signed block on a later turn after a reload", async () => {
@@ -605,20 +560,10 @@ describe("default compaction on an Anthropic model", () => {
 
     const first = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
     bodies.length = 0;
-    await run(() =>
-      turn(kernelFor(undefined, model, [], eager), reload(first), "And the second claim?"),
-    );
+    await run(() => turn(kernelFor(undefined, model, [], eager), reload(first), FOLLOW_UP));
 
     expect(bodies.length).toBeGreaterThan(0);
-    for (const body of bodies) {
-      expect(anthropicBlocks(body)).toContainEqual(
-        expect.objectContaining({
-          content: "EARLIER-SUMMARY",
-          signature: "SIGNED-STATE",
-          type: "compaction",
-        }),
-      );
-    }
+    for (const body of bodies) expect(anthropicBlocks(body)).toContainEqual(expectedBlock);
   });
 
   it("summarizes as text when Anthropic answers the compaction request without a block", async () => {
@@ -629,9 +574,7 @@ describe("default compaction on an Anthropic model", () => {
     const session = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
 
     expect(bodies.filter(asksAnthropicToCompact).length).toBeGreaterThanOrEqual(1);
-    expect(
-      session.history.some((message) => "kind" in message && message.kind === "context.compaction"),
-    ).toBe(true);
+    expect(hasSummary(session)).toBe(true);
     expect(JSON.stringify(session.history)).not.toContain("SIGNED-STATE");
   });
 
@@ -642,9 +585,7 @@ describe("default compaction on an Anthropic model", () => {
     const session = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
 
     expect(bodies.filter(asksAnthropicToCompact)).toHaveLength(0);
-    expect(
-      session.history.some((message) => "kind" in message && message.kind === "context.compaction"),
-    ).toBe(true);
+    expect(hasSummary(session)).toBe(true);
   });
 });
 
@@ -671,14 +612,11 @@ describe("a session that holds an Anthropic compaction block and switches model"
     const googleBodies: { contents: { parts: unknown[]; role: string }[] }[] = [];
 
     await run(() =>
-      turn(
-        kernelFor(undefined, googleWithFetch(googleBodies)),
-        reload(first),
-        "And the second claim?",
-      ),
+      turn(kernelFor(undefined, googleWithFetch(googleBodies)), reload(first), FOLLOW_UP),
     );
 
     expect(googleBodies.length).toBeGreaterThan(0);
+    expect(JSON.stringify(googleBodies)).not.toContain("ENCRYPTED-STATE");
     expect(JSON.stringify(googleBodies)).not.toContain("SIGNED-STATE");
     expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).toContain(
       "Anthropic compaction block",
