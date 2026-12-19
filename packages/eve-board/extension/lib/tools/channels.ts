@@ -75,7 +75,6 @@ const principal = z.discriminatedUnion("kind", [
 
 const permissions = z.union([z.enum(["all", "none"]), z.array(z.enum(BOARD_PERMISSIONS)).min(1)]);
 
-/** Makes a channel before anything posts to it. */
 export function defineBoardCreateChannelTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -102,7 +101,6 @@ export function defineBoardCreateChannelTool(settings: Settings) {
   });
 }
 
-/** Lets people in to a channel through a board grant. */
 export function defineBoardAddChannelUsersTool(settings: Settings) {
   return defineTool({
     deferred: true,
