@@ -1,11 +1,6 @@
 import type { ModelMessage, ToolSet } from "ai";
 
-import { harnessContext } from "#definitions/harness/context.js";
-import {
-  runRequestStage,
-  type CallAttemptRequest,
-  type HarnessStack,
-} from "#definitions/harness/stack.js";
+import type { CallAttemptRequest, HarnessStack } from "#definitions/harness/stack.js";
 import { announce } from "#definitions/messages.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
@@ -19,47 +14,30 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type {
   HarnessAnnouncementInput,
-  HarnessModelSnapshot,
   HarnessRequest,
   HarnessTool,
-  InstructionBlock,
 } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
-import type { StepCatalog } from "#shared/step-catalog.js";
 import { toModelSchema } from "#tools/schema.js";
 
 import {
-  captureAttachmentRenderer,
   materializeAttempt,
   prepareAndMaterializeShapedAttempt,
   prepareNativeRequest,
-  type AttemptModelTarget,
+  runShapedRequest,
+  stripWebSearchInclude,
+  type ResolvedTurnTarget,
 } from "./attempt-helpers.js";
 import { narrowRequestTools } from "./call.js";
 import type { modelInstructions, RequestMessages } from "./request.js";
 
-function messageTextOf(content: ModelMessage["content"]): string | undefined {
-  return typeof content === "string"
-    ? content
-    : Array.isArray(content) && content.length === 1 && content[0]?.type === "text"
-      ? content[0].text
+const messageTextOf = (c: ModelMessage["content"]): string | undefined =>
+  typeof c === "string"
+    ? c
+    : Array.isArray(c) && c.length === 1 && c[0]?.type === "text"
+      ? c[0].text
       : undefined;
-}
-
-export function stripWebSearchInclude(
-  providerOptions: Record<string, JsonObject> | undefined,
-  strip: boolean,
-): Record<string, JsonObject> | undefined {
-  const openai = strip ? providerOptions?.openai : undefined;
-  if (openai === undefined || !Array.isArray(openai.include)) return providerOptions;
-  const include = openai.include.filter((item) => item !== "web_search_call.action.sources");
-  if (include.length === openai.include.length) return providerOptions;
-  const nextOpenai: Record<string, JsonObject[string]> = { ...openai };
-  if (include.length === 0) delete nextOpenai.include;
-  else nextOpenai.include = include;
-  return { ...providerOptions, openai: nextOpenai };
-}
 
 export interface PreparedAttemptInputs {
   readonly envelopeTokens: number;
@@ -75,11 +53,7 @@ export async function shapeAttemptRequest(
   stack: HarnessStack,
   shapeRequest: boolean,
   attempt: number,
-  active: AttemptModelTarget,
-  initialCatalog: StepCatalog,
-  activeDraftTools: Readonly<Record<string, HarnessTool>>,
-  activeInitialInstructions: readonly InstructionBlock[],
-  activeSnapshot: HarnessModelSnapshot,
+  target: ResolvedTurnTarget,
   override: CallAttemptRequest,
   prepared: PreparedAttemptInputs,
   request: RequestMessages,
@@ -87,160 +61,140 @@ export async function shapeAttemptRequest(
   projectedMessages: readonly ModelMessage[],
   turnMessages: readonly HarnessModelMessage[],
 ) {
+  const {
+    active,
+    catalog: activeCatalog,
+    instructions: activeInitialInstructions,
+    snapshot: activeSnapshot,
+    tools: activeDraftTools,
+  } = target;
   const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
-  let attemptCatalog = initialCatalog;
+  let catalog = activeCatalog;
   let instructions = prepared.instructions;
-  let callMessages: ModelMessage[] | undefined;
-  let effectiveTools = prepared.tools;
+  let messages: ModelMessage[] | undefined;
+  let tools = prepared.tools;
   let excludedTools: ReadonlySet<string> | undefined;
-  let effectiveProfile: ModelProfile = active.profile;
+  let profile: ModelProfile = active.profile;
   let disablePromptCaching = false;
-  let effectiveProviderOptions = prepared.providerOptions;
-  let effectiveReasoning = override.reasoning;
-  let effectiveMaxOutputTokens = override.maxOutputTokens;
+  let providerOptions = prepared.providerOptions;
+  let reasoning = override.reasoning;
+  let maxOutputTokens = override.maxOutputTokens;
   let pendingRequest: RequestMessages | undefined;
   let requestShaped = false;
   let shapedRequest: HarnessRequest | undefined;
-  const renderer = captureAttachmentRenderer();
+  let renderAttachment: Parameters<typeof materializeAttempt>[4];
   const pendingAnnouncements: HarnessAnnouncementInput[] = [];
 
   if (shapeRequest) {
     const bottomTools: Record<string, HarnessTool> = {};
     for (const [name, tool] of Object.entries(override.tools)) {
-      const preparedTool = prepared.tools[name];
-      if (preparedTool !== undefined) {
+      const p = prepared.tools[name];
+      if (p) {
         bottomTools[name] =
-          typeof preparedTool.description === "string" &&
-          preparedTool.description !== tool.description
-            ? { ...tool, description: preparedTool.description }
+          typeof p.description === "string" && p.description !== tool.description
+            ? { ...tool, description: p.description }
             : tool;
       }
     }
-    const baseRequest: HarnessRequest = definedFields<HarnessRequest>({
+    const baseRequest = definedFields<HarnessRequest>({
       instructions: override.instructions,
       maxOutputTokens: override.maxOutputTokens,
       messages: override.messages,
       promptCache: override.promptCache,
-      providerOptions: effectiveProviderOptions,
+      providerOptions,
       reasoning: override.reasoning,
       tools: bottomTools,
     });
-    const shaped = await runRequestStage(
+    const [shaped, renderer] = await runShapedRequest(
+      runtime,
+      store,
       stack,
-      () => ({
-        ...harnessContext(runtime.ctx, {
-          finalReplyOnly: runtime.finalReplyOnly,
-          history: request.history,
-          instructions: activeInitialInstructions,
-          model: activeSnapshot,
-          outputSchema: store.session().outputSchema,
-          session: store.session(),
-          tools: activeDraftTools,
-          view: store.view().projection.view,
-        }),
-        announce: (announcement) => {
-          pendingAnnouncements.push(announcement);
-        },
-        attachments: renderer.attachments,
-        attempt: attempt + 1,
-        model: activeSnapshot,
-        purpose: "turn",
-        step: store.position().stepIndex,
-        toolDirectory: initialCatalog.directory,
-      }),
-      async () => baseRequest,
+      "turn",
+      attempt + 1,
+      activeSnapshot,
+      request.history,
+      activeInitialInstructions,
+      activeDraftTools,
+      activeCatalog.directory,
+      baseRequest,
+      (a) => pendingAnnouncements.push(a),
     );
     shapedRequest = shaped;
+    renderAttachment = renderer;
     if (shaped !== baseRequest || shaped.promptCache !== undefined) {
       requestShaped = true;
-      const preparedShaped = await prepareAndMaterializeShapedAttempt(
-        runtime,
-        active,
-        {
-          instructions: shaped.instructions,
-          messages:
-            shaped.messages === initialMessages
-              ? request.nonSystemMessages
-              : toAiSdkMessages(shaped.messages),
-          promptCache: shaped.promptCache,
-          providerOptions: shaped.providerOptions,
-        },
-        renderer.get(),
-      );
-      effectiveProfile = preparedShaped.profile;
-      disablePromptCaching = preparedShaped.disablePromptCaching;
-      instructions = preparedShaped.instructions;
-      callMessages = preparedShaped.messages;
-      effectiveTools = narrowRequestTools(prepared.tools, shaped.tools);
-      effectiveProviderOptions = preparedShaped.providerOptions;
-      effectiveReasoning = shaped.reasoning;
-      effectiveMaxOutputTokens = shaped.maxOutputTokens;
+      [profile, disablePromptCaching, instructions, messages, providerOptions] =
+        await prepareAndMaterializeShapedAttempt(
+          runtime,
+          active,
+          shaped.instructions,
+          shaped.messages === initialMessages
+            ? request.nonSystemMessages
+            : toAiSdkMessages(shaped.messages),
+          shaped.promptCache,
+          shaped.providerOptions,
+          renderAttachment,
+        );
+      tools = narrowRequestTools(prepared.tools, shaped.tools);
+      reasoning = shaped.reasoning;
+      maxOutputTokens = shaped.maxOutputTokens;
     }
   }
-  callMessages ??= await materializeAttempt(
+  messages ??= await materializeAttempt(
     prepared.messages,
-    effectiveProfile,
+    profile,
     runtime.ctx,
     runtime.hostPorts.host.attachments,
-    renderer.get(),
+    renderAttachment,
   );
 
   const removed = new Set(
-    [...attemptCatalog.advertised.keys()].filter((name) => !Object.hasOwn(effectiveTools, name)),
+    [...catalog.advertised.keys()].filter((name) => !Object.hasOwn(tools, name)),
   );
   if (removed.size > 0) {
     excludedTools = removed;
-    effectiveProviderOptions = stripWebSearchInclude(
-      effectiveProviderOptions,
-      removed.has("web_search"),
-    );
-    const previousCatalog = attemptCatalog;
-    attemptCatalog = attemptCatalog.narrow(removed);
-    let updatedTools: ToolSet | undefined;
-    for (const [name, entry] of attemptCatalog.advertised) {
-      const existing = effectiveTools[name];
-      if (existing === undefined) continue;
-      if (entry.inputSchema === previousCatalog.advertised.get(name)?.inputSchema) continue;
-      updatedTools ??= { ...effectiveTools };
-      updatedTools[name] = {
-        ...existing,
-        inputSchema: toModelSchema(entry.inputSchema, "input"),
-      };
+    providerOptions = stripWebSearchInclude(providerOptions, removed.has("web_search"));
+    const prev = catalog;
+    catalog = catalog.narrow(removed);
+    let updated: ToolSet | undefined;
+    for (const [name, entry] of catalog.advertised) {
+      const existing = tools[name];
+      if (!existing || entry.inputSchema === prev.advertised.get(name)?.inputSchema) continue;
+      updated ??= { ...tools };
+      updated[name] = { ...existing, inputSchema: toModelSchema(entry.inputSchema, "input") };
     }
-    if (updatedTools !== undefined) effectiveTools = updatedTools;
+    if (updated) tools = updated;
   }
 
-  if (pendingAnnouncements.length > 0 && shapedRequest !== undefined) {
+  if (pendingAnnouncements.length && shapedRequest) {
     const finalRequest =
-      effectiveProviderOptions === shapedRequest.providerOptions
+      providerOptions === shapedRequest.providerOptions
         ? shapedRequest
-        : definedFields({ ...shapedRequest, providerOptions: effectiveProviderOptions });
-    const attemptAnnouncements: Record<string, Announcement> = {};
+        : definedFields({ ...shapedRequest, providerOptions });
+    const announcements: Record<string, Announcement> = {};
     for (const entry of pendingAnnouncements) {
       const resolved = typeof entry === "function" ? entry(finalRequest) : entry;
       if (!resolved) continue;
       const { key, metadata, ...rest } = resolved;
-      attemptAnnouncements[key] = metadata ? { ...rest, metadata: { ...metadata } } : rest;
+      announcements[key] = metadata ? { ...rest, metadata: { ...metadata } } : rest;
     }
-    if (Object.keys(attemptAnnouncements).length > 0) {
+    if (Object.keys(announcements).length) {
       const turnSet = new Set(turnMessages);
       const next = announce(
         { historyState: request.historyState, record: request.history },
         turnSet,
-        attemptAnnouncements,
+        announcements,
       );
       if (next.record !== request.history || next.historyState !== request.historyState) {
         const existing = new Set(request.history);
         const firstTurnIdx = next.record.findIndex((m) => turnSet.has(m));
-        const addedBefore: HarnessModelMessage[] = [];
-        const addedAfter: HarnessModelMessage[] = [];
+        const before: HarnessModelMessage[] = [];
+        const after: HarnessModelMessage[] = [];
         next.record.forEach((m, i) => {
-          if (existing.has(m)) return;
-          if (firstTurnIdx !== -1 && i > firstTurnIdx) addedAfter.push(m);
-          else addedBefore.push(m);
+          if (!existing.has(m)) (firstTurnIdx !== -1 && i > firstTurnIdx ? after : before).push(m);
         });
-        if (addedBefore.length || addedAfter.length) {
-          const out = [...callMessages];
+        if (before.length || after.length) {
+          const out = [...messages];
           const findTurn = (t?: HarnessModelMessage) => {
             if (!t) return -1;
             const text = messageTextOf(t.content);
@@ -252,19 +206,19 @@ export async function shapeAttemptRequest(
             );
           };
           const firstIdx = findTurn(turnMessages[0]);
-          if (addedAfter.length) {
+          if (after.length) {
             const lastIdx = findTurn(turnMessages.at(-1));
-            out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...addedAfter);
+            out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...after);
           }
-          if (addedBefore.length) {
+          if (before.length) {
             const at = !turnMessages.length
-              ? out.length - addedAfter.length
+              ? out.length - after.length
               : firstIdx === -1
-                ? Math.max(0, out.length - turnMessages.length - addedAfter.length)
+                ? Math.max(0, out.length - turnMessages.length - after.length)
                 : firstIdx;
-            out.splice(at, 0, ...addedBefore);
+            out.splice(at, 0, ...before);
           }
-          callMessages = out;
+          messages = out;
         }
         pendingRequest = { ...request, history: next.record, historyState: next.historyState };
       }
@@ -273,37 +227,32 @@ export async function shapeAttemptRequest(
 
   let envelopeTokens: number | undefined;
   if (shapeRequest) {
-    if (effectiveProfile.anthropicCache) {
-      effectiveTools = applyLastToolCacheBreakpoint(
-        effectiveTools,
-        effectiveProfile.anthropicCache,
-      );
+    if (profile.anthropicCache) {
+      tools = applyLastToolCacheBreakpoint(tools, profile.anthropicCache);
     }
     if (requestShaped || pendingRequest !== undefined) {
       envelopeTokens = await estimateRequestEnvelope({
-        history: prepareNativeRequest(nativeCompaction, effectiveProfile, {
-          messages: projectedMessages,
-          providerOptions: undefined,
-        }).messages,
+        history: prepareNativeRequest(nativeCompaction, profile, projectedMessages, undefined)
+          .messages,
         instructions,
-        messages: callMessages,
-        tools: effectiveTools,
+        messages,
+        tools,
       });
     }
   }
 
   return [
-    attemptCatalog,
-    callMessages,
-    effectiveTools,
-    effectiveProviderOptions,
-    effectiveReasoning,
-    effectiveMaxOutputTokens,
+    catalog,
+    messages,
+    tools,
+    providerOptions,
+    reasoning,
+    maxOutputTokens,
     instructions,
     excludedTools,
     pendingRequest,
     envelopeTokens,
-    effectiveProfile,
+    profile,
     disablePromptCaching,
   ] as const;
 }

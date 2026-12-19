@@ -21,27 +21,16 @@ import {
   type ModelCallError,
   type ModelErrorReason,
 } from "#shared/model-error.js";
+import { definedFields } from "#shared/objects.js";
+import { resolveFrameworkToolFromUpstreamType } from "#shared/web-search.js";
 
 const CONTEXT_OVERFLOW_RE =
   /prompt is too long|exceed context limit|input is too long|maximum context length|exceeds the context window|input token count.*exceeds the maximum/i;
 const IMAGE_REJECTION_RE =
   /image\s+dimensions?\s+exceed|at\s+most\s+\d+\s+image\s+blocks?|too\s+many\s+images?\b|maximum\s+(?:number\s+of\s+)?images?\b|image\s+exceeds\s+\d+(?:\.\d+)?\s*(?:[KM]i?B|bytes?)\s+maximum|could\s+not\s+process\s+image|image\s+is\s+corrupt|invalid[\s_]image|unsupported[\s_]image|image_too_large|image_parse_error/i;
-const REFUSAL_CODES = /*#__PURE__*/ new Set([
-  "cyber_policy",
-  "bio_policy",
-  "invalid_prompt",
-  "content_filter",
-]);
-const RETRYABLE_TYPES = /*#__PURE__*/ new Set([
-  "overloaded_error",
-  "rate_limit_exceeded",
-  "timeout_error",
-]);
-const TERMINAL_TYPES = /*#__PURE__*/ new Set([
-  "authentication_error",
-  "invalid_request_error",
-  "model_not_found",
-]);
+const REFUSAL_CODE_RE = /^(?:(?:cyber|bio)_policy|invalid_prompt|content_filter)$/;
+export const RETRYABLE_TYPE_RE = /^(?:(?:overloaded|timeout)_error|rate_limit_exceeded)$/;
+export const TERMINAL_TYPE_RE = /^(?:(?:authentication|invalid_request)_error|model_not_found)$/;
 const TRANSIENT_NETWORK_CODE_RE =
   /^(?:E(?:CONN(?:REFUSED|RESET)|AI_AGAIN|NOTFOUND|PIPE|TIMEDOUT)|UND_ERR_(?:BODY_TIMEOUT|CONNECT_TIMEOUT|HEADERS_TIMEOUT|SOCKET))$/;
 const TRANSIENT_NETWORK_MSG_RE = /^(?:fetch failed|socket hang up|terminated)$/;
@@ -53,79 +42,62 @@ const UNSUPPORTED_TOOL_PATTERNS = [
 const UNSUPPORTED_WEB_SEARCH_RE =
   /web search is not supported for this request|Invalid encrypted_content in (?:web_)?search_result block/i;
 
-export function hasUnsupportedProviderToolMessage(text: string): boolean {
-  return (
-    UNSUPPORTED_WEB_SEARCH_RE.test(text) || UNSUPPORTED_TOOL_PATTERNS.some((re) => re.test(text))
-  );
-}
+export const hasUnsupportedProviderToolMessage = (text: string): boolean =>
+  UNSUPPORTED_WEB_SEARCH_RE.test(text) || UNSUPPORTED_TOOL_PATTERNS.some((re) => re.test(text));
 
 export interface UpstreamRejectionSummary {
-  readonly name: string;
   readonly message: string;
+  readonly name: string;
 }
 
-interface ModelSignals {
-  readonly apiErrorMessage?: string;
-  readonly generationId?: string;
-  readonly responseBodySnippet?: string;
-  readonly statusCode?: number;
-  readonly upstreamType?: string;
-}
-
-function readModelSignals(signals: ErrorSignals): ModelSignals {
-  let statusCode: number | undefined;
-  let upstreamType: string | undefined;
+function readModelSignals(signals: ErrorSignals) {
   let apiErrorMessage: string | undefined;
   let generationId: string | undefined;
-  let ownType: string | undefined;
   let responseBodySnippet: string | undefined;
-  for (const link of signals.chain) {
-    statusCode ??= link.statusCode;
+  let statusCode: number | undefined;
+  let upstreamType: string | undefined;
+  let ownType: string | undefined;
+  for (const l of signals.chain) {
+    statusCode ??= l.statusCode;
     generationId ??=
-      link.generationId ??
+      l.generationId ??
       (
-        link.bodies?.find((b) => isObject(b) && typeof b.generationId === "string") as
+        l.bodies?.find((b) => isObject(b) && typeof b.generationId === "string") as
           | { readonly generationId: string }
           | undefined
       )?.generationId;
-    upstreamType ??= link.type;
-    ownType ??= link.ownType;
-    apiErrorMessage ??= link.bodyMessage;
-    responseBodySnippet ??= link.responseBody?.slice(0, 1_000);
+    upstreamType ??= l.type;
+    ownType ??= l.ownType;
+    apiErrorMessage ??= l.bodyMessage;
+    responseBodySnippet ??= l.responseBody?.slice(0, 1_000);
   }
   upstreamType ??= ownType;
   return { apiErrorMessage, generationId, responseBodySnippet, statusCode, upstreamType };
 }
 
-const isRetryableStatus = (s: number | undefined) =>
+export const isRetryableStatus = (s: number | undefined): boolean =>
   s === 408 || s === 409 || s === 429 || (s !== undefined && s >= 500);
 const linkText = (l: ErrorLink) => `${l.message} ${l.bodyMessage ?? ""}`;
-const isOverflowSignals = (s: ErrorSignals) =>
+const isOverflow = (s: ErrorSignals) =>
   s.chain.some(
     (l) =>
       l.code === "context_length_exceeded" ||
       ((l.statusCode === 400 || l.statusCode === 413) && CONTEXT_OVERFLOW_RE.test(linkText(l))),
   );
-const isImageRejectionSignals = (s: ErrorSignals) =>
+const isImageRejection = (s: ErrorSignals) =>
   s.chain.some(
     (l) =>
       (l.statusCode === 400 || l.statusCode === 413 || l.statusCode === 422) &&
       IMAGE_REJECTION_RE.test(linkText(l)),
   );
-const isRefusedSignals = (s: ErrorSignals, summary: SemanticErrorSummary | null) =>
+const isRefused = (s: ErrorSignals, summary: SemanticErrorSummary | null) =>
   summary?.tags.includes("refused") === true ||
   s.chain.some(
     (l) =>
       l.name === "ContentFilteredModelResponseError" ||
-      (l.code !== undefined && REFUSAL_CODES.has(l.code)),
+      (l.code !== undefined && REFUSAL_CODE_RE.test(l.code)),
   );
-const isTransientNetworkSignals = (s: ErrorSignals) =>
-  s.chain.some(
-    (l) =>
-      (l.code !== undefined && TRANSIENT_NETWORK_CODE_RE.test(l.code)) ||
-      TRANSIENT_NETWORK_MSG_RE.test(l.message.trim()),
-  );
-const isAmbiguousGatewayBadRequestSignals = (s: ErrorSignals, status: number | undefined) => {
+const isAmbiguousGatewayBadRequest = (s: ErrorSignals, status: number | undefined) => {
   if (status !== 400) return false;
   const g = s.chain.find(
     (l) =>
@@ -152,21 +124,10 @@ function coreRejection(signals: ErrorSignals): UpstreamRejectionSummary | null {
     : null;
 }
 
-const gwOf = (
-  signals: ErrorSignals,
-  known: SemanticErrorSummary | null,
-  modelErrors?: ModelErrorsPort,
-) => modelErrors?.describeGatewayFailure?.(signals, known);
+const gwOf = (s: ErrorSignals, known: SemanticErrorSummary | null, port?: ModelErrorsPort) =>
+  port?.describeGatewayFailure?.(s, known);
 
-export function describeModelCallError(
-  error: unknown,
-  modelErrors?: ModelErrorsPort,
-): {
-  readonly message: string;
-  readonly refused: boolean;
-  readonly rejection: UpstreamRejectionSummary | null;
-  readonly summary: SemanticErrorSummary | null;
-} {
+export function describeModelCallError(error: unknown, modelErrors?: ModelErrorsPort) {
   const signals = extractErrorSignals(error);
   const known = summarizeKnownErrorSignals(signals);
   const gw = gwOf(signals, known, modelErrors);
@@ -175,7 +136,7 @@ export function describeModelCallError(
     summary === null ? (gw ? (gw.rejection ?? null) : coreRejection(signals)) : null;
   return {
     message: summary?.message ?? rejection?.message ?? toErrorMessage(error),
-    refused: gw?.maskedByok?.transient !== true && isRefusedSignals(signals, known),
+    refused: gw?.maskedByok?.transient !== true && isRefused(signals, known),
     rejection,
     summary,
   };
@@ -199,11 +160,8 @@ export function extractUnsupportedProviderToolTypes(error: unknown): readonly st
         if (hit) found.add(hit);
       }
       if (UNSUPPORTED_WEB_SEARCH_RE.test(v)) found.add("web_search");
-    } else if (Array.isArray(v)) {
-      v.forEach(scan);
-    } else if (isObject(v)) {
-      Object.values(v).forEach(scan);
-    }
+    } else if (Array.isArray(v)) v.forEach(scan);
+    else if (isObject(v)) Object.values(v).forEach(scan);
   };
   for (const l of extractErrorSignals(error).chain)
     scan(l.bodies?.length ? l.bodies : l.responseBody);
@@ -234,7 +192,7 @@ export function extractModelCallErrorDetails(
 
 export function extractMaxOutputTokensRejection(
   error: unknown,
-): { readonly rejected: true; readonly maxAllowed?: number } | undefined {
+): { readonly maxAllowed?: number; readonly rejected: true } | undefined {
   const m = readModelSignals(extractErrorSignals(error));
   if (m.statusCode !== 400 && m.statusCode !== 422) return undefined;
   const text = [
@@ -252,7 +210,7 @@ export function extractMaxOutputTokensRejection(
     return undefined;
   }
   const hit =
-    /(?:<=|maximum(?:\s+of)?|at most|limit(?:\s+of)?|cannot exceed|must be less than or equal to|max(?:imum)?\s+value\s+is|up to)\s*([0-9,]+)/i.exec(
+    /(?:<=|>|maximum(?:\s+of)?|at most|limit(?:\s+of)?|cannot exceed|must be less than or equal to|max(?:imum)?\s+value\s+is|up to)\s*([0-9,]+)/i.exec(
       text,
     )?.[1];
   const parsed = hit ? Number(hit.replaceAll(",", "")) : Number.NaN;
@@ -296,9 +254,8 @@ export function normalizeModelStreamError(raw: unknown): Error {
   return error;
 }
 
-export function isNoOutputGeneratedError(error: unknown): boolean {
-  return extractErrorSignals(error).chain.some((l) => l.name === "AI_NoOutputGeneratedError");
-}
+export const isNoOutputGeneratedError = (error: unknown): boolean =>
+  extractErrorSignals(error).chain.some((l) => l.name === "AI_NoOutputGeneratedError");
 
 export type ModelCredentialFailureCode =
   | "MODEL_AUTHORIZATION_FAILED"
@@ -325,9 +282,8 @@ export function credentialErrorIn(
   return undefined;
 }
 
-export function rejectsCredential(error: unknown): boolean {
-  return readModelSignals(extractErrorSignals(error)).statusCode === 401;
-}
+export const rejectsCredential = (error: unknown): boolean =>
+  readModelSignals(extractErrorSignals(error)).statusCode === 401;
 
 export function refusesOnlyTheCaller(error: unknown, perUserModel: boolean): boolean {
   const status = readModelSignals(extractErrorSignals(error)).statusCode;
@@ -345,10 +301,7 @@ function classifyReason(
   if (error instanceof EmptyModelResponseError) {
     return {
       class: "recoverable",
-      reason: {
-        ...(error.finishReason !== undefined && { finishReason: error.finishReason }),
-        kind: "empty_response",
-      },
+      reason: definedFields({ finishReason: error.finishReason, kind: "empty_response" as const }),
       retryable: true,
     };
   }
@@ -365,6 +318,13 @@ function classifyReason(
   const { statusCode: status, upstreamType } = readModelSignals(signals);
   const hasTag = (tag: SemanticErrorSummary["tags"][number]) =>
     summary?.tags.includes(tag) === true;
+  const unsupportedTools = [
+    ...new Set(
+      extractUnsupportedProviderToolTypes(error)
+        .map(resolveFrameworkToolFromUpstreamType)
+        .filter((n): n is NonNullable<typeof n> => n !== null),
+    ),
+  ];
   const out = (
     cls: "retry" | "recoverable" | "terminal",
     kind:
@@ -377,20 +337,29 @@ function classifyReason(
     withStatus = true,
   ) => ({
     class: cls,
-    reason: { kind, ...(withStatus && status !== undefined && { status }) } as ModelErrorReason,
+    reason: (kind !== "request_rejected"
+      ? definedFields({ kind, status: withStatus ? status : undefined })
+      : definedFields({
+          imageRejected:
+            summary?.id === "model-image-rejected" || isImageRejection(signals)
+              ? (true as const)
+              : undefined,
+          kind,
+          maxOutputTokensLimit: extractMaxOutputTokensRejection(error)?.maxAllowed,
+          status,
+          unsupportedTools: unsupportedTools.length ? unsupportedTools : undefined,
+        })) as ModelErrorReason,
     retryable: cls === "retry",
   });
 
   if (gw?.maskedByok?.transient) return out("retry", "transient");
-  if (summary?.id === "model-context-overflow" || isOverflowSignals(signals)) {
+  if (summary?.id === "model-context-overflow" || isOverflow(signals)) {
     return out("recoverable", "context_overflow", false);
   }
-  if (isRefusedSignals(signals, summary)) {
-    return out("recoverable", "content_filtered", false);
-  }
+  if (isRefused(signals, summary)) return out("recoverable", "content_filtered", false);
   if (
     hasTag("recoverable") ||
-    isImageRejectionSignals(signals) ||
+    isImageRejection(signals) ||
     signals.chain.some((l) =>
       /^Your credit balance is too low to access the Anthropic API(?:[.!]|$)/i.test(
         (l.bodyMessage ?? l.message).trim(),
@@ -410,39 +379,41 @@ function classifyReason(
   }
   if (hasTag("config")) return out("terminal", "request_rejected");
   if (status === 429 || upstreamType === "rate_limit_exceeded") {
-    const retryAfterMs = extractRetryAfterMs(error);
     return {
       class: "retry",
-      reason: {
-        kind: "rate_limit",
-        ...(retryAfterMs !== undefined && { retryAfterMs }),
-        ...(status !== undefined && { status }),
-      },
+      reason: definedFields({
+        kind: "rate_limit" as const,
+        retryAfterMs: extractRetryAfterMs(error),
+        status,
+      }),
       retryable: true,
     };
   }
   if (
-    gw?.gatewayTerminal ||
-    (upstreamType !== undefined && TERMINAL_TYPES.has(upstreamType)) ||
-    summary?.id === "model-capability-unsupported"
-  ) {
-    return out("terminal", "request_rejected");
-  }
-  if (
     hasTag("transient") ||
-    isTransientNetworkSignals(signals) ||
-    signals.chain.some((l) => l.isRetryable === true) ||
+    signals.chain.some(
+      (l) =>
+        l.isRetryable === true ||
+        (l.code !== undefined && TRANSIENT_NETWORK_CODE_RE.test(l.code)) ||
+        TRANSIENT_NETWORK_MSG_RE.test(l.message.trim()),
+    ) ||
     signals.chain[0]?.name === "AI_TypeValidationError" ||
     gw?.retryableGatewayType ||
-    (upstreamType !== undefined && RETRYABLE_TYPES.has(upstreamType)) ||
+    (upstreamType !== undefined && RETRYABLE_TYPE_RE.test(upstreamType)) ||
     isRetryableStatus(status)
   ) {
     return out("retry", "transient");
   }
-  if (status === 402 || isAmbiguousGatewayBadRequestSignals(signals, status)) {
+  if (status === 402 || isAmbiguousGatewayBadRequest(signals, status)) {
     return out("recoverable", "request_rejected");
   }
-  if (status !== undefined && status >= 400 && status < 500) {
+  if (
+    gw?.gatewayTerminal ||
+    (upstreamType !== undefined && TERMINAL_TYPE_RE.test(upstreamType)) ||
+    (status !== undefined && status >= 400 && status < 500) ||
+    summary?.id === "model-capability-unsupported" ||
+    unsupportedTools.length > 0
+  ) {
     return out("terminal", "request_rejected");
   }
   return out("recoverable", "unknown");
@@ -471,22 +442,18 @@ export function extractRetryAfterMs(error: unknown): number | undefined {
   }
   for (const c of walkCauseChain(error)) {
     if (!isObject(c) || !isObject(c.responseHeaders)) continue;
-    let fallbackMs: number | undefined;
     for (const [k, raw] of Object.entries(c.responseHeaders)) {
       if (typeof raw !== "string") continue;
       const key = k.toLowerCase();
       const val = raw.trim();
       const num = Number(val);
       if (key === "retry-after-ms" && Number.isFinite(num) && num > 0) return num;
-      if (key === "retry-after" && fallbackMs === undefined) {
-        if (Number.isFinite(num) && num > 0) fallbackMs = Math.ceil(num * 1_000);
-        else {
-          const ts = Date.parse(val);
-          if (Number.isFinite(ts) && ts > Date.now()) fallbackMs = ts - Date.now();
-        }
+      if (key === "retry-after") {
+        if (Number.isFinite(num) && num > 0) return Math.ceil(num * 1_000);
+        const ts = Date.parse(val);
+        if (Number.isFinite(ts) && ts > Date.now()) return ts - Date.now();
       }
     }
-    if (fallbackMs !== undefined) return fallbackMs;
   }
   return undefined;
 }
@@ -494,26 +461,25 @@ export function extractRetryAfterMs(error: unknown): number | undefined {
 export function isContextOverflowError(error: unknown): boolean {
   if (isModelCallError(error)) return error.reason.kind === "context_overflow";
   const s = extractErrorSignals(error);
-  return summarizeKnownErrorSignals(s)?.id === "model-context-overflow" || isOverflowSignals(s);
+  return summarizeKnownErrorSignals(s)?.id === "model-context-overflow" || isOverflow(s);
 }
 
 export function isImageRejectionError(error: unknown): boolean {
+  if (isModelCallError(error)) {
+    return error.reason.kind === "request_rejected" && error.reason.imageRejected === true;
+  }
   const s = extractErrorSignals(error);
-  return summarizeKnownErrorSignals(s)?.id === "model-image-rejected" || isImageRejectionSignals(s);
+  return summarizeKnownErrorSignals(s)?.id === "model-image-rejected" || isImageRejection(s);
 }
 
 export function toModelCallError(error: unknown, modelErrors?: ModelErrorsPort): ModelCallError {
   if (isModelCallError(error)) return error;
   for (const link of walkCauseChain(error)) {
     if (isObject(link) && link.name === "AI_NoSuchProviderReferenceError") {
-      const available = isObject(link.reference)
-        ? Object.keys(link.reference)
-            .filter((k) => {
-              const v = (link.reference as Record<string, unknown>)[k];
-              return typeof v === "string" && v.length > 0;
-            })
-            .sort()
-        : [];
+      const ref = isObject(link.reference) ? link.reference : {};
+      const available = Object.keys(ref)
+        .filter((k) => typeof ref[k] === "string" && ref[k].length > 0)
+        .sort();
       return createModelCallError({
         message: `Missing provider file reference for provider "${typeof link.provider === "string" ? link.provider : "unknown"}" (available providers: ${available.join(", ") || "none"}).`,
         reason: { kind: "request_rejected" },

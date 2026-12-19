@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import type { AuthorizationPort } from "#context/core-host.js";
+import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#embed/default-tools.js";
 import { memory } from "#embed/core-session.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
@@ -11,7 +12,7 @@ import {
   requestAuthorization,
   type AuthorizationChallenge,
 } from "#harness/authorization.js";
-import { createDurableBatchDriver, durableChildCallId } from "#execution/durable/index.js";
+import { durableChildCallId } from "#execution/durable/index.js";
 import {
   createBuiltinDurableDriver,
   defineBuiltinDurableTool,
@@ -28,6 +29,7 @@ import {
 } from "#testing/core-session.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
+import { toInterruptibleModelOutput } from "#tools/provided/interrupted.js";
 
 const serviceSchema = z.object({ service: z.string() });
 
@@ -1158,7 +1160,7 @@ describe("durable tools on createCoreSession (unit)", () => {
       description: "Writes a step larger than the journal budget.",
       inputSchema: z.object({}),
     });
-    const driver = createDurableBatchDriver(
+    const driver = createBuiltinDurableDriver(
       {
         bulky: async (_input, ctx) => {
           await ctx.step("big", async () => ({ blob: "a".repeat(2048) }));
@@ -1265,5 +1267,145 @@ describe("durable tools on createCoreSession (unit)", () => {
       { ok: true, value: { written: 2 } },
       { ok: true, value: { written: 3 } },
     ]);
+  });
+
+  it("does not trigger authored catch or finally blocks when a durable tool parks on sleep, ask, or callTools", async () => {
+    let clock = 1_000;
+    let sleepCaught = false;
+    let sleepFinally = false;
+    const sleepSession = coreTestSession({
+      agent: {
+        name: "park-no-throw-sleep",
+        tools: {
+          sleep_guard: defineBuiltinDurableTool({
+            description: "Sleeps inside try/catch/finally.",
+            inputSchema: z.object({}),
+            run: async (_input, ctx) => {
+              try {
+                await ctx.sleep(60_000);
+              } catch {
+                sleepCaught = true;
+              } finally {
+                sleepFinally = true;
+              }
+              return { slept: true };
+            },
+          }),
+        },
+      },
+      now: () => clock,
+      steps: [{ toolCall: { id: "c-sleep-guard", input: {}, name: "sleep_guard" } }, "Done."],
+    });
+
+    const sleepParked = await sleepSession.send("Sleep.");
+    expect(sleepParked.status).toBe("parked");
+    expect(sleepCaught).toBe(false);
+    expect(sleepFinally).toBe(false);
+    clock = 61_000;
+    const sleepDone = await sleepSession.wake();
+    expect(sleepDone?.status).toBe("idle");
+    expect(sleepCaught).toBe(false);
+    expect(sleepFinally).toBe(true);
+
+    let askCaught = false;
+    let askFinally = false;
+    const askSession = coreTestSession({
+      agent: {
+        name: "park-no-throw-ask",
+        tools: {
+          ask_guard: defineBuiltinDurableTool({
+            description: "Asks inside try/catch/finally.",
+            inputSchema: z.object({}),
+            run: async (_input, ctx) => {
+              try {
+                await ctx.ask({ prompt: "Proceed?" });
+              } catch {
+                askCaught = true;
+              } finally {
+                askFinally = true;
+              }
+              return { asked: true };
+            },
+          }),
+        },
+      },
+      steps: [{ toolCall: { id: "c-ask-guard", input: {}, name: "ask_guard" } }, "Done."],
+    });
+
+    const askParked = await askSession.send("Ask.");
+    expect(askParked.status).toBe("parked");
+    expect(askCaught).toBe(false);
+    expect(askFinally).toBe(false);
+    const [pendingAsk] = await askSession.pending();
+    const askDone = await askSession.answer(pendingAsk!.interactionId, { text: "yes" });
+    expect(askDone.status).toBe("idle");
+    expect(askCaught).toBe(false);
+    expect(askFinally).toBe(true);
+
+    let batchCaught = false;
+    let batchFinally = false;
+    const batchSession = coreTestSession({
+      agent: {
+        name: "park-no-throw-batch",
+        tools: {
+          batch_guard: defineDurableTool({
+            description: "Calls gated child tool inside try/catch/finally.",
+            inputSchema: z.object({}),
+            run: async (_input, ctx) => {
+              try {
+                await ctx.callTools("b1", [
+                  { id: "child-1", input: {}, kind: "call", name: "gated_child" },
+                ]);
+              } catch {
+                batchCaught = true;
+              } finally {
+                batchFinally = true;
+              }
+              return { batched: true };
+            },
+          }),
+          gated_child: defineTool({
+            approval: always(),
+            description: "Gated child tool.",
+            execute: async () => ({ ok: true }),
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      steps: [{ toolCall: { id: "c-batch-guard", input: {}, name: "batch_guard" } }, "Done."],
+    });
+
+    const batchParked = await batchSession.send("Batch.");
+    expect(batchParked.status).toBe("parked");
+    expect(batchCaught).toBe(false);
+    expect(batchFinally).toBe(false);
+    const [pendingApproval] = await batchSession.pending();
+    const batchDone = await batchSession.answer(pendingApproval!.interactionId, {
+      optionId: "approve",
+    });
+    expect(batchDone.status).toBe("idle");
+    expect(batchCaught).toBe(false);
+    expect(batchFinally).toBe(true);
+  });
+
+  it("aligns default sleep rounding (Math.ceil) and interrupted model output with provided tools", async () => {
+    const clock = 1_000;
+    const session = coreTestSession({
+      agent: { name: "sleep-ceil-core" },
+      now: () => clock,
+      steps: [{ toolCall: { id: "c-sleep-ceil", input: { seconds: 2.5001 }, name: "sleep" } }],
+    });
+
+    const parked = await session.send("Sleep 2.5001s.");
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(3_501);
+
+    const expected = {
+      type: "text",
+      value: "Interrupted: the user sent a new message. Respond to that message instead.",
+    };
+    expect(DEFAULT_ASK_QUESTION.toModelOutput?.({ interrupted: true })).toEqual(expected);
+    expect(DEFAULT_SLEEP.toModelOutput?.({ interrupted: true })).toEqual(expected);
+    expect(toInterruptibleModelOutput({ interrupted: true })).toEqual(expected);
   });
 });

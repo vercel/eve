@@ -1,4 +1,4 @@
-import { withRegistration } from "#execution/core/tool-registration.js";
+import { FRAMEWORK_TOOL, withRegistration } from "#execution/core/tool-registration.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolCallLike } from "#harness/types.js";
@@ -6,8 +6,6 @@ import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { Route, RouteContext, RouteToolConfig, StepCatalog } from "#shared/step-catalog.js";
 import type { DynamicToolEntry, ToolExecuteOptions } from "#tools/definition.js";
 import { defineJsonSchema, markPlainJsonSchema, type ToolSchema } from "#tools/schema.js";
-
-const FRAMEWORK_TOOL = /*#__PURE__*/ Symbol.for("eve.framework-tool");
 
 export function buildRouteTool(
   shown: HarnessToolDefinition,

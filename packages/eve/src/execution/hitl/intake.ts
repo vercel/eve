@@ -1,26 +1,12 @@
-import { sameResponder } from "#approval/requester-only.js";
-import type { ApprovalMemory } from "#approval/evaluation.js";
-import type { SessionAuthContext } from "#shared/session-types.js";
-import { AuthKey, SessionKey } from "#context/keys.js";
-import { recordAnswerResponders } from "#execution/core/core-step.js";
-import { clearTurnSteeredBy } from "#context/turn-authority.js";
 import type { ModelMessage } from "ai";
-import { committedMessages, type Transition } from "#harness/session-machine/commit.js";
-import { changeHistory } from "#harness/session-machine/history.js";
+
+import type { ApprovalMemory } from "#approval/evaluation.js";
+import { sameResponder } from "#approval/requester-only.js";
+import { hostOf } from "#context/core-host.js";
+import { AuthKey, SessionKey } from "#context/keys.js";
+import { clearTurnSteeredBy } from "#context/turn-authority.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
-import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { cancelPromotedTasks } from "#harness/execute-tool.js";
-import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
-import {
-  completeSignIn,
-  runnableCalls,
-  saveContinuations,
-  settle,
-} from "#harness/session-machine/transitions.js";
-import { type ApprovedCall, type Batch } from "#harness/session-machine/view.js";
-import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import { isModelSignInName } from "#models/definition.js";
-import { signInInteractionId } from "#harness/interaction-facts.js";
+import { recordAnswerResponders } from "#execution/core/core-step.js";
 import {
   attemptTelemetryOf,
   commitParkedStep,
@@ -39,14 +25,9 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
-import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { HarnessStepInput, StepResult } from "#harness/types.js";
-import { isObject } from "#shared/guards.js";
-import { definedFields } from "#shared/objects.js";
-import type { JsonObject } from "#shared/json.js";
-import type { StepCatalog } from "#shared/step-catalog.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
-import { hostOf } from "#context/core-host.js";
+import { runApprovedCalls, signInReports } from "#execution/hitl/approved-calls.js";
+import { SignInCompletedKey } from "#harness/authorization.js";
+import { cancelPromotedTasks } from "#harness/execute-tool.js";
 import type { LimitAsk } from "#harness/hitl/budget-request.js";
 import {
   admitAnswers,
@@ -68,19 +49,39 @@ import {
   settleApprovals,
   settleLimit,
   weighResponders,
+  withoutResponses,
   withdrawSignIns,
   withdrawUnavailable,
-  withoutResponses,
   type ResolvedStepInput,
   type RunnableCall,
 } from "#harness/hitl/index.js";
-import { runApprovedCalls, signInReports } from "#execution/hitl/approved-calls.js";
-import { SignInCompletedKey } from "#harness/authorization.js";
+import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
+import { signInInteractionId } from "#harness/interaction-facts.js";
+import { committedMessages, type Transition } from "#harness/session-machine/commit.js";
+import { changeHistory } from "#harness/session-machine/history.js";
+import {
+  completeSignIn,
+  runnableCalls,
+  saveContinuations,
+  settle,
+} from "#harness/session-machine/transitions.js";
+import type { ApprovedCall, Batch } from "#harness/session-machine/view.js";
+import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
+import type { HarnessStepInput, StepResult } from "#harness/types.js";
+import { isModelSignInName } from "#models/definition.js";
+import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
   attachClientContext,
   preserveClientContext,
   readClientContext,
 } from "#shared/client-context.js";
+import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
+import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 
 export { effectiveSessionUsage, enforceBudget } from "#execution/core/budget.js";
 export {
@@ -91,16 +92,16 @@ export {
   type HumanInputIntake,
 } from "#execution/core/hitl-handlers.js";
 
-const authorizationOf = (runtime: Pick<StepRuntime, "ctx" | "hostPorts">) =>
-  runtime.hostPorts?.auth?.authorization ?? hostOf(runtime.ctx).auth?.authorization;
+const authPort = (r: Pick<StepRuntime, "ctx" | "hostPorts">) =>
+  r.hostPorts?.auth?.authorization ?? hostOf(r.ctx).auth?.authorization;
 
 async function applyEndingSignIns(
   runtime: Pick<StepRuntime, "ctx" | "hostPorts">,
   store: SessionStore,
   transition: Transition,
   history?: readonly ModelMessage[],
-): Promise<void> {
-  await authorizationOf(runtime)?.settleEndingSignIns(
+) {
+  await authPort(runtime)?.settleEndingSignIns(
     runtime.ctx,
     store.session().sessionId,
     store.view().projection.view,
@@ -114,13 +115,13 @@ async function parkForSignIn(
   store: SessionStore,
   options: Omit<Parameters<typeof requireSignIn>[1], "waitOn">,
   history?: readonly ModelMessage[],
-): Promise<StepResult> {
+) {
   await applyEndingSignIns(
     runtime,
     store,
     requireSignIn(store.view(), {
       ...options,
-      waitOn: authorizationOf(runtime)?.stepSignInWaiter(runtime.ctx, store.session().sessionId),
+      waitOn: authPort(runtime)?.stepSignInWaiter(runtime.ctx, store.session().sessionId),
     }),
     history,
   );
@@ -134,33 +135,35 @@ export async function admitHumanInput(
   options: { readonly takeQueued: boolean },
 ): Promise<HumanInputIntake> {
   const { config, ctx } = runtime;
+  const view = () => store.view();
+  const apply = (t: Transition) => store.apply(t);
   const completions = config.signInCompletions;
   if (completions?.challenges.length) {
-    await store.apply(
-      completeSignIn(store.view(), {
+    await apply(
+      completeSignIn(view(), {
         completions: completions.challenges,
         declined: completions.declined,
       }),
     );
   }
-  const weighed = await weighResponders(store.view(), {
+  const weighed = await weighResponders(view(), {
     ctx,
     now: Date.now(),
     tools: () => toolsOf(runtime, store),
   });
-  await store.apply(weighed);
+  await apply(weighed);
   if (weighed.clientContext !== undefined) {
-    await store.apply(queueInput(store.view(), attachClientContext({}, weighed.clientContext)));
+    await apply(queueInput(view(), attachClientContext({}, weighed.clientContext)));
   }
-  if (weighed.unavailable.length > 0) {
-    await store.apply(
-      withdrawUnavailable(store.view(), {
+  if (weighed.unavailable.length) {
+    await apply(
+      withdrawUnavailable(view(), {
         interactionIds: weighed.unavailable,
         searchable: (await toolsOf(runtime, store)).get(SEARCH_TOOL_NAME) !== undefined,
       }),
     );
   }
-  if (weighed.challenges.length > 0) {
+  if (weighed.challenges.length) {
     return {
       kind: "stop",
       result: await parkForSignIn(runtime, store, {
@@ -169,39 +172,35 @@ export async function admitHumanInput(
       }),
     };
   }
-  const priorQueued = options.takeQueued ? store.view().turn.queued : undefined;
-  const limit = openLimit(store.view());
-  const intakeResult = resolveHumanIntake({
+  const priorQueued = options.takeQueued ? view().turn.queued : undefined;
+  const limit = openLimit(view());
+  const intake = resolveHumanIntake({
     hasOpenLimit: limit !== undefined,
     input,
     queued: priorQueued,
     typedAnswersAllowed: config.typedAnswers !== false,
-    view: store.view(),
+    view: view(),
   });
-  if (priorQueued !== undefined) await store.apply(clearQueuedInput(store.view()));
-  const deliveredInput = intakeResult.rawInput ?? intakeResult.input;
-  const typedMessage =
-    "typedMessage" in intakeResult ? intakeResult.typedMessage : intakeResult.input?.message;
+  if (priorQueued !== undefined) await apply(clearQueuedInput(view()));
+  const delivered = intake.rawInput ?? intake.input;
+  const typedMessage = "typedMessage" in intake ? intake.typedMessage : intake.input?.message;
   const messaged =
-    (deliveredInput?.message !== undefined && typedMessage !== undefined) ||
-    intakeResult.displayMessage !== undefined;
+    (delivered?.message !== undefined && typedMessage !== undefined) ||
+    intake.displayMessage !== undefined;
   const steer = messaged && limit === undefined;
-  const answered: ResolvedStepInput | undefined = steer
-    ? await withdrawSteeredSignIns(runtime, store, intakeResult.input)
-    : intakeResult.input;
-  const check = checkResponders(store.view(), answered, Date.now(), ctx);
+  const answered = steer
+    ? await withdrawSteeredSignIns(runtime, store, intake.input)
+    : intake.input;
+  const check = checkResponders(view(), answered, Date.now(), ctx);
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =
     input !== undefined &&
     !hasRunnableInput(input, consumedMessage) &&
-    intakeResult.displayMessage === undefined;
+    intake.displayMessage === undefined;
   const incomingContext = readClientContext(input);
   const contextId = Object.keys(check.weigh)[0];
   const deferContext =
-    answerOnly &&
-    check.admit.length === 0 &&
-    contextId !== undefined &&
-    incomingContext !== undefined;
+    answerOnly && !check.admit.length && contextId !== undefined && incomingContext !== undefined;
   const checked = deferContext
     ? {
         ...check,
@@ -210,30 +209,27 @@ export async function admitHumanInput(
         ),
       }
     : check;
-  if (checked.admit.length > 0 && answered?.answers !== undefined) {
-    const admittedIds = new Set(checked.admit);
+  if (checked.admit.length && answered?.answers) {
+    const admitted = new Set(checked.admit);
     recordAnswerResponders(
       ctx,
-      store.view().projection.view,
-      answered.answers.filter((answer) => admittedIds.has(answer.responseId)),
+      view().projection.view,
+      answered.answers.filter((a) => admitted.has(a.responseId)),
       answered.auth ?? null,
     );
   }
-  await store.apply(
-    admitAnswers(store.view(), {
+  await apply(
+    admitAnswers(view(), {
       check: checked,
       delivery: answered,
-      ignoredDeliveryIds: intakeResult.ignoredDeliveryIds,
+      ignoredDeliveryIds: intake.ignoredDeliveryIds,
       ...(deferContext && { responderContext: { [contextId]: incomingContext } }),
     }),
   );
   if (contextId !== undefined) {
     const compacted = compactInput(withoutResponses(answered));
-    await store.apply(
-      queueInput(
-        store.view(),
-        deferContext ? preserveClientContext(compacted, priorQueued) : compacted,
-      ),
+    await apply(
+      queueInput(view(), deferContext ? preserveClientContext(compacted, priorQueued) : compacted),
     );
     return { kind: "stop", result: { outcome: { kind: "continue" }, session: store.session() } };
   }
@@ -242,17 +238,17 @@ export async function admitHumanInput(
   }
   const droppedIncoming =
     answerOnly &&
-    ((input.answers?.length ?? 0) > 0 || (consumedMessage && priorQueued?.message === undefined)) &&
-    check.admit.length === 0;
+    (!!input.answers?.length || (consumedMessage && priorQueued?.message === undefined)) &&
+    !check.admit.length;
   const remaining = withoutResponses(answered);
   return {
     consumedMessage,
     input: droppedIncoming ? withoutUnadmittedIncoming(remaining, input, priorQueued) : remaining,
     kind: "run",
-    message: consumedMessage ? undefined : (intakeResult.displayMessage ?? deliveredInput?.message),
+    message: consumedMessage ? undefined : (intake.displayMessage ?? delivered?.message),
     opensTurn: droppedIncoming
       ? hasTurnInput(priorQueued)
-      : hasTurnInput(deliveredInput) || hasTurnInput(answered),
+      : hasTurnInput(delivered) || hasTurnInput(answered),
     steer: steer && !consumedMessage,
   };
 }
@@ -263,24 +259,26 @@ export async function settleHumanInput(
   intake: Extract<HumanInputIntake, { readonly kind: "run" }>,
 ): Promise<HumanDecisions> {
   const limit = settleLimit(store.view());
-  if (limit.events.length > 0) await store.apply(limit);
-  if (store.view().turn.batches.length > 0) await toolsOf(runtime, store);
-  const settled = settleApprovals(store.view(), {
-    steer: intake.steer,
-  });
+  if (limit.events.length) await store.apply(limit);
+  if (store.view().turn.batches.length) await toolsOf(runtime, store);
+  const settled = settleApprovals(store.view(), { steer: intake.steer });
   await store.apply(settled);
   const view = store.view();
   const approved = view.turn.batches.flatMap((batch) =>
     runnableCalls(view, batch).map((approval) => ({ approval, batch })),
   );
-  if (callerApprovedSettled(runtime, approved)) {
+  const caller = currentRequester(runtime);
+  if (
+    caller &&
+    approved.some(({ approval, batch }) => {
+      if (approval.interactionId === undefined) return false;
+      const responder = approval.responder ?? batch.requester ?? null;
+      return responder !== null && sameResponder(caller, responder);
+    })
+  ) {
     clearSteeredBy(runtime);
   }
-  return {
-    approved,
-    limit: limit.limit,
-    settledApprovals: settled.answered,
-  };
+  return { approved, limit: limit.limit, settledApprovals: settled.answered };
 }
 
 export async function applyHumanDecisions(
@@ -297,8 +295,9 @@ async function runApproved(
   runtime: StepRuntime,
   store: SessionStore,
   approved: readonly RunnableCall[],
-): Promise<StepResult | undefined> {
-  if (approved.length === 0) return undefined;
+) {
+  if (!approved.length) return undefined;
+  const view = () => store.view();
   const byBatch = new Map<Batch, ApprovedCall[]>();
   for (const { approval, batch } of approved) {
     const list = byBatch.get(batch);
@@ -307,15 +306,14 @@ async function runApproved(
   }
   const claimed = new Set<string>();
   const baseTools = await toolsOf(runtime, store);
-  const { interactions } = store.view().projection.view;
+  const { interactions } = view().projection.view;
   const groups = [...byBatch].map(([parked, approvals]) => ({
     approvals: approvals.map((call) => ({
       ...call,
-      signIns: (call.signIns ?? []).filter((challenge) => {
-        const key = signInAttemptKey(challenge);
-        if (claimed.has(key) || interactions[signInInteractionId(challenge)]?.status !== "open") {
+      signIns: (call.signIns ?? []).filter((ch) => {
+        const key = signInAttemptKey(ch);
+        if (claimed.has(key) || interactions[signInInteractionId(ch)]?.status !== "open")
           return false;
-        }
         claimed.add(key);
         return true;
       }),
@@ -331,7 +329,7 @@ async function runApproved(
       ),
     ),
   );
-  const signIns = signInReports({ publish: store.publish, view: () => store.view() });
+  const signIns = signInReports({ publish: store.publish, view });
   runtime.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
   const ran = await Promise.allSettled(
     groups.map(async ({ approvals, parked, tools }) => ({
@@ -341,9 +339,7 @@ async function runApproved(
           parked.owner === undefined && runtime.hostPorts.host.backgroundTasks !== undefined,
         approvalMemory: approvalMemory(store.view()),
         approvals,
-        beforeToolStart: async () => {
-          await runtime.config.checkpoint?.(store.session());
-        },
+        beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
         continuations: runtime.config.continuations,
         ctx: runtime.ctx,
         event: parked.key,
@@ -354,7 +350,7 @@ async function runApproved(
         signIns,
         telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
         tools,
-        view: () => store.view(),
+        view,
       })),
       parked,
       tools,
@@ -370,13 +366,7 @@ async function runApproved(
   }
   const aborted = runtime.config.abortSignal?.aborted === true;
   if (aborted) await cancelPromotedTasks(allPromoted);
-  type RunResult = (typeof fulfilled)[number];
   const tasks: RuntimeWorkflowTaskRequest[] = [];
-  const continuations: RunResult["continuations"][number][] = [];
-  const settled: RunResult["settled"][number][] = [];
-  const asks: RunResult["approvals"][number][] = [];
-  const authIds: string[] = [];
-  const inlineSignIns: RunResult["signIns"][number][] = [];
   try {
     for (const run of fulfilled) {
       tasks.push(
@@ -393,30 +383,33 @@ async function runApproved(
           turnId: run.parked.key.turnId,
         }),
       );
-      continuations.push(...run.continuations);
-      settled.push(...run.settled);
-      asks.push(...run.approvals);
-      authIds.push(...responsePolicyRequestIds(run.tools, run.approvals));
-      inlineSignIns.push(...run.signIns);
     }
   } catch (error) {
     if (!aborted) await cancelPromotedTasks(allPromoted);
     throw error;
   }
-  if (tasks.length > 0) await store.apply(dispatch(store.view(), { tasks }));
-  if (continuations.length > 0) await store.apply(saveContinuations(store.view(), continuations));
-  await store.apply(settle(store.view(), { results: settled }, runtime.config.continuations));
-  if (asks.length > 0) {
+  const continuations = fulfilled.flatMap((r) => r.continuations);
+  const asks = fulfilled.flatMap((r) => r.approvals);
+  if (tasks.length) await store.apply(dispatch(view(), { tasks }));
+  if (continuations.length) await store.apply(saveContinuations(view(), continuations));
+  await store.apply(
+    settle(view(), { results: fulfilled.flatMap((r) => r.settled) }, runtime.config.continuations),
+  );
+  if (asks.length) {
     await store.apply(
-      askRecheckedApprovals(store.view(), {
+      askRecheckedApprovals(view(), {
         requests: asks,
-        responseAuthRequiredRequestIds: authIds,
+        responseAuthRequiredRequestIds: fulfilled.flatMap((r) =>
+          responsePolicyRequestIds(r.tools, r.approvals),
+        ),
       }),
     );
   }
   throwIfTurnAborted(runtime.config.abortSignal);
-  const signIn = resolveInlineAuthorizationInterrupt({ signIns: inlineSignIns });
-  if (signIn === undefined) return undefined;
+  const signIn = resolveInlineAuthorizationInterrupt({
+    signIns: fulfilled.flatMap((r) => r.signIns),
+  });
+  if (!signIn) return undefined;
   const byCallId = new Map(calls.map((a) => [a.call.callId, a]));
   return parkForSignIn(
     runtime,
@@ -424,7 +417,7 @@ async function runApproved(
     {
       calls: signIn.calls.map((s) => {
         const approval = byCallId.get(s.call.callId);
-        return approval === undefined ? s : { ...s, approval };
+        return approval ? { ...s, approval } : s;
       }),
       challenges: signIn.challenges,
     },
@@ -434,9 +427,9 @@ async function runApproved(
 
 const stepTools = /*#__PURE__*/ new WeakMap<StepRuntime, Promise<StepCatalog>>();
 
-function toolsOf(runtime: StepRuntime, store: SessionStore): Promise<StepCatalog> {
+function toolsOf(runtime: StepRuntime, store: SessionStore) {
   let tools = stepTools.get(runtime);
-  if (tools === undefined) {
+  if (!tools) {
     tools = stepCatalog(stepSourceOf(runtime, store));
     stepTools.set(runtime, tools);
     tools.catch(() => stepTools.delete(runtime));
@@ -444,29 +437,29 @@ function toolsOf(runtime: StepRuntime, store: SessionStore): Promise<StepCatalog
   return tools;
 }
 
-const STEERED_SIGN_IN_REASON = "Cancelled because a new message arrived.";
-
 async function withdrawSteeredSignIns(
   runtime: StepRuntime,
   store: SessionStore,
-  input: HarnessStepInput | undefined,
-): Promise<HarnessStepInput | undefined> {
+  input: ResolvedStepInput | undefined,
+): Promise<ResolvedStepInput | undefined> {
   const names = [
     ...new Set(
       store
         .view()
-        .signIns.map((challenge) =>
-          isModelSignInName(challenge.name)
-            ? (challenge.challenge.displayName ?? challenge.name)
-            : challenge.name,
+        .signIns.map((ch) =>
+          isModelSignInName(ch.name) ? (ch.challenge.displayName ?? ch.name) : ch.name,
         ),
     ),
   ];
-  if (names.length === 0) return input;
+  if (!names.length) return input;
   await applyEndingSignIns(
     runtime,
     store,
-    withdrawSignIns(store.view(), STEERED_SIGN_IN_REASON, runtime.config.continuations),
+    withdrawSignIns(
+      store.view(),
+      "Cancelled because a new message arrived.",
+      runtime.config.continuations,
+    ),
   );
   return {
     ...input,
@@ -477,31 +470,28 @@ async function withdrawSteeredSignIns(
   };
 }
 
-const hasTurnInput = (input: HarnessStepInput | undefined): boolean =>
-  input !== undefined &&
-  (input.message !== undefined ||
-    (input.answers?.length ?? 0) > 0 ||
-    (input.context?.length ?? 0) > 0);
+const hasTurnInput = (i: HarnessStepInput | undefined) =>
+  !!i && (i.message !== undefined || !!i.answers?.length || !!i.context?.length);
 
-const hasRunnableInput = (input: HarnessStepInput | undefined, consumed: boolean): boolean =>
-  input !== undefined &&
-  ((input.message !== undefined && !consumed) ||
-    (input.context?.length ?? 0) > 0 ||
-    (input.history?.length ?? 0) > 0 ||
-    input.outputSchema !== undefined ||
-    (input.runtimeActionResults?.length ?? 0) > 0);
+const hasRunnableInput = (i: HarnessStepInput | undefined, consumed: boolean) =>
+  !!i &&
+  ((i.message !== undefined && !consumed) ||
+    !!i.context?.length ||
+    !!i.history?.length ||
+    i.outputSchema !== undefined ||
+    !!i.runtimeActionResults?.length);
 
 function withoutUnadmittedIncoming(
   base: HarnessStepInput | undefined,
   incoming: HarnessStepInput,
   priorQueued: HarnessStepInput | undefined,
-): HarnessStepInput | undefined {
-  if (base === undefined) return undefined;
-  const prior = new Set(priorQueued?.deliveries?.map(({ deliveryId }) => deliveryId));
+) {
+  if (!base) return undefined;
+  const prior = new Set(priorQueued?.deliveries?.map((d) => d.deliveryId));
   const drop = new Set(
-    (incoming.deliveries ?? []).map(({ deliveryId }) => deliveryId).filter((id) => !prior.has(id)),
+    (incoming.deliveries ?? []).map((d) => d.deliveryId).filter((id) => !prior.has(id)),
   );
-  const deliveries = base.deliveries?.filter(({ deliveryId }) => !drop.has(deliveryId));
+  const deliveries = base.deliveries?.filter((d) => !drop.has(d.deliveryId));
   const stripped = preserveClientContext(
     compactInput({ ...base, deliveries: deliveries?.length ? deliveries : undefined }),
     priorQueued,
@@ -509,7 +499,7 @@ function withoutUnadmittedIncoming(
   return isEmptyInput(stripped) ? undefined : stripped;
 }
 
-function clearSteeredBy(runtime: Pick<StepRuntime, "ctx">): void {
+function clearSteeredBy(runtime: Pick<StepRuntime, "ctx">) {
   clearTurnSteeredBy(runtime.ctx);
   const cur = runtime.ctx.get(SessionKey);
   if (cur?.auth.steeredBy !== undefined) {
@@ -518,19 +508,6 @@ function clearSteeredBy(runtime: Pick<StepRuntime, "ctx">): void {
       Object.freeze({ ...cur, auth: { current: cur.auth.current, initiator: cur.auth.initiator } }),
     );
   }
-}
-
-function callerApprovedSettled(
-  runtime: Pick<StepRuntime, "ctx">,
-  approved: readonly RunnableCall[],
-): boolean {
-  const caller = currentRequester(runtime);
-  if (caller === null) return false;
-  return approved.some(({ approval, batch }) => {
-    if (approval.interactionId === undefined) return false;
-    const responder = approval.responder ?? batch.requester ?? null;
-    return responder !== null && sameResponder(caller, responder);
-  });
 }
 
 function currentRequester(runtime: Pick<StepRuntime, "ctx">): SessionAuthContext | null {
@@ -563,7 +540,7 @@ export async function parkBatch(
     }),
     skipDispatch: signIn !== undefined,
   });
-  if (signIn === undefined) return parkedResult;
+  if (!signIn) return parkedResult;
   const enrolled = new Set(signIn.calls.map((c) => c.call.callId));
   const connections = signIn.challenges.map((c) => c.name);
   const contIds = new Set((batch.continuations ?? []).map((c) => c.callId));
@@ -599,22 +576,17 @@ export async function parkBatch(
   });
 }
 
-export function stopForSignIn(
+export const stopForSignIn = (
   runtime: StepRuntime,
   store: SessionStore,
   signIn: SignInInterruptInput,
-): Promise<StepResult> {
-  return parkForSignIn(
+): Promise<StepResult> =>
+  parkForSignIn(
     runtime,
     store,
-    {
-      calls: signIn.calls,
-      challenges: signIn.challenges,
-      requester: currentRequester(runtime),
-    },
+    { calls: signIn.calls, challenges: signIn.challenges, requester: currentRequester(runtime) },
     store.session().history,
   );
-}
 
 export async function requestBudgetContinuation(
   runtime: StepRuntime,
@@ -629,11 +601,11 @@ export async function requestBudgetContinuation(
   return parkSession(runtime, store);
 }
 
-export function humanInputContext(store: Pick<SessionStore, "view">): {
-  readonly approvalMemory: ApprovalMemory;
-} {
-  return { approvalMemory: approvalMemory(store.view()) };
-}
+export const humanInputContext = (
+  store: Pick<SessionStore, "view">,
+): { readonly approvalMemory: ApprovalMemory } => ({
+  approvalMemory: approvalMemory(store.view()),
+});
 
 export const defaultHitlHandlers: HitlExecutionHandlers = {
   admitHumanInput: async (runtime, store, input, options) => {
