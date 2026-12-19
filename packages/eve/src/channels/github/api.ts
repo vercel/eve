@@ -1,9 +1,11 @@
 import {
   createGitHubAppJwt,
   hasGitHubInstallationAuth,
+  normalizeGitHubApiBaseUrl,
   resolveGitHubInstallationToken,
   type GitHubAuthApiOptions,
   type GitHubChannelCredentials,
+  type GitHubTokenRepository,
 } from "#channels/github/auth.js";
 import { isObject } from "#shared/guards.js";
 import { parseResponseBody } from "#channel/http.js";
@@ -42,6 +44,7 @@ export interface GitHubApiRequest {
 interface GitHubRequestOptions {
   readonly auth?: boolean;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly repository?: GitHubTokenRepository;
 }
 
 /**
@@ -175,12 +178,13 @@ async function requestGitHubApi<T = unknown>(
       api: input.api,
       credentials: input.credentials,
       installationId: input.installationId,
+      repository: input.options?.repository ?? repositoryFromGitHubPath(input.path),
     });
     headers.authorization = `Bearer ${token}`;
   }
 
   const response = await apiFetch(
-    `${input.api?.apiBaseUrl ?? "https://api.github.com"}${input.path}`,
+    `${normalizeGitHubApiBaseUrl(input.api?.apiBaseUrl)}${input.path}`,
     {
       body: input.body === undefined ? undefined : JSON.stringify(parseJsonObject(input.body)),
       headers,
@@ -487,4 +491,17 @@ function readDefaultBranch(raw: unknown): string | undefined {
 
 function encodePath(segment: string): string {
   return encodeURIComponent(segment);
+}
+
+function repositoryFromGitHubPath(path: string): GitHubTokenRepository | undefined {
+  const pathname = path.split(/[?#]/u, 1)[0] ?? "";
+  const match = /^\/repos\/([^/]+)\/([^/]+)(?:\/|$)/u.exec(pathname);
+  if (match === null) return undefined;
+  try {
+    const owner = decodeURIComponent(match[1]!);
+    const repo = decodeURIComponent(match[2]!);
+    return owner.length > 0 && repo.length > 0 ? { owner, repo } : undefined;
+  } catch {
+    return undefined;
+  }
 }

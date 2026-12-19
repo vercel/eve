@@ -87,6 +87,17 @@ export interface GitHubProgressConfig {
   readonly reactions?: boolean;
 }
 
+/** Configures automatic repository checkout into the sandbox before a turn. */
+export interface GitHubCheckoutConfig {
+  /**
+   * How Git authentication is delivered for checkout fetches.
+   * `"firewall"` (default) adds the installation token through `sandbox.setNetworkPolicy()`.
+   * `"command"` passes the authorization header only in the `git fetch` process environment
+   * without writing it to `.git/config`, for Docker, Host, or custom sandboxes.
+   */
+  readonly delivery?: "firewall" | "command";
+}
+
 /** Pre-dispatch GitHub context passed to inbound hooks. */
 export interface GitHubInboundContext {
   readonly conversation: GitHubConversationRef;
@@ -152,6 +163,12 @@ export interface GitHubChannelConfig {
    * credentials' `appSlug`, then `GITHUB_APP_SLUG`.
    */
   readonly botName?: GitHubBotName;
+  /**
+   * Controls automatic repository checkout before each turn. Pass `{ delivery: "command" }`
+   * for sandboxes without header-transforming network firewalls (such as Docker), or `false`
+   * to skip automatic checkout.
+   */
+  readonly checkout?: false | GitHubCheckoutConfig;
   readonly credentials?: GitHubChannelCredentials;
   readonly events?: GitHubChannelEvents;
   readonly progress?: GitHubProgressConfig;
@@ -277,6 +294,7 @@ export function githubChannel(config: GitHubChannelConfig = {}): GitHubChannel {
     ...createDefaultEvents({
       api: config.api,
       botName,
+      checkout: config.checkout,
       credentials: config.credentials,
       progress: config.progress,
     }),

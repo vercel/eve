@@ -1239,4 +1239,74 @@ describe("githubChannel", () => {
     ) as GitHubChannelContext;
     expect(unknownContext.repository.private).toBe(false);
   });
+
+  it("supports command checkout delivery and disabling checkout via githubChannel({ checkout })", async () => {
+    const headSha = "1".repeat(40);
+    const runCalls: Array<{ command: string; env?: Readonly<Record<string, string>> }> = [];
+    const sandbox = mockSandbox({
+      run(options) {
+        runCalls.push({ command: options.command, env: options.env });
+        if (options.command.includes("git rev-parse HEAD 2>/dev/null")) {
+          return { exitCode: 128, stderr: "", stdout: "" };
+        }
+        if (options.command.includes("git rev-parse HEAD")) {
+          return { exitCode: 0, stderr: "", stdout: `${headSha}\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: 1 })));
+    const commandAdapter = getAdapter(
+      githubChannel({
+        api: { apiBaseUrl: "https://github.test", fetch: fetchMock },
+        checkout: { delivery: "command" },
+        credentials: { installationToken: "ghs_cmd", webhookSecret: SECRET },
+        progress: { reactions: false },
+      }),
+    );
+    const state: Partial<GitHubChannelState> = {
+      headSha,
+      installationId: 55,
+      issueNumber: 5,
+      owner: "vercel",
+      repo: "eve",
+      repositoryId: 123,
+    };
+    const ctx = buildAdapterContext(withState(commandAdapter, state), stubAccessor());
+    await callEvent(
+      commandAdapter,
+      makeEvent("turn.started", { cause: { policy: "system" }, sequence: 1, turnId: "t1" }),
+      ctx,
+      sandbox,
+    );
+
+    expect(sandbox.networkPolicyUpdates).toEqual([]);
+    expect(
+      runCalls.some((call) => call.command.includes("git fetch") && call.env !== undefined),
+    ).toBe(true);
+
+    const disabledRuns: string[] = [];
+    const disabledSandbox = mockSandbox({
+      run(options) {
+        disabledRuns.push(options.command);
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+    });
+    const disabledAdapter = getAdapter(
+      githubChannel({
+        checkout: false,
+        credentials: { installationToken: "ghs_cmd", webhookSecret: SECRET },
+        progress: { reactions: false },
+      }),
+    );
+    const disabledCtx = buildAdapterContext(withState(disabledAdapter, state), stubAccessor());
+    await callEvent(
+      disabledAdapter,
+      makeEvent("turn.started", { cause: { policy: "system" }, sequence: 1, turnId: "t2" }),
+      disabledCtx,
+      disabledSandbox,
+    );
+
+    expect(disabledRuns).toEqual([]);
+  });
 });
