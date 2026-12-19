@@ -10,6 +10,7 @@ import { defaultContinuationDrivers } from "#execution/default-continuation-driv
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { HarnessToolMap, KernelConfig, StepFn } from "#harness/types.js";
@@ -45,6 +46,7 @@ export function createTestKernel({
     : (explicitHarness as HarnessStack | undefined);
   const extraHarnesses = Array.isArray(explicitHarness) ? explicitHarness : undefined;
   const base: Omit<KernelConfig, "ctx" | "harness"> = {
+    backgroundTasks: defaultBackgroundTasksPort,
     continuations: defaultContinuationDrivers(),
     defaultSettings: {
       compactionModel: agent.compactionModel,

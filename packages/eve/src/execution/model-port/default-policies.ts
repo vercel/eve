@@ -25,7 +25,6 @@ import {
   type HarnessCallContext,
   type HarnessCallOverrides,
   type HarnessRequest,
-  type HarnessTool,
 } from "#shared/harness-definition.js";
 import {
   awaitsProviderToolResult,
@@ -75,12 +74,14 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
       try {
         return await below();
       } catch (error) {
-        if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
-        if (!isImageRejectionError(error)) throw error;
+        if (
+          (isModelCallError(error) && error.reason.kind !== "request_rejected") ||
+          !isImageRejectionError(error)
+        ) {
+          throw error;
+        }
         log.warn(
-          ctx.purpose === "compaction"
-            ? "compaction model rejected image input; retrying without inline images"
-            : "provider rejected image input; retrying without inline images",
+          `${ctx.purpose === "compaction" ? "compaction model" : "provider"} rejected image input; retrying without inline images`,
           { sessionId: ctx.sessionId, turnId: ctx.turnId },
         );
         if (ctx.purpose === "turn") ctx.rewriteHistory(stripInlineImages);
@@ -115,7 +116,6 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
             nudge = createEmptyResponseNudge(emptyInfo, ctx.request.messages);
             continue;
           }
-
           if (
             nudge !== undefined ||
             (isModelCallError(error) && error.reason.kind !== "request_rejected")
@@ -125,16 +125,15 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
           const upstreamTypes = extractUnsupportedProviderToolTypes(error);
           const added = collectUnsupportedTools(upstreamTypes, disabled);
           if (added.length === 0) throw error;
-          const nextDisabled = new Set([...disabled, ...added]);
-          const merged = [...nextDisabled];
+          disabled = new Set([...disabled, ...added]);
+          const merged = [...disabled];
           log.warn("disabling unsupported provider tool(s); retrying step", {
             disabled: merged,
             sessionId: ctx.sessionId,
             turnId: ctx.turnId,
             upstreamTypes,
           });
-          disabled = nextDisabled;
-          disabledNote = buildDisabledToolNote(merged);
+          disabledNote = `The following ${merged.length === 1 ? "tool is" : "tools are"} not available with the current model and has been removed: ${merged.join(", ")}. Proceed using the remaining tools or your training knowledge.`;
           if (ctx.model.id) {
             disabledProviderToolsState.update((prev) => ({ ...prev, [ctx.model.id]: merged }));
           }
@@ -146,7 +145,6 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
     async call(ctx, below) {
       const explicit = ctx.request.maxOutputTokens;
       if (explicit === null) return await below();
-
       let cap = initialMaxOutputTokens(ctx, explicit);
       for (;;) {
         try {
@@ -160,9 +158,7 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
           );
           if (adjustment === undefined) throw error;
           log.warn(
-            ctx.purpose === "compaction"
-              ? "compaction model rejected maxOutputTokens; retrying with adjusted cap"
-              : "provider rejected maxOutputTokens; retrying step with adjusted cap",
+            `${ctx.purpose === "compaction" ? "compaction model" : "provider"} rejected maxOutputTokens; retrying ${ctx.purpose === "compaction" ? "" : "step "}with adjusted cap`,
             { maxAllowed: adjustment.next, sessionId: ctx.sessionId, turnId: ctx.turnId },
           );
           cap = adjustment.next;
@@ -192,8 +188,9 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
               { sessionId: ctx.sessionId, turnId: ctx.turnId },
               ctx.abortSignal,
             ))
-          )
+          ) {
             throw error;
+          }
         }
       }
     },
@@ -216,35 +213,11 @@ function initialMaxOutputTokens(
       ? Math.min(purposeDefault, ctx.model.maxOutputTokens)
       : purposeDefault;
   const inputTokens =
-    ctx.estimatedInputTokens !== undefined
-      ? ctx.estimatedInputTokens
-      : estimateRequestTokens(ctx.request);
+    ctx.estimatedInputTokens ??
+    estimateTokens(ctx.request.instructions) +
+      estimateTokens(toAiSdkMessages(ctx.request.messages)) +
+      estimateTokens(ctx.request.tools);
   return resolveMaxOutputTokens(ctx.model.contextWindowTokens, inputTokens, cached, target);
-}
-
-function estimateRequestTokens(request: HarnessRequest): number {
-  return (
-    estimateTokens(request.instructions) +
-    estimateTokens(toAiSdkMessages(request.messages)) +
-    estimateTokens(request.tools)
-  );
-}
-
-function filterDisabledTools(
-  tools: Readonly<Record<string, HarnessTool>>,
-  disabled: ReadonlySet<string>,
-): Readonly<Record<string, HarnessTool>> | undefined {
-  if (disabled.size === 0) return undefined;
-  let removed = false;
-  const filtered: Record<string, HarnessTool> = {};
-  for (const [name, tool] of Object.entries(tools)) {
-    if (disabled.has(name)) {
-      removed = true;
-      continue;
-    }
-    filtered[name] = tool;
-  }
-  return removed ? filtered : undefined;
 }
 
 function collectUnsupportedTools(
@@ -265,7 +238,9 @@ function buildTurnRecoveryOverride(
   disabledNote: string | undefined,
   nudge: EmptyResponseNudge | undefined,
 ): HarnessCallOverrides | undefined {
-  const tools = filterDisabledTools(request.tools, disabled);
+  const entries = Object.entries(request.tools);
+  const kept = disabled.size > 0 ? entries.filter(([name]) => !disabled.has(name)) : entries;
+  const tools = kept.length < entries.length ? Object.fromEntries(kept) : undefined;
   const messages =
     disabled.size > 0
       ? fromAiSdkMessages(
@@ -275,9 +250,9 @@ function buildTurnRecoveryOverride(
           ),
         )
       : nudge?.messages;
-  const notes: { readonly text: string }[] = [];
-  if (disabledNote !== undefined) notes.push({ text: disabledNote });
-  if (nudge?.instruction !== undefined) notes.push({ text: nudge.instruction });
+  const notes = [disabledNote, nudge?.instruction]
+    .filter((text): text is string => text !== undefined)
+    .map((text) => ({ text }));
   const instructions = notes.length > 0 ? [...request.instructions, ...notes] : undefined;
   if (
     tools === undefined &&
@@ -296,36 +271,34 @@ function buildTurnRecoveryOverride(
 }
 
 function createEmptyResponseNudge(
-  info: EmptyResponseInfo,
+  info: { readonly finishReason?: string; readonly reasoningTail?: string },
   messages: readonly EveModelMessage[],
 ): EmptyResponseNudge {
-  const text = buildEmptyResponseNudge(info);
-  const reasoning = info.finishReason === "length" ? ("low" as const) : undefined;
-  if (awaitsProviderToolResult(messages)) {
-    return { instruction: text, ...(reasoning !== undefined && { reasoning }) };
-  }
-  return {
-    messages: [...messages, { content: text, kind: "execution.retry", role: "user" }],
-    ...(reasoning !== undefined && { reasoning }),
-  };
+  const tail = info.reasoningTail?.trim();
+  const isLength = info.finishReason === "length";
+  const text = !tail
+    ? EMPTY_RESPONSE_NUDGE
+    : `${
+        isLength
+          ? "Your previous step hit the output length limit while reasoning before emitting a tool call or reply."
+          : "Your previous reply had reasoning but no message and no tool call, so nothing was delivered."
+      } Where your reasoning left off:\n${tail}\n${
+        isLength
+          ? "Take your next concrete tool call or give your final answer immediately without repeating your earlier analysis."
+          : "Act on it now with a tool call or final answer."
+      } ${NO_REPEAT_NOTICE}`;
+  const reasoning = isLength ? ("low" as const) : undefined;
+  return awaitsProviderToolResult(messages)
+    ? { instruction: text, ...(reasoning !== undefined && { reasoning }) }
+    : {
+        messages: [...messages, { content: text, kind: "execution.retry", role: "user" }],
+        ...(reasoning !== undefined && { reasoning }),
+      };
 }
 
-function buildDisabledToolNote(toolNames: readonly string[]): string {
-  const list = toolNames.join(", ");
-  const noun = toolNames.length === 1 ? "tool is" : "tools are";
-  return (
-    `The following ${noun} not available with the current model and ` +
-    `has been removed: ${list}. Proceed using the remaining tools or your ` +
-    `training knowledge.`
-  );
-}
-
-interface EmptyResponseInfo {
-  readonly finishReason?: string;
-  readonly reasoningTail?: string;
-}
-
-function readEmptyResponseInfo(error: unknown): EmptyResponseInfo | undefined {
+function readEmptyResponseInfo(
+  error: unknown,
+): { readonly finishReason?: string; readonly reasoningTail?: string } | undefined {
   if (isModelCallError(error) && error.reason.kind === "empty_response") {
     const raw = error.cause instanceof EmptyModelResponseError ? error.cause : undefined;
     return {
@@ -337,18 +310,4 @@ function readEmptyResponseInfo(error: unknown): EmptyResponseInfo | undefined {
     return { finishReason: error.finishReason, reasoningTail: error.reasoningTail };
   }
   return undefined;
-}
-
-function buildEmptyResponseNudge(error: EmptyResponseInfo): string {
-  const tail = error.reasoningTail?.trim();
-  if (!tail) return EMPTY_RESPONSE_NUDGE;
-  const lead =
-    error.finishReason === "length"
-      ? "Your previous step hit the output length limit while reasoning before emitting a tool call or reply."
-      : "Your previous reply had reasoning but no message and no tool call, so nothing was delivered.";
-  const action =
-    error.finishReason === "length"
-      ? "Take your next concrete tool call or give your final answer immediately without repeating your earlier analysis."
-      : "Act on it now with a tool call or final answer.";
-  return `${lead} Where your reasoning left off:\n${tail}\n${action} ${NO_REPEAT_NOTICE}`;
 }

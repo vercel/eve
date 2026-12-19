@@ -1,7 +1,7 @@
 import "#runtime/register-eve-host.js";
 import { describe, expect, it, vi } from "vitest";
 
-import { withRuntimeSandboxLifecycle } from "#context/build-callback-context.js";
+import { withRuntimeSandboxLifecycle } from "#sandbox/runtime/lifecycle-proxy.js";
 import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
 import {
   runInternalCommand,

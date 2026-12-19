@@ -10,12 +10,13 @@ import {
   withContextScopeValue,
 } from "#context/container.js";
 import type { ContextAccessor, ContextReader } from "#context/key.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import type { ModelProfile, NativeCompactionProfile } from "#execution/model-port/prompt-cache.js";
 import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
 import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
 import type {
+  BackgroundTasksPort,
   HarnessSession,
   HarnessStepInput,
   SessionPublication,
@@ -27,12 +28,14 @@ import type {
 } from "#shared/authorization-errors.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { SandboxSession } from "#shared/sandbox-session.js";
+import type { JsonObject } from "#shared/json.js";
+import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
 import type { ApprovedCall, ToolContext } from "#tools/definition.js";
 
 export interface TelemetryHost {
+  inspectError?(error: unknown): string;
   recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
   packageUserAgent?(): string;
   redactSpanAttributes?(
@@ -64,6 +67,12 @@ export interface AttachmentStager {
     target: Target,
     wrapSignal?: (signal: AbortSignal | undefined) => AbortSignal,
   ) => Target;
+  readonly isSandboxFrameworkTool?: (toolName: string) => boolean;
+  readonly wrapSandboxLifecycle?: <Session extends SandboxSession>(
+    sandbox: Session,
+    deleteSandbox: RuntimeSandboxSession["delete"],
+    stop: () => Promise<void>,
+  ) => Session & Pick<RuntimeSandboxSession, "delete" | "stop">;
   hydrateSandboxAttachments(
     messages: readonly ModelMessage[],
     ctx: ContextAccessor,
@@ -171,9 +180,84 @@ export interface StepLifecyclePort {
   }): Promise<void>;
 }
 
+export interface NativeCompactionPort {
+  defaultStrategy?(options?: {
+    readonly threshold?: number;
+  }): import("#shared/compaction-strategy.js").CompactionStrategy;
+  nativeFor(model: {
+    readonly provider: string;
+    readonly modelId: string;
+  }): NativeCompactionProfile | undefined;
+  prepareNative(
+    profile: ModelProfile,
+    request: {
+      readonly messages: readonly ModelMessage[];
+      readonly providerOptions: Record<string, JsonObject> | undefined;
+    },
+  ): {
+    readonly messages: ModelMessage[];
+    readonly providerOptions: Record<string, JsonObject> | undefined;
+  };
+  warnUnreadable(
+    profile: ModelProfile,
+    messages: readonly ModelMessage[],
+    model: { readonly provider: string; readonly modelId: string },
+  ): string | undefined;
+}
+
+export interface ModelErrorsPort {
+  describeGatewayFailure?(
+    signals: import("#execution/model-port/semantic-errors/index.js").ErrorSignals,
+    known: import("#execution/model-port/semantic-errors/index.js").SemanticErrorSummary | null,
+  ): {
+    readonly ambiguousGatewayBadRequest?: boolean;
+    readonly details?: JsonObject;
+    readonly gatewayTerminal?: boolean;
+    readonly maskedByok?: {
+      readonly message?: string;
+      readonly transient: boolean;
+    };
+    readonly rejection?: {
+      readonly message: string;
+      readonly name: string;
+    } | null;
+    readonly retryableGatewayType?: boolean;
+  };
+  extractWorkflowStreamWriteDetails?(error: unknown): JsonObject | null;
+}
+
+export interface GatewayModelPort {
+  attributionHeaders?(
+    profile: ModelProfile,
+    runtimeIdentity: import("#harness/types.js").KernelConfig["runtimeIdentity"],
+  ): Record<string, string> | undefined;
+  withTraceContext?(
+    model: LanguageModel,
+    profile: ModelProfile,
+    createTraceContextHeaders?: () => Record<string, string> | undefined,
+  ): LanguageModel;
+}
+
+export interface TaskPromotionInfo {
+  readonly handoff: JsonObject;
+  readonly onCancel?: () => Promise<void> | void;
+  readonly preview?: string;
+  readonly workflowId: string;
+}
+
 export interface CoreHost {
   readonly telemetry?: TelemetryHost;
   readonly attachments?: AttachmentStager;
+  readonly backgroundTasks?: BackgroundTasksPort;
+  readonly gateway?: GatewayModelPort;
+  readonly inspectTaskPromotion?: (value: unknown) => TaskPromotionInfo | undefined;
+  readonly modelErrors?: ModelErrorsPort;
+  readonly nativeCompaction?: NativeCompactionPort;
+  readonly normalizeProviderToolHistory?: (input: {
+    readonly messages: readonly ModelMessage[];
+    readonly providerExecutedOutcomeIds: ReadonlySet<string>;
+    readonly profile?: { readonly gateway: boolean; readonly provider: string };
+  }) => { readonly messages: ModelMessage[]; readonly outcomeEndsResponse: boolean };
   readonly webSearchProvider?: WebSearchProviderPort;
   readonly modelCredentials?: ModelCredentialsPort;
   readonly authorization?: AuthorizationPort;
@@ -187,6 +271,7 @@ type DefaultedPort = "attachments" | "webSearchProvider";
 export type ResolvedCoreHost = { readonly [K in DefaultedPort]-?: NonNullable<CoreHost[K]> } & {
   readonly telemetry: ResolvedTelemetryHost;
   readonly modelCredentials?: ModelCredentialsPort;
+  readonly nativeCompaction?: NativeCompactionPort;
 };
 
 export type ResolvedHostPorts = ResolvedCoreHost;
@@ -259,6 +344,7 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
     attachments: host.attachments ?? DEFAULT_CORE_HOST.attachments,
     modelCredentials: host.modelCredentials,
+    nativeCompaction: host.nativeCompaction,
     telemetry:
       host.telemetry === undefined
         ? DEFAULT_TELEMETRY

@@ -4,9 +4,12 @@ import {
 } from "#execution/tool-port/tool-call-input-errors.js";
 import type { ModelMessage, ToolSet, TypedToolCall, TypedToolResult } from "ai";
 
-import { isProgramTool, isWorkflowTool } from "#execution/tasks/tool-entry-point.js";
+import {
+  isProgramTool,
+  isWorkflowTool,
+  type HarnessToolDefinition,
+} from "#harness/execute-tool.js";
 import { historyCallNames } from "#harness/execute-call.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { InlineCallResults } from "#execution/tool-port/call-executor.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { isRunnableTool } from "#harness/tools.js";

@@ -8,7 +8,12 @@ import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { toolsLayer } from "#compiler/stack/tools.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
-import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
+import {
+  createTask,
+  defaultBackgroundTasksPort,
+  readTaskTable,
+  writeTaskTable,
+} from "#execution/core/background-tasks.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { anchorToTurn, createUserMessage } from "#harness/messages.js";
@@ -68,6 +73,7 @@ function setupHarnessTurn(
 
   const runtime: StepRuntime = {
     config: {
+      backgroundTasks: defaultBackgroundTasksPort,
       ctx,
       harness: core?.harness ?? EMPTY_STACK,
       resolveModel: async () => {

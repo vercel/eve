@@ -1,3 +1,4 @@
+import { coreHost } from "#context/core-host.js";
 import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
@@ -33,7 +34,7 @@ import {
   type ContinuationDriver,
   type ContinuationStartInput,
 } from "#execution/core/continuation-driver.js";
-import { isWorkflowTool } from "#execution/tasks/tool-entry-point.js";
+import { cancelPromotedTasks, isWorkflowTool } from "#harness/execute-tool.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
@@ -60,12 +61,7 @@ import { withModelCall } from "#context/model-call-scope.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toError } from "#shared/errors.js";
 import { resolveModelSchema } from "#tools/schema.js";
-import {
-  cancelPromotedTasks,
-  isTaskPromotion,
-  readTaskPromotionCancel,
-  type PromotedTaskCall,
-} from "#tools/task-handoff.js";
+import type { PromotedTaskCall } from "#harness/types.js";
 import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 import { snapshotValue } from "#shared/value-delta.js";
@@ -405,8 +401,9 @@ export async function runClearedToolCall(
         toolResults,
       };
     }
-    if (!failed && isTaskPromotion(output)) {
-      const onCancel = readTaskPromotionCancel(output);
+    const promotion = failed ? undefined : coreHost().inspectTaskPromotion?.(output);
+    if (promotion !== undefined) {
+      const { onCancel } = promotion;
       if (input.allowTaskPromotion !== true) {
         await Promise.resolve(onCancel?.()).catch(() => {});
         throw new Error(
@@ -423,12 +420,12 @@ export async function runClearedToolCall(
         promoted: {
           callId,
           clearance,
-          handoff: output.handoff,
+          handoff: promotion.handoff,
           input: args,
           ...(onCancel !== undefined && { onCancel }),
-          ...(output.preview !== undefined && { preview: output.preview }),
+          ...(promotion.preview !== undefined && { preview: promotion.preview }),
           toolName,
-          workflowId: output.workflowId,
+          workflowId: promotion.workflowId,
         },
         settled,
         toolResults,
@@ -498,8 +495,9 @@ export async function raceAbort<T>(
   const cancelLatePromotion = () => {
     void promise.then(
       (value) => {
-        if (isTaskPromotion(value)) {
-          void Promise.resolve(readTaskPromotionCancel(value)?.()).catch(() => {});
+        const cancel = coreHost().inspectTaskPromotion?.(value)?.onCancel;
+        if (cancel !== undefined) {
+          void Promise.resolve(cancel()).catch(() => {});
         }
       },
       () => {},
@@ -554,11 +552,12 @@ function modelFacingError(error: unknown): string {
 
 function withoutSignInSecrets(output: unknown): unknown {
   if (isAuthorizationSignal(output)) return modelFacingAuthorizationOutput(output);
-  if (isTaskPromotion(output)) {
+  const promotion = coreHost().inspectTaskPromotion?.(output);
+  if (promotion !== undefined) {
     return {
-      handoff: output.handoff,
-      ...(output.preview !== undefined && { preview: output.preview }),
-      workflowId: output.workflowId,
+      handoff: promotion.handoff,
+      ...(promotion.preview !== undefined && { preview: promotion.preview }),
+      workflowId: promotion.workflowId,
     };
   }
   return output;
@@ -838,26 +837,33 @@ export async function executeCalls(
     await cancelPromotedTasks(promoted);
     if (options.mode === "evaluate") throwIfTurnAborted(options.abortSignal);
   }
+  const asks: ApprovalAsk[] = [];
+  const clearances: Record<string, Clearance> = {};
+  const continuations: ToolContinuation[] = [];
+  const denied: CallResult[] = [];
+  const settled: CallResult[] = [];
+  const signIns: ToolSignIn[] = [];
+  const toolResults: TypedToolResult<ToolSet>[] = [];
+  const workflow: WorkflowCall[] = [];
+  for (const { ask, callId, outcome } of completed) {
+    if (ask !== undefined) asks.push(ask);
+    if (outcome.clearance !== undefined) clearances[callId] = outcome.clearance;
+    if (outcome.continuation !== undefined) continuations.push(outcome.continuation);
+    (outcome.denied === true ? denied : settled).push(...outcome.settled);
+    if (outcome.signIn !== undefined) signIns.push(outcome.signIn);
+    toolResults.push(...outcome.toolResults);
+    if (outcome.workflow !== undefined) workflow.push(outcome.workflow);
+  }
   return {
-    asks: completed.flatMap(({ ask }) => (ask === undefined ? [] : [ask])),
-    clearances: Object.fromEntries(
-      completed.flatMap(({ callId, outcome }) =>
-        outcome.clearance === undefined ? [] : [[callId, outcome.clearance]],
-      ),
-    ),
-    continuations: completed.flatMap(({ outcome }) =>
-      outcome.continuation === undefined ? [] : [outcome.continuation],
-    ),
-    denied: completed.flatMap(({ outcome }) => (outcome.denied === true ? outcome.settled : [])),
+    asks,
+    clearances,
+    continuations,
+    denied,
     promoted: aborted ? [] : promoted,
-    settled: completed.flatMap(({ outcome }) => (outcome.denied === true ? [] : outcome.settled)),
-    signIns: completed.flatMap(({ outcome }) =>
-      outcome.signIn === undefined ? [] : [outcome.signIn],
-    ),
-    toolResults: completed.flatMap(({ outcome }) => outcome.toolResults),
-    workflow: completed.flatMap(({ outcome }) =>
-      outcome.workflow === undefined ? [] : [outcome.workflow],
-    ),
+    settled,
+    signIns,
+    toolResults,
+    workflow,
   };
 }
 

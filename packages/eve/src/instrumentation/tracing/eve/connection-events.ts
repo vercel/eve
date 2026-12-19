@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { formatTraceparent } from "#protocol/traceparent.js";
 import {
   context,
