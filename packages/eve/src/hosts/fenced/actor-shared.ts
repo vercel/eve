@@ -7,7 +7,7 @@ import type { PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
-import { openRequests } from "#protocol/session-projection/reader.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
 import type { PendingContinuationDelivery } from "#shared/continuation.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -170,7 +170,7 @@ export function buildActorReport(
   nowMs: number,
   outcome?: ActorOutcome,
 ): ActorDeliverResult {
-  const openInteractionIds = openRequests(storedProjection(record.state).view).map(
+  const openInteractionIds = openInteractions(storedProjection(record.state).view).map(
     (request) => request.interactionId,
   );
   return {

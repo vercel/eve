@@ -1,12 +1,13 @@
 import type { SessionFrame } from "#dynamic/session-frame.js";
 import type {
   AgentReasoningDefinition,
+  AnthropicPromptCacheTtl,
   PublicAgentDynamicModelResult,
   PublicAgentStaticModelDefinition,
 } from "#shared/agent-definition.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
-import type { JsonObject } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 import {
@@ -51,12 +52,19 @@ export interface HarnessTool {
   readonly deferred: boolean;
 }
 
+export interface HarnessModelPromptCache {
+  readonly anthropic?: { readonly ttl?: AnthropicPromptCacheTtl };
+  readonly gateway?: boolean;
+  readonly experimentalCacheAwareWaits?: boolean;
+}
+
 export interface HarnessModelSnapshot {
   readonly id: string;
   readonly provider?: string;
   readonly contextWindowTokens?: number;
   readonly maxOutputTokens?: number;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly promptCache?: HarnessModelPromptCache;
 }
 
 export interface HarnessModelOptions {
@@ -173,11 +181,25 @@ export type Below<T> = () => Promise<T>;
 
 type Maybe<T> = T | Promise<T>;
 
+export interface HarnessAnnouncement {
+  readonly key: string;
+  readonly value: string;
+  readonly initial?: string;
+  readonly kind?: "context.instruction" | "context.state";
+  readonly metadata?: Readonly<Record<string, JsonValue>>;
+  render(previous: string | undefined): string | undefined;
+}
+
+export type HarnessAnnouncementInput =
+  | HarnessAnnouncement
+  | ((request: HarnessRequest) => HarnessAnnouncement | undefined);
+
 export interface HarnessRequestContext extends HarnessContext {
   readonly model: HarnessModelSnapshot;
   readonly purpose: "turn" | "compaction";
   readonly step: number;
   readonly attempt: number;
+  announce(announcement: HarnessAnnouncementInput): void;
 }
 
 export interface HarnessCallOverrides extends HarnessModelOptions {
