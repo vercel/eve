@@ -1956,6 +1956,33 @@ describe("createVercelSandbox", () => {
       expect(creates.at(0)).toMatchObject({ credentials: { npm: true } });
       expect(creates.at(-1)).toMatchObject({ credentials: {} });
     });
+
+    it("forwards credentials.aiGateway to template and sessions, not the template pointer", async () => {
+      const fake = createFakeVercelProvider();
+      const provider = createTestVercelSandbox({
+        createOptions: { credentials: { aiGateway: true } },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+
+      const prepared = await provider.prepare({ appRoot: "/tmp/test-app-root" });
+      await provider.openSession({
+        appRoot: "/tmp/test-app-root",
+        prepared,
+        sandboxName: "session-key",
+      });
+
+      const creates = fake.sandboxModule.Sandbox.create.mock.calls.map(([options]) => options);
+      expect(
+        creates.map((options) => ({
+          pointer: TEMPLATE_POINTER_NAME.test(options.name),
+          credentials: "credentials" in options ? options.credentials : undefined,
+        })),
+      ).toEqual([
+        { pointer: false, credentials: { aiGateway: true } },
+        { pointer: true, credentials: undefined },
+        { pointer: false, credentials: { aiGateway: true } },
+      ]);
+    });
   });
 
   it("forwards author source to template create as the base layer", async () => {

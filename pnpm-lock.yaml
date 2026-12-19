@@ -234,8 +234,8 @@ catalogs:
       specifier: 2.3.0
       version: 2.3.0
     '@vercel/sandbox':
-      specifier: 4.0.0
-      version: 4.0.0
+      specifier: 5.4.1
+      version: 5.4.1
     '@workflow/world-postgres':
       specifier: 5.8.1
       version: 5.8.1
@@ -632,7 +632,7 @@ importers:
         version: 3.0.0
       '@vercel/sandbox':
         specifier: 'catalog:'
-        version: 4.0.0
+        version: 5.4.1
       capable-kit:
         specifier: 0.0.1-alpha.8
         version: 0.0.1-alpha.8(@electric-sql/pglite@0.5.16)(@upstash/redis@1.41.1)(@vercel/blob@3.0.0)(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(ai@7.1.4(zod@4.6.7))(chokidar@5.0.0)(dotenv@17.4.2)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))(giget@3.3.1)(ioredis@5.11.1(supports-color@10.2.2))(jiti@2.7.0)(lru-cache@11.5.3)(rollup@4.68.2)(swr@2.5.1(@types/react@19.3.0)(react@19.3.1))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -2009,7 +2009,7 @@ importers:
         version: 0.11.1(@opentelemetry/api@1.9.1)
       '@vercel/sandbox':
         specifier: 'catalog:'
-        version: 4.0.0
+        version: 5.4.1
       '@vercel/schedules':
         specifier: 0.1.0
         version: 0.1.0
@@ -9790,6 +9790,14 @@ packages:
     resolution: {integrity: sha512-5tWaC9V+u4SHcSMKBz9FQb3Dhl/1A2lQ6QqHovu8uQeb8dTyjEevpJMANm/uQEn/usYB63fpdjWYjkJ8/bGtjA==}
     engines: {node: '>=14'}
 
+  '@vercel/detect-agent@2.0.0':
+    resolution: {integrity: sha512-ekW8fOwyeW9YUiShp8Cb7puriW36zqphNjSLaKgX1+tEG0zRHXu1qXDoyXZxiO4eoQuGtUFMXjANSxT7ZJAh/w==}
+    engines: {node: '>= 22'}
+
+  '@vercel/drives@1.2.10':
+    resolution: {integrity: sha512-pQ0vesOb1dLs2V+mPDXSrm1TYGeGJe6xwGlSjgYDwTPpAQPgkzAuuONx1RZC7Uqdt7hZBtaPtYWyEjJJo1nVag==}
+    engines: {node: '>=22.19.0'}
+
   '@vercel/firewall@1.2.6':
     resolution: {integrity: sha512-89ybsa2rnVNdw6RI3jGOVvqUJaBj6Umm4IagC1o3PKtr/MXxBKOLek+yyUgF0csA0O5W+dzcpdIhKxVXhgVVtA==}
     engines: {node: '>= 20'}
@@ -9866,10 +9874,6 @@ packages:
     resolution: {integrity: sha512-sPw1kIfQEA6/2dB+zlAJHnhhNBRJ8t/t4HfFvKO+g0EPBA7NbCKyGovuhgAV6Mnl865ka7HqCEguIy596czdAw==}
     engines: {node: '>= 20'}
 
-  '@vercel/oidc@4.0.0':
-    resolution: {integrity: sha512-ko6ATeRUlHZMB5hLFdC7+/Q1dI2f3NX3gZHxtpALdkxurwjD5HFHGWYF+4o+4SF0E47jg6KzcHknmRpHcKgJ5A==}
-    engines: {node: '>= 20'}
-
   '@vercel/oidc@4.0.9':
     resolution: {integrity: sha512-LBNEPlKHv3ZAhOX2Dcj1hrxdmqYrdzxukGltouKbyjU8IeJvAFSuOHn5X0ZWg0qG2huANcgrHAb03giWeUyubQ==}
     engines: {node: '>= 20'}
@@ -9877,6 +9881,10 @@ packages:
   '@vercel/oidc@5.1.0':
     resolution: {integrity: sha512-u7jSyOM33gBbBtkEqJ5zt3Nwgzb9g1tupcHiWCYO4D9UugJKS/H6y2xnZoeWJAS5kWMXy6cwOJlfi0bvTgwLtA==}
     engines: {node: '>= 20'}
+
+  '@vercel/oidc@6.0.3':
+    resolution: {integrity: sha512-fZ1vuZwhE7QKQgMJyyS4gb/cE8nWrQx1GdANKe6IoflYa0LwzC6PvUW2F3tWQkWMgKoEQ31ouZP6ZugBhKVsaA==}
+    engines: {node: '>= 22'}
 
   '@vercel/oidc@6.0.5':
     resolution: {integrity: sha512-frCQiD5rDju6uRC1ITbF7T3rqkyejazmN6CpEyGe9ezJk0mpVhZ6MV1LEdpp6v6WBvJq41JhzEdfqu8v5kPH1g==}
@@ -9943,8 +9951,8 @@ packages:
   '@vercel/sandbox@3.6.1':
     resolution: {integrity: sha512-U6dwyadp2SmW/M96W2Bb3UjIql6TOOYwu9McUIwob209pj0A3ks/wKrMv7lCE7INx50J5zOpqLhMOnFa+Yodlg==}
 
-  '@vercel/sandbox@4.0.0':
-    resolution: {integrity: sha512-wFYlkheUEofX47e5MWKQ80MumZ+tYmqLc+Ni3DT4mMRXiQdbyg1caH7hSr24CgnGVWmRO0QV8oQwi6Pgyt9CRQ==}
+  '@vercel/sandbox@5.4.1':
+    resolution: {integrity: sha512-5Oih4dHVam2WjCjB0HJtca5oJB1WK8YU6wZa9vPdKFlrDmGyYdcO8WDSw1SwPOaUXj45OOMIcTcZIrV8XuNVFQ==}
     engines: {node: '>=22.19.0'}
 
   '@vercel/schedules@0.1.0':
@@ -25867,6 +25875,20 @@ snapshots:
 
   '@vercel/detect-agent@1.2.7': {}
 
+  '@vercel/detect-agent@2.0.0': {}
+
+  '@vercel/drives@1.2.10':
+    dependencies:
+      '@vercel/cli-config': 0.6.1
+      '@vercel/detect-agent': 2.0.0
+      '@vercel/oidc': 6.0.5
+      '@workflow/serde': 4.1.0-beta.2
+      async-retry: 1.3.3
+      ms: 2.1.3
+      picocolors: 1.1.1
+      undici: 8.12.4
+      zod: 4.6.7
+
   '@vercel/firewall@1.2.6': {}
 
   '@vercel/functions@1.6.0': {}
@@ -26014,12 +26036,6 @@ snapshots:
       '@vercel/cli-exec': 1.0.1
       jose: 5.10.0
 
-  '@vercel/oidc@4.0.0':
-    dependencies:
-      '@vercel/cli-config': 0.3.1
-      '@vercel/cli-exec': 1.0.1
-      jose: 5.10.0
-
   '@vercel/oidc@4.0.9':
     dependencies:
       '@vercel/cli-config': 0.4.0
@@ -26030,6 +26046,11 @@ snapshots:
     dependencies:
       '@vercel/cli-config': 0.5.0
       '@vercel/cli-exec': 1.1.0
+
+  '@vercel/oidc@6.0.3':
+    dependencies:
+      '@vercel/cli-config': 0.6.1
+      '@vercel/cli-exec': 2.0.2
 
   '@vercel/oidc@6.0.5':
     dependencies:
@@ -26085,10 +26106,11 @@ snapshots:
       - bare-abort-controller
       - react-native-b4a
 
-  '@vercel/sandbox@4.0.0':
+  '@vercel/sandbox@5.4.1':
     dependencies:
-      '@vercel/detect-agent': 1.2.5
-      '@vercel/oidc': 4.0.0
+      '@vercel/detect-agent': 1.2.7
+      '@vercel/drives': 1.2.10
+      '@vercel/oidc': 6.0.3
       '@workflow/serde': 4.1.0-beta.2
       async-retry: 1.3.3
       jose: 6.2.3

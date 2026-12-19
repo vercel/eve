@@ -585,23 +585,32 @@ type Note = 'request from "./not-an-import"';`,
       readdir(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox"), { recursive: true }),
     ]);
     const upstreamDeclarations = upstreamEntries.filter((entry) => entry.endsWith(".d.ts")).sort();
-    const generatedStubNames = new Set(["_async-retry.d.ts", "_workflow-serde.d.ts"]);
+    const generatedStubNames = new Set([
+      "_async-retry.d.ts",
+      "_vercel-drives.d.ts",
+      "_workflow-serde.d.ts",
+    ]);
     const vendoredDeclarations = vendoredEntries
       .filter((entry) => entry.endsWith(".d.ts") && !generatedStubNames.has(entry))
       .sort();
 
     expect(vendoredDeclarations).toEqual(upstreamDeclarations);
 
-    const [upstreamIndex, vendoredIndex, vendoredSandbox, vendoredBaseClient] = await Promise.all([
-      readFile(join(VERCEL_SANDBOX_DIST_ROOT, "index.d.ts"), "utf8"),
-      readFile(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox/index.d.ts"), "utf8"),
-      readFile(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox/sandbox.d.ts"), "utf8"),
-      readFile(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox/api-client/base-client.d.ts"), "utf8"),
-    ]);
+    const [upstreamIndex, vendoredIndex, vendoredSandbox, vendoredBaseClient, vendoredWithRetry] =
+      await Promise.all([
+        readFile(join(VERCEL_SANDBOX_DIST_ROOT, "index.d.ts"), "utf8"),
+        readFile(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox/index.d.ts"), "utf8"),
+        readFile(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox/sandbox.d.ts"), "utf8"),
+        readFile(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox/api-client/base-client.d.ts"), "utf8"),
+        readFile(join(COMPILED_VENDOR_ROOT, "@vercel/sandbox/api-client/with-retry.d.ts"), "utf8"),
+      ]);
 
-    expect(vendoredIndex).toBe(upstreamIndex);
+    expect(vendoredIndex).toBe(
+      upstreamIndex.replaceAll('from "@vercel/drives"', 'from "./_vercel-drives.js"'),
+    );
+    expect(vendoredSandbox).toContain('from "./_vercel-drives.js"');
     expect(vendoredSandbox).toContain('from "./_workflow-serde.js"');
-    expect(vendoredBaseClient).toContain('from "../_async-retry.js"');
+    expect(vendoredWithRetry).toContain('from "../_async-retry.js"');
     expect(vendoredBaseClient).toContain('import "#compiled/zod/index.js"');
     expect(vendoredEntries.filter((entry) => entry.endsWith(".js"))).toEqual(["index.js"]);
   });

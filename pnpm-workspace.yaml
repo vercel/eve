@@ -69,7 +69,7 @@ catalog:
   "@types/react-dom": "19.3.0"
   "@vercel/connect": "2.9.2"
   "@vercel/otel": "2.3.0"
-  "@vercel/sandbox": "4.0.0"
+  "@vercel/sandbox": "5.4.1"
   "@workflow/world-postgres": "5.8.1"
   ai: "^7.1.4"
   better-auth: "1.7.21"
