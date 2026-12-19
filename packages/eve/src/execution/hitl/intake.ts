@@ -36,7 +36,6 @@ import {
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
 import { SignInCompletedKey } from "#harness/authorization.js";
-import { cancelPromotedTasks } from "#harness/execute-tool.js";
 import type { LimitAsk } from "#harness/hitl/budget-request.js";
 import {
   admitAnswers,
@@ -368,8 +367,6 @@ async function runApproved(
       groups.map(async ({ approvals, parked, tools }) => ({
         ...(await runApprovedCalls({
           abortSignal: runtime.config.abortSignal,
-          allowTaskPromotion:
-            parked.owner === undefined && runtime.hostPorts.host.backgroundTasks !== undefined,
           approvalMemory: approvalMemory(store.view()),
           approvals,
           beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
@@ -395,35 +392,23 @@ async function runApproved(
     runtime.ctx.delete(SignInCompletedKey);
   }
   const fulfilled = ran.flatMap((g) => (g.status === "fulfilled" ? [g.value] : []));
-  const allPromoted = fulfilled.flatMap((r) => r.promotedTasks);
   const rejected = ran.find((g) => g.status === "rejected");
-  if (rejected?.status === "rejected") {
-    await cancelPromotedTasks(allPromoted);
-    throw rejected.reason;
-  }
-  const aborted = runtime.config.abortSignal?.aborted === true;
-  if (aborted) await cancelPromotedTasks(allPromoted);
+  if (rejected?.status === "rejected") throw rejected.reason;
   const tasks: RuntimeWorkflowTaskRequest[] = [];
-  try {
-    for (const run of fulfilled) {
-      tasks.push(
-        ...dispatchBackgroundCalls(runtime, store, {
-          calls: run.workflow.map(({ callId: toolCallId, input, toolName }) => ({
-            input,
-            toolCallId,
-            toolName,
-          })),
-          clearances: run.clearances,
-          owner: run.parked.owner,
-          promoted: aborted ? [] : run.promotedTasks,
-          tools: run.tools,
-          turnId: run.parked.key.turnId,
-        }),
-      );
-    }
-  } catch (error) {
-    if (!aborted) await cancelPromotedTasks(allPromoted);
-    throw error;
+  for (const run of fulfilled) {
+    tasks.push(
+      ...dispatchBackgroundCalls(runtime, store, {
+        calls: run.workflow.map(({ callId: toolCallId, input, toolName }) => ({
+          input,
+          toolCallId,
+          toolName,
+        })),
+        clearances: run.clearances,
+        owner: run.parked.owner,
+        tools: run.tools,
+        turnId: run.parked.key.turnId,
+      }),
+    );
   }
   const continuations = fulfilled.flatMap((r) => r.continuations);
   const asks = fulfilled.flatMap((r) => r.approvals);

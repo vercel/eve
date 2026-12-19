@@ -37,6 +37,7 @@ export async function resumeKey(
 ): Promise<string | undefined> {
   try {
     const hook = await getHookByToken(subscriptionKeyHookToken(source, key));
+    if (hook === undefined) return undefined;
     await resumeHook(hook, typeof message === "function" ? await message() : message);
     return hook.runId;
   } catch (error) {

@@ -105,7 +105,12 @@ export function enforceDurableContinuationStepLimit(
   ctx: AlsContext,
   reentries: number,
 ): string | undefined {
-  const limit = ctx.has(maxStepsLimitKey) ? ctx.require(maxStepsLimitKey) : 50;
+  const storedLimit = maxStepsState.get()?.limit;
+  const limit = ctx.has(maxStepsLimitKey)
+    ? ctx.require(maxStepsLimitKey)
+    : typeof storedLimit === "number"
+      ? storedLimit
+      : 50;
   if (reentries > limit) {
     return `Durable tool exceeded the ${limit}-step limit.`;
   }

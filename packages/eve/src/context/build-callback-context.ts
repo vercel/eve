@@ -10,6 +10,7 @@ import { type AlsContext, loadContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
+import { LiveStepScopeKey } from "#execution/core/step-session.js";
 
 export function buildCallbackContext(
   ctx: Pick<AlsContext, "get" | "require"> = loadContext(),
@@ -87,4 +88,32 @@ export function sandboxOf(
         : wrapSandboxFallback(sandbox, deleteSandbox, stop);
     });
   }) as SessionContext["getSandbox"];
+}
+
+export function boundSandboxOf(
+  ctx: Pick<ContextReader, "get"> | undefined,
+  signal: AbortSignal,
+): SessionContext["getSandbox"] | undefined {
+  if (!ctx?.get(SessionKey)) return undefined;
+  const base = sandboxOf(ctx);
+  const bind = hostOf(ctx).host?.sandbox?.bindSandboxAbortSignal;
+  return (async (env?: Parameters<SessionContext["getSandbox"]>[0]) => {
+    const s = await (env === undefined ? base() : base(env));
+    return bind ? bind(s, signal) : s;
+  }) as SessionContext["getSandbox"];
+}
+
+export function boundSessionsOf(
+  ctx: AlsContext | undefined,
+  callId: string,
+  extra?: {
+    readonly runtime?: import("#execution/core/step-session.js").StepRuntime;
+    readonly store?: import("#execution/core/step-session.js").SessionStore;
+  },
+): import("#execution/core/sessions-port.js").ChildSessionsPort | undefined {
+  const scope = ctx?.get(LiveStepScopeKey);
+  const runtime = extra?.runtime ?? scope?.runtime;
+  const store = extra?.store ?? scope?.store;
+  const port = runtime?.hostPorts?.host?.sessions ?? (ctx ? hostOf(ctx).host?.sessions : undefined);
+  return port?.createPort({ callId, ctx, ...(runtime && { runtime }), ...(store && { store }) });
 }

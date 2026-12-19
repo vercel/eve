@@ -8,7 +8,6 @@ import { SessionKey } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { requestAuthorization } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { suspendedSteps } from "#harness/session-machine/view.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
@@ -20,7 +19,6 @@ import { filterEventsByType } from "#testing/events.js";
 import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { textStreamResult, type EdgeStreamResult } from "#testing/scripted-model.js";
 import { eachEvent } from "#testing/session-machine.js";
-import { promoteToTask } from "#tools/task-handoff.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -231,7 +229,7 @@ describe("eager inline tool execution (real AI SDK)", () => {
     expect(toolResultOrder(firstStep.session.history)).toEqual(["call_1", "call_2", "call_3"]);
   });
 
-  it("runs promotesToTask tools eagerly while deferring endsTurn tools and preserving result order", async () => {
+  it("runs normal inline tools eagerly while deferring endsTurn tools and preserving result order", async () => {
     const stream = controlledStream();
     const normalDone = gate();
     const promotableDone = gate();
@@ -258,14 +256,10 @@ describe("eager inline tool execution (real AI SDK)", () => {
           },
           { endsTurn: true },
         ),
-        toolDef(
-          "promotable_tool",
-          async () => {
-            timeline.push("exec:promotable");
-            return "promoted-ok";
-          },
-          { promotesToTask: true },
-        ),
+        toolDef("promotable_tool", async () => {
+          timeline.push("exec:promotable");
+          return "promoted-ok";
+        }),
       ]),
     });
 
@@ -736,99 +730,6 @@ describe("eager inline tool execution (real AI SDK)", () => {
     expect(slowAborted).toBe(true);
   });
 
-  it("cancels an eagerly promoted task on mid-stream error, notes the cancellation, and retries", async () => {
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const stream = controlledStream();
-    const promotedReady = gate();
-    const onCancel = vi.fn();
-    let sawPromotable = false;
-    const doStream = vi
-      .fn<MockLanguageModelV4["doStream"]>()
-      .mockResolvedValueOnce(stream.result)
-      .mockResolvedValueOnce(textStreamResult("Task was cancelled; continuing."));
-
-    const { runStep } = makeKernel({
-      doStream,
-      tools: new Map([
-        toolDef(
-          "dynamic_job",
-          async (_args, options) => {
-            sawPromotable = options.allowTaskPromotion === true;
-            promotedReady.open();
-            return promoteToTask({
-              handoff: { job: "work" },
-              onCancel,
-              workflowId: "workflow//test//job",
-            });
-          },
-          { promotesToTask: true },
-        ),
-      ]),
-    });
-
-    const stepPromise = runStep(session("eager-promote-cancel"), { message: "Run dynamic job." });
-    stream.start();
-    stream.call("call_job", "dynamic_job");
-    await promotedReady.wait;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    stream.fail();
-
-    const step = await stepPromise;
-    expect(sawPromotable).toBe(true);
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(step.outcome).toEqual({
-      kind: "settled",
-      turn: { output: "Task was cancelled; continuing." },
-    });
-    expect(doStream).toHaveBeenCalledTimes(2);
-    const retryPrompt = JSON.stringify(doStream.mock.calls[1]?.[0]?.prompt ?? []);
-    expect(retryPrompt).toContain("dynamic_job");
-    expect(retryPrompt).toContain("This call failed before the step running it was interrupted.");
-  });
-
-  it("hands off a promotesToTask tool that promotes eagerly during normal stream completion", async () => {
-    const stream = controlledStream();
-    const promotedReady = gate();
-    const onCancel = vi.fn();
-
-    const { runStep } = makeKernel({
-      doStream: async () => stream.result,
-      tools: new Map([
-        toolDef(
-          "bash",
-          async () => {
-            promotedReady.open();
-            return promoteToTask({
-              handoff: { directory: "/tmp/job", pid: 42 },
-              onCancel,
-              preview: "Running tests...",
-              workflowId: "workflow//test//bash-job",
-            });
-          },
-          { promotesToTask: true },
-        ),
-      ]),
-    });
-
-    const stepPromise = runStep(session("eager-promote-handoff"), { message: "Run tests." });
-    stream.start();
-    stream.call("call_bash", "bash");
-    await promotedReady.wait;
-    stream.finish("tool-calls");
-
-    const step = await stepPromise;
-    expect(onCancel).not.toHaveBeenCalled();
-    expect(step.outcome.kind).toBe("waiting");
-    expect(suspendedSteps(step.session.state)[0]?.tasks).toEqual([
-      expect.objectContaining({
-        callId: "call_bash",
-        toolName: "bash",
-        workflowId: "workflow//test//bash-job",
-      }),
-    ]);
-  });
-
   it("keeps started eager results and skips non-eager or truncated calls on early length finish", async () => {
     const stream = controlledStream();
     const eagerSettled = gate();
@@ -946,11 +847,9 @@ describe("eager inline tool execution (real AI SDK)", () => {
     expect(toolResultOrder(step.session.history)).toEqual(["call_1"]);
   });
 
-  it("orders eager tool usage.recorded after call.requested and settles cancelled promoted tasks on early length finish", async () => {
+  it("orders eager tool usage.recorded after call.requested on early length finish", async () => {
     const stream = controlledStream();
     const usageDone = gate();
-    const promotedDone = gate();
-    let cancelCalls = 0;
 
     const { events, runStep } = makeKernel({
       doStream: vi.fn<MockLanguageModelV4["doStream"]>().mockResolvedValueOnce(stream.result),
@@ -960,46 +859,23 @@ describe("eager inline tool execution (real AI SDK)", () => {
           usageDone.open();
           return "ok";
         }),
-        toolDef("promotable_tool", async () => {
-          promotedDone.open();
-          return promoteToTask({
-            handoff: { job: "work" },
-            onCancel: async () => {
-              cancelCalls += 1;
-            },
-            workflowId: "workflow//test//job",
-          });
-        }),
       ]),
     });
 
     const stepPromise = runStep(session("eager-usage-and-length-promote"), {
-      message: "Run both.",
+      message: "Run metered.",
     });
     stream.start();
     stream.call("call_metered", "metered_tool");
-    stream.call("call_promoted", "promotable_tool");
-    await Promise.all([usageDone.wait, promotedDone.wait]);
+    await usageDone.wait;
     stream.finish("length");
 
-    const step = await stepPromise;
-    expect(cancelCalls).toBe(1);
+    await stepPromise;
     const reqIdx = events.findIndex(
       (event) => event.type === "call.requested" && event.data.callId === "call_metered",
     );
     expect(reqIdx).toBeGreaterThanOrEqual(0);
     expect(events.findIndex((event) => event.type === "usage.recorded")).toBeGreaterThan(reqIdx);
-    const promotedPart = step.session.history
-      .filter((message) => message.role === "tool")
-      .flatMap((message) => message.content)
-      .find((part) => part.type === "tool-result" && part.toolCallId === "call_promoted");
-    expect(promotedPart).toMatchObject({
-      output: {
-        type: "error-text",
-        value: "The background task was cancelled because the model response ended early.",
-      },
-      toolCallId: "call_promoted",
-    });
   });
 
   it("blocks custom call-layer below() retries after an eager authorization pause even without text", async () => {

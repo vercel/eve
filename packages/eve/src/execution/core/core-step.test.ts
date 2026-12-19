@@ -13,8 +13,8 @@ import {
 } from "#execution/core/core-step.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import {
-  defineBuiltinDurableTool,
-  withStackDurableContinuation,
+  defineResumableTool,
+  withStackResumableContinuation,
 } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
@@ -32,14 +32,15 @@ describe("runCoreStep", () => {
     readonly onResume?: () => void;
     readonly toModelOutput?: (output: unknown) => { readonly type: "text"; readonly value: string };
   }) =>
-    defineBuiltinDurableTool<{ readonly ms: number }>({
+    defineResumableTool<{ readonly ms: number }, { readonly ms: number }>({
       description: "Pause for ms.",
       inputSchema: z.object({ ms: z.number() }),
-      run: async ({ ms }, ctx) => {
-        await ctx.sleep(ms);
+      onSteer: "keep",
+      resume: ({ ms }) => {
         options?.onResume?.();
-        return { waitedMs: ms };
+        return { done: { waitedMs: ms } };
       },
+      start: ({ ms }, ctx) => ({ state: { ms }, wait: { wakeAt: ctx.now() + ms } }),
       ...(options?.toModelOutput !== undefined && { toModelOutput: options.toModelOutput }),
     });
 
@@ -287,7 +288,7 @@ describe("runCoreStep", () => {
       },
       { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
-    const continuations = withStackDurableContinuation(undefined, harness, () => clock);
+    const continuations = withStackResumableContinuation(undefined, harness, () => clock);
 
     const started = await runCoreStep({
       continuations,
@@ -554,7 +555,7 @@ describe("runCoreStep", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "check child lifecycle"},
+          input: { prompt: "check child lifecycle" },
           name: "worker",
         },
       },

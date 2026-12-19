@@ -1,23 +1,27 @@
 import { programAgentCallWorkflowReference } from "#execution/code-mode/agent-call-reference.js";
 import { callProgramAgent } from "#execution/code-mode/agent-call.js";
-import { bashJobTaskWorkflowReference } from "#sandbox/runtime/bash-job-reference.js";
-import { runBashJobTask } from "#hosts/workflow/sandbox/bash-job-workflow.js";
+import { executeAskQuestionTool } from "#hosts/workflow/tools/resumable-builtins.js";
 import {
   runWorkflowProgram,
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
 } from "#hosts/workflow/dynamic-workflow/tool.js";
-import { agentToolServeWorkflowReference } from "#runtime/subagents/workflow-reference.js";
+import { runResumableToolWorkflow } from "#hosts/workflow/resumable-runner.js";
 import { serveAgentTool } from "#hosts/workflow/subagents/workflow.js";
-import { askQuestionBody } from "#tools/provided/ask-question-body.js";
-import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-question-workflow.js";
+import { agentToolServeWorkflowReference } from "#runtime/subagents/workflow-reference.js";
+import { ASK_QUESTION_SPEC } from "#tools/core-default-tools.js";
 import { workflowBodyOf, type WorkflowBody } from "#tools/workflow-body.js";
 
 export const FRAMEWORK_WORKFLOW_BODIES: readonly WorkflowBody[] = [
   { body: serveAgentTool, workflowId: agentToolServeWorkflowReference.workflowId },
   { body: callProgramAgent, workflowId: programAgentCallWorkflowReference.workflowId },
-  { body: runBashJobTask, workflowId: bashJobTaskWorkflowReference.workflowId },
-  workflowBodyOf(executeAskQuestionTool, askQuestionBody),
+  workflowBodyOf(
+    executeAskQuestionTool,
+    async (input, ctx) =>
+      (await runResumableToolWorkflow(ASK_QUESTION_SPEC, input, ctx)) as Awaited<
+        ReturnType<typeof executeAskQuestionTool>
+      >,
+  ),
   workflowBodyOf(runWorkflowProgramTask, runWorkflowProgram),
   workflowBodyOf(runWorkflowProgramExecute, runWorkflowProgram),
 ].filter((body) => body !== undefined);

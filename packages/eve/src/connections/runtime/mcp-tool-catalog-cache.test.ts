@@ -89,7 +89,7 @@ function makeContext(
     ctx.setVirtualContext(SessionAgentKey, options.agent ?? DEFAULT_AGENT);
   }
   if (options.revision !== undefined) {
-    ctx.set(DefinitionsStateKey, { latest: {}, revision: options.revision, slots: {} });
+    ctx.set(DefinitionsStateKey, { latest: {}, revision: options.revision });
   }
   if (options.steeredBy === true) {
     ctx.set(SteeredByKey, [

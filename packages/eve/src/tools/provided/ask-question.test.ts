@@ -4,8 +4,9 @@ import {
   ASK_QUESTION_INPUT_SCHEMA,
   ASK_QUESTION_TOOL_DESCRIPTION,
   askQuestion,
+  toAskQuestionOutput,
+  toAskQuestionRequest,
 } from "#tools/provided/ask-question.js";
-import { toAskQuestionOutput, toAskQuestionRequest } from "#tools/provided/ask-question-body.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 function accepts(value: unknown): boolean {

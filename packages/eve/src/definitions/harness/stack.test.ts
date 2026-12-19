@@ -21,7 +21,7 @@ import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools
 import {
   buildCoreStepCatalog,
   DefinitionFailedError,
-  evaluateStepValues,
+  resolveStep,
   harnessStepDraft,
   hasStage,
   runCallStage,
@@ -413,7 +413,7 @@ describe("defineHarness and stack composition", () => {
       session: { rootSessionId: "s-dag" },
     };
 
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
 
     expect(order).toEqual(["model", "tools:openai/gpt-5.4-mini", "instructions", "turnContext"]);
     expect(observed).toEqual({
@@ -1089,7 +1089,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       session: { rootSessionId: "s-model-cache" },
     };
 
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
     const chosen = await stepModel(step);
     expect(chosen?.reference.id).toBe("openai/gpt-5.4-mini");
   });

@@ -411,7 +411,7 @@ async function executeHarnessCalls(
     ),
   );
 
-  const { asks, clearances, continuations, denied, promoted, settled, signIns, workflow } =
+  const { asks, clearances, continuations, denied, settled, signIns, workflow } =
     await executeCalls(executableCalls, {
       abortSignal: options.abortSignal,
       approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store).approvalMemory,
@@ -449,7 +449,7 @@ async function executeHarnessCalls(
     endsTurnTools(catalog, true),
   );
 
-  if (asks.length || workflow.length || continuations.length || promoted.length || signIns.length) {
+  if (asks.length || workflow.length || continuations.length || signIns.length) {
     return await parkOrDispatchBatch(
       runtime,
       store,
@@ -463,7 +463,6 @@ async function executeHarnessCalls(
         asks,
         clearances,
         continuations,
-        promoted,
         signIns,
         workflowCalls: workflow.map(({ callId: toolCallId, input, toolName }) => ({
           input,

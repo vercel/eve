@@ -1,4 +1,8 @@
-import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
+import {
+  providedWorkflowTools,
+  toAskQuestionOutput,
+  toAskQuestionRequest,
+} from "#hosts/runtime/provided-workflow-tools.js";
 import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
 import { toInterruptibleModelOutput, type InterruptedOutput } from "#tools/provided/interrupted.js";
 import {
@@ -10,7 +14,7 @@ import {
 } from "#tools/schema.js";
 import { frameworkTool, interactionOnly } from "./framework-tool.js";
 
-export { ASK_QUESTION_TOOL_DESCRIPTION };
+export { ASK_QUESTION_TOOL_DESCRIPTION, toAskQuestionOutput, toAskQuestionRequest };
 
 /**
  * Input to the `ask_question` tool: the question and, for a decision, the options to choose from.
@@ -53,7 +57,7 @@ const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>(
  * export default askQuestion;
  * ```
  *
- * Each call runs as a durable workflow that asks through `ctx.ask()`, so the
+ * Each call runs as a resumable tool that asks through `ctx.ask()`, so the
  * turn waits for the answer without holding an application runtime open. A new
  * message that does not answer the question withdraws it.
  */

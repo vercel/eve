@@ -501,10 +501,14 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
     ["execution/tool.ts", 'const snippet = `"use step";`;', false],
     ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
     ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
-    ["execution/session/task-steps.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
     [
       "execution/session/task-steps.ts",
-      'import "#hosts/workflow/tasks/steps.js"; import("../../hosts/workflow/tasks/steps.js");',
+      'import("../../hosts/workflow/tools/task-runs.js");',
+      false,
+    ],
+    [
+      "execution/session/task-steps.ts",
+      'import "#hosts/workflow/tools/task-runs.js"; import("../../hosts/workflow/tools/task-runs.js");',
       true,
     ],
     ["execution/session/task-steps.ts", "export {};", true],

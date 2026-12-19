@@ -12,7 +12,11 @@ import {
   toolModelOutputContext,
 } from "#execution/tool-port/tool-model-output.js";
 import { authoredToolOutputs } from "#execution/tool-port/tool-call-io.js";
-import { startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
+import {
+  isDetachingResumable,
+  startsTasks,
+  type HarnessToolDefinition,
+} from "#harness/execute-tool.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
@@ -150,7 +154,7 @@ async function projectToolResultOutput(
   if (
     result.isError === true ||
     definition?.toModelOutput === undefined ||
-    startsTasks(definition)
+    (startsTasks(definition) && !isDetachingResumable(definition))
   ) {
     return toToolResultOutput(result);
   }

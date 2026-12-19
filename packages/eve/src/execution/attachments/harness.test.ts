@@ -31,7 +31,7 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { matchSignIns } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { defineInternalHarness, sandboxAttachmentsHarness } from "#public/internal/index.js";
 import { toolOutput, toolOutputPart } from "#public/tools/index.js";
@@ -447,10 +447,11 @@ describe("defineInternalHarness and two-clock attachments", () => {
       },
     });
 
-    const durableTool = defineBuiltinDurableTool({
+    const durableTool = defineResumableTool({
       description: "Durable report.",
       inputSchema: z.object({}),
-      run: async (_input, ctx) => await ctx.step("build", async () => "TOP_SECRET durable report"),
+      resume: () => ({ done: "TOP_SECRET durable report" }),
+      start: () => ({ done: "TOP_SECRET durable report" }),
     });
 
     const session = coreTestSession({

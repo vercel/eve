@@ -109,7 +109,6 @@
     "packages/eve/src/hosts/local/workflow-shim.ts": 3,
     "packages/eve/src/hosts/workflow/runtime/builtins.ts": 1,
     "packages/eve/src/hosts/workflow/runtime/workflow-runtime.ts": 1,
-    "packages/eve/src/hosts/workflow/sandbox/bash-job-steps.ts": 1,
     "packages/eve/src/hosts/workflow/tools/step-execution.ts": 1,
     "packages/eve/src/hosts/world/world-subagents.ts": 2,
     "packages/eve/src/instrumentation/decide.ts": 1,

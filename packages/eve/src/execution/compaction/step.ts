@@ -16,7 +16,7 @@ import {
   modelSnapshotOf,
   once,
   runOnion,
-  stepDraft,
+  resolveStep,
   takeBlockingFailure,
 } from "#definitions/harness/stack.js";
 import {
@@ -483,7 +483,7 @@ export async function decideHistory(
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
     if (initialSnapshot !== undefined) return initialSnapshot;
-    const draft = await stepDraft(stepSourceOf(runtime, store));
+    const { draft } = await resolveStep(stepSourceOf(runtime, store));
     return {
       instructions: partsOf(await draft.system()),
       tools: toPublicTools(await draft.tools(), store.session().rootSessionId !== undefined),

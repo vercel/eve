@@ -715,7 +715,7 @@ describe("WorkflowBundleBuilder", () => {
   });
 
   it.each([
-    ["sleep tool", "src/hosts/workflow/tools/provided/sleep-workflow.ts", "executeSleepTool"],
+    ["sleep tool", "src/hosts/workflow/tools/resumable-builtins.ts", "executeSleepTool"],
     ["session owner", "src/hosts/workflow/session/entry.ts", "nextTurnDelivery"],
     ["workflow tool owner", "src/hosts/workflow/tools/workflow.ts", "workflowToolRunWorkflow"],
     ["subscription owner", "src/hosts/workflow/subscriptions/workflow.ts", "subscriptionWorkflow"],
@@ -965,7 +965,7 @@ describe("WorkflowBundleBuilder", () => {
     expect((await stat(mappedEntryPath)).mtimeMs).not.toBe(mtimeMs);
 
     await editInstalledEve(
-      "hosts/workflow/tools/provided/sleep-workflow.js",
+      "hosts/workflow/tools/resumable-builtins.js",
       `globalThis.eveDriverProbe = "patched in place";`,
     );
     const patched = await build(true);
