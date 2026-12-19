@@ -4,7 +4,11 @@ import type { CredentialedModel } from "#context/core-host.js";
 import { AuthKey } from "#context/keys.js";
 import { runCallStage, type ModelChoice } from "#definitions/harness/stack.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import {
+  foldCompactionSummaryMessages,
+  fromAiSdkMessages,
+  toAiSdkMessages,
+} from "#execution/model-port/message-codec.js";
 import {
   applyLastToolCacheBreakpoint,
   modelIdentity,
@@ -260,7 +264,7 @@ export async function createDirectModelCaller(
               !activeIsNative && typeof shaped.maxOutputTokens === "number"
                 ? shaped.maxOutputTokens
                 : undefined,
-            messages,
+            messages: foldCompactionSummaryMessages(messages),
             model: withGatewayTraceContext(
               active.model,
               active.profile,
