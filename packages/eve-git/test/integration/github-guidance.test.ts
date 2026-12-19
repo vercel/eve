@@ -159,3 +159,127 @@ test("an app-installation gh command asks the caller when another person steers 
   assert.ok(caller && "approval" in caller);
   assert.equal((caller.approval as (ctx: never) => unknown)(steered as never), "not-applicable");
 });
+
+test("validates non-Connect token sources, command delivery, broker exclusivity, and enterprise host", async () => {
+  const authorization = {
+    principalType: "user" as const,
+    getToken: async () => ({ token: "u" }),
+  };
+  const getToken = async () => "app-token";
+  const broker = async () => {};
+
+  assert.throws(
+    () =>
+      extension({
+        github: {
+          authorize: () => true,
+          broker,
+          connector: "github/bot",
+          getToken,
+          principalType: "app",
+        },
+      } as never),
+    /exactly one of `connector` and `getToken`/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        github: { authorize: () => true, broker, principalType: "app" },
+      } as never),
+    /exactly one of `connector` and `getToken`/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        github: {
+          authorize: () => true,
+          broker,
+          connector: "github/bot",
+          authorization,
+          principalType: "user",
+        },
+      } as never),
+    /exactly one of `connector` and `authorization`/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        github: { authorize: () => true, broker, principalType: "user" },
+      } as never),
+    /exactly one of `connector` and `authorization`/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        github: { authorize: () => true, getToken, principalType: "app" },
+      } as never),
+    /github\.broker is required unless delivery is "command"/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        github: {
+          authorize: () => true,
+          broker,
+          delivery: "command",
+          getToken,
+          principalType: "app",
+        },
+      } as never),
+    /github\.broker cannot be set when delivery is "command"/u,
+  );
+  assert.throws(
+    () =>
+      extension({
+        github: {
+          authorize: () => true,
+          delivery: "command",
+          getToken,
+          host: "https://github.acme.internal",
+          principalType: "app",
+        },
+      } as never),
+    /Invalid GitHub host/u,
+  );
+
+  extension({
+    github: {
+      authorize: () => true,
+      delivery: "command",
+      getToken,
+      host: "github.acme.internal",
+      principalType: "app",
+    },
+  });
+  const { content, tool } = await resolve();
+  assert.ok(tool && "description" in tool && typeof tool.description === "string");
+  assert.match(content, /github\.acme\.internal/u);
+  assert.match(content, /configured credential provider/u);
+  assert.match(content, /never persisted to disk/u);
+  assert.doesNotMatch(content, /placeholder `GH_TOKEN`/u);
+  assert.match(tool.description, /github\.acme\.internal/u);
+  assert.match(tool.description, /never written to disk/u);
+
+  const prewarmProviders: unknown[] = [];
+  extension({
+    github: {
+      authorization,
+      authorize: () => true,
+      delivery: "command",
+      principalType: "user",
+    },
+  });
+  const { tool: customUserTool } = await resolve();
+  assert.ok(customUserTool);
+  const prewarm = Reflect.get(customUserTool, Symbol.for("eve.tool-prewarm")) as
+    | ((ctx: unknown) => Promise<void>)
+    | undefined;
+  assert.ok(prewarm);
+  await prewarm({
+    getSandbox: async () => {},
+    getToken: async (provider: unknown) => {
+      prewarmProviders.push(provider);
+    },
+  });
+  assert.deepEqual(prewarmProviders, [authorization]);
+});

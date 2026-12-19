@@ -213,3 +213,39 @@ test("resolves branch and default base in one GraphQL call and keeps shallow clo
   assert.equal(await git(shallowWork, "rev-parse", "--is-shallow-repository"), "true");
   assert.equal(await git(shallowWork, "tag", "-l"), "");
 });
+
+test("gh-signed-commit targets enterprise REST and GraphQL URLs with GH_ENTERPRISE_TOKEN", async () => {
+  await writeFile(join(work, "file.txt"), "enterprise edit\n");
+  await git(work, "add", "file.txt");
+  const expectedTree = await git(work, "write-tree");
+
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [script, "--repo", "owner/repo", "--branch", "feature", "-m", "enterprise commit"],
+    {
+      cwd: work,
+      env: {
+        ...ENV,
+        GH_HOST: "github.acme.internal",
+        GH_ENTERPRISE_TOKEN: "ghes-token",
+        EVE_GITHUB_API_URL: "https://github.acme.internal/api/v3",
+        GITHUB_GRAPHQL_URL: "https://api.github.com/graphql",
+        NODE_OPTIONS: `--require=${preload}`,
+        FAKE_REMOTE: remote,
+        FAKE_LOG: log,
+      },
+    },
+  );
+
+  const requests = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { method: string; pathname: string });
+  assert.deepEqual(
+    requests.map((entry) => `${entry.method} ${entry.pathname}`),
+    ["POST /api/graphql", "POST /api/v3/repos/owner/repo/git/refs", "POST /api/graphql"],
+  );
+  assert.equal(await git(remote, "rev-parse", "feature^{tree}"), expectedTree);
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});

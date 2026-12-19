@@ -12,14 +12,30 @@ import {
   readSandboxFileWithinLimit,
   type GitHubCoAuthor,
 } from "./attribution.ts";
+import { connectUserAuthorization } from "./connect-user-auth.ts";
+import {
+  gitHubAppTokenProvider,
+  type GitHubAppTokenProviderOptions,
+  type GitHubAppTokenRequest,
+  type GitHubAppTokenResolver,
+} from "./github-app-auth.ts";
+import { resolveGitHubEndpoints, type GitHubEndpoints } from "./github-hosts.ts";
+import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
 import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSessionGitHubLease, type LeaseRules } from "./session-lease-group.ts";
-import { connectUserAuthorization } from "./connect-user-auth.ts";
-import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
 import { shellQuote } from "./shell.ts";
 import { GITHUB_TOOLING_PATHS } from "./tooling.ts";
 
+export {
+  gitHubAppTokenProvider,
+  type GitHubAppTokenProviderOptions,
+  type GitHubAppTokenRequest,
+  type GitHubAppTokenResolver,
+};
 export type { GitHubCoAuthor } from "./attribution.ts";
+
+/** How credentials reach authenticated `gh`, `git`, and `gh-signed-commit` commands inside the sandbox. */
+export type GitHubDeliveryMode = "firewall" | "command";
 
 /** One `gh`, `git`, or `gh-signed-commit` command for {@link executeGitHubShell} to run. */
 export interface GitHubShellInput {
@@ -44,28 +60,50 @@ export type GitHubAttribution = (
 ) => GitHubCoAuthor | null | PromiseLike<GitHubCoAuthor | null>;
 
 interface GitHubConfigBase {
+  /** Optional REST API base URL override, for example behind a reverse proxy. */
+  readonly apiBaseUrl?: string;
   /**
-   * Resolves who the current turn publishes for. When it returns a person,
    * Resolves who the current turn publishes for. When it returns a person,
    * `gh-signed-commit` messages, pull request bodies, and the comments and
    * reviews it posts end with their `Co-authored-by` trailer—or with their
    * `commentFooter` on comments, reviews, and review replies when set. Return
-   * `null` to publish without attribution. It
-   * receives the `gh` tool's context, so `ctx.getToken` can resolve the
-   * requester's linked accounts.
+   * `null` to publish without attribution. It receives the `gh` tool's context,
+   * so `ctx.getToken` can resolve the requester's linked accounts.
    */
   readonly attribution?: GitHubAttribution;
-  readonly broker: (
+  /**
+   * Installs and clears sandbox network-policy rules for firewall delivery.
+   * Required when `delivery` is `"firewall"` (the default); omitted when
+   * `delivery` is `"command"`.
+   */
+  readonly broker?: (
     sandbox: SandboxSession,
     rules: Readonly<Record<string, readonly GitHubLeaseRule[]>> | null,
   ) => Promise<void>;
-  readonly connector: string;
+  /**
+   * How credentials reach each command. `"firewall"` (default) injects the
+   * token at the sandbox network firewall via `broker`, keeping the secret out
+   * of sandbox processes. `"command"` passes credentials only in that
+   * invocation's environment without writing them to disk, for Docker, Host, or
+   * custom sandboxes without header-transforming firewalls.
+   */
+  readonly delivery?: GitHubDeliveryMode;
+  /**
+   * GitHub hostname, such as `"github.com"` (default), `"acme.ghe.com"` for
+   * GitHub Enterprise Cloud with data residency, or `"github.acme.internal"`
+   * for GitHub Enterprise Server.
+   */
+  readonly host?: string;
 }
 
 /** Mints GitHub App installation tokens scoped to the declared repository or owner. */
 export interface GitHubAppConfig extends GitHubConfigBase {
   /** The only access control: commands run only when it returns `true`. */
   readonly authorize: GitHubAuthorize<GitHubAppAuthorizeRequest>;
+  /** Vercel Connect connector that mints GitHub App installation tokens. Set one of `connector` or `getToken`. */
+  readonly connector?: string;
+  /** Custom token resolver (for example {@link gitHubAppTokenProvider}) used instead of Vercel Connect. Set one of `connector` or `getToken`. */
+  readonly getToken?: GitHubAppTokenResolver;
   /**
    * Installation permissions each minted token carries, such as `"contents:write"`.
    * Omit it for every permission the App holds.
@@ -76,12 +114,16 @@ export interface GitHubAppConfig extends GitHubConfigBase {
 
 /** Resolves the caller's own token through `ctx.getToken`, signing them in when needed. */
 export interface GitHubUserConfig extends GitHubConfigBase {
+  /** Custom user-scoped authorization provider used instead of Vercel Connect. Set one of `connector` or `authorization`. */
+  readonly authorization?: ToolAuthProvider;
   /** The only access control: commands run only when it returns `true`. */
   readonly authorize: GitHubAuthorize<GitHubUserAuthorizeRequest>;
+  /** Vercel Connect connector holding each caller's GitHub token. Set one of `connector` or `authorization`. */
+  readonly connector?: string;
   readonly principalType: "user";
 }
 
-/** Connect-brokered GitHub access: {@link GitHubAppConfig} for installation tokens or {@link GitHubUserConfig} for the caller's own token. */
+/** Authenticated GitHub configuration: {@link GitHubAppConfig} for app/installation tokens or {@link GitHubUserConfig} for caller tokens. */
 export type GitHubConfig = GitHubAppConfig | GitHubUserConfig;
 
 /** What an `authorize` callback sees before a `gh` command runs with the caller's own token. */
@@ -92,7 +134,7 @@ export interface GitHubUserAuthorizeRequest {
   readonly auth: SessionAuthContext | null;
   /** Always `null`: user tokens cannot be restricted to the declared repository. Use app tokens for repository allowlists. */
   readonly repository: null;
-  /** The token Connect minted for this command, for API lookups. It reaches the command only after `authorize` returns `true`. */
+  /** The token resolved for this command, for API lookups. It reaches the command only after `authorize` returns `true`. */
   readonly token: string;
 }
 
@@ -155,8 +197,8 @@ interface GitHubShellDependencies {
 
 const MAX_OUTPUT_BYTES = 100_000;
 const inFlightAppTokens = new Map<string, Promise<string>>();
-const tokenFetcherIds = new WeakMap<object, number>();
-let nextTokenFetcherId = 1;
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 1;
 const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const COALESCIBLE_GH_TOP_LEVEL = new Set(["api", "search", "status"]);
 const COALESCIBLE_GH_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
@@ -173,12 +215,8 @@ const COALESCIBLE_GH_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new
   ["workflow", new Set(["list", "view"])],
 ]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
-const GITHUB_USERNAME_UNAVAILABLE =
-  /could not read Username for 'https:\/\/github\.com(?:\/[^'\r\n]*)?'/iu;
 const GIT_UNAUTHORIZED =
   /could not read Username|Authentication failed for|returned error: 40[13]\b/u;
-const GIT_FAILURE_REPOSITORY =
-  /^fatal: (?:could not read Username for|Authentication failed for|unable to access) 'https:\/\/github\.com\/([a-z0-9][a-z0-9-]*)\/([a-z0-9._-]+)[/'?#]/iu;
 
 /**
  * Thrown when a GitHub command's own input is refused before it runs, such as
@@ -217,8 +255,11 @@ export function githubShellApproval(input: GitHubShellInput | undefined) {
 }
 
 /**
- * Runs one `gh`, `git`, or `gh-signed-commit` command in the sandbox with a Connect-brokered GitHub token.
- * The command runs only when the config's `authorize` callback returns `true`; the sandbox process sees a placeholder token that the `broker` network rules swap for the real one. Throws when GitHub access is not configured, the input is invalid, or the caller is not authorized.
+ * Runs one `gh`, `git`, or `gh-signed-commit` command in the sandbox with a scoped GitHub token.
+ * The command runs only when the config's `authorize` callback returns `true`. With firewall
+ * delivery (default), the sandbox process sees a placeholder token that `broker` swaps at the
+ * network firewall; with `"command"` delivery, credentials are passed only in that invocation's
+ * environment and redacted from stdout and stderr.
  */
 export async function executeGitHubShell(
   input: GitHubShellInput,
@@ -226,6 +267,19 @@ export async function executeGitHubShell(
   dependencies: GitHubShellDependencies,
 ): Promise<GitHubShellOutput> {
   if (!config) throw new Error("GitHub command access is not configured for this agent.");
+  const delivery: GitHubDeliveryMode = config.delivery ?? "firewall";
+  if (delivery === "firewall" && !config.broker) {
+    throw new Error(
+      'GitHub firewall delivery requires a broker callback. Use delivery: "command" for sandboxes without header-transforming firewalls.',
+    );
+  }
+  if (delivery === "command" && config.broker) {
+    throw new Error("GitHub command delivery does not accept a broker callback.");
+  }
+  const endpoints = resolveGitHubEndpoints({
+    apiBaseUrl: config.apiBaseUrl,
+    host: config.host,
+  });
   const {
     argv,
     target: { owner, repository, name },
@@ -241,7 +295,14 @@ export async function executeGitHubShell(
   if (config.principalType === "user") {
     if (!dependencies.getToken || !dependencies.requireAuth)
       throw new Error("User-scoped GitHub access requires ctx.getToken and ctx.requireAuth.");
-    userAuth = connectUserAuthorization(config.connector);
+    if ((config.connector === undefined) === (config.authorization === undefined)) {
+      throw new Error(
+        "User-scoped GitHub access requires exactly one of connector or authorization.",
+      );
+    }
+    userAuth = config.authorization ?? connectUserAuthorization(config.connector!);
+  } else if ((config.connector === undefined) === (config.getToken === undefined)) {
+    throw new Error("App-scoped GitHub access requires exactly one of connector or getToken.");
   }
   const sandboxTask = (async () => {
     const opened = await dependencies.getSandbox();
@@ -260,9 +321,18 @@ export async function executeGitHubShell(
       const resolved = await dependencies.getToken!(userAuth!);
       return resolved.token;
     }
+    if (config.getToken) {
+      return await resolveCustomAppTokenSingleflight(
+        config.getToken,
+        owner!,
+        name,
+        repository,
+        config.permissions,
+      );
+    }
     return await resolveAppTokenSingleflight(
       dependencies.getConnectToken ?? getToken,
-      config.connector,
+      config.connector!,
       owner!,
       name,
       config.permissions,
@@ -274,8 +344,15 @@ export async function executeGitHubShell(
   const { sandbox, workingDirectory } = sandboxResult.value;
   const token = tokenResult.value;
   const auth = dependencies.auth ?? null;
-  if (!token)
-    throw new Error(`Connect returned an empty token for ${JSON.stringify(config.connector)}.`);
+  if (!token) {
+    throw new Error(
+      config.principalType === "user" && config.authorization
+        ? "The GitHub authorization returned an empty token."
+        : config.principalType === "app" && config.getToken
+          ? "The GitHub token resolver returned an empty token."
+          : `Connect returned an empty token for ${JSON.stringify(config.connector)}.`,
+    );
+  }
   const allowed =
     config.principalType === "user"
       ? await config.authorize({ argv, auth, repository: null, token })
@@ -324,48 +401,83 @@ export async function executeGitHubShell(
       .slice(1)
       .map(shellQuote)
       .join(" ")}`;
-    const rules = leaseRules(commandArgv[0]!, owner, name, {
-      authorization,
-      placeholder,
-      placeholderAuthorization,
-      token,
-    });
-    const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository);
     const cleanupPaths = [githubConfig, ...bodyFiles];
-    result = await withSessionGitHubLease({
-      abortSignal: dependencies.abortSignal,
-      broker: config.broker,
-      cleanupPaths,
-      owner: crypto.randomUUID(),
-      rules,
-      run: () => {
-        ranCommand = true;
-        const env: Record<string, string> = {
-          GH_CONFIG_DIR: githubConfig,
-          GH_PROMPT_DISABLED: "1",
-        };
-        if (argv[0] !== "git") env.GH_TOKEN = placeholder;
-        const gitConfig: [string, string][] = [
-          ["http.https://github.com/.extraheader", `Authorization: ${placeholderAuthorization}`],
-          ["url.https://github.com/.insteadOf", "git@github.com:"],
-          ["url.https://github.com/.insteadOf", "ssh://git@github.com/"],
-          ["core.hooksPath", "/dev/null"],
-          ["protocol.allow", "never"],
-          ["protocol.https.allow", "always"],
-        ];
-        env.GIT_CONFIG_COUNT = String(gitConfig.length);
-        gitConfig.forEach(([key, value], index) => {
-          env[`GIT_CONFIG_KEY_${index}`] = key;
-          env[`GIT_CONFIG_VALUE_${index}`] = value;
+    const buildCommandEnv = (credentialToken: string, effectiveAuthorization: string) => {
+      const env: Record<string, string> = {
+        GH_CONFIG_DIR: githubConfig,
+        GH_PROMPT_DISABLED: "1",
+      };
+      if (argv[0] !== "git") {
+        env.GH_TOKEN = credentialToken;
+        if (endpoints.isEnterprise) {
+          env.GH_HOST = endpoints.host;
+          env.GH_ENTERPRISE_TOKEN = credentialToken;
+        }
+      }
+      if (
+        argv[0] === "gh-signed-commit" &&
+        (endpoints.isEnterprise || config.apiBaseUrl !== undefined)
+      ) {
+        env.EVE_GITHUB_API_URL = endpoints.apiBaseUrl;
+        env.EVE_GITHUB_GRAPHQL_URL = endpoints.graphqlUrl;
+      }
+      const gitConfig: [string, string][] = [
+        [`http.${endpoints.webOrigin}/.extraheader`, `Authorization: ${effectiveAuthorization}`],
+        [`url.${endpoints.webOrigin}/.insteadOf`, `git@${endpoints.host}:`],
+        [`url.${endpoints.webOrigin}/.insteadOf`, `ssh://git@${endpoints.host}/`],
+        ["core.hooksPath", "/dev/null"],
+        ["protocol.allow", "never"],
+        ["protocol.https.allow", "always"],
+      ];
+      env.GIT_CONFIG_COUNT = String(gitConfig.length);
+      gitConfig.forEach(([key, value], index) => {
+        env[`GIT_CONFIG_KEY_${index}`] = key;
+        env[`GIT_CONFIG_VALUE_${index}`] = value;
+      });
+      env.GIT_TERMINAL_PROMPT = "0";
+      env.PATH = "/usr/local/bin:/usr/bin:/bin";
+      return env;
+    };
+
+    if (delivery === "command") {
+      ranCommand = true;
+      try {
+        result = await sandbox.run({
+          command,
+          env: buildCommandEnv(token, authorization),
+          ...(dependencies.abortSignal && { signal: dependencies.abortSignal }),
         });
-        env.GIT_TERMINAL_PROMPT = "0";
-        env.PATH = "/usr/local/bin:/usr/bin:/bin";
-        return sandbox.run({ command, env });
-      },
-      sandbox,
-      ...(scopeKey !== undefined && { scopeKey }),
-      sessionId: dependencies.sessionId,
-    });
+      } finally {
+        await Promise.allSettled(
+          cleanupPaths.map((path) => sandbox.removePath({ path, recursive: true, force: true })),
+        );
+      }
+    } else {
+      const rules = leaseRules(commandArgv[0]!, owner, name, endpoints, {
+        authorization,
+        placeholder,
+        placeholderAuthorization,
+        token,
+      });
+      const scopeKey = leaseScopeKey(commandArgv, config, auth, owner, repository, endpoints.host);
+      result = await withSessionGitHubLease({
+        abortSignal: dependencies.abortSignal,
+        broker: config.broker!,
+        cleanupPaths,
+        owner: crypto.randomUUID(),
+        rules,
+        run: () => {
+          ranCommand = true;
+          return sandbox.run({
+            command,
+            env: buildCommandEnv(placeholder, placeholderAuthorization),
+          });
+        },
+        sandbox,
+        ...(scopeKey !== undefined && { scopeKey }),
+        sessionId: dependencies.sessionId,
+      });
+    }
   } finally {
     if (!ranCommand) {
       for (const path of bodyFiles) await sandbox.removePath({ path, force: true });
@@ -375,16 +487,17 @@ export async function executeGitHubShell(
     argv[0] === "git" &&
     owner !== null &&
     result.exitCode !== 0 &&
-    namesOtherRepository(result.stderr, owner, name);
+    namesOtherRepository(result.stderr, owner, name, endpoints.webOrigin);
   let diagnostic = "";
   if (outsideLease) {
-    diagnostic = `This git command's GitHub credential covers only https://github.com/${repository ?? `${owner}/`}. Set repository to the repository it fetches from or pushes to.`;
+    diagnostic = `This git command's GitHub credential covers only ${endpoints.webOrigin}/${repository ?? `${owner}/`}. Set repository to the repository it fetches from or pushes to.`;
   } else if (
     userAuth &&
     result.exitCode !== 0 &&
-    (GITHUB_UNAUTHORIZED.test(result.stderr) || GITHUB_USERNAME_UNAVAILABLE.test(result.stderr))
+    (GITHUB_UNAUTHORIZED.test(result.stderr) ||
+      isUsernameUnavailableForOrigin(result.stderr, endpoints.webOrigin))
   ) {
-    const status = await checkGitHubUser(token, dependencies.abortSignal);
+    const status = await checkGitHubUser(token, endpoints.apiBaseUrl, dependencies.abortSignal);
     if (status === 401) dependencies.requireAuth!(userAuth);
     diagnostic =
       status === 200
@@ -405,11 +518,15 @@ export async function executeGitHubShell(
   };
 }
 
-async function checkGitHubUser(token: string, signal?: AbortSignal): Promise<number | undefined> {
+async function checkGitHubUser(
+  token: string,
+  apiBaseUrl: string,
+  signal?: AbortSignal,
+): Promise<number | undefined> {
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout(5000);
   try {
-    const response = await fetch("https://api.github.com/user", {
+    const response = await fetch(`${apiBaseUrl}/user`, {
       headers: { authorization: `Bearer ${token}` },
       cache: "no-store",
       redirect: "error",
@@ -424,6 +541,15 @@ async function checkGitHubUser(token: string, signal?: AbortSignal): Promise<num
   }
 }
 
+function stableObjectId(value: object): number {
+  let id = objectIds.get(value);
+  if (id === undefined) {
+    id = nextObjectId++;
+    objectIds.set(value, id);
+  }
+  return id;
+}
+
 function resolveAppTokenSingleflight(
   fetcher: NonNullable<GitHubShellDependencies["getConnectToken"]>,
   connector: string,
@@ -431,13 +557,9 @@ function resolveAppTokenSingleflight(
   name: string | null,
   permissions: readonly string[] | undefined,
 ): Promise<string> {
-  let fetcherId = tokenFetcherIds.get(fetcher);
-  if (fetcherId === undefined) {
-    fetcherId = nextTokenFetcherId++;
-    tokenFetcherIds.set(fetcher, fetcherId);
-  }
+  const fetcherId = stableObjectId(fetcher);
   const normalizedPermissions = permissions === undefined ? null : [...new Set(permissions)].sort();
-  const key = JSON.stringify([fetcherId, connector, owner, name, normalizedPermissions]);
+  const key = JSON.stringify(["connect", fetcherId, connector, owner, name, normalizedPermissions]);
   const existing = inFlightAppTokens.get(key);
   if (existing !== undefined) return existing;
   const installation: {
@@ -455,6 +577,31 @@ function resolveAppTokenSingleflight(
         subject: { type: "app" },
       }),
     )
+    .finally(() => {
+      if (inFlightAppTokens.get(key) === pending) inFlightAppTokens.delete(key);
+    });
+  inFlightAppTokens.set(key, pending);
+  return pending;
+}
+
+function resolveCustomAppTokenSingleflight(
+  resolver: GitHubAppTokenResolver,
+  owner: string,
+  name: string | null,
+  repository: string | null,
+  permissions: readonly string[] | undefined,
+): Promise<string> {
+  const resolverId = stableObjectId(resolver);
+  const normalizedPermissions = permissions === undefined ? null : [...new Set(permissions)].sort();
+  const key = JSON.stringify(["custom", resolverId, owner, name, normalizedPermissions]);
+  const existing = inFlightAppTokens.get(key);
+  if (existing !== undefined) return existing;
+  const request: GitHubAppTokenRequest =
+    permissions === undefined
+      ? { owner, name, repository }
+      : { owner, name, repository, permissions };
+  const pending = Promise.resolve()
+    .then(() => resolver(request))
     .finally(() => {
       if (inFlightAppTokens.get(key) === pending) inFlightAppTokens.delete(key);
     });
@@ -485,12 +632,17 @@ function leaseScopeKey(
   auth: SessionAuthContext | null,
   owner: string | null,
   repository: string | null,
+  host: string,
 ): string | undefined {
   if (!isCoalescibleCommand(argv)) return undefined;
   if (config.principalType === "user") {
+    const source = config.authorization
+      ? `custom:${stableObjectId(config.authorization)}`
+      : `connect:${config.connector ?? ""}`;
     return JSON.stringify([
       "user",
-      config.connector,
+      host,
+      source,
       auth
         ? [
             auth.authenticator,
@@ -502,10 +654,14 @@ function leaseScopeKey(
         : null,
     ]);
   }
+  const source = config.getToken
+    ? `custom:${stableObjectId(config.getToken)}`
+    : `connect:${config.connector ?? ""}`;
   const permissions = config.permissions ? [...config.permissions].sort() : null;
   return JSON.stringify([
     "app",
-    config.connector,
+    host,
+    source,
     owner?.toLowerCase() ?? null,
     repository?.toLowerCase() ?? null,
     permissions,
@@ -516,6 +672,7 @@ function leaseRules(
   executable: string,
   owner: string | null,
   name: string | null,
+  endpoints: GitHubEndpoints,
   credential: LeaseCredential,
 ): LeaseRules {
   const api: GitHubLeaseRule[] = [
@@ -545,9 +702,25 @@ function leaseRules(
       transform: [{ headers: { authorization: credential.authorization } }],
     },
   ];
-  if (executable === "git") return { "github.com": git };
-  if (executable === "gh-signed-commit") return { "api.github.com": api, "github.com": git };
-  return { "api.github.com": api, "uploads.github.com": api, "github.com": git };
+  const rules: Record<string, GitHubLeaseRule[]> = {};
+  const append = (host: string, entries: readonly GitHubLeaseRule[]) => {
+    (rules[host] ??= []).push(...entries);
+  };
+  if (executable === "git") {
+    append(endpoints.host, git);
+    return rules;
+  }
+  if (executable === "gh-signed-commit") {
+    append(endpoints.apiHost, api);
+    append(endpoints.host, git);
+    return rules;
+  }
+  append(endpoints.apiHost, api);
+  if (endpoints.uploadsHost !== endpoints.apiHost) {
+    append(endpoints.uploadsHost, api);
+  }
+  append(endpoints.host, git);
+  return rules;
 }
 
 function repositoryPath(owner: string, name: string | null): string {
@@ -677,11 +850,29 @@ function resolveWorkingDirectory(
   return resolved;
 }
 
-function namesOtherRepository(stderr: string, owner: string, name: string | null): boolean {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function isUsernameUnavailableForOrigin(stderr: string, webOrigin: string): boolean {
+  const escaped = escapeRegExp(webOrigin);
+  return new RegExp(`could not read Username for '${escaped}(?:/[^'\\r\\n]*)?'`, "iu").test(stderr);
+}
+
+function namesOtherRepository(
+  stderr: string,
+  owner: string,
+  name: string | null,
+  webOrigin: string,
+): boolean {
+  const pattern = new RegExp(
+    `^fatal: (?:could not read Username for|Authentication failed for|unable to access) '${escapeRegExp(webOrigin)}/([a-z0-9][a-z0-9-]*)/([a-z0-9._-]+)[/'?#]`,
+    "iu",
+  );
   let foundOtherRepository = false;
   for (const line of stderr.split("\n")) {
     if (!GIT_UNAUTHORIZED.test(line)) continue;
-    const match = GIT_FAILURE_REPOSITORY.exec(line);
+    const match = pattern.exec(line);
     if (!match) continue;
     const actualOwner = match[1]!.toLowerCase();
     const actualName = match[2]!.toLowerCase().replace(/\.git$/u, "");
@@ -702,7 +893,11 @@ function sanitizeOutput(
   token: string,
   authorization: string,
 ): { readonly truncated: boolean; readonly value: string } {
-  const redacted = value.replaceAll(token, "[redacted]").replaceAll(authorization, "[redacted]");
+  const encoded = authorization.startsWith("Basic ")
+    ? authorization.slice("Basic ".length)
+    : undefined;
+  let redacted = value.replaceAll(token, "[redacted]").replaceAll(authorization, "[redacted]");
+  if (encoded) redacted = redacted.replaceAll(encoded, "[redacted]");
   if (Buffer.byteLength(redacted) <= MAX_OUTPUT_BYTES) return { value: redacted, truncated: false };
   return {
     value: `[output truncated: showing final ${MAX_OUTPUT_BYTES} bytes]\n${Buffer.from(redacted).subarray(-MAX_OUTPUT_BYTES).toString()}`,

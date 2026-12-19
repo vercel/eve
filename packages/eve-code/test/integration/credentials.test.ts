@@ -73,6 +73,44 @@ test("command delivery configures git and writes both CLI tokens", async () => {
   assert.ok(environment.includes("export VERCEL_TOKEN='vercel-token'"));
 });
 
+test("authenticateGitHub supports GitHub Enterprise Server and *.ghe.com hosts in command and firewall modes", async () => {
+  const commands: string[] = [];
+  const writes = new Map<string, string>();
+  const commandSandbox = fakeSandbox({ commands, writes });
+
+  await authenticateGitHub(commandSandbox, {
+    delivery: "command",
+    host: "github.acme.internal",
+    token: "ghes-tok",
+  });
+
+  assert.match(commands[0] ?? "", /http\.https:\/\/github\.acme\.internal\/\.extraheader/u);
+  const environment = writes.get("/workspace/.eve-code/env") ?? "";
+  assert.ok(environment.includes("export GH_TOKEN='ghes-tok'"));
+  assert.ok(environment.includes("export GH_HOST='github.acme.internal'"));
+  assert.ok(environment.includes("export GH_ENTERPRISE_TOKEN='ghes-tok'"));
+
+  const ghesRules: Record<string, Record<string, string>>[] = [];
+  await authenticateGitHub(fakeSandbox({}), {
+    broker: async (_sandbox, rules) => {
+      ghesRules.push(rules);
+    },
+    host: "github.acme.internal",
+    token: "ghes-tok",
+  });
+  assert.deepEqual(Object.keys(ghesRules[0] ?? {}), ["github.acme.internal"]);
+
+  const drRules: Record<string, Record<string, string>>[] = [];
+  await authenticateGitHub(fakeSandbox({}), {
+    broker: async (_sandbox, rules) => {
+      drRules.push(rules);
+    },
+    host: "acme.ghe.com",
+    token: "dr-tok",
+  });
+  assert.deepEqual(Object.keys(drRules[0] ?? {}).sort(), ["acme.ghe.com", "api.acme.ghe.com"]);
+});
+
 function fakeSandbox(input: {
   commands?: string[];
   writes?: Map<string, string>;
