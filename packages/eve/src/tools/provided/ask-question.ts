@@ -1,5 +1,5 @@
 import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
-import { executeAskQuestionTool } from "#hosts/workflow/tools/provided/ask-question-workflow.js";
+import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import {
   INTERRUPTED_OUTPUT_SCHEMA,
   toInterruptibleModelOutput,
@@ -126,7 +126,7 @@ export const askQuestion: WorkflowExecuteToolDefinition<AskQuestionInput, AskQue
   frameworkTool(
     defineWorkflowTool({
       description: ASK_QUESTION_TOOL_DESCRIPTION,
-      execute: interactionOnly(executeAskQuestionTool),
+      execute: interactionOnly(providedWorkflowTools.askQuestion),
       inputSchema: ASK_QUESTION_INPUT_SCHEMA,
       outputSchema: ASK_QUESTION_OUTPUT_SCHEMA,
       toModelOutput: toInterruptibleModelOutput,

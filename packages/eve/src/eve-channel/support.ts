@@ -11,7 +11,7 @@ import type { RemoteAgentBinding } from "#shared/session-types.js";
 
 export type { RemoteAgentBinding } from "#shared/session-types.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
-import { workflowEntryReference } from "#hosts/workflow/references.js";
+import { workflowEntryReference } from "#execution/workflow-entry-reference.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
   type ClientContextValue,

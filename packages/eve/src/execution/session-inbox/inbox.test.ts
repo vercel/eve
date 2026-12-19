@@ -2,7 +2,7 @@ import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-t
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { takeLeadingAppliedRunMessages } from "#execution/session-workflow-tool-run.js";
+import { takeLeadingAppliedRunMessages } from "#execution/session/workflow-tool-run.js";
 
 import {
   createSessionInbox,

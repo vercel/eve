@@ -1,5 +1,7 @@
+import { WORKFLOW_ENTRY_NAME } from "#execution/workflow-entry-reference.js";
+
+export { WORKFLOW_ENTRY_NAME };
 export const TURN_WORKFLOW_NAME = "turnWorkflow";
-export const WORKFLOW_ENTRY_NAME = "workflowEntry";
 export const SESSION_TIMEOUT_WORKFLOW_NAME = "sessionTimeoutWorkflow";
 export const WORKFLOW_TOOL_RUN_WORKFLOW_NAME = "workflowToolRunWorkflow";
 export const SUBSCRIPTION_WORKFLOW_NAME = "subscriptionWorkflow";

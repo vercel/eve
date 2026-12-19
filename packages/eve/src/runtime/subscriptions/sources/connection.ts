@@ -6,14 +6,13 @@ import {
   installedInProcessRuntime,
   installedSubscriptionOwners,
 } from "#execution/hosts.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import {
   principalKey,
   resolveConnectionPrincipalFromAuth,
 } from "#connections/runtime/principal.js";
 import { readHttpStatus } from "#shared/error-status.js";
 import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { retireSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import { connectionEventDestination } from "#runtime/subscriptions/path.js";
 import {
   type ConnectionSubscriptionSource,
@@ -156,6 +155,10 @@ export const connectionSource: SubscriptionSourceRuntime = {
             `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
           );
         }
+        const createRuntime =
+          installedInProcessRuntime() === undefined
+            ? await workflowRuns.loadCreateRuntime()
+            : undefined;
         const common = {
           auth: binding.auth,
           deliveryId: delivery.deliveryId,
@@ -167,7 +170,7 @@ export const connectionSource: SubscriptionSourceRuntime = {
           attachSession: createAttachSessionFn(
             activeSessionRuntime({
               compiledArtifactsSource: bundle.compiledArtifactsSource,
-              createRuntime: createWorkflowRuntime,
+              createRuntime,
             }),
             {
               turnPolicy: "queue",
@@ -191,7 +194,7 @@ export const connectionSource: SubscriptionSourceRuntime = {
     if ("control" in delivery && delivery.control.type === "terminated") {
       const owners = installedSubscriptionOwners();
       if (owners !== undefined) await owners.retire(binding.id);
-      else await retireSubscriptionOwner(binding.id);
+      else await workflowRuns.retireSubscriptionOwner(binding.id);
     }
   },
 };

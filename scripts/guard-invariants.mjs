@@ -321,6 +321,23 @@
  *             observable state change, await the event that proves completion, or
  *             compare two runs of the same code. A genuine algorithmic-complexity
  *             guard states its reason inline: `// @timing-ok: <reason>`.
+ *   rule 96 — Strict Workflow World quarantine (zero baseline): no non-test
+ *             production file under `packages/eve/src/` outside the explicit
+ *             quarantine allowlist (`hosts/workflow/`, `hosts/world/`,
+ *             `hosts/local/`, `execution/session/`, `internal/workflow-build/`,
+ *             `internal/nitro/host/`, `backcompat/`, `public/workflow/`,
+ *             `public/experimental/workflow/`, `hosts/runtime/workflow-host.ts`,
+ *             `hosts/runtime/world-strategy.ts`,
+ *             `internal/nitro/routes/runtime-stack.ts`,
+ *             `internal/package-imports.ts`, `cli/commands/logs-events.ts`,
+ *             `cli/dev/diagnostic-dump.ts`,
+ *             `public/internal/workflow-step-execution.ts`) may import
+ *             `#hosts/workflow/*` or `#hosts/world/*`. Channels, subscriptions,
+ *             `eve-channel/`, `tools/`, `execution/connections/`, and other
+ *             runtime callers reach Workflow through the single narrow host
+ *             boundary `#hosts/runtime/workflow-host.js` (backed by
+ *             `hosts/workflow/host-facade.ts`), which itself may import only
+ *             `#hosts/workflow/host-facade.js`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
