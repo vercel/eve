@@ -6,7 +6,10 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
-import { checkRule93PackagingAndCiIntegrity } from "./guard-invariants.mjs";
+import {
+  checkRule93PackagingAndCiIntegrity,
+  checkRule96ExtensionInstructionCatalog,
+} from "./guard-invariants.mjs";
 import {
   checkAdapterBoundary,
   checkDomainImports,
@@ -1003,4 +1006,76 @@ test("rule 95 never reads fixture strings, source files, or non-test scaffolding
     violations,
   );
   assert.deepEqual(violations, []);
+});
+
+test("rule 96 flags registered tool and non-deferred skill names in extension instructions and 1-hop lib helpers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "eve-rule96-"));
+  try {
+    mkdirSync(join(dir, "packages/eve-sample/extension/tools"), { recursive: true });
+    mkdirSync(join(dir, "packages/eve-sample/extension/skills/guide"), { recursive: true });
+    mkdirSync(join(dir, "packages/eve-sample/extension/skills/hidden"), { recursive: true });
+    mkdirSync(join(dir, "packages/eve-sample/extension/instructions"), { recursive: true });
+    mkdirSync(join(dir, "packages/eve-sample/extension/lib"), { recursive: true });
+
+    writeFileSync(join(dir, "packages/eve-sample/extension/tools/read.ts"), "export default {};\n");
+    writeFileSync(join(dir, "packages/eve-sample/extension/tools/post.ts"), "export default {};\n");
+    writeFileSync(
+      join(dir, "packages/eve-sample/extension/skills/guide/SKILL.md"),
+      "---\nname: guide\ndescription: Visible guide\n---\nBody\n",
+    );
+    writeFileSync(
+      join(dir, "packages/eve-sample/extension/skills/hidden/SKILL.md"),
+      "---\nname: hidden\ndescription: Deferred guide\ndeferred: true\n---\nBody\n",
+    );
+    writeFileSync(
+      join(dir, "packages/eve-sample/extension/instructions.md"),
+      [
+        "# Sample",
+        "Use `read`, `sample__post`, and load `guide` or `hidden`.",
+        "Ignore multi-word `read file` and fenced blocks:",
+        "```sh",
+        "`read`",
+        "```",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(dir, "packages/eve-sample/extension/instructions/dynamic.ts"),
+      `import { buildPrompt } from "../lib/prompt.ts";
+       // \`read\` in a comment is ignored
+       const read = "not backticked";
+       export default buildPrompt(read);`,
+    );
+    writeFileSync(
+      join(dir, "packages/eve-sample/extension/lib/prompt.ts"),
+      `export function buildPrompt(x: string) {
+         return \`Call \\\`post\\\` when \${x} is ready.\`;
+       }`,
+    );
+
+    const violations = await checkRule96ExtensionInstructionCatalog(
+      createSourceFileCache(),
+      {},
+      dir,
+    );
+    assert.equal(violations.length, 2);
+    assert.equal(violations[0].rule, 96);
+    assert.equal(violations[0].file, "packages/eve-sample/extension/instructions.md");
+    assert.match(violations[0].message, /\(guide, post, read\)/);
+    assert.doesNotMatch(violations[0].message, /hidden/);
+    assert.equal(violations[1].rule, 96);
+    assert.equal(violations[1].file, "packages/eve-sample/extension/lib/prompt.ts");
+    assert.match(violations[1].message, /\(post\)/);
+
+    const baselined = await checkRule96ExtensionInstructionCatalog(
+      createSourceFileCache(),
+      {
+        "packages/eve-sample/extension/instructions.md": 3,
+        "packages/eve-sample/extension/lib/prompt.ts": 1,
+      },
+      dir,
+    );
+    assert.deepEqual(baselined, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -321,6 +321,14 @@
  *             observable state change, await the event that proves completion, or
  *             compare two runs of the same code. A genuine algorithmic-complexity
  *             guard states its reason inline: `// @timing-ok: <reason>`.
+ *   rule 96 — Single source of truth for extension tool and skill catalogs:
+ *             extension instructions under `packages/eve-<name>/extension/instructions*`
+ *             (and local `extension/lib/` helpers directly value-imported by
+ *             TypeScript instruction files) must not enumerate registered tools
+ *             or non-deferred skills of that extension. The session's active
+ *             tool list, eve's catalog announcement, and `Available skills` are
+ *             the source of truth. Existing counts are ratcheted shrink-only
+ *             under `rule96_extensionInstructionCatalogByFile`.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -328,7 +336,7 @@
  * Rules 67 and 68 have no baseline.
  */
 import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { glob, readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -339,7 +347,7 @@ import { load as loadYaml } from "js-yaml";
 import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
-import { createSourceFileCache } from "./guard-ast.mjs";
+import { createSourceFileCache, ts } from "./guard-ast.mjs";
 import { runSyntaxRules } from "./guard-syntax-rules.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -1258,6 +1266,268 @@ export async function checkRule93PackagingAndCiIntegrity(
   return violations;
 }
 
+// ---------- Rule 96: extension instructions do not duplicate tool/skill catalogs ----------
+
+const FENCED_CODE_BLOCK_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/g;
+const INLINE_CODE_SPAN_RE = /`([^`\r\n]+)`/g;
+
+/**
+ * Extracts backticked standalone registered tool or skill names from prose.
+ *
+ * @param {string} text
+ * @param {ReadonlySet<string>} registeredNames
+ * @param {Set<string>} matched
+ */
+function collectCatalogReferences(text, registeredNames, matched) {
+  const stripped = text.replace(FENCED_CODE_BLOCK_RE, "");
+  for (const match of stripped.matchAll(INLINE_CODE_SPAN_RE)) {
+    const raw = match[1]?.trim();
+    if (!raw || /\s/.test(raw)) continue;
+    const cleaned = raw.replace(/\(\)$/, "");
+    const bare = cleaned.includes("__") ? cleaned.slice(cleaned.lastIndexOf("__") + 2) : cleaned;
+    if (registeredNames.has(bare)) matched.add(bare);
+  }
+}
+
+/**
+ * Extracts text from string and template literals in a TypeScript file (skipping
+ * comments, imports, exports, and code identifiers) and collects catalog references.
+ *
+ * @param {import("typescript").SourceFile} sourceFile
+ * @param {ReadonlySet<string>} registeredNames
+ * @returns {string[]}
+ */
+function findCatalogReferencesInTs(sourceFile, registeredNames) {
+  /** @type {Set<string>} */
+  const matched = new Set();
+
+  /** @param {import("typescript").Node} node */
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      collectCatalogReferences(node.text, registeredNames, matched);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
+  return [...matched].sort();
+}
+
+/**
+ * Whether a TypeScript skill module marks itself `deferred: true`.
+ *
+ * @param {import("typescript").SourceFile} sourceFile
+ * @returns {boolean}
+ */
+function hasDeferredTrueProperty(sourceFile) {
+  let found = false;
+  /** @param {import("typescript").Node} node */
+  const visit = (node) => {
+    if (found) return;
+    if (
+      ts.isPropertyAssignment(node) &&
+      ((ts.isIdentifier(node.name) && node.name.text === "deferred") ||
+        (ts.isStringLiteral(node.name) && node.name.text === "deferred")) &&
+      node.initializer.kind === ts.SyntaxKind.TrueKeyword
+    ) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+}
+
+/**
+ * Resolves a relative specifier from `fromFile` to an existing `.ts` file inside `libDir`.
+ *
+ * @param {string} fromFile
+ * @param {string} specifier
+ * @param {string} libDir
+ * @returns {string | undefined}
+ */
+function resolveLocalLibModule(fromFile, specifier, libDir) {
+  if (!specifier.startsWith(".")) return undefined;
+  const base = resolve(dirname(fromFile), specifier);
+  const candidates = [base, base.replace(/\.js$/, ".ts"), `${base}.ts`, join(base, "index.ts")];
+  for (const candidate of candidates) {
+    if (!candidate.startsWith(`${libDir}${sep}`)) continue;
+    if (candidate.endsWith(".ts") && !candidate.endsWith(".d.ts") && existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Rule 96 — Single source of truth for extension tool and skill catalogs.
+ *
+ * Scans `packages/eve-<name>/extension/instructions*` (and local `extension/lib/`
+ * helpers directly value-imported by TypeScript instruction files) for
+ * backticked mentions of tools or non-deferred skills registered by the same
+ * extension.
+ *
+ * @param {ReturnType<typeof createSourceFileCache>} sourceFileCache
+ * @param {Record<string, number>} [baselineMap]
+ * @param {string} [repoRoot]
+ * @returns {Promise<Violation[]>}
+ */
+export async function checkRule96ExtensionInstructionCatalog(
+  sourceFileCache,
+  baselineMap = {},
+  repoRoot = REPO_ROOT,
+) {
+  /** @type {Violation[]} */
+  const violations = [];
+  const packagesDir = join(repoRoot, "packages");
+  let packageEntries;
+  try {
+    packageEntries = await readdir(packagesDir, { withFileTypes: true });
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      return violations;
+    }
+    throw error;
+  }
+
+  for (const pkgEntry of packageEntries) {
+    if (!pkgEntry.isDirectory() || !pkgEntry.name.startsWith("eve-")) continue;
+    const extDir = join(packagesDir, pkgEntry.name, "extension");
+    if (!existsSync(extDir)) continue;
+
+    /** @type {Set<string>} */
+    const registeredNames = new Set();
+
+    const toolsDir = join(extDir, "tools");
+    if (existsSync(toolsDir)) {
+      for (const entry of await readdir(toolsDir, { withFileTypes: true })) {
+        if (
+          !entry.isFile() ||
+          !entry.name.endsWith(".ts") ||
+          entry.name.endsWith(".test.ts") ||
+          entry.name.endsWith(".d.ts")
+        ) {
+          continue;
+        }
+        registeredNames.add(entry.name.slice(0, -3));
+      }
+    }
+
+    const skillsDir = join(extDir, "skills");
+    if (existsSync(skillsDir)) {
+      for (const entry of await readdir(skillsDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          const skillMdPath = join(skillsDir, entry.name, "SKILL.md");
+          if (!existsSync(skillMdPath)) continue;
+          const content = await readFile(skillMdPath, "utf8");
+          let deferred = false;
+          try {
+            const fm = readFrontmatter(content);
+            deferred =
+              fm !== null && typeof fm === "object" && "deferred" in fm && fm.deferred === true;
+          } catch {
+            deferred = false;
+          }
+          if (!deferred) registeredNames.add(entry.name);
+        } else if (
+          entry.isFile() &&
+          entry.name.endsWith(".ts") &&
+          !entry.name.endsWith(".test.ts") &&
+          !entry.name.endsWith(".d.ts")
+        ) {
+          const absPath = join(skillsDir, entry.name);
+          const cached = sourceFileCache.get(absPath);
+          const sf =
+            cached !== undefined
+              ? cached
+              : sourceFileCache.getOrParse(absPath, await readFile(absPath, "utf8"));
+          if (!hasDeferredTrueProperty(sf)) registeredNames.add(entry.name.slice(0, -3));
+        }
+      }
+    }
+
+    if (registeredNames.size === 0) continue;
+
+    /** @type {Set<string>} */
+    const instructionFiles = new Set();
+    for (const rootFile of ["instructions.md", "instructions.ts"]) {
+      const candidate = join(extDir, rootFile);
+      if (existsSync(candidate)) instructionFiles.add(candidate);
+    }
+    const instDir = join(extDir, "instructions");
+    if (existsSync(instDir)) {
+      for (const entry of await readdir(instDir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        if (
+          entry.name.endsWith(".md") ||
+          (entry.name.endsWith(".ts") &&
+            !entry.name.endsWith(".test.ts") &&
+            !entry.name.endsWith(".d.ts"))
+        ) {
+          instructionFiles.add(join(instDir, entry.name));
+        }
+      }
+    }
+
+    const libDir = join(extDir, "lib");
+    /** @type {Set<string>} */
+    const scanFiles = new Set(instructionFiles);
+    for (const absPath of instructionFiles) {
+      if (!absPath.endsWith(".ts")) continue;
+      const cached = sourceFileCache.get(absPath);
+      const sf =
+        cached !== undefined
+          ? cached
+          : sourceFileCache.getOrParse(absPath, await readFile(absPath, "utf8"));
+      for (const imp of sourceFileCache.getImports(sf).imports) {
+        if (imp.isTypeOnly) continue;
+        const target = resolveLocalLibModule(absPath, imp.specifier, libDir);
+        if (target !== undefined) scanFiles.add(target);
+      }
+    }
+
+    for (const absPath of [...scanFiles].sort()) {
+      const posix = toPosix(relative(repoRoot, absPath));
+      /** @type {string[]} */
+      let matched;
+      if (absPath.endsWith(".md")) {
+        const content = await readFile(absPath, "utf8");
+        /** @type {Set<string>} */
+        const found = new Set();
+        collectCatalogReferences(content, registeredNames, found);
+        matched = [...found].sort();
+      } else {
+        const cached = sourceFileCache.get(absPath);
+        const sf =
+          cached !== undefined
+            ? cached
+            : sourceFileCache.getOrParse(absPath, await readFile(absPath, "utf8"));
+        matched = findCatalogReferencesInTs(sf, registeredNames);
+      }
+      const now = matched.length;
+      const was = baselineMap[posix] ?? 0;
+      if (now > was) {
+        violations.push({
+          rule: 96,
+          file: posix,
+          message: `enumerates ${now} registered extension tool/skill name${now === 1 ? "" : "s"} (${matched.join(", ")}) in instruction prose (baseline: ${was}). Single source of truth: the session's active tool list, eve's catalog announcement, and Available skills already advertise tools and non-deferred skills. Keep extension instructions to behavioral guidance and runtime configuration not in the catalog, and never raise \`rule96_extensionInstructionCatalogByFile\`.`,
+        });
+      }
+    }
+  }
+
+  return violations;
+}
+
 /**
  * @param {Map<string, number>} current
  * @param {Record<string, number>} baseline
@@ -1447,6 +1717,7 @@ async function main() {
     rule69,
     rule85,
     rule93,
+    rule96,
     publicExportIssues,
     commentIssues,
   ] = await Promise.all([
@@ -1458,6 +1729,10 @@ async function main() {
     checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
     checkRule85PackageArtifactsDependencies(),
     checkRule93PackagingAndCiIntegrity(new Set(baseline.rule93_unexportedPublicFiles ?? [])),
+    checkRule96ExtensionInstructionCatalog(
+      sourceFileCache,
+      baseline.rule96_extensionInstructionCatalogByFile ?? {},
+    ),
     publicExportsPromise,
     commentsPromise,
   ]);
@@ -1471,6 +1746,7 @@ async function main() {
     ...rule69,
     ...rule85,
     ...rule93,
+    ...rule96,
     ...commentIssues,
   );
 
