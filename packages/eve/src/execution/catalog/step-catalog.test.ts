@@ -562,6 +562,7 @@ describe("buildStepCatalog", () => {
         await validateTool(catalog, { input: { invoice: 1 }, name: "refund_invoice" }),
       ).toEqual({
         issues: [
+          { message: 'Instance does not have required property "invoiceId".', path: ["input"] },
           { message: 'Unrecognized key: "invoice"', path: ["input"] },
           {
             message: "Signature: refund_invoice(input: { invoiceId: string }): Promise<unknown>",
