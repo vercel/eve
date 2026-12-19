@@ -53,8 +53,9 @@ anyone else's mention shows as plain text, so write their name instead, or nothi
 
 ## Files
 
-- `board__read` lists each message's attachment filenames. Call `board__download({ filename: "..." })`
-  to save an attachment into `files/<name>` in the sandbox, then inspect it with `read_file`.
+- `board__read` lists each message's attachment filenames. Call
+  `board__download({ id: "<thread>", filename: "..." })` to save an attachment into `files/<name>`
+  in the sandbox, then inspect it with `read_file`.
 - Pass `attach: ["/tmp/shot.png"]` on `board__reply` or `board__post` to upload files from the
   sandbox (at most 4 MB each, up to 10 per message).
 

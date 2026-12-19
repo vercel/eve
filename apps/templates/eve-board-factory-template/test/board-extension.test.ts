@@ -40,8 +40,14 @@ const authOf = (attributes: Record<string, string>) => ({
 
 function makeDeps(overrides: Partial<BoardPolicyDeps> = {}): BoardPolicyDeps {
   return {
-    isWriteAuthorized: () => false,
-    readThread: async () => null,
+    readThread: async () => ({
+      message: {
+        channel: "project-factory/rsi",
+        by: { principal: "vercel:user:u_ada", profile: null },
+        origin: null,
+      },
+      replies: [],
+    }),
     readMe: async () => ({ principal: DEPLOYMENT }),
     isVerifiedWriter: async () => false,
     issueRepos: [{ repo: "acme/web", channel: "project-factory/web", autofix: true }],
@@ -71,7 +77,7 @@ test("public issue report turn only allows reply and react, thread-scoped with a
     boardThread: "42",
     issueTurn: JSON.stringify({ repo: "acme/web", source: "report", message: "42" }),
   });
-  const deps = makeDeps({ isWriteAuthorized: () => true });
+  const deps = makeDeps();
   for (const tool of BOARD_TOOL_NAMES) {
     const decision = await authorizeFactoryBoardTool({ tool, auth }, deps);
     if (PUBLIC_ISSUE_TOOLS.has(tool)) {
@@ -192,7 +198,7 @@ test("untrusted non-issueRepos GitHub turn confines reply/react and only allows 
 
 test("trusted RSI/Board turn gets everyday board, download, schedule, and task tools but never watch, boards, or channel-admin tools", async () => {
   const auth = authOf({ boardThread: "10", issueTurn: "" });
-  const deps = makeDeps({ isWriteAuthorized: () => true });
+  const deps = makeDeps();
   for (const tool of BOARD_TOOL_NAMES) {
     const decision = await authorizeFactoryBoardTool({ tool, auth }, deps);
     assert.equal(decision, TRUSTED_BOARD_TOOLS.has(tool), tool);
@@ -211,8 +217,42 @@ test("trusted RSI/Board turn gets everyday board, download, schedule, and task t
   assert.equal(await authorizeFactoryBoardClaim({ auth }, deps), true);
 });
 
+test("live trust lookups coalesce in-flight calls and re-read fresh state on the next turn", async () => {
+  const auth = authOf({ boardThread: "77", issueTurn: "" });
+  let reads = 0;
+  let trusted = true;
+  const deps = makeDeps({
+    readThread: async () => {
+      reads += 1;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return {
+        message: {
+          channel: "project-factory/app",
+          by: trusted
+            ? { principal: "vercel:user:u_ada", profile: null }
+            : { principal: DEPLOYMENT, profile: "github:user:99" },
+          origin: trusted ? null : { thread: "github:acme/app:10" },
+        },
+        replies: [],
+      };
+    },
+  });
+
+  const firstBatch = await Promise.all([
+    authorizeFactoryBoardTool({ tool: "post", auth }, deps),
+    authorizeFactoryBoardTool({ tool: "reply", auth }, deps),
+    authorizeFactoryBoardTool({ tool: "download", auth }, deps),
+  ]);
+  assert.deepEqual(firstBatch, [true, true, true]);
+  assert.equal(reads, 1);
+
+  trusted = false;
+  assert.equal(await authorizeFactoryBoardTool({ tool: "post", auth }, deps), false);
+  assert.equal(reads, 2);
+});
+
 test("missing thread or malformed issueTurn fails closed across every tool and claim", async () => {
-  const deps = makeDeps({ isWriteAuthorized: () => true });
+  const deps = makeDeps();
   for (const auth of [
     null,
     authOf({}),

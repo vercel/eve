@@ -19,7 +19,6 @@ import {
   type ThreadMessage,
 } from "../../lib/github.ts";
 import { agentBoard, threadHasInternalMessages } from "./board.ts";
-import { isWriteAuthorized } from "./credentials.ts";
 import { byAgent, WATCHER } from "./identity.ts";
 import { issueTurn } from "./issue-intake.ts";
 
@@ -73,7 +72,6 @@ export type TurnBoardTrust =
   | { readonly kind: "trusted"; readonly thread: string };
 
 export type BoardPolicyDeps = {
-  isWriteAuthorized(): boolean;
   readThread(thread: string): Promise<ThreadView | null>;
   readMe(): Promise<{ principal: string } | null>;
   isVerifiedWriter(sender: GitHubSender, root: ThreadMessage): Promise<boolean>;
@@ -90,8 +88,7 @@ const isAgentOrWatcher =
     byAgent(message.by, principal) ||
     (message.by.principal === principal && message.by.profile === WATCHER);
 
-const recentLookups = new Map<string, { at: number; promise: Promise<TurnBoardTrust> }>();
-const LOOKUP_TTL_MS = 5_000;
+const inFlightLookups = new Map<string, Promise<TurnBoardTrust>>();
 
 async function defaultVerifiedWriter(sender: GitHubSender, root: ThreadMessage): Promise<boolean> {
   const writableRepos = Object.keys(repoChannels).filter(
@@ -118,7 +115,6 @@ async function defaultVerifiedWriter(sender: GitHubSender, root: ThreadMessage):
 function defaultDeps(): BoardPolicyDeps {
   const board = agentBoard(factory);
   return {
-    isWriteAuthorized,
     readThread: (thread) => board.thread(thread).catch(() => null),
     readMe: () => board.me().catch(() => null),
     isVerifiedWriter: defaultVerifiedWriter,
@@ -150,8 +146,10 @@ async function resolveLiveTrust(thread: string, deps: BoardPolicyDeps): Promise<
 }
 
 /**
- * Resolves the board trust tier for the current turn without relying on hook ordering.
- * Fails closed when thread identity is missing or `issueTurn` cannot be parsed.
+ * Resolves the board trust tier directly from live board state without relying on hook ordering
+ * or cross-turn caches. Concurrent calls for the same thread share a single in-flight lookup and
+ * clear it immediately on settlement. Fails closed when thread identity is missing or `issueTurn`
+ * cannot be parsed.
  */
 export async function resolveTurnBoardTrust(
   auth: AuthLike,
@@ -173,21 +171,13 @@ export async function resolveTurnBoardTrust(
   }
 
   const activeDeps = deps ?? defaultDeps();
-  if (activeDeps.isWriteAuthorized()) return { kind: "trusted", thread };
-
-  // Deduplicate concurrent per-tool lookups at turn start when using default live deps.
-  if (deps === undefined) {
-    const now = Date.now();
-    const cached = recentLookups.get(thread);
-    if (cached && now - cached.at < LOOKUP_TTL_MS) return cached.promise;
-    const promise = resolveLiveTrust(thread, activeDeps).finally(() => {
-      const entry = recentLookups.get(thread);
-      if (entry && Date.now() - entry.at >= LOOKUP_TTL_MS) recentLookups.delete(thread);
-    });
-    recentLookups.set(thread, { at: now, promise });
-    return promise;
-  }
-  return resolveLiveTrust(thread, activeDeps);
+  const inFlight = inFlightLookups.get(thread);
+  if (inFlight) return inFlight;
+  const promise = resolveLiveTrust(thread, activeDeps).finally(() => {
+    if (inFlightLookups.get(thread) === promise) inFlightLookups.delete(thread);
+  });
+  inFlightLookups.set(thread, promise);
+  return promise;
 }
 
 /**

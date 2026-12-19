@@ -290,6 +290,12 @@ test("publish refuses duplicates, stale bases, invalid targets, and review denia
   for (const path of [
     ".github/workflows/ci.yml",
     "package.json",
+    "pnpm-workspace.yaml",
+    ".pnpmfile.cjs",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "vercel.ts",
     "../escape.ts",
     "src/app.ts/child.ts",
   ])

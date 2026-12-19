@@ -124,7 +124,7 @@ type Publish = {
 };
 
 const sensitive =
-  /(^|\/)(\.git[^/]*|\.npmrc|\.yarnrc[^/]*|\.husky|\.env[^/]*|package\.json|pnpm-lock\.yaml|vercel\.json)(\/|$)/i;
+  /(^|\/)(\.git[^/]*|\.npmrc|\.yarnrc[^/]*|\.husky|\.env[^/]*|\.pnpmfile\.cjs|package\.json|pnpm-workspace\.yaml|pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|vercel\.(?:json|ts|mjs|cjs))(\/|$)/i;
 const privateReference =
   /slack\.com\/(archives|files|client)\/|slack:user:|vercel:project:|board thread #/i;
 
