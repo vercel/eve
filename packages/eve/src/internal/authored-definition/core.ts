@@ -22,6 +22,7 @@ import {
 } from "#internal/authored-module.js";
 import {
   AGENT_WORKFLOW_RETENTION_VALUES,
+  AGENT_WORKFLOW_VM_VALUES,
   type PublicAgentStaticModelDefinition,
   type SessionUsageLimit,
   type SessionUsageLimitSetting,
@@ -238,7 +239,7 @@ function normalizeAgentWorkflowDefinition(
   message: string,
 ): AgentWorkflowDefinition {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["modelCallsPerStep", "retention", "world"], message);
+  expectOnlyKnownKeys(record, ["modelCallsPerStep", "retention", "vm", "world"], message);
   const normalizedDefinition: Mutable<AgentWorkflowDefinition> = {};
 
   if (record.modelCallsPerStep !== undefined) {
@@ -249,8 +250,19 @@ function normalizeAgentWorkflowDefinition(
   }
 
   if (record.retention !== undefined) {
-    normalizedDefinition.retention = normalizeAgentWorkflowRetentionDefinition(
+    normalizedDefinition.retention = normalizeAllowedWorkflowValue(
       record.retention,
+      AGENT_WORKFLOW_RETENTION_VALUES,
+      "retention",
+      message,
+    );
+  }
+
+  if (record.vm !== undefined) {
+    normalizedDefinition.vm = normalizeAllowedWorkflowValue(
+      record.vm,
+      AGENT_WORKFLOW_VM_VALUES,
+      "vm",
       message,
     );
   }
@@ -262,16 +274,16 @@ function normalizeAgentWorkflowDefinition(
   return normalizedDefinition;
 }
 
-function normalizeAgentWorkflowRetentionDefinition(
+function normalizeAllowedWorkflowValue<T extends string | number>(
   value: unknown,
+  allowed: readonly T[],
+  field: string,
   message: string,
-): NonNullable<AgentWorkflowDefinition["retention"]> {
-  const match = AGENT_WORKFLOW_RETENTION_VALUES.find((accepted) => accepted === value);
+): T {
+  const match = allowed.find((accepted) => accepted === value);
   if (match === undefined) {
-    const accepted = AGENT_WORKFLOW_RETENTION_VALUES.map((entry) => JSON.stringify(entry)).join(
-      " or ",
-    );
-    throw new Error(`${message} "experimental.workflow.retention" must be ${accepted}.`);
+    const accepted = allowed.map((entry) => JSON.stringify(entry)).join(" or ");
+    throw new Error(`${message} "experimental.workflow.${field}" must be ${accepted}.`);
   }
 
   return match;

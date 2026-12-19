@@ -446,6 +446,9 @@ class AgentGraphBuilder {
       ),
       nodes: this.hostNodes,
       subagents: this.subagents,
+      ...(root.agent.config?.experimental?.workflow?.vm !== undefined && {
+        workflowVm: root.agent.config.experimental.workflow.vm,
+      }),
       ...(root.agent.config?.experimental?.workflow?.world !== undefined && {
         workflowWorld: root.agent.config.experimental.workflow.world,
       }),
@@ -514,6 +517,11 @@ class AgentGraphBuilder {
     if (!input.isRoot && config.experimental?.workflow?.world !== undefined) {
       throw new Error(
         `Workflow world configuration is only supported on the root agent config. Remove "experimental.workflow.world" from "${input.manifest.agentId}".`,
+      );
+    }
+    if (!input.isRoot && config.experimental?.workflow?.vm !== undefined) {
+      throw new Error(
+        `Workflow VM configuration is only supported on the root agent config. Remove "experimental.workflow.vm" from "${input.manifest.agentId}".`,
       );
     }
     applyToolPolicies(phaseOne.graph, config);

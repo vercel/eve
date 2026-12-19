@@ -415,6 +415,38 @@ describe("normalizeAgentDefinition", () => {
     ).toThrow('"experimental.workflow.world" must be a non-empty package name');
   });
 
+  it.each(["node", "quickjs"] as const)("accepts workflow VM %j", (value) => {
+    const definition = normalizeAgentDefinition(
+      {
+        model: "openai/gpt-5.5",
+        experimental: {
+          workflow: {
+            vm: value,
+          },
+        },
+      },
+      FAILURE_MESSAGE,
+    );
+
+    expect(definition.experimental?.workflow?.vm).toBe(value);
+  });
+
+  it.each(["v8", "wasm", "", true, 1, null])("rejects invalid workflow VM %j", (value) => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          model: "openai/gpt-5.5",
+          experimental: {
+            workflow: {
+              vm: value,
+            },
+          },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('"experimental.workflow.vm" must be "node" or "quickjs"');
+  });
+
   it.each([0, "default"] as const)("accepts workflow retention %j", (value) => {
     const definition = normalizeAgentDefinition(
       {

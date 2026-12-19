@@ -72,8 +72,21 @@ import type { Delivery, SessionReader } from "eve/sessions";
 import { sessions as serverSessions, type PrewarmSessionResult, type SessionEndOptions } from "eve/server";
 import type { ChannelContext } from "eve/channels";
 import { z } from "zod";
+import { defineAgent, type AgentWorkflowVmDefinition } from "eve";
 import { createHook, sleep, createWebhook, FatalError, RetryableError, getWorkflowMetadata, getStepMetadata } from "eve/workflow";
-import { rateLimit, RateLimitMaxWaitError, type RateLimitOptions } from "eve/experimental/workflow";
+import {
+  lock,
+  LockConcurrencyTooHighError,
+  LockFailedError,
+  LockLostError,
+  LockWaitlistFullError,
+  rateLimit,
+  RateLimitMaxWaitError,
+  type LockOptions,
+  type LockReleaseResult,
+  type LockSlot,
+  type RateLimitOptions,
+} from "eve/experimental/workflow";
 import { start, getRun, resumeHook, type WorkflowRun } from "eve/workflow/api";
 import { eveChannel, eveVercelOidc, type EveAuthFn } from "eve/channels/eve";
 import { vercelOidc } from "eve/channels/auth";
@@ -102,6 +115,26 @@ async function durable() {
       void _at;
     }
   }
+  const vmMode: AgentWorkflowVmDefinition = "quickjs";
+  defineAgent({ model: "openai/gpt-5.4", experimental: { workflow: { vm: vmMode } } });
+  const lockOptions: LockOptions = { concurrency: 2, lease: "10m" };
+  try {
+    const slot: LockSlot = await lock("approval", lockOptions);
+    const releaseResult: LockReleaseResult = await slot.release();
+    void releaseResult.released;
+    void releaseResult.leaseExpired;
+  } catch (error) {
+    if (LockLostError.is(error)) {
+      const _token: number = error.fencingToken;
+      void _token;
+    } else if (LockWaitlistFullError.is(error) || LockFailedError.is(error)) {
+      void error.key;
+    } else if (LockConcurrencyTooHighError.is(error)) {
+      void error.maxConcurrency;
+    }
+  }
+  // @ts-expect-error Reserved key opt-in is internal to Workflow SDK libraries.
+  await lock("approval", { allowReservedKey: true });
   await sleep("1s");
   return answer.approved;
 }

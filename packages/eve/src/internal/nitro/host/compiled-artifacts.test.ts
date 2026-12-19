@@ -90,4 +90,19 @@ describe("createWorkflowWorldPluginSource", () => {
       source.indexOf("await workflowWorldModule.createWorld("),
     );
   });
+
+  it("installs the configured workflow VM before creating the world", () => {
+    const source = createWorkflowWorldPluginSource({
+      compiledArtifactsBootstrapPath: "/app/.eve/compile/bootstrap.mjs",
+      configuredVm: "quickjs",
+      configuredWorld: undefined,
+      defaultWorld: "local",
+    });
+
+    expect(source).toContain("import { installWorkflowVm } from ");
+    expect(source.indexOf('installWorkflowVm("quickjs");')).toBeGreaterThan(-1);
+    expect(source.indexOf('installWorkflowVm("quickjs");')).toBeLessThan(
+      source.indexOf("await workflowWorldModule.createWorld("),
+    );
+  });
 });
