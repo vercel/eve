@@ -44,16 +44,24 @@ type ToolWait =
 type ToolTransition<TState extends JsonValue, TOutput> =
   | { readonly done: TOutput }
   | { readonly wait: ToolWait; readonly state: TState }
-  | { readonly detach: { readonly receipt: string; readonly wait: ToolWait; readonly state: TState } };
+  | { readonly detach: { readonly receipt: string; readonly wait?: ToolWait; readonly state: TState } };
 
 interface ResumableTool<TInput, TState extends JsonValue, TOutput> {
-  readonly mode?: "execute" | "task";
   readonly onSteer?: "cancel" | "keep";
   start(input: TInput, ctx: ToolContext): Promise<ToolTransition<TState, TOutput>>;
   resume(state: TState, event: ToolWakeEvent, ctx: ToolContext): Promise<ToolTransition<TState, TOutput>>;
   onCancel?(state: TState, ctx: ToolContext): Promise<TOutput | void> | TOutput | void;
 }
 ```
+
+There is no separate `mode: "execute" | "task"` option—all four tool shapes come from those three return variants:
+
+- **Inline tool (`defineTool({ execute })`):** returns `{ done }` on the first step (zero continuation persisted).
+- **Foreground checkpointed tool (`ask_question`, `sleep`):** returns `{ wait, state }`.
+- **Always-background task:** `start` immediately returns `{ detach: { receipt, state } }` (omitting `wait` so the first background `resume` runs right away without blocking the turn).
+- **Dynamic promotion (`bash`):** returns `{ done }` on the fast path, or `{ detach }` on the slow path.
+
+Because detachment is decided at runtime, static `startsTasks` / `promotesToTask` metadata disappears too: `eve__task_wait` and `eve__task_cancel` simply activate as soon as a tool detaches (and stay sticky for cache stability).
 
 ### Ordinary `defineTool` is just sugar
 
@@ -192,8 +200,8 @@ const namedSubagentsHarness = defineHarness({
 
 There is only one session-steering mechanism in eve—the normal `session.send()` path:
 
-- **Foreground resumable tools (`mode: "execute"`):** declare `onSteer: "cancel" | "keep"` (default `"cancel"`). On `"cancel"`, a steering message withdraws the active wait, runs `onCancel(state)` if defined, settles the call as interrupted, and feeds the message into the next model step. On `"keep"`, the current wait finishes first.
-- **Detached background tasks (`mode: "task"` or `{ detach }`):** immune to session steering. The user can keep steering the main session while detached jobs keep running; only explicit cancellation (`eve__task_cancel` → `onCancel`) or closing the session stops them.
+- **Foreground resumable tools (`{ wait }`):** declare `onSteer: "cancel" | "keep"` (default `"cancel"`). On `"cancel"`, a steering message withdraws the active wait, runs `onCancel(state)` if defined, settles the call as interrupted, and feeds the message into the next model step. On `"keep"`, the current wait finishes first.
+- **Detached background tasks (`{ detach }`):** immune to session steering. The user can keep steering the main session while detached jobs keep running; only explicit cancellation (`eve__task_cancel` → `onCancel`) or closing the session stops them.
 - **Steering a background subagent:** `ctx.sessions.send(name, message)` is just normal `session.send()` on that child session, applying the exact same rules above to the child (starting a turn if idle, or steering its active turn without disturbing its detached tasks). `ctx.sessions` is a normal runtime port—no more privileged than `ctx.getSandbox()` or `ctx.getToken()`.
 - **Stateful non-LLM background tools (replacing `serve`):** passive jobs like detached `bash` are only waited on or cancelled. Stateful workers (a REPL or persistent browser) can accept follow-up calls addressed to their `taskId`, waking `resume(state, { kind: "call", input })` to update state or reply.
 
