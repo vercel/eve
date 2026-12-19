@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "#client/client.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 
 afterEach(() => {
@@ -16,14 +16,14 @@ describe("Client + createFetchHandler in-memory via custom fetch", () => {
       .spyOn(globalThis, "fetch")
       .mockRejectedValue(new Error("globalThis.fetch must not be called"));
 
-    const agent = createRuntime({
-      agent: {
+    const agent = createAgent(
+      {
         instructions: "Be concise.",
         model: createScriptedModel(["First reply.", "Second reply."]).model,
         modelContextWindowTokens: 128_000,
       },
-      sessions: memory(),
-    });
+      { storage: memory() },
+    );
 
     const handler = createFetchHandler(agent, { public: true });
     const client = new Client({

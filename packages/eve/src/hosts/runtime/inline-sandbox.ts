@@ -49,6 +49,7 @@ export function normalizeInlineSandbox(
 ): InlineSandboxInfo {
   let environment: SandboxEnvironmentIdentity;
   let selector: SandboxSelector;
+  let explicitRevision: string | undefined;
   if (isSandboxEnvironment(sandbox)) {
     environment = sandbox;
     selector = defineSandbox(() => sandbox.open());
@@ -69,6 +70,10 @@ export function normalizeInlineSandbox(
   ) {
     const env = sandbox.environment;
     environment = env;
+    explicitRevision =
+      typeof sandbox.revision === "string" && sandbox.revision.length > 0
+        ? sandbox.revision
+        : undefined;
     selector = sandbox.select ?? defineSandbox(() => env.open());
   } else {
     throw new Error(
@@ -76,8 +81,13 @@ export function normalizeInlineSandbox(
     );
   }
 
-  const sourceRevision = `inline:${agentName}:${crypto.randomUUID()}`;
   const provider = getSandboxEnvironmentRuntime(environment);
+  const sourceRevision =
+    explicitRevision !== undefined
+      ? `inline:${agentName}:${explicitRevision}`
+      : provider.prepare === undefined
+        ? `inline:${agentName}:${provider.providerName}:static`
+        : `inline:${agentName}:${crypto.randomUUID()}`;
   const projectRoot = process.cwd();
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
   const prepare = () => {

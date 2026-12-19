@@ -3,7 +3,8 @@ import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { defineInlineAgent as defineAgent, toCoreAgentInput } from "#hosts/runtime/blueprint.js";
+import { toCoreAgentInput } from "#hosts/runtime/blueprint.js";
+const defineAgent = <T>(def: T): T => def;
 import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";

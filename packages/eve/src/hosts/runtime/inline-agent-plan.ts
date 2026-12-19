@@ -30,6 +30,14 @@ import {
   type CoreAgentInput,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
+import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
+import {
+  isWebSearchToolDefinition,
+  resolveWebSearchActivityLabel,
+  WEB_SEARCH_TOOL_DESCRIPTION,
+} from "#tools/provided/web-search.js";
+import type { ToolEntry } from "#definitions/harness/stack.js";
+import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
 import { isDefinedModel } from "#models/definition.js";
 import {
   isRuntimeLanguageModel,
@@ -55,25 +63,36 @@ import {
 import { definedFields } from "#shared/objects.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
 import type { NamedSkillDefinition, SkillPackageDefinition } from "#shared/skill-definition.js";
+import { lowerPortableTool } from "#tools/core-default-tools.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
 import type {
-  InternalAgentDefinition as AgentDefinition,
   InlineInstructionsDefinition,
   InlineMemoryDefinition,
   InlineSkillsDefinition,
-  InlineSubagentDefinition,
+  RuntimeAgentDefinition as AgentDefinition,
 } from "./blueprint.js";
 import { DEFAULT_SANDBOX_TOOLS, normalizeInlineSandbox } from "./inline-sandbox.js";
 import type { RuntimeStepLifecycle } from "./step-lifecycle.js";
 
-const EMPTY_MODEL_METADATA = async () => ({
+const EMPTY_MODEL_METADATA = {
   fetchedAt: null,
   kind: "eve-model-metadata" as const,
   models: [],
   providerAliases: {},
   version: 1 as const,
-});
+};
+
+let inlineCatalogLoader: ReturnType<typeof createCompiledRuntimeModelCatalogLoader> | undefined;
+
+const loadInlineModelMetadata = async () => {
+  try {
+    inlineCatalogLoader ??= createCompiledRuntimeModelCatalogLoader(process.cwd());
+    return await inlineCatalogLoader.loadModelMetadata();
+  } catch {
+    return EMPTY_MODEL_METADATA;
+  }
+};
 
 const inlineMeta = (agentName: string, kind: string, slug: string, logicalPath: string) => ({
   exportName: "default" as const,
@@ -97,7 +116,7 @@ function normalizeInlineMemory(
     if (!hasStableIdentity && def.namespace === undefined) {
       throw new Error(
         `Inline agent "${agentName}" configures memory slot "${slot}" without an explicit \`namespace\` or stable agent identity. ` +
-          "Set `namespace` on `defineMemory({ namespace, ... })` (or resolve the agent with a stable `agentKey`) so distinct inline agents do not share default memory keys.",
+          "Set `namespace` on `defineMemory({ namespace, ... })` so distinct inline agents do not share default memory keys.",
       );
     }
     return {
@@ -213,7 +232,7 @@ async function resolveSelectionChoice(
 ) {
   const resolved = await resolveRuntimeModelSelection({
     durability: "live",
-    modelMetadata: EMPTY_MODEL_METADATA,
+    modelMetadata: loadInlineModelMetadata,
     selection,
   });
   const reference = definedFields<RuntimeModelReference>({
@@ -263,11 +282,16 @@ function buildInlineModelLayers(def: AgentDefinition, agentName: string): readon
   };
   const layers: HarnessLayer[] = [];
   if (isDefinedModel(def.model)) {
-    const definedModel = def.model;
+    const definedSelection = definedFields<PublicAgentModelSelectionDefinition<any>>({
+      model: def.model,
+      modelContextWindowTokens: def.modelContextWindowTokens,
+      modelOptions: def.modelOptions,
+      reasoning: def.reasoning,
+    });
     layers.push({
       id: "eve.model.defined",
       label: `${agentName}#model`,
-      resolveModel: async () => (await resolveSelectionChoice(definedModel, defaults)).choice,
+      resolveModel: async () => (await resolveSelectionChoice(definedSelection, defaults)).choice,
     });
   }
   if (isDynamicModelDefinition(def.model)) {
@@ -303,11 +327,6 @@ function lowerInlineNode(
     );
   }
   const def = agent as AgentDefinition;
-  if (def.tool === "deferred") {
-    throw new Error(
-      `Agent "${name}" uses tool: "deferred", which is not supported by the inline embedded runtime.`,
-    );
-  }
   const effectiveApproval = combineApproval(inherited?.approval, def.approval);
   const effectiveSessionUsage =
     def.limits?.sessionUsage !== undefined ? def.limits.sessionUsage : inherited?.sessionUsage;
@@ -324,9 +343,51 @@ function lowerInlineNode(
       ? undefined
       : normalizeInlineSandbox(def.sandbox, name, resolvedNodeId, isolatedSandboxAppRoot!);
 
-  const tools: Record<string, ToolDefinition<any, any>> = sandboxInfo && def.defaultTools !== false
-    ? { ...DEFAULT_SANDBOX_TOOLS, ...def.tools }
-    : { ...def.tools };
+  const rawTools: Record<string, unknown> =
+    sandboxInfo && def.defaultTools !== false
+      ? { ...DEFAULT_SANDBOX_TOOLS, ...def.tools }
+      : { ...def.tools };
+  const tools: Record<string, ToolDefinition<any, any>> = {};
+  const webSearchEntries: [string, ToolEntry["definition"]][] = [];
+  for (const [toolName, entry] of Object.entries(rawTools)) {
+    if (isWebSearchToolDefinition(entry)) {
+      webSearchEntries.push([
+        toolName,
+        {
+          behavior: {
+            availability: [],
+            handling: {
+              ...(entry.fallback !== undefined && { fallback: entry.fallback }),
+              kind: "provider-tool",
+              provider: entry.provider,
+            },
+          },
+          description: WEB_SEARCH_TOOL_DESCRIPTION,
+          frameworkTool: true,
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+          label: { start: resolveWebSearchActivityLabel },
+          name: toolName,
+        },
+      ]);
+    } else if (entry !== undefined) {
+      tools[toolName] = lowerPortableTool(toolName, entry) ?? (entry as ToolDefinition<any, any>);
+    }
+  }
+  const webSearchLayer: HarnessLayer | undefined =
+    webSearchEntries.length === 0
+      ? undefined
+      : {
+          id: `inline:${name}:web-search`,
+          label: `${name}#web-search`,
+          resolveTools: async (_run, below) => {
+            const lower = await below();
+            const entries = new Map(lower.entries);
+            for (const [toolName, definition] of webSearchEntries) {
+              entries.set(toolName, { definition, source: "tool" });
+            }
+            return { ...lower, entries };
+          },
+        };
 
   const agentId = `inline:${name}:${runtimeInstanceId}`;
   const resolvedMemory = normalizeInlineMemory(def.memory, name, hasStableIdentity);
@@ -358,7 +419,7 @@ function lowerInlineNode(
 
   if (def.harness !== undefined && def.experimental?.harness !== undefined) {
     throw new Error(
-      `defineAgent(${JSON.stringify(name)}): cannot set both "harness" and "experimental.harness".`,
+      `Agent "${name}" cannot set both "harness" and "experimental.harness". Pass only one.`,
     );
   }
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
@@ -409,26 +470,20 @@ function lowerInlineNode(
 
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];
   if (def.subagents && def.tool !== false) {
-    for (const [subName, subDef] of Object.entries(def.subagents) as [
-      string,
-      InlineSubagentDefinition,
-    ][]) {
-      if (subDef.tool === "deferred") {
-        throw new Error(
-          `Subagent "${subName}" uses tool: "deferred", which is not supported by the inline embedded runtime.`,
-        );
-      }
+    for (const [subName, subDef] of Object.entries(def.subagents) as [string, AgentDefinition][]) {
       if (subDef.tool === false) continue;
+      const deferred = (subDef as { readonly tool?: unknown }).tool === "deferred";
+      const loweredSubagent = lowerInlineNode(subDef, subName, lifecycle, {
+        approval: effectiveApproval,
+        description: subDef.description ?? `Subagent ${subName}.`,
+        hasStableIdentity,
+        nodeId: `${resolvedNodeId}/subagent:${subName}`,
+        runtimeInstanceId,
+        sessionUsage: effectiveSessionUsage,
+      }) as CoreSubagentDefinition;
       subagentEntries.push([
         subName,
-        lowerInlineNode(subDef, subName, lifecycle, {
-          approval: effectiveApproval,
-          description: subDef.description ?? `Subagent ${subName}.`,
-          hasStableIdentity,
-          nodeId: `${resolvedNodeId}/subagent:${subName}`,
-          runtimeInstanceId,
-          sessionUsage: effectiveSessionUsage,
-        }) as CoreSubagentDefinition,
+        deferred ? Object.assign(loweredSubagent, { deferred: true as const }) : loweredSubagent,
       ]);
     }
   }
@@ -472,9 +527,10 @@ function lowerInlineNode(
     limits: Object.keys(limits).length ? limits : undefined,
     model: modelLayers.length ? undefined : (def.model as string | LanguageModel),
     modelContextWindowTokens: def.modelContextWindowTokens,
+    modelOptions: def.modelOptions,
     name,
     nodeId: resolvedNodeId,
-    postLayers: postLayers.length ? postLayers : undefined,
+    postLayers: [...(webSearchLayer !== undefined ? [webSearchLayer] : []), ...postLayers],
     preLayers: preLayers.length ? preLayers : undefined,
     reasoning: def.reasoning,
     resolveModel: async (ref) =>
