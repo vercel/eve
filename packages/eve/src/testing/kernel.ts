@@ -7,6 +7,7 @@ import { connectionsLayer } from "#compiler/stack/connections.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import type { HarnessLayer, HarnessStack } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { sandboxAttachmentsLayer } from "#execution/attachments/harness.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { compactHistory } from "#execution/compaction/control.js";
@@ -140,6 +141,7 @@ function testHarness(
       }
       return layer;
     }),
+    ...(stack.naked ? [] : [sandboxAttachmentsLayer]),
   ];
   let activeStages = stack.activeStages;
   for (const layer of layers) {

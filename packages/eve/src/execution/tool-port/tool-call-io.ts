@@ -79,6 +79,9 @@ function isIssue(value: unknown): value is StandardSchemaV1.Issue {
   return isObject(value) && typeof value.message === "string";
 }
 
+export const authoredToolOutputs = /*#__PURE__*/ new WeakSet<object>();
+export const skipProjectionOutputs = /*#__PURE__*/ new WeakSet<object>();
+
 export async function toolCallModelOutput(
   ctx: Pick<ContextAccessor, "get" | "set">,
   definition: Pick<HarnessToolDefinition, "name" | "toModelOutput">,
@@ -87,10 +90,15 @@ export async function toolCallModelOutput(
   contextOptions?: ToolModelOutputContextOptions,
 ): Promise<ToolModelOutputValue> {
   if (isAuthorizationPendingModelOutput(output)) {
-    return { type: "text", value: authorizationPendingModelText(output.connections) };
+    const pending: ToolModelOutputValue = {
+      type: "text",
+      value: authorizationPendingModelText(output.connections),
+    };
+    skipProjectionOutputs.add(pending);
+    return pending;
   }
   if (definition.toModelOutput !== undefined) {
-    return normalizeToolModelOutput({
+    const projected = normalizeToolModelOutput({
       output: await definition.toModelOutput(
         output,
         toolModelOutputContext(ctx, definition.name, toolCallId, contextOptions),
@@ -98,6 +106,8 @@ export async function toolCallModelOutput(
       toolCallId,
       toolName: definition.name,
     });
+    authoredToolOutputs.add(projected);
+    return projected;
   }
   if (typeof output === "string") return { type: "text", value: output };
   return normalizeToolModelOutput({

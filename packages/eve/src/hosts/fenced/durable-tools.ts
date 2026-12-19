@@ -21,6 +21,10 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
+import {
+  projectAndFinalizeToolOutput,
+  toolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { StepCoordinates } from "#harness/session-machine/view.js";
@@ -44,6 +48,7 @@ import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
+import { definedFields } from "#shared/objects.js";
 import {
   EMPTY_TOOL_DIRECTORY,
   type ToolDirectory,
@@ -339,20 +344,41 @@ export function createBuiltinDurableDriver(
     const p = def
       ? await toolCallModelOutput(runtime.ctx, def, output, callId)
       : { type: "json" as const, value: output };
+    const settledOutput = isError
+      ? p.type === "text"
+        ? errorText(p.value)
+        : ({ type: "error-json", value: output } as const)
+      : toolName === undefined ||
+          runtime.config?.harness === undefined ||
+          runtime.hostPorts === undefined
+        ? p
+        : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
+            authoredProjection: def?.toModelOutput !== undefined,
+            callId,
+            definition: def,
+            output: p,
+            toolName,
+          });
     await settleContinuationCall(
       runtime,
       store,
       callId,
       toolName,
-      !isError ? p : p.type === "text" ? errorText(p.value) : { type: "error-json", value: output },
+      settledOutput,
       undefined,
       toolName === undefined
         ? undefined
-        : { callId, ...(isError && { isError: true }), kind: "tool-result", output, toolName },
+        : definedFields({
+            callId,
+            isError: isError ? (true as const) : undefined,
+            kind: "tool-result" as const,
+            output,
+            toolName,
+          }),
     );
   };
 
-  const driver: ContinuationDriver & Record<symbol, unknown> = {
+  const driver: ContinuationDriver & Record<symbol, unknown> = definedFields({
     async cancel(runtime, store, callId) {
       await batching?.cancelDescendants?.(runtime, store, callId);
       const current = findContinuation(store, callId, BUILTIN_DURABLE_CONTINUATION_KIND);
@@ -406,8 +432,8 @@ export function createBuiltinDurableDriver(
       batching?.inspect ??
       ((_runtime, store) => inspectHooked(store, BUILTIN_DURABLE_CONTINUATION_KIND)),
     kind: BUILTIN_DURABLE_CONTINUATION_KIND,
-    ...(batching?.recoverInterrupted && { recoverInterrupted: batching.recoverInterrupted }),
-    ...(batching?.resumeBatch && { resumeBatch: batching.resumeBatch }),
+    recoverInterrupted: batching?.recoverInterrupted,
+    resumeBatch: batching?.resumeBatch,
     async resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult> {
       const current = findContinuation(store, callId, BUILTIN_DURABLE_CONTINUATION_KIND);
       const state = current && readDurableContinuationState(current);
@@ -469,7 +495,7 @@ export function createBuiltinDurableDriver(
       const persist = (waiting?: ContinuationWait): Promise<void> => {
         const next = saving.then(async () => {
           if (ended()) return;
-          const nextState = {
+          const nextState: JsonObject = {
             ...extraState,
             answers: { ...answers },
             completedSteps: Object.fromEntries(persisted),
@@ -479,11 +505,10 @@ export function createBuiltinDurableDriver(
             ...(state.turnId !== undefined && { turnId: state.turnId }),
           };
           assertJournalWithinBudget(nextState, maxJournalBytes);
-          await replaceContinuation(store, {
-            ...unparked,
-            state: nextState,
-            ...(waiting !== undefined && { waiting }),
-          });
+          await replaceContinuation(
+            store,
+            definedFields({ ...unparked, state: nextState, waiting }),
+          );
           if (waiting === undefined && !ended()) await runtime.config.checkpoint?.(store.session());
         });
         saving = next.catch(() => undefined);
@@ -717,7 +742,7 @@ export function createBuiltinDurableDriver(
         version: 1,
       };
     },
-  };
+  });
   return driver;
 }
 

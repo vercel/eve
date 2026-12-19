@@ -112,6 +112,7 @@ describe("a compiled agent's definitions", () => {
         "harness:eve.capabilities:0",
         "eve.tools.runtime",
         "eve.builtins",
+        "eve.attachments",
         "eve.approvals",
         "eve.workspace",
         "eve.skills",
