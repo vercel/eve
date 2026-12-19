@@ -48,6 +48,7 @@ type ToolTransition<TState extends JsonValue, TOutput> =
 
 interface ResumableTool<TInput, TState extends JsonValue, TOutput> {
   readonly mode?: "execute" | "task";
+  readonly onSteer?: "cancel" | "keep";
   start(input: TInput, ctx: ToolContext): Promise<ToolTransition<TState, TOutput>>;
   resume(state: TState, event: ToolWakeEvent, ctx: ToolContext): Promise<ToolTransition<TState, TOutput>>;
   onCancel?(state: TState, ctx: ToolContext): Promise<TOutput | void> | TOutput | void;
@@ -131,12 +132,10 @@ QuickJS is the only thing in eve that actually needs replay (because JS call fra
 
 ### Subagents and background steering
 
-A background subagent is just a child session. Pairing resumable tools with a narrow, runtime-owned child-session port on tool context (`open`, `send` with steering, `cancel`, `close`, `status`) removes the need for host-layer subagent forks:
+A background subagent is just a child session. Pairing resumable tools with a narrow runtime-owned `ctx.sessions` port (`open`, `send`, `cancel`, `close`, `status`) removes host-layer subagent forks: stock eve's `<subagent>` tools and `fx`'s persistent named subagents both become plain `defineHarness` layers while auth inheritance, spend roll-up, cascading cleanup, and monotonic approval relay (`relayApprovals: "human" | "parent"`) stay enforced by the runtime floor.
 
-- **Steering a background subagent** uses the exact same session delivery and steering path a human uses (`ctx.sessions.send(name, text, { steer: true })`).
-- **Explicit waiting** (`eve__task_wait` or `fx`'s `wait`) is a resumable tool returning `{ wait: { child: names, wakeAt } }`.
-- **Spontaneous wake-ups** deliver a child-settled event into the parent session's inbox (steering an active turn or waking an idle parent), formatted by the parent's harness.
-- **Safety stays in the runtime floor:** auth inheritance, spend roll-up, cascading cancellation, and monotonic approval relay (`relayApprovals: "human" | "parent"`) remain enforced by the host regardless of how a harness shapes the subagent tools.
+<details>
+<summary><strong>Example: persistent named subagents in pure <code>defineHarness</code></strong></summary>
 
 ```ts
 const namedSubagentsHarness = defineHarness({
@@ -150,7 +149,7 @@ const namedSubagentsHarness = defineHarness({
           relayApprovals: "parent",
           onSettle: "deliver",
         });
-        await ctx.sessions.send(name, message, { steer: true });
+        await ctx.sessions.send(name, message);
         return { sent: true, name };
       },
     }),
@@ -186,7 +185,19 @@ const namedSubagentsHarness = defineHarness({
 });
 ```
 
-Both stock eve's `<subagent>` tools and `fx`'s persistent named subagents become plain `defineHarness` layers.
+</details>
+
+<details>
+<summary><strong>How steering interacts with resumable tools</strong></summary>
+
+There is only one session-steering mechanism in eve—the normal `session.send()` path:
+
+- **Foreground resumable tools (`mode: "execute"`):** declare `onSteer: "cancel" | "keep"` (default `"cancel"`). On `"cancel"`, a steering message withdraws the active wait, runs `onCancel(state)` if defined, settles the call as interrupted, and feeds the message into the next model step. On `"keep"`, the current wait finishes first.
+- **Detached background tasks (`mode: "task"` or `{ detach }`):** immune to session steering. The user can keep steering the main session while detached jobs keep running; only explicit cancellation (`eve__task_cancel` → `onCancel`) or closing the session stops them.
+- **Steering a background subagent:** `ctx.sessions.send(name, message)` is just normal `session.send()` on that child session, applying the exact same rules above to the child (starting a turn if idle, or steering its active turn without disturbing its detached tasks). `ctx.sessions` is a normal runtime port—no more privileged than `ctx.getSandbox()` or `ctx.getToken()`.
+- **Stateful non-LLM background tools (replacing `serve`):** passive jobs like detached `bash` are only waited on or cancelled. Stateful workers (a REPL or persistent browser) can accept follow-up calls addressed to their `taskId`, waking `resume(state, { kind: "call", input })` to update state or reply.
+
+</details>
 
 ---
 
@@ -214,3 +225,19 @@ One tool definition (defineTool / resumable state machine)
 - **No replay or deployment pinning in core:** each transition executes once from explicit JSON state; new deploys resume cleanly as long as state stays backward-compatible.
 - **Single-transition compute still obeys host limits:** checkpointing solves waiting and multi-step orchestration across cold starts; long CPU work still runs in a sandbox or external worker.
 - **Safety stays below tools and harnesses:** tool approvals, responder authorization, output caps, and parent-child spend/auth inheritance remain enforced by the runtime floor across every transition.
+
+---
+
+## 6. Estimated code reduction
+
+Based on current production line counts in `packages/eve/src/`:
+
+| Area | Today | After | Net deleted |
+|---|---:|---:|---:|
+| Fake-replay durable layer (`durable-tools.ts`, `execution/durable/*`) | ~1,940 LoC | ~400 LoC | **~1,540 LoC** |
+| `bash` promotion plumbing & Workflow task poller (`task-handoff.ts`, `workflow/tasks/*`, interceptors) | ~750 LoC | ~100 LoC | **~650 LoC** |
+| Duplicate built-in definitions (`ask_question`, `sleep`, workflow wrappers) | ~350 LoC | ~100 LoC | **~250 LoC** |
+| Parallel core + Workflow subagent stacks (`core-subagents.ts` + `workflow/subagents/*`) | ~2,370 LoC | ~850 LoC | **~1,520 LoC** |
+| **Immediate total (keeping `defineWorkflowTool` intact)** | **~5,410 LoC** | **~1,450 LoC** | **~3,960 LoC** |
+
+Longer term, once Workflow World converges onto the same actor runtime and `defineWorkflowTool` shrinks to a thin opt-in adapter over the 3,100-line `execution/tools/workflow/` + `hosts/workflow/tools/` subsystem, another **~2,000–2,800 LoC** comes off on top of that (roughly **~6,000+ net production LoC** deleted in total).
