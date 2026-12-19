@@ -1,5 +1,3 @@
-import type { ModelMessage } from "ai";
-
 import {
   AGENT_MODELS_SERVE_WORKFLOW_NAME,
   programAgentCallWorkflowReference,
@@ -9,8 +7,6 @@ import {
   renderFinalOutputWhileWorkingError,
   renderModelOutputText,
   renderTaskResults,
-  renderTasksNote,
-  TASKS_NOTE_LABEL,
   type TaskResultBlock,
 } from "#execution/tasks/render.js";
 import {
@@ -20,6 +16,7 @@ import {
   readTaskTable,
   takeTaskResults,
   taskRequestKinds,
+  tasksWithResults,
   workingTaskIds,
   workingTasks,
   writeTaskTable,
@@ -46,10 +43,13 @@ import type {
   BackgroundTasksPort,
   HarnessSession,
   HarnessToolLookup,
+  SessionStateMap,
 } from "#harness/types.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
+import type { HarnessTaskEntry, HarnessTasksSnapshot } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
   RuntimeActionResult,
@@ -93,11 +93,44 @@ export function forgetFinishedRuns(
   return { requestIds, session: next };
 }
 
+export function snapshotTasks(
+  session: { readonly state?: SessionStateMap },
+  view?: SessionView,
+  options?: { readonly finalReplyOnly?: boolean },
+): HarnessTasksSnapshot {
+  const current = readTaskTable(session.state);
+  const resolvedView = view ?? storedProjection(session.state).view;
+  const kinds = taskRequestKinds(resolvedView, current);
+  const working: HarnessTaskEntry[] = workingTasks(current).map((r) => {
+    const waitingOn = kinds.get(r.id);
+    const hasWaitingOn = waitingOn !== undefined && waitingOn.length > 0;
+    return {
+      id: r.id,
+      status: hasWaitingOn ? "waiting_on_person" : "working",
+      tool: r.name,
+      ...(hasWaitingOn && { waitingOn }),
+    };
+  });
+  const idle: HarnessTaskEntry[] = idleTasks(current).map((r) => ({
+    id: r.id,
+    status: "idle",
+    tool: r.name,
+  }));
+  const pendingResults = tasksWithResults(current).reduce((sum, r) => sum + r.results.length, 0);
+  return {
+    ...(options?.finalReplyOnly !== undefined && { finalReplyOnly: options.finalReplyOnly }),
+    idle,
+    pendingResults,
+    working,
+  };
+}
+
 export const defaultBackgroundTasksPort: BackgroundTasksPort = {
   appendContext: appendTaskContext,
   clearResults: clearTaskResults,
   dispatch: dispatchCalls,
   forgetFinishedRuns,
+  snapshot: snapshotTasks,
   workingError: renderFinalOutputWhileWorkingError,
   workingTaskIds: (session) => workingTaskIds(session as HarnessSession),
 };
@@ -195,24 +228,6 @@ export async function appendTaskContext(input: {
     }
     session = writeTaskTable(session, table);
     appended.push(createFrameworkUserMessage("task.result", renderTaskResults(blocks)));
-  }
-  const current = readTaskTable(session.state);
-  const kinds = taskRequestKinds(storedProjection(session.state).view, current);
-  const working = workingTasks(current).map((r) => ({
-    id: r.id,
-    tool: r.name,
-    waitingOn: kinds.get(r.id),
-  }));
-  const idle = idleTasks(current).map((r) => ({ id: r.id, tool: r.name }));
-  const latest = [...input.messages, ...appended].findLast(
-    (m: ModelMessage) =>
-      m.role === "user" && typeof m.content === "string" && m.content.startsWith(TASKS_NOTE_LABEL),
-  );
-  if (latest !== undefined || working.length > 0 || idle.length > 0) {
-    const rendered = renderTasksNote({ idle, working });
-    if (latest?.content !== rendered) {
-      appended.push(createFrameworkUserMessage("context.state", rendered));
-    }
   }
   return { messages: appended, session };
 }

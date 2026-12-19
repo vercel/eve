@@ -143,7 +143,9 @@ export function connectionGate(
         const connection = await connectionOf(context.toolInput);
         const approval = approvalOf(connection);
         if (approval === undefined)
-          return agentApproval === undefined ? undefined : agentApproval(context);
+          return agentApproval === undefined
+            ? undefined
+            : resolveApprovalPolicy(agentApproval)(context);
         return resolveApprovalPolicy(approval)(
           scopeApprovalEvaluation(
             context,
@@ -155,9 +157,21 @@ export function connectionGate(
         const approval: Approval | undefined = await gated(() =>
           connectionOf(context.request.toolInput),
         );
-        return typeof approval === "object" && approval.response !== undefined
-          ? approval.response(context)
-          : requesterOnlyResponse(context);
+        const ownResponse =
+          typeof approval === "object" && approval.response !== undefined
+            ? approval.response
+            : undefined;
+        const agentResponse =
+          typeof agentApproval === "object" && agentApproval.response !== undefined
+            ? agentApproval.response
+            : undefined;
+        if (agentResponse !== undefined) {
+          const agentDecision = await agentResponse(context);
+          if (agentDecision.status === "rejected") return agentDecision;
+        }
+        if (ownResponse !== undefined) return await ownResponse(context);
+        if (agentResponse !== undefined) return { status: "allowed" };
+        return requesterOnlyResponse(context);
       },
     }),
     run: (connectionName, action, input, options) => {

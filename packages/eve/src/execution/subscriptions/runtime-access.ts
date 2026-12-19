@@ -1,11 +1,11 @@
 import { readActiveContextKey, type AlsContext } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 
 export interface SubscriptionAccessSnapshot {
-  readonly agentApproval?: ApprovalPolicy;
+  readonly agentApproval?: Approval;
   readonly channels: readonly ResolvedChannelDefinition[];
   readonly connections: readonly ResolvedConnectionDefinition[];
   readonly registry?: ConnectionRegistry;

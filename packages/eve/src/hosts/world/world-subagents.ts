@@ -1,4 +1,4 @@
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
 import { mergeCoreHost } from "#context/core-host.js";
 import { ContextKey } from "#context/key.js";
@@ -117,7 +117,7 @@ export function createWorldSubagentDriver(
   options: WorldAgentOptions,
   records: (sessionId: string) => Promise<SessionRecord | undefined>,
   limits: (sessionId: string) => WorldDriveLimits | undefined = () => undefined,
-  parentApproval?: ApprovalPolicy,
+  parentApproval?: Approval,
 ): CoreSubagentDriver {
   const { continuations: _parentOnly, ...childOptions } = options;
   const activeContext = (sessionId: string) => {

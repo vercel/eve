@@ -10,7 +10,7 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { disableTool } from "#tools/definition.js";
 import { bash } from "#tools/provided/bash.js";
 import { toCompiledCoreAgentInput } from "./compiled-agent-layers.js";
-import { createRuntimeStepLifecycle } from "./inline-agent-layers.js";
+import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
 
 describe("toCompiledCoreAgentInput", () => {
   it("lowers local static subagents and preserves bound stepLifecycle on parent and child nodes", async () => {
@@ -148,7 +148,7 @@ describe("toCompiledCoreAgentInput", () => {
     expect(agentToolDescription).not.toContain("admin-review");
   });
 
-  it("includes eve.builtins so task-promoting tools expose eve__task_wait and eve__task_cancel", async () => {
+  it("includes backgroundTasksHarness so task-promoting tools expose eve__task_wait and eve__task_cancel", async () => {
     const graph = await buildAgentGraph(
       {
         root: {
@@ -167,8 +167,8 @@ describe("toCompiledCoreAgentInput", () => {
       },
     );
     const lowered = await toCompiledCoreAgentInput(graph);
-    const layerIds = (lowered.postLayers ?? []).map((layer) => layer.id);
-    expect(layerIds[0]).toBe("eve.builtins");
+    expect(lowered.harness).toBeDefined();
+    expect((lowered.postLayers ?? []).map((layer) => layer.id)).not.toContain("eve.builtins");
 
     let seenTools: string[] = [];
     const scripted = createScriptedModel((options) => {

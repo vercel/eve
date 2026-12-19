@@ -12,7 +12,6 @@ import {
 import type { JsonValue } from "#public/events/index.js";
 import {
   defineWorkflowTool,
-  type ToolDefinition,
   type WorkflowExecuteToolDefinition,
   type WorkflowTaskToolDefinition,
 } from "#public/tools/index.js";
@@ -95,8 +94,8 @@ export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | Work
       ...(normalized.exclude !== undefined && { exclude: normalized.exclude }),
       maxSubagents: normalized.maxSubagents,
     });
-    const wf = frameworkTool(
-      defineWorkflowTool({
+    const wf: WorkflowExecuteTool = frameworkTool(
+      defineWorkflowTool<WorkflowToolInput, JsonValue>({
         description: cm.description,
         execute: runWorkflowProgramExecute,
         inputSchema: cm.inputSchema as never,

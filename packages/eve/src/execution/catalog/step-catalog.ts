@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
-import { resolveApprovalPolicy, type ApprovalPolicy } from "#approval/definition.js";
+import { resolveApprovalPolicy, type Approval, type ApprovalPolicy } from "#approval/definition.js";
 import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
@@ -63,7 +63,7 @@ export function createConnectionLazySource(
   connections: readonly ResolvedConnectionDefinition[],
   registry: ConnectionRegistry | undefined,
   ctx: ContextReader,
-  agentApproval?: ApprovalPolicy,
+  agentApproval?: Approval,
   excludedTools?: ReadonlySet<string>,
 ): LazyToolSource {
   const namespaces = Object.freeze(
@@ -472,7 +472,7 @@ function connectionEntryNamed(
   registry: ConnectionRegistry,
   connections: readonly ResolvedConnectionDefinition[],
   versions: ReadonlyMap<string, string>,
-  agentApproval: ApprovalPolicy | undefined,
+  agentApproval: Approval | undefined,
   excluded?: ReadonlySet<string>,
 ): HarnessToolDefinition | undefined {
   for (const connection of connections) {
@@ -492,7 +492,7 @@ function connectionEntryNamed(
   return undefined;
 }
 
-function denyOnlyApproval(policy: ApprovalPolicy): ApprovalPolicy {
+function denyOnlyApproval(policy: Approval): ApprovalPolicy {
   return async (ctx) => {
     const status = normalizeApprovalStatus(await resolveApprovalPolicy(policy)(ctx));
     const type = typeof status === "object" ? status.type : status;
