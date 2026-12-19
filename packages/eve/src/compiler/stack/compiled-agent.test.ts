@@ -88,6 +88,18 @@ describe("fromCompiledBundle", () => {
     ).toEqual([]);
   });
 
+  it("inherits root workflowVm for subagents", () => {
+    const compiled = bundle({ nodeId: "subagents/researcher" });
+    const rootEntry = compiled.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID) as {
+      agent: { config: Record<string, unknown> };
+    };
+    rootEntry.agent.config = {
+      ...rootEntry.agent.config,
+      experimental: { workflow: { vm: "quickjs" } },
+    };
+    expect(fromCompiledBundle(compiled).settings.workflowVm).toBe("quickjs");
+  });
+
   it("is one agent per bundle", () => {
     const compiled = bundle({});
     expect(fromCompiledBundle(compiled)).toBe(fromCompiledBundle(compiled));

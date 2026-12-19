@@ -176,6 +176,10 @@ function compiledSettings(bundle: CompiledBundle): SessionAgentSettings {
     retention: config?.experimental?.workflow?.retention,
     sessionTimeoutMs: config?.limits?.sessionTimeoutMs,
     sessionUsage: () => resolveSessionUsageLimit(bundle),
+    workflowVm:
+      config?.experimental?.workflow?.vm ??
+      bundle.graph?.nodesByNodeId?.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.experimental
+        ?.workflow?.vm,
   });
 }
 

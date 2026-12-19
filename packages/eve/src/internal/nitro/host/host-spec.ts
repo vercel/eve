@@ -13,6 +13,7 @@ import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
 import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
 export interface HostMode {
@@ -47,6 +48,7 @@ export interface HostSpec {
   readonly skills: readonly string[];
   readonly vercel: ReturnType<typeof createEveVercelOptions>;
   readonly websocket: boolean;
+  readonly workflowVm?: AgentWorkflowVmDefinition;
   readonly locations: HostLocations;
 }
 
@@ -127,6 +129,7 @@ export function createHostSpec(
       workspaceMember: mode.workspaceMember,
     }),
     websocket: routes.routes.some((route) => route.method === "WEBSOCKET"),
+    ...(hostMetadata.workflowVm !== undefined && { workflowVm: hostMetadata.workflowVm }),
   };
 }
 

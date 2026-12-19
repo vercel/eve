@@ -6,6 +6,7 @@ import { mapConcurrent } from "#shared/map-concurrent.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 import { compareFrameworkWorkflowFilenames } from "#internal/workflow-build/workflow-file-identity.js";
 
+import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import {
   resolvePackageSourceDirectoryPath,
@@ -58,6 +59,7 @@ import {
 import { deriveEveWorkflowQueueNamespace } from "#hosts/workflow/runtime/queue-namespace.js";
 
 export interface WorkflowArtifacts {
+  readonly quickjsAssetsDir?: string;
   readonly stepTargets: readonly string[];
   readonly stepsPath: string;
   readonly workflowsPath: string;
@@ -71,6 +73,7 @@ export class WorkflowBundleBuilder {
   readonly #outDir: string;
   readonly #queueNamespace: string;
   readonly #inlineSourcemap: boolean;
+  readonly #workflowVm: AgentWorkflowVmDefinition | undefined;
   protected readonly config: WorkflowBundleBuilderConfig;
 
   constructor(options: WorkflowBundleBuilderOptions) {
@@ -97,6 +100,7 @@ export class WorkflowBundleBuilder {
     this.#outDir = options.outDir;
     this.#queueNamespace = deriveEveWorkflowQueueNamespace(options.agentName);
     this.#inlineSourcemap = options.inlineSourcemap ?? true;
+    this.#workflowVm = options.workflowVm;
   }
 
   async build(): Promise<WorkflowArtifacts> {
@@ -121,7 +125,7 @@ export class WorkflowBundleBuilder {
       projectRoot: this.transformProjectRoot,
       sideEffectFiles: [this.#compiledArtifactsBootstrapPath],
     });
-    const { manifest: workflowsManifest } = await this.createWorkflowsBundle({
+    const { manifest: workflowsManifest, quickjsAssetsDir } = await this.createWorkflowsBundle({
       appWorkflowFiles: appEntries.workflowModules,
       frameworkSerdeFiles: frameworkEntries.discoveredSerdeFiles,
       frameworkWorkflowFiles: frameworkEntries.discoveredWorkflows,
@@ -148,7 +152,12 @@ export class WorkflowBundleBuilder {
       },
     });
 
-    return { stepTargets, stepsPath, workflowsPath };
+    return {
+      ...(quickjsAssetsDir !== undefined && { quickjsAssetsDir }),
+      stepTargets,
+      stepsPath,
+      workflowsPath,
+    };
   }
 
   protected get transformProjectRoot(): string {
@@ -230,14 +239,15 @@ export class WorkflowBundleBuilder {
     for (const chunk of chunks) mergeWorkflowManifest(manifest, chunk.manifest);
     const workflowCode = composeWorkflowDriverCode(chunks.map((chunk) => chunk.code));
 
-    await bundleFinalWorkflowOutput({
+    const { quickjsAssetsDir } = await bundleFinalWorkflowOutput({
       code: workflowCode,
       outfile,
       queueNamespace: this.#queueNamespace,
       stepRegistrationsPath,
+      workflowVm: this.#workflowVm,
     });
 
-    return { manifest };
+    return { manifest, ...(quickjsAssetsDir !== undefined && { quickjsAssetsDir }) };
   }
 
   async #buildDriverChunk(options: {

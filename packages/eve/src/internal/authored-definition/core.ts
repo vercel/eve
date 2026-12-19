@@ -22,6 +22,7 @@ import {
 } from "#internal/authored-module.js";
 import {
   AGENT_WORKFLOW_RETENTION_VALUES,
+  AGENT_WORKFLOW_VM_VALUES,
   type PublicAgentStaticModelDefinition,
   type SessionUsageLimit,
   type SessionUsageLimitSetting,
@@ -238,7 +239,7 @@ function normalizeAgentWorkflowDefinition(
   message: string,
 ): AgentWorkflowDefinition {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["modelCallsPerStep", "retention", "world"], message);
+  expectOnlyKnownKeys(record, ["modelCallsPerStep", "retention", "vm", "world"], message);
   const normalizedDefinition: Mutable<AgentWorkflowDefinition> = {};
 
   if (record.modelCallsPerStep !== undefined) {
@@ -255,11 +256,28 @@ function normalizeAgentWorkflowDefinition(
     );
   }
 
+  if (record.vm !== undefined) {
+    normalizedDefinition.vm = normalizeAgentWorkflowVmDefinition(record.vm, message);
+  }
+
   if (record.world !== undefined) {
     normalizedDefinition.world = normalizeAgentWorkflowWorldDefinition(record.world, message);
   }
 
   return normalizedDefinition;
+}
+
+function normalizeAgentWorkflowVmDefinition(
+  value: unknown,
+  message: string,
+): NonNullable<AgentWorkflowDefinition["vm"]> {
+  const match = AGENT_WORKFLOW_VM_VALUES.find((accepted) => accepted === value);
+  if (match === undefined) {
+    const accepted = AGENT_WORKFLOW_VM_VALUES.map((entry) => JSON.stringify(entry)).join(" or ");
+    throw new Error(`${message} "experimental.workflow.vm" must be ${accepted}.`);
+  }
+
+  return match;
 }
 
 function normalizeAgentWorkflowRetentionDefinition(

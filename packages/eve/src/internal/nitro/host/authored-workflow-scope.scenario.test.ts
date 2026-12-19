@@ -1,10 +1,23 @@
 import { createHash } from "node:crypto";
-import { cp, mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { createWorld as createLocalWorld } from "#compiled/@workflow/world-local/index.js";
+import { WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER } from "#internal/workflow-build/builder-support.js";
 import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
@@ -566,6 +579,146 @@ export default defineChannel({
       } else {
         process.env.EVE_TEST_EXT_KEY = previousKey;
       }
+    }
+  });
+
+  it("ships QuickJS assets and executes workflows on QuickJS when experimental.workflow.vm is quickjs", async () => {
+    const previousVm = process.env.WORKFLOW_VM;
+    const previousBaseline = process.env.WORKFLOW_QUICKJS_PREBUILT_BASELINE;
+    delete process.env.WORKFLOW_VM;
+    delete process.env.WORKFLOW_QUICKJS_PREBUILT_BASELINE;
+    try {
+      const app = await scenarioApp({
+        name: "workflow-quickjs-production",
+        installDependencies: true,
+        files: {
+          "agent/agent.ts": [
+            'import { defineAgent } from "eve";',
+            'export default defineAgent({ model: "openai/gpt-5.4", experimental: { workflow: { vm: "quickjs" } } });',
+          ].join("\n"),
+          "agent/instructions.md": "Use the quickjs probe.",
+          "agent/channels/probe.ts": [
+            'import { defineChannel, GET } from "eve/channels";',
+            'import { start, getRun } from "eve/workflow/api";',
+            'import { probeQuickjsLock } from "../../lib/probe";',
+            'export default defineChannel({ routes: [GET("/quickjs-probe", async () => {',
+            "  const started = await start(probeQuickjsLock);",
+            "  const value = await getRun(started.runId).returnValue;",
+            "  return Response.json({ runId: started.runId, value });",
+            "})] });",
+          ].join("\n"),
+          "lib/probe.ts": [
+            'import { lock } from "eve/experimental/workflow";',
+            "async function echoToken(token: number): Promise<number> {",
+            '  "use step";',
+            "  return token;",
+            "}",
+            "export async function probeQuickjsLock() {",
+            '  "use workflow";',
+            '  await using slot = await lock("quickjs-prod-lock", { concurrency: 1, lease: "5m" });',
+            "  const token = await echoToken(slot.fencingToken);",
+            "  return { key: slot.key, token };",
+            "}",
+          ].join("\n"),
+        },
+      });
+      const appRoot = await realpath(app.appRoot);
+      const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
+      const shippedAssets = (await readdir(join(outputDir, "server", "__workflow_assets"))).sort();
+      expect(shippedAssets).toEqual([
+        "encoding.so",
+        "headers.so",
+        "quickjs-baseline.bin",
+        "quickjs.wasm",
+        "structured-clone.so",
+        "url.so",
+      ]);
+      const serverSource = await readServerSources(outputDir);
+      expect(serverSource).not.toContain(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER);
+
+      const isolatedAppRoot = await mkdtemp(join(tmpdir(), "eve-quickjs-isolated-"));
+      try {
+        await cp(outputDir, join(isolatedAppRoot, ".output"), { recursive: true });
+        const server = await startProductionServer(isolatedAppRoot, { port: 0, host: "127.0.0.1" });
+        try {
+          expect((await fetch(new URL("/eve/v1/health", server.url))).status).toBe(200);
+          const response = await fetch(new URL("/quickjs-probe", server.url), {
+            signal: AbortSignal.timeout(30_000),
+          });
+          expect(response.status).toBe(200);
+          const body = (await response.json()) as {
+            readonly runId: string;
+            readonly value: { readonly key: string; readonly token: number };
+          };
+          expect(body.value.key).toBe("quickjs-prod-lock");
+          expect(typeof body.value.token).toBe("number");
+
+          const world = createLocalWorld({
+            dataDir: join(isolatedAppRoot, ".eve", ".workflow-data"),
+          });
+          try {
+            const run = await world.runs.get(body.runId, { resolveData: "none" });
+            expect(run.executionContext).toMatchObject({
+              allowSpeculativeDecisions: true,
+              quickjsClock: "delivery",
+              snapshotThreshold: 1000,
+              workflowVm: "quickjs",
+            });
+          } finally {
+            await world.close?.();
+          }
+        } finally {
+          await server.close();
+        }
+      } finally {
+        await rm(isolatedAppRoot, { force: true, recursive: true });
+      }
+
+      process.env.WORKFLOW_VM = "node";
+      const nodeOutputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
+      delete process.env.WORKFLOW_VM;
+      await expect(readdir(join(nodeOutputDir, "server", "__workflow_assets"))).rejects.toThrow();
+      const nodeServerSource = await readServerSources(nodeOutputDir);
+      expect(nodeServerSource).toContain("QuickJS workflow VM is not bundled in this build.");
+      expect(nodeServerSource).not.toContain("quickjs-baseline.bin");
+
+      const isolatedNodeRoot = await mkdtemp(join(tmpdir(), "eve-node-override-isolated-"));
+      try {
+        await cp(nodeOutputDir, join(isolatedNodeRoot, ".output"), { recursive: true });
+        const nodeServer = await startProductionServer(isolatedNodeRoot, {
+          port: 0,
+          host: "127.0.0.1",
+        });
+        try {
+          const response = await fetch(new URL("/quickjs-probe", nodeServer.url), {
+            signal: AbortSignal.timeout(30_000),
+          });
+          expect(response.status).toBe(200);
+          const body = (await response.json()) as {
+            readonly runId: string;
+            readonly value: { readonly key: string; readonly token: number };
+          };
+          expect(body.value.key).toBe("quickjs-prod-lock");
+          const world = createLocalWorld({
+            dataDir: join(isolatedNodeRoot, ".eve", ".workflow-data"),
+          });
+          try {
+            const run = await world.runs.get(body.runId, { resolveData: "none" });
+            expect(run.executionContext).toMatchObject({ workflowVm: "node" });
+          } finally {
+            await world.close?.();
+          }
+        } finally {
+          await nodeServer.close();
+        }
+      } finally {
+        await rm(isolatedNodeRoot, { force: true, recursive: true });
+      }
+    } finally {
+      if (previousVm === undefined) delete process.env.WORKFLOW_VM;
+      else process.env.WORKFLOW_VM = previousVm;
+      if (previousBaseline === undefined) delete process.env.WORKFLOW_QUICKJS_PREBUILT_BASELINE;
+      else process.env.WORKFLOW_QUICKJS_PREBUILT_BASELINE = previousBaseline;
     }
   });
 });

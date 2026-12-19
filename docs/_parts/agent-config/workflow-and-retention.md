@@ -35,6 +35,36 @@ options in the environment variables the world package reads, not in
 `build.externalDependencies`. See [Workflow worlds](/docs/guides/deployment/workflow-worlds)
 to choose a world and set up the Postgres world's database.
 
+## Workflow VM engine
+
+By default, eve runs durable workflows on Workflow's Node.js VM (`"node"`). Set
+`experimental.workflow.vm: "quickjs"` in the root `agent.ts` to opt into the
+experimental QuickJS WebAssembly engine:
+
+```ts title="agent/agent.ts"
+import { defineAgent } from "eve";
+
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  experimental: {
+    workflow: {
+      vm: "quickjs",
+    },
+  },
+});
+```
+
+This option is root-agent only; subagents inherit the root agent's choice.
+Enabling `"quickjs"` bundles the QuickJS engine assets and prebuilt baseline
+heap into the workflow route during `eve build`. Default `"node"` builds omit
+those assets.
+
+The `WORKFLOW_VM` environment variable (`"node"` or `"quickjs"`) overrides
+`experimental.workflow.vm`. Set `WORKFLOW_VM=quickjs` at both build time and
+runtime to opt in without editing `agent.ts`, or set `WORKFLOW_VM=node` at
+runtime to roll a QuickJS build back to Node without rebuilding. This option is
+experimental and may change or disappear in any release.
+
 ## Workflow checkpoint batching
 
 eve saves a Workflow step after every model call and its inline tool calls. `experimental.workflow.modelCallsPerStep` lets one step run several
@@ -155,7 +185,7 @@ All other `defineAgent` fields are optional. For the exported types, see the [Ty
 | `reasoning`    | `AgentReasoningDefinition`            | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                                                                                       |
 | `modelOptions` | `AgentModelOptionsDefinition`         | none             | Provider option overrides forwarded to the model call, [`promptCache`](#prompt-caching) settings, and the [`gatewayAgentTag`](#attribute-ai-gateway-spend-per-agent) opt-in.                                                                                                                                        |
 | `limits`       | `AgentLimitsDefinition`               | field-specific   | eve's [runtime limits](#runtime-limits).                                                                                                                                                                                                                                                                            |
-| `experimental` | `AgentExperimentalDefinition`         | unset            | Unstable opt-ins: [`compaction`](/docs/experimental/compaction), [`eagerToolExecution`](#eager-tool-execution), [`workflow.world`](#workflow-world), [`workflow.modelCallsPerStep`](#workflow-checkpoint-batching), and [`workflow.retention`](#run-data-retention).                                                |
+| `experimental` | `AgentExperimentalDefinition`         | unset            | Unstable opt-ins: [`compaction`](/docs/experimental/compaction), [`eagerToolExecution`](#eager-tool-execution), [`workflow.world`](#workflow-world), [`workflow.vm`](#workflow-vm-engine), [`workflow.modelCallsPerStep`](#workflow-checkpoint-batching), and [`workflow.retention`](#run-data-retention).          |
 | `build`        | `{ externalDependencies?: string[] }` | none             | Hosted-build packaging controls. `externalDependencies` keeps listed packages unbundled and includes them in the hosted output.                                                                                                                                                                                     |
 | `tool`         | `boolean \| "deferred"`               | `true`           | Exposes this agent to its parent model as a tool. `"deferred"` hides it from the tool list until the model finds it with `eve__search` and calls it with `eve__tool`. On the root agent, controls the built-in `agent` tool. With `false`, authored workflow tools can still call a subagent through `ctx.agent()`. |
 
