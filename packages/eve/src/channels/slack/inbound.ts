@@ -400,10 +400,8 @@ function parsePayloadAttachments(files: readonly SlackFile[] | undefined): Slack
 }
 
 /**
- * Verified inbound identity used to attribute a model-visible Slack message.
- *
- * Channel-owned shape so the helper does not depend on the inbound
- * `SlackMessage` and is therefore trivially testable in isolation.
+ * Verified identity and location of an inbound Slack message: the author's ids and profile
+ * fields, the receiving app and whether the message mentions it, and the channel and thread.
  */
 export interface SlackInboundContext {
   readonly botUserId?: string;

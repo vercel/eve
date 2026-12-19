@@ -117,9 +117,9 @@ export interface SlackModelThread {
   /** Profile fields of thread message authors, by Slack user id. */
   readonly users?: ReadonlyMap<string, SlackUserInfo> | undefined;
   /**
-   * Whether the inbound message starts the thread's session. A new session starts from the
-   * earlier messages as history. A message to an existing session carries them in a
-   * `<slack_thread_context>` block before its own block.
+   * Whether the inbound message starts the thread's session. Without a hook `history`, a new
+   * session starts from the earlier messages as history. A message to an existing session, or
+   * with a hook `history`, carries them in a `<slack_thread_context>` block before its own block.
    */
   readonly startsSession: boolean;
 }
@@ -137,7 +137,10 @@ export interface SlackModelInputOptions {
   readonly edit?: undefined;
   /** Earlier thread messages, as the channel's `threadContext` option loads them. */
   readonly thread?: SlackModelThread | undefined;
-  /** The `history` from the message hook's result. Replaces the history from {@link thread}. */
+  /**
+   * The `history` from the message hook's result. eve returns it as the history, and the
+   * messages in {@link thread} go into a `<slack_thread_context>` block.
+   */
   readonly history?: readonly SessionHistoryMessage[] | undefined;
 }
 
