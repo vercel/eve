@@ -1,3 +1,4 @@
+import type { SandboxStopReason } from "#protocol/session-events/families/sandbox.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import type { SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
 import type {
@@ -19,7 +20,28 @@ export type {
 };
 
 export function clearSandboxRunning(state: SandboxState | undefined): SandboxState | undefined {
-  return state?.running === undefined ? state : { session: state.session };
+  if (state?.running === undefined) return state;
+  const { running: _running, ...rest } = state;
+  return rest;
+}
+
+export function recordReportedSandboxSession(
+  state: SandboxState | undefined,
+  providerSessionId: string | undefined,
+): SandboxState | undefined {
+  if (state === undefined) return state;
+  const { pendingStopReason: _cleared, ...rest } = state;
+  return providerSessionId === undefined
+    ? rest
+    : { ...rest, lastReportedSessionId: providerSessionId };
+}
+
+export function recordPendingSandboxStopReason(
+  state: SandboxState | undefined,
+  reason: SandboxStopReason,
+): SandboxState | undefined {
+  if (state === undefined) return state;
+  return { ...state, pendingStopReason: reason };
 }
 
 export function markSandboxRunning<Session extends { readonly sandboxState?: SandboxState }>(
@@ -27,9 +49,15 @@ export function markSandboxRunning<Session extends { readonly sandboxState?: San
   idleTimeoutMs: number | undefined,
 ): Session {
   if (idleTimeoutMs === undefined) return session;
+  const { lastReportedSessionId, pendingStopReason } = session.sandboxState ?? {};
   return {
     ...session,
-    sandboxState: { session: session.sandboxState?.session ?? null, running: { idleTimeoutMs } },
+    sandboxState: {
+      ...(lastReportedSessionId !== undefined && { lastReportedSessionId }),
+      ...(pendingStopReason !== undefined && { pendingStopReason }),
+      running: { idleTimeoutMs },
+      session: session.sandboxState?.session ?? null,
+    },
   };
 }
 
@@ -70,6 +98,7 @@ export function resolvePersistedSandboxSessionState(
 
 interface RecordedSandboxProvider {
   readonly implementation: SandboxProviderRuntime["implementation"];
+  readonly providerName?: string;
   readonly state: SandboxPreparedArtifact | null;
 }
 

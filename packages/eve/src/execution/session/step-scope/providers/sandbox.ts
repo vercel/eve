@@ -8,6 +8,7 @@ import type { HarnessSessionBase } from "#harness/types.js";
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import type { ContextContainer } from "#context/container.js";
 import {
+  PendingSandboxStoppedKey,
   SandboxKey,
   SandboxTerminalCleanupKey,
   SessionIdKey,
@@ -113,6 +114,11 @@ export async function createStepSandboxAccess(
   const access = await ensureSandboxAccess({
     ...sandbox.template,
     nodeId,
+    onStopped: (data) => {
+      const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
+      pending.push(data);
+      ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
+    },
     ownsSandbox: selected.ownsSandbox,
     ...(pool !== undefined && { pool }),
     registry: sandbox.registry,

@@ -409,4 +409,40 @@ describe("createStreamChecker", () => {
     ]);
     expect(rulesOf(again, lines.slice(0, 3))).toEqual(["introduced-twice"]);
   });
+
+  it("accepts sandbox.stopped while the session is open and rejects it before start or after end", () => {
+    const stoppedFact = {
+      data: {
+        provider: "vercel",
+        reason: "idle",
+        usage: {
+          activeCpuMs: 250,
+          durationMs: 10_000,
+          memoryMb: 4096,
+          networkEgressBytes: 512,
+          networkIngressBytes: 4096,
+          providerSessionId: "sbx_1",
+          region: "iad1",
+          vcpus: 2,
+        },
+      },
+      type: "sandbox.stopped",
+    } as const;
+
+    expect(rulesOf(commits([stoppedFact]))).toEqual(["introduce-before-reference"]);
+    expect(
+      rulesOf([
+        ...repliedTurn(),
+        ...commits([stoppedFact]),
+        ...commits([{ data: { outcome: "completed" }, type: "session.ended" }]),
+      ]),
+    ).toEqual([]);
+    expect(
+      rulesOf([
+        ...repliedTurn(),
+        ...commits([{ data: { outcome: "completed" }, type: "session.ended" }]),
+        ...commits([stoppedFact]),
+      ]),
+    ).toEqual(["after-session-end"]);
+  });
 });

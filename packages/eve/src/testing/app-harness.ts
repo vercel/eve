@@ -58,7 +58,21 @@ interface TestAppDescriptor {
   readonly beforeSandboxStart?: (sessionId: string) => Promise<void>;
   readonly sandboxIdle?: {
     readonly idleTimeoutMs?: number | false;
-    readonly onSessionIdle?: (sessionId: string, signal: AbortSignal | undefined) => Promise<void>;
+    readonly onSessionIdle?: (
+      sessionId: string,
+      signal: AbortSignal | undefined,
+    ) => Promise<import("#public/sandbox/provider.js").SandboxUsage | void>;
+    readonly onSessionEnd?: (
+      sessionId: string,
+      reason: import("#public/sandbox/provider.js").SandboxSessionEndOptions["reason"],
+    ) => Promise<import("#public/sandbox/provider.js").SandboxUsage | void>;
+    readonly onStop?: (
+      sessionId: string,
+    ) => Promise<import("#public/sandbox/provider.js").SandboxUsage | void>;
+    readonly onResume?: (
+      sessionId: string,
+      context: import("#public/sandbox/provider.js").SandboxSessionContext,
+    ) => Promise<void> | void;
   };
 }
 
@@ -111,7 +125,15 @@ function createTestSandboxProvider(
       sandbox = mockSandbox({ id: sessionId });
       sessionSandboxes.set(sessionId, sandbox);
     }
-    return sandbox.connection;
+    if (idle?.onStop === undefined) return sandbox.connection;
+    const baseStop = sandbox.connection.stop.bind(sandbox.connection);
+    return {
+      ...sandbox.connection,
+      async stop() {
+        await baseStop();
+        return await idle.onStop?.(sessionId);
+      },
+    };
   }
 
   const provider = defineSandboxProvider({
@@ -124,6 +146,7 @@ function createTestSandboxProvider(
           endedSessionIds.push(context.session.id);
         }
         sessionSandboxes.delete(context.session.id);
+        return await idle?.onSessionEnd?.(context.session.id, reason);
       },
       async prepare() {
         return null;
@@ -135,6 +158,7 @@ function createTestSandboxProvider(
       },
       async resume(context) {
         events.push(`resume:${context.session.id}`);
+        await idle?.onResume?.(context.session.id, context);
         return connect(context.session.id);
       },
       ...(idle !== undefined && {
@@ -144,7 +168,7 @@ function createTestSandboxProvider(
           options: SandboxSessionIdleOptions,
         ) {
           events.push(`idle:${context.session.id}`);
-          await idle.onSessionIdle?.(context.session.id, options.signal);
+          return await idle.onSessionIdle?.(context.session.id, options.signal);
         },
       }),
     }),

@@ -12,6 +12,7 @@ import { createLogger } from "#context/logging.js";
 import {
   ChannelInstrumentationKey,
   ConnectionRegistryKey,
+  PendingSandboxStoppedKey,
   SandboxKey,
   SandboxTerminalCleanupKey,
   SessionIdKey,
@@ -138,6 +139,8 @@ import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import {
   clearSandboxRunning,
   isRetiredSandboxSessionState,
+  recordPendingSandboxStopReason,
+  recordReportedSandboxSession,
   type SandboxState,
 } from "#sandbox/state.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
@@ -165,7 +168,7 @@ const SandboxIdleDeadlineKey = new ContextKey<number>("eve.runtime.sandboxIdleDe
 const IDLE_STOP_TIMEOUT_MS = 120_000;
 const inlineLog = createLogger("hosts.runtime.inline");
 
-async function withinIdleStopTimeout(stop: (signal: AbortSignal) => Promise<void>): Promise<void> {
+async function withinIdleStopTimeout<T>(stop: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_resolve, reject) => {
@@ -179,7 +182,7 @@ async function withinIdleStopTimeout(stop: (signal: AbortSignal) => Promise<void
     timer.unref?.();
   });
   try {
-    await Promise.race([stop(controller.signal), timedOut]);
+    return await Promise.race([stop(controller.signal), timedOut]);
   } finally {
     clearTimeout(timer);
   }
@@ -415,16 +418,26 @@ export function createRuntimeStepLifecycle(
       targetSession: typeof hydratedSession,
     ): Promise<typeof hydratedSession> => {
       if (ensuredSandbox === undefined) return targetSession;
+      let stopped: Awaited<ReturnType<typeof ensuredSandbox.stopIdle>>;
       try {
-        await withinIdleStopTimeout((signal) => ensuredSandbox.stopIdle({ signal }));
+        stopped = await withinIdleStopTimeout((signal) => ensuredSandbox.stopIdle({ signal }));
       } catch (error) {
         inlineLog.warn("failed to stop an idle inline sandbox; provider timeout still applies", {
           error,
           sessionId: activeSessionId,
         });
       }
+      if (stopped !== undefined) {
+        const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
+        pending.push(stopped);
+        ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
+      }
       stoppedIdleInStep = true;
-      const cleared = clearSandboxRunning(targetSession.sandboxState);
+      const withoutRunning = clearSandboxRunning(targetSession.sandboxState);
+      const cleared =
+        stopped !== undefined
+          ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
+          : recordPendingSandboxStopReason(withoutRunning, "idle");
       ctx.set(PersistedSandboxStateKey, cleared ?? null);
       ctx.delete(SandboxIdleDeadlineKey);
       return { ...targetSession, sandboxState: cleared };
