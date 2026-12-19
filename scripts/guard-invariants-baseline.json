@@ -131,5 +131,15 @@
     "packages/eve/src/schedules/client.ts": 1,
     "packages/eve/src/schedules/tools/collection.ts": 3,
     "packages/eve/src/tool-stubs/execute.ts": 1
+  },
+  "rule96_extensionInstructionCatalogByFile": {
+    "packages/eve-agent-browser/extension/instructions.md": 14,
+    "packages/eve-agent-desktop/extension/instructions.md": 17,
+    "packages/eve-board/extension/instructions.md": 24,
+    "packages/eve-board/extension/instructions/boards.ts": 2,
+    "packages/eve-board/extension/lib/boards.ts": 2,
+    "packages/eve-git/extension/lib/github-guidance.ts": 1,
+    "packages/eve-video/extension/instructions.md": 7,
+    "packages/eve-video/extension/lib/model.ts": 2
   }
 }

@@ -77,6 +77,10 @@ test("built extension mounts as git with only session-resolved GitHub contributi
   const agent = await compileConsumer("git-manifest-consumer", "{}");
   assert.ok(declared(agent, "skill").some(({ slug }) => slug === "git__pr"));
   assert.ok(declared(agent, "instructions").some(({ slug }) => slug === "git__github"));
+  assert.ok(
+    declared(agent, "instructions").some(({ slug }) => slug === "git__repository-guidance"),
+  );
+  assert.ok(declared(agent, "hook").some(({ slug }) => slug === "git__repository-guidance"));
   assert.ok(declared(agent, "tool").some(({ slug }) => slug === "git__gh"));
   assert.ok(!agent.tools.some(({ name }) => name.startsWith("git__")));
 });
