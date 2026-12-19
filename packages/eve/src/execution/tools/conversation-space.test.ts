@@ -1,18 +1,20 @@
-// @linux-only: ctx.conversation
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
-import { defineTool } from "#public/tools/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import type { ConversationContext } from "#context/conversation-context.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import { defineTool } from "#public/tools/index.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import type { ToolContext } from "#tools/definition.js";
 
 afterEach(() => {
@@ -57,56 +59,58 @@ describe("ctx.conversation in tools", () => {
       event: { channel: "D_ALICE", channel_type: "im", type: "message" },
       label: "a Slack DM",
     },
-  ] as const)(
-    "reports the space of $label",
-    async ({ conversation: info, event, expected }) => {
-      const realFetch = globalThis.fetch;
-      vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
-        const url = new URL(input instanceof Request ? input.url : String(input));
-        if (url.hostname !== "slack.com") return realFetch(input, init);
-        if (url.pathname.endsWith("/conversations.info")) {
-          return Response.json(info ? { ok: true, channel: info } : { ok: false });
-        }
-        return Response.json({ ok: true, channel: event.channel, ts: "1700000001.000100" });
-      });
-      vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-test");
-      const slack = slackChannel({ credentials: { botToken: "xoxb-test", signingSecret } });
-      let reported: (conversation: ConversationContext | undefined) => void = () => {};
-      const conversation = new Promise<ConversationContext | undefined>((resolve) => {
-        reported = resolve;
-      });
-      const runtime = await createTestRuntime({
-        agent: { name: `conversation-space-${event.channel}` },
-        channels: {
-          slack: slack,
-        },
-        tools: {
-          read_space: defineTool({
-            description: "Reports where the conversation happens.",
-            inputSchema: { additionalProperties: false, properties: {}, type: "object" },
-            execute: async (_input: unknown, ctx: ToolContext) => {
-              reported(ctx.conversation);
-              return { ok: true };
-            },
-          }),
-        },
-      });
+  ] as const)("reports the space of $label", async ({ conversation: info, event, expected }) => {
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname !== "slack.com") return realFetch(input, init);
+      if (url.pathname.endsWith("/conversations.info")) {
+        return Response.json(info ? { ok: true, channel: info } : { ok: false });
+      }
+      return Response.json({ ok: true, channel: event.channel, ts: "1700000001.000100" });
+    });
+    vi.stubEnv("SLACK_BOT_TOKEN", "xoxb-test");
+    const slack = slackChannel({ credentials: { botToken: "xoxb-test", signingSecret } });
+    let reported: (conversation: ConversationContext | undefined) => void = () => {};
+    const conversation = new Promise<ConversationContext | undefined>((resolve) => {
+      reported = resolve;
+    });
+    const scripted = createScriptedModel([
+      { toolCall: { id: "call-space", input: {}, name: "read_space" } },
+      "Done.",
+    ]);
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { slack },
+      defaultTools: false,
+      model: markMockModel(scripted.model),
+      modelContextWindowTokens: 200_000,
+      name: `conversation-space-${event.channel}`,
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: {
+        read_space: defineTool({
+          description: "Reports where the conversation happens.",
+          inputSchema: { additionalProperties: false, properties: {}, type: "object" },
+          execute: async (_input: unknown, ctx: ToolContext) => {
+            reported(ctx.conversation);
+            return { ok: true };
+          },
+        }),
+      },
+    });
 
-      await runtime.run(async () => {
-        await deliverSlackEvent(slack, {
-          ...event,
-          text: "<@U_BOT> Run read_space",
-          ts: "1700000000.000100",
-          user: "U_ALICE",
-        });
-        expect((await conversation)?.space).toEqual(expected);
-      });
-    },
-    60_000,
-  );
+    await deliverSlackEvent(agent, slack, {
+      ...event,
+      text: "<@U_BOT> Run read_space",
+      ts: "1700000000.000100",
+      user: "U_ALICE",
+    });
+    expect((await conversation)?.space).toEqual(expected);
+  });
 });
 
 async function deliverSlackEvent(
+  agent: SessionAgent,
   slack: ReturnType<typeof slackChannel>,
   event: Record<string, unknown>,
 ): Promise<void> {
@@ -121,10 +125,9 @@ async function deliverSlackEvent(
   const signature = `v0=${createHmac("sha256", signingSecret)
     .update(`v0:${timestamp}:${body}`)
     .digest("hex")}`;
-  const bundle = await getCompiledRuntimeAgentBundle({
-    compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-  });
-  const resolved = bundle.graph.root.channels.find((candidate) => candidate.name === "slack");
+  const resolved = agent.compiled?.graph.root.channels.find(
+    (candidate) => candidate.name === "slack",
+  );
   if (resolved?.adapter === undefined || !isCompiledChannel(slack)) {
     throw new Error("Expected the resolved Slack channel.");
   }
@@ -132,9 +135,7 @@ async function deliverSlackEvent(
   if (route === undefined || !isHttpRouteDefinition(route)) {
     throw new Error("Expected the Slack webhook route.");
   }
-  const runtime = createTestInProcessRuntime({
-    compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-  });
+  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
   const operations = createChannelOperations<unknown>({
     adapter: resolved.adapter,
     channelName: "slack",

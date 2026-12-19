@@ -1,20 +1,21 @@
-// @linux-only: remote answer receipts
 import { afterEach, expect, it, vi } from "vitest";
 
-import { SessionIdKey } from "#context/keys.js";
 import type { DeliverHookPayload, SubagentInteractionHookPayload } from "#channel/types.js";
+import { SessionIdKey } from "#context/keys.js";
+import { stackOf } from "#definitions/harness/stack.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
-import { ingestDeliveryStep } from "#hosts/workflow/session/ingest-delivery-step.js";
 import { restoreSessionStep } from "#execution/publish-session-events.js";
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
+import { ingestDeliveryStep } from "#hosts/workflow/session/ingest-delivery-step.js";
+import { emitProxiedSubagentEvent } from "#hosts/workflow/subagents/event-proxy-step.js";
+import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
+import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { writeAgentReference } from "#runtime/sessions/session-agent-key.js";
 import { withPublished } from "#testing/session-machine.js";
 import { createTestSessionState } from "#testing/session-state.js";
-import { emitProxiedSubagentEvent } from "#hosts/workflow/subagents/event-proxy-step.js";
 
 vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -29,6 +30,38 @@ const interactionId = "approval-1";
 const remote = { name: "deployer", sessionId: "remote-session", url: "https://deployer.example" };
 
 async function forwardingParent() {
+  const reference = {
+    id: `remote-answer-receipts-${crypto.randomUUID()}`,
+    kind: "runtime" as const,
+  };
+  const agent: SessionAgent = {
+    adapters: createRuntimeAdapterRegistry({ channels: [] }),
+    connections: () => undefined,
+    delegates: () => ({}),
+    harness: async () => stackOf([]),
+    id: "remote-answer-receipts",
+    reference,
+    revision: async () => "test",
+    roster: () => ({
+      childRuntime: () => {
+        throw new Error("Unused childRuntime.");
+      },
+      remote: undefined,
+      remoteAgentNames: () => [],
+      resolveAction: () => {
+        throw new Error("Unused resolveAction.");
+      },
+      runtimeOverrides: async () => ({}),
+      startTarget: () => {
+        throw new Error("Unused startTarget.");
+      },
+    }),
+    sandbox: async () => undefined,
+    settings: {},
+  };
+  const release = holdSessionAgent(agent);
+  const [refKey, refValue] = writeAgentReference(reference);
+
   const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
     const { answers } = JSON.parse(String(init?.body)) as { answers: { optionId: string }[] };
     return Response.json(
@@ -38,9 +71,21 @@ async function forwardingParent() {
   });
   vi.stubGlobal("fetch", fetchMock);
 
-  let step = {
+  let step: {
+    serializedContext: Record<string, unknown>;
+    sessionState: DurableSessionState;
+    sessionWritable: WritableStream<Uint8Array>;
+  } = {
     serializedContext: {
-      ...buildSerializedContext({ channelKind: "http" }),
+      [refKey]: refValue,
+      "eve.auth": null,
+      "eve.channel": { kind: "http", state: {} },
+      "eve.channelDelivery": {
+        channelKind: "http",
+        channelName: "test",
+        deliveryId: "delivery-initial",
+      },
+      "eve.stateLayout": 1,
       [SessionIdKey.name]: "parent",
     },
     sessionState: runningCall(),
@@ -80,23 +125,27 @@ async function forwardingParent() {
     step = { ...step, serializedContext, sessionState };
   };
 
-  await relayed([
-    {
-      data: {
-        interactionId,
-        request: { kind: "approval", prompt: "Deploy?" },
-        subject: { turnId: "child-turn" },
+  try {
+    await relayed([
+      {
+        data: {
+          interactionId,
+          request: { kind: "approval", prompt: "Deploy?" },
+          subject: { turnId: "child-turn" },
+        },
+        type: "interaction.opened",
       },
-      type: "interaction.opened",
-    },
-  ]);
-  return { answered, fetchMock, relayed, state: () => stateOf(step.sessionState) };
+    ]);
+  } catch (error) {
+    release();
+    throw error;
+  }
+  return { answered, fetchMock, relayed, release, state: () => stateOf(step.sessionState) };
 }
 
 it("refuses the forwarded answer a remote child names by the receipt it gave for it", async () => {
-  const runtime = await createTestRuntime({ agent: { name: "remote-answer-receipts" } });
-  await runtime.run(async () => {
-    const { answered, fetchMock, relayed, state } = await forwardingParent();
+  const { answered, fetchMock, relayed, release, state } = await forwardingParent();
+  try {
     await answered(["d-alice", "approve"]);
     await answered(["d-bob", "reject"]);
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -121,13 +170,14 @@ it("refuses the forwarded answer a remote child names by the receipt it gave for
     ]);
     expect(answersOf(state())).toEqual({ "d-alice": "applied", "d-bob": "refused" });
     expect(readHitlState(state()).relays.has(interactionId)).toBe(false);
-  });
+  } finally {
+    release();
+  }
 });
 
 it("credits nobody for one receipt that covers answers from several deliveries", async () => {
-  const runtime = await createTestRuntime({ agent: { name: "remote-answer-receipts" } });
-  await runtime.run(async () => {
-    const { answered, fetchMock, relayed, state } = await forwardingParent();
+  const { answered, fetchMock, relayed, release, state } = await forwardingParent();
+  try {
     await answered(["d-alice", "approve"], ["d-bob", "reject"]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(readHitlState(state()).relays.get(interactionId)?.receipts).toBeUndefined();
@@ -139,7 +189,9 @@ it("credits nobody for one receipt that covers answers from several deliveries",
       },
     ]);
     expect(answersOf(state())).toEqual({ "d-alice": "withdrawn", "d-bob": "withdrawn" });
-  });
+  } finally {
+    release();
+  }
 });
 
 function answersOf(state: ReturnType<typeof stateOf>): Record<string, string> {

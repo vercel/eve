@@ -1,24 +1,20 @@
-// @linux-only: cancelled-turn defineState persistence; in-process session cells
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
+import { ResponseSegment } from "#client/session-utils.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { createTestRuntime } from "#testing/app-harness.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
 import { defineTool } from "#tools/definition.js";
-
-vi.setConfig({ testTimeout: 60_000 });
 
 const ALICE = {
   attributes: {},
@@ -49,6 +45,30 @@ function hangingTextStream(options: LanguageModelV4CallOptions): StreamResult {
   };
 }
 
+function createEventStream(events: ReadableStream<SessionStreamEvent>) {
+  const reader = events.getReader();
+  const nextUntil = async (matches: (event: SessionStreamEvent) => boolean) => {
+    const collected: SessionStreamEvent[] = [];
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      collected.push(next.value);
+      if (matches(next.value)) return collected;
+    }
+    throw new Error("Session stream closed before expected event.");
+  };
+  return {
+    dispose: () => {
+      try {
+        reader.releaseLock();
+      } catch {}
+    },
+    nextTurn: () => {
+      const segment = new ResponseSegment();
+      return nextUntil((event) => segment.observe(event));
+    },
+    nextUntil,
+  };
+}
+
 describe("defineState on cancelled turns", () => {
   it("keeps hook defineState writes for turn.settled and the next turn when cancelled mid-generation", async () => {
     const record = defineState<{ readonly status: "active" | "ended" }>(
@@ -73,13 +93,9 @@ describe("defineState on cancelled turns", () => {
       }),
     );
 
-    const runtime = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-        }),
-        name: "cancel-state-hook",
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      defaultTools: false,
       hooks: {
         tracker: defineHook({
           events: {
@@ -99,26 +115,29 @@ describe("defineState on cancelled turns", () => {
           },
         }),
       },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: "cancel-state-hook",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
 
-    await runtime.run(async () => {
-      const run = await startInProcessTestSession({
+    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    try {
+      const handle = await runtime.createSession({
+        adapter: { kind: "http", state: {} },
+        auth: ALICE,
+        continuationToken: "http:cancel-state-hook",
         input: { message: "Start the first turn." },
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        serializedContext: buildSerializedContext({
-          auth: ALICE,
-          channelKind: "http",
-          continuationToken: "http:cancel-state-hook",
-        }),
       });
-      const stream = captureTurnEvents(run);
+      const stream = createEventStream(handle.events);
       try {
         const streamed = await stream.nextUntil((event) => event.type === "content.delta");
-        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
-          auth: ALICE,
-          deliveryId: "cancel-1",
-          kind: "cancel",
+        await runtime.dispatchSession({
+          command: {
+            auth: ALICE,
+            deliveryId: "cancel-1",
+            kind: "cancel",
+          },
+          sessionId: handle.sessionId,
         });
         const cancelled = [
           ...streamed,
@@ -133,18 +152,22 @@ describe("defineState on cancelled turns", () => {
           ),
         ).toBe(true);
 
-        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Follow up on the next turn." },
+        await runtime.dispatchSession({
+          command: {
+            auth: ALICE,
+            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+            kind: "send",
+            payload: { message: "Follow up on the next turn." },
+          },
+          sessionId: handle.sessionId,
         });
         await stream.nextTurn();
       } finally {
         stream.dispose();
-        await run.cancel().catch(() => {});
       }
-    });
+    } finally {
+      await runtime.dispose();
+    }
 
     expect(seenAtTurnSettled).toEqual([
       { outcome: "cancelled", status: "ended" },
@@ -190,13 +213,9 @@ describe("defineState on cancelled turns", () => {
       }),
     );
 
-    const runtime = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-        }),
-        name: "cancel-state-tool",
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      defaultTools: false,
       hooks: {
         tracker: defineHook({
           events: {
@@ -223,6 +242,9 @@ describe("defineState on cancelled turns", () => {
           },
         }),
       },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: "cancel-state-tool",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
       tools: {
         mark_ended: defineTool({
           description: "Mark the record as ended.",
@@ -250,41 +272,45 @@ describe("defineState on cancelled turns", () => {
       },
     });
 
-    await runtime.run(async () => {
-      const run = await startInProcessTestSession({
+    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    try {
+      const handle = await runtime.createSession({
+        adapter: { kind: "http", state: {} },
+        auth: ALICE,
+        continuationToken: "http:cancel-state-tool",
         input: { message: "Run the tools." },
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        serializedContext: buildSerializedContext({
-          auth: ALICE,
-          channelKind: "http",
-          continuationToken: "http:cancel-state-tool",
-        }),
       });
-      const stream = captureTurnEvents(run);
+      const stream = createEventStream(handle.events);
       try {
         await stream.nextUntil(
           (event) => event.type === "call.settled" && event.data.callId === "call-mark",
         );
-        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
-          auth: ALICE,
-          deliveryId: "cancel-2",
-          kind: "cancel",
+        await runtime.dispatchSession({
+          command: {
+            auth: ALICE,
+            deliveryId: "cancel-2",
+            kind: "cancel",
+          },
+          sessionId: handle.sessionId,
         });
         await stream.nextUntil((event) => event.type === "turn.settled");
 
-        await resumeRoutedHook(sessionInboxHookToken(sessionCommandHookToken(run.runId)), {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Check the persisted state." },
+        await runtime.dispatchSession({
+          command: {
+            auth: ALICE,
+            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+            kind: "send",
+            payload: { message: "Check the persisted state." },
+          },
+          sessionId: handle.sessionId,
         });
         await stream.nextTurn();
       } finally {
         stream.dispose();
-        await run.cancel().catch(() => {});
       }
-    });
+    } finally {
+      await runtime.dispose();
+    }
 
     expect(seenAtTurnSettled).toEqual([
       { outcome: "cancelled", settledCalls: ["call-mark"], status: "ended" },
