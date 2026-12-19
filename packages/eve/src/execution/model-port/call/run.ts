@@ -170,7 +170,7 @@ import { withUniqueCallIds } from "./unique-call-ids.js";
 import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.js";
 
 const environment = readEnv("NODE_ENV") ?? "unknown";
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 const MODEL_OUTPUT_TIMEOUT_MS = 10 * 60_000;
 
 export function streamModelAttempt(

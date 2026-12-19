@@ -48,7 +48,7 @@ import { openMemos } from "./memos.js";
 
 export { digestOf, MEMOS_CAP, memoBytes };
 
-const log = createLogger("definitions");
+const log = /*#__PURE__*/ createLogger("definitions");
 const neverAborted = new AbortController().signal;
 
 export type Slot = {
@@ -99,7 +99,9 @@ export type LayerRegistryEntry = Pick<HarnessLayer, "id" | "label">;
 
 type Reader = Pick<ContextReader, "get">;
 
-export const DefinitionsStateKey = new ContextKey<DefinitionsState>(REACTIONS_STATE_KEY);
+export const DefinitionsStateKey = /*#__PURE__*/ new ContextKey<DefinitionsState>(
+  REACTIONS_STATE_KEY,
+);
 const EMPTY_STATE: DefinitionsState = { latest: {}, slots: {} };
 const liveSessions = eveGlobal(
   "eve.cached-slot.live-sessions",

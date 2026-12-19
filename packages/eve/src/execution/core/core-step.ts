@@ -24,7 +24,7 @@ import {
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 
-export const AnswerRespondersKey = new ContextKey<
+export const AnswerRespondersKey = /*#__PURE__*/ new ContextKey<
   Readonly<Record<string, SessionAuthContext | null>>
 >("eve.answerResponders");
 import {
@@ -105,7 +105,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
-const log = createLogger("execution.core-step");
+const log = /*#__PURE__*/ createLogger("execution.core-step");
 
 const EMPTY_HOST_PORTS: HostPorts = {};
 

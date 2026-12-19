@@ -10,7 +10,7 @@ import { belowThreshold, thresholdTokens } from "./budget.js";
 import { nativeCompaction } from "./native.js";
 import { textCompaction, type TextCompactionOptions } from "./text.js";
 
-const log = createLogger("harness.compaction");
+const log = /*#__PURE__*/ createLogger("harness.compaction");
 
 /** The options of `defaultCompaction()`: what `textCompaction()` takes, except where the summary goes. */
 export type DefaultCompactionOptions = Omit<TextCompactionOptions, "placement">;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { EveModelMessage } from "#shared/eve-message.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { deserializeValidatedCoreEntries } from "#context/serialize.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { EmptyModelResponseError } from "#execution/model-port/call/errors.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
@@ -86,6 +87,26 @@ function instructionTexts(instructions: HarnessRequest["instructions"] | undefin
 }
 
 describe("policy-as-harness default model-call layers", () => {
+  it("registers recovery state keys on import so cold-start deserialization retains persisted caps and disabled tools", async () => {
+    const ctx = await deserializeValidatedCoreEntries({
+      "eve/max-output-tokens": { "anthropic/claude-sonnet-4": 4096 },
+      "eve/unsupported-provider-tools": { "anthropic/claude-sonnet-4": ["web_search"] },
+    });
+    const keys = [...ctx.entries()].map(([key]) => key.name);
+    expect(keys).toContain("eve/max-output-tokens");
+    expect(keys).toContain("eve/unsupported-provider-tools");
+
+    const req = await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (shaped) => shaped,
+      ),
+    );
+    expect(req.maxOutputTokens).toBe(4096);
+    expect(Object.keys(req.tools ?? {})).toEqual(["lookup"]);
+  });
+
   it("degradeImages strips inline images and rewrites turn history, and omits history rewrite during compaction", async () => {
     const imageMessages: EveModelMessage[] = [
       {

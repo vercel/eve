@@ -6,7 +6,7 @@ import { MEMOS_CAP, canonicalJson, digestOf, memoBytes } from "./memo-version.js
 
 const KEY_CAP = 64 * 1024;
 const RESULT_CAP = 1024 * 1024;
-const log = createLogger("definitions.memos");
+const log = /*#__PURE__*/ createLogger("definitions.memos");
 const RUNNING_GLOBAL_KEY = Symbol.for("eve.reactions.memo-running");
 
 export interface MemoRun {

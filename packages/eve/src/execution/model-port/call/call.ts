@@ -28,7 +28,7 @@ import {
   runUsageOf,
 } from "./usage.js";
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 const REASONING_TAIL_CHARS = 1_500;
 const SANDBOX_FRAMEWORK_TOOLS = new Set([
   "bash",
