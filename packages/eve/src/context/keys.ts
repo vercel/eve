@@ -72,6 +72,14 @@ export interface Session {
   readonly turn: SessionTurn;
 }
 
+export interface AgentIdentity {
+  readonly defaultModelId?: string;
+  readonly id: string;
+  readonly name?: string;
+  readonly nodeId?: string;
+}
+
+export const AgentIdentityKey = new ContextKey<AgentIdentity>("eve.agentIdentity");
 export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth");
 export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
 

@@ -3,14 +3,15 @@ import { describe, expect, it } from "vitest";
 import {
   beforeModelCall,
   callSkills,
+  definitionHarnessOf,
   definitionSession,
   evaluateValues,
   evaluationError,
+  type DynamicSource,
 } from "#testing/definition-session.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { SandboxKey, SessionIdKey } from "#context/keys.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -91,7 +92,6 @@ async function step(
 }
 
 const policySkill = (slug: string, reference: string) => ({
-  logicalPath: `skills/${slug}.ts`,
   evaluate: () => ({
     policy: defineSkill({
       description: `The ${slug} policy.`,
@@ -100,45 +100,22 @@ const policySkill = (slug: string, reference: string) => ({
     }),
   }),
   slug,
-  sourceId: `skills/${slug}.ts`,
 });
 
-function session(skills?: readonly object[]) {
-  const ctx = new ContextContainer();
-  ctx.set(SessionIdKey, `session-${Math.random()}`);
-  ctx.set(SessionKey, {
-    auth: { current: null, initiator: null },
-    sessionId: ctx.get(SessionIdKey),
-  } as never);
-  ctx.set(
-    SessionAgentKey,
-    fromCompiledBundle({
-      graph: { nodesByNodeId: new Map() },
-      resolvedAgent: {
-        channels: [],
-        definitions: (
-          skills ?? [
-            {
-              logicalPath: "skills/policy.ts",
-              evaluate: () =>
-                defineSkill({
-                  description: "The tenant policy.",
-                  files: { "references/policy.md": "Policy reference.\n" },
-                  content: "# Policy",
-                }),
-              slug: "policy",
-              sourceId: "skills/policy.ts",
-            },
-          ]
-        ).map((skill) => ({ ...skill, kind: "skill" })),
+function session(skills?: readonly DynamicSource[]) {
+  return definitionSession({
+    skills: skills ?? [
+      {
+        evaluate: () =>
+          defineSkill({
+            description: "The tenant policy.",
+            files: { "references/policy.md": "Policy reference.\n" },
+            content: "# Policy",
+          }),
+        slug: "policy",
       },
-      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-      toolRegistry: { toolsByName: new Map() },
-      turnAgent: {},
-    } as never),
-  );
-  enterSessionProjection(ctx, undefined);
-  return ctx;
+    ],
+  }).ctx;
 }
 
 const PACKAGE = [
@@ -166,9 +143,7 @@ describe("dynamic skill files", () => {
     const ctx = session([
       {
         evaluate: () => defineSkill({ description: "The tenant policy.", content: "# Policy" }),
-        logicalPath: "skills/policy.ts",
         slug: "policy",
-        sourceId: "skills/policy.ts",
       },
     ]);
     const box = sandbox("box");
@@ -186,15 +161,15 @@ describe("dynamic skill files", () => {
     await step(ctx, first, () => evaluateValues(ctx, { conversation: [] }));
     expect(first.written).toEqual(PACKAGE);
 
-    await step(ctx, first, () => installDefinitions(ctx));
+    await step(ctx, first, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     expect(first.written).toEqual(PACKAGE);
 
     forgetSessionLive(ctx.get(SessionIdKey)!);
     const next = sandbox("next");
     ctx.set(SandboxKey, next.access as never);
     await step(ctx, next, async () => {
-      await restoreDefinitions(ctx);
-      await installDefinitions(ctx);
+      await restoreDefinitions(ctx, { harness: definitionHarnessOf(ctx) });
+      await installDefinitions(ctx, definitionHarnessOf(ctx));
     });
     expect(next.written).toEqual(PACKAGE);
   });
@@ -208,7 +183,7 @@ describe("dynamic skill files", () => {
     await step(ctx, box, () => evaluateValues(ctx, { conversation: [] }));
     expect(box.written).toEqual([]);
 
-    await step(ctx, box, () => installDefinitions(ctx));
+    await step(ctx, box, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     expect(box.written).toEqual(PACKAGE);
   });
 
@@ -220,10 +195,10 @@ describe("dynamic skill files", () => {
     expect(box.written).toEqual(PACKAGE);
 
     box.state.generation = "recreated";
-    await step(ctx, box, () => installDefinitions(ctx));
+    await step(ctx, box, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     expect(box.written).toEqual([...PACKAGE, ...PACKAGE]);
 
-    await step(ctx, box, () => installDefinitions(ctx));
+    await step(ctx, box, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     expect(box.written).toEqual([...PACKAGE, ...PACKAGE]);
   });
 
@@ -294,9 +269,7 @@ describe("dynamic skill files", () => {
           description: "Alpha",
           files: { "references/a.md": "a" },
         }),
-      logicalPath: "skills/alpha.ts",
       slug: "alpha",
-      sourceId: "skills/alpha.ts",
     };
     const beta = {
       evaluate: () =>
@@ -305,9 +278,7 @@ describe("dynamic skill files", () => {
           description: "Beta",
           files: { "references/b.md": "b" },
         }),
-      logicalPath: "skills/beta.ts",
       slug: "beta",
-      sourceId: "skills/beta.ts",
     };
 
     const ctx = session([alpha, beta]);
@@ -322,7 +293,7 @@ describe("dynamic skill files", () => {
     alphaThrown = Promise.withResolvers<void>();
     removeGate = Promise.withResolvers<void>();
     queue = Promise.resolve();
-    await contextStorage.run(ctx, () => installDefinitions(ctx));
+    await contextStorage.run(ctx, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     const failedPrepare = access.settle();
     let settledEarly = false;
     void failedPrepare.catch(() => {
@@ -343,7 +314,7 @@ describe("dynamic skill files", () => {
     removeGate = undefined;
     alphaThrown = undefined;
     queue = Promise.resolve();
-    await contextStorage.run(ctx, () => installDefinitions(ctx));
+    await contextStorage.run(ctx, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     await access.settle();
     expect(writeBatches).toEqual([
       [
@@ -406,9 +377,7 @@ describe("dynamic skill files", () => {
           description: `Skill ${i}`,
           files: { [`references/r${i}.md`]: `ref ${i}` },
         }),
-      logicalPath: `skills/skill-${i}.ts`,
       slug: `skill-${i}`,
-      sourceId: `skills/skill-${i}.ts`,
     }));
 
     const ctx = session(many);
@@ -421,7 +390,7 @@ describe("dynamic skill files", () => {
     failWrite = false;
     failSkill2 = true;
     queue = Promise.resolve();
-    await contextStorage.run(ctx, () => installDefinitions(ctx));
+    await contextStorage.run(ctx, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     await expect(access.settle()).rejects.toThrow("chunk 1 failure");
     expect(maxActive).toBeLessThanOrEqual(8);
     expect(removed).toHaveLength(8);
@@ -508,9 +477,7 @@ describe("dynamic skill files after a change", () => {
                 content: "# Policy",
               })
             : null,
-        logicalPath: "skills/policy.ts",
         slug: "policy",
-        sourceId: "skills/policy.ts",
       },
     ]);
     const box = sandbox("box");
@@ -537,9 +504,7 @@ describe("dynamic skill files after a change", () => {
                 content: "# Policy",
               })
             : null,
-        logicalPath: "skills/policy.ts",
         slug: "policy",
-        sourceId: "skills/policy.ts",
       },
     ]);
     const box = sandbox("box");
@@ -569,9 +534,7 @@ describe("dynamic skill files after a change", () => {
                 content: "# Policy",
               })
             : null,
-        logicalPath: "skills/policy.ts",
         slug: "policy",
-        sourceId: "skills/policy.ts",
       },
     ]);
     const first = sandbox("first");
