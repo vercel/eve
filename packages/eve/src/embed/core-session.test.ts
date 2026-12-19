@@ -342,7 +342,7 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
-      hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
+      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
       sessionId,
       storage: store,
     });
@@ -392,7 +392,7 @@ describe("createCoreSession coherence", () => {
       agent: {
         model: scripted.model,
       },
-      hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
+      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
       sessionId,
       storage: store,
     });
@@ -445,7 +445,7 @@ describe("createCoreSession coherence", () => {
       agent: {
         model: scripted.model,
       },
-      hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
+      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
       sessionId,
       storage: store,
     });
@@ -1225,14 +1225,16 @@ describe("createCoreSession observers and durable steps", () => {
     const session = coreTestSession({
       agent: { model: createScriptedModel(["Hello."]).model, modelContextWindowTokens: 128_000 },
       hostPorts: {
-        attachments: {
-          hydrateSandboxAttachments: async (messages) => {
-            hydrated.push(messages.length);
-            return [...messages];
+        host: {
+          attachments: {
+            hydrateSandboxAttachments: async (messages) => {
+              hydrated.push(messages.length);
+              return [...messages];
+            },
+            stageAttachmentsToSandbox: async (message) => message,
+            stageHistoryAttachments: async (messages) => [...messages],
+            stageToolResultMedia: async (messages) => [...messages],
           },
-          stageAttachmentsToSandbox: async (message) => message,
-          stageHistoryAttachments: async (messages) => [...messages],
-          stageToolResultMedia: async (messages) => [...messages],
         },
       },
     });
@@ -2511,7 +2513,7 @@ describe("createCoreSession unified session surface", () => {
           }),
         },
       },
-      hostPorts: { authorization },
+      hostPorts: { auth: { authorization } },
       sessionId: "core-oauth-port",
     });
 
@@ -2627,7 +2629,7 @@ describe("createCoreSession unified session surface", () => {
           },
         },
       },
-      hostPorts: { authorization },
+      hostPorts: { auth: { authorization } },
       sessionId: "core-subagent-oauth-port",
       storage: memory(),
     });

@@ -1,5 +1,6 @@
 import type { ToolResultPart } from "ai";
 
+import type { DurableBatchCallRecord } from "#execution/core/tool-registration.js";
 import { TOOL_EXECUTION_DENIED_MESSAGE } from "#harness/approval-outcome.js";
 import { toJsonValue } from "#harness/call-facts.js";
 import { interruptedCallResult, type InterruptedCall } from "#harness/interrupted-attempt.js";
@@ -19,15 +20,16 @@ import type { ToolContinuation } from "#kernel/continuation.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 
-export { BUILTIN_DURABLE_CONTINUATION_KIND, type DurableToolOutcome, type DurableToolRequest };
-
-export type DurableBatchCallRecord = {
-  readonly callId?: string;
-  readonly id: string;
-  readonly input: JsonValue;
-  readonly name: string;
-  readonly outcome: DurableToolOutcome;
+export {
+  BUILTIN_DURABLE_CONTINUATION_KIND,
+  type DurableBatchCallRecord,
+  type DurableToolOutcome,
+  type DurableToolRequest,
 };
+
+export type InternalDurableToolRequest =
+  | DurableToolRequest
+  | { readonly id: string; readonly kind: "search"; readonly input: JsonValue };
 
 export type CompletedBatchCallRef = {
   readonly callId: string;
@@ -106,7 +108,7 @@ const canonicalJson = (v: unknown): string =>
           .map(([k, x]) => `${JSON.stringify(k)}:${canonicalJson(x)}`)
           .join(",")}}`;
 
-export const batchFingerprint = (requests: readonly DurableToolRequest[]): string =>
+export const batchFingerprint = (requests: readonly InternalDurableToolRequest[]): string =>
   canonicalJson(
     requests.map((r) =>
       r.kind === "call" ? [r.id, r.kind, r.name, r.input, r.outputSchema] : [r.id, r.kind, r.input],

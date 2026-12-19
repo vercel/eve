@@ -5,7 +5,7 @@ import { z } from "#compiled/zod/index.js";
 import type { Approval } from "#approval/definition.js";
 import { conversationOf } from "#client/conversation.js";
 import type { EveToolPart } from "#client/message-types.js";
-import type { HostPorts } from "#context/core-host.js";
+import { mergeCoreHost, type HostPorts } from "#context/core-host.js";
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
@@ -196,10 +196,10 @@ export interface CoreTestSession extends CoreSessionHandle {
 }
 
 export function withAuthPorts(options: EveAuthPortsOptions = {}, extra?: HostPorts): HostPorts {
-  return {
-    ...createEveAuthPorts({ callbackBaseUrl: "https://app.example", ...options }),
-    ...extra,
-  };
+  return mergeCoreHost(
+    createEveAuthPorts({ callbackBaseUrl: "https://app.example", ...options }),
+    extra ?? {},
+  );
 }
 
 export function withMockSandbox(
@@ -207,18 +207,19 @@ export function withMockSandbox(
   extra?: HostPorts,
 ): { readonly hostPorts: HostPorts; readonly sandbox: MockSandbox } {
   const sandbox = mockSandbox(input);
-  const existingSeed = extra?.stepLifecycle?.seedContext;
+  const existingSeed = extra?.host?.stepLifecycle?.seedContext;
   return {
-    hostPorts: {
-      ...extra,
-      stepLifecycle: {
-        ...extra?.stepLifecycle,
-        seedContext: (ctx) => {
-          ctx.setVirtualContext(SandboxKey, sandbox.access);
-          existingSeed?.(ctx);
+    hostPorts: mergeCoreHost(extra ?? {}, {
+      host: {
+        stepLifecycle: {
+          ...extra?.host?.stepLifecycle,
+          seedContext: (ctx) => {
+            ctx.setVirtualContext(SandboxKey, sandbox.access);
+            existingSeed?.(ctx);
+          },
         },
       },
-    },
+    }),
     sandbox,
   };
 }

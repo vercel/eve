@@ -11,7 +11,7 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const SRC = path.join(ROOT, "packages/eve/src");
 const ENTRY = path.join(SRC, "embed/core-entry.ts");
 
-const ALLOWED_COMPILED = new Set(["#compiled/@ai-sdk/provider/index.js"]);
+const ALLOWED_COMPILED = new Set();
 
 const NODE_RUNTIME = "shared/node-runtime.ts";
 const NODE_GLOBALS = new Set([

@@ -1,6 +1,5 @@
 import type { FlexibleSchema, JSONSchema7, Schema } from "ai";
 
-import { TypeValidationError } from "#compiled/@ai-sdk/provider/index.js";
 import type {
   StandardJSONSchemaV1,
   StandardSchemaV1,
@@ -155,12 +154,12 @@ export function toModelSchema(
     },
     validate: async (value: unknown) => {
       const result = await source["~standard"].validate(value);
-      return result.issues === undefined
-        ? { success: true as const, value: result.value }
-        : {
-            success: false as const,
-            error: new TypeValidationError({ value, cause: result.issues }),
-          };
+      if (result.issues === undefined) return { success: true as const, value: result.value };
+      const { TypeValidationError } = await import("ai");
+      return {
+        success: false as const,
+        error: new TypeValidationError({ value, cause: result.issues }),
+      };
     },
   };
   const result = lowered as Schema;

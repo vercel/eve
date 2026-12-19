@@ -538,17 +538,19 @@ describe("core tool sign-in lifecycle over coreTestSession", () => {
     const session = coreTestSession({
       agent: { defaultTools: false, tools: fixture.tools },
       hostPorts: withAuthPorts(undefined, {
-        stepLifecycle: {
-          openStep: async ({ ctx, input, session: stepSession }) => {
-            if (scheduled) ctx.set(ScheduleIdKey, "daily-issues");
-            else ctx.delete(ScheduleIdKey);
-            return {
-              commit: async (next) => next,
-              dispose: async () => {},
-              rollback: async () => {},
-              session: stepSession,
-              stepInput: input,
-            };
+        host: {
+          stepLifecycle: {
+            openStep: async ({ ctx, input, session: stepSession }) => {
+              if (scheduled) ctx.set(ScheduleIdKey, "daily-issues");
+              else ctx.delete(ScheduleIdKey);
+              return {
+                commit: async (next) => next,
+                dispose: async () => {},
+                rollback: async () => {},
+                session: stepSession,
+                stepInput: input,
+              };
+            },
           },
         },
       }),
@@ -593,8 +595,10 @@ describe("core tool sign-in lifecycle over coreTestSession", () => {
       agent: { defaultTools: false, tools: fixture.tools },
       capabilities: { requestInput: false },
       hostPorts: withAuthPorts(undefined, {
-        stepLifecycle: {
-          seedContext: (ctx) => ctx.set(ScheduleIdKey, "daily-issues"),
+        host: {
+          stepLifecycle: {
+            seedContext: (ctx) => ctx.set(ScheduleIdKey, "daily-issues"),
+          },
         },
       }),
       sessionId: "tool-sign-in-scheduled-unattended",

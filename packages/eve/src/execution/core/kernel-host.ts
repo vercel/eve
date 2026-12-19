@@ -80,7 +80,8 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
   await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
   return {
     outcome: { kind: "idle" },
-    session: runtime.config.backgroundTasks?.clearResults(store.session()) ?? store.session(),
+    session:
+      runtime.hostPorts.host.backgroundTasks?.clearResults(store.session()) ?? store.session(),
   };
 }
 
@@ -194,7 +195,7 @@ async function driveKernel(
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: runtime.config.backgroundTasks?.workingTaskIds(session) ?? [],
+      workingTaskIds: runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [],
     };
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });

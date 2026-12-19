@@ -95,7 +95,7 @@ async function normalizeToolExecuteOutput(
   options: ToolExecuteOptions,
 ): Promise<unknown> {
   if (isAuthorizationSignal(output)) return output;
-  const promotion = coreHost().inspectTaskPromotion?.(output);
+  const promotion = coreHost().host?.inspectTaskPromotion?.(output);
   if (promotion !== undefined) {
     try {
       const handoff = normalizeToolJsonOutput({
@@ -129,8 +129,11 @@ export async function buildToolSetWithProviderTools(input: {
 
   for (const definition of input.tools.values()) {
     const handling = definition.behavior?.handling;
-    if (handling?.kind === "provider-tool" && !disabled?.has(definition.name)) {
-      const { webSearchProvider } = resolvedCoreHost();
+    if (
+      handling?.kind === "provider-tool" &&
+      !disabled?.has(definition.name)
+    ) {
+      const { webSearchProvider } = resolvedCoreHost().provider;
       const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
       if (backend === null) {
         log.debug("model has no web search backend; leaving the tool out", {

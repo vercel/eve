@@ -39,14 +39,21 @@ export type { SessionStorage, StoredEntry } from "#hosts/fenced/storage.js";
 export {
   CoreHostNotRegisteredError,
   coreHost,
+  mergeCoreHost,
   registerCoreHost,
   resolveCoreHost,
   resolvedCoreHost,
   withCoreHost,
+  type AuthHostPort,
   type CoreHost,
+  type ExecutionHostPort,
   type HostPorts,
+  type ProviderHostPort,
   type ResolvedCoreHost,
+  type ResolvedExecutionHostPort,
   type ResolvedHostPorts,
+  type ResolvedProviderHostPort,
+  type TelemetryHost,
 } from "#context/core-host.js";
 export {
   runCoreStep,

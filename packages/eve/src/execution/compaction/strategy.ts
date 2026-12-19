@@ -71,7 +71,7 @@ export async function compactionContext(
   const baseNative =
     allowNative === false
       ? undefined
-      : coreHost().nativeCompaction?.nativeFor({ modelId, provider });
+      : coreHost().provider?.nativeCompaction?.nativeFor({ modelId, provider });
   const nativeCompaction =
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative

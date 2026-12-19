@@ -624,15 +624,17 @@ describe("fallback target identity", () => {
       ctx,
       harness: agent.harness,
       hostPorts: {
-        nativeCompaction: {
-          nativeFor: () => undefined,
-          prepareNative: (_profile, req) => ({
-            messages: [...req.messages],
-            providerOptions: req.providerOptions,
-          }),
-          warnUnreadable: (_profile, _messages, identity) => {
-            warnedModels.push(identity.modelId);
-            return undefined;
+        provider: {
+          nativeCompaction: {
+            nativeFor: () => undefined,
+            prepareNative: (_profile, req) => ({
+              messages: [...req.messages],
+              providerOptions: req.providerOptions,
+            }),
+            warnUnreadable: (_profile, _messages, identity) => {
+              warnedModels.push(identity.modelId);
+              return undefined;
+            },
           },
         },
       },
