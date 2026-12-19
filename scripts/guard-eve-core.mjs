@@ -466,7 +466,7 @@ if (min.bytes > MAX_MIN_BYTES) {
 
 const BARE_CORE_ENTRY = "\0bare-core-entry";
 const BARE_CORE_TARGET = path.join(SRC, "embed/bare-core-agent.ts");
-const BARE_CORE_MAX_MIN_BYTES = 50 * 1024;
+const BARE_CORE_MAX_MIN_BYTES = 35 * 1024;
 const BARE_CORE_BANNED = [
   "default-harness",
   "compaction-harness",

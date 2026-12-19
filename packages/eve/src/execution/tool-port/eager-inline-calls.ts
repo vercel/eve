@@ -101,7 +101,7 @@ function collectPromoted(
 
 export function createEagerInlineCalls(input: {
   readonly abortSignal: AbortSignal | undefined;
-  readonly approvalMemory: ApprovalMemory;
+  readonly approvalMemory?: ApprovalMemory;
   readonly beforeExecute: () => void;
   readonly beforeToolStart?: () => Promise<void>;
   readonly ctx: AlsContext;

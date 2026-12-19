@@ -44,7 +44,7 @@ export async function executeAttemptStream(
   runtime: StepRuntime,
   store: SessionStore,
   generation: GenerationSteering,
-  approvalMemory: ApprovalMemory,
+  approvalMemory: ApprovalMemory | undefined,
   attemptCatalog: StepCatalog,
   callMessages: ModelMessage[],
   excludedTools: ReadonlySet<string> | undefined,

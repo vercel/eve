@@ -24,7 +24,12 @@ import {
   type SubscriptionsSearchSourceOptions,
 } from "#execution/subscriptions/harness.js";
 import { writeSubscriptionAccess } from "#execution/subscriptions/runtime-access.js";
-import { stackOf, type HarnessLayer, type ToolTable } from "#definitions/harness/stack.js";
+import {
+  resolveLayerTools,
+  stackOf,
+  type HarnessLayer,
+  type ToolTable,
+} from "#definitions/harness/stack.js";
 import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
@@ -201,7 +206,7 @@ const baseDirectoryLayer = /*#__PURE__*/ stackOf([
 export const catalogLayer: HarnessLayer = {
   ...baseDirectoryLayer,
   resolveTools: async (run, below) => {
-    const resolved = await baseDirectoryLayer.resolveTools!(run, below);
+    const resolved = await resolveLayerTools(baseDirectoryLayer, run, below);
     return catalogFloorLayer.resolveTools!(run, async () => resolved);
   },
 };

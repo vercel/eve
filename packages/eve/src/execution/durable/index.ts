@@ -32,10 +32,10 @@ import {
 } from "#execution/durable/continuation.js";
 import {
   attemptTelemetryOf,
-  humanInputContext,
-  parkBatch,
+  parkOrDispatchBatch,
+  resolveHitlHandlers,
   withOwnOutputs,
-} from "#execution/hitl/intake.js";
+} from "#execution/core/hitl-handlers.js";
 import { frameworkToolNames } from "#execution/model-port/call/tools.js";
 import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import { BatchResultBudgetError, executeCalls } from "#execution/tool-port/call-executor.js";
@@ -556,7 +556,8 @@ const durableBatchPlugin: DurableBatchPlugin = {
                   {
                     abortSignal: batchAbort?.signal ?? signal,
                     allowTaskPromotion: false,
-                    approvalMemory: humanInputContext(store).approvalMemory,
+                    approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store)
+                      .approvalMemory,
                     beforeToolStart: async () => {
                       await runtime.config.checkpoint?.(store.session());
                     },
@@ -661,7 +662,7 @@ const durableBatchPlugin: DurableBatchPlugin = {
 
         env.setParkStep(async (): Promise<StepResult> => {
           await env.persist({ hookTokens: [`batch:${callId}`] });
-          const res = await parkBatch(
+          const res = await parkOrDispatchBatch(
             runtime,
             store,
             {
