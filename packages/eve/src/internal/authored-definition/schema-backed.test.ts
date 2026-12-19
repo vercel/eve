@@ -389,6 +389,24 @@ describe("normalizeToolDefinition", () => {
     ).toThrow(FAILURE_MESSAGE);
   });
 
+  it("accepts a positive integer approval expiry and rejects any other value", () => {
+    const tool = (expiresAfterMs: unknown) => ({
+      approval: { expiresAfterMs, request: once() },
+      description: "Echo.",
+      execute(input: unknown) {
+        return input;
+      },
+      inputSchema: { type: "object" },
+    });
+
+    expect(normalizeToolDefinition(tool(60_000), FAILURE_MESSAGE).kind).toBe("tool");
+    for (const invalid of [0, -1, 1.5, "60000", Number.POSITIVE_INFINITY]) {
+      expect(() => normalizeToolDefinition(tool(invalid), FAILURE_MESSAGE)).toThrow(
+        'Expected "expiresAfterMs" to be a positive integer number of milliseconds.',
+      );
+    }
+  });
+
   it("rejects authored tools whose `toModelOutput` is not a function", () => {
     expect(() =>
       normalizeToolDefinition(

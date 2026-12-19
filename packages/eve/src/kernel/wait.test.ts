@@ -29,6 +29,20 @@ describe("sessionWait", () => {
     expect(dueContinuations([nap], 4_999)).toEqual([nap]);
   });
 
+  it("wakes a person wait at the earlier of an approval deadline and a continuation", () => {
+    const asked = { ...facts, ownOpenRequestIds: new Set(["approval-1"]) };
+    expect(sessionWait({ ...asked, requestDeadline: 3_000 }, 1_000, [nap])).toEqual({
+      kind: "waiting",
+      reasons: ["continuation", "person"],
+      wakeAt: 3_000,
+    });
+    expect(sessionWait({ ...asked, requestDeadline: 9_000 }, 1_000, [])).toEqual({
+      kind: "waiting",
+      reasons: ["person"],
+      wakeAt: 9_000,
+    });
+  });
+
   it("parks a hook wait without scheduling a timer", () => {
     const hook: ContinuationSummary = {
       callId: "workflow-call",

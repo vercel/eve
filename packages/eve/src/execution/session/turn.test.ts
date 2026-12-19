@@ -1053,6 +1053,165 @@ describe("SessionExecution checkpoints", () => {
     },
   );
 
+  it("runs another step when a held approval reaches its deadline", async () => {
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: vi.fn(() => []),
+      hasPending: vi.fn(() => false),
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => new Promise<never>(() => {})),
+      onDelivery: vi.fn(() => () => {}),
+      onInterrupt: vi.fn(() => () => {}),
+      restore: vi.fn(),
+    };
+    const deadlines: number[] = [];
+    let elapse: () => void = () => {};
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      until: (at) => {
+        deadlines.push(at);
+        return new Promise<void>((resolve) => {
+          elapse = resolve;
+        });
+      },
+    };
+    let woke: TurnStepInput | undefined;
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...({
+            attemptIds: [],
+            on: "interaction",
+            requestIds: ["approval_1"],
+            wakeAt: 1_060_000,
+          } satisfies TurnPause),
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          woke = input;
+          return {
+            action: "done",
+            output: "The refund approval expired.",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    const running = createExecution({
+      capabilities: { requestInput: true },
+      host,
+      inbox,
+      sessionState: state(""),
+    }).runTurn({ delivery: { kind: "deliver", payloads: [{ message: "Refund ch_1." }] } });
+    await vi.waitFor(() => expect(deadlines).toEqual([1_060_000]));
+    expect(turnStep).toHaveBeenCalledTimes(1);
+    elapse();
+
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "The refund approval expired.",
+    });
+    expect(woke?.input).toBeUndefined();
+  });
+
+  it("aborts the approval expiry timer signal when an answer arrives before the deadline", async () => {
+    const pending: SessionInboxPayload[] = [];
+    let notifyPending: () => void = () => {};
+    let waitingPending: Promise<void> | undefined;
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => pending.splice(0),
+      hasPending: () => pending.length > 0,
+      whenPending: () => {
+        if (pending.length > 0) return Promise.resolve();
+        waitingPending ??= new Promise<void>((resolve) => {
+          notifyPending = resolve;
+        });
+        return waitingPending;
+      },
+      next: vi.fn(async () => {
+        if (pending.length > 0) return pending.shift();
+        await inbox.whenPending();
+        return pending.shift();
+      }),
+      onDelivery: vi.fn(() => () => {}),
+      onInterrupt: vi.fn(() => () => {}),
+      restore: vi.fn(),
+    };
+    let capturedSignal: AbortSignal | undefined;
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      until: (_at, signal) => {
+        capturedSignal = signal;
+        return new Promise<void>(() => {});
+      },
+    };
+    const answer: DeliverHookPayload = {
+      kind: "deliver",
+      payloads: [{ answers: [{ interactionId: "approval_1", optionId: "approve" }] }],
+    };
+    let resumedWith: TurnStepInput | undefined;
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          ...({
+            attemptIds: [],
+            on: "interaction",
+            requestIds: ["approval_1"],
+            wakeAt: 1_060_000,
+          } satisfies TurnPause),
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          resumedWith = input;
+          return {
+            action: "done",
+            output: "Refund issued.",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    const running = createExecution({
+      capabilities: { requestInput: true },
+      host,
+      inbox,
+      sessionState: state(""),
+    }).runTurn({ delivery: { kind: "deliver", payloads: [{ message: "Refund ch_1." }] } });
+    await vi.waitFor(() => expect(capturedSignal).toBeDefined());
+    expect(capturedSignal?.aborted).toBe(false);
+
+    pending.push(answer);
+    notifyPending();
+
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "Refund issued.",
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(resumedWith?.input?.delivery).toMatchObject({ payloads: answer.payloads });
+  });
+
   it.each([
     { attemptIds: [], requestIds: ["request_1"] },
     { attemptIds: ["attempt_1"], requestIds: [] },

@@ -140,6 +140,13 @@ export type ApprovalResponsePolicy<TInput = Record<string, unknown>> = (
 
 /** Approval definition with request- and response-time policy. */
 export interface ApprovalConfiguration<TInput = Record<string, unknown>> {
+  /**
+   * Milliseconds an approval request stays open after eve asks for it. When no
+   * answer settles it in time, the request ends as `expired` and the call ends
+   * as denied without running, so the turn continues. Omit it to wait for an
+   * answer indefinitely.
+   */
+  readonly expiresAfterMs?: number;
   /** Optional human-readable prompt shown when this call requires approval. */
   readonly prompt?: ApprovalPrompt<TInput>;
   readonly request: ApprovalPolicy<TInput>;

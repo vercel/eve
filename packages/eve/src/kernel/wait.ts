@@ -11,6 +11,7 @@ export interface WaitFacts {
   readonly hasQueuedTurnInput: boolean;
   readonly hasOtherPersonWait: boolean;
   readonly ownOpenRequestIds: ReadonlySet<string>;
+  readonly requestDeadline?: number;
   readonly taskCallIds: readonly string[];
   readonly tables: SessionTables;
 }
@@ -31,6 +32,10 @@ export function dueContinuations(
     const { waiting: _waiting, ...runnable } = continuation;
     return wakeAt !== undefined && !(wakeAt > now) ? runnable : continuation;
   });
+}
+
+function earlier(a: number | undefined, b: number | undefined): number | undefined {
+  return a === undefined ? b : b === undefined ? a : Math.min(a, b);
 }
 
 function holdsMessages(tables: SessionTables, ownOpenRequestIds: ReadonlySet<string>): boolean {
@@ -57,7 +62,7 @@ export function sessionWait(
     due.every((entry) => entry.onSteer === "cancel") &&
     !holdsMessages(facts.tables, facts.ownOpenRequestIds);
   if (reasons.length > 0 && !steers) {
-    const wakeAt = earliestWakeAt(due);
+    const wakeAt = earlier(earliestWakeAt(due), facts.requestDeadline);
     return wakeAt === undefined
       ? { kind: "waiting", reasons }
       : { kind: "waiting", reasons, wakeAt };

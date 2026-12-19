@@ -224,7 +224,7 @@ function submitted(responseId: string, interactionId: string, principal: string)
 
 function settled(
   interactionId: string,
-  outcome: "accepted" | "declined" | "withdrawn",
+  outcome: "accepted" | "declined" | "expired" | "withdrawn",
   response?: Record<string, string>,
 ): SessionEvent {
   const data: { -readonly [K in keyof InteractionSettledData]: InteractionSettledData[K] } = {
@@ -700,6 +700,7 @@ describe("Slack input request cards", () => {
 
   it.each([
     { name: "a withdrawn question", asked: dayQuestion(), shows: "No longer needed" },
+    { name: "an expired approval", asked: approval("a_deploy", "deploy"), shows: "Expired" },
     { name: "a settled budget prompt", asked: budgetPrompt, shows: "Approve" },
   ])("retires $name's buttons", async ({ asked, shows }) => {
     const { answer, ask, blocksOf, calls, settle } = harness();
@@ -710,7 +711,7 @@ describe("Slack input request cards", () => {
       await answer(asked.interactionId, { optionId: "approve" });
       await settle(asked.interactionId, "accepted", { optionId: "approve" });
     } else {
-      await settle(asked.interactionId, "withdrawn");
+      await settle(asked.interactionId, shows === "Expired" ? "expired" : "withdrawn");
     }
 
     const [update] = calls("chat.update");

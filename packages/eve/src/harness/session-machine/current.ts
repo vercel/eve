@@ -118,22 +118,28 @@ export interface StepProjection {
 export function stepProjection(
   ctx: ContextReader,
   state: SessionStateMap | undefined,
+  now?: () => number,
 ): StepProjection {
   ensureSessionProjection(ctx, state);
   return {
     read: () => currentProjection(ctx),
-    record: (publication) => foldPublication(ctx, publication),
+    record: (publication) => foldPublication(ctx, publication, now?.()),
   };
 }
 
 export function foldPublication(
   ctx: ContextReader,
   publication: SessionPublication,
+  at?: number,
 ): SessionPublication {
   const live = liveProjections.get(ctx);
   if (live === undefined) throw new Error("Session lifecycle requires an initialized projection.");
   const events = cascade(live.projection.view, eventsOf(publication));
-  live.projection = foldCascadedEvents(live.projection, events, new Date().toISOString());
+  live.projection = foldCascadedEvents(
+    live.projection,
+    events,
+    new Date(at ?? Date.now()).toISOString(),
+  );
   return Array.isArray(publication) ? commitOf(events) : publication;
 }
 

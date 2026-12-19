@@ -1649,53 +1649,73 @@ describe("stopInterruptedSteps", () => {
     });
   });
 
-  it("keeps a step whose declined call has an open sibling approval, with the decline recorded", () => {
-    const session = withPublished(
-      parkedApprovals(
+  it.each([
+    {
+      outcome: "declined" as const,
+      response: { interactionId: "ask-notify", optionId: "deny" },
+      output: { type: "execution-denied" },
+    },
+    {
+      outcome: "expired" as const,
+      response: undefined,
+      output: {
+        type: "error-json",
+        value: {
+          approval: { interactionId: "ask-notify", status: "expired" },
+          code: "TOOL_EXECUTION_DENIED",
+        },
+      },
+    },
+  ])(
+    "recovers a $outcome approval result while retaining its open sibling",
+    ({ outcome, response, output }) => {
+      const session = withPublished(
+        parkedApprovals(
+          [
+            {
+              call: deployCall,
+              interactionId: "ask-deploy",
+              request: { kind: "approval", prompt: "Deploy billing?" },
+            },
+            {
+              call: notifyCall,
+              interactionId: "ask-notify",
+              request: { kind: "approval", prompt: "Notify?" },
+            },
+          ],
+          { separately: true },
+        ),
         [
           {
-            call: deployCall,
-            interactionId: "ask-deploy",
-            request: { kind: "approval", prompt: "Deploy billing?" },
+            data: {
+              interactionId: "ask-notify",
+              outcome,
+              response,
+            },
+            type: "interaction.settled",
           },
-          {
-            call: notifyCall,
-            interactionId: "ask-notify",
-            request: { kind: "approval", prompt: "Notify?" },
-          },
+          { data: { callId: "notify-1", outcome: "rejected" }, type: "call.settled" },
         ],
-        { separately: true },
-      ),
-      [
-        {
-          data: {
-            interactionId: "ask-notify",
-            outcome: "declined",
-            response: { interactionId: "ask-notify", optionId: "deny" },
-          },
-          type: "interaction.settled",
-        },
-        { data: { callId: "notify-1", outcome: "rejected" }, type: "call.settled" },
-      ],
-    );
+      );
 
-    const result = stopInterruptedSteps(viewOf(session), {
-      calls: new Map([["notify-1", { name: "notify", outcome: "rejected", started: false }]]),
-      settledInteractions: new Set(["ask-notify"]),
-    });
+      const result = stopInterruptedSteps(viewOf(session), {
+        calls: new Map([["notify-1", { name: "notify", outcome: "rejected", started: false }]]),
+        settledInteractions: new Set(["ask-notify"]),
+      });
 
-    expect(result.stopped).toEqual([]);
-    expect(result.history).toEqual({ append: [] });
-    const [kept] = result.turn.batches;
-    expect(kept?.work["deploy-1"]?.phase).toMatchObject({
-      approval: { interactionId: "ask-deploy" },
-      kind: "awaiting_approval",
-    });
-    expect(kept?.work["notify-1"]?.phase).toMatchObject({
-      kind: "settled",
-      result: { type: "execution-denied" },
-    });
-  });
+      expect(result.stopped).toEqual([]);
+      expect(result.history).toEqual({ append: [] });
+      const [kept] = result.turn.batches;
+      expect(kept?.work["deploy-1"]?.phase).toMatchObject({
+        approval: { interactionId: "ask-deploy" },
+        kind: "awaiting_approval",
+      });
+      expect(kept?.work["notify-1"]?.phase).toMatchObject({
+        kind: "settled",
+        result: output,
+      });
+    },
+  );
 
   it("commits a stopped step with the decline it recorded, not an interruption note", () => {
     const session = withPublished(
