@@ -39,7 +39,13 @@ import {
 } from "#execution/durable/continuation.js";
 import { frameworkToolNames } from "#execution/model-port/call/tools.js";
 import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
-import { BatchResultBudgetError, executeCalls } from "#execution/tool-port/call-executor.js";
+import {
+  BatchResultBudgetError,
+  executeCalls,
+  raceAbort,
+  settleFailedCall,
+} from "#execution/tool-port/call-executor.js";
+import { scheduleBatchIfConfigured } from "#execution/tool-port/tool-scheduling.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { toJsonValue } from "#harness/call-facts.js";
 import { approvedClearance } from "#harness/clearance.js";
@@ -290,6 +296,7 @@ const durableBatchPlugin: DurableBatchPlugin = {
           ) {
             throw new Error(`Durable tool replay mismatch for batch "${batchId}".`);
           }
+          if (existing.scheduleError !== undefined) throw new Error(existing.scheduleError);
           if (existing.validated) return existing.outcomes;
           const catalog = await loadCatalog();
           if (env.stopped()) return env.stop();
@@ -489,42 +496,84 @@ const durableBatchPlugin: DurableBatchPlugin = {
         }
         let executed: Awaited<ReturnType<typeof executeCalls>> | undefined;
         try {
+          const effectiveSignal = batchAbort?.signal ?? signal;
+          const admittedCalls = admitted.map((a) => ({
+            callId: a.childCallId,
+            input: a.toolInput,
+            toolName: a.toolName,
+          }));
+          const schedulePromise = scheduleBatchIfConfigured(
+            runtime.config.harness,
+            store,
+            admittedCalls,
+          );
+          let batchSchedule: Awaited<typeof schedulePromise>;
+          try {
+            batchSchedule =
+              effectiveSignal === undefined
+                ? await schedulePromise
+                : await raceAbort(schedulePromise, effectiveSignal);
+          } catch (scheduleError) {
+            if (effectiveSignal?.aborted || timedOut) throw scheduleError;
+            const msg =
+              scheduleError instanceof Error ? scheduleError.message : String(scheduleError);
+            for (const a of admitted) {
+              await settleFailedCall(
+                { callId: a.childCallId, toolName: a.toolName },
+                scheduleError,
+                store.publish,
+              );
+              results.set(a.index, {
+                code: "SCHEDULE_FAILED",
+                message: msg,
+                ok: false,
+                outcome: "failed",
+              });
+            }
+            const outcomes = requests.map((_, i) => results.get(i) ?? NOT_RUN);
+            await commitBatch(
+              batchId,
+              {
+                calls: batchCalls,
+                fingerprint: fp,
+                outcomes,
+                scheduleError: msg,
+                validated: true,
+              },
+              true,
+            );
+            throw scheduleError;
+          }
           executed =
-            admitted.length === 0
+            admittedCalls.length === 0
               ? undefined
-              : await executeCalls(
-                  admitted.map((a) => ({
-                    callId: a.childCallId,
-                    input: a.toolInput,
-                    toolName: a.toolName,
-                  })),
-                  {
-                    abortSignal: batchAbort?.signal ?? signal,
-                    allowTaskPromotion: false,
-                    approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store)
-                      .approvalMemory,
-                    beforeToolStart: async () => {
-                      await runtime.config.checkpoint?.(store.session());
-                    },
-                    continuations: runtime.config.continuations,
-                    ctx: runtime.ctx,
-                    event,
-                    ...(state.excludedTools !== undefined && {
-                      excludedTools: state.excludedTools,
-                    }),
-                    maxConcurrency,
-                    maxResultBytes: DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
-                    messages: store.session().history,
-                    mode: "evaluate",
-                    publish: store.publish,
-                    ...(cancelOnSteer && steeringSignal !== undefined && { shouldStop: steered }),
-                    telemetry: attemptTelemetryOf(runtime, store, callId),
-                    tools: withOwnOutputs({
-                      directory: catalog.directory,
-                      get: (n) => entryByName.get(n) ?? catalog.get(n),
-                    }),
+              : await executeCalls(admittedCalls, {
+                  abortSignal: batchAbort?.signal ?? signal,
+                  allowTaskPromotion: false,
+                  approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store)
+                    .approvalMemory,
+                  beforeToolStart: async () => {
+                    await runtime.config.checkpoint?.(store.session());
                   },
-                );
+                  continuations: runtime.config.continuations,
+                  ctx: runtime.ctx,
+                  event,
+                  ...(state.excludedTools !== undefined && {
+                    excludedTools: state.excludedTools,
+                  }),
+                  maxConcurrency,
+                  maxResultBytes: DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
+                  messages: store.session().history,
+                  mode: "evaluate",
+                  publish: store.publish,
+                  ...(batchSchedule !== undefined && { schedule: batchSchedule }),
+                  ...(cancelOnSteer && steeringSignal !== undefined && { shouldStop: steered }),
+                  telemetry: attemptTelemetryOf(runtime, store, callId),
+                  tools: withOwnOutputs({
+                    directory: catalog.directory,
+                    get: (n) => entryByName.get(n) ?? catalog.get(n),
+                  }),
+                });
         } catch (error) {
           if (error instanceof BatchResultBudgetError) {
             throw new DurableJournalLimitError(error.actualBytes, error.limitBytes);

@@ -18,38 +18,28 @@ const MAX_DEPTH = 64;
 const MAX_ISSUES = 32;
 const MAX_VISITS = 4_096;
 
-function codePointLength(value: string): number {
-  let count = 0;
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
-    }
-    count += 1;
+function codePointLength(v: string): number {
+  let n = 0;
+  for (let i = 0; i < v.length; i += 1) {
+    const c = v.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && (v.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i += 1;
+    n += 1;
   }
-  return count;
+  return n;
 }
 
-function hasDuplicateItems(value: readonly unknown[]): boolean {
-  let primitives: Set<unknown> | undefined;
-  let complex: unknown[] | undefined;
-  for (let i = 0; i < value.length; i += 1) {
-    const item = value[i];
-    if (item === null || typeof item !== "object") {
-      const key = typeof item === "number" && Object.is(item, -0) ? 0 : item;
-      primitives ??= new Set();
-      if (primitives.has(key)) return true;
-      primitives.add(key);
+function hasDuplicateItems(v: readonly unknown[]): boolean {
+  const prims = new Set<unknown>();
+  const objs: unknown[] = [];
+  for (let i = 0; i < v.length; i += 1) {
+    const x = v[i];
+    if (x === null || typeof x !== "object") {
+      const k = x === 0 ? 0 : x;
+      if (prims.has(k)) return true;
+      prims.add(k);
     } else {
-      if (complex !== undefined) {
-        for (let j = 0; j < complex.length; j += 1) {
-          if (jsonEqual(item, complex[j])) return true;
-        }
-      } else {
-        complex = [];
-      }
-      complex.push(item);
+      for (let j = 0; j < objs.length; j += 1) if (jsonEqual(x, objs[j])) return true;
+      objs.push(x);
     }
   }
   return false;
@@ -298,11 +288,7 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
     visits += 1;
     if (visits > MAX_VISITS) {
       truncatedPath ??= path;
-      push(
-        out,
-        path,
-        `Schema validation exceeded maximum complexity budget (${String(MAX_VISITS)}).`,
-      );
+      push(out, path, `Validation exceeded ${MAX_VISITS} steps.`);
       return;
     }
     if (depth > MAX_DEPTH) {

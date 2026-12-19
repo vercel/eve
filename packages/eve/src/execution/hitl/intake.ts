@@ -1,3 +1,4 @@
+import { effectiveModelId } from "#definitions/harness/stack.js";
 import type { ModelMessage } from "ai";
 
 import type { ApprovalMemory } from "#approval/evaluation.js";
@@ -25,6 +26,10 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
+import {
+  createLockQueue,
+  scheduleBatchIfConfigured,
+} from "#execution/tool-port/tool-scheduling.js";
 import { runApprovedCalls, signInReports } from "#execution/hitl/approved-calls.js";
 import {
   projectAndFinalizeToolOutput,
@@ -339,6 +344,19 @@ async function runApproved(
   );
   const signIns = signInReports({ publish: store.publish, view });
   runtime.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
+  const allApprovals = groups.flatMap((g) => g.approvals);
+  const modelId = effectiveModelId(runtime.ctx);
+  const sharedSchedule =
+    allApprovals.length > 1
+      ? await scheduleBatchIfConfigured(
+          runtime.config.harness,
+          store,
+          allApprovals.map((a) => a.call),
+          modelId === undefined ? undefined : { id: modelId },
+        )
+      : undefined;
+  const sharedLockQueue =
+    sharedSchedule !== undefined && sharedSchedule.size > 0 ? createLockQueue() : undefined;
   const ran = await Promise.allSettled(
     groups.map(async ({ approvals, parked, tools }) => ({
       ...(await runApprovedCalls({
@@ -352,9 +370,11 @@ async function runApproved(
         ctx: runtime.ctx,
         event: parked.key,
         ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
+        ...(sharedLockQueue !== undefined && { lockQueue: sharedLockQueue }),
         messages: store.session().history,
         publish: store.publish,
         responderOf: (a) => a.responder,
+        ...(sharedSchedule !== undefined && { schedule: sharedSchedule }),
         signIns,
         telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
         tools,
