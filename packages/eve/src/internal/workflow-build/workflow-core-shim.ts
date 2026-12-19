@@ -157,8 +157,7 @@ function sanitizeWorkflowLockOptions(options: unknown): unknown {
   };
 }
 
-export function lock(key: string, options?: unknown): Promise<unknown> {
-  const sanitized = sanitizeWorkflowLockOptions(options);
+export async function lock(key: string, options?: unknown): Promise<unknown> {
   const lockFn = workflowGlobal[WORKFLOW_LOCK] as
     | ((lockKey: string, lockOptions?: unknown) => Promise<unknown>)
     | undefined;
@@ -167,7 +166,8 @@ export function lock(key: string, options?: unknown): Promise<unknown> {
     throw new Error("`lock()` can only be called inside a workflow function");
   }
 
-  return lockFn(key, sanitized);
+  const sanitized = sanitizeWorkflowLockOptions(options);
+  return await lockFn(key, sanitized);
 }
 
 export const experimental_lock = lock;

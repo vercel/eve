@@ -26,7 +26,7 @@ describe("eve/experimental/workflow", () => {
     expect(error.wouldAcquireAt).toEqual(wouldAcquireAt);
   });
 
-  it("re-exports the SDK lock error values and rejects internal options at runtime", async () => {
+  it("re-exports the SDK lock error values and rejects out-of-context calls before validating options", async () => {
     expect(lockModule.LockWaitlistFullError).toBe(SdkLockWaitlistFullError);
     expect(lockModule.LockLostError).toBe(SdkLockLostError);
     expect(lockModule.LockConcurrencyTooHighError).toBe(SdkLockConcurrencyTooHighError);
@@ -34,7 +34,7 @@ describe("eve/experimental/workflow", () => {
 
     await expect(
       Reflect.apply(lockModule.lock, undefined, ["$reserved", { allowReservedKey: true }]),
-    ).rejects.toThrow("lock(): unknown option. The options are concurrency and lease.");
+    ).rejects.toThrow("can only be called inside a workflow function");
 
     const leaseExpiresAt = new Date("2026-12-18T00:00:00.000Z");
     const waitlistError = new lockModule.LockWaitlistFullError("exporter");
@@ -110,19 +110,23 @@ describe("eve/experimental/workflow", () => {
     expect(checkReservedRejected).toBeTypeOf("function");
   });
 
-  it("supports mutual exclusion, concurrency, disposal, and reserved-key rejection in the in-process shim", async () => {
+  it("supports mutual exclusion, concurrency, durations, disposal, reclamation, and validation in the in-process shim", async () => {
     const fakeHost = { runId: () => "wrun_local_test" } as never;
     const key = `in-process-lock-${crypto.randomUUID()}`;
     await runWithInProcessWorkflowHost(fakeHost, async () => {
+      await expect(
+        Reflect.apply(lockModule.lock, undefined, ["$reserved", { allowReservedKey: true }]),
+      ).rejects.toThrow("lock(): unknown option. The options are concurrency and lease.");
       await expect(lockModule.lock("$internal")).rejects.toThrow("reserved prefix");
+      await expect(lockModule.lock("\uD800")).rejects.toThrow("lone surrogate");
 
-      const first = await lockModule.lock(key, { concurrency: 1, lease: "5m" });
+      const first = await lockModule.lock(key, { concurrency: 1, lease: "5 minutes" });
       expect(first.key).toBe(key);
       expect(first.concurrency).toBe(1);
       expect(first.leaseExpiresAt).toBeInstanceOf(Date);
 
       let secondAcquired = false;
-      const secondPromise = lockModule.lock(key, { concurrency: 1, lease: "5m" }).then((slot) => {
+      const secondPromise = lockModule.lock(key, { concurrency: 1, lease: ".5h" }).then((slot) => {
         secondAcquired = true;
         return slot;
       });
@@ -131,7 +135,7 @@ describe("eve/experimental/workflow", () => {
 
       const firstRelease = await first.release();
       expect(firstRelease).toEqual({ released: true, leaseExpired: false });
-      expect(await first.release()).toEqual({ released: false, leaseExpired: false });
+      expect(await first.release()).toEqual({ released: true, leaseExpired: false });
 
       const second = await secondPromise;
       expect(secondAcquired).toBe(true);
@@ -139,12 +143,32 @@ describe("eve/experimental/workflow", () => {
       await second[Symbol.asyncDispose]();
 
       const [a, b] = await Promise.all([
-        lockModule.lock(`${key}:pair`, { concurrency: 2, lease: "5m" }),
-        lockModule.lock(`${key}:pair`, { concurrency: 2, lease: "5m" }),
+        lockModule.lock(`${key}:pair`, { concurrency: 2, lease: "1 day" }),
+        lockModule.lock(`${key}:pair`, { concurrency: 2, lease: "120 seconds" }),
       ]);
       expect(b.fencingToken).toBeGreaterThan(a.fencingToken);
       await a.release();
       await b.release();
+    });
+
+    const leakKey = `in-process-reclaim-${crypto.randomUUID()}`;
+    let deadWaiterResolved = false;
+    await expect(
+      runWithInProcessWorkflowHost({ runId: () => "wrun_failing" } as never, async () => {
+        await lockModule.lock(leakKey, { concurrency: 1, lease: "1h" });
+        void lockModule.lock(leakKey, { concurrency: 1, lease: "1h" }).then(() => {
+          deadWaiterResolved = true;
+        });
+        throw new Error("workflow aborted before release");
+      }),
+    ).rejects.toThrow("workflow aborted before release");
+    await Promise.resolve();
+    expect(deadWaiterResolved).toBe(false);
+
+    await runWithInProcessWorkflowHost({ runId: () => "wrun_next" } as never, async () => {
+      const reclaimed = await lockModule.lock(leakKey, { concurrency: 1, lease: "1h" });
+      expect(reclaimed.key).toBe(leakKey);
+      await reclaimed.release();
     });
   });
 });

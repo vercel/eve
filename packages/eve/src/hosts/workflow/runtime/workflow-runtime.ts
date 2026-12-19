@@ -709,8 +709,7 @@ async function startWorkflowOnResolvedDeployment<TArgs extends unknown[], TResul
 }
 
 async function tryResolveCurrentWorkflowDeploymentId(): Promise<string | undefined> {
-  const fromEnv =
-    process.env.VERCEL_DEPLOYMENT_ID?.trim() || process.env.WORKFLOW_DEPLOYMENT_ID?.trim();
+  const fromEnv = process.env.VERCEL_DEPLOYMENT_ID?.trim();
   if (fromEnv !== undefined && fromEnv.length > 0 && fromEnv !== "latest") return fromEnv;
   try {
     const world = await getWorld();

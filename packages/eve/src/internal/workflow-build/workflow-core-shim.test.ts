@@ -46,19 +46,19 @@ describe("workflow core shim lock", () => {
     expect(lockImpl).toHaveBeenCalledExactlyOnceWith("exporter", options);
   });
 
-  it("rejects use outside a workflow body", () => {
+  it("rejects use outside a workflow body with a rejected promise even when options are invalid", async () => {
     delete workflowGlobal[WORKFLOW_LOCK];
 
-    expect(() => lock("exporter")).toThrow(
+    await expect(lock("exporter", { allowReservedKey: true })).rejects.toThrow(
       "`lock()` can only be called inside a workflow function",
     );
   });
 
-  it("rejects allowReservedKey and unknown options before reaching the workflow VM", () => {
+  it("rejects allowReservedKey and unknown options with a rejected promise before reaching the workflow VM", async () => {
     const lockImpl = vi.fn(async () => ({}));
     workflowGlobal[WORKFLOW_LOCK] = lockImpl;
 
-    expect(() => lock("$reserved", { allowReservedKey: true })).toThrow(
+    await expect(lock("$reserved", { allowReservedKey: true })).rejects.toThrow(
       "lock(): unknown option. The options are concurrency and lease.",
     );
     expect(lockImpl).not.toHaveBeenCalled();

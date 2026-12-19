@@ -673,6 +673,47 @@ export default defineChannel({
       } finally {
         await rm(isolatedAppRoot, { force: true, recursive: true });
       }
+
+      process.env.WORKFLOW_VM = "node";
+      const nodeOutputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
+      delete process.env.WORKFLOW_VM;
+      await expect(readdir(join(nodeOutputDir, "server", "__workflow_assets"))).rejects.toThrow();
+      const nodeServerSource = await readServerSources(nodeOutputDir);
+      expect(nodeServerSource).toContain("QuickJS workflow VM is not bundled in this build.");
+      expect(nodeServerSource).not.toContain("quickjs-baseline.bin");
+
+      const isolatedNodeRoot = await mkdtemp(join(tmpdir(), "eve-node-override-isolated-"));
+      try {
+        await cp(nodeOutputDir, join(isolatedNodeRoot, ".output"), { recursive: true });
+        const nodeServer = await startProductionServer(isolatedNodeRoot, {
+          port: 0,
+          host: "127.0.0.1",
+        });
+        try {
+          const response = await fetch(new URL("/quickjs-probe", nodeServer.url), {
+            signal: AbortSignal.timeout(30_000),
+          });
+          expect(response.status).toBe(200);
+          const body = (await response.json()) as {
+            readonly runId: string;
+            readonly value: { readonly key: string; readonly token: number };
+          };
+          expect(body.value.key).toBe("quickjs-prod-lock");
+          const world = createLocalWorld({
+            dataDir: join(isolatedNodeRoot, ".eve", ".workflow-data"),
+          });
+          try {
+            const run = await world.runs.get(body.runId, { resolveData: "none" });
+            expect(run.executionContext).toMatchObject({ workflowVm: "node" });
+          } finally {
+            await world.close?.();
+          }
+        } finally {
+          await nodeServer.close();
+        }
+      } finally {
+        await rm(isolatedNodeRoot, { force: true, recursive: true });
+      }
     } finally {
       if (previousVm === undefined) delete process.env.WORKFLOW_VM;
       else process.env.WORKFLOW_VM = previousVm;

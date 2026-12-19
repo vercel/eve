@@ -1,6 +1,7 @@
 import * as workflowRuntime from "#compiled/@workflow/core/runtime.js";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
+import { parseWorkflowVmEnv } from "#shared/workflow-vm.js";
 
 export * from "#compiled/@workflow/core/runtime.js";
 export type {
@@ -8,6 +9,26 @@ export type {
   WorkflowFunction,
   WorkflowMetadata,
 } from "#compiled/@workflow/core/runtime/start.js";
+
+async function resolveCurrentDeploymentIdForStart(rawWorld: unknown): Promise<string | undefined> {
+  const vercelDeploymentId = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  if (
+    vercelDeploymentId !== undefined &&
+    vercelDeploymentId.length > 0 &&
+    vercelDeploymentId !== "latest"
+  ) {
+    return vercelDeploymentId;
+  }
+  try {
+    const world = (rawWorld !== undefined ? rawWorld : await workflowRuntime.getWorld()) as
+      | { readonly getDeploymentId?: () => Promise<string> | string }
+      | undefined;
+    const id = (await world?.getDeploymentId?.())?.trim();
+    return id !== undefined && id.length > 0 && id !== "latest" ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export const start: typeof workflowRuntime.start = (async (
   workflow: (...args: unknown[]) => Promise<unknown>,
@@ -25,20 +46,24 @@ export const start: typeof workflowRuntime.start = (async (
   const env = process.env.WORKFLOW_ALLOW_SPECULATIVE_DECISIONS;
   const addSpeculative =
     raw?.allowSpeculativeDecisions === undefined && env !== "0" && env !== "false";
-  const currentDeploymentId =
-    process.env.VERCEL_DEPLOYMENT_ID?.trim() || process.env.WORKFLOW_DEPLOYMENT_ID?.trim();
-  const targetsOtherDeployment =
+  const envVm = raw?.runtime === undefined ? parseWorkflowVmEnv() : undefined;
+  const configuredVm = resolveWorkflowVmForStart(raw?.runtime);
+  let runtime = configuredVm;
+  if (
+    raw?.runtime === undefined &&
     typeof raw?.deploymentId === "string" &&
     raw.deploymentId.length > 0 &&
-    currentDeploymentId !== undefined &&
-    currentDeploymentId.length > 0 &&
-    raw.deploymentId !== currentDeploymentId;
-  const runtime =
-    raw?.runtime !== undefined
-      ? undefined
-      : targetsOtherDeployment
-        ? "node"
-        : resolveWorkflowVmForStart(raw?.runtime);
+    (configuredVm === "quickjs" || envVm === "quickjs")
+  ) {
+    const currentDeploymentId = await resolveCurrentDeploymentIdForStart(raw.world);
+    if (
+      raw.deploymentId === "latest" ||
+      currentDeploymentId === undefined ||
+      raw.deploymentId !== currentDeploymentId
+    ) {
+      runtime = "node";
+    }
+  }
   let opts = raw;
   if (addSpeculative || runtime !== undefined) {
     const next: Record<string, unknown> = { ...raw };

@@ -87,9 +87,9 @@ export async function writeCompiledArtifactsFiles(input: {
     createWorkflowWorldPluginSource({
       compiledArtifactsBootstrapPath: bootstrapPath,
       configuredVm:
-        input.compileResult.hostMetadata.workflowVm === undefined
-          ? undefined
-          : resolveEffectiveWorkflowVm(input.compileResult.hostMetadata.workflowVm),
+        input.compileResult.hostMetadata.workflowVm === "quickjs"
+          ? resolveEffectiveWorkflowVm("quickjs")
+          : input.compileResult.hostMetadata.workflowVm,
       configuredWorld: input.compileResult.hostMetadata.workflowWorld,
       defaultWorld: input.defaultWorkflowWorld,
     }),

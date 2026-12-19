@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 
 const runtimeStartMock = vi.fn();
+const runtimeGetWorldMock = vi.fn();
 const activeShimMock = vi.fn();
 
 vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+  getWorld: (...args: unknown[]) => runtimeGetWorldMock(...args),
   start: (...args: unknown[]) => runtimeStartMock(...args),
 }));
 
@@ -33,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   installWorkflowVm(undefined);
   runtimeStartMock.mockReset();
+  runtimeGetWorldMock.mockReset();
   activeShimMock.mockReset();
   vi.unstubAllEnvs();
 });
@@ -130,10 +133,40 @@ describe("workflow runtime start()", () => {
     });
   });
 
-  it("forces node runtime on cross-deployment starts so rollbacks from QuickJS to Node never strand runs", async () => {
+  it("keeps same-deployment starts on QuickJS even when WORKFLOW_DEPLOYMENT_ID differs from world.getDeploymentId()", async () => {
+    runtimeStartMock.mockResolvedValue({ runId: "run_local" });
+    runtimeGetWorldMock.mockResolvedValue({ getDeploymentId: async () => "dpl_local@5.7.2" });
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "eve_0123456789abcdef0123456789abcdef");
+    installWorkflowVm("quickjs");
+
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_local@5.7.2" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_local@5.7.2",
+      runtime: "quickjs",
+    });
+
+    installWorkflowVm(undefined);
+    vi.stubEnv("WORKFLOW_VM", "quickjs");
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_local@5.7.2" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_local@5.7.2",
+    });
+
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_other" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_other",
+      runtime: "node",
+    });
+  });
+
+  it("forces node runtime on cross-deployment or unresolvable starts so rollbacks from QuickJS to Node never strand runs", async () => {
     runtimeStartMock.mockResolvedValue({ runId: "run_handoff" });
     installWorkflowVm("quickjs");
-    vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "dpl_quickjs_old");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_quickjs_old");
 
     await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_node_new" });
     expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
@@ -147,6 +180,15 @@ describe("workflow runtime start()", () => {
       allowSpeculativeDecisions: true,
       deploymentId: "dpl_quickjs_old",
       runtime: "quickjs",
+    });
+
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
+    runtimeGetWorldMock.mockRejectedValue(new Error("no world"));
+    await start(oneArgWorkflow, ["hello"], { deploymentId: "dpl_unknown" });
+    expect(runtimeStartMock).toHaveBeenLastCalledWith(oneArgWorkflow, ["hello"], {
+      allowSpeculativeDecisions: true,
+      deploymentId: "dpl_unknown",
+      runtime: "node",
     });
   });
 

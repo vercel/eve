@@ -75,6 +75,8 @@ export interface LockFailedError extends Error {
   readonly reason: string;
 }
 
+const WORKFLOW_LOCK_SYMBOL = Symbol.for("WORKFLOW_LOCK");
+
 function sanitizeLockOptions(options?: LockOptions): LockOptions | undefined {
   if (options === undefined) return undefined;
   if (options === null || typeof options !== "object") {
@@ -101,10 +103,12 @@ function sanitizeLockOptions(options?: LockOptions): LockOptions | undefined {
  * {@link LockLostError} if a held lease expires before release.
  */
 export async function lock(key: string, options?: LockOptions): Promise<LockSlot> {
-  const sanitized = sanitizeLockOptions(options);
   const shim = activeInProcessWorkflowShim();
-  if (shim !== undefined) return (await shim.lock(key, sanitized)) as LockSlot;
-  return (await experimental_lock(key, sanitized)) as LockSlot;
+  if (shim !== undefined) return (await shim.lock(key, sanitizeLockOptions(options))) as LockSlot;
+  if (typeof (globalThis as Record<PropertyKey, unknown>)[WORKFLOW_LOCK_SYMBOL] !== "function") {
+    return (await experimental_lock(key)) as LockSlot;
+  }
+  return (await experimental_lock(key, sanitizeLockOptions(options))) as LockSlot;
 }
 
 /** Error thrown by {@link lock} when the key's waitlist is full. */

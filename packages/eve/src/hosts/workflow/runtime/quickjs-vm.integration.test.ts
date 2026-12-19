@@ -72,6 +72,7 @@ async function runMultiTurnSession(options: {
 describe("QuickJS workflow VM opt-in", () => {
   it("runs a multi-turn session on QuickJS when experimental.workflow.vm is quickjs", async () => {
     vi.stubEnv("WORKFLOW_VM", "");
+    vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "eve_0123456789abcdef0123456789abcdef");
     const result = await runMultiTurnSession({
       agentVm: "quickjs",
       name: "quickjs-agent-flag",
@@ -88,6 +89,7 @@ describe("QuickJS workflow VM opt-in", () => {
 
   it("runs a session on QuickJS when WORKFLOW_VM=quickjs is set without the agent flag", async () => {
     vi.stubEnv("WORKFLOW_VM", "quickjs");
+    vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "eve_0123456789abcdef0123456789abcdef");
     const result = await runMultiTurnSession({
       name: "quickjs-env-opt-in",
     });
