@@ -10,7 +10,7 @@ import { batchPendingTaskToolCalls } from "#harness/session-machine/suspended-st
 import type { HarnessSession } from "#harness/types.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
 
@@ -92,7 +92,7 @@ describe("model-coupled prompt-cache context announcements", () => {
     const ctx = new ContextContainer();
     const runTurn = (session: HarnessSession, message: string) =>
       contextStorage.run(ctx, () =>
-        createTestKernel({
+        createBareStepRunner({
           agent: {
             harness: dynamicModel,
             instructions: "Base rules.",
@@ -171,7 +171,7 @@ describe("model-coupled prompt-cache context announcements", () => {
       const anthropic = scripted();
       const ctx = new ContextContainer();
       await contextStorage.run(ctx, () =>
-        createTestKernel({
+        createBareStepRunner({
           agent: {
             ...(input.requestOptions !== undefined && {
               harness: defineHarness({
@@ -222,7 +222,7 @@ describe("model-coupled prompt-cache context announcements", () => {
     const ctx = new ContextContainer();
 
     await contextStorage.run(ctx, () =>
-      createTestKernel({
+      createBareStepRunner({
         agent: {
           harness: defineHarness({
             call: async (_ctx, below) => {
@@ -255,7 +255,7 @@ describe("model-coupled prompt-cache context announcements", () => {
     const anthropic = scripted({
       toolCall: { id: "wait1", input: { timeoutSeconds: 540 }, name: taskWaitTool.name },
     });
-    const result = await createTestKernel({
+    const result = await createBareStepRunner({
       agent: {
         model: {
           id: anthropic.model.modelId,

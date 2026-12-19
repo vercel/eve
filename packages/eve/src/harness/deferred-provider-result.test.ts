@@ -11,7 +11,7 @@ import { cascade } from "#harness/session-machine/cascade.js";
 import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { finishChunk, streamChunks } from "#testing/scripted-model.js";
 
 const searchId = "srvtoolu_search";
@@ -57,7 +57,7 @@ function deferredHarness(later: (LanguageModelV4StreamPart[] | Error)[]) {
   const violations: unknown[] = [];
   const searchFacts: string[] = [];
   let position = 0;
-  const runStep = createTestKernel({
+  const runStep = createBareStepRunner({
     agent: { model: { id: "deferred-result" } },
     handleEvent: async (publication) => {
       const facts = cascade(written, eventsOf(publication));

@@ -29,7 +29,11 @@ import type {
   TokenResult,
 } from "#shared/connection-types.js";
 import { ALICE, BOB, gate } from "#testing/core-session.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { connectionsLayer } from "#compiler/stack/connections.js";
+import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
+import { stackOf } from "#definitions/harness/stack.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import type { EdgeStreamResult } from "#testing/scripted-model.js";
 import type { ToolAuthProvider, ToolContext } from "#tools/definition.js";
@@ -95,9 +99,14 @@ function createSetup(sessionId: string, onOpen?: () => void) {
     abortSignal?: AbortSignal,
   ) =>
     contextStorage.run(ctx, () =>
-      createTestKernel({
+      createBareStepRunner({
         ...(abortSignal !== undefined && { abortSignal }),
         agent: { model: { id: "m" } },
+        extraLayers: [
+          ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }]).layers,
+          catalogFloorLayer,
+          connectionsLayer,
+        ],
         handleEvent: async (pub) => void foldPublication(ctx, pub),
         resolveModel: async () => new MockLanguageModelV4({ doStream: async () => stream.result }),
         tools,

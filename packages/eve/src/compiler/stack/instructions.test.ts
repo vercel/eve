@@ -6,7 +6,7 @@ import {
   definitionHarnessOf,
   evaluationError,
   definitionSession,
-} from "#testing/definition-session.js";
+} from "./stack.fixtures.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
