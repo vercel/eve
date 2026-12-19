@@ -39,10 +39,11 @@ export async function createVercelEveImageSandbox(input: {
   if (source?.type === "snapshot") {
     return await input.sandboxModule.Sandbox.create({ ...options, source });
   }
-  return await input.sandboxModule.Sandbox.create({
+  const createParams: Parameters<typeof input.sandboxModule.Sandbox.create>[0] = {
     ...options,
-    ...(architecture !== undefined ? { architecture } : {}),
     source,
     image: image ?? VERCEL_EVE_SANDBOX_IMAGE,
-  });
+  };
+  if (architecture !== undefined) createParams.architecture = architecture;
+  return await input.sandboxModule.Sandbox.create(createParams);
 }
