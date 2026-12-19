@@ -293,6 +293,25 @@ describe("createHostRouteTable", () => {
     },
   );
 
+  it.each([
+    { mode: "production", vercel: false, world: "@workflow/world-postgres", claims: true },
+    { mode: "production", vercel: false, world: "@workflow/world-local", claims: false },
+    { mode: "production", vercel: false, world: undefined, claims: false },
+    { mode: "production", vercel: true, world: "@workflow/world-postgres", claims: false },
+  ] as const)(
+    "claims schedule ticks across processes with world $world (vercel: $vercel): $claims",
+    ({ claims, mode, vercel, world }) => {
+      const result = table({
+        ...makeTarget({ world }),
+        mode,
+        scheduleRegistrations: [DAILY],
+        vercel,
+      });
+
+      expect(result.scheduleTickClaim).toEqual(claims ? { agent: "probe-agent" } : undefined);
+    },
+  );
+
   it("marks only CORS-free built-in GET/HEAD health routes for the fast path and preserves their channel name", () => {
     const builtInHandler = markBuiltInHealthHandler(async () => new Response("ok"));
     const customHandler = async () => new Response("custom");

@@ -1550,6 +1550,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/routes/runtime-stack.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-collection-consumer.ts": ["runtime.js"],
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
+    "internal/nitro/routes/schedule-tick-claim.ts": ["world-lifecycle.js"],
     "internal/nitro/routes/workflow-backlog.ts": ["world-lifecycle.js"],
     "internal/workflow-build/builder-support.ts": [
       "runtime/quickjs-assets.js",
