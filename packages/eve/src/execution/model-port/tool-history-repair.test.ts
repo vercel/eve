@@ -1,15 +1,15 @@
-// @linux-only: tool history repair
 import { jsonSchema, type ModelMessage } from "ai";
-import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { repairToolHistory } from "#execution/model-port/tool-history-repair.js";
 import { createUserMessage } from "#harness/messages.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { repairToolHistory } from "#execution/model-port/tool-history-repair.js";
-import { createTestKernel } from "#testing/kernel.js";
 import { setTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessSession } from "#harness/types.js";
+import { createTestKernel } from "#testing/kernel.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { foldingHandler, withOpenTurn } from "#testing/session-machine.js";
 
 const call = { type: "tool-call" as const, toolCallId: "old-call", toolName: "work", input: {} };
@@ -25,32 +25,20 @@ const unknownResult = {
   ...result,
   output: { type: "error-text", value: expect.stringContaining("execution outcome is unknown") },
 };
-function results(messages: readonly ModelMessage[]) {
-  return messages.flatMap((message) =>
+
+const results = (messages: readonly ModelMessage[]) =>
+  messages.flatMap((message) =>
     message.role === "tool" ? message.content.filter((part) => part.type === "tool-result") : [],
   );
-}
 
 describe("saved tool history", () => {
   it.each(["missing result", "partial results", "failed request"])(
     "repairs seeded history across followups: %s",
     async (kind) => {
       const execute = vi.fn(async () => ({ saved: true }));
-      const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () => ({
-        stream: convertArrayToReadableStream([
-          { type: "text-start", id: "text" },
-          { type: "text-delta", id: "text", delta: "Continuing safely." },
-          { type: "text-end", id: "text" },
-          {
-            type: "finish",
-            finishReason: { unified: "stop", raw: undefined },
-            usage: {
-              inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
-              outputTokens: { reasoning: 0, text: 1, total: 1 },
-            },
-          },
-        ]),
-      }));
+      const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
+        textStreamResult("Continuing safely."),
+      );
       if (kind === "failed request") doStream.mockRejectedValueOnce(new Error("Model unavailable"));
       const sibling = { ...result, toolCallId: "sibling" };
       const partial = kind === "partial results";
@@ -61,17 +49,21 @@ describe("saved tool history", () => {
             user,
           ]
         : [calling, user];
-      const tool = {
-        name: "work",
-        description: "Save work",
-        inputSchema: jsonSchema({ type: "object" }),
-        execute,
-      };
       const step = createTestKernel({
         agent: { model: { id: "repair-test" } },
         handleEvent: foldingHandler(),
         resolveModel: async () => new MockLanguageModelV4({ doStream }),
-        tools: new Map([["work", tool]]),
+        tools: new Map([
+          [
+            "work",
+            {
+              name: "work",
+              description: "Save work",
+              inputSchema: jsonSchema({ type: "object" }),
+              execute,
+            },
+          ],
+        ]),
       });
       const run = (session: HarnessSession) => {
         const ctx = new ContextContainer();
@@ -88,12 +80,9 @@ describe("saved tool history", () => {
           },
           { sequence: 1, turnId: "retry-turn" },
         ),
-        {
-          turnId: "retry-turn",
-          insertionIndex: partial ? 2 : 1,
-          messages: ["Client context"],
-        },
+        { turnId: "retry-turn", insertionIndex: partial ? 2 : 1, messages: ["Client context"] },
       );
+
       const first = await run(initial);
       expect(first.outcome.kind).toBe("settled");
       expect(results(first.session.history)).toEqual(
@@ -114,6 +103,7 @@ describe("saved tool history", () => {
         role: "user",
         content: [{ type: "text", text: "What happened?" }],
       });
+
       const next = await run(first.session);
       expect(doStream).toHaveBeenCalledTimes(2);
       expect(results(next.session.history)).toEqual(results(first.session.history));
@@ -124,21 +114,9 @@ describe("saved tool history", () => {
   );
 
   it("closes a gateway-executed call that never got a result before the next user message", async () => {
-    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () => ({
-      stream: convertArrayToReadableStream([
-        { type: "text-start", id: "text" },
-        { type: "text-delta", id: "text", delta: "Recovered." },
-        { type: "text-end", id: "text" },
-        {
-          type: "finish",
-          finishReason: { unified: "stop", raw: undefined },
-          usage: {
-            inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
-            outputTokens: { reasoning: 0, text: 1, total: 1 },
-          },
-        },
-      ]),
-    }));
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
+      textStreamResult("Recovered."),
+    );
     const search = {
       type: "tool-call" as const,
       toolCallId: "toolu_search",
@@ -195,12 +173,16 @@ describe("saved tool history", () => {
     let messages: ModelMessage[] = [calling, user];
     if (kind === "inline-result") messages = [{ role: "assistant", content: [call, result] }, user];
     if (kind === "sdk-approval") {
-      const request = {
-        type: "tool-approval-request" as const,
-        approvalId: "approval",
-        toolCallId: call.toolCallId,
-      };
-      messages = [{ role: "assistant", content: [call, request] }, user];
+      messages = [
+        {
+          role: "assistant",
+          content: [
+            call,
+            { type: "tool-approval-request", approvalId: "approval", toolCallId: call.toolCallId },
+          ],
+        },
+        user,
+      ];
     }
     if (kind === "duplicate-call") messages.push(calling);
     if (kind === "late-result") messages.push({ role: "tool", content: [result] });
@@ -220,13 +202,15 @@ describe("saved tool history", () => {
     }
     if (kind === "provider-approval") {
       const asked = { ...call, providerExecuted: true, toolCallId: "mcp_call" };
-      const request = {
-        type: "tool-approval-request" as const,
-        approvalId: "approval",
-        toolCallId: asked.toolCallId,
-      };
       messages = [
-        { role: "assistant", content: [asked, request, call] },
+        {
+          role: "assistant",
+          content: [
+            asked,
+            { type: "tool-approval-request", approvalId: "approval", toolCallId: asked.toolCallId },
+            call,
+          ],
+        },
         { role: "tool", content: [result] },
         user,
       ];
@@ -278,13 +262,9 @@ describe("saved tool history", () => {
     ];
 
     expect(repairToolHistory({ endsRequest: true, messages: split }).messages).toEqual(split);
-
-    const repaired = repairToolHistory({
-      endsRequest: true,
-      insertionIndex: 3,
-      messages: [...split, user],
-    });
-    expect(repaired).toEqual({
+    expect(
+      repairToolHistory({ endsRequest: true, insertionIndex: 3, messages: [...split, user] }),
+    ).toEqual({
       insertionIndex: 3,
       messages: [
         {
