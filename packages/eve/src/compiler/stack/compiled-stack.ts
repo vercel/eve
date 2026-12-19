@@ -26,6 +26,7 @@ import type {
   AgentToolResolvedModelSelection,
 } from "#tools/agent-models.js";
 import { builtinsLayerFor } from "./builtins.js";
+import { sandboxAttachmentsLayer } from "#execution/attachments/harness.js";
 import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
 import {
   catalogFloorLayerFor,
@@ -300,6 +301,7 @@ export function buildAgentStack(contents: AgentLayers): HarnessStack {
       ? [
           contents.layers?.builtins ??
             builtinsLayerFor({ hasDynamicSubagents: files.dynamicSubagents.length > 0 }),
+          sandboxAttachmentsLayer,
         ]
       : []),
     approvalsLayer,
