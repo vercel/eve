@@ -24,7 +24,7 @@ export function renderDefaultAttachment(file: AttachmentView): AttachmentRenderD
 }
 
 export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineInternalHarness({
-  async projectToolOutput(ctx, below) {
+  async toolResult(ctx, below) {
     const out = await below();
     if (ctx.outcome === "ok") ctx.storage?.setInlineFileStorage("sandbox");
     return out;

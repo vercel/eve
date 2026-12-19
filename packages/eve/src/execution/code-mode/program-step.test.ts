@@ -221,8 +221,8 @@ describe("code-mode program step (unit over createCoreSession)", () => {
         for (const name of ["missing_tool", "eve__search", "bg_workflow", "workflow"]) {
           try { await tools[name]({}); } catch (error) { errors.push(error.message); }
         }
-        const first = await tools.agent({ target: "worker", prompt: "Summarize billing" });
-        try { await tools.agent({ target: "worker", prompt: "Summarize shipping" }); }
+        const first = await tools.worker({ prompt: "Summarize billing" });
+        try { await tools.worker({ prompt: "Summarize shipping" }); }
         catch (error) { errors.push(error.message); }
         for (let made = 6; made < 1024; made += 1) await search({ query: "orders" });
         try { await tools.ping({}); } catch (error) { errors.push(error.message); }
@@ -253,7 +253,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
           '"eve__search" can\'t be called from a program; use search({ query }).',
           '"bg_workflow" runs a workflow program, which a program can\'t nest. Call tools or agents directly from this program, or call "bg_workflow" directly.',
           '"workflow" runs a workflow program, which a program can\'t nest. Call tools or agents directly from this program, or call "workflow" directly.',
-          'EXECUTE_AGENT_LIMIT_REACHED: a program may call agents at most 1 times; "agent" was not called.',
+          'EXECUTE_AGENT_LIMIT_REACHED: a program may call agents at most 1 times; "worker" was not called.',
           'EXECUTE_CALL_LIMIT_REACHED: a program may make at most 1024 calls; "ping" was not called.',
         ],
         first: "billing are current.",
@@ -345,8 +345,8 @@ describe("code-mode program step (unit over createCoreSession)", () => {
       js: `
         const [deployed, refunds, invoices] = await Promise.all([
           tools.deploy_durable({ service: "api" }),
-          tools.agent({ target: "worker", prompt: "Summarize refunds" }),
-          ctx.agent("agent", { target: "worker", prompt: "Summarize invoices" }),
+          tools.worker({ prompt: "Summarize refunds" }),
+          ctx.agent("worker", { prompt: "Summarize invoices" }),
         ]);
         const gated = await tools.gated_durable({ service: "billing" });
         return { deployed, gated, invoices, refunds };
@@ -446,7 +446,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
           toolCall: {
             id: "call-schema",
             input: {
-              js: 'return await tools.agent({ target: "worker", prompt: "x", outputSchema: { type: "object", required: ["n"] } });',
+              js: 'return await tools.worker({ prompt: "x", outputSchema: { type: "object", required: ["n"] } });',
             },
             name: "workflow",
           },

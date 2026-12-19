@@ -11,7 +11,7 @@ import { defineHarness } from "#shared/harness-definition.js";
 import { coreTestSession, ofType } from "#testing/core-session.js";
 import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
-import { DEFAULT_ASK_QUESTION } from "#embed/default-tools.js";
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 
 interface Routing {
   readonly model: string;
@@ -213,7 +213,7 @@ function createDecideFixtures() {
       const results = options.prompt.flatMap((message) =>
         message.role === "tool"
           ? message.content.flatMap((part) =>
-              part.type === "tool-result" && part.toolName === "agent"
+              part.type === "tool-result" && part.toolName === "worker"
                 ? [String("value" in part.output ? part.output.value : part.output)]
                 : [],
             )
@@ -224,13 +224,13 @@ function createDecideFixtures() {
         toolCalls: [
           {
             id: "worker-alice",
-            input: { prompt: "Alice owns a difficult investigation.", target: "worker" },
-            name: "agent",
+            input: { prompt: "Alice owns a difficult investigation." },
+            name: "worker",
           },
           {
             id: "worker-bob",
-            input: { prompt: "Bob owns a routine investigation.", target: "worker" },
-            name: "agent",
+            input: { prompt: "Bob owns a routine investigation." },
+            name: "worker",
           },
         ],
       };

@@ -242,6 +242,27 @@ export async function materializeAttempt(
   );
 }
 
+export function mergeRequestHeaders(
+  base: Readonly<Record<string, string>> | undefined,
+  override: Readonly<Record<string, string>> | undefined,
+): Record<string, string> | undefined {
+  if (!override) return base && { ...base };
+  const out: Record<string, string> = { ...base };
+  const keys = new Map(Object.keys(out).map((k) => [k.toLowerCase(), k]));
+  for (const [k, v] of Object.entries(override)) {
+    const l = k.toLowerCase();
+    const ex = keys.get(l);
+    if (l === "user-agent" && ex && out[ex]) {
+      out[ex] = v.includes(out[ex]!) ? v : `${out[ex]} ${v}`.trim();
+    } else {
+      if (ex && ex !== k) delete out[ex];
+      out[k] = v;
+      keys.set(l, k);
+    }
+  }
+  return out;
+}
+
 export function resolveAttemptAttribution(
   active: AttemptModelTarget,
   runtimeIdentity: StepRuntime["config"]["runtimeIdentity"],

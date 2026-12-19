@@ -1,5 +1,4 @@
 import type { LanguageModel } from "ai";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
@@ -270,12 +269,6 @@ export type SessionUsageLimitSetting = SessionUsageLimit | SessionUsageLimitConf
  * These options are unstable and may change or be removed in any release.
  */
 export interface AgentExperimentalDefinition {
-  /**
-   * Replaces when and how eve compacts the history. eve calls it before every model call with the
-   * history and a `below()` that runs eve's built-in compaction, which `compaction` configures.
-   * Return the history to keep, or `undefined` to keep it as it is.
-   */
-  readonly compaction?: CompactionStrategy;
   /**
    * Starts auto-approved inline tool calls eagerly as each `tool-call` part
    * arrives in the model stream instead of waiting for stream completion.

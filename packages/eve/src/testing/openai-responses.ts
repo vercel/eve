@@ -7,7 +7,12 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, StepFn } from "#harness/types.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { foldingHandler } from "#testing/session-machine.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
+import {
+  defineHarness,
+  isHarness,
+  type Harness,
+  type HarnessCompactionStrategy,
+} from "#shared/harness-definition.js";
 
 export interface ResponsesBody {
   readonly input: readonly Record<string, unknown>[];
@@ -173,7 +178,7 @@ export async function turn(kernel: StepFn, session: HarnessSession, message: str
 }
 
 export function kernelFor(
-  strategy: CompactionStrategy | undefined,
+  strategy: Harness | HarnessCompactionStrategy | undefined,
   model: LanguageModel,
   providers: string[] = [],
   options: {
@@ -183,13 +188,23 @@ export function kernelFor(
     readonly thresholdPercent?: number;
   } = {},
 ) {
-  const wrapped: CompactionStrategy | undefined =
+  const wrapped: Harness | undefined =
     strategy === undefined
       ? undefined
-      : async (ctx, below) => {
-          providers.push(ctx.model.provider);
-          return await strategy(ctx, below);
-        };
+      : isHarness(strategy)
+        ? defineHarness({
+            compact: async (ctx, below) => {
+              providers.push(ctx.model.provider ?? "unknown");
+              return await below();
+            },
+            use: [strategy],
+          })
+        : defineHarness({
+            compact: async (ctx, below) => {
+              providers.push(ctx.model.provider ?? "unknown");
+              return await strategy(ctx, below);
+            },
+          });
   return createBareStepRunner({
     ...(options.compactOnly && { compactOnly: true }),
     agent: {

@@ -23,8 +23,6 @@ import {
 import type { ToolDefinition } from "#tools/definition.js";
 import { bash } from "#tools/provided/bash.js";
 import { editFile } from "#tools/provided/edit-file.js";
-import { glob } from "#tools/provided/glob.js";
-import { grep } from "#tools/provided/grep.js";
 import { readFile } from "#tools/provided/read-file.js";
 import { writeFile } from "#tools/provided/write-file.js";
 
@@ -33,8 +31,6 @@ import type { InlineSandboxDefinition } from "./blueprint.js";
 export const DEFAULT_SANDBOX_TOOLS: Readonly<Record<string, ToolDefinition<any, any>>> = {
   bash,
   edit_file: editFile,
-  glob,
-  grep,
   read_file: readFile,
   write_file: writeFile,
 };

@@ -1,3 +1,4 @@
+import { DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
@@ -77,6 +78,7 @@ describe("postgres() parity with world(): LISTEN/NOTIFY, wake webhooks, and >64K
           "Woke from Postgres queue!",
         ]).model,
         modelContextWindowTokens: 128_000,
+        tools: { sleep: DEFAULT_SLEEP },
       }),
       sessions: postgres(pglite, { listen: false, table, wakeSecret: "top-secret-token" }),
     });

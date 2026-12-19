@@ -224,7 +224,7 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
           offered.update(() => true);
         }
       }),
-    provideTools: {
+    tools: {
       [SUBSCRIBE_TOOL]: Object.assign(
         defineTool({
           approval: scopedApproval<SubscribeInput>(
@@ -273,7 +273,7 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
       }
       return await below();
     },
-    async tools(ctx, below) {
+    async selectTools(ctx, below) {
       const lower = { ...(await below()) };
       const access = resolveAccess({
         allowedConnections: allowedConnectionsOf(ctx.namespaces, lower),

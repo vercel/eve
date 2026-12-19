@@ -21,6 +21,7 @@ const DEFAULT_STICKY_STATE_KEY = "eve/tasks-offered";
 
 export interface BackgroundTasksHarnessOptions {
   readonly hasDynamicSubagents?: boolean;
+  readonly skipTaskTools?: boolean;
   readonly stickyStateKey?: string;
 }
 
@@ -43,6 +44,7 @@ const wrapTaskTool = (tool: typeof taskWaitTool | typeof taskCancelTool): Dynami
 
 export function createBackgroundTasksHarness(options: BackgroundTasksHarnessOptions = {}): Harness {
   const hasDynamicSubagents = options.hasDynamicSubagents === true;
+  const skipTaskTools = options.skipTaskTools === true;
   const offered = createStickyState(options.stickyStateKey ?? DEFAULT_STICKY_STATE_KEY, () => ({
     statusAnnounced: false,
     toolsOffered: false,
@@ -63,10 +65,12 @@ export function createBackgroundTasksHarness(options: BackgroundTasksHarnessOpti
           }));
         }
       }),
-    provideTools: {
-      [TASK_WAIT_TOOL_NAME]: wrapTaskTool(taskWaitTool),
-      [TASK_CANCEL_TOOL_NAME]: wrapTaskTool(taskCancelTool),
-    },
+    ...(!skipTaskTools && {
+      tools: {
+        [TASK_WAIT_TOOL_NAME]: wrapTaskTool(taskWaitTool),
+        [TASK_CANCEL_TOOL_NAME]: wrapTaskTool(taskCancelTool),
+      },
+    }),
     async request(ctx, below) {
       if (
         ctx.purpose === "turn" &&
@@ -93,20 +97,22 @@ export function createBackgroundTasksHarness(options: BackgroundTasksHarnessOpti
       }
       return await below();
     },
-    async tools(ctx, below) {
-      const lower = { ...(await below()) };
-      const offer =
-        offered.read().toolsOffered ||
-        hasActiveTasks(ctx.tasks) ||
-        Object.keys(sessionTables(ctx.view).tasks).length > 0 ||
-        hasDynamicSubagents ||
-        Object.values(lower).some((t) => t.startsTasks === true);
-      if (!offer) {
-        delete lower[TASK_WAIT_TOOL_NAME];
-        delete lower[TASK_CANCEL_TOOL_NAME];
-      }
-      return lower;
-    },
+    ...(!skipTaskTools && {
+      async selectTools(ctx, below) {
+        const lower = { ...(await below()) };
+        const offer =
+          offered.read().toolsOffered ||
+          hasActiveTasks(ctx.tasks) ||
+          Object.keys(sessionTables(ctx.view).tasks).length > 0 ||
+          hasDynamicSubagents ||
+          Object.values(lower).some((t) => t.startsTasks === true);
+        if (!offer) {
+          delete lower[TASK_WAIT_TOOL_NAME];
+          delete lower[TASK_CANCEL_TOOL_NAME];
+        }
+        return lower;
+      },
+    }),
   });
 }
 

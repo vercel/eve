@@ -77,7 +77,7 @@ import type { StepResult } from "#harness/types.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
-import { CompactionOverflowError } from "#shared/compaction-strategy.js";
+import { CompactionOverflowError } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
@@ -86,6 +86,7 @@ import { definedFields } from "#shared/objects.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
 import {
+  mergeRequestHeaders,
   CompactionStageError,
   EagerRetryBlockedError,
   modelAttempts,
@@ -671,6 +672,7 @@ export async function runModelStep(
       shapedEnvelopeTokens,
       effectiveProfile,
       disablePromptCaching,
+      requestHeaders,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -731,7 +733,7 @@ export async function runModelStep(
           { reasoning: effectiveReasoning },
           definedFields<Parameters<typeof streamModelAttempt>[1]>({
             abortSignal: generation.signal,
-            headers,
+            headers: mergeRequestHeaders(headers, requestHeaders),
             instructions,
             maxOutputTokens:
               typeof effectiveMaxOutputTokens === "number" ? effectiveMaxOutputTokens : undefined,

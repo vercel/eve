@@ -1,3 +1,4 @@
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -127,6 +128,7 @@ describe("eve/experimental/runtime Node & serverless strategies", () => {
           return "Rollout confirmed.";
         }).model,
         modelContextWindowTokens: 128_000,
+        tools: { ask_question: DEFAULT_ASK_QUESTION },
       });
 
     const rt1 = createRuntime({ agent: makeAgent(), sessions: vercel({ dataDir }) });
@@ -203,8 +205,8 @@ export default defineAgent({
     const parentModel = createScriptedModel([
       {
         toolCall: {
-          input: { prompt: "Look up X", target: "researcher" },
-          name: "agent",
+          input: { prompt: "Look up X" },
+          name: "researcher",
         },
       },
       "Found: Fact is answer:X.",

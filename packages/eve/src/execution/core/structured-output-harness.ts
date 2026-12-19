@@ -65,7 +65,7 @@ export const defaultStructuredOutputHarness: Harness = /*#__PURE__*/ defineHarne
   next: structuredOutputNext(REPLY_TOOL_NAME, DEFAULT_MAX_RETRIES, true),
 });
 
-export function structuredOutputHarness(
+export function createStructuredOutputHarness(
   schema: JsonObject,
   options?: StructuredOutputHarnessOptions,
 ): Harness {
@@ -73,7 +73,7 @@ export function structuredOutputHarness(
   const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
   return defineHarness({
     next: structuredOutputNext(toolName, maxRetries, false),
-    provideTools: {
+    tools: {
       [toolName]: structuredReplyTool(schema),
     },
   });

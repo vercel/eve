@@ -42,7 +42,14 @@ export function promptCacheAnnouncement(
   };
 }
 
-function createCacheRequestHarness(experimentalOnly: boolean, shapePromptCache: boolean): Harness {
+export interface PromptCacheHarnessOptions {
+  readonly experimentalCacheAwareWaitsOnly?: boolean;
+  readonly shapePromptCache?: boolean;
+}
+
+export function createPromptCacheHarness(options: PromptCacheHarnessOptions = {}): Harness {
+  const experimentalOnly = options.experimentalCacheAwareWaitsOnly === true;
+  const shapePromptCache = options.shapePromptCache ?? true;
   return defineHarness({
     request: async (ctx, below) => {
       const req = await below();
@@ -60,14 +67,7 @@ function createCacheRequestHarness(experimentalOnly: boolean, shapePromptCache: 
   });
 }
 
-export const cacheAwareWaitsHarness: Harness = /*#__PURE__*/ createCacheRequestHarness(
-  false,
-  false,
-);
-
-export const promptCacheHarness: Harness = /*#__PURE__*/ createCacheRequestHarness(false, true);
-
-export const defaultPromptCacheHarness: Harness = /*#__PURE__*/ createCacheRequestHarness(
-  true,
-  true,
-);
+export const defaultPromptCacheHarness: Harness = /*#__PURE__*/ createPromptCacheHarness({
+  experimentalCacheAwareWaitsOnly: true,
+  shapePromptCache: true,
+});

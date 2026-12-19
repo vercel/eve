@@ -1,3 +1,4 @@
+import type { JsonObject } from "#shared/json.js";
 import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
@@ -64,20 +65,19 @@ export type CoreSessionExternalUsageProvider = (
   sessionId: string,
 ) => Promise<TokenUsage | undefined> | TokenUsage | undefined;
 
-export interface CoreSessionDeliverOptions {
+export interface CoreSessionSendOptions {
   readonly abortSignal?: AbortSignal;
   readonly auth?: SessionAuthContext | null;
   readonly clientContext?: readonly string[];
   readonly initiator?: SessionAuthContext | null;
+  readonly metadata?: JsonObject;
   readonly principalPolicy?: TurnPrincipalPolicy;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly turnPolicy?: "steer" | "queue";
 }
 
 export interface CoreSessionDeliverInput extends HarnessStepInput {
-  readonly abortSignal?: AbortSignal;
   readonly clientContext?: readonly string[];
-  readonly detached?: boolean;
 }
 
 export interface CoreSessionReader {
@@ -113,11 +113,11 @@ export interface CoreSessionHandle {
     input: CoreSessionDeliverInput,
     options?: ActorDeliverOptions,
   ): Promise<ActorDeliverResult>;
-  send(message: string, options?: CoreSessionDeliverOptions): Promise<ActorDeliverResult>;
+  send(message: string, options?: CoreSessionSendOptions): Promise<ActorDeliverResult>;
   answer(
     interactionId: string,
     answer: { readonly optionId?: string; readonly text?: string },
-    options?: CoreSessionDeliverOptions,
+    options?: CoreSessionSendOptions,
   ): Promise<ActorDeliverResult>;
   completeAuthorization(
     callbacks: readonly AuthorizationCallbackInput[],
@@ -213,7 +213,7 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
 
   const withDeliverFields = (
     base: HarnessStepInput,
-    options: CoreSessionDeliverOptions | undefined,
+    options: CoreSessionSendOptions | undefined,
   ): HarnessStepInput => {
     if (options === undefined) return base;
     const { abortSignal: _abortSignal, clientContext, ...fields } = options;
@@ -267,7 +267,7 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
       void (async () => {
         try {
           for (const entry of registered) await runDisposer(entry.dispose);
-          await storage.close?.();
+          if (ownsStorage) await storage.close?.();
           done.resolve();
         } catch (error) {
           done.reject(error);
@@ -278,23 +278,10 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
     closeSignal: closeController.signal,
     compact: (compactOptions) => runtime.compact(sessionId, compactOptions),
     deliver(input, deliverOptions) {
-      const {
-        abortSignal: inputAbortSignal,
-        clientContext,
-        detached: inputDetached,
-        ...stepFields
-      } = input;
-      const optSignal = deliverOptions?.abortSignal;
-      const abortSignal =
-        inputAbortSignal === undefined
-          ? optSignal
-          : optSignal === undefined
-            ? inputAbortSignal
-            : AbortSignal.any([inputAbortSignal, optSignal]);
+      const { clientContext, ...stepFields } = input;
       return runtime.deliver(sessionId, attachClientContext(stepFields, clientContext), {
         ...deliverOptions,
-        ...(abortSignal !== undefined && { abortSignal }),
-        detached: deliverOptions?.detached ?? inputDetached ?? true,
+        detached: deliverOptions?.detached ?? true,
       });
     },
     async end(reason) {

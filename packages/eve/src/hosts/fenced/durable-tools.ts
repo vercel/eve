@@ -476,6 +476,9 @@ export function createBuiltinDurableDriver(
       const sleepWakeAtByIndex: Record<string, number> = { ...state.sleepWakeAtByIndex };
       const answers: Record<string, AskAnswer> = { ...state.answers };
       const extraState: Record<string, JsonValue> = { ...(state as Record<string, JsonValue>) };
+      const reentries = (typeof extraState.reentries === "number" ? extraState.reentries : 0) + 1;
+      if (reentries > 50) return await finishError("Durable tool exceeded the 50-step limit.");
+      extraState.reentries = reentries;
       const asking: string[] = [];
       let parkStep: (() => Promise<StepResult>) | undefined;
       let sleepCounter = 0;

@@ -24,6 +24,7 @@ export interface DefaultRuntimeHarnessOptions {
   ) => SubscriptionAccessSnapshot;
   readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
+  readonly skipTaskTools?: boolean;
   readonly trackDynamicTools?: boolean;
   readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
 }
@@ -59,6 +60,7 @@ export function createRuntimeCapabilityHarness(
     | "readSubscriptions"
     | "resolveHostCwd"
     | "sandboxProvider"
+    | "skipTaskTools"
     | "workspaceSpec"
   >,
 ): Harness {
@@ -76,6 +78,7 @@ export function createRuntimeCapabilityHarness(
         ...(options?.hasDynamicSubagents !== undefined && {
           hasDynamicSubagents: options.hasDynamicSubagents,
         }),
+        ...(options?.skipTaskTools === true && { skipTaskTools: true }),
       }),
       sandboxAttachmentsHarness,
       createWorkspaceHarness({

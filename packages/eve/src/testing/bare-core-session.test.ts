@@ -23,11 +23,11 @@ describe("bare-core-session test primitives", () => {
   it("invokes pure defineHarness stages directly via testHarnessStage", async () => {
     const layer = defineInternalHarness({
       instructions: () => ["Be concise."],
-      projectToolOutput: async (_ctx, below) => {
+      toolResult: async (_ctx, below) => {
         const base = await below();
         return base.type === "text" ? { type: "text", value: `[redacted] ${base.value}` } : base;
       },
-      provideTools: {
+      tools: {
         ping: defineTool({
           description: "Ping.",
           execute: async () => "pong",
@@ -54,7 +54,7 @@ describe("bare-core-session test primitives", () => {
 
     const projected = (await testHarnessStage(layer, {
       output: { type: "text", value: "ok" },
-      stage: "projectToolOutput",
+      stage: "toolResult",
       toolName: "ping",
     })) as { output: { type: string; value: string } };
     expect(projected.output).toEqual({ type: "text", value: "[redacted] ok" });

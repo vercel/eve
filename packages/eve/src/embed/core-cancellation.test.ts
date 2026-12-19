@@ -1,3 +1,4 @@
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -223,12 +224,8 @@ describe("core cancellation, clear, compact, steering, and subagent/program cont
           return {
             toolCall: {
               id: "start-sleeper",
-              input: {
-                background: true,
-                prompt: "Please wait for cancellation.",
-                target: "sleeper",
-              },
-              name: "agent",
+              input: { background: true, prompt: "Please wait for cancellation." },
+              name: "sleeper",
             },
           };
         }
@@ -236,15 +233,17 @@ describe("core cancellation, clear, compact, steering, and subagent/program cont
           await firstChildEntered.wait;
           const taskId = /Task (\S+) started\./u.exec(String(started))?.[1];
           if (taskId === undefined) throw new Error(`Missing taskId: ${String(started)}`);
-          return { toolCall: { id: "cancel-sleeper", input: { taskId }, name: "task_cancel" } };
+          return {
+            toolCall: { id: "cancel-sleeper", input: { taskId }, name: "eve__task_cancel" },
+          };
         }
         const restarted = toolResultValue(options, "restart-sleeper");
         if (restarted === undefined) {
           return {
             toolCall: {
               id: "restart-sleeper",
-              input: { prompt: SLEEPER_FOLLOW_UP, target: "sleeper" },
-              name: "agent",
+              input: { prompt: SLEEPER_FOLLOW_UP },
+              name: "sleeper",
             },
           };
         }
@@ -299,7 +298,7 @@ describe("core cancellation, clear, compact, steering, and subagent/program cont
           toolCall: {
             id: "cancel-sleeper",
             input: {
-              js: 'return await tools.agent({ target: "sleeper", prompt: "Wait until cancelled." });',
+              js: 'return await tools.sleeper({ prompt: "Wait until cancelled." });',
             },
             name: "workflow",
           },
@@ -350,7 +349,10 @@ describe("core cancellation, clear, compact, steering, and subagent/program cont
                     },
                   };
             },
-            { description: "Asks a question when delegated." },
+            {
+              description: "Asks a question when delegated.",
+              tools: { ask_question: DEFAULT_ASK_QUESTION },
+            },
           ),
         },
       },
@@ -359,7 +361,7 @@ describe("core cancellation, clear, compact, steering, and subagent/program cont
           toolCall: {
             id: "hitl-sleeper",
             input: {
-              js: `return await tools.agent({ target: "sleeper", prompt: ${JSON.stringify(HITL_REQUEST)} });`,
+              js: `return await tools.sleeper({ prompt: ${JSON.stringify(HITL_REQUEST)} });`,
             },
             name: "workflow",
           },
@@ -406,8 +408,8 @@ describe("core cancellation, clear, compact, steering, and subagent/program cont
         {
           toolCall: {
             id: "delegate-root-copy",
-            input: { prompt: "CHECK_ROOT_ONLY_CHILD", target: "leaf" },
-            name: "agent",
+            input: { prompt: "CHECK_ROOT_ONLY_CHILD" },
+            name: "leaf",
           },
         },
         (options) => String(toolResultValue(options, "delegate-root-copy") ?? ""),
@@ -457,8 +459,8 @@ describe("core cancellation, clear, compact, steering, and subagent/program cont
             : {
                 toolCall: {
                   id: "call-limited",
-                  input: { prompt: "Do two steps.", target: "limited-worker" },
-                  name: "agent",
+                  input: { prompt: "Do two steps." },
+                  name: "limited-worker",
                 },
               };
         },

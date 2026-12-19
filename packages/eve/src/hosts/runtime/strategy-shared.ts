@@ -1,3 +1,4 @@
+import { pickTurnDeliveryFields } from "#shared/delivery.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
@@ -278,12 +279,11 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       ],
       ...(input.history !== undefined && input.history.length > 0 && { history: input.history }),
       ...(input.message !== undefined && { message: input.message }),
-      ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+      ...pickTurnDeliveryFields(input),
       ...(input.preserveAuthAttributes !== undefined && {
         preserveAuthAttributes: input.preserveAuthAttributes,
       }),
       ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
-      ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
       ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
     },
     input.inputText,
@@ -510,14 +510,9 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
               ...(sendOptions?.auth !== undefined && { auth: sendOptions.auth }),
               deliveries: [{ deliveryId, parts: userPartsOf(message) }],
               message,
-              ...(sendOptions?.outputSchema !== undefined && {
-                outputSchema: sendOptions.outputSchema,
-              }),
+              ...pickTurnDeliveryFields(sendOptions),
               ...(sendOptions?.principalPolicy !== undefined && {
                 principalPolicy: sendOptions.principalPolicy,
-              }),
-              ...(sendOptions?.turnPolicy !== undefined && {
-                turnPolicy: sendOptions.turnPolicy,
               }),
             },
             {
