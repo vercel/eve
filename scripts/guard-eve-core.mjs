@@ -208,6 +208,7 @@ const EXCLUDED_CORE_FILES = new Set([
   "shared/json-bounds.ts",
   "shared/json-schemas.ts",
   "shared/portable-app-root.ts",
+  "shared/postgres-chart.ts",
   "shared/ulid.ts",
   "shared/workflow-function-id.ts",
 ]);
