@@ -1,6 +1,7 @@
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { ToolCallRepairFunction, ToolSet } from "ai";
 
+import type { WebSearchProviderPort } from "#context/core-host.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { isNoSuchToolError } from "#execution/tool-port/tool-call-input-errors.js";
@@ -20,6 +21,7 @@ export async function prepareModelTools(input: {
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly profile: ModelProfile;
   readonly selectedTools?: Readonly<Record<string, HarnessTool>>;
+  readonly webSearchProvider?: WebSearchProviderPort;
 }): Promise<ToolSet> {
   const { catalog, profile, selectedTools } = input;
   const advertised =
@@ -40,6 +42,7 @@ export async function prepareModelTools(input: {
     disabledProviderTools: input.disabledProviderTools,
     profile,
     tools: advertised,
+    ...(input.webSearchProvider !== undefined && { webSearchProvider: input.webSearchProvider }),
   });
 
   const effectiveTools =

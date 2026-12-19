@@ -1,6 +1,11 @@
 import { type LanguageModel, type ModelMessage, streamText, type ToolSet } from "ai";
 
-import type { AttachmentStager, CredentialedModel } from "#context/core-host.js";
+import type {
+  AttachmentStager,
+  CredentialedModel,
+  GatewayModelPort,
+  ModelErrorsPort,
+} from "#context/core-host.js";
 import type { ContextAccessor } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
 import { partsOf, toPublicTools } from "#definitions/harness/context.js";
@@ -80,7 +85,11 @@ export function streamModelAttempt(
   });
 }
 
-function classifyAttemptError(error: unknown, abortSignal?: AbortSignal): unknown {
+function classifyAttemptError(
+  error: unknown,
+  abortSignal?: AbortSignal,
+  modelErrors?: ModelErrorsPort,
+): unknown {
   if (
     abortSignal?.aborted === true ||
     isModelCallError(error) ||
@@ -92,7 +101,7 @@ function classifyAttemptError(error: unknown, abortSignal?: AbortSignal): unknow
   ) {
     return error;
   }
-  return toModelCallError(error);
+  return toModelCallError(error, modelErrors);
 }
 
 export function modelAttempts<TResult, TTarget = unknown>(
@@ -100,6 +109,7 @@ export function modelAttempts<TResult, TTarget = unknown>(
   options: {
     readonly abortSignal?: AbortSignal;
     readonly beforeAttempt?: () => void;
+    readonly modelErrors?: ModelErrorsPort;
     readonly renew: () => CredentialedModel["renew"];
     readonly checkFailure?: (error: unknown) => void;
     readonly beforeRetry?: (error: unknown) => Promise<void>;
@@ -128,7 +138,11 @@ export function modelAttempts<TResult, TTarget = unknown>(
           options.checkFailure?.(error);
           const renew = options.renew();
           if (renew === undefined || !rejectsCredential(error)) {
-            const classified = classifyAttemptError(error, options.abortSignal);
+            const classified = classifyAttemptError(
+              error,
+              options.abortSignal,
+              options.modelErrors,
+            );
             failure = { error: classified };
             throw classified;
           }
@@ -188,8 +202,9 @@ export function resolveAttemptAttribution(
   active: AttemptModelTarget,
   runtimeIdentity: StepRuntime["config"]["runtimeIdentity"],
   fallbackTag?: boolean,
+  gateway?: GatewayModelPort,
 ): { readonly agentTag: string | undefined; readonly headers: Record<string, string> | undefined } {
-  const headers = buildGatewayAttributionHeaders(active.profile, runtimeIdentity);
+  const headers = buildGatewayAttributionHeaders(active.profile, runtimeIdentity, gateway);
   return {
     agentTag: gatewayAgentTag(active.reference.gatewayAgentTag ?? fallbackTag, headers),
     headers,

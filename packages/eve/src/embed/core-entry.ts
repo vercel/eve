@@ -44,6 +44,7 @@ export {
   resolveCoreHost,
   resolvedCoreHost,
   withCoreHost,
+  type AttachmentStager,
   type AuthHostPort,
   type CoreHost,
   type ExecutionHostPort,
@@ -53,6 +54,9 @@ export {
   type ResolvedExecutionHostPort,
   type ResolvedHostPorts,
   type ResolvedProviderHostPort,
+  type SandboxLifecyclePort,
+  type StepLifecyclePort,
+  type StepLifecycleScope,
   type TelemetryHost,
 } from "#context/core-host.js";
 export {
