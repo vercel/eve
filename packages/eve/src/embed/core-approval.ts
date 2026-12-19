@@ -3,6 +3,7 @@ import type { Approval } from "#approval/definition.js";
 import { section, SECTION_ORDER, stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { assembleCoreAgent, type CoreAgent, type CoreAgentInput } from "#embed/bare-core-agent.js";
 import { subagentToolsHarness } from "#embed/subagents-harness.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
 
@@ -59,6 +60,7 @@ export function assembleApprovalCoreAgent(
     ...defaults,
     approvalLayer: coreAgentApprovalLayer,
     extraBaseLayers: [approvalsLayer, ...extraLayers],
+    hitl: defaultHitlHandlers,
   });
   const tools = core.tools as Map<string, HarnessToolDefinition>;
   for (const layer of extraLayers) {

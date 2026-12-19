@@ -45,29 +45,19 @@ export function recordAnswerResponders(
   const map = new Map<string, SessionAuthContext | null>(
     Object.entries(ctx.get(AnswerRespondersKey) ?? {}),
   );
-  const liveIds = new Set<string>();
-  for (const response of Object.values(view.responses)) {
-    if (view.interactions[response.interactionId]?.status === "open") {
-      liveIds.add(response.responseId);
-    }
+  const liveIds = new Set(
+    Object.values(view.responses)
+      .filter((r) => view.interactions[r.interactionId]?.status === "open")
+      .map((r) => r.responseId),
+  );
+  for (const a of answers) {
+    map.set(a.responseId, a.responder !== undefined ? a.responder : defaultResponder);
+    if (view.interactions[a.interactionId]?.status === "open") liveIds.add(a.responseId);
   }
-  for (const answer of answers) {
-    map.set(
-      answer.responseId,
-      answer.responder !== undefined ? answer.responder : defaultResponder,
-    );
-    if (view.interactions[answer.interactionId]?.status === "open") {
-      liveIds.add(answer.responseId);
-    }
-  }
-  const kept = new Map<string, SessionAuthContext | null>();
+  const kept: [string, SessionAuthContext | null][] = [];
   const closed: [string, SessionAuthContext | null][] = [];
-  for (const [id, responder] of map.entries()) {
-    if (liveIds.has(id)) kept.set(id, responder);
-    else closed.push([id, responder]);
-  }
-  for (const [id, responder] of closed.slice(-32)) kept.set(id, responder);
-  ctx.set(AnswerRespondersKey, Object.fromEntries(kept));
+  for (const entry of map) (liveIds.has(entry[0]) ? kept : closed).push(entry);
+  ctx.set(AnswerRespondersKey, Object.fromEntries([...kept, ...closed.slice(-32)]));
 }
 import {
   assertCompatibleStateLayout,
@@ -77,7 +67,10 @@ import {
 } from "#context/serialize.js";
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import {
+  withAttachedStackContinuations,
+  type ContinuationDriver,
+} from "#execution/core/continuation-driver.js";
 import {
   CoreHostKey,
   resolveCoreHost,
@@ -85,6 +78,11 @@ import {
   type HostPorts,
   type StepLifecycleScope,
 } from "#context/core-host.js";
+import {
+  HitlHandlersRequiredError,
+  resolveHitlHandlers,
+  type HitlExecutionHandlers,
+} from "#execution/core/hitl-handlers.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
@@ -196,6 +194,7 @@ export interface CoreSnapshot {
 export interface CoreStepInput {
   readonly agentIdentity?: AgentIdentity;
   readonly harness: HarnessStack;
+  readonly hitl?: HitlExecutionHandlers;
   readonly cacheScope?: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;
@@ -359,17 +358,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             await checkpoint(snapshot(session));
           };
 
+    const resolvedContinuations = withAttachedStackContinuations(continuations, stack, now);
+    const hitl = resolveHitlHandlers({
+      continuations: resolvedContinuations,
+      harness: stack,
+      hitl: input.hitl,
+    });
     const kernelConfig: KernelConfig = {
       abortSignal: effectiveAbortSignal,
       capabilities,
       checkpoint: runCheckpoint,
-      continuations,
+      continuations: resolvedContinuations,
       ctx,
       defaultSettings,
       eagerToolExecution: eagerToolExecution === true,
       externalUsage,
       handleEvent: publish,
       harness: stack,
+      ...(hitl !== undefined && { hitl }),
       hostPorts,
       now,
       resolveModel,
@@ -394,10 +400,18 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       const open = openRequests(proj.view);
       const openIds = new Set(open.map((r) => r.interactionId));
       const rawAnswers = effectiveInput?.answers;
+      if (hitl === undefined) {
+        if (rawAnswers?.length) {
+          throw new HitlHandlersRequiredError("human interaction responses");
+        }
+        if (effectiveInput?.authorizationCallbacks?.length) {
+          throw new HitlHandlersRequiredError("authorization callbacks");
+        }
+      }
       let hasMatchingAnswers = false;
       let hasConvertedStaleAnswers = false;
       let ignoredDroppedAnswerDelivery = false;
-      if (rawAnswers !== undefined && rawAnswers.length > 0 && effectiveInput !== undefined) {
+      if (rawAnswers?.length && effectiveInput !== undefined) {
         if (
           !between &&
           activeStepAdmission(effectiveInput, prevAuth, open, readClientContext(effectiveInput)) !==
@@ -413,14 +427,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           const keptStale = stale.filter((a) => {
             if (proj.view.interactions[a.interactionId] === undefined) return false;
             const responder = a.responder !== undefined ? a.responder : (explicitResponder ?? null);
-            if (between) {
-              return (
-                (explicitResponder !== undefined &&
+            return between
+              ? (explicitResponder !== undefined &&
                   principalOf(responder) === principalOf(explicitResponder)) ||
-                (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
-              );
-            }
-            return responder !== null && principalOf(responder) === principalOf(prevAuth);
+                  (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
+              : responder !== null && principalOf(responder) === principalOf(prevAuth);
           });
           hasConvertedStaleAnswers = !hasMatchingAnswers && keptStale.length > 0;
           const nextAnswers = [...matched, ...keptStale];
@@ -431,9 +442,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             effectiveInput = rest;
             ignoredDroppedAnswerDelivery =
               rest.message === undefined &&
-              (rest.context === undefined || rest.context.length === 0) &&
-              (rest.runtimeActionResults === undefined || rest.runtimeActionResults.length === 0) &&
-              (rest.history === undefined || rest.history.length === 0);
+              !rest.context?.length &&
+              !rest.runtimeActionResults?.length &&
+              !rest.history?.length;
           }
         }
       }
