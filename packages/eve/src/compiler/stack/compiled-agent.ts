@@ -1,5 +1,5 @@
 import "#runtime/register-eve-host.js";
-import { resolveAgentApproval } from "#approval/agent.js";
+import { resolveAgentApproval } from "#runtime/agent/resolve-approval.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
