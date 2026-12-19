@@ -92,9 +92,47 @@ describe("linkSlackEntityIds", () => {
     expect(linkSlackEntityIds(text)).toBe(expected);
   });
 
+  it("skips Markdown links with optional titles and still links mentions in malformed links", () => {
+    const valid = [
+      `[Ask @U01234567](https://example.com "Contact")`,
+      `[Ask @U01234567](https://example.com 'Contact #C012345678')`,
+      `[Ask @U01234567](https://example.com (Contact @U01234567))`,
+      `[Ask @U01234567](https://example.com "Say \\"hi\\" to @U01234567" )`,
+      `[Ask @U01234567](https://example.com 'It\\'s #C012345678')`,
+      `[Ask @U01234567](https://example.com (see \\) #C012345678))`,
+      `[Ask @U01234567](https://example.com "")`,
+      `[Ask @U01234567]( https://example.com/Foo_(bar) "Title" )`,
+      `[Ask @U01234567](<https://example.com/a b> "Contact")`,
+      `[Ask @U01234567](https://example.com )`,
+    ].join("\n");
+    expect(linkSlackEntityIds(`${valid}\nping @U01234567`)).toBe(`${valid}\nping <@U01234567>`);
+
+    expect(linkSlackEntityIds(`[Ask @U01234567](https://example.com "unclosed)`)).toBe(
+      `[Ask <@U01234567>](https://example.com "unclosed)`,
+    );
+    expect(linkSlackEntityIds(`[Ask @U01234567](https://example.com "Contact" extra)`)).toBe(
+      `[Ask <@U01234567>](https://example.com "Contact" extra)`,
+    );
+    expect(linkSlackEntityIds(`[Ask @U01234567](https://example.com extra)`)).toBe(
+      `[Ask <@U01234567>](https://example.com extra)`,
+    );
+    expect(linkSlackEntityIds(`[Ask @U01234567](https://example.com (nested (paren)))`)).toBe(
+      `[Ask <@U01234567>](https://example.com (nested (paren)))`,
+    );
+    expect(linkSlackEntityIds(`[Ask @U01234567](<https://example.com>"Contact")`)).toBe(
+      `[Ask <@U01234567>](<https://example.com>"Contact")`,
+    );
+    expect(linkSlackEntityIds(`[Ask @U01234567](   )`)).toBe(`[Ask <@U01234567>](   )`);
+  });
+
   it("handles unmatched brackets and backticks in linear time", () => {
     const manyBrackets = `${"[".repeat(20_000)} @U01234567`;
     expect(linkSlackEntityIds(manyBrackets)).toBe(`${"[".repeat(20_000)} <@U01234567>`);
+
+    const manyUnclosedTitles = `${'[a](https://example.com "unclosed'.repeat(5_000)} @U01234567`;
+    expect(linkSlackEntityIds(manyUnclosedTitles)).toBe(
+      `${'[a](https://example.com "unclosed'.repeat(5_000)} <@U01234567>`,
+    );
 
     const unclosedBacktickAcrossParagraph = "`unclosed\n\n@U01234567";
     expect(linkSlackEntityIds(unclosedBacktickAcrossParagraph)).toBe("`unclosed\n\n<@U01234567>");

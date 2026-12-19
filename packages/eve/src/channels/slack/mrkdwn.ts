@@ -226,14 +226,101 @@ function matchMarkdownLink(input: string, start: number): number {
   }
   if (labelEnd === start + 1 || labelEnd >= input.length || input[labelEnd] !== "]") return -1;
   if (input[labelEnd + 1] !== "(") return -1;
-  let urlEnd = labelEnd + 2;
-  while (urlEnd < input.length) {
-    const ch = input[urlEnd]!;
-    if (ch === ")") return urlEnd > labelEnd + 2 ? urlEnd + 1 : -1;
-    if (isWhitespaceChar(ch)) return -1;
-    urlEnd += 1;
+
+  let pos = skipHorizontalWhitespace(input, labelEnd + 2);
+  if (pos >= input.length) return -1;
+
+  const destEnd = matchLinkDestination(input, pos);
+  if (destEnd === -1) return -1;
+  pos = destEnd;
+
+  if (pos < input.length && input[pos] === ")") return pos + 1;
+
+  const afterSpace = skipHorizontalWhitespace(input, pos);
+  if (afterSpace === pos || afterSpace >= input.length) return -1;
+  pos = afterSpace;
+
+  if (input[pos] === ")") return pos + 1;
+
+  const titleEnd = matchLinkTitle(input, pos);
+  if (titleEnd === -1) return -1;
+  pos = skipHorizontalWhitespace(input, titleEnd);
+
+  return pos < input.length && input[pos] === ")" ? pos + 1 : -1;
+}
+
+function matchLinkDestination(input: string, start: number): number {
+  if (input[start] === "<") {
+    let pos = start + 1;
+    while (pos < input.length) {
+      const ch = input[pos]!;
+      if (ch === ">") return pos > start + 1 ? pos + 1 : -1;
+      if (ch === "<" || ch === "\n" || ch === "\r") return -1;
+      if (ch === "\\") {
+        if (pos + 1 >= input.length || input[pos + 1] === "\n" || input[pos + 1] === "\r") {
+          return -1;
+        }
+        pos += 2;
+        continue;
+      }
+      pos += 1;
+    }
+    return -1;
+  }
+  let pos = start;
+  let parenDepth = 0;
+  while (pos < input.length) {
+    const ch = input[pos]!;
+    if (ch === "\n" || ch === "\r") return -1;
+    if (ch === "\\") {
+      if (pos + 1 >= input.length || input[pos + 1] === "\n" || input[pos + 1] === "\r") {
+        return -1;
+      }
+      pos += 2;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")") {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    } else if (isWhitespaceChar(ch)) {
+      break;
+    }
+    pos += 1;
+  }
+  if (pos === start || parenDepth !== 0) return -1;
+  return pos;
+}
+
+function matchLinkTitle(input: string, start: number): number {
+  const open = input[start];
+  const close = open === '"' ? '"' : open === "'" ? "'" : open === "(" ? ")" : undefined;
+  if (close === undefined) return -1;
+  let pos = start + 1;
+  while (pos < input.length) {
+    const ch = input[pos]!;
+    if (ch === "\n" || ch === "\r") return -1;
+    if (ch === "\\") {
+      if (pos + 1 >= input.length || input[pos + 1] === "\n" || input[pos + 1] === "\r") {
+        return -1;
+      }
+      pos += 2;
+      continue;
+    }
+    if (open === "(" && ch === "(") return -1;
+    if (ch === close) return pos + 1;
+    pos += 1;
   }
   return -1;
+}
+
+function skipHorizontalWhitespace(input: string, start: number): number {
+  let pos = start;
+  while (pos < input.length && (input[pos] === " " || input[pos] === "\t")) {
+    pos += 1;
+  }
+  return pos;
 }
 
 function matchBareUrl(input: string, start: number): number {
