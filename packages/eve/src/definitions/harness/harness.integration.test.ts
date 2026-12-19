@@ -1,7 +1,7 @@
 // @linux-only: harness request filtering with the workflow program runtime
 import { describe, expect, it } from "vitest";
 
-import { catalogLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayer, defaultRuntimeDiscoveryLayers } from "#compiler/stack/catalog.js";
 import { codeModeTool } from "#execution/code-mode/harness.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -43,7 +43,7 @@ describe("defineHarness stages with workflow programs", () => {
           },
         }),
         modelContextWindowTokens: 200_000,
-        preLayers: [catalogLayer],
+        preLayers: [...defaultRuntimeDiscoveryLayers(), catalogFloorLayer],
         tools: {
           run_program: codeModeTool(),
         },

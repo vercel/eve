@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import { catalogLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayer, defaultRuntimeDiscoveryLayers } from "#compiler/stack/catalog.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -207,7 +207,7 @@ describe("defineHarness stages end-to-end", () => {
         agent: {
           harness,
           model,
-          preLayers: [catalogLayer],
+          preLayers: [...defaultRuntimeDiscoveryLayers(), catalogFloorLayer],
           tools: {
             blocked_tool: simpleTool("Should be removed.", () => "no"),
             deferred_tool: simpleTool("Should be deferred.", () => "later"),
@@ -349,7 +349,7 @@ describe("defineHarness stages end-to-end", () => {
             },
           }),
           model,
-          preLayers: [catalogLayer],
+          preLayers: [...defaultRuntimeDiscoveryLayers(), catalogFloorLayer],
         },
       },
       "try calling secret_action",
