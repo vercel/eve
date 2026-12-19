@@ -78,7 +78,8 @@ export function markConfigRuntimeEntries(
     config.compaction?.model?.source,
     (config.limits?.sessionUsage !== undefined && config.limits.sessionUsage !== false) ||
     config.approval !== undefined ||
-    config.experimental?.compaction !== undefined
+    config.experimental?.compaction !== undefined ||
+    config.compaction?.dynamicModel !== undefined
       ? config.source
       : undefined,
   ];
