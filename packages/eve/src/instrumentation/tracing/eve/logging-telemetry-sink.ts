@@ -1,10 +1,21 @@
 import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
-import { type Span, SpanStatusCode, trace } from "#compiled/@opentelemetry/api/index.js";
+import {
+  type Attributes,
+  type AttributeValue,
+  type Span,
+  SpanStatusCode,
+  trace,
+} from "#compiled/@opentelemetry/api/index.js";
 import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
 import { truncateTelemetryText } from "#compiled/@vercel/agent-runs/otel.js";
 
-import type { TelemetryHost } from "#context/core-host.js";
+import { coreHost, type TelemetryHost } from "#context/core-host.js";
 import { inspectError, renderLogFields } from "#context/logging.js";
+import {
+  activeSpanAttributeRedactor,
+  applySpanAttributeRedactor,
+} from "#instrumentation/tracing/eve/content-span-processor.js";
+import type { SpanAttributeValue } from "#instrumentation/tracing/eve/otel-configuration.js";
 import { isObject } from "#shared/guards.js";
 
 const MAX_SPAN_EVENT_MESSAGE_CHARS = 512;
@@ -33,24 +44,36 @@ function formatSpanEventFieldValue(value: unknown): string {
   }
 }
 
+function toOtelAttributeValue(value: SpanAttributeValue): AttributeValue {
+  return (Array.isArray(value) ? [...value] : value) as AttributeValue;
+}
+
 function boundSpanEventFields(
   fields: Readonly<Record<string, unknown>>,
-): Record<string, string | number | boolean> {
+  spanName: string,
+): Attributes {
   const rendered = renderLogFields(fields);
-  const out: Record<string, string | number | boolean> = {};
+  const hostTelemetry = coreHost().telemetry;
+  const redact =
+    activeSpanAttributeRedactor() ?? hostTelemetry?.redactSpanAttributes?.bind(hostTelemetry);
+  const out: Record<string, AttributeValue> = {};
   let count = 0;
   for (const [key, value] of Object.entries(rendered)) {
     if (count >= MAX_SPAN_EVENT_FIELDS) break;
     if (value === null || value === undefined) continue;
-    if (typeof value === "string") {
-      out[key] = truncateTelemetryText(value, MAX_SPAN_EVENT_FIELD_CHARS);
-    } else if (typeof value === "number" || typeof value === "boolean") {
-      out[key] = value;
+    const rawValue: string | number | boolean =
+      typeof value === "string"
+        ? truncateTelemetryText(value, MAX_SPAN_EVENT_FIELD_CHARS)
+        : typeof value === "number" || typeof value === "boolean"
+          ? value
+          : truncateTelemetryText(formatSpanEventFieldValue(value), MAX_SPAN_EVENT_FIELD_CHARS);
+    if (redact === undefined) {
+      out[key] = rawValue;
     } else {
-      out[key] = truncateTelemetryText(
-        formatSpanEventFieldValue(value),
-        MAX_SPAN_EVENT_FIELD_CHARS,
-      );
+      const redacted = applySpanAttributeRedactor(redact, key, rawValue, spanName);
+      if (redacted !== undefined) {
+        out[key] = toOtelAttributeValue(redacted);
+      }
     }
     count += 1;
   }
@@ -101,9 +124,11 @@ export const eveLoggingTelemetrySink: TelemetryHost = {
       return;
     }
 
+    const rawName = (span as { readonly name?: unknown }).name;
+    const spanName = typeof rawName === "string" ? rawName : "";
     span.addEvent(
       truncateTelemetryText(message, MAX_SPAN_EVENT_MESSAGE_CHARS),
-      fields ? boundSpanEventFields(fields) : undefined,
+      fields ? boundSpanEventFields(fields, spanName) : undefined,
     );
   },
 };

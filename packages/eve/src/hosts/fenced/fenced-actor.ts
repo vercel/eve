@@ -19,7 +19,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { fitLineBytes } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { SessionUsageLimit } from "#shared/agent-definition.js";
+import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import {
   activeChannelKeyOf,
@@ -97,7 +97,7 @@ export interface FencedActorConfig {
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;
   readonly resolveModel: KernelConfig["resolveModel"];
-  readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly sessionUsageLimit?: SessionUsageLimitSetting;
   readonly continuations?: readonly ContinuationDriver[];
   readonly externalUsage?: KernelConfig["externalUsage"];
   readonly hostPorts?: HostPorts;

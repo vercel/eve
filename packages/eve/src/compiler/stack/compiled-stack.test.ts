@@ -182,8 +182,10 @@ describe("settingsOf", () => {
       },
     });
     expect(reads).toBe(0);
-    expect(await settings.limits?.sessionUsage?.({} as never)).toBe(false);
-    expect(settings.limits?.sessionUsage).toBe(settings.limits?.sessionUsage);
+    const resolved = settings.limits?.sessionUsage;
+    expect(typeof resolved).toBe("function");
+    expect((resolved as (u: never) => boolean)({} as never)).toBe(false);
+    expect(settings.limits?.sessionUsage).toBe(resolved);
     expect(reads).toBe(1);
   });
 });

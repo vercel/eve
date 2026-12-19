@@ -67,6 +67,36 @@ export interface MetricReader {
   shutdown(): Promise<void>;
 }
 
+/**
+ * A span attribute value: a primitive or a homogeneous array of primitives.
+ */
+export type SpanAttributeValue =
+  | string
+  | number
+  | boolean
+  | readonly string[]
+  | readonly number[]
+  | readonly boolean[];
+
+/**
+ * Context passed to a {@link SpanAttributeRedactor} for each span attribute.
+ */
+export interface SpanAttributeRedactionContext {
+  /** Name of the span carrying the attribute. */
+  readonly spanName: string;
+}
+
+/**
+ * Hook invoked for every span attribute before export. Return a replacement
+ * value to redact or transform the attribute, or `undefined` to drop the
+ * attribute from the exported span.
+ */
+export type SpanAttributeRedactor = (
+  key: string,
+  value: SpanAttributeValue,
+  context: SpanAttributeRedactionContext,
+) => SpanAttributeValue | undefined;
+
 export interface Configuration {
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly autoDetectResources?: boolean;
@@ -83,6 +113,7 @@ export interface OtelConfiguration {
   readonly instrumentations?: readonly unknown[];
   readonly metricReaders?: readonly MetricReader[];
   readonly propagators?: readonly PropagatorOrName[];
+  readonly redactSpanAttributes?: SpanAttributeRedactor;
   readonly resource?: Readonly<Record<string, unknown>>;
   readonly sampler?: SamplerOrName;
   readonly spanProcessors: readonly SpanProcessorOrName[];

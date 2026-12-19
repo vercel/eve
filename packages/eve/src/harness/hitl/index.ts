@@ -21,6 +21,8 @@ export { requireSignIn, withdrawSignIns } from "./sign-in-requests.js";
 export {
   checkSessionUsageLimit,
   DEFAULT_SESSION_USAGE_LIMIT,
+  normalizeSessionUsageLimit,
+  type NormalizedSessionUsageLimit,
   type SessionUsageLimitCheck,
 } from "./budget.js";
 export {

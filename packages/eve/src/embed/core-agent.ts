@@ -19,7 +19,7 @@ import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type {
   AgentReasoningDefinition,
   EveLanguageModel,
-  SessionUsageLimit,
+  SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
@@ -99,7 +99,7 @@ export interface CoreAgentInput {
   };
   readonly limits?: {
     readonly sessionTimeoutMs?: number | false;
-    readonly sessionUsage?: SessionUsageLimit | false;
+    readonly sessionUsage?: SessionUsageLimitSetting | false;
   };
 }
 
@@ -257,7 +257,7 @@ export interface CoreAgent {
   readonly harness: HarnessStack;
   readonly modelReference: RuntimeModelReference;
   readonly resolveModel: KernelConfig["resolveModel"];
-  readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly sessionUsageLimit?: SessionUsageLimitSetting;
   readonly tools: HarnessToolMap;
 }
 

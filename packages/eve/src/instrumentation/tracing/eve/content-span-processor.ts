@@ -16,22 +16,107 @@ import {
   type SpanExportDecision,
   type SpanExportPolicy,
 } from "#instrumentation/tracing/eve/span-export-policy.js";
+import { createLogger } from "#context/logging.js";
 import { readActiveSession } from "#context/turn-principals.js";
 import { channelAudienceFromContext } from "#instrumentation/tracing/eve/channel-audience-context.js";
+import type {
+  SpanAttributeRedactor,
+  SpanAttributeValue,
+} from "#instrumentation/tracing/eve/otel-configuration.js";
+
+const log = createLogger("tracing.redaction");
+
+let registeredSpanAttributeRedactor: SpanAttributeRedactor | undefined;
+const inPlaceRedactedSpans = new WeakSet<object>();
+const redactionPolicies = new WeakSet<SpanExportPolicy>();
+
+export function markSpanInPlaceRedacted(span: object): void {
+  inPlaceRedactedSpans.add(span);
+  const attrs = (span as { readonly attributes?: unknown }).attributes;
+  if (typeof attrs === "object" && attrs !== null) inPlaceRedactedSpans.add(attrs);
+}
+
+export function setActiveSpanAttributeRedactor(redact: SpanAttributeRedactor | undefined): void {
+  registeredSpanAttributeRedactor = redact;
+}
+
+export function activeSpanAttributeRedactor(): SpanAttributeRedactor | undefined {
+  return registeredSpanAttributeRedactor;
+}
+
+export interface ContentFilteringOptions {
+  readonly redactSpanAttributes?: SpanAttributeRedactor;
+}
+
+export function applySpanAttributeRedactor(
+  redact: SpanAttributeRedactor,
+  key: string,
+  value: unknown,
+  spanName: string,
+): SpanAttributeValue | undefined {
+  try {
+    const next = redact(key, value as SpanAttributeValue, { spanName });
+    return next === undefined || next === null ? undefined : next;
+  } catch (error) {
+    log.warn("Span attribute redactor threw; dropping attribute.", {
+      attributeKey: key,
+      errorName: error instanceof Error ? error.name : typeof error,
+      spanName,
+    });
+    return undefined;
+  }
+}
+
+function redactionPolicy(redact: SpanAttributeRedactor): SpanExportPolicy {
+  const policy: SpanExportPolicy = {
+    attribute: ({ key, span, value }) => {
+      const redacted = applySpanAttributeRedactor(redact, key, value, span.name);
+      if (redacted === undefined) return { emit: false };
+      return { replace: true, value: redacted };
+    },
+  };
+  redactionPolicies.add(policy);
+  return policy;
+}
+
+const contentFilteringMeta = new WeakMap<
+  SpanProcessor,
+  { readonly downstream: SpanProcessor; readonly policies: readonly SpanExportPolicy[] }
+>();
 
 /** @internal */
 export function contentFilteringProcessor(
   downstream: SpanProcessor,
   exportPolicy?: SpanExportPolicy | readonly SpanExportPolicy[],
+  options?: ContentFilteringOptions,
 ): SpanProcessor {
-  const policies = normalizeSpanExportPolicies(exportPolicy);
+  const basePolicies = normalizeSpanExportPolicies(exportPolicy);
+  const policies =
+    options?.redactSpanAttributes === undefined
+      ? basePolicies
+      : [...basePolicies, redactionPolicy(options.redactSpanAttributes)];
   if (policies.length === 0) return downstream;
 
   let processor = downstream;
   for (const policy of policies.toReversed()) {
     processor = policyFilteringProcessor(processor, policy);
   }
+  contentFilteringMeta.set(processor, { downstream, policies });
   return processor;
+}
+
+/** @internal */
+export function withSpanAttributeRedactor(
+  processor: SpanProcessor,
+  redactSpanAttributes: SpanAttributeRedactor,
+): SpanProcessor {
+  const existing = contentFilteringMeta.get(processor);
+  if (existing !== undefined) {
+    return contentFilteringProcessor(existing.downstream, existing.policies, {
+      redactSpanAttributes,
+    });
+  }
+  return contentFilteringProcessor(processor, undefined, { redactSpanAttributes });
 }
 
 function policyFilteringProcessor(
@@ -45,6 +130,16 @@ function policyFilteringProcessor(
     onEnd: (span) => {
       if (typeof span !== "object" || span === null) {
         return;
+      }
+      if (redactionPolicies.has(exportPolicy)) {
+        const attrs = (span as { readonly attributes?: unknown }).attributes;
+        if (
+          inPlaceRedactedSpans.has(span) ||
+          (typeof attrs === "object" && attrs !== null && inPlaceRedactedSpans.has(attrs))
+        ) {
+          downstream.onEnd(span);
+          return;
+        }
       }
 
       const scoped = facadeFor(span, exportPolicy, facades);
@@ -74,6 +169,7 @@ function policyFilteringProcessor(
         dropped.add(span);
         return;
       }
+      scoped.refresh();
       downstream.onStart(scoped.value, parentContext);
     },
     shutdown: () => downstream.shutdown(),
@@ -172,7 +268,6 @@ function facadeFor(
     refresh,
     value,
   };
-  facade.refresh();
   facades.set(span, facade);
   return facade;
 }
@@ -189,10 +284,15 @@ function refreshAttributes(
   const source = (span as { readonly attributes?: unknown }).attributes;
   if (typeof source !== "object" || source === null) return;
 
+  const rawName = (span as { readonly name?: unknown }).name;
+  const effectiveContext =
+    typeof rawName === "string" && rawName !== context.name
+      ? { ...context, name: rawName }
+      : context;
   const kept = withoutDeclinedContent(source as Record<string, unknown>, content);
   const visible = kept ?? (source as Record<string, unknown>);
   for (const [key, value] of Object.entries(visible)) {
-    const decision = attributeDecision(policy, { key, span: context, value });
+    const decision = attributeDecision(policy, { key, span: effectiveContext, value });
     if (typeof decision !== "object" || decision === null) continue;
     if ("emit" in decision && "replace" in decision) continue;
     if ("replace" in decision && decision.replace === true) {
