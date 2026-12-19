@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import {
   LockConcurrencyTooHighError as SdkLockConcurrencyTooHighError,
@@ -7,6 +7,7 @@ import {
   LockWaitlistFullError as SdkLockWaitlistFullError,
   RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
 } from "#compiled/@workflow/errors/index.js";
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { runWithInProcessWorkflowHost } from "#hosts/local/workflow-shim.js";
 import * as sdk from "#hosts/workflow/runtime/index.js";
 
@@ -119,6 +120,7 @@ describe("eve/experimental/workflow", () => {
       ).rejects.toThrow("lock(): unknown option. The options are concurrency and lease.");
       await expect(lockModule.lock("$internal")).rejects.toThrow("reserved prefix");
       await expect(lockModule.lock("\uD800")).rejects.toThrow("lone surrogate");
+      await expect(lockModule.lock(key, { lease: " 5m " })).rejects.toThrow("invalid lease");
 
       const first = await lockModule.lock(key, { concurrency: 1, lease: "5 minutes" });
       expect(first.key).toBe(key);
@@ -130,7 +132,7 @@ describe("eve/experimental/workflow", () => {
         secondAcquired = true;
         return slot;
       });
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
       expect(secondAcquired).toBe(false);
 
       const firstRelease = await first.release();
@@ -162,7 +164,7 @@ describe("eve/experimental/workflow", () => {
         throw new Error("workflow aborted before release");
       }),
     ).rejects.toThrow("workflow aborted before release");
-    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(deadWaiterResolved).toBe(false);
 
     await runWithInProcessWorkflowHost({ runId: () => "wrun_next" } as never, async () => {
@@ -170,5 +172,48 @@ describe("eve/experimental/workflow", () => {
       expect(reclaimed.key).toBe(leakKey);
       await reclaimed.release();
     });
+  });
+
+  it("throws LockLostError on subsequent in-process workflow operations after a lock lease expires until released", async () => {
+    vi.useFakeTimers();
+    const key = `in-process-lease-lost-${crypto.randomUUID()}`;
+    const fakeHost = (id: string) =>
+      ({
+        createHook: () => ({
+          dispose: () => {},
+          token: `hook_${id}`,
+          [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),
+        }),
+        runId: () => id,
+        sleep: async () => {},
+      }) as never;
+    try {
+      await runWithInProcessWorkflowHost(fakeHost("wrun_holder"), async () => {
+        const shim = activeInProcessWorkflowShim()!;
+        const held = await lockModule.lock(key, { concurrency: 1, lease: "1m" });
+        const waiterRun = runWithInProcessWorkflowHost(fakeHost("wrun_waiter"), async () => {
+          const next = await lockModule.lock(key, { concurrency: 1, lease: "1m" });
+          await next.release();
+          return next.fencingToken;
+        });
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(await waiterRun).toBeGreaterThan(held.fencingToken);
+
+        await expect(shim.sleep(10)).rejects.toBeInstanceOf(lockModule.LockLostError);
+        await expect(lockModule.lock(`${key}:other`)).rejects.toMatchObject({
+          fencingToken: held.fencingToken,
+          key,
+          leaseExpiresAt: held.leaseExpiresAt,
+          reason: "lease_expired",
+        });
+        expect(() => shim.createHook()).toThrow(lockModule.LockLostError);
+
+        expect(await held.release()).toEqual({ released: false, leaseExpired: true });
+        await expect(shim.sleep(10)).resolves.toBeUndefined();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

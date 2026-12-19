@@ -28,29 +28,31 @@ const MAX_IN_PROCESS_LOCK_LEASE_MS = 24 * 60 * 60_000;
 const DEFAULT_IN_PROCESS_LOCK_LEASE_MS = 60 * 60_000;
 
 interface InProcessLockWaiter {
+  readonly ownerRunId: string;
   readonly concurrency: number;
   readonly grantAndResolve: () => void;
 }
 
+interface InProcessHeldLease {
+  readonly leaseExpiresAtMs: number;
+  readonly createLostError: () => Error;
+  expired: boolean;
+}
+
 interface InProcessLockKeyState {
-  readonly held: Set<number>;
+  readonly held: Map<number, { readonly ownerRunId: string; readonly reclaim: () => void }>;
   readonly waiters: InProcessLockWaiter[];
 }
 
-interface InProcessRunLockCleanups {
-  readonly slots: Set<() => void>;
-  readonly waiters: Set<() => readonly [string, InProcessLockKeyState]>;
-}
-
 interface InProcessLockRegistry {
-  readonly byRun: Map<string, InProcessRunLockCleanups>;
   readonly keys: Map<string, InProcessLockKeyState>;
+  readonly leasesByRun: Map<string, Set<InProcessHeldLease>>;
   lastToken: number;
 }
 
 const inProcessLocks = eveGlobal<InProcessLockRegistry>("eve.in-process-locks", () => ({
-  byRun: new Map<string, InProcessRunLockCleanups>(),
   keys: new Map<string, InProcessLockKeyState>(),
+  leasesByRun: new Map<string, Set<InProcessHeldLease>>(),
   lastToken: 0,
 }));
 const webhooks = eveGlobal(
@@ -66,12 +68,13 @@ const webhooks = eveGlobal(
 );
 const hostStartTimes = new WeakMap<RunHost, Date>();
 const DURATION_UNITS: Record<string, number> = {
-  ms: 1,
   s: 1_000,
   m: 60_000,
   h: 3_600_000,
   d: 86_400_000,
 };
+const DURATION_STRING_RE =
+  /^(\d+(?:\.\d+)?|\.\d+) *(ms|msecs?|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)?$/i;
 
 function currentHost(): RunHost | undefined {
   return contextScopeValue<RunHost>(IN_PROCESS_WORKFLOW_HOST_KEY);
@@ -83,67 +86,34 @@ function requireHost(api: string): RunHost {
   return host;
 }
 
+function parseDurationStringMs(input: string): number | undefined {
+  const match = DURATION_STRING_RE.exec(input);
+  if (match === null) return undefined;
+  const unit = match[2]?.toLowerCase();
+  const multiplier =
+    unit === undefined || unit.startsWith("ms") || unit.startsWith("mill")
+      ? 1
+      : DURATION_UNITS[unit[0]!]!;
+  return Number(match[1]) * multiplier;
+}
+
 function parseDurationMs(input: number | string | Date): number {
   if (input instanceof Date) return Math.max(0, input.getTime() - Date.now());
   if (typeof input === "number") return Math.max(0, input);
-  const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/i.exec(input.trim());
-  if (match === null) throw new Error(`Unsupported sleep duration "${input}".`);
-  return Math.max(
-    0,
-    Math.round(Number(match[1]) * DURATION_UNITS[(match[2] ?? "ms").toLowerCase()]!),
-  );
+  const parsed = parseDurationStringMs(input.trim());
+  if (parsed === undefined) throw new Error(`Unsupported sleep duration "${input}".`);
+  return Math.max(0, Math.round(parsed));
 }
-
-const LOCK_LEASE_UNITS: Record<string, number> = {
-  ms: 1,
-  msec: 1,
-  msecs: 1,
-  millisecond: 1,
-  milliseconds: 1,
-  s: 1_000,
-  sec: 1_000,
-  secs: 1_000,
-  second: 1_000,
-  seconds: 1_000,
-  m: 60_000,
-  min: 60_000,
-  mins: 60_000,
-  minute: 60_000,
-  minutes: 60_000,
-  h: 3_600_000,
-  hr: 3_600_000,
-  hrs: 3_600_000,
-  hour: 3_600_000,
-  hours: 3_600_000,
-  d: 86_400_000,
-  day: 86_400_000,
-  days: 86_400_000,
-};
 
 function parseLockLeaseMs(lease: string | number | undefined): number {
   if (lease === undefined) return DEFAULT_IN_PROCESS_LOCK_LEASE_MS;
-  let parsed: number;
-  if (typeof lease === "number") {
-    parsed = lease;
-  } else if (typeof lease === "string") {
-    const match =
-      /^(?:\d+(?:\.\d+)?|\.\d+)\s*(ms|msecs?|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)?$/i.exec(
-        lease.trim(),
-      );
-    if (match === null) {
-      throw new RangeError(
-        'lock(): invalid lease. Expected a duration like "10m" or "1h", or milliseconds.',
-      );
-    }
-    const numeric = Number(/^(?:\d+(?:\.\d+)?|\.\d+)/.exec(lease.trim())![0]);
-    const unit = (match[1] ?? "ms").toLowerCase();
-    parsed = numeric * LOCK_LEASE_UNITS[unit]!;
-  } else {
-    throw new RangeError(
-      'lock(): invalid lease. Expected a duration like "10m" or "1h", or milliseconds.',
-    );
-  }
-  if (!Number.isFinite(parsed)) {
+  const parsed =
+    typeof lease === "number"
+      ? lease
+      : typeof lease === "string"
+        ? parseDurationStringMs(lease)
+        : undefined;
+  if (parsed === undefined || !Number.isFinite(parsed)) {
     throw new RangeError(
       'lock(): invalid lease. Expected a duration like "10m" or "1h", or milliseconds.',
     );
@@ -153,6 +123,21 @@ function parseLockLeaseMs(lease: string | number | undefined): number {
     throw new RangeError(`lock(): lock lease must be from 1 minute to 1 day, got ${rounded} ms.`);
   }
   return rounded;
+}
+
+function lostInProcessLockLease(ownerRunId: string): Error | undefined {
+  const leases = inProcessLocks.leasesByRun.get(ownerRunId);
+  if (leases === undefined || leases.size === 0) return undefined;
+  const now = Date.now();
+  for (const lease of leases) {
+    if (lease.expired || now >= lease.leaseExpiresAtMs) return lease.createLostError();
+  }
+  return undefined;
+}
+
+function assertNoLostLockLease(ownerRunId: string): void {
+  const lost = lostInProcessLockLease(ownerRunId);
+  if (lost !== undefined) throw lost;
 }
 
 function drainInProcessLockWaiters(lockKey: string, keyState: InProcessLockKeyState): void {
@@ -167,46 +152,28 @@ function drainInProcessLockWaiters(lockKey: string, keyState: InProcessLockKeySt
   }
 }
 
-function registerRunLockCleanup<K extends keyof InProcessRunLockCleanups>(
-  ownerRunId: string,
-  kind: K,
-  cleanup: InProcessRunLockCleanups[K] extends Set<infer T> ? T : never,
-): () => void {
-  let entry = inProcessLocks.byRun.get(ownerRunId);
-  if (entry === undefined) {
-    entry = { slots: new Set(), waiters: new Set() };
-    inProcessLocks.byRun.set(ownerRunId, entry);
-  }
-  (entry[kind] as Set<unknown>).add(cleanup);
-  return () => {
-    (entry[kind] as Set<unknown>).delete(cleanup);
-    if (
-      entry.slots.size === 0 &&
-      entry.waiters.size === 0 &&
-      inProcessLocks.byRun.get(ownerRunId) === entry
-    ) {
-      inProcessLocks.byRun.delete(ownerRunId);
-    }
-  };
-}
-
 function reclaimInProcessLocks(ownerRunId: string): void {
-  const entry = inProcessLocks.byRun.get(ownerRunId);
-  if (entry === undefined) return;
-  inProcessLocks.byRun.delete(ownerRunId);
-  const touched = new Map<string, InProcessLockKeyState>();
-  for (const cleanup of entry.waiters) {
-    const [key, state] = cleanup();
-    touched.set(key, state);
+  inProcessLocks.leasesByRun.delete(ownerRunId);
+  if (inProcessLocks.keys.size === 0) return;
+  for (const [key, state] of Array.from(inProcessLocks.keys)) {
+    let removedWaiter = false;
+    for (let index = state.waiters.length - 1; index >= 0; index--) {
+      if (state.waiters[index]!.ownerRunId === ownerRunId) {
+        state.waiters.splice(index, 1);
+        removedWaiter = true;
+      }
+    }
+    const toReclaim = [...state.held.values()].filter((slot) => slot.ownerRunId === ownerRunId);
+    for (const slot of toReclaim) slot.reclaim();
+    if (removedWaiter && toReclaim.length === 0) drainInProcessLockWaiters(key, state);
   }
-  for (const [key, state] of touched) drainInProcessLockWaiters(key, state);
-  for (const cleanup of entry.slots) cleanup();
 }
 
 function acquireInProcessLock(
   ownerRunId: string,
   key: string,
-  options?: { readonly concurrency?: number; readonly lease?: string | number },
+  options: { readonly concurrency?: number; readonly lease?: string | number } | undefined,
+  createLostError: (key: string, fencingToken: number, leaseExpiresAt: Date) => Error,
 ): Promise<unknown> {
   if (typeof key !== "string" || key.length === 0) {
     throw new RangeError("lock(): lock key must be a non-empty string");
@@ -232,63 +199,68 @@ function acquireInProcessLock(
     throw new RangeError("lock(): lock concurrency must be a whole number of at least 1");
   }
   const leaseMs = parseLockLeaseMs(options?.lease);
+  assertNoLostLockLease(ownerRunId);
 
   let state = inProcessLocks.keys.get(key);
   if (state === undefined) {
-    state = { held: new Set(), waiters: [] };
+    state = { held: new Map(), waiters: [] };
     inProcessLocks.keys.set(key, state);
   }
 
-  const grant = (
-    keyState: InProcessLockKeyState,
-    slotOwnerRunId: string,
-    grantedConcurrency: number,
-    ttlMs: number,
-  ) => {
+  const grant = () => {
     const fencingToken = ++inProcessLocks.lastToken;
-    const leaseExpiresAt = new Date(Date.now() + ttlMs);
-    keyState.held.add(fencingToken);
+    const leaseExpiresAt = new Date(Date.now() + leaseMs);
+    const heldLease: InProcessHeldLease = {
+      leaseExpiresAtMs: leaseExpiresAt.getTime(),
+      createLostError: () => createLostError(key, fencingToken, leaseExpiresAt),
+      expired: false,
+    };
+    let runLeases = inProcessLocks.leasesByRun.get(ownerRunId);
+    if (runLeases === undefined)
+      inProcessLocks.leasesByRun.set(ownerRunId, (runLeases = new Set()));
+    runLeases.add(heldLease);
+    const removeHeldLease = () => {
+      runLeases.delete(heldLease);
+      if (runLeases.size === 0 && inProcessLocks.leasesByRun.get(ownerRunId) === runLeases) {
+        inProcessLocks.leasesByRun.delete(ownerRunId);
+      }
+    };
+
     let closed = false;
-    let expired = false;
     let releasePromise:
       | Promise<{ readonly released: boolean; readonly leaseExpired: boolean }>
       | undefined;
 
-    const closeSlot = () => {
-      unregisterRunCleanup();
-      keyState.held.delete(fencingToken);
-      drainInProcessLockWaiters(key, keyState);
-    };
-
-    const timer = setTimeout(() => {
-      if (closed) return;
-      closed = true;
-      expired = true;
-      closeSlot();
-    }, ttlMs);
-    timer.unref?.();
-
-    const unregisterRunCleanup = registerRunLockCleanup(slotOwnerRunId, "slots", () => {
-      if (closed) return;
+    const closeSlot = (markExpired: boolean): boolean => {
+      if (closed) return false;
       closed = true;
       clearTimeout(timer);
-      closeSlot();
-    });
+      if (markExpired) heldLease.expired = true;
+      else removeHeldLease();
+      state.held.delete(fencingToken);
+      drainInProcessLockWaiters(key, state);
+      return true;
+    };
+
+    const timer = setTimeout(() => void closeSlot(true), leaseMs);
+    timer.unref?.();
+    state.held.set(fencingToken, { ownerRunId, reclaim: () => void closeSlot(false) });
 
     const release = () => {
-      releasePromise ??= Promise.resolve().then(() => {
-        if (closed) return { released: false, leaseExpired: expired };
-        closed = true;
-        clearTimeout(timer);
-        closeSlot();
-        return { released: true, leaseExpired: false };
-      });
+      if (releasePromise === undefined) {
+        if (!closed && Date.now() >= heldLease.leaseExpiresAtMs) closeSlot(true);
+        removeHeldLease();
+        const result = closeSlot(false)
+          ? { released: true, leaseExpired: false }
+          : { released: false, leaseExpired: heldLease.expired };
+        releasePromise = Promise.resolve(result);
+      }
       return releasePromise;
     };
 
     return {
       key,
-      concurrency: grantedConcurrency,
+      concurrency,
       fencingToken,
       leaseExpiresAt,
       release,
@@ -299,22 +271,14 @@ function acquireInProcessLock(
   };
 
   if (state.waiters.length === 0 && state.held.size < concurrency) {
-    return Promise.resolve(grant(state, ownerRunId, concurrency, leaseMs));
+    return Promise.resolve(grant());
   }
   return new Promise((resolve) => {
-    const waiter: InProcessLockWaiter = {
+    state.waiters.push({
+      ownerRunId,
       concurrency,
-      grantAndResolve: () => {
-        unregisterWaiterCleanup();
-        resolve(grant(state, ownerRunId, concurrency, leaseMs));
-      },
-    };
-    const unregisterWaiterCleanup = registerRunLockCleanup(ownerRunId, "waiters", () => {
-      const index = state.waiters.indexOf(waiter);
-      if (index !== -1) state.waiters.splice(index, 1);
-      return [key, state] as const;
+      grantAndResolve: () => resolve(grant()),
     });
-    state.waiters.push(waiter);
   });
 }
 
@@ -369,16 +333,29 @@ const runBodyStep = workflowToolStep(
 
 const workflowShim: InProcessWorkflowShim = {
   createHook<T = unknown>(options?: { readonly token?: string }) {
-    const hook = requireHost("createHook").createHook<T>(options?.token);
+    const host = requireHost("createHook");
+    const ownerRunId = host.runId();
+    assertNoLostLockLease(ownerRunId);
+    const hook = host.createHook<T>(options?.token);
     const iter = hook[Symbol.asyncIterator]();
+    const guardedIter: AsyncIterator<T> = {
+      next: () => {
+        const lost = lostInProcessLockLease(ownerRunId);
+        return lost === undefined ? iter.next() : Promise.reject(lost);
+      },
+      ...(iter.return !== undefined && { return: iter.return.bind(iter) }),
+      ...(iter.throw !== undefined && { throw: iter.throw.bind(iter) }),
+    };
     return makeThenableHook(
       hook.token,
-      async () => (await iter.next()).value,
-      () => iter,
+      async () => (await guardedIter.next()).value,
+      () => guardedIter,
       () => hook.dispose(),
     );
   },
   createWebhook(options) {
+    const ownerRunId = currentHost()?.runId();
+    if (ownerRunId !== undefined) assertNoLostLockLease(ownerRunId);
     const token = options?.token ?? `whk_${randomUUID()}`;
     const baseUrl = (process.env.WORKFLOW_LOCAL_BASE_URL ?? "http://127.0.0.1:3000").replace(
       /\/+$/,
@@ -395,10 +372,13 @@ const workflowShim: InProcessWorkflowShim = {
         else queue.push(req);
       },
     });
-    const next = () =>
-      queue.length > 0
+    const next = () => {
+      const lost = ownerRunId === undefined ? undefined : lostInProcessLockLease(ownerRunId);
+      if (lost !== undefined) return Promise.reject(lost);
+      return queue.length > 0
         ? Promise.resolve(queue.shift()!)
         : new Promise<RequestWithResponse>((r) => waiting.push(r));
+    };
     return makeThenableHook(
       token,
       next,
@@ -425,12 +405,20 @@ const workflowShim: InProcessWorkflowShim = {
     };
   },
   hasHost: () => currentHost() !== undefined,
-  lock: (key, options) => acquireInProcessLock(requireHost("lock").runId(), key, options),
+  lock: (key, options, createLostError) =>
+    acquireInProcessLock(requireHost("lock").runId(), key, options, createLostError),
   resumeHook: (token, payload) => deliverToHostedHook(token, payload),
   resumeWebhook: dispatchInProcessWebhook,
-  runBody: async <T>(ctx: ToolContext, fn: () => Promise<T>): Promise<T> =>
-    (await runBodyStep(ctx, { ctx }, requireHost("runBody"), fn)) as T,
-  sleep: (duration) => requireHost("sleep").sleep(parseDurationMs(duration)),
+  runBody: async <T>(ctx: ToolContext, fn: () => Promise<T>): Promise<T> => {
+    const host = requireHost("runBody");
+    assertNoLostLockLease(host.runId());
+    return (await runBodyStep(ctx, { ctx }, host, fn)) as T;
+  },
+  sleep: async (duration) => {
+    const host = requireHost("sleep");
+    assertNoLostLockLease(host.runId());
+    await host.sleep(parseDurationMs(duration));
+  },
   async start(workflow, args) {
     const runId = `wrun_in_process_${createUlid()}`;
     let status: "pending" | "running" | "completed" | "failed" | "cancelled" = "running";

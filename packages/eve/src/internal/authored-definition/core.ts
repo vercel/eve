@@ -250,14 +250,21 @@ function normalizeAgentWorkflowDefinition(
   }
 
   if (record.retention !== undefined) {
-    normalizedDefinition.retention = normalizeAgentWorkflowRetentionDefinition(
+    normalizedDefinition.retention = normalizeAllowedWorkflowValue(
       record.retention,
+      AGENT_WORKFLOW_RETENTION_VALUES,
+      "retention",
       message,
     );
   }
 
   if (record.vm !== undefined) {
-    normalizedDefinition.vm = normalizeAgentWorkflowVmDefinition(record.vm, message);
+    normalizedDefinition.vm = normalizeAllowedWorkflowValue(
+      record.vm,
+      AGENT_WORKFLOW_VM_VALUES,
+      "vm",
+      message,
+    );
   }
 
   if (record.world !== undefined) {
@@ -267,29 +274,16 @@ function normalizeAgentWorkflowDefinition(
   return normalizedDefinition;
 }
 
-function normalizeAgentWorkflowVmDefinition(
+function normalizeAllowedWorkflowValue<T extends string | number>(
   value: unknown,
+  allowed: readonly T[],
+  field: string,
   message: string,
-): NonNullable<AgentWorkflowDefinition["vm"]> {
-  const match = AGENT_WORKFLOW_VM_VALUES.find((accepted) => accepted === value);
+): T {
+  const match = allowed.find((accepted) => accepted === value);
   if (match === undefined) {
-    const accepted = AGENT_WORKFLOW_VM_VALUES.map((entry) => JSON.stringify(entry)).join(" or ");
-    throw new Error(`${message} "experimental.workflow.vm" must be ${accepted}.`);
-  }
-
-  return match;
-}
-
-function normalizeAgentWorkflowRetentionDefinition(
-  value: unknown,
-  message: string,
-): NonNullable<AgentWorkflowDefinition["retention"]> {
-  const match = AGENT_WORKFLOW_RETENTION_VALUES.find((accepted) => accepted === value);
-  if (match === undefined) {
-    const accepted = AGENT_WORKFLOW_RETENTION_VALUES.map((entry) => JSON.stringify(entry)).join(
-      " or ",
-    );
-    throw new Error(`${message} "experimental.workflow.retention" must be ${accepted}.`);
+    const accepted = allowed.map((entry) => JSON.stringify(entry)).join(" or ");
+    throw new Error(`${message} "experimental.workflow.${field}" must be ${accepted}.`);
   }
 
   return match;

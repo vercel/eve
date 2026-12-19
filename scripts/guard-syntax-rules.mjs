@@ -289,7 +289,10 @@ export function checkRule28(file, violations) {
 
 const RAW_WORKFLOW_RUNTIME_SPECIFIER_RE =
   /^(?:#compiled\/@workflow\/core\/runtime(?:\.js|\/.+\.js)|@workflow\/core\/runtime(?:\/.+)?|workflow\/(?:api|runtime))$/;
-const WORKFLOW_RUNTIME_FACADES = new Set(["packages/eve/src/hosts/workflow/runtime/runtime.ts"]);
+const WORKFLOW_RUNTIME_FACADES = new Set([
+  "packages/eve/src/hosts/workflow/runtime/quickjs-assets.ts",
+  "packages/eve/src/hosts/workflow/runtime/runtime.ts",
+]);
 const WORKFLOW_QUEUE_NAMESPACE_MODULE =
   "packages/eve/src/hosts/workflow/runtime/queue-namespace.ts";
 
@@ -1549,7 +1552,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/routes/schedule-task.ts": ["runtime.js"],
     "internal/nitro/routes/workflow-backlog.ts": ["world-lifecycle.js"],
     "internal/workflow-build/builder-support.ts": [
-      "runtime/runtime.js",
+      "runtime/quickjs-assets.js",
       "runtime/workflow-registry.js",
     ],
     "internal/workflow-build/builder.ts": ["runtime/queue-namespace.js"],

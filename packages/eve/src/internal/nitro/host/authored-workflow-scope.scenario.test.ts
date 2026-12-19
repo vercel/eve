@@ -622,6 +622,48 @@ export default defineChannel({
           ].join("\n"),
         },
       });
+      const probeIsolatedOutput = async (
+        builtOutputDir: string,
+        prefix: string,
+        expectedContext: Record<string, unknown>,
+        checkHealth = false,
+      ) => {
+        const isolatedRoot = await mkdtemp(join(tmpdir(), prefix));
+        try {
+          await cp(builtOutputDir, join(isolatedRoot, ".output"), { recursive: true });
+          const server = await startProductionServer(isolatedRoot, { port: 0, host: "127.0.0.1" });
+          try {
+            if (checkHealth) {
+              expect((await fetch(new URL("/eve/v1/health", server.url))).status).toBe(200);
+            }
+            const response = await fetch(new URL("/quickjs-probe", server.url), {
+              signal: AbortSignal.timeout(30_000),
+            });
+            expect(response.status).toBe(200);
+            const body = (await response.json()) as {
+              readonly runId: string;
+              readonly value: { readonly key: string; readonly token: number };
+            };
+            expect(body.value.key).toBe("quickjs-prod-lock");
+            expect(typeof body.value.token).toBe("number");
+
+            const world = createLocalWorld({
+              dataDir: join(isolatedRoot, ".eve", ".workflow-data"),
+            });
+            try {
+              const run = await world.runs.get(body.runId, { resolveData: "none" });
+              expect(run.executionContext).toMatchObject(expectedContext);
+            } finally {
+              await world.close?.();
+            }
+          } finally {
+            await server.close();
+          }
+        } finally {
+          await rm(isolatedRoot, { force: true, recursive: true });
+        }
+      };
+
       const appRoot = await realpath(app.appRoot);
       const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
       const shippedAssets = (await readdir(join(outputDir, "server", "__workflow_assets"))).sort();
@@ -636,43 +678,17 @@ export default defineChannel({
       const serverSource = await readServerSources(outputDir);
       expect(serverSource).not.toContain(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER);
 
-      const isolatedAppRoot = await mkdtemp(join(tmpdir(), "eve-quickjs-isolated-"));
-      try {
-        await cp(outputDir, join(isolatedAppRoot, ".output"), { recursive: true });
-        const server = await startProductionServer(isolatedAppRoot, { port: 0, host: "127.0.0.1" });
-        try {
-          expect((await fetch(new URL("/eve/v1/health", server.url))).status).toBe(200);
-          const response = await fetch(new URL("/quickjs-probe", server.url), {
-            signal: AbortSignal.timeout(30_000),
-          });
-          expect(response.status).toBe(200);
-          const body = (await response.json()) as {
-            readonly runId: string;
-            readonly value: { readonly key: string; readonly token: number };
-          };
-          expect(body.value.key).toBe("quickjs-prod-lock");
-          expect(typeof body.value.token).toBe("number");
-
-          const world = createLocalWorld({
-            dataDir: join(isolatedAppRoot, ".eve", ".workflow-data"),
-          });
-          try {
-            const run = await world.runs.get(body.runId, { resolveData: "none" });
-            expect(run.executionContext).toMatchObject({
-              allowSpeculativeDecisions: true,
-              quickjsClock: "delivery",
-              snapshotThreshold: 1000,
-              workflowVm: "quickjs",
-            });
-          } finally {
-            await world.close?.();
-          }
-        } finally {
-          await server.close();
-        }
-      } finally {
-        await rm(isolatedAppRoot, { force: true, recursive: true });
-      }
+      await probeIsolatedOutput(
+        outputDir,
+        "eve-quickjs-isolated-",
+        {
+          allowSpeculativeDecisions: true,
+          quickjsClock: "delivery",
+          snapshotThreshold: 1000,
+          workflowVm: "quickjs",
+        },
+        true,
+      );
 
       process.env.WORKFLOW_VM = "node";
       const nodeOutputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
@@ -682,38 +698,9 @@ export default defineChannel({
       expect(nodeServerSource).toContain("QuickJS workflow VM is not bundled in this build.");
       expect(nodeServerSource).not.toContain("quickjs-baseline.bin");
 
-      const isolatedNodeRoot = await mkdtemp(join(tmpdir(), "eve-node-override-isolated-"));
-      try {
-        await cp(nodeOutputDir, join(isolatedNodeRoot, ".output"), { recursive: true });
-        const nodeServer = await startProductionServer(isolatedNodeRoot, {
-          port: 0,
-          host: "127.0.0.1",
-        });
-        try {
-          const response = await fetch(new URL("/quickjs-probe", nodeServer.url), {
-            signal: AbortSignal.timeout(30_000),
-          });
-          expect(response.status).toBe(200);
-          const body = (await response.json()) as {
-            readonly runId: string;
-            readonly value: { readonly key: string; readonly token: number };
-          };
-          expect(body.value.key).toBe("quickjs-prod-lock");
-          const world = createLocalWorld({
-            dataDir: join(isolatedNodeRoot, ".eve", ".workflow-data"),
-          });
-          try {
-            const run = await world.runs.get(body.runId, { resolveData: "none" });
-            expect(run.executionContext).toMatchObject({ workflowVm: "node" });
-          } finally {
-            await world.close?.();
-          }
-        } finally {
-          await nodeServer.close();
-        }
-      } finally {
-        await rm(isolatedNodeRoot, { force: true, recursive: true });
-      }
+      await probeIsolatedOutput(nodeOutputDir, "eve-node-override-isolated-", {
+        workflowVm: "node",
+      });
     } finally {
       if (previousVm === undefined) delete process.env.WORKFLOW_VM;
       else process.env.WORKFLOW_VM = previousVm;

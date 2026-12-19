@@ -8,6 +8,7 @@ import {
   RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
   RetryableError as SdkRetryableError,
 } from "#compiled/@workflow/errors/index.js";
+import { sanitizeWorkflowLockOptions } from "#shared/workflow-lock.js";
 
 const WORKFLOW_CONTEXT_SYMBOL = Symbol.for("WORKFLOW_CONTEXT");
 const WORKFLOW_CREATE_HOOK = Symbol.for("WORKFLOW_CREATE_HOOK");
@@ -140,23 +141,6 @@ export function sleep(duration: string | number | Date): Promise<void> {
   return sleepFn(duration);
 }
 
-function sanitizeWorkflowLockOptions(options: unknown): unknown {
-  if (options === undefined) return undefined;
-  if (options === null || typeof options !== "object") {
-    throw new TypeError("lock() expects an options object: { concurrency, lease }");
-  }
-  const record = options as Record<string, unknown>;
-  for (const name of Object.keys(record)) {
-    if (name !== "concurrency" && name !== "lease") {
-      throw new RangeError("lock(): unknown option. The options are concurrency and lease.");
-    }
-  }
-  return {
-    ...(record.concurrency !== undefined && { concurrency: record.concurrency }),
-    ...(record.lease !== undefined && { lease: record.lease }),
-  };
-}
-
 export async function lock(key: string, options?: unknown): Promise<unknown> {
   const lockFn = workflowGlobal[WORKFLOW_LOCK] as
     | ((lockKey: string, lockOptions?: unknown) => Promise<unknown>)
@@ -166,8 +150,7 @@ export async function lock(key: string, options?: unknown): Promise<unknown> {
     throw new Error("`lock()` can only be called inside a workflow function");
   }
 
-  const sanitized = sanitizeWorkflowLockOptions(options);
-  return await lockFn(key, sanitized);
+  return await lockFn(key, sanitizeWorkflowLockOptions(options));
 }
 
 export const experimental_lock = lock;

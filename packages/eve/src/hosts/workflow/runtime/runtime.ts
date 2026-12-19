@@ -1,6 +1,7 @@
 import * as workflowRuntime from "#compiled/@workflow/core/runtime.js";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
-import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
+import { configuredWorkflowVm } from "#hosts/workflow/runtime/vm-mode.js";
+import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { parseWorkflowVmEnv } from "#shared/workflow-vm.js";
 
 export * from "#compiled/@workflow/core/runtime.js";
@@ -46,22 +47,24 @@ export const start: typeof workflowRuntime.start = (async (
   const env = process.env.WORKFLOW_ALLOW_SPECULATIVE_DECISIONS;
   const addSpeculative =
     raw?.allowSpeculativeDecisions === undefined && env !== "0" && env !== "false";
-  const envVm = raw?.runtime === undefined ? parseWorkflowVmEnv() : undefined;
-  const configuredVm = resolveWorkflowVmForStart(raw?.runtime);
-  let runtime = configuredVm;
-  if (
-    raw?.runtime === undefined &&
-    typeof raw?.deploymentId === "string" &&
-    raw.deploymentId.length > 0 &&
-    (configuredVm === "quickjs" || envVm === "quickjs")
-  ) {
-    const currentDeploymentId = await resolveCurrentDeploymentIdForStart(raw.world);
+  let runtime: AgentWorkflowVmDefinition | undefined;
+  if (raw?.runtime === undefined) {
+    const envVm = parseWorkflowVmEnv();
+    const configuredVm = envVm === undefined ? configuredWorkflowVm() : undefined;
+    runtime = configuredVm;
     if (
-      raw.deploymentId === "latest" ||
-      currentDeploymentId === undefined ||
-      raw.deploymentId !== currentDeploymentId
+      typeof raw?.deploymentId === "string" &&
+      raw.deploymentId.length > 0 &&
+      (configuredVm === "quickjs" || envVm === "quickjs")
     ) {
-      runtime = "node";
+      const currentDeploymentId = await resolveCurrentDeploymentIdForStart(raw.world);
+      if (
+        raw.deploymentId === "latest" ||
+        currentDeploymentId === undefined ||
+        raw.deploymentId !== currentDeploymentId
+      ) {
+        runtime = "node";
+      }
     }
   }
   let opts = raw;
@@ -83,15 +86,3 @@ export function setWorld(world: unknown): void {
 }
 
 export { resolveRunEncryptionKey } from "#compiled/@workflow/core/runtime/helpers.js";
-
-export async function readQuickJSFlowAssets(): Promise<Record<string, Uint8Array>> {
-  const { readQuickJSAssets } = await import("#compiled/@workflow/core/runtime/quickjs-assets.js");
-  return await readQuickJSAssets();
-}
-
-export async function createQuickJSFlowBaseline(workflowCode: string) {
-  const { createPrebuiltQuickJSBaseline, QUICKJS_BASELINE_ASSET } =
-    await import("#compiled/@workflow/core/runtime/quickjs-baseline.js");
-  const built = await createPrebuiltQuickJSBaseline(workflowCode);
-  return built === undefined ? undefined : { assetName: QUICKJS_BASELINE_ASSET, built };
-}

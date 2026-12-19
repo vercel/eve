@@ -32,15 +32,10 @@ async function runMultiTurnSession(options: {
       provider: "eve-test",
     }),
   );
-  const definition =
-    options.agentVm === undefined
-      ? defineAgent({
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-        })
-      : defineAgent({
-          experimental: { workflow: { vm: options.agentVm } },
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-        });
+  const definition = defineAgent({
+    ...(options.agentVm !== undefined && { experimental: { workflow: { vm: options.agentVm } } }),
+    model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+  });
   const test = await createTestRuntime({
     agent: { definition, name: options.name },
   });
@@ -70,50 +65,49 @@ async function runMultiTurnSession(options: {
 }
 
 describe("QuickJS workflow VM opt-in", () => {
-  it("runs a multi-turn session on QuickJS when experimental.workflow.vm is quickjs", async () => {
-    vi.stubEnv("WORKFLOW_VM", "");
-    vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "eve_0123456789abcdef0123456789abcdef");
-    const result = await runMultiTurnSession({
-      agentVm: "quickjs",
-      name: "quickjs-agent-flag",
-    });
+  it.each([
+    [
+      "runs on QuickJS when experimental.workflow.vm is quickjs",
+      "quickjs-agent-flag",
+      "quickjs",
+      "",
+      "quickjs",
+    ],
+    [
+      "runs on QuickJS when WORKFLOW_VM=quickjs without the agent flag",
+      "quickjs-env-opt-in",
+      undefined,
+      "quickjs",
+      "quickjs",
+    ],
+    [
+      "lets WORKFLOW_VM=node override experimental.workflow.vm=quickjs",
+      "quickjs-env-override-node",
+      "quickjs",
+      "node",
+      "node",
+    ],
+  ] as const)(
+    "%s",
+    async (_label, name, agentVm, envVm, expectedVm) => {
+      vi.stubEnv("WORKFLOW_VM", envVm);
+      if (expectedVm === "quickjs") {
+        vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "eve_0123456789abcdef0123456789abcdef");
+      }
+      const result = await runMultiTurnSession({ agentVm, name });
 
-    expect(result.replies).toEqual(["reply-1", "reply-2"]);
-    expect(result.executionContext).toMatchObject({
-      allowSpeculativeDecisions: true,
-      quickjsClock: "delivery",
-      snapshotThreshold: 1000,
-      workflowVm: "quickjs",
-    });
-  }, 60_000);
-
-  it("runs a session on QuickJS when WORKFLOW_VM=quickjs is set without the agent flag", async () => {
-    vi.stubEnv("WORKFLOW_VM", "quickjs");
-    vi.stubEnv("WORKFLOW_DEPLOYMENT_ID", "eve_0123456789abcdef0123456789abcdef");
-    const result = await runMultiTurnSession({
-      name: "quickjs-env-opt-in",
-    });
-
-    expect(result.replies).toEqual(["reply-1", "reply-2"]);
-    expect(result.executionContext).toMatchObject({
-      allowSpeculativeDecisions: true,
-      quickjsClock: "delivery",
-      snapshotThreshold: 1000,
-      workflowVm: "quickjs",
-    });
-  }, 60_000);
-
-  it("lets WORKFLOW_VM=node override experimental.workflow.vm=quickjs", async () => {
-    vi.stubEnv("WORKFLOW_VM", "node");
-    const result = await runMultiTurnSession({
-      agentVm: "quickjs",
-      name: "quickjs-env-override-node",
-    });
-
-    expect(result.replies).toEqual(["reply-1", "reply-2"]);
-    expect(result.executionContext).toMatchObject({
-      allowSpeculativeDecisions: true,
-      workflowVm: "node",
-    });
-  }, 60_000);
+      expect(result.replies).toEqual(["reply-1", "reply-2"]);
+      expect(result.executionContext).toMatchObject(
+        expectedVm === "quickjs"
+          ? {
+              allowSpeculativeDecisions: true,
+              quickjsClock: "delivery",
+              snapshotThreshold: 1000,
+              workflowVm: "quickjs",
+            }
+          : { allowSpeculativeDecisions: true, workflowVm: "node" },
+      );
+    },
+    60_000,
+  );
 });

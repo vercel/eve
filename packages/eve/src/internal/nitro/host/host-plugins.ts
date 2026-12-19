@@ -231,24 +231,13 @@ function createStepTransformPlugin(
   };
 }
 
-export function replaceWorkflowFlowAssetsPlaceholder(
-  code: string,
-  chunkFileName: string,
-): string | undefined {
-  if (!code.includes(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER)) return undefined;
-  const chunkDir = posix.dirname(chunkFileName.replaceAll("\\", "/"));
-  const rel = posix.relative(chunkDir, WORKFLOW_FLOW_ASSETS_DIR);
-  const replacement = rel.startsWith(".") ? rel : `./${rel}`;
-  return code.replaceAll(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER, replacement);
-}
-
 const WORKFLOW_QUICKJS_STUB_ID = "#eve/workflow-quickjs-stub.mjs";
 
 const WORKFLOW_QUICKJS_STUB_SOURCE = [
   "const message =",
   "  'QuickJS workflow VM is not bundled in this build. Set experimental.workflow.vm: \"quickjs\" in agent.ts or WORKFLOW_VM=quickjs at build time and rebuild.';",
   'export const quickjsWasiVersion = "";',
-  "export function resolveBaselineDictionary() {",
+  "export async function resolveBaselineDictionary() {",
   "  throw new Error(message);",
   "}",
   "export async function runWorkflowWithQuickJS() {",
@@ -261,11 +250,10 @@ function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
     name: "eve:workflow-quickjs-stub",
     resolveId: {
       filter: { id: /quickjs-entrypoint/ },
-      handler(id: string, importer?: string) {
+      handler(_id: string, importer?: string) {
         if (
           importer !== undefined &&
-          /\/compiled\/(?:@workflow\/core|_chunks)\//.test(normalizePath(importer)) &&
-          normalizePath(id).includes("quickjs-entrypoint")
+          /\/compiled\/(?:@workflow\/core|_chunks)\//.test(normalizePath(importer))
         ) {
           return WORKFLOW_QUICKJS_STUB_ID;
         }
@@ -287,8 +275,16 @@ function createWorkflowFlowAssetsPlugin(quickjsAssetsDir: string): NitroBuildPlu
     renderChunk: {
       filter: { code: WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER },
       handler(code: string, chunk: { fileName: string }) {
-        const replaced = replaceWorkflowFlowAssetsPlaceholder(code, chunk.fileName);
-        return replaced === undefined ? null : { code: replaced, map: null };
+        if (!code.includes(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER)) return null;
+        const rel = posix.relative(
+          posix.dirname(chunk.fileName.replaceAll("\\", "/")),
+          WORKFLOW_FLOW_ASSETS_DIR,
+        );
+        const replacement = rel.startsWith(".") ? rel : `./${rel}`;
+        return {
+          code: code.replaceAll(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER, replacement),
+          map: null,
+        };
       },
     },
     async writeBundle(options: { dir?: string }) {

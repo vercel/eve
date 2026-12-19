@@ -220,13 +220,12 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
         attributes: normalizeEveAttributes(attributes),
       };
       if (retention !== undefined) startOptions.experimental_retention = retention;
-      const runtime = resolveWorkflowVmForStart(undefined, agent.settings.workflowVm);
+      const runtime = resolveWorkflowVmForStart(agent.settings.workflowVm);
       if (runtime !== undefined) startOptions.runtime = runtime;
-      run = await startWorkflowOnResolvedDeployment(
+      run = await startWorkflowOnDeployment(
         workflowEntryReference,
         [workflowInput],
         workflowInput.ownerDeploymentId,
-        true,
         startOptions,
         (runId) => ({
           token: sessionInboxHookToken(
@@ -641,11 +640,10 @@ export async function startWorkflowOnCurrentDeployment<TArgs extends unknown[], 
   args: TArgs,
   options?: StartOptionsWithoutDeploymentId,
 ): Promise<Run<unknown> | Run<TResult>> {
-  return await startWorkflowOnResolvedDeployment(
+  return await startWorkflowOnDeployment(
     workflow,
     args,
     await resolveCurrentWorkflowDeploymentId(),
-    true,
     options,
   );
 }
@@ -659,34 +657,12 @@ export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult
   options?: StartOptionsWithoutDeploymentId,
   claim?: StartClaim,
 ): Promise<Run<unknown> | Run<TResult>> {
-  const currentDeploymentId = await tryResolveCurrentWorkflowDeploymentId();
-  const isCurrentDeployment =
-    currentDeploymentId !== undefined && deploymentId === currentDeploymentId;
-  return await startWorkflowOnResolvedDeployment(
-    workflow,
-    args,
-    deploymentId,
-    isCurrentDeployment,
-    options,
-    claim,
-  );
-}
-
-async function startWorkflowOnResolvedDeployment<TArgs extends unknown[], TResult>(
-  workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
-  args: TArgs,
-  deploymentId: string,
-  isCurrentDeployment: boolean,
-  options?: StartOptionsWithoutDeploymentId,
-  claim?: StartClaim,
-): Promise<Run<unknown> | Run<TResult>> {
   return await withWorkflowStartContext(async () => {
     if (deploymentId.length === 0 || deploymentId === "latest") {
       throw new Error("Workflow starts require an exact deployment id.");
     }
     const startOptions = {
       ...options,
-      ...(options?.runtime === undefined && !isCurrentDeployment && { runtime: "node" as const }),
       allowReservedAttributes: true,
       attributes: { ...options?.attributes, [EVE_VERSION_ATTRIBUTE]: EVE_PACKAGE_INFO.version },
       deploymentId,
@@ -708,23 +684,9 @@ async function startWorkflowOnResolvedDeployment<TArgs extends unknown[], TResul
   });
 }
 
-async function tryResolveCurrentWorkflowDeploymentId(): Promise<string | undefined> {
-  const fromEnv = process.env.VERCEL_DEPLOYMENT_ID?.trim();
-  if (fromEnv !== undefined && fromEnv.length > 0 && fromEnv !== "latest") return fromEnv;
-  try {
-    const world = await getWorld();
-    const fromWorld = (await world.getDeploymentId?.())?.trim();
-    return fromWorld !== undefined && fromWorld.length > 0 && fromWorld !== "latest"
-      ? fromWorld
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
   const deploymentId =
-    process.env.VERCEL_DEPLOYMENT_ID?.trim() || (await (await getWorld()).getDeploymentId());
+    process.env.VERCEL_DEPLOYMENT_ID?.trim() || (await (await getWorld()).getDeploymentId()).trim();
   if (deploymentId.length === 0 || deploymentId === "latest") {
     throw new Error("Workflow runtime could not resolve an exact deployment id.");
   }
