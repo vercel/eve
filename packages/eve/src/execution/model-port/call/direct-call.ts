@@ -22,18 +22,11 @@ import type {
 import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
+import { stripWebSearchInclude } from "./attempt-request.js";
 import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
-import {
-  buildGatewayAttributionHeaders,
-  gatewayAgentTag,
-  withGatewayTraceContext,
-} from "./model.js";
-import {
-  modelInstructions,
-  publicToolsFromToolSet,
-  stripDisabledProviderToolOptions,
-} from "./request.js";
+import { withGatewayTraceContext } from "./model.js";
+import { modelInstructions, publicToolsFromToolSet } from "./request.js";
 import {
   type AttemptModelTarget,
   modelAttempts,
@@ -42,7 +35,7 @@ import {
   resolveAttemptAttribution,
   resolveAttemptModel,
   streamModelAttempt,
-} from "./run.js";
+} from "./attempt-helpers.js";
 import {
   extractGatewayCostUsd,
   extractTokenUsageDelta,
@@ -121,11 +114,6 @@ export async function createDirectModelCaller(
     undefined,
     nativeCompaction?.nativeFor(modelIdentity(model)),
   );
-  const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
-  const agentTag = gatewayAgentTag(
-    reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,
-    headers,
-  );
   const baseTarget: AttemptModelTarget = {
     model,
     profile,
@@ -169,9 +157,6 @@ export async function createDirectModelCaller(
         activeRenew = active.renew;
         const { agentTag: activeAgentTag, headers: activeHeaders } = resolveAttemptAttribution(
           active,
-          baseTarget,
-          headers,
-          agentTag,
           config.runtimeIdentity,
           turnReference.gatewayAgentTag,
         );
@@ -202,41 +187,36 @@ export async function createDirectModelCaller(
           async () => baseOverride,
         );
         let effectiveTools: ToolSet | undefined;
-        let removedTools: Set<string> | undefined;
+        let droppedWebSearch = false;
         if (strippedTools !== undefined) {
           const kept: ToolSet = {};
-          const removed = new Set<string>();
           for (const [name, tool] of Object.entries(strippedTools)) {
-            if (Object.hasOwn(shaped.tools, name)) {
-              kept[name] = tool;
-            } else {
-              removed.add(name);
-            }
+            if (Object.hasOwn(shaped.tools, name)) kept[name] = tool;
+            else if (name === "web_search") droppedWebSearch = true;
           }
           if (Object.keys(kept).length > 0) effectiveTools = kept;
-          if (removed.size > 0) removedTools = removed;
         }
-        const resolvedOpts = resolveCallProviderOptions({
-          agentTag: activeAgentTag,
-          auth: runtime.ctx.get(AuthKey) ?? null,
-          ctx: runtime.ctx,
-          overrides: shaped.providerOptions,
-          profile: active.profile,
-          promptCache: promptCache === "turn" ? undefined : "none",
-          providerOptions: active.reference.providerOptions,
-          session,
-          suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
-        }) as Record<string, JsonObject> | undefined;
+        const resolvedOpts = stripWebSearchInclude(
+          resolveCallProviderOptions({
+            agentTag: activeAgentTag,
+            auth: runtime.ctx.get(AuthKey) ?? null,
+            ctx: runtime.ctx,
+            overrides: shaped.providerOptions,
+            profile: active.profile,
+            promptCache: promptCache === "turn" ? undefined : "none",
+            providerOptions: active.reference.providerOptions,
+            session,
+            suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
+          }) as Record<string, JsonObject> | undefined,
+          droppedWebSearch,
+        );
         const prepared = await prepareAndMaterializeShapedAttempt(runtime, active, {
           instructions: shaped.instructions,
           messages:
             shaped.messages === initialMessages
               ? initialAiMessages
               : toAiSdkMessages(shaped.messages),
-          providerOptions:
-            removedTools !== undefined
-              ? stripDisabledProviderToolOptions(resolvedOpts, removedTools)
-              : resolvedOpts,
+          providerOptions: resolvedOpts,
         });
         const activeIsNative =
           active.profile.nativeCompaction?.isTrigger(prepared.providerOptions) === true;

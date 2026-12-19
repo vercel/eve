@@ -799,7 +799,11 @@ export const runCallStage = <TResult, TTarget = unknown>(
   options?: {
     readonly bindCompact?: (
       refresh: (transition: CallRequestTransition) => void,
-    ) => Extract<HarnessCallContext, { readonly purpose: "turn" }>["compact"];
+    ) => (
+      options?: { readonly overflow?: boolean },
+      request?: CallAttemptRequest,
+      resolvedTarget?: TTarget,
+    ) => Promise<boolean>;
     readonly resolveModelSwitch?: (input: {
       readonly current: CallAttemptRequest;
       readonly explicit: ReadonlySet<CallOverrideKey>;
@@ -816,7 +820,7 @@ export const runCallStage = <TResult, TTarget = unknown>(
   if (callLayers.length === 0) return bottom(baseCtx.request, emptyMeta);
   let phase: "ready" | "running" | "succeeded" = "ready";
   const refreshes: CallRequestTransition[] = [];
-  const compact =
+  const rawCompact =
     baseCtx.purpose === "turn"
       ? (options?.bindCompact?.((transition) => {
           refreshes.push(transition);
@@ -826,14 +830,22 @@ export const runCallStage = <TResult, TTarget = unknown>(
     request: CallAttemptRequest,
     modelSnapshot: HarnessModelSnapshot,
     explicit: ReadonlySet<CallOverrideKey>,
+    resolvedTarget: TTarget | undefined,
   ): HarnessCallContext => {
     const staleAnchor =
       explicit.has("model") ||
       explicit.has("messages") ||
       explicit.has("instructions") ||
       explicit.has("tools");
+    const entryEpoch = refreshes.length;
     return Object.create(baseCtx, {
-      ...(compact !== undefined && { compact: { enumerable: true, value: compact } }),
+      ...(rawCompact !== undefined && {
+        compact: {
+          enumerable: true,
+          value: (compactOptions?: { readonly overflow?: boolean }) =>
+            rawCompact(compactOptions, fresh(entryEpoch, request), resolvedTarget),
+        },
+      }),
       ...(staleAnchor && { estimatedInputTokens: { enumerable: true, value: undefined } }),
       model: { enumerable: true, value: modelSnapshot },
       request: { enumerable: true, value: stripCallModel(request) },
@@ -859,47 +871,50 @@ export const runCallStage = <TResult, TTarget = unknown>(
     (call, state, below) => {
       const current = fresh(state.epoch, state.request);
       const entryEpoch = refreshes.length;
-      return call(makeCtx(current, state.modelSnapshot, state.explicit), async (ov) => {
-        const {
-          explicit,
-          explicitProviderOptions,
-          request: merged,
-        } = mergeCallOverride(current, ov, state.explicit, state.explicitProviderOptions);
-        const nextEpoch = refreshes.length;
-        const rebased = fresh(entryEpoch, merged);
-        if (ov?.model !== undefined && options?.resolveModelSwitch !== undefined) {
-          const switched = await options.resolveModelSwitch({
-            current: rebased,
+      return call(
+        makeCtx(current, state.modelSnapshot, state.explicit, state.resolvedTarget),
+        async (ov) => {
+          const {
             explicit,
-            ...(explicitProviderOptions !== undefined && { explicitProviderOptions }),
-            model: ov.model,
-          });
+            explicitProviderOptions,
+            request: merged,
+          } = mergeCallOverride(current, ov, state.explicit, state.explicitProviderOptions);
+          const nextEpoch = refreshes.length;
+          const rebased = fresh(entryEpoch, merged);
+          if (ov?.model !== undefined && options?.resolveModelSwitch !== undefined) {
+            const switched = await options.resolveModelSwitch({
+              current: rebased,
+              explicit,
+              ...(explicitProviderOptions !== undefined && { explicitProviderOptions }),
+              model: ov.model,
+            });
+            return below({
+              epoch: nextEpoch,
+              explicit,
+              explicitProviderOptions,
+              modelSnapshot: switched.model,
+              request: { ...switched.request, model: ov.model },
+              resolvedTarget: switched.target,
+            });
+          }
+          const modelSnapshot =
+            ov?.model === undefined
+              ? state.modelSnapshot
+              : typeof ov.model === "string"
+                ? ov.model === state.modelSnapshot.id
+                  ? state.modelSnapshot
+                  : { id: ov.model }
+                : { id: "modelId" in ov.model ? String(ov.model.modelId) : state.modelSnapshot.id };
           return below({
             epoch: nextEpoch,
             explicit,
             explicitProviderOptions,
-            modelSnapshot: switched.model,
-            request: { ...switched.request, model: ov.model },
-            resolvedTarget: switched.target,
+            modelSnapshot,
+            request: rebased,
+            resolvedTarget: state.resolvedTarget,
           });
-        }
-        const modelSnapshot =
-          ov?.model === undefined
-            ? state.modelSnapshot
-            : typeof ov.model === "string"
-              ? ov.model === state.modelSnapshot.id
-                ? state.modelSnapshot
-                : { id: ov.model }
-              : { id: "modelId" in ov.model ? String(ov.model.modelId) : state.modelSnapshot.id };
-        return below({
-          epoch: nextEpoch,
-          explicit,
-          explicitProviderOptions,
-          modelSnapshot,
-          request: rebased,
-          resolvedTarget: state.resolvedTarget,
-        });
-      });
+        },
+      );
     },
     async ({ epoch: stateEpoch, explicit, explicitProviderOptions, request, resolvedTarget }) => {
       if (phase !== "ready") {

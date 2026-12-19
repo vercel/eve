@@ -94,6 +94,7 @@ export function modelUsageRecorder(
   model: LanguageModel,
 ): (options: {
   readonly ifChanged?: true;
+  readonly model?: LanguageModel;
   readonly pendingUsage?: Usage;
   readonly tools: number;
 }) => Promise<void> {
@@ -101,14 +102,14 @@ export function modelUsageRecorder(
   if (setAttributes === undefined) return async () => {};
   const turnId = activeTurnId(input.position());
   const before = turnUsage(input.view().projection.view, turnId);
-  const modelId = gatewayModelId(model);
+  const defaultModelId = gatewayModelId(model);
   return async (options) => {
     const base = turnUsage(input.view().projection.view, turnId);
     const usage =
       options.pendingUsage === undefined ? base : addTokenUsage(base, options.pendingUsage);
     if (options.ifChanged && sameTokenUsage(usage, before)) return;
     await setAttributes({
-      "$eve.model": modelId,
+      "$eve.model": options.model === undefined ? defaultModelId : gatewayModelId(options.model),
       "$eve.input_tokens": usage.inputTokens,
       "$eve.output_tokens": usage.outputTokens,
       "$eve.cache_read_tokens": usage.cacheReadTokens,
