@@ -517,4 +517,146 @@ describe("chooseModel with purpose: compaction", () => {
       providerOptions: { custom: { compacted: true } },
     });
   });
+
+  it("refreshes model-dependent defineDynamic instructions and tools on below({ model }) fallback without clobbering primary cached slots", async () => {
+    const { dynamicInstructionsLayer } = await import("#compiler/stack/instructions.js");
+    const { toolsLayer } = await import("#compiler/stack/tools.js");
+    const { defineInstructions } = await import("#definitions/authoring/instructions.js");
+    const { createTestKernel } = await import("#testing/kernel.js");
+    const { createScriptedModel } = await import("#testing/scripted-model.js");
+    const { defineTool } = await import("#tools/definition.js");
+    const { UNSPECIFIED_INPUT_SCHEMA } = await import("#tools/schema.js");
+
+    const modelInstCalls: string[] = [];
+    const modelToolCalls: string[] = [];
+    let staticDynCalls = 0;
+
+    const modelDependentInstructions = dynamicInstructionsLayer({
+      evaluate: (dynCtx: { readonly model: { readonly id: string } }) => {
+        modelInstCalls.push(dynCtx.model.id);
+        return defineInstructions({
+          content: `DYNAMIC_FOR:${dynCtx.model.id}`,
+          role: "system",
+        });
+      },
+      logicalPath: "instructions/model-aware.ts",
+      slug: "model-aware",
+    } as never);
+
+    const staticDynamicInstructions = dynamicInstructionsLayer({
+      evaluate: () => {
+        staticDynCalls += 1;
+        return defineInstructions({ content: "STATIC_DYNAMIC", role: "system" });
+      },
+      logicalPath: "instructions/static-dyn.ts",
+      slug: "static-dyn",
+    } as never);
+
+    const modelDependentTools = toolsLayer(
+      { logicalPath: "tools/model-tools.ts", slug: "model-tools" },
+      (dynCtx) => {
+        modelToolCalls.push(dynCtx.model.id);
+        return dynCtx.model.id === "fallback/model"
+          ? {
+              fallback_helper: defineTool({
+                description: "Helper for fallback model.",
+                execute: async () => "helped",
+                inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+              }),
+            }
+          : {};
+      },
+    );
+
+    const primary = createScriptedModel(
+      [
+        () => {
+          throw new Error("rate limited");
+        },
+        "Primary step 2.",
+      ],
+      {
+        modelId: "primary/model",
+        provider: "anthropic",
+      },
+    );
+    const fallback = createScriptedModel(["Fallback succeeded."], {
+      modelId: "fallback/model",
+      provider: "openai",
+    });
+
+    const fallbackHarness = defineHarness({
+      async call(_ctx, below) {
+        try {
+          return await below();
+        } catch {
+          return await below({ model: "fallback/model" });
+        }
+      },
+    });
+
+    const baseStack = stackOf([{ harness: fallbackHarness, label: "fallback" }]);
+    const harness = {
+      activeStages: baseStack.activeStages,
+      layers: [
+        ...baseStack.layers,
+        modelDependentInstructions,
+        staticDynamicInstructions,
+        modelDependentTools,
+        {
+          id: "test.model",
+          label: "test#model",
+          resolveModel: () => ({ reference: { id: "primary/model" } }),
+        },
+      ],
+      naked: false,
+    };
+
+    const kernel = createTestKernel({
+      harness,
+      resolveModel: async (ref) => (ref.id === "fallback/model" ? fallback.model : primary.model),
+    });
+
+    let session: import("#harness/types.js").HarnessSession = {
+      compaction: {},
+      continuationToken: "http:fallback-dyn",
+      history: [],
+      sessionId: "fallback-dyn-slots-1",
+    };
+
+    let result = await kernel(session, { message: "Turn 1." });
+    session = result.session;
+    while (result.outcome.kind === "continue") {
+      result = await kernel(session);
+      session = result.session;
+    }
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Fallback succeeded." },
+    });
+    expect(modelInstCalls).toEqual(["primary/model", "fallback/model"]);
+    expect(modelToolCalls).toEqual(["primary/model", "fallback/model"]);
+    expect(staticDynCalls).toBe(1);
+
+    const fallbackPrompt = JSON.stringify(fallback.calls[0]?.prompt ?? []);
+    expect(fallbackPrompt).toContain("DYNAMIC_FOR:fallback/model");
+    expect(fallbackPrompt).not.toContain("DYNAMIC_FOR:primary/model");
+    expect(fallbackPrompt).toContain("STATIC_DYNAMIC");
+    expect((fallback.calls[0]?.tools ?? []).map((t) => t.name)).toContain("fallback_helper");
+
+    result = await kernel(session, { message: "Turn 2." });
+    session = result.session;
+    while (result.outcome.kind === "continue") {
+      result = await kernel(session);
+      session = result.session;
+    }
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Primary step 2." },
+    });
+    const turn2Prompt = JSON.stringify(primary.calls[1]?.prompt ?? []);
+    expect(turn2Prompt).toContain("DYNAMIC_FOR:primary/model");
+    expect(turn2Prompt).not.toContain("DYNAMIC_FOR:fallback/model");
+    expect((primary.calls[1]?.tools ?? []).map((t) => t.name)).not.toContain("fallback_helper");
+  });
 });

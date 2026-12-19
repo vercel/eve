@@ -91,8 +91,8 @@ export async function settleRuntimeWork(
   const results = await runtimeResultCalls(ready, catalog, ctx, rawResultCalls);
   const projectionScope = toolOutputScope(runtime, store);
   const parts = await Promise.all(
-    results.map(async ({ part, result }) => {
-      if (rawResultCalls.has(part.toolCallId) || result.isError === true) return part;
+    results.map(async ({ part }) => {
+      if (rawResultCalls.has(part.toolCallId)) return part;
       const output = await projectAndFinalizeToolOutput(projectionScope, {
         callId: part.toolCallId,
         definition: catalog.get(part.toolName),

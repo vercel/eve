@@ -26,6 +26,10 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import { runApprovedCalls, signInReports } from "#execution/hitl/approved-calls.js";
+import {
+  projectAndFinalizeToolOutput,
+  toolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import { SignInCompletedKey } from "#harness/authorization.js";
 import { cancelPromotedTasks } from "#harness/execute-tool.js";
 import type { LimitAsk } from "#harness/hitl/budget-request.js";
@@ -60,6 +64,7 @@ import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-author
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import { committedMessages, type Transition } from "#harness/session-machine/commit.js";
 import { changeHistory } from "#harness/session-machine/history.js";
+import { settledPhase, setWorkPhase } from "#harness/session-machine/suspended-steps.js";
 import {
   completeSignIn,
   runnableCalls,
@@ -260,9 +265,12 @@ export async function settleHumanInput(
 ): Promise<HumanDecisions> {
   const limit = settleLimit(store.view());
   if (limit.events.length) await store.apply(limit);
-  if (store.view().turn.batches.length) await toolsOf(runtime, store);
+  const priorBatches = store.view().turn.batches;
+  const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
   const settled = settleApprovals(store.view(), { steer: intake.steer });
-  await store.apply(settled);
+  await store.apply(
+    tools ? await projectSettledDenials(runtime, store, priorBatches, settled, tools) : settled,
+  );
   const view = store.view();
   const approved = view.turn.batches.flatMap((batch) =>
     runnableCalls(view, batch).map((approval) => ({ approval, batch })),
@@ -392,9 +400,29 @@ async function runApproved(
   const asks = fulfilled.flatMap((r) => r.approvals);
   if (tasks.length) await store.apply(dispatch(view(), { tasks }));
   if (continuations.length) await store.apply(saveContinuations(view(), continuations));
-  await store.apply(
-    settle(view(), { results: fulfilled.flatMap((r) => r.settled) }, runtime.config.continuations),
-  );
+  const projectionScope = toolOutputScope(runtime, store);
+  const settledResults = (
+    await Promise.all(
+      fulfilled.map((run) =>
+        run.parked.owner !== undefined
+          ? run.settled
+          : Promise.all(
+              run.settled.map(async (item) => {
+                const output = await projectAndFinalizeToolOutput(projectionScope, {
+                  callId: item.part.toolCallId,
+                  definition: run.tools.get(item.part.toolName),
+                  output: item.part.output,
+                  toolName: item.part.toolName,
+                });
+                return output === item.part.output
+                  ? item
+                  : { ...item, part: { ...item.part, output } };
+              }),
+            ),
+      ),
+    )
+  ).flat();
+  await store.apply(settle(view(), { results: settledResults }, runtime.config.continuations));
   if (asks.length) {
     await store.apply(
       askRecheckedApprovals(view(), {
@@ -426,6 +454,48 @@ async function runApproved(
 }
 
 const stepTools = /*#__PURE__*/ new WeakMap<StepRuntime, Promise<StepCatalog>>();
+
+async function projectSettledDenials<T extends Transition>(
+  runtime: StepRuntime,
+  store: SessionStore,
+  priorBatches: readonly Batch[],
+  settled: T,
+  tools: StepCatalog,
+): Promise<T> {
+  let changed = false;
+  let scope: ReturnType<typeof toolOutputScope> | undefined;
+  const batches = await Promise.all(
+    settled.turn.batches.map(async (batch, index) => {
+      if (batch.owner !== undefined) return batch;
+      const prior = priorBatches[index];
+      let nextBatch = batch;
+      for (const [callId, work] of Object.entries(batch.work)) {
+        if (
+          work.phase.kind !== "settled" ||
+          work.phase.result.type !== "execution-denied" ||
+          prior?.work[callId]?.phase.kind === "settled"
+        ) {
+          continue;
+        }
+        const output = await projectAndFinalizeToolOutput(
+          (scope ??= toolOutputScope(runtime, store)),
+          {
+            callId,
+            definition: tools.get(work.call.toolName),
+            output: work.phase.result,
+            toolName: work.call.toolName,
+          },
+        );
+        if (output !== work.phase.result) {
+          changed = true;
+          nextBatch = setWorkPhase(nextBatch, callId, () => settledPhase(output));
+        }
+      }
+      return nextBatch;
+    }),
+  );
+  return changed ? { ...settled, turn: { ...settled.turn, batches } } : settled;
+}
 
 function toolsOf(runtime: StepRuntime, store: SessionStore) {
   let tools = stepTools.get(runtime);
