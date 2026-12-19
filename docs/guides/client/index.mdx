@@ -126,6 +126,8 @@ Clients reject redirects by default (`redirect: "error"`), so fetch can't forwar
 | `"manual"`          | Stops at a redirect. Node.js shows its status and headers; browsers return an opaque response with neither.     |
 | `"follow"`          | Follows redirects. Use it only when you trust every possible destination with your custom headers and requests. |
 
+Pass `fetch` to override the underlying transport (for example, an in-process handler, a custom proxy, or test stubs) for every request and event stream made by `Client` or `SessionStore`.
+
 Attach per-request headers to an individual turn:
 
 ```ts

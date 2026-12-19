@@ -23,7 +23,8 @@ export async function prewarmClientSession(input: {
   readonly sessionId: string;
   readonly signal?: AbortSignal;
 }): Promise<PrewarmSessionResult> {
-  const response = await fetch(
+  const fetchImpl = input.context.fetch ?? globalThis.fetch;
+  const response = await fetchImpl(
     createClientUrl(input.context.baseUrl, createEveSessionRoutePath(input.sessionId)),
     {
       headers: await input.context.resolveHeaders(),
@@ -60,7 +61,8 @@ export async function sendClientControl(input: {
   const body = input.kind === "cancel" ? { turnId } : input.kind === "end" ? { reason } : {};
   const headers = await input.context.resolveHeaders();
   headers.set("content-type", "application/json");
-  const response = await fetch(
+  const fetchImpl = input.context.fetch ?? globalThis.fetch;
+  const response = await fetchImpl(
     createClientUrl(input.context.baseUrl, paths[input.kind](input.sessionId)),
     {
       body: JSON.stringify(body),
