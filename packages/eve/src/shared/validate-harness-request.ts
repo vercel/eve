@@ -17,6 +17,10 @@ function failField(label: string, field: string, msg: string): never {
   failRequest(label, `field "${field}" ${msg}`);
 }
 
+function mustBe(label: string, field: string, expected: string): never {
+  failField(label, field, `must be ${expected}.`);
+}
+
 const FILE_SOURCE_FIELDS: Readonly<Record<string, string>> = {
   base64: "data",
   blob: "ref",
@@ -48,14 +52,14 @@ export function validateMessagePart(
     nestedIndex === undefined
       ? `messages[${msgIndex}].content[${partIndex}]`
       : `messages[${msgIndex}].content[${partIndex}].output[${nestedIndex}]`;
-  if (!isObject(part)) failField(label, at, "must be a part object.");
+  if (!isObject(part)) mustBe(label, at, "a part object");
   if (
     nestedIndex === undefined &&
     toolRole &&
     part.type !== "tool-result" &&
     part.type !== "provider-opaque"
   ) {
-    failField(label, `${at}.type`, 'must be "tool-result" or "provider-opaque" for role "tool".');
+    mustBe(label, `${at}.type`, '"tool-result" or "provider-opaque" for role "tool"');
   }
   if (
     nestedIndex !== undefined &&
@@ -68,14 +72,12 @@ export function validateMessagePart(
   switch (part.type) {
     case "text":
     case "reasoning":
-      if (typeof part.text !== "string") failField(label, `${at}.text`, "must be a string.");
+      if (typeof part.text !== "string") mustBe(label, `${at}.text`, "a string");
       return;
     case "file": {
-      if (typeof part.mediaType !== "string") {
-        failField(label, `${at}.mediaType`, "must be a string.");
-      }
+      if (typeof part.mediaType !== "string") mustBe(label, `${at}.mediaType`, "a string");
       const issue = fileSourceIssue(part.source);
-      if (issue !== undefined) failField(label, `${at}.${issue[0]}`, `must be ${issue[1]}.`);
+      if (issue !== undefined) mustBe(label, `${at}.${issue[0]}`, issue[1]);
       return;
     }
     case "tool-call":
@@ -94,9 +96,7 @@ export function validateMessagePart(
       }
       return;
     case "provider-opaque":
-      if (typeof part.provider !== "string") {
-        failField(label, `${at}.provider`, "must be a string.");
-      }
+      if (typeof part.provider !== "string") mustBe(label, `${at}.provider`, "a string");
       return;
     default:
       failField(label, `${at}.type`, `is invalid (${String(part.type)}).`);
@@ -118,24 +118,18 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
   } catch (error) {
     throw new DefinitionFailedError(label, error);
   }
-  if (!Array.isArray(value.messages)) failField(label, "messages", "must be an array.");
+  if (!Array.isArray(value.messages)) mustBe(label, "messages", "an array");
   for (let i = 0; i < value.messages.length; i += 1) {
     const msg = value.messages[i];
     if (!isEveModelMessage(msg)) {
-      failField(
-        label,
-        `messages[${i}]`,
-        "must be a valid message with role system, user, assistant, or tool.",
-      );
+      mustBe(label, `messages[${i}]`, "a valid message with role system, user, assistant, or tool");
     }
     if (msg.role !== "tool" && typeof msg.content === "string") continue;
     if (!Array.isArray(msg.content)) {
-      failField(
+      mustBe(
         label,
         `messages[${i}].content`,
-        msg.role === "tool"
-          ? 'must be an array of parts for role "tool".'
-          : "must be a string or an array of parts.",
+        msg.role === "tool" ? 'an array of parts for role "tool"' : "a string or an array of parts",
       );
     }
     const toolRole = msg.role === "tool";
@@ -143,10 +137,10 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
       validateMessagePart(msg.content[j], label, i, j, toolRole);
     }
   }
-  if (!isObject(value.tools)) failField(label, "tools", "must be a tool map object.");
+  if (!isObject(value.tools)) mustBe(label, "tools", "a tool map object");
   for (const [name, tool] of Object.entries(value.tools)) {
     if (tool === undefined) continue;
-    if (!isObject(tool)) failField(label, `tools.${name}`, "must be a HarnessTool object.");
+    if (!isObject(tool)) mustBe(label, `tools.${name}`, "a HarnessTool object");
     if (isBrandedToolEntry(tool) || typeof tool.execute === "function") {
       failField(label, `tools.${name}`, "cannot be an executable defineTool() entry.");
     }
@@ -169,20 +163,20 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
       !Number.isFinite(value.maxOutputTokens) ||
       value.maxOutputTokens <= 0)
   ) {
-    failField(label, "maxOutputTokens", "must be a positive finite number or null.");
+    mustBe(label, "maxOutputTokens", "a positive finite number or null");
   }
   if (
     value.reasoning !== undefined &&
     typeof value.reasoning !== "string" &&
     !isObject(value.reasoning)
   ) {
-    failField(label, "reasoning", "must be a string or object.");
+    mustBe(label, "reasoning", "a string or object");
   }
   if (value.providerOptions !== undefined) {
-    if (!isObject(value.providerOptions)) failField(label, "providerOptions", "must be an object.");
+    if (!isObject(value.providerOptions)) mustBe(label, "providerOptions", "an object");
     for (const [ns, opts] of Object.entries(value.providerOptions)) {
       if (opts !== undefined && !isObject(opts)) {
-        failField(label, `providerOptions.${ns}`, "must be an object.");
+        mustBe(label, `providerOptions.${ns}`, "an object");
       }
     }
   }

@@ -205,3 +205,6 @@ export const ConnectionRegistryKey = /*#__PURE__*/ new ContextKey<ConnectionRegi
   "eve.connectionRegistry",
 );
 export const UploadPolicyKey = /*#__PURE__*/ new ContextKey<UploadPolicy>("eve.uploadPolicy");
+export const AnswerRespondersKey = /*#__PURE__*/ new ContextKey<
+  Readonly<Record<string, SessionAuthContext | null>>
+>("eve.answerResponders");
