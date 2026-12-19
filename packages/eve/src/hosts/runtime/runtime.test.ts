@@ -1,4 +1,5 @@
-import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
+import { turns } from "#public/events/index.js";
+import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -10,8 +11,8 @@ import {
   type IndexedDbRequest,
   type IndexedDbTransaction,
 } from "#hosts/runtime/indexeddb-storage.js";
-import { defineInlineAgent as defineAgent, toCoreAgentInput } from "#hosts/runtime/blueprint.js";
-import { createRuntime } from "#hosts/runtime/create-runtime.js";
+import { toCoreAgentInput, type RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { createAgent } from "#hosts/runtime/create-runtime.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import {
   createStorageStrategy,
@@ -23,7 +24,11 @@ import type { SessionHandle, SubagentReadable } from "#shared/session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { steered } from "#tools/approval/policies.js";
+import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { defineTool } from "#tools/definition.js";
+import { askQuestion } from "#tools/provided/ask-question.js";
+import { sleep as providedSleep } from "#tools/provided/sleep.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 function createFakeIdbFactory(): IndexedDbFactory {
   const databases = new Map<string, Map<string, unknown>>();
@@ -123,19 +128,19 @@ function createFakeIdbFactory(): IndexedDbFactory {
   };
 }
 
-describe("eve/experimental/runtime (browser-safe core)", () => {
+describe("eve/experimental/agent (browser-safe core)", () => {
   it("runs durable approval, built-in ask_question, built-in sleep, and subagents via plain defineAgent + defineTool", async () => {
     let clock = 10_000;
     let refunded = 0;
 
-    const fraudCheck = defineAgent({
+    const fraudCheck = {
       description: "Checks an order for fraud risk.",
       instructions: "Evaluate fraud risk.",
       model: createScriptedModel(["Risk score: low (0.04)."]).model,
       modelContextWindowTokens: 128_000,
-    });
+    } satisfies RuntimeAgentDefinition;
 
-    const opsAgent = defineAgent({
+    const opsAgent = {
       instructions: "Handle customer refunds safely.",
       model: createScriptedModel([
         {
@@ -178,7 +183,6 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       subagents: { fraud_check: fraudCheck },
       tools: {
         ask_question: DEFAULT_ASK_QUESTION,
-        sleep: DEFAULT_SLEEP,
         refund_order: defineTool({
           approval: () => "user-approval",
           description: "Refund an order.",
@@ -188,14 +192,12 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
           },
           inputSchema: z.object({ orderId: z.string() }),
         }),
+        sleep: DEFAULT_SLEEP,
       },
-    });
+    } satisfies RuntimeAgentDefinition;
 
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
-    const runtime = createRuntime({
-      agent: opsAgent,
-      sessions: memory(),
-    });
+    const runtime = createAgent(opsAgent, { storage: memory() });
     try {
       const session = runtime.session("ops-1");
       const asHandle: SessionHandle & SubagentReadable = session;
@@ -233,7 +235,7 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       let lastSnap = await session.snapshot();
       for (let i = 0; i < 40 && !parkedOnSleep; i += 1) {
         lastSnap = await session.snapshot();
-        parkedOnSleep = Object.values(lastSnap.view.calls).some(
+        parkedOnSleep = Object.values(sessionTables(lastSnap.view).calls).some(
           (c) => c.capability.name === "sleep" && c.status !== "settled",
         );
         if (!parkedOnSleep) await new Promise((resolve) => setTimeout(resolve, 10));
@@ -281,19 +283,18 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
 
   it("supports resolveAgent, clear/compact/cancel controls, and disabling defaultTools", async () => {
     const seenToolNames: string[][] = [];
-    const runtime = createRuntime({
-      resolveAgent: (sessionId) =>
-        defineAgent({
-          defaultTools: false,
-          instructions: `Session ${sessionId}`,
-          model: createScriptedModel((options) => {
-            seenToolNames.push((options.tools ?? []).map((t) => t.name));
-            return `Handled ${sessionId}`;
-          }).model,
-          modelContextWindowTokens: 128_000,
-        }),
-      sessions: memory(),
-    });
+    const runtime = createAgent(
+      (sessionId) => ({
+        defaultTools: false,
+        instructions: `Session ${sessionId}`,
+        model: createScriptedModel((options) => {
+          seenToolNames.push((options.tools ?? []).map((t) => t.name));
+          return `Handled ${sessionId}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+      }),
+      { storage: memory() },
+    );
 
     const session = runtime.session("custom-1");
     const res = await (await session.send("Hello")).result();
@@ -335,8 +336,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       subject: "user_bob",
     };
 
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         approval: () => "user-approval",
         instructions: "Run deploy.",
         model: createScriptedModel([
@@ -354,9 +355,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const parked = await (
       await runtime.session("s-approval-sec").send("Deploy", { auth: alice })
@@ -402,8 +403,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     const seenApprovalCallers: Array<string | null> = [];
     const seenToolCallers: Array<string | null> = [];
 
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         approval: ({ session }) => {
           seenApprovalCallers.push(session.auth.current?.principalId ?? null);
           return session.auth.current?.principalId === "user_alice"
@@ -428,9 +429,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const t1 = await (
       await runtime.session("s-anon-followup").send("First", { auth: alice })
@@ -447,8 +448,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
 
   it("applies agent-wide approval policy to generated builtin tools like sleep and agent", async () => {
     const gatedTools: string[] = [];
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         approval: ({ toolName }) => {
           gatedTools.push(toolName);
           return "user-approval";
@@ -466,9 +467,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             modelContextWindowTokens: 128_000,
           },
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const parked = await (await runtime.session("s-builtin-approval").send("Run helper")).result();
     expect(parked.status).toBe("awaiting-input");
@@ -494,8 +495,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
           ? memory()
           : vercel({ world: createSimulatedWorld({ now: () => Date.now() }).world });
 
-      const runtime = createRuntime({
-        agent: defineAgent({
+      const runtime = createAgent(
+        {
           instructions: "Work sequentially.",
           model: createScriptedModel([
             { toolCall: { id: "c-1", input: {}, name: "slow_work" } },
@@ -516,9 +517,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
               inputSchema: z.object({}),
             }),
           },
-        }),
-        sessions,
-      });
+        },
+        { storage: sessions },
+      );
 
       const session = runtime.session(`s-queue-${backendKind}`);
       const firstDelivery = await session.send("First request");
@@ -554,14 +555,14 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
         registeredRoutes.push({ path, prefix });
       },
     };
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Echo.",
         model: createScriptedModel(["Hi!"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: vercel({ queueRoute: "/api/agent/queue", world: worldWithRoute }),
-    });
+      },
+      { storage: vercel({ queueRoute: "/api/agent/queue", world: worldWithRoute }) },
+    );
     const res = await (await runtime.session("s-qroute").send("Hello")).result();
     expect(res.status).toBe("completed");
     expect(registeredRoutes).toEqual([{ path: "/api/agent/queue", prefix: "__eve_wkf_workflow_" }]);
@@ -592,8 +593,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       notifyHandover = resolve;
     });
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => clock);
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Run tools.",
         model: createScriptedModel([
           ...Array.from({ length: 10 }, (_, i) => `Idle ${i}`),
@@ -611,16 +612,18 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: createStorageStrategy("memory-test", () => storage, {
-        handoverReserveMs: 5_000,
-        maxDurationMs: 25_000,
-        onHandover: (sessionId, wakeAt) => {
-          handovers.push({ sessionId, wakeAt });
-          notifyHandover();
-        },
-      }),
-    });
+      },
+      {
+        storage: createStorageStrategy("memory-test", () => storage, {
+          handoverReserveMs: 5_000,
+          maxDurationMs: 25_000,
+          onHandover: (sessionId, wakeAt) => {
+            handovers.push({ sessionId, wakeAt });
+            notifyHandover();
+          },
+        }),
+      },
+    );
     try {
       await runtime.wakeDueSessions();
       for (let i = 0; i < 10; i += 1) {
@@ -667,8 +670,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     const entered = Promise.withResolvers<void>();
     let privilegedRuns = 0;
 
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Prepare then run privileged tool.",
         model: createScriptedModel([
           { toolCall: { id: "prep-1", input: {}, name: "wait_step" } },
@@ -696,9 +699,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const session = runtime.session("s-steered-auth");
     const first = await session.send("Start my task", { auth: alice });
@@ -746,8 +749,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       };
       let childRuns = 0;
 
-      const runtime = createRuntime({
-        agent: defineAgent({
+      const runtime = createAgent(
+        {
           instructions: "Delegate to helper.",
           model: createScriptedModel([
             {
@@ -784,9 +787,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
               },
             },
           },
-        }),
-        sessions: memory(),
-      });
+        },
+        { storage: memory() },
+      );
 
       const session = runtime.session(`s-sub-auth-${mode}`);
       await (await session.send("Delegate", { auth: alice })).result();
@@ -849,8 +852,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     const gate = Promise.withResolvers<void>();
     const seenPrincipals: (string | null)[] = [];
 
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Run inspect_auth.",
         model: createScriptedModel([
           { toolCall: { id: "t-1", input: {}, name: "slow_step" } },
@@ -881,9 +884,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const session = runtime.session("s-principal-isolation");
     const first = await session.send("Alice starts", { auth: alice });
@@ -900,14 +903,14 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
   });
 
   it("rejects control operations immediately when signal is already aborted", async () => {
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Reply.",
         model: createScriptedModel(["Hi", "Still alive"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     const session = runtime.session("s-aborted-control");
     expect((await (await session.send("Hello")).result()).reply).toBe("Hi");
 
@@ -924,20 +927,22 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
   it("wakes other workers only when the durable line prefix advances", async () => {
     const db = createMemoryStorage();
     const prefixes: number[] = [];
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         model: createScriptedModel(["Hello"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: storageStrategy(db, {
-        pubsub: {
-          async publish(id) {
-            prefixes.push((await db.list(`lines:${id}/c/`)).length);
+      },
+      {
+        storage: storageStrategy(db, {
+          pubsub: {
+            async publish(id) {
+              prefixes.push((await db.list(`lines:${id}/c/`)).length);
+            },
+            subscribe: () => () => {},
           },
-          subscribe: () => () => {},
-        },
-      }),
-    });
+        }),
+      },
+    );
     try {
       const session = runtime.session("notify");
       expect((await (await session.send("Hi")).result()).reply).toBe("Hello");
@@ -968,42 +973,44 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       list: (p) => rawKv.list(p),
     };
 
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Echo.",
         model: createScriptedModel(["Custom storage reply!"]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: storageStrategy(adapter, {
-        blobs: {
-          async delete(id) {
-            blobs.delete(id);
+      },
+      {
+        storage: storageStrategy(adapter, {
+          blobs: {
+            async delete(id) {
+              blobs.delete(id);
+            },
+            async get(ref) {
+              return blobs.get(ref.id)!;
+            },
+            async put(bytes) {
+              const id = `b_${blobPuts.length + 1}`;
+              blobPuts.push(id);
+              blobs.set(id, new Uint8Array(bytes));
+              return { bytes: bytes.byteLength, id, sha256: "test" };
+            },
           },
-          async get(ref) {
-            return blobs.get(ref.id)!;
+          encryption: { key: new Uint8Array(32).fill(7) },
+          maxValueBytes: 128,
+          pubsub: {
+            async close() {
+              closedPubSub = true;
+            },
+            publish(sessionId) {
+              published.push(sessionId);
+            },
+            subscribe() {
+              return () => {};
+            },
           },
-          async put(bytes) {
-            const id = `b_${blobPuts.length + 1}`;
-            blobPuts.push(id);
-            blobs.set(id, new Uint8Array(bytes));
-            return { bytes: bytes.byteLength, id, sha256: "test" };
-          },
-        },
-        encryption: { key: new Uint8Array(32).fill(7) },
-        maxValueBytes: 128,
-        pubsub: {
-          async close() {
-            closedPubSub = true;
-          },
-          publish(sessionId) {
-            published.push(sessionId);
-          },
-          subscribe() {
-            return () => {};
-          },
-        },
-      }),
-    });
+        }),
+      },
+    );
 
     const settled = await (
       await runtime.session("custom-kv-1").send("Hello from custom KV+CAS storage!")
@@ -1034,8 +1041,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       subject: "user_bob",
     };
     const toolPrincipals: (string | null)[] = [];
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Ask a question then run sensitive_tool.",
         model: createScriptedModel([
           {
@@ -1068,9 +1075,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             inputSchema: z.object({}),
           }),
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
 
     const session = runtime.session("s-stale-resp-auth");
     const first = await (await session.send("Start", { auth: alice })).result();
@@ -1115,7 +1122,7 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     await runtime.close();
   });
 
-  it("resolves string model IDs via createRuntime({ resolveModel }) for both root agent and subagents", async () => {
+  it("resolves string model IDs via createAgent(config, { resolveModel }) for both root agent and subagents", async () => {
     const resolvedIds: string[] = [];
     const rootModel = createScriptedModel([
       {
@@ -1129,7 +1136,7 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     ]);
     const helperModel = createScriptedModel(["Hello from helper!"]);
 
-    const agent = defineAgent({
+    const agent = {
       instructions: "Delegate to helper.",
       model: "acme/root-model",
       modelContextWindowTokens: 128_000,
@@ -1141,17 +1148,16 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
           modelContextWindowTokens: 128_000,
         },
       },
-    });
+    } satisfies RuntimeAgentDefinition;
 
-    const runtime = createRuntime({
-      agent,
+    const runtime = createAgent(agent, {
       resolveModel: (modelId) => {
         resolvedIds.push(modelId);
         if (modelId === "acme/root-model") return rootModel.model;
         if (modelId === "acme/helper-model") return helperModel.model;
         throw new Error(`Unexpected model ID: ${modelId}`);
       },
-      sessions: memory(),
+      storage: memory(),
     });
 
     const settled = await (await runtime.session("resolve-model-1").send("Hi")).result();
@@ -1173,14 +1179,14 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
         return await world.queue(queueName as never, message as never, opts as never);
       },
     };
-    const runtime = createRuntime({
-      agent: defineAgent({
+    const runtime = createAgent(
+      {
         instructions: "Reply.",
         model: createScriptedModel(["Held with group."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: vercel({ queueRoute: "/api/agent/queue/", world: spyingWorld }),
-    });
+      },
+      { storage: vercel({ queueRoute: "/api/agent/queue/", world: spyingWorld }) },
+    );
     try {
       const done = await (await runtime.session("vqs-group-1").send("Ping")).result();
       expect(done.status).toBe("completed");
@@ -1211,8 +1217,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       "All done",
     ]);
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         model: rootModel.model,
         modelContextWindowTokens: 128_000,
         subagents: {
@@ -1228,9 +1234,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             modelContextWindowTokens: 128_000,
           },
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     try {
       const result = await (await rt.session("sess-tool-false-sub").send("delegate")).result();
       expect(result.status).toBe("completed");
@@ -1244,8 +1250,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     }
 
     const noAgentToolModel = createScriptedModel(["No agent tool"]);
-    const rtRootDisabled = createRuntime({
-      agent: defineAgent({
+    const rtRootDisabled = createAgent(
+      {
         model: noAgentToolModel.model,
         modelContextWindowTokens: 128_000,
         subagents: {
@@ -1256,9 +1262,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
           },
         },
         tool: false,
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     try {
       await (await rtRootDisabled.session("sess-root-tool-false").send("hi")).result();
       expect((noAgentToolModel.calls[0]?.tools ?? []).some((t) => t.name === "agent")).toBe(false);
@@ -1270,26 +1276,24 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
   it("inherits root limits.sessionUsage into inline subagents unless overridden (including false)", () => {
     const customUsage = ({ window }: { readonly window: { readonly inputTokens: number } }) =>
       window.inputTokens >= 1_000;
-    const lowered = toCoreAgentInput(
-      defineAgent({
-        limits: { sessionUsage: customUsage },
-        model: createScriptedModel(["ok"]).model,
-        modelContextWindowTokens: 128_000,
-        subagents: {
-          inherited: {
-            description: "Inherits root cap.",
-            model: createScriptedModel(["ok"]).model,
-            modelContextWindowTokens: 128_000,
-          },
-          optedOut: {
-            description: "Explicitly opts out.",
-            limits: { sessionUsage: false },
-            model: createScriptedModel(["ok"]).model,
-            modelContextWindowTokens: 128_000,
-          },
+    const lowered = toCoreAgentInput({
+      limits: { sessionUsage: customUsage },
+      model: createScriptedModel(["ok"]).model,
+      modelContextWindowTokens: 128_000,
+      subagents: {
+        inherited: {
+          description: "Inherits root cap.",
+          model: createScriptedModel(["ok"]).model,
+          modelContextWindowTokens: 128_000,
         },
-      }),
-    );
+        optedOut: {
+          description: "Explicitly opts out.",
+          limits: { sessionUsage: false },
+          model: createScriptedModel(["ok"]).model,
+          modelContextWindowTokens: 128_000,
+        },
+      },
+    } satisfies RuntimeAgentDefinition);
     expect(lowered.subagents?.inherited?.limits?.sessionUsage).toBe(customUsage);
     expect(lowered.subagents?.optedOut?.limits?.sessionUsage).toBe(false);
   });
@@ -1312,8 +1316,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       readonly initiator: string | null;
     }> = [];
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         model: createScriptedModel([
           "Alice turn done.",
           {
@@ -1349,15 +1353,193 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
             },
           },
         },
-      }),
-      sessions: memory(),
-    });
+      },
+      { storage: memory() },
+    );
     try {
       await (await rt.session("s-child-init").send("Alice starts", { auth: alice })).result();
       await (await rt.session("s-child-init").send("Bob follows up", { auth: bob })).result();
       expect(childObserved).toEqual([{ current: "user_bob", initiator: "user_alice" }]);
     } finally {
       await rt.close();
+    }
+  });
+
+  it("forwards static modelOptions.providerOptions on browser createAgent", async () => {
+    const scripted = createScriptedModel(["ok"]);
+    const rt = createAgent(
+      {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        modelOptions: {
+          providerOptions: {
+            gateway: { only: ["baseten"] },
+          },
+        },
+      },
+      { storage: memory() },
+    );
+    try {
+      const result = await rt.run("hi");
+      expect(result.reply).toBe("ok");
+      expect(scripted.calls[0]?.providerOptions).toMatchObject({
+        gateway: { only: ["baseten"] },
+      });
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("returns a branded SessionView from session.snapshot().view compatible with eve/events selectors", async () => {
+    const agent = createAgent(
+      {
+        instructions: "Be concise.",
+        model: createScriptedModel(["Hello from selector."]).model as never,
+      },
+      { storage: memory() },
+    );
+    try {
+      const session = agent.session("s-branded-view");
+      const delivery = await session.send("Hi");
+      await delivery.result();
+      const snap = await session.snapshot();
+      const allTurns = turns(snap.view);
+      expect(allTurns).toHaveLength(1);
+      expect(allTurns[0]?.outcome).toBe("completed");
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("lowers portable eve/tools/ask_question and eve/tools/sleep in createAgent() and rejects custom defineWorkflowTool", async () => {
+    const scripted = createScriptedModel([
+      {
+        toolCall: {
+          id: "q-portable",
+          input: { question: "Proceed?" },
+          name: "ask_question",
+        },
+      },
+      {
+        toolCall: {
+          id: "s-portable",
+          input: { seconds: 0.01 },
+          name: "sleep",
+        },
+      },
+      "All portable tools settled.",
+    ]);
+    const rt = createAgent(
+      {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          ask_question: askQuestion,
+          sleep: providedSleep,
+        },
+      },
+      { storage: memory() },
+    );
+    try {
+      const session = rt.session("s-portable-builtins");
+      const asked = await (await session.send("Run portable tools")).result();
+      expect(asked.status).toBe("awaiting-input");
+      expect(asked.interactions[0]?.request.kind).toBe("question");
+
+      const settledPromise = (
+        await session.respond([
+          { interactionId: asked.interactions[0]!.interactionId, text: "Yes" },
+        ])
+      ).result();
+      let woke: readonly string[] = [];
+      for (let i = 0; i < 40 && woke.length === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 10));
+        woke = await rt.wakeDueSessions();
+      }
+      expect(woke).toEqual(["s-portable-builtins"]);
+      const settled = await settledPromise;
+      expect(settled.status).toBe("completed");
+      expect(JSON.stringify(scripted.calls[2]?.prompt)).toContain("waitedSeconds");
+    } finally {
+      await rt.close();
+    }
+
+    const customWorkflowTool = defineWorkflowTool({
+      description: "Custom workflow tool.",
+      execute: async () => "ok",
+      inputSchema: z.object({}),
+    });
+    expect(() =>
+      toCoreAgentInput({
+        model: createScriptedModel(["ok"]).model,
+        tools: { custom_wf: customWorkflowTool },
+      }),
+    ).toThrow(/Tool "custom_wf" uses defineWorkflowTool\(\), which requires the Workflow runtime/);
+    const badRt = createAgent(
+      {
+        model: createScriptedModel(["ok"]).model,
+        tools: { custom_wf: customWorkflowTool },
+      },
+      { storage: memory() },
+    );
+    try {
+      await expect(badRt.session("s-custom-wf").send("hi")).rejects.toThrow(
+        /Tool "custom_wf" uses defineWorkflowTool\(\), which requires the Workflow runtime/,
+      );
+    } finally {
+      await badRt.close();
+    }
+  });
+
+  it("defers named subagents configured with tool: 'deferred' in createAgent()", async () => {
+    const rootModel = createScriptedModel(["Done without calling specialist."]);
+    const rt = createAgent(
+      {
+        model: rootModel.model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          specialist: {
+            description: "Deferred specialist.",
+            model: createScriptedModel(["Specialist reply."]).model,
+            modelContextWindowTokens: 128_000,
+            tool: "deferred",
+          },
+        },
+      },
+      { storage: memory() },
+    );
+    try {
+      const res = await (await rt.session("s-deferred-sub").send("Hi")).result();
+      expect(res.status).toBe("completed");
+      const offered = (rootModel.calls[0]?.tools ?? []).map((t) => t.name);
+      expect(offered).not.toContain("specialist");
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("injects static user-role instructions once on turn 1 without duplicating on turn 2", async () => {
+    const scripted = createScriptedModel(["First reply.", "Second reply."]);
+    const agent = createAgent(
+      {
+        instructions: { content: "Remember: answer briefly.", role: "user" },
+        model: scripted.model,
+      },
+      { storage: memory() },
+    );
+    try {
+      const session = agent.session("browser-user-instructions-once");
+      await (await session.send("Turn one")).result();
+      await (await session.send("Turn two")).result();
+      const countIn = (callIndex: number) =>
+        (scripted.calls[callIndex]?.prompt ?? []).filter(
+          (m) =>
+            m.role === "user" && JSON.stringify(m.content).includes("Remember: answer briefly."),
+        ).length;
+      expect(countIn(0)).toBe(1);
+      expect(countIn(1)).toBe(1);
+    } finally {
+      await agent.close();
     }
   });
 });

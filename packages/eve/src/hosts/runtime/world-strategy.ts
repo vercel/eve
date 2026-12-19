@@ -1,7 +1,7 @@
 import { SUBAGENT_SESSION_MARKER } from "#embed/core-subagents.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
-import { wrapWorldCipherBlobs, type WorldEncryption } from "#hosts/storage/encryption.js";
+import { wrapWorldCipherBlobs } from "#hosts/storage/encryption.js";
 import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
 import {
@@ -32,7 +32,6 @@ import {
   registerSessionStrategy,
   type RuntimeBackend,
   type RuntimeLineStreamOptions,
-  type RuntimeSessionOpenOptions,
   type StrategyInit,
 } from "./internal.js";
 import {
@@ -44,8 +43,9 @@ import {
   deliverRuntimeStepInput,
   hasRuntimePendingSignIn,
 } from "./strategy-shared.js";
-import type { EncryptionConfig, RuntimeAgentInput, SessionStrategy } from "./types.js";
+import type { RuntimeAgentInput, SessionStrategy } from "./types.js";
 
+/** Structural handle for any Workflow Spec 9 World (`@workflow/world-local`, `@workflow/world-vercel`, `@workflow/world-postgres`, etc.). */
 export interface WorldLike {
   readonly specVersion?: number;
   readonly capabilities?: {
@@ -60,40 +60,86 @@ export interface WorldLike {
   queue(...args: never[]): Promise<unknown>;
 }
 
+/** Encryption mode or key configuration accepted by `vercel()`. */
+export type VercelEncryptionConfig =
+  | "auto"
+  | "required"
+  | "off"
+  | {
+      /** 32-byte raw AES/HKDF key material or pre-imported HKDF `CryptoKey`. */
+      readonly key: Uint8Array | CryptoKey;
+      readonly getKey?: never;
+    }
+  | {
+      readonly key?: never;
+      /** Asynchronous per-run 32-byte key resolver. */
+      readonly getKey: (id: string) => Promise<Uint8Array | undefined>;
+    };
+
+/** Options accepted by `vercel()`. */
 export interface VercelStrategyOptions {
+  /** Optional custom blob store for spilling binary attachments. Defaults to encrypted `worldStreamBlobs`. */
   readonly blobs?: PlatformBlobStore;
+  /** Explicit Workflow World instance. Defaults to Vercel World on Vercel or a cached local World in development. */
   readonly world?: WorldLike;
+  /** Local data directory used by the default local World. Defaults to `WORKFLOW_LOCAL_DATA_DIR` or `".eve/world-data"`. */
   readonly dataDir?: string;
-  readonly encryption?: "auto" | "required" | "off" | EncryptionConfig;
+  /** Encryption mode (`"auto"`, `"required"`, `"off"`) or explicit key configuration. Defaults to `"auto"`. */
+  readonly encryption?: VercelEncryptionConfig;
+  /** Maximum serverless invocation duration in milliseconds before graceful handover. */
   readonly maxDurationMs?: number;
+  /** Safety reserve in milliseconds before `maxDurationMs` for graceful handover. */
   readonly handoverReserveMs?: number;
+  /** AbortSignal triggering graceful slice-boundary handover (for example on `SIGTERM`). */
   readonly shutdownSignal?: AbortSignal;
+  /** Subscription hook registering a graceful shutdown trigger (returns optional unsubscribe). */
   readonly onShutdown?: (notify: () => void) => (() => void) | void;
+  /** Optional hard cutoff grace period in milliseconds after shutdown is requested. */
   readonly shutdownGraceMs?: number;
+  /** Queue namespace prefix for World wake messages. Defaults to `"eve"`. */
   readonly queueNamespace?: string;
+  /**
+   * Optional custom HTTP route path for durable queue deliveries (for example `"/api/agent/queue"`).
+   * Registers the isolated `__eve_wkf_workflow_` prefix on compatible Worlds so apps using `withWorkflow()`
+   * avoid colliding with `/.well-known/workflow/v1/flow`.
+   */
   readonly queueRoute?: string;
+  /**
+   * Consumer group name for Vercel Queue `experimental_hold` requests when subscribing via `vercel.json`
+   * `experimentalTriggers`. Defaults to the escaped Next.js App Router pattern for `queueRoute`
+   * (for example `"/api/agent/queue"` -> `"app_Sapi_Sagent_Squeue_Sroute_Dts"`).
+   */
   readonly queueConsumerGroup?: string;
+  /** Run turns inline inside the calling request instead of enqueue-only dispatch. Defaults to `true`. */
   readonly runInRequest?: boolean;
+  /** Platform `waitUntil` hook for detached background work. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 function toWorldEncryptionConfig(
   encryption: VercelStrategyOptions["encryption"],
 ): Pick<WorldAgentOptions, "encryption" | "getEncryptionKeyForRun" | "requireEncryption"> {
-  if (encryption === undefined || typeof encryption === "string") {
-    return { ...(encryption !== undefined && { encryption }) };
+  if (encryption === undefined) return {};
+  if (typeof encryption === "string") {
+    if (encryption !== "auto" && encryption !== "required" && encryption !== "off") {
+      throw new Error(
+        `vercel({ encryption }) mode must be "auto", "required", or "off" (received ${JSON.stringify(encryption)}).`,
+      );
+    }
+    return { encryption };
   }
-  if (encryption.key !== undefined) {
-    const mode: WorldEncryption = {
-      key: encryption.key,
-      ...(encryption.required !== undefined && { require: encryption.required }),
-    };
-    return { encryption: mode };
+  if (typeof encryption !== "object" || encryption === null || Array.isArray(encryption)) {
+    throw new Error(
+      'vercel({ encryption }) must be "auto", "required", "off", `{ key }`, or `{ getKey }`.',
+    );
   }
-  return {
-    ...(encryption.getKey !== undefined && { getEncryptionKeyForRun: encryption.getKey }),
-    ...(encryption.required !== undefined && { requireEncryption: encryption.required }),
-  };
+  if (!("required" in encryption)) {
+    if (encryption.key != null && encryption.getKey === undefined)
+      return { encryption: { key: encryption.key } };
+    if (encryption.key === undefined && typeof encryption.getKey === "function")
+      return { getEncryptionKeyForRun: encryption.getKey };
+  }
+  throw new Error("vercel({ encryption }) expects either { key } or { getKey }.");
 }
 
 async function buildWorldRuntime(
@@ -101,7 +147,7 @@ async function buildWorldRuntime(
   options: WorldAgentOptions,
   init: StrategyInit,
 ): Promise<WorldAgentRuntime> {
-  const coreInput = await (init.toCoreAgent ?? toCoreAgentInput)(agentInput, options.agentKey);
+  const coreInput = await (init.toCoreAgent ?? toCoreAgentInput)(agentInput);
   return createWorldAgentRuntime(coreInput, {
     ...options,
     hostPorts: init.hostPorts,
@@ -125,12 +171,18 @@ function validateQueueRoute(queueRoute: string | undefined): string | undefined 
   return queueRoute;
 }
 
+/**
+ * Serverless Vercel Workflow session strategy backed by `WorldActor`.
+ *
+ * Defaults to a cached local World in development and Vercel World (with automatic encryption)
+ * on Vercel, or accepts any Workflow Spec 9 World instance via `{ world }`.
+ */
 export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
   const queueRoute = validateQueueRoute(options.queueRoute);
+  const encryptionConfig = toWorldEncryptionConfig(options.encryption);
   return registerSessionStrategy({
     createBackend(init: StrategyInit): RuntimeBackend {
       const inflight = createInflightTracker(options.waitUntil);
-      const encryptionConfig = toWorldEncryptionConfig(options.encryption);
 
       let worldInit:
         | Promise<{
@@ -147,7 +199,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         const input = (message as { readonly input?: unknown } | null)?.input;
         if (!isWakeInput(input)) return undefined;
         const rootId = input.sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
-        let rt: WorldAgentRuntime = await cache.runtimeFor(rootId, input.agentKey);
+        let rt: WorldAgentRuntime = await cache.runtimeFor(rootId);
         for (const step of input.route ?? []) {
           const child = rt.subagent?.(step) as WorldAgentRuntime | undefined;
           if (child === undefined) return undefined;
@@ -177,8 +229,8 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             const io = createRunIo(ioConfig, specVersion);
             const prefix = queuePrefixOf(io.topic);
             const queueHandler = httpQueueHandler(resolvedWorld, prefix, handleQueueMessage);
-            if (queueRoute !== undefined) {
-              resolvedWorld.registerRoute?.(prefix, queueRoute);
+            if (queueRoute !== undefined && resolvedWorld.registerRoute !== undefined) {
+              resolvedWorld.registerRoute(prefix, queueRoute);
             } else {
               registerWorldQueueHandler(resolvedWorld, prefix, handleQueueMessage);
             }
@@ -197,11 +249,10 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const closeAbort = new AbortController();
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
-      const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent, agentKey) => {
+      const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent) => {
         const { world: resolvedWorld } = await ensureWorld();
         const baseOptions: WorldAgentOptions = {
           ...encryptionConfig,
-          ...(agentKey !== undefined && { agentKey }),
           capabilities: init.capabilities,
           ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
           handoverReserveMs: options.handoverReserveMs,
@@ -251,10 +302,9 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const openEventStream = (
         sessionId: string,
         streamOptions?: SessionStreamOptions,
-        agentKey?: string,
       ): AsyncIterable<SessionStreamEvent> => ({
         async *[Symbol.asyncIterator]() {
-          const rt = await cache.runtimeFor(sessionId, agentKey);
+          const rt = await cache.runtimeFor(sessionId);
           if (streamOptions?.follow !== false) {
             const exists = await waitForSession(rt, sessionId, streamOptions?.signal);
             if (!exists) return;
@@ -263,15 +313,13 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
       });
 
-      const sessionHandle = (sessionId: string, sessionOptions?: RuntimeSessionOpenOptions) =>
+      const sessionHandle = (sessionId: string) =>
         createStrategySessionHandle({
           afterEnd: (id) => cache.forget(id),
           fallbackStartIndex: async () => 0,
           openStream: openEventStream,
-          rememberAgentKey: cache.rememberAgentKey,
           runtimeFor: cache.runtimeFor,
           sessionId,
-          sessionOptions,
           startIndexForControl: async (id, rt) => (await rt.getRecord(id))?.nextLineSeq ?? 0,
           track: inflight.track,
         });
@@ -438,15 +486,11 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         async wakeDueSessions() {
           const { io, world: resolvedWorld } = await ensureWorld();
           const due = await scanWorldAlarmEntries(resolvedWorld, io, init.now());
-          const roots = new Map<string, string | undefined>();
-          for (const entry of due) {
-            const root = rootOf(entry.sessionId);
-            if (!roots.has(root)) roots.set(root, entry.agentKey);
-          }
+          const roots = [...new Set(due.map((entry) => rootOf(entry.sessionId)))];
           const woken: string[] = [];
-          for (const [id, entryAgentKey] of roots) {
+          for (const id of roots) {
             try {
-              const rt = await cache.runtimeFor(id, entryAgentKey);
+              const rt = await cache.runtimeFor(id);
               await rt.wake(id);
               woken.push(id);
             } catch {
