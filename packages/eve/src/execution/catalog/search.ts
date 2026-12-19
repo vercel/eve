@@ -39,7 +39,12 @@ export interface SearchReach {
   readonly tools: boolean;
 }
 
-function searchDescription({ connections, skills, subscriptions, tools }: SearchReach): string {
+export function searchDescription({
+  connections,
+  skills,
+  subscriptions,
+  tools,
+}: SearchReach): string {
   return [
     "Search your own catalog for tools, agents, skills, and connected services that aren't in your tool list. Use it when nothing in your tool list fits the request; it doesn't search the web.",
     tools
@@ -61,7 +66,7 @@ function searchDescription({ connections, skills, subscriptions, tools }: Search
     .join(" ");
 }
 
-const SEARCH_INPUT_SCHEMA = toInputSchema({
+export const SEARCH_INPUT_SCHEMA = toInputSchema({
   type: "object",
   properties: {
     query: {
@@ -113,7 +118,7 @@ type SearchCandidate = RankCandidate & {
   readonly result: () => SearchResult;
 };
 
-const SEARCH_LABEL = {
+export const SEARCH_LABEL = {
   start: (input: unknown) => `Search tools${labelQuery(input)}`,
   complete: (input: unknown, output: unknown) => {
     const { results, unavailable = [] } = output as SearchOutput;
@@ -141,7 +146,7 @@ export function createSearchTool(input: {
   return {
     description: searchDescription(input.reach),
     execute: (rawInput: unknown, options) =>
-      search(input, rawInput as SearchInput, options?.ctx, options?.excludedTools),
+      searchCatalog(input, rawInput as SearchInput, options?.ctx, options?.excludedTools),
     frameworkTool: true,
     inputSchema: SEARCH_INPUT_SCHEMA,
     label: SEARCH_LABEL,
@@ -149,7 +154,7 @@ export function createSearchTool(input: {
   };
 }
 
-async function search(
+export async function searchCatalog(
   catalog: Parameters<typeof createSearchTool>[0],
   input: SearchInput,
   ctx?: ContextReader,

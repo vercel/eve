@@ -329,6 +329,16 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
           ? new Set<number | string>()
           : undefined;
 
+      const go = (s: unknown, v: unknown, p: readonly string[], ev?: Set<number | string>): void =>
+        visit(s, v, p, out, depth + 1, ev, activeResource);
+      const test = (
+        s: unknown,
+        v: unknown,
+        p: readonly string[],
+        ev?: Set<number | string>,
+        col?: StandardSchemaV1.Issue[],
+      ): boolean => probe(s, v, p, depth + 1, activeResource, ev, col);
+
       if (current.type !== undefined && !matchesType(current.type, value)) {
         const actual = value === null ? "null" : isArr(value) ? "array" : typeof value;
         const expected = isArr(current.type)
@@ -398,37 +408,19 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
           if (tuple !== undefined) {
             for (let i = 0; i < Math.min(tuple.length, value.length); i += 1) {
               evaluated?.add(i);
-              visit(
-                tuple[i],
-                value[i],
-                [...path, String(i)],
-                out,
-                depth + 1,
-                undefined,
-                activeResource,
-              );
+              go(tuple[i], value[i], [...path, String(i)]);
             }
           }
           if (rest !== undefined) {
             for (let i = start; i < value.length; i += 1) {
               evaluated?.add(i);
-              visit(
-                rest,
-                value[i],
-                [...path, String(i)],
-                out,
-                depth + 1,
-                undefined,
-                activeResource,
-              );
+              go(rest, value[i], [...path, String(i)]);
             }
           }
           if (current.contains !== undefined) {
             let matches = 0;
             for (let i = 0; i < value.length; i += 1) {
-              if (
-                probe(current.contains, value[i], [...path, String(i)], depth + 1, activeResource)
-              ) {
+              if (test(current.contains, value[i], [...path, String(i)])) {
                 matches += 1;
                 evaluated?.add(i);
               }
@@ -455,28 +447,18 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
           const matched = new Set<string>();
           for (const key of keys) {
             const childPath = [...path, key];
-            if (current.propertyNames !== undefined) {
-              visit(
-                current.propertyNames,
-                key,
-                childPath,
-                out,
-                depth + 1,
-                undefined,
-                activeResource,
-              );
-            }
+            if (current.propertyNames !== undefined) go(current.propertyNames, key, childPath);
             if (props !== undefined && hasOwn(props, key)) {
               matched.add(key);
               evaluated?.add(key);
-              visit(props[key], value[key], childPath, out, depth + 1, undefined, activeResource);
+              go(props[key], value[key], childPath);
             }
             if (patterns !== undefined) {
               for (const [re, sub] of patterns) {
                 if (re.test(key)) {
                   matched.add(key);
                   evaluated?.add(key);
-                  visit(sub, value[key], childPath, out, depth + 1, undefined, activeResource);
+                  go(sub, value[key], childPath);
                 }
               }
             }
@@ -502,22 +484,18 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
             for (const [key, dep] of Object.entries(depMap)) {
               if (!hasOwn(value, key)) continue;
               if (isArr(dep)) checkRequired(value, dep, path, out);
-              else visit(dep, value, path, out, depth + 1, evaluated, activeResource);
+              else go(dep, value, path, evaluated);
             }
           }
         }
         if (isArr(current.allOf)) {
-          for (const sub of current.allOf) {
-            visit(sub, value, path, out, depth + 1, evaluated, activeResource);
-          }
+          for (const sub of current.allOf) go(sub, value, path, evaluated);
         }
         const runBranches = (list: readonly unknown[], expected: "any" | "one"): void => {
           let count = 0;
           const branchIssues: StandardSchemaV1.Issue[] = [];
           for (const sub of list) {
-            if (probe(sub, value, path, depth + 1, activeResource, evaluated, branchIssues)) {
-              count += 1;
-            }
+            if (test(sub, value, path, evaluated, branchIssues)) count += 1;
           }
           if (count === 0) {
             if (branchIssues.length > 0) appendIssues(out, branchIssues);
@@ -533,19 +511,12 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
         };
         if (isArr(current.anyOf)) runBranches(current.anyOf, "any");
         if (isArr(current.oneOf)) runBranches(current.oneOf, "one");
-        if (
-          current.not !== undefined &&
-          probe(current.not, value, path, depth + 1, activeResource)
-        ) {
+        if (current.not !== undefined && test(current.not, value, path)) {
           push(out, path, "Disallowed schema.");
         }
         if (current.if !== undefined) {
-          const branch = probe(current.if, value, path, depth + 1, activeResource, evaluated)
-            ? current.then
-            : current.else;
-          if (branch !== undefined) {
-            visit(branch, value, path, out, depth + 1, evaluated, activeResource);
-          }
+          const branch = test(current.if, value, path, evaluated) ? current.then : current.else;
+          if (branch !== undefined) go(branch, value, path, evaluated);
         }
       }
 
@@ -560,15 +531,7 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
           for (let i = 0; i < value.length; i += 1) {
             if (evaluated.has(i)) continue;
             evaluated.add(i);
-            visit(
-              current.unevaluatedItems,
-              value[i],
-              [...path, String(i)],
-              out,
-              depth + 1,
-              undefined,
-              activeResource,
-            );
+            go(current.unevaluatedItems, value[i], [...path, String(i)]);
           }
         }
         if (isObject(value) && current.unevaluatedProperties !== undefined) {

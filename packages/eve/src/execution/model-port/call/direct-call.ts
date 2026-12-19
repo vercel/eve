@@ -19,7 +19,11 @@ import type {
   PublicAgentStaticModelDefinition,
   RuntimeModelReference,
 } from "#shared/agent-definition.js";
-import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
+import {
+  EMPTY_TOOL_DIRECTORY,
+  type HarnessTool,
+  type InstructionBlock,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
 import { stripWebSearchInclude } from "./attempt-request.js";
@@ -183,18 +187,19 @@ export async function createDirectModelCaller(
             model: activeSnapshot,
             purpose: "compaction",
             step: store.position().stepIndex,
+            toolDirectory: EMPTY_TOOL_DIRECTORY,
           }),
           async () => baseOverride,
         );
         let effectiveTools: ToolSet | undefined;
         let droppedWebSearch = false;
-        if (strippedTools !== undefined) {
+        if (strippedTools) {
           const kept: ToolSet = {};
           for (const [name, tool] of Object.entries(strippedTools)) {
             if (Object.hasOwn(shaped.tools, name)) kept[name] = tool;
             else if (name === "web_search") droppedWebSearch = true;
           }
-          if (Object.keys(kept).length > 0) effectiveTools = kept;
+          if (Object.keys(kept).length) effectiveTools = kept;
         }
         const resolvedOpts = stripWebSearchInclude(
           resolveCallProviderOptions({

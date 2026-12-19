@@ -25,6 +25,7 @@ import {
 } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { HandleEventFn, HarnessToolLookup, PromotedTaskCall } from "#harness/types.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 
 export type EagerCallResolution =
   | { readonly kind: "executed"; readonly outcome: CallOutcome }
@@ -189,6 +190,9 @@ export function createEagerInlineCalls(input: {
               },
               publish: guardedPublish,
               telemetry: input.telemetry,
+              ...("directory" in input.tools && {
+                toolDirectory: (input.tools as StepCatalog).directory,
+              }),
             },
             "evaluate",
             decision.clearance!,
