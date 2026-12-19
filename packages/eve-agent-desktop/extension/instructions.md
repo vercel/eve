@@ -1,6 +1,6 @@
 # Desktop
 
-You have desktop tools backed by agent-desktop, operating apps on a Linux desktop in your sandbox through the accessibility tree.
+You have desktop tools backed by agent-desktop, operating desktop apps in your sandbox through the accessibility tree.
 
 - Start with `list_apps`, or `launch` an app. `--app` values are the names `list_apps` prints (such as `gnome-calculator`), never window titles.
 - Observe, act, observe again. `snapshot` returns an interactive tree where every actionable element has a qualified ref like `@s8f3k2p9:e12`; pass refs exactly as printed.
