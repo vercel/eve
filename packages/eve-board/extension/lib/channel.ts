@@ -32,6 +32,8 @@ export type {
   BoardOutgoing,
   BoardOutgoingPost,
   BoardPostedMatch,
+  BoardReactionMatch,
+  BoardReactionResolver,
   BoardResolveMatch,
   BoardSessionRef,
   BoardSessionResolver,

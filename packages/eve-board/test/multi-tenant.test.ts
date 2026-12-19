@@ -2779,3 +2779,72 @@ test("a resolver's replacement text keeps the post's attachments", async () => {
   );
   assert.equal(message[0].text, "rewritten");
 });
+
+test("multiTenant.resolveReaction wakes resolved sessions with reactor-attributed auth and drops self-reactions", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const seen: { emoji: string; by: string; rootId: string }[] = [];
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      resolve: () => [],
+      resolveReaction: async (match) => {
+        const root = await match.thread();
+        seen.push({ by: match.by.actor, emoji: match.emoji, rootId: root.id });
+        return [{ ...AGENT, sessionAddress: `thread:${root.id}` }];
+      },
+      session: (ref) =>
+        ref.profile === AGENT.profile
+          ? { ...AGENT, board: ref.board ?? undefined, team: ref.team ?? undefined }
+          : null,
+    },
+    profile: "svc",
+  };
+  const agent = createBoardClient({ id: "brd_a1", profile: AGENT.profile, team: "team_x" });
+  const root = await agent.post("work", { text: "Deployed PR #42" });
+
+  await agent.react(root.id, "eyes");
+  const { deliveries: selfDeliveries, from: selfFrom } = recorder();
+  await wakeOnce(
+    tenantRoute(settings),
+    { board: "brd_a1", team: "team_x" },
+    selfFrom,
+    selfDeliveries,
+  );
+  assert.equal(selfDeliveries.length, 0);
+
+  await teams.byId
+    .get("brd_a1")!
+    .as("alice", `/messages/${root.id}/reactions`, { emoji: "thumbs_up" });
+  const { deliveries, from } = recorder();
+  await wakeOnce(tenantRoute(settings), { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.equal(deliveries.length, 1);
+  const delivery = deliveries[0]!;
+  assert.equal(delivery.address, `team_x/brd_a1/thread:${root.id}`);
+  assert.match(String(delivery.message), /reacted :thumbs_up:/u);
+  assert.equal(delivery.options.auth?.principalType, "user");
+  assert.equal(delivery.options.auth?.attributes.actor_kind, "person");
+  assert.equal(delivery.options.auth?.attributes.reaction_emoji, "thumbs_up");
+  assert.equal(delivery.options.auth?.subject, "alice");
+  assert.equal(delivery.options.state?.incomingMessageId, undefined);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1]!.emoji, "thumbs_up");
+  assert.equal(seen[1]!.rootId, root.id);
+});
+
+test("reaction.added events are skipped when resolveReaction is omitted", async () => {
+  const teams = await startTeamBoards([{ id: "brd_a1", name: "A", team: "team_x" }]);
+  await watchWork("team_x", "brd_a1");
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      resolve: () => [],
+    },
+    profile: "svc",
+  };
+  const root = await deployment().post("work", { text: "Check this" });
+  await teams.byId.get("brd_a1")!.as("alice", `/messages/${root.id}/reactions`, { emoji: "eyes" });
+  const { deliveries, from } = recorder();
+  await wakeOnce(tenantRoute(settings), { board: "brd_a1", team: "team_x" }, from, deliveries);
+  assert.equal(deliveries.length, 0);
+});

@@ -1,7 +1,7 @@
 import type { FetchFileResult, MessageContent } from "eve/channels";
 import type { SessionAuthContext } from "eve/context";
 
-import type { BoardClaimedTask, BoardClient, BoardMessage } from "./client.ts";
+import type { BoardClaimedTask, BoardClient, BoardMessage, BoardReaction } from "./client.ts";
 
 const PERSON_KINDS = new Set(["person", "external"]);
 const ATTACHMENT_URL = "board-attachment:";
@@ -15,6 +15,7 @@ const CHANNEL_ATTRIBUTES: ReadonlySet<string> = new Set([
   "message_id",
   "principal",
   "profile",
+  "reaction_emoji",
   "schedule_id",
   "self_schedule",
   "thread_id",
@@ -76,6 +77,57 @@ export function defaultBoardAuth(
     principalType: PERSON_KINDS.has(kind) ? "user" : "service",
     subject: authorOf(message),
   };
+}
+
+export function defaultReactionAuth(
+  message: BoardMessage,
+  reaction: BoardReaction,
+  board: {
+    readonly key?: string;
+    readonly name?: string;
+    readonly shorthand?: boolean;
+  },
+): SessionAuthContext {
+  const kind = reaction.actor?.kind ?? "unknown";
+  const boardName = board.name ?? "default";
+  return {
+    attributes: {
+      actor_kind: kind,
+      board: board.shorthand === false ? (board.key ?? boardName) : boardName,
+      ...(board.key !== undefined && { board_key: board.key }),
+      board_name: boardName,
+      channel: message.channel,
+      message_id: message.id,
+      principal: reaction.by.principal,
+      ...(reaction.by.profile !== null && { profile: reaction.by.profile }),
+      reaction_emoji: reaction.emoji,
+      thread_id: boardThreadId(message),
+    },
+    authenticator: "board-watcher",
+    issuer: "vercel-board",
+    principalId: reaction.by.actor,
+    principalType: PERSON_KINDS.has(kind) ? "user" : "service",
+    subject: reaction.actor?.handle ?? reaction.by.actor,
+  };
+}
+
+export function formatReactionContext(
+  message: BoardMessage,
+  reaction: BoardReaction,
+  boardKey?: string,
+  options?: { readonly omitReply?: boolean },
+): string {
+  const reactor = reaction.actor?.handle ?? reaction.by.actor;
+  const thread = boardThreadId(message);
+  const onBoard = boardKey === undefined ? "" : ` on board "${boardKey}"`;
+  const replyGuidance =
+    options?.omitReply === true
+      ? "Your final message is not posted automatically; use a board tool to reply in that thread, or call no_reply if nothing needs saying."
+      : "Your final message is posted as your reply in that board thread, or call no_reply if nothing needs saying.";
+  return [
+    `Board reaction: @${reactor} reacted :${reaction.emoji}: to message #${message.id} in thread #${thread} in channel "${message.channel}"${onBoard}.`,
+    replyGuidance,
+  ].join(" ");
 }
 
 export function isPersonAuthor(message: BoardMessage): boolean {
