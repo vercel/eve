@@ -220,14 +220,11 @@ describe("createCoreAgent", () => {
     expect(backup.callCount()).toBe(1);
   });
 
-  it("advertises deferred tools directly when no catalog policy is active and supports opt-in toolCatalogHarness while keeping approval preLayers on extends: false", async () => {
-    const ordinaryScripted = createScriptedModel([
-      { toolCall: { id: "c0", input: {}, name: "deferred_check" } },
-      "Checked directly without catalog.",
-    ]);
-    const ordinaryCore = createCoreAgent({
+  it("keeps deferred tools hidden by default, allows promoting them via visibility, and supports opt-in toolCatalogHarness while keeping approval preLayers on extends: false", async () => {
+    const hiddenScripted = createScriptedModel(["No direct tools needed."]);
+    const hiddenCore = createCoreAgent({
       defaultTools: false,
-      model: ordinaryScripted.model,
+      model: hiddenScripted.model,
       tools: {
         deferred_check: defineTool({
           deferred: true,
@@ -237,12 +234,43 @@ describe("createCoreAgent", () => {
         }),
       },
     });
-    const ordinaryTurn = await runCoreTurn(ordinaryCore, "Run check.");
-    expect(ordinaryTurn.result.outcome).toEqual({
+    const hiddenTurn = await runCoreTurn(hiddenCore, "Run check.");
+    expect(hiddenTurn.result.outcome).toEqual({
       kind: "settled",
-      turn: { output: "Checked directly without catalog." },
+      turn: { output: "No direct tools needed." },
     });
-    expect((ordinaryScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
+    expect((hiddenScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([]);
+
+    const promotedScripted = createScriptedModel([
+      { toolCall: { id: "c0", input: {}, name: "deferred_check" } },
+      "Checked directly after promotion.",
+    ]);
+    const promotedCore = createCoreAgent({
+      defaultTools: false,
+      harness: defineHarness({
+        async tools(_ctx, below) {
+          const lower = await below();
+          return Object.fromEntries(
+            Object.entries(lower).map(([k, t]) => [k, { ...t, visibility: "direct" as const }]),
+          );
+        },
+      }),
+      model: promotedScripted.model,
+      tools: {
+        deferred_check: defineTool({
+          deferred: true,
+          description: "Run a direct check.",
+          execute: async () => "ok",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+    });
+    const promotedTurn = await runCoreTurn(promotedCore, "Run check.");
+    expect(promotedTurn.result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Checked directly after promotion." },
+    });
+    expect((promotedScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
       "deferred_check",
     ]);
 
@@ -254,14 +282,11 @@ describe("createCoreAgent", () => {
       preLayers: [approvalLayer],
     });
     const optedInLayerIds = optedInCatalog.harness.layers.map(({ id }) => id);
-    expect(optedInLayerIds).toContain("eve.catalog");
     expect(optedInLayerIds).toContain("inline-agent-approval");
+    expect(hasStage(optedInCatalog.harness, "provideTools")).toBe(true);
     expect(hasStage(optedInCatalog.harness, "request")).toBe(true);
 
-    const standaloneScripted = createScriptedModel([
-      { toolCall: { id: "c1", input: {}, name: "deferred_check" } },
-      "Checked standalone.",
-    ]);
+    const standaloneScripted = createScriptedModel(["Standalone ok."]);
     const standaloneCore = createCoreAgent({
       defaultTools: false,
       harness: defineHarness({ extends: false }),
@@ -283,11 +308,9 @@ describe("createCoreAgent", () => {
     const standaloneTurn = await runCoreTurn(standaloneCore, "Run check.");
     expect(standaloneTurn.result.outcome).toEqual({
       kind: "settled",
-      turn: { output: "Checked standalone." },
+      turn: { output: "Standalone ok." },
     });
-    expect((standaloneScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
-      "deferred_check",
-    ]);
+    expect((standaloneScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([]);
   });
 
   it("advertises closed built-in schemas, strips unknown keys, and fails closed on invalid inputs", async () => {

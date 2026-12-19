@@ -24,6 +24,7 @@ import {
   evaluateStepValues,
   runRequestStage,
   stackOf,
+  stepCatalogFromTable,
   stepDraft,
   stepMessages,
   type HarnessLayer,
@@ -293,6 +294,7 @@ export async function announcedNext(
     const base = await stepMessages(draft, { call, project: (r) => [...r] });
     const pending: HarnessAnnouncementInput[] = [];
     const toolTable = await draft.tools();
+    const catalog = stepCatalogFromTable(toolTable, true);
     const tools = toPublicTools(toolTable);
     const baseRequest: HarnessRequest = { instructions: [], messages: [], tools };
     const shaped = await runRequestStage(
@@ -306,9 +308,9 @@ export async function announcedNext(
         model: { id: "test-model" },
         purpose: "turn",
         step: 0,
+        toolDirectory: catalog.directory,
       }),
       async () => baseRequest,
-      { toolTable },
     );
     const requestAnnouncements: Record<string, Announcement> = {};
     for (const entry of pending) {

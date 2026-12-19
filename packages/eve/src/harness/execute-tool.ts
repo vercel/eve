@@ -36,6 +36,7 @@ export interface HarnessToolDefinition {
   }) => void | Promise<void>;
   readonly prewarmKey?: string;
   readonly rootOnly?: boolean;
+  readonly source?: string;
   readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;
   readonly version?: string;
   readonly workflowId?: string;

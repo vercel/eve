@@ -27,13 +27,11 @@ export function withCallResults(input: {
 }): HarnessStepResult {
   const { calls, stepResult } = input;
   return {
+    ...stepResult,
     approvalRequests: calls.approvals,
+    continuations: calls.continuations,
     policyApprovals: calls.policyApprovals,
     promotedTasks: calls.promotedTasks,
-    content: stepResult.content,
-    continuations: calls.continuations,
-    finishReason: stepResult.finishReason,
-    providerMetadata: stepResult.providerMetadata,
     response: {
       ...stepResult.response,
       messages: appendMissingToolResultMessages({
@@ -42,33 +40,31 @@ export function withCallResults(input: {
       }),
     },
     signIns: calls.signIns,
-    text: stepResult.text,
-    toolCalls: stepResult.toolCalls,
     toolResults: [
       ...((stepResult.toolResults ?? []) as TypedToolResult<ToolSet>[]),
       ...calls.toolResults,
     ],
-    usage: stepResult.usage,
     workflow: calls.workflow,
   };
 }
 
-export function hasUnansweredToolCall(messages: readonly ModelMessage[]): boolean {
-  const callIds = new Set<string>();
-  const resultIds = new Set<string>();
-
-  for (const message of messages) {
-    if (!Array.isArray(message.content)) continue;
-    for (const part of message.content) {
-      if (typeof part !== "object" || part === null) continue;
-      if (part.type === "tool-call") callIds.add(part.toolCallId);
-      if (part.type === "tool-result") resultIds.add(part.toolCallId);
+function collectCallIds(
+  messages: readonly ModelMessage[],
+  type: "tool-call" | "tool-result",
+): Set<string> {
+  const ids = new Set<string>();
+  for (const m of messages) {
+    if (!Array.isArray(m.content)) continue;
+    for (const p of m.content) {
+      if (typeof p === "object" && p !== null && p.type === type) ids.add(p.toolCallId);
     }
   }
+  return ids;
+}
 
-  for (const callId of callIds) {
-    if (!resultIds.has(callId)) return true;
-  }
+export function hasUnansweredToolCall(messages: readonly ModelMessage[]): boolean {
+  const results = collectCallIds(messages, "tool-result");
+  for (const id of collectCallIds(messages, "tool-call")) if (!results.has(id)) return true;
   return false;
 }
 
@@ -106,21 +102,7 @@ export function appendMissingToolResultMessages(input: {
 }
 
 export function extractToolResultCallIds(messages: readonly ModelMessage[]): ReadonlySet<string> {
-  const callIds = new Set<string>();
-
-  for (const message of messages) {
-    if (!Array.isArray(message.content)) {
-      continue;
-    }
-
-    for (const part of message.content) {
-      if (typeof part === "object" && part !== null && part.type === "tool-result") {
-        callIds.add(part.toolCallId);
-      }
-    }
-  }
-
-  return callIds;
+  return collectCallIds(messages, "tool-result");
 }
 
 function isLocalOrWorkflowTool(definition: HarnessToolDefinition | undefined): boolean {

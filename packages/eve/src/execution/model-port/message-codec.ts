@@ -304,44 +304,39 @@ function fromAiSdkToolContentPart(raw: unknown): EvePart {
     return opaquePart(isObject(raw) ? raw : { value: raw });
   }
   const t = raw.type;
-  if (t === "text")
-    return typeof raw.text === "string" ? { text: raw.text, type: "text" } : opaquePart(raw);
-  if (t === "file") {
+  const file = (mediaType: string, source: EveFileSource, filename?: unknown): EvePart => ({
+    ...(typeof filename === "string" && { filename }),
+    mediaType,
+    source,
+    type: "file",
+  });
+  if (t === "text" && typeof raw.text === "string") return { text: raw.text, type: "text" };
+  if (t === "file" && typeof raw.mediaType === "string") {
     const source = extractFileSource(raw.data);
-    return source !== undefined && typeof raw.mediaType === "string"
-      ? {
-          ...(typeof raw.filename === "string" && { filename: raw.filename }),
-          mediaType: raw.mediaType,
-          source,
-          type: "file",
-        }
-      : opaquePart(raw);
+    if (source !== undefined) return file(raw.mediaType, source, raw.filename);
   }
-  if (t === "media" || t === "image-data" || t === "file-data") {
-    return typeof raw.data === "string" && typeof raw.mediaType === "string"
-      ? {
-          ...(t === "file-data" && typeof raw.filename === "string" && { filename: raw.filename }),
-          mediaType: raw.mediaType,
-          source: { data: raw.data, kind: "base64" },
-          type: "file",
-        }
-      : opaquePart(raw);
+  if (
+    (t === "media" || t === "image-data" || t === "file-data") &&
+    typeof raw.data === "string" &&
+    typeof raw.mediaType === "string"
+  ) {
+    return file(
+      raw.mediaType,
+      { data: raw.data, kind: "base64" },
+      t === "file-data" ? raw.filename : undefined,
+    );
   }
-  if (t === "image-url" || t === "file-url") {
-    return typeof raw.url === "string"
-      ? {
-          mediaType:
-            t === "image-url"
-              ? "image/*"
-              : typeof raw.mediaType === "string"
-                ? raw.mediaType
-                : "application/octet-stream",
-          source: isBlobRefUrl(raw.url)
-            ? { kind: "blob", ref: raw.url }
-            : { kind: "url", url: raw.url },
-          type: "file",
-        }
-      : opaquePart(raw);
+  if ((t === "image-url" || t === "file-url") && typeof raw.url === "string") {
+    const media =
+      t === "image-url"
+        ? "image/*"
+        : typeof raw.mediaType === "string"
+          ? raw.mediaType
+          : "application/octet-stream";
+    return file(
+      media,
+      isBlobRefUrl(raw.url) ? { kind: "blob", ref: raw.url } : { kind: "url", url: raw.url },
+    );
   }
   if (
     t === "image-file-reference" ||
@@ -350,13 +345,12 @@ function fromAiSdkToolContentPart(raw: unknown): EvePart {
     t === "file-id"
   ) {
     const references = readReferences(t.endsWith("-id") ? raw.fileId : raw.providerReference, true);
-    return references !== undefined
-      ? {
-          mediaType: t.startsWith("image-") ? "image/*" : "application/octet-stream",
-          source: { kind: "provider", references },
-          type: "file",
-        }
-      : opaquePart(raw);
+    if (references !== undefined) {
+      return file(t.startsWith("image-") ? "image/*" : "application/octet-stream", {
+        kind: "provider",
+        references,
+      });
+    }
   }
   return opaquePart(raw);
 }

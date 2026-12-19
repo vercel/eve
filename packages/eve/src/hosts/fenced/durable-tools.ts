@@ -37,6 +37,7 @@ import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
+import { EMPTY_TOOL_DIRECTORY, type ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import type { ToolSchemaSource } from "#tools/schema.js";
@@ -129,6 +130,7 @@ export interface CoreDurableToolContext {
   readonly callId: string;
   readonly signal: AbortSignal;
   readonly steeringSignal?: AbortSignal;
+  readonly toolDirectory: ToolDirectory;
   step<T extends JsonValue>(id: string, fn: () => Promise<T> | T): Promise<T>;
   sleep(ms: number): Promise<void>;
   ask(question: DurableToolQuestion): Promise<DurableToolAskOutcome>;
@@ -282,19 +284,24 @@ export function createBuiltinDurableDriver(
   const batching = options.batching;
   const maxJournalBytes = options.maxJournalBytes ?? DEFAULT_DURABLE_JOURNAL_MAX_BYTES;
 
+  const resolveCatalog = (runtime: StepRuntime, store: SessionStore) =>
+    runtime.ctx !== undefined && typeof store.session === "function"
+      ? stepCatalog(stepSourceOf(runtime, store))
+      : undefined;
+
   async function resolveDefinition(
     runtime: StepRuntime,
     store: SessionStore,
     toolName: string | undefined,
     input: unknown,
+    catalog?: import("#shared/step-catalog.js").StepCatalog,
   ): Promise<HarnessToolDefinition | undefined> {
     if (toolName === undefined) return undefined;
     if (registeredDefinitions !== undefined && Object.hasOwn(registeredDefinitions, toolName)) {
       return registeredDefinitions[toolName];
     }
-    return runtime.ctx === undefined || typeof store.session !== "function"
-      ? undefined
-      : (await stepCatalog(stepSourceOf(runtime, store))).resolve({ input, toolName })?.definition;
+    const resolved = catalog ?? (await resolveCatalog(runtime, store));
+    return resolved?.resolve({ input, toolName })?.definition;
   }
 
   const bodyOf = (name: string | undefined, def: HarnessToolDefinition | undefined) => {
@@ -396,7 +403,14 @@ export function createBuiltinDurableDriver(
       };
       const finishError = (error: unknown) => finish(errorText(toErrorMessage(error)));
 
-      const definition = await resolveDefinition(runtime, store, state.toolName, state.input);
+      const activeCatalog = await resolveCatalog(runtime, store);
+      const definition = await resolveDefinition(
+        runtime,
+        store,
+        state.toolName,
+        state.input,
+        activeCatalog,
+      );
       const body = bodyOf(state.toolName, definition);
       if (body === undefined)
         return await finish(errorText(`Unknown durable tool "${state.toolName}".`));
@@ -544,6 +558,7 @@ export function createBuiltinDurableDriver(
         ...(runtime.config.steeringSignal !== undefined && {
           steeringSignal: runtime.config.steeringSignal,
         }),
+        toolDirectory: activeCatalog?.directory ?? EMPTY_TOOL_DIRECTORY,
         async sleep(ms: number) {
           guardOverlap("sleep");
           if (!Number.isFinite(ms)) {

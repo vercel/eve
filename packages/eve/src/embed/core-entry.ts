@@ -74,10 +74,19 @@ export { defaultRecoveryHarness } from "#execution/model-port/default-policies.j
 export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
   defineHarness,
+  EMPTY_TOOL_DIRECTORY,
   type Harness,
   type HarnessAnnouncement,
   type HarnessContext,
   type HarnessModelPromptCache,
   type HarnessOn,
+  type HarnessRequestContext,
+  type HarnessTool,
+  type HarnessToolsContext,
+  type ToolDirectory,
+  type ToolDirectoryEntry,
+  type ToolDirectoryFilter,
+  type ToolDirectoryNamespace,
+  type ToolVisibility,
 } from "#shared/harness-definition.js";
 export type { ToolContext, ToolDefinition } from "#tools/definition.js";

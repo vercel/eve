@@ -192,7 +192,7 @@ describe("defineHarness stages end-to-end", () => {
             .filter(([name]) => name !== "blocked_tool")
             .map(([name, tool]) => [
               name,
-              name === "deferred_tool" ? { ...tool, deferred: true } : tool,
+              name === "deferred_tool" ? { ...tool, visibility: "hidden" as const } : tool,
             ]),
         );
       },

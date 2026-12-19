@@ -48,7 +48,11 @@ describe("prepareModelTools selected tools", () => {
       catalog,
       profile,
       selectedTools: {
-        primary: { ...primary, deferred: false, description: primary.description },
+        primary: {
+          ...primary,
+          description: primary.description,
+          visibility: "direct",
+        },
       },
     });
 
@@ -64,7 +68,11 @@ describe("prepareModelTools selected tools", () => {
       catalog,
       profile,
       selectedTools: {
-        primary: { ...primary, deferred: false, description: "Call-layer description." },
+        primary: {
+          ...primary,
+          description: "Call-layer description.",
+          visibility: "direct",
+        },
       },
     });
 
