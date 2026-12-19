@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";

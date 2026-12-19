@@ -23,7 +23,7 @@ import type {
 import { toErrorMessage } from "#shared/errors.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
+import type { PromotedTaskCall } from "#harness/types.js";
 
 export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 

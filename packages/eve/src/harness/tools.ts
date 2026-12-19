@@ -1,7 +1,8 @@
+import { coreHost } from "#context/core-host.js";
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import type { ToolSet } from "ai";
 
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
@@ -17,7 +18,6 @@ import { createLogger } from "#context/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { JsonObject } from "#shared/json.js";
-import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tools");
@@ -95,17 +95,18 @@ async function normalizeToolExecuteOutput(
   options: ToolExecuteOptions,
 ): Promise<unknown> {
   if (isAuthorizationSignal(output)) return output;
-  if (isTaskPromotion(output)) {
+  const promotion = coreHost().inspectTaskPromotion?.(output);
+  if (promotion !== undefined) {
     try {
       const handoff = normalizeToolJsonOutput({
         boundary: "execute",
-        output: output.handoff,
+        output: promotion.handoff,
         toolCallId: options.toolCallId,
         toolName,
       }) as JsonObject;
-      return { ...output, handoff };
+      return { ...(output as Record<string, unknown>), handoff };
     } catch (error) {
-      await Promise.resolve(readTaskPromotionCancel(output)?.()).catch(() => {});
+      await Promise.resolve(promotion.onCancel?.()).catch(() => {});
       throw error;
     }
   }

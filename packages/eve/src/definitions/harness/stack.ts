@@ -14,7 +14,7 @@ import {
 } from "#context/keys.js";
 import { announce, placeAnchored } from "#definitions/messages.js";
 import type { CatalogChannel, CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import type { Announcement } from "#harness/announcements.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";

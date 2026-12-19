@@ -9,7 +9,12 @@ import {
   defineBuiltinDurableTool,
   type BuiltinDurableContext,
 } from "#hosts/fenced/durable-tools.js";
-import { createTask, readTaskTable, writeTaskTable } from "#execution/core/background-tasks.js";
+import {
+  createTask,
+  defaultBackgroundTasksPort,
+  readTaskTable,
+  writeTaskTable,
+} from "#execution/core/background-tasks.js";
 import {
   createInitialSessionRecord,
   parseSessionRecord,
@@ -352,6 +357,7 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
+      hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
       sessionId,
       storage: store,
     });
@@ -376,7 +382,7 @@ describe("createCoreSession coherence", () => {
     expect(reasons).toEqual(["input", "call", "tasks"]);
   });
 
-  it("delivers background task results into model context on an embedded session without HostPorts.backgroundTasks", async () => {
+  it("delivers background task results into model context when HostPorts.backgroundTasks is supplied", async () => {
     const store = memory();
     const sessionId = "core-session-task-result";
     const created = createTask(readTaskTable(undefined), {
@@ -402,6 +408,7 @@ describe("createCoreSession coherence", () => {
         model: scripted.model,
         modelContextWindowTokens: 128_000,
       },
+      hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
       sessionId,
       storage: store,
     });
@@ -455,6 +462,7 @@ describe("createCoreSession coherence", () => {
         model: scripted.model,
         modelContextWindowTokens: 128_000,
       },
+      hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
       sessionId,
       storage: store,
     });
