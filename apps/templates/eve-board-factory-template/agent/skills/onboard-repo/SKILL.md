@@ -19,6 +19,10 @@ it, so work that out first, and say it in the pull request and in the thread.
    - `app: null`: it couldn't be told. Go on, and say you couldn't confirm the app is on it.
 2. **Pick its board channel:** `channel("<name>")`, a channel of its own under this factory's.
    `<name>` is the repo's name as a channel takes it: lowercase letters, digits, `-` and `_`.
+   If asked for issue-only intake, add `{ repo: "<owner>/<repo>", channel: channel("<name>") }`
+   to `issueRepos` instead of editing the two maps below. Skip to step 5. Leave autofix and
+   Slack publishing off unless explicitly requested after the team has secured CI and previews.
+   This mode imports new issues, not PRs. Use a Slack channel ID, not a name, if enabled.
 3. **Pick where it shows in Slack.** A board channel shows in Slack only through a Slack channel
    that mirrors it, and a Slack channel mirrors one board channel.
    - They named a Slack channel: use it.

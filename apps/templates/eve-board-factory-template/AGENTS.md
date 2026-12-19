@@ -48,9 +48,10 @@ pnpm build
   tails `project-<name>/`, so the agent hears every message in its own channel and under it. It hands each wake-up to
   eve's own channel (`agent/channels/eve.ts`, at `/eve/v1`), opening the session with the
   thread's ID as its `operationId` and delivering under the event's cursor as the
-  `idempotencyKey`: eve keeps one session per thread and drops a repeat, so there's no store of
-  sessions here. A wake-up names only its thread; what the agent may reach on GitHub comes from
-  the board's config (`agent/lib/credentials.ts`).
+  `idempotencyKey`: eve drops repeat deliveries. Ordinary threads have one session. For
+  `issueRepos` the public report and private discussion have separate sessions and read-only
+  sandbox credentials. Only `publish_change` can publish reviewed bytes for these repos. Keep
+  authorization tied to the current delivery and exclude issue repos from ordinary tokens.
 - **The agent is this deployment, writing as itself** through the factory's own handle
   (`agent/tools/vb.ts`), so `vb typing` and reads reach Slack through the board's sync. That handle
   is held to the factory's own channels (`AGENT_CAN` in `agent/lib/vb-tool.ts`: read, post, react,
