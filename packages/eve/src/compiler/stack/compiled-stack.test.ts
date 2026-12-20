@@ -45,7 +45,10 @@ describe("buildAgentStack", () => {
       }),
     ).toEqual([
       "eve.model.parent",
-      "eve.catalog",
+      "harness:eve.directory:0",
+      "harness:eve.capabilities:1",
+      "harness:eve.capabilities:0",
+      "eve.tools.runtime",
       "eve.builtins",
       "eve.approvals",
       "eve.workspace",
@@ -129,8 +132,11 @@ describe("buildAgentStack", () => {
       stack: ReturnType<typeof buildAgentStack>,
       session: { readonly rootSessionId?: string } = {},
     ) => {
+      const container = new ContextContainer();
+      container.set(SessionIdKey, "compiled-stack-test");
+      enterSessionProjection(container, undefined);
       const draft = harnessStepDraft(stack, {
-        container: new ContextContainer(),
+        container,
         mode: "evaluate",
         where: {
           history: [],
@@ -141,10 +147,10 @@ describe("buildAgentStack", () => {
           },
         },
       });
-      return {
+      return await contextStorage.run(container, async () => ({
         announcements: await draft.announcements(),
         catalog: stepCatalogFromTable(await draft.tools(), session.rootSessionId !== undefined),
-      };
+      }));
     };
 
     const defaultStack = buildFor(stackOf([{ harness: defaultEveHarness, label: "eve" }]));

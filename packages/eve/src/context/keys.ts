@@ -36,6 +36,7 @@ import type { SandboxAccess, SandboxSessionEndReason } from "#shared/sandbox-ses
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 
 export type {
   SessionAuthContext,
@@ -114,13 +115,6 @@ export interface HistoryState {
   readonly messages?: Readonly<Record<string, string>>;
 }
 export const HistoryStateKey = new ContextKey<HistoryState>("eve.historyState");
-export interface OfferedCatalogTools {
-  readonly connections: boolean;
-  readonly searchableSkills: boolean;
-  readonly skills: boolean;
-  readonly subscriptions: boolean;
-  readonly tools: boolean;
-}
 export const ChannelInstrumentationKey = new ContextKey<ChannelInstrumentationProjection>(
   "eve.channelInstrumentation",
 );
@@ -181,6 +175,9 @@ export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, str
 export const PendingDataPublicationsKey = new ContextKey<
   { readonly data: DataEmittedData; readonly scope?: Scope }[]
 >("eve.pendingDataPublications");
+export const PendingSkillLoadKey = new ContextKey<Map<string, SkillLoadProvenance>>(
+  "eve.skillLoad",
+);
 
 export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
 export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");

@@ -309,6 +309,7 @@ export function coreToolDefinition(
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
   for (const k of [
+    "agentApprovalIncluded",
     "approval",
     "availableInSubagents",
     "deferred",
@@ -316,7 +317,8 @@ export function coreToolDefinition(
     "label",
     "toModelOutput",
   ] as const) {
-    if (def[k] !== undefined) (out as Record<PropertyKey, unknown>)[k] = def[k];
+    const v = (def as Record<string, unknown>)[k];
+    if (v !== undefined) (out as Record<PropertyKey, unknown>)[k] = v;
   }
   if (outputSchema !== undefined) out.outputSchema = outputSchema;
   const get = (k: symbol) => Reflect.get(def, k);

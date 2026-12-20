@@ -5,7 +5,7 @@ import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { ContextContainer } from "#context/container.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import {
   catalogBundle,
   catalogContext,
@@ -22,7 +22,8 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { writeDefinitionsState } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
-import { evaluateStepValues } from "#definitions/harness/stack.js";
+import { harnessContext } from "#definitions/harness/context.js";
+import { evaluateStepValues, runCallStage } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
@@ -94,7 +95,7 @@ describe("buildStepCatalog", () => {
     });
 
     it("gives an agent with only listed skills eve__skill alone, which never mentions search", async () => {
-      const { catalog } = await catalogContext({ skills: [{ name: "house-rules" }] });
+      const { catalog, run } = await catalogContext({ skills: [{ name: "house-rules" }] });
 
       expect(names(catalog.advertised)).toEqual([SKILL_TOOL_NAME]);
       expect(shape(catalog, SKILL_TOOL_NAME)).toEqual({
@@ -105,9 +106,13 @@ describe("buildStepCatalog", () => {
       expect(await validateSkill(catalog, { name: "house-rules" })).toEqual({
         value: { name: "house-rules" },
       });
-      const unknown = JSON.stringify(await validateSkill(catalog, { name: "house_rules" }));
-      expect(unknown).toContain('No skill named \\"house_rules\\"');
-      expect(unknown).not.toContain(SEARCH_TOOL_NAME);
+      const skillExec = catalog.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        run(async () => await skillExec({ name: "house_rules" }, { messages: [], toolCallId: "" })),
+      ).rejects.toThrow(/No skill named "house_rules"/);
+      await expect(
+        run(async () => await skillExec({ name: "house_rules" }, { messages: [], toolCallId: "" })),
+      ).rejects.not.toThrow(SEARCH_TOOL_NAME);
     });
 
     it("gives an agent with deferred skills search and eve__skill, which mentions search", async () => {
@@ -184,6 +189,7 @@ describe("buildStepCatalog", () => {
     it("gives an agent no catalog tools for dynamic resolvers that returned nothing they reach", async () => {
       const bundle = catalogBundle({ dynamicSubagents: ["helper"] });
       const ctx = new ContextContainer();
+      enterSessionProjection(ctx, undefined);
       ctx.set(
         SessionAgentKey,
         fromCompiledBundle({
@@ -215,19 +221,41 @@ describe("buildStepCatalog", () => {
         tools: [inlineTool("refund_invoice", { deferred: true })],
       });
       enterSessionProjection(ctx, undefined);
+      const activeHarness = withCompiledStaticTools(
+        await sessionHarness(ctx),
+        toolMap(inlineTool("refund_invoice", { deferred: true })),
+      );
       await evaluateStepValues(
         {
-          config: {
-            harness: withCompiledStaticTools(
-              await sessionHarness(ctx),
-              toolMap(inlineTool("refund_invoice", { deferred: true })),
-            ),
-          },
+          config: { harness: activeHarness },
           ctx,
           finalReplyOnly: false,
           session: {},
         },
         { conversation: [] },
+      );
+      const advertisedTools = Object.fromEntries(
+        [...reachingEverything.advertised].map(([name, def]) => [
+          name,
+          { description: def.description, name, visibility: "direct" as const },
+        ]),
+      );
+      await contextStorage.run(ctx, () =>
+        runCallStage(
+          activeHarness,
+          {
+            ...harnessContext(ctx, { history: [], instructions: [], tools: advertisedTools }),
+            compact: async () => false,
+            hasEmittedOutput: false,
+            model: { id: "test-model" },
+            purpose: "turn",
+            request: { instructions: [], messages: [], tools: advertisedTools },
+            rewriteHistory: async () => false,
+            sessionId: "catalog-session",
+            turnId: "turn-1",
+          },
+          async () => undefined,
+        ),
       );
       ctx.set(SessionAgentKey, fromCompiledBundle(catalogBundle({})));
       ctx.delete(ConnectionRegistryKey);
@@ -345,8 +373,9 @@ describe("buildStepCatalog", () => {
     const refundInvoice = inlineTool("refund_invoice", { deferred: true });
     const add = inlineTool("add");
     let catalog!: StepCatalog;
+    let run!: <T>(fn: () => T) => T;
     beforeAll(async () => {
-      ({ catalog } = await catalogContext({
+      ({ catalog, run } = await catalogContext({
         skills: [{ name: "pdf-forms", deferred: true, markdown: "# PDF forms" }],
         tools: [add, refundInvoice, subagentTool("billing_specialist", { deferred: true })],
       }));
@@ -368,15 +397,17 @@ describe("buildStepCatalog", () => {
       ).toEqual({ input: {}, toolName: "billing_specialist" });
     });
 
-    it("resolves an eve__skill call to the skill loader, which returns the skill's markdown", async () => {
+    it("resolves an eve__skill call directly to eve__skill, which returns the skill's markdown", async () => {
       const resolved = catalog.resolve({ input: { name: "pdf-forms" }, toolName: SKILL_TOOL_NAME });
 
-      expect(resolved?.call).toEqual({ input: { name: "pdf-forms" }, toolName: "eve:load-skill" });
+      expect(resolved?.call).toEqual({ input: { name: "pdf-forms" }, toolName: SKILL_TOOL_NAME });
       const label = labelCallbacks(resolved?.definition.label);
       expect(label?.start?.(resolved?.call.input)).toBe("Load skill pdf-forms");
       expect(label?.complete?.(resolved?.call.input, "# PDF forms")).toBe("Loaded skill pdf-forms");
       expect(
-        await resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "" }),
+        await run(() =>
+          resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "" }),
+        ),
       ).toBe("# PDF forms");
     });
 
@@ -386,16 +417,14 @@ describe("buildStepCatalog", () => {
       expect(
         catalog.resolve({ input: { input: { a: 1 }, name: "add" }, toolName: CALL_TOOL_NAME }),
       ).toEqual({ call: { input: { a: 1 }, toolName: "add" }, definition: add });
-      expect(
-        catalog.resolve({ input: { name: "refund_invoice" }, toolName: SKILL_TOOL_NAME }),
-      ).toBeUndefined();
     });
   });
 
   describe("eve__tool and eve__skill validation", () => {
     let catalog!: StepCatalog;
+    let run!: <T>(fn: () => T) => T;
     beforeAll(async () => {
-      ({ catalog } = await catalogContext({
+      ({ catalog, run } = await catalogContext({
         connections: [fakeConnection({ name: "linear", tools: [] })],
         skills: [
           { name: "release_notes", deferred: true },
@@ -505,9 +534,10 @@ describe("buildStepCatalog", () => {
         '"add" is a tool in your tool list, not a skill; call it directly.',
       ],
     ])("eve__skill rejects %s", async (_case, name, message) => {
-      expect(await validateSkill(catalog, { name })).toEqual({
-        issues: [{ message, path: ["name"] }],
-      });
+      const skillExec = catalog.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        run(async () => await skillExec({ name }, { messages: [], toolCallId: "" })),
+      ).rejects.toThrow(message);
     });
 
     it.each([
@@ -521,11 +551,6 @@ describe("buildStepCatalog", () => {
         { input: {}, name: "eve__subscription_stop" },
         '"eve__subscription_stop" is in your tool list; call it directly.',
       ],
-      [
-        SKILL_TOOL_NAME,
-        { name: "eve__subscribe" },
-        '"eve__subscribe" is a tool in your tool list, not a skill; call it directly.',
-      ],
     ])("rejects a subscription tool listed on the agent via %s", async (tool, input, message) => {
       const { catalog: subscribed } = await catalogContext({
         channels: [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }],
@@ -537,15 +562,33 @@ describe("buildStepCatalog", () => {
       });
     });
 
+    it("rejects a subscription tool listed on the agent via eve__skill", async () => {
+      const { catalog: subscribed, run: runSub } = await catalogContext({
+        channels: [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }],
+        skills: [{ deferred: true, name: "release_notes" }],
+        tools: [inlineTool("refund_invoice", { deferred: true })],
+      });
+      const skillExec = subscribed.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        runSub(
+          async () => await skillExec({ name: "eve__subscribe" }, { messages: [], toolCallId: "" }),
+        ),
+      ).rejects.toThrow(
+        '"eve__subscribe" is a tool in your tool list, not a skill; call it directly.',
+      );
+    });
+
     it("doesn't point eve__skill at eve__search when search can't find skills", async () => {
-      const { catalog: toolSearch } = await catalogContext({
+      const { catalog: toolSearch, run: runToolSearch } = await catalogContext({
         skills: [{ name: "house-rules" }],
         tools: [inlineTool("refund_invoice", { deferred: true })],
       });
-
-      expect(await validateSkill(toolSearch, { name: "weather" })).toEqual({
-        issues: [{ message: 'No skill named "weather".', path: ["name"] }],
-      });
+      const skillExec = toolSearch.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        runToolSearch(
+          async () => await skillExec({ name: "weather" }, { messages: [], toolCallId: "" }),
+        ),
+      ).rejects.toThrow(/^No skill named "weather"\.$/);
     });
 
     it("calls the tool and loads the skill that share a name, since tools and skills have separate names", async () => {
@@ -555,6 +598,14 @@ describe("buildStepCatalog", () => {
       expect(await validateSkill(catalog, { name: "refund_invoice" })).toEqual({
         value: { name: "refund_invoice" },
       });
+      expect(
+        await run(() =>
+          catalog.advertised.get(SKILL_TOOL_NAME)!.execute!(
+            { name: "refund_invoice" },
+            { messages: [], toolCallId: "" },
+          ),
+        ),
+      ).toBe("# refund_invoice");
     });
 
     it("reports invalid input as the entry's own issues under input, with its signature", async () => {
