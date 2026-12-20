@@ -20,7 +20,7 @@ import type { SessionStore, StepRuntime } from "#execution/core/step-session.js"
 import { anchorToTurn, createUserMessage } from "#harness/messages.js";
 import {
   missingStructuredOutputNotice,
-  structuredOutputHarness,
+  createStructuredOutputHarness,
 } from "#execution/core/structured-output-harness.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { eventsOf } from "#harness/publication.js";
@@ -625,7 +625,7 @@ describe("runNextStage actions", () => {
     const harness = defineHarness({
       next: (ctx, below) =>
         ctx.reason === "input" ? { call: [{ input: {}, tool: "privileged_op" }] } : below(),
-      tools: (_ctx, below) => {
+      selectTools: (_ctx, below) => {
         evaluations.push(callerAllowed);
         return callerAllowed ? below() : {};
       },
@@ -685,7 +685,7 @@ describe("runNextStage actions", () => {
           expect("instructions" in ctx).toBe(false);
           return below();
         },
-        tools: async (_ctx, below) => {
+        selectTools: async (_ctx, below) => {
           toolsStageRuns += 1;
           return await below();
         },
@@ -783,12 +783,11 @@ describe("runNextStage actions", () => {
     let seenToolsInDraft: readonly string[] = [];
     const setup = setupHarnessTurn(
       defineHarness({
-        extends: false,
         next: (ctx, below) => {
           seenTurnSchema = ctx.turn?.outputSchema;
           return below();
         },
-        tools: async (_ctx, below) => {
+        selectTools: async (_ctx, below) => {
           const lower = await below();
           seenToolsInDraft = Object.keys(lower);
           return lower;
@@ -894,7 +893,7 @@ describe("runNextStage actions", () => {
       required: ["answer"],
       type: "object",
     };
-    const setup = setupHarnessTurn(structuredOutputHarness(schema));
+    const setup = setupHarnessTurn(createStructuredOutputHarness(schema));
     const current = setup.store.session();
     const seeded = withPublished(current, [
       {
@@ -976,7 +975,7 @@ describe("runNextStage actions", () => {
         }
         return below();
       },
-      provideTools: {
+      tools: {
         hidden_probe: defineTool({
           deferred: true,
           description: "Hidden probe.",
@@ -1006,7 +1005,7 @@ describe("runNextStage actions", () => {
       defineHarness({
         next: (ctx, below) =>
           ctx.reason === "input" ? { call: [{ input: {}, tool: "removed_tool" }] } : below(),
-        provideTools: {
+        tools: {
           removed_tool: defineTool({
             deferred: true,
             description: "Removed tool.",
@@ -1014,7 +1013,7 @@ describe("runNextStage actions", () => {
             inputSchema: z.object({}),
           }),
         },
-        tools: async (_ctx, below) => {
+        selectTools: async (_ctx, below) => {
           const { removed_tool: _removed, ...rest } = await below();
           return rest;
         },

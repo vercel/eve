@@ -221,6 +221,7 @@ function createInitialDelivery(
         attachInputText(
           {
             message: input.input.message,
+            ...(input.input.metadata !== undefined && { metadata: input.input.metadata }),
             context: input.input.context,
             history: input.input.history,
             outputSchema: input.input.outputSchema,

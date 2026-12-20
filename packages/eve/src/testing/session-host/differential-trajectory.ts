@@ -386,7 +386,8 @@ export async function runOnFencedHost(
     const streamViolations = await checkStoredLines(storage, session.sessionId);
     return summarizeEvents(events, toolRuns, streamViolations);
   } finally {
-    session.close();
+    await session.close();
+    await storage.close?.();
     if (sqliteDir !== undefined) {
       rmSync(sqliteDir, { force: true, recursive: true });
     }

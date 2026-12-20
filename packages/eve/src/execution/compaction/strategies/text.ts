@@ -2,16 +2,17 @@ import type { ModelMessage } from "ai";
 
 import { createLogger } from "#context/logging.js";
 import { ContentFilteredModelResponseError } from "#execution/model-port/call/errors.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
+import { DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
-  type CompactionContext,
-  DEFAULT_COMPACTION_THRESHOLD,
-  estimateRatioOf,
-  summaryRatioOf,
-  isRecompacting,
-} from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+  defineHarness,
+  type Harness,
+  type HarnessCompactContext,
+  type HarnessCompactionStrategy,
+} from "#shared/harness-definition.js";
 
 import {
   assertThreshold,
@@ -46,67 +47,49 @@ function thresholdClearingTrigger(threshold: number): number {
   return Math.max(1, threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS);
 }
 
-/** What `textCompaction()` can change. */
 export interface TextCompactionOptions {
-  /** The model that writes the summary, when it isn't the turn's model. */
   readonly model?: PublicAgentStaticModelDefinition;
-  /** Added to eve's checkpoint prompt, such as what the summary must keep word for word. */
   readonly instructions?: string;
-  /** The fraction of the context window at which it compacts. Defaults to 0.9. */
   readonly threshold?: number;
-  /**
-   * Where the summary goes. `"top"`, the default, puts it before the messages eve keeps. `"bottom"`
-   * puts it after them, next to the turn the model answers.
-   */
   readonly placement?: CheckpointPlacement;
 }
 
-/**
- * eve's text compaction, which writes a summary any model can read: it caps oversized tool results in older history, and
- * summarizes the older history if capping doesn't fit.
- *
- * ```ts
- * experimental: {
- *   compaction: textCompaction({
- *     model: "openai/gpt-5-mini",
- *     instructions: "Keep every ticket ID exactly as written.",
- *   }),
- * },
- * ```
- */
-export function textCompaction(
+export function textCompactionStrategy(
   options: TextCompactionOptions = {},
-): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
-  const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
-  assertThreshold(fraction);
+): HarnessCompactionStrategy {
+  if (options.threshold !== undefined) assertThreshold(options.threshold);
   const placement = options.placement ?? "top";
   if (placement !== "top" && placement !== "bottom") {
     throw new Error(`"placement" must be "top" or "bottom", not ${JSON.stringify(placement)}.`);
   }
 
   const compactWithin = async (
-    ctx: CompactionContext,
+    ctx: HarnessCompactContext,
     budget: CompactionBudget,
     nextStepRoom: "optional" | "required",
-  ): Promise<readonly StoredHistoryMessage[] | undefined> => {
+  ): Promise<readonly EveModelMessage[] | undefined> => {
     if (belowThreshold(ctx, budget.threshold, COMPACTION_PROMPT_OVERHEAD_TOKENS)) return undefined;
-    const { history } = ctx;
-    const ratio = estimateRatioOf(ctx);
-    const own = (messages: readonly StoredHistoryMessage[]) => ctx.estimate(messages) / ratio;
+    const history = toAiSdkMessages(ctx.history);
+    const ratio = ctx.tuning?.estimateRatio ?? 1;
+    const summaryRatio = ctx.tuning?.summaryRatio ?? ratio;
+    const own = (messages: readonly ModelMessage[]) =>
+      ctx.estimate(fromAiSdkMessages(messages)) / ratio;
     const fitted = historyBudget(budget, {
       estimateRatio: ratio,
       fixedTokens: ctx.fixedTokens / ratio,
-      summaryRatio: summaryRatioOf(ctx),
+      summaryRatio,
     });
     const reactive = ctx.overflow && !ctx.requested;
     const forced = ctx.requested || ctx.overflow;
     const { messages } = await compactMessages(
-      history as ModelMessage[],
+      history,
       {
-        estimate: (messages) => own(messages as StoredHistoryMessage[]),
+        estimate: (messages) => own(messages),
         placement,
         lastStage:
-          isRecompacting(ctx) && !ctx.requested ? stageOfPreviousResult(history) : undefined,
+          ctx.tuning?.recompacting === true && !ctx.requested
+            ? stageOfPreviousResult(history)
+            : undefined,
         ...(!forced && { nextStepRoom }),
         recentWindowSize: RECENT_WINDOW_SIZE,
         target: reactive
@@ -116,12 +99,12 @@ export function textCompaction(
       },
       async (prompt) => {
         const { finishReason, text } = await ctx.call({
-          messages: prompt.messages as StoredHistoryMessage[],
-          model: options.model,
-          system:
+          instructions:
             options.instructions === undefined
               ? prompt.system
               : `${prompt.system}\n\n${options.instructions}`,
+          messages: fromAiSdkMessages(prompt.messages),
+          ...(options.model !== undefined && { model: options.model }),
         });
         if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
@@ -136,10 +119,12 @@ export function textCompaction(
           )
         : undefined,
     );
-    return messages as StoredHistoryMessage[];
+    return fromAiSdkMessages(messages);
   };
 
   return async (ctx) => {
+    const fraction = options.threshold ?? ctx.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
+    assertThreshold(fraction);
     const window = ctx.model.contextWindowTokens;
     const own = budgetAt(window, fraction);
     const scope = { sessionId: ctx.session.id };
@@ -177,10 +162,12 @@ export function textCompaction(
   };
 }
 
-function stageOfPreviousResult(
-  history: readonly StoredHistoryMessage[],
-): CompactionStage | undefined {
-  const { conversation, previousCheckpoint } = extractPreviousCheckpoint(history as ModelMessage[]);
+export function textCompaction(options: TextCompactionOptions = {}): Harness {
+  return defineHarness({ compact: textCompactionStrategy(options) });
+}
+
+function stageOfPreviousResult(history: readonly ModelMessage[]): CompactionStage | undefined {
+  const { conversation, previousCheckpoint } = extractPreviousCheckpoint(history);
   if (previousCheckpoint === undefined) return undefined;
   return conversation.some((message) => message.role === "tool") ? "tail" : "text-tail";
 }

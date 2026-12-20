@@ -17,8 +17,10 @@ export const sessionProvider = {
   key: SessionKey,
   create(ctx: ContextReader, session: Pick<HarnessSession, "state">) {
     ctx.require(AuthKey);
-    const emission = turnPosition(projectionFor(ctx, session.state));
+    const proj = projectionFor(ctx, session.state);
+    const emission = turnPosition(proj);
     const turnId = activeTurnId(emission);
+    const metadata = proj.view.turns[turnId]?.metadata;
 
     return {
       value: Object.freeze({
@@ -26,7 +28,11 @@ export const sessionProvider = {
         parent: ctx.get(ParentSessionKey),
         predecessor: ctx.get(SessionPredecessorKey),
         sessionId: ctx.require(SessionIdKey),
-        turn: { id: turnId, sequence: emission.sequence },
+        turn: {
+          id: turnId,
+          sequence: emission.sequence,
+          ...(metadata !== undefined && { metadata }),
+        },
       }),
     };
   },

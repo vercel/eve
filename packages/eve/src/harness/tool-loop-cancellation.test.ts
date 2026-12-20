@@ -77,7 +77,6 @@ describe("tool loop cancellation (real AI SDK)", () => {
     const { events, result } = await runProbe({
       abortSignal: abort.signal,
       harness: defineHarness({
-        extends: false,
         use: [defaultRecoveryHarness],
         call: async (_ctx, below) => {
           attempts++;

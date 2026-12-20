@@ -44,6 +44,7 @@ export interface ModelSettledData {
   /** The provider's finish reason, as an open string: `stop`, `tool-calls`, `length`, …. */
   readonly finishReason?: string;
   readonly generationId?: string;
+  readonly providerMetadata?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly responseModelId?: string;
   readonly error?: ErrorInfo;
 }
@@ -82,6 +83,7 @@ export const modelSchemas = {
         finishReason: z.string().optional(),
         generationId: z.string().optional(),
         outcome: known<ModelOutcome>(),
+        providerMetadata: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
         responseModelId: z.string().optional(),
         runId: id,
       }),

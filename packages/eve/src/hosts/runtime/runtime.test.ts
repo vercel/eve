@@ -1,3 +1,4 @@
+import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -140,8 +141,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
         {
           toolCall: {
             id: "sub-1",
-            input: { prompt: "Check order ORD-42", target: "fraud_check" },
-            name: "agent",
+            input: { prompt: "Check order ORD-42" },
+            name: "fraud_check",
           },
         },
         {
@@ -176,6 +177,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       modelContextWindowTokens: 128_000,
       subagents: { fraud_check: fraudCheck },
       tools: {
+        ask_question: DEFAULT_ASK_QUESTION,
+        sleep: DEFAULT_SLEEP,
         refund_order: defineTool({
           approval: () => "user-approval",
           description: "Refund an order.",
@@ -452,7 +455,7 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
         },
         instructions: "Delegate or sleep.",
         model: createScriptedModel([
-          { toolCall: { id: "c-sub", input: { prompt: "Hi", target: "helper" }, name: "agent" } },
+          { toolCall: { id: "c-sub", input: { prompt: "Hi" }, name: "helper" } },
           "Done.",
         ]).model,
         modelContextWindowTokens: 128_000,
@@ -469,7 +472,7 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
 
     const parked = await (await runtime.session("s-builtin-approval").send("Run helper")).result();
     expect(parked.status).toBe("awaiting-input");
-    expect(gatedTools).toEqual(["agent"]);
+    expect(gatedTools).toEqual(["helper"]);
     await runtime.close();
   });
 
@@ -753,9 +756,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
                 input: {
                   ...(mode === "background" && { background: true }),
                   prompt: "Run child tool",
-                  target: "helper",
                 },
-                name: "agent",
+                name: "helper",
               },
             },
             "Parent finished.",
@@ -1056,6 +1058,7 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
         ]).model,
         modelContextWindowTokens: 128_000,
         tools: {
+          ask_question: DEFAULT_ASK_QUESTION,
           sensitive_tool: defineTool({
             description: "Records current caller identity.",
             execute: async (_in, ctx) => {
@@ -1118,8 +1121,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "Say hello", target: "helper" },
-          name: "agent",
+          input: { prompt: "Say hello" },
+          name: "helper",
         },
       },
       "Parent got helper reply.",
@@ -1194,15 +1197,15 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       {
         toolCall: {
           id: "c-bad-delegate",
-          input: { prompt: "Leak secret", target: "private_helper" },
-          name: "agent",
+          input: { prompt: "Leak secret" },
+          name: "private_helper",
         },
       },
       {
         toolCall: {
           id: "c-good-delegate",
-          input: { prompt: "Say hi", target: "public_helper" },
-          name: "agent",
+          input: { prompt: "Say hi" },
+          name: "public_helper",
         },
       },
       "All done",
@@ -1233,9 +1236,9 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
       expect(result.status).toBe("completed");
       expect(privateModel.calls).toHaveLength(0);
       expect(publicModel.calls).toHaveLength(1);
-      const agentTool = rootModel.calls[0]?.tools?.find((t) => t.name === "agent");
-      expect(JSON.stringify(agentTool)).toContain("public_helper");
-      expect(JSON.stringify(agentTool)).not.toContain("private_helper");
+      const offeredToolNames = (rootModel.calls[0]?.tools ?? []).map((t) => t.name);
+      expect(offeredToolNames).toContain("public_helper");
+      expect(offeredToolNames).not.toContain("private_helper");
     } finally {
       await rt.close();
     }
@@ -1258,7 +1261,7 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
     });
     try {
       await (await rtRootDisabled.session("sess-root-tool-false").send("hi")).result();
-      expect(noAgentToolModel.calls[0]?.tools?.some((t) => t.name === "agent")).toBe(false);
+      expect((noAgentToolModel.calls[0]?.tools ?? []).some((t) => t.name === "agent")).toBe(false);
     } finally {
       await rtRootDisabled.close();
     }
@@ -1316,8 +1319,8 @@ describe("eve/experimental/runtime (browser-safe core)", () => {
           {
             toolCall: {
               id: "c-sub",
-              input: { prompt: "check auth", target: "worker" },
-              name: "agent",
+              input: { prompt: "check auth" },
+              name: "worker",
             },
           },
           "Bob turn done.",

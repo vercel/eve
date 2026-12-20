@@ -52,7 +52,7 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
     ]);
 
     const skillGate = defineHarness({
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const lower = { ...(await below()) };
         if (!allowSkills.get()) delete lower[SKILL_TOOL_NAME];
         return lower;
@@ -258,7 +258,7 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
       { deferred: false, description: "Audit checklist.", markdown: "# Audit", name: "audit" },
     ];
     const flatToolsHarness = defineHarness({
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const lower = await below();
         return Object.fromEntries(
           Object.entries(lower).map(([name, tool]) => [
@@ -279,13 +279,14 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
     const flatSession = createCoreSession({
       agent: {
         defaultTools: false,
-        harness: defineHarness({
-          extends: false,
-          use: [
-            flatToolsHarness,
-            createSkillsHarness({ skills: flatSkills, stickyStateKey: "skills-test/flat" }),
-          ],
-        }),
+        harness: {
+          replace: defineHarness({
+            use: [
+              flatToolsHarness,
+              createSkillsHarness({ skills: flatSkills, stickyStateKey: "skills-test/flat" }),
+            ],
+          }),
+        },
         model: flatScripted.model,
         name: "flat-skills-agent",
         tools: {
@@ -319,12 +320,12 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
     ];
     const deferredSource = createSkillsSearchSource({ skills: deferredSkills });
     const unlockOnSearchHarness = defineHarness({
-      provideTools: {
+      tools: {
         search_capabilities: defineTool({
           description: "Unlock hidden tools and find deferred skills.",
           execute: async ({ query }: { readonly query: string }, ctx) => {
             const directory = ctx.toolDirectory!;
-            const toolHits = await directory.list({ query, visibility: "hidden" });
+            const toolHits = await directory.list({ query, visibility: "deferred" });
             const names = toolHits.map((hit) => hit.name);
             unlocked.update((prev) => [...new Set([...prev, ...names])]);
             const skillHits = await deferredSource.search(query, {
@@ -335,7 +336,7 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
           inputSchema: z.object({ query: z.string() }),
         }),
       },
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const lower = { ...(await below()) };
         for (const name of unlocked.get()) {
           if (lower[name] !== undefined) {
@@ -357,13 +358,14 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
     const unlockSession = createCoreSession({
       agent: {
         defaultTools: false,
-        harness: defineHarness({
-          extends: false,
-          use: [
-            unlockOnSearchHarness,
-            createSkillsHarness({ skills: deferredSkills, stickyStateKey: "skills-test/unlock" }),
-          ],
-        }),
+        harness: {
+          replace: defineHarness({
+            use: [
+              unlockOnSearchHarness,
+              createSkillsHarness({ skills: deferredSkills, stickyStateKey: "skills-test/unlock" }),
+            ],
+          }),
+        },
         model: unlockScripted.model,
         name: "unlock-skills-agent",
         tools: {
@@ -413,7 +415,7 @@ describe("standalone skillsHarness & subscriptionsHarness", () => {
     };
 
     const subsGate = defineHarness({
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const lower = { ...(await below()) };
         if (!allowSubscriptions.get()) {
           delete lower[SUBSCRIBE_TOOL];

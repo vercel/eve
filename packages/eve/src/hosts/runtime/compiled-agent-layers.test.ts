@@ -43,8 +43,8 @@ describe("toCompiledCoreAgentInput", () => {
         (layer) => layer.id === "eve.compiled-tools",
       );
       expect(compiledToolsLayer?.staticTools?.has("agent")).toBeFalsy();
-      expect(createCoreAgent(lowered).tools.get("agent")?.description).toContain(
-        "- researcher: Researches topics.",
+      expect(createCoreAgent(lowered).tools.get("researcher")?.description).toContain(
+        "Researches topics.",
       );
     } finally {
       await lifecycle.close();
@@ -92,7 +92,7 @@ describe("toCompiledCoreAgentInput", () => {
     );
   });
 
-  it("fails fast on deferred subagents", async () => {
+  it("lowers deferred subagents with deferred: true", async () => {
     const graph = await buildAgentGraph({
       root: {
         model: "openai/gpt-5.4",
@@ -109,9 +109,9 @@ describe("toCompiledCoreAgentInput", () => {
         },
       },
     });
-    await expect(toCompiledCoreAgentInput(graph)).rejects.toThrow(
-      /Compiled subagent "specialist" uses tool: "deferred", which is not supported by createRuntime\(\)/,
-    );
+    const lowered = await toCompiledCoreAgentInput(graph);
+    expect(lowered.subagents?.specialist?.deferred).toBe(true);
+    expect(createCoreAgent(lowered).tools.get("specialist")?.deferred).toBe(true);
   });
 
   it("omits subagents hidden by a same-named disableTool() export", async () => {
@@ -143,9 +143,9 @@ describe("toCompiledCoreAgentInput", () => {
     );
     const lowered = await toCompiledCoreAgentInput(graph);
     expect(Object.keys(lowered.subagents ?? {})).toEqual(["researcher"]);
-    const agentToolDescription = createCoreAgent(lowered).tools.get("agent")?.description ?? "";
-    expect(agentToolDescription).toContain("- researcher: Public researcher.");
-    expect(agentToolDescription).not.toContain("admin-review");
+    const agent = createCoreAgent(lowered);
+    expect(agent.tools.get("researcher")?.description).toContain("Public researcher.");
+    expect(agent.tools.has("admin-review")).toBe(false);
   });
 
   it("includes backgroundTasksHarness so task-promoting tools expose eve__task_wait and eve__task_cancel", async () => {

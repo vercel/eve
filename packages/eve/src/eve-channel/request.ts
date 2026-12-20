@@ -100,6 +100,24 @@ export async function deriveOperationContinuationToken(input: {
   return `eve:op:${hex.slice(0, 32)}`;
 }
 
+function parseMetadataField(raw: unknown): JsonObject | undefined | Response {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return Response.json(
+      { error: "Expected 'metadata' to be a plain JSON object.", ok: false },
+      { status: 400 },
+    );
+  }
+  const serialized = JSON.stringify(raw);
+  if (serialized === undefined || new TextEncoder().encode(serialized).byteLength > 65_536) {
+    return Response.json(
+      { error: "'metadata' must be a JSON object of at most 65536 UTF-8 bytes.", ok: false },
+      { status: 400 },
+    );
+  }
+  return JSON.parse(serialized) as JsonObject;
+}
+
 export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBody | Response {
   const protocolVersion =
     input.callback === undefined ? undefined : parseProtocolVersionField(input.protocolVersion);
@@ -107,6 +125,7 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
   const fields = [
     "message",
     "clientContext",
+    "metadata",
     "outputSchema",
     "operationId",
     "callback",
@@ -132,6 +151,8 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
 
   const outputSchema = parseOutputSchemaField(payload.outputSchema);
   if (outputSchema instanceof Response) return outputSchema;
+  const metadata = parseMetadataField(payload.metadata);
+  if (metadata instanceof Response) return metadata;
 
   const messageFreeRejection = validateMessageFreeCreate({
     callback,
@@ -154,6 +175,7 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
     callback,
     capabilities,
     context,
+    ...(metadata !== undefined && { metadata }),
     outputSchema,
   };
   if (payload.stubs !== undefined) {
@@ -179,6 +201,7 @@ interface ParsedSessionMessageBody {
   message?: MessageContent;
   answers?: readonly ValidatedAnswer[];
   context?: ClientContextValue;
+  metadata?: JsonObject;
   outputSchema?: JsonObject;
   turnPolicy?: TurnMode;
 }
@@ -191,6 +214,7 @@ export function parseSessionMessageBody(
     "message",
     "answers",
     "clientContext",
+    "metadata",
     "outputSchema",
     "turnPolicy",
     "callback",
@@ -214,6 +238,8 @@ export function parseSessionMessageBody(
   if (context instanceof Response) return context;
   const outputSchema = parseOutputSchemaField(payload.outputSchema);
   if (outputSchema instanceof Response) return outputSchema;
+  const metadata = parseMetadataField(payload.metadata);
+  if (metadata instanceof Response) return metadata;
   const turnPolicy = parseTurnPolicyField(payload.turnPolicy);
   if (turnPolicy instanceof Response) return turnPolicy;
 
@@ -240,6 +266,7 @@ export function parseSessionMessageBody(
     message,
     answers,
     context,
+    ...(metadata !== undefined && { metadata }),
     outputSchema,
     turnPolicy,
     ...(idempotencyKey !== undefined && { idempotencyKey }),

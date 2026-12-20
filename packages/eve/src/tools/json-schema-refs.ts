@@ -75,27 +75,48 @@ function resolveFragment(resource: JsonObject, ref: string): unknown {
   return node;
 }
 
-function findResourceById(node: unknown, id: string, seen: Set<object>): JsonObject | undefined {
+function walkSchema<T>(
+  node: unknown,
+  visit: (obj: Record<string, unknown>) => T | undefined,
+  seen: Set<object>,
+  stopAtNestedId?: JsonObject,
+): T | undefined {
   if (!isObject(node) || seen.has(node)) return undefined;
   seen.add(node);
-  const nodeId =
-    typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
-  if (nodeId === id || (nodeId.endsWith("#") && nodeId.slice(0, -1) === id)) {
-    return node as JsonObject;
+  if (stopAtNestedId !== undefined && node !== stopAtNestedId) {
+    const nid =
+      typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
+    if (nid.length > 0 && !nid.startsWith("#")) return undefined;
   }
-  for (const [key, value] of Object.entries(node)) {
-    if (DATA_KEYWORDS.has(key)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findResourceById(item, id, seen);
-        if (found !== undefined) return found;
+  const hit = visit(node);
+  if (hit !== undefined) return hit;
+  for (const [k, v] of Object.entries(node)) {
+    if (DATA_KEYWORDS.has(k)) continue;
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        const r = walkSchema(item, visit, seen, stopAtNestedId);
+        if (r !== undefined) return r;
       }
     } else {
-      const found = findResourceById(value, id, seen);
-      if (found !== undefined) return found;
+      const r = walkSchema(v, visit, seen, stopAtNestedId);
+      if (r !== undefined) return r;
     }
   }
   return undefined;
+}
+
+function findResourceById(node: unknown, id: string, seen: Set<object>): JsonObject | undefined {
+  return walkSchema(
+    node,
+    (obj) => {
+      const nid =
+        typeof obj.$id === "string" ? obj.$id : typeof obj.id === "string" ? obj.id : "";
+      return nid === id || (nid.endsWith("#") && nid.slice(0, -1) === id)
+        ? (obj as JsonObject)
+        : undefined;
+    },
+    seen,
+  );
 }
 
 function findLocalAnchor(
@@ -104,29 +125,15 @@ function findLocalAnchor(
   seen: Set<object>,
   origin: JsonObject,
 ): unknown {
-  if (!isObject(node) || seen.has(node)) return undefined;
-  seen.add(node);
-  if (node !== origin) {
-    const nestedId =
-      typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
-    if (nestedId.length > 0 && !nestedId.startsWith("#")) return undefined;
-  }
-  if (node.$anchor === anchor || node.$id === `#${anchor}` || node.id === `#${anchor}`) {
-    return node;
-  }
-  for (const [key, value] of Object.entries(node)) {
-    if (DATA_KEYWORDS.has(key)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findLocalAnchor(item, anchor, seen, origin);
-        if (found !== undefined) return found;
-      }
-    } else {
-      const found = findLocalAnchor(value, anchor, seen, origin);
-      if (found !== undefined) return found;
-    }
-  }
-  return undefined;
+  return walkSchema(
+    node,
+    (obj) =>
+      obj.$anchor === anchor || obj.$id === `#${anchor}` || obj.id === `#${anchor}`
+        ? obj
+        : undefined,
+    seen,
+    origin,
+  );
 }
 
 export const SUBSCHEMA_KEYWORDS = [

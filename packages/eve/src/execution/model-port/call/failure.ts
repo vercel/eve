@@ -6,7 +6,7 @@ import {
   refusesOnlyTheCaller,
 } from "#execution/model-port/call/errors.js";
 import type { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
-import type { CompactionOverflowError } from "#shared/compaction-strategy.js";
+import type { CompactionOverflowError } from "#shared/compaction.js";
 import { createErrorId, createLogger, formatError } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";

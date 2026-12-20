@@ -233,13 +233,14 @@ describe("handleStepResult missing outputSchema retries", () => {
     current = { ...current, outputSchema: undefined };
     enterSessionProjection(ctx, current.state);
     const core = createCoreAgent({
-      harness: defineHarness({
-        extends: false,
-        next: (nextCtx, below) => {
-          seenLastStep = nextCtx.lastStep;
-          return below();
-        },
-      }),
+      harness: {
+        replace: defineHarness({
+          next: (nextCtx, below) => {
+            seenLastStep = nextCtx.lastStep;
+            return below();
+          },
+        }),
+      },
       model: "openai/gpt-5",
     });
     const runtime: StepRuntime = {

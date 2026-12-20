@@ -97,7 +97,7 @@ function createSkillTool(resolveSkills: () => AuthoredSkillsSnapshot): DynamicTo
               `"${name}" is a tool in your tool list, not a skill; call it directly.`,
             );
           }
-          if (toolEntry?.visibility === "hidden" && !connections.includes(name)) {
+          if (toolEntry?.visibility === "deferred" && !connections.includes(name)) {
             throw new Error(
               `"${name}" is a tool, not a skill; call it with ${CALL_TOOL_NAME}({ name: "${name}" }).`,
             );
@@ -171,7 +171,7 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
       );
       return listed === null ? blocks : [...blocks, { cacheControl: true, text: listed }];
     },
-    provideTools: { [SKILL_TOOL_NAME]: createSkillTool(resolveSkills) },
+    tools: { [SKILL_TOOL_NAME]: createSkillTool(resolveSkills) },
     async request(ctx, below) {
       if (ctx.purpose === "turn" && ctx.toolDirectory.has(SKILL_TOOL_NAME)) {
         const { entries, skillRoot } = resolveSkills();
@@ -187,7 +187,7 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
       }
       return await below();
     },
-    async tools(_ctx, below) {
+    async selectTools(_ctx, below) {
       const lower = { ...(await below()) };
       const { entries } = resolveSkills();
       const prev = offered.read();

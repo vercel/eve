@@ -1240,7 +1240,7 @@ describe("concurrent dynamic evaluation and live caching", () => {
       ],
     });
     const override = stackOf([
-      { harness: defineHarness({ tools: () => ({}) }), label: "override" },
+      { harness: defineHarness({ selectTools: () => ({}) }), label: "override" },
     ]);
     const harness: HarnessStack = {
       ...overridden.harness,
@@ -1413,13 +1413,13 @@ describe("concurrent dynamic evaluation and live caching", () => {
       description: "Inspect billing.",
       name: "billing",
       source: "tool::billing",
-      visibility: "hidden",
+      visibility: "deferred",
     });
     expect(tools.linear).toEqual({
       description: "Linear workspace.",
       name: "linear",
       source: "connection:linear",
-      visibility: "hidden",
+      visibility: "deferred",
     });
     expect(table.entries.get("billing")?.definition.availableInSubagents).toBe(false);
     expect(table.entries.get("deploy")?.definition.promotesToTask).toBe(true);

@@ -16,6 +16,7 @@ import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { coreTestSession, ofType, scriptedSubagent } from "#testing/core-session.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { always, once } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -30,8 +31,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "Look up alpha", target: "researcher" },
-          name: "agent",
+          input: { prompt: "Look up alpha" },
+          name: "researcher",
         },
       },
       "Parent final: alpha is 42.",
@@ -82,8 +83,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "sub-usage-1",
-          input: { prompt: "Analyze", target: "worker" },
-          name: "agent",
+          input: { prompt: "Analyze" },
+          name: "worker",
         },
         usage: { inputTokens: 30, outputTokens: 10 },
       },
@@ -140,8 +141,8 @@ describe("durable core subagents", () => {
           : {
               toolCall: {
                 id: "sub-sleep-1",
-                input: { prompt: "Wait for j-7", target: "worker" },
-                name: "agent",
+                input: { prompt: "Wait for j-7" },
+                name: "worker",
               },
             },
       );
@@ -213,8 +214,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-cancel-1",
-              input: { prompt: "Sleep", target: "sleeper" },
-              name: "agent",
+              input: { prompt: "Sleep" },
+              name: "sleeper",
             },
           },
           "Should not finish",
@@ -268,8 +269,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-cancel-2",
-              input: { prompt: "Work", target: "blocker" },
-              name: "agent",
+              input: { prompt: "Work" },
+              name: "blocker",
             },
           },
           "Never",
@@ -316,8 +317,8 @@ describe("durable core subagents", () => {
     const parent = createScriptedModel([
       {
         toolCalls: [
-          { id: "par-a", input: { prompt: "Task A", target: "alpha" }, name: "agent" },
-          { id: "par-b", input: { prompt: "Task B", target: "beta" }, name: "agent" },
+          { id: "par-a", input: { prompt: "Task A" }, name: "alpha" },
+          { id: "par-b", input: { prompt: "Task B" }, name: "beta" },
         ],
       },
       "Combined A and B.",
@@ -330,8 +331,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "grand-1",
-          input: { prompt: "Deep task", target: "grandchild" },
-          name: "agent",
+          input: { prompt: "Deep task" },
+          name: "grandchild",
         },
         usage: { inputTokens: 25, outputTokens: 5 },
       },
@@ -442,8 +443,8 @@ describe("durable core subagents", () => {
               : {
                   toolCall: {
                     id: "sub-crash-1",
-                    input: { prompt: "Run once", target: "worker" },
-                    name: "agent",
+                    input: { prompt: "Run once" },
+                    name: "worker",
                   },
                 },
           ).model,
@@ -479,8 +480,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-obs-1",
-              input: { prompt: "Say secret", target: "worker" },
-              name: "agent",
+              input: { prompt: "Say secret" },
+              name: "worker",
             },
           },
           "PARENT-DONE",
@@ -539,7 +540,7 @@ describe("durable core subagents", () => {
     createScriptedModel((opts) =>
       said(opts, marker)
         ? final
-        : { toolCall: { id, input: { prompt: "Run dangerous tool", target }, name: "agent" } },
+        : { toolCall: { id, input: { prompt: "Run dangerous tool" }, name: target } },
     ).model;
 
   it("relays a child approval to parent pending() and answer(), across a fresh session on the same storage", async () => {
@@ -700,11 +701,11 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-1",
-          input: { background: true, prompt: "Count", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Count" },
+          name: "worker",
         },
       },
-      { toolCall: { id: "wait-1", input: { taskId: "bg-1" }, name: "task_wait" } },
+      { toolCall: { id: "wait-1", input: {}, name: "eve__task_wait" } },
       "Parent final: 7.",
     ]);
     const session = coreTestSession({
@@ -746,14 +747,14 @@ describe("durable core subagents", () => {
     const launch = {
       toolCall: {
         id: "bg-nap",
-        input: { background: true, prompt: "Nap", target: "napper" },
-        name: "agent",
+        input: { background: true, prompt: "Nap" },
+        name: "napper",
       },
     };
 
     const cancelling = make("bg-cancel", [
       launch,
-      { toolCall: { id: "cancel-1", input: { taskId: "bg-nap" }, name: "task_cancel" } },
+      { toolCall: { id: "cancel-1", input: { taskId: "bg-nap" }, name: "eve__task_cancel" } },
       "Stopped the nap.",
     ]);
     const cancelled = await cancelling.send("Nap then stop");
@@ -777,12 +778,12 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-gate",
-          input: { background: true, prompt: "Run dangerous tool", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Run dangerous tool" },
+          name: "worker",
         },
       },
       "Working on it.",
-      { toolCall: { id: "wait-gate", input: { taskId: "bg-gate" }, name: "task_wait" } },
+      { toolCall: { id: "wait-gate", input: {}, name: "eve__task_wait" } },
       "Parent final: worker finished.",
     ]);
     const session = coreTestSession({
@@ -810,8 +811,8 @@ describe("durable core subagents", () => {
     const launch = (id: string, target: string) => ({
       toolCall: {
         id,
-        input: { background: true, prompt: "Run dangerous tool", target },
-        name: "agent",
+        input: { background: true, prompt: "Run dangerous tool" },
+        name: target,
       },
     });
     const session = coreTestSession({
@@ -847,12 +848,12 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "bg-nap",
-              input: { background: true, prompt: "Nap", target: "napper" },
-              name: "agent",
+              input: { background: true, prompt: "Nap" },
+              name: "napper",
             },
           },
           "Napping in the background.",
-          { toolCall: { id: "wait-nap", input: { taskId: "bg-nap" }, name: "task_wait" } },
+          { toolCall: { id: "wait-nap", input: {}, name: "eve__task_wait" } },
           "All rested.",
         ]).model,
         subagents: { napper: napper() },
@@ -882,12 +883,12 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-once",
-          input: { background: true, prompt: "Compute once", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Compute once" },
+          name: "worker",
         },
       },
       "Started background job.",
-      { toolCall: { id: "wait-later", input: { taskId: "bg-once" }, name: "task_wait" } },
+      { toolCall: { id: "wait-later", input: {}, name: "eve__task_wait" } },
       "Collected: Computed once.",
     ]);
     const session = coreTestSession({
@@ -921,8 +922,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "lead-call",
-              input: { prompt: "Start napper in background", target: "lead" },
-              name: "agent",
+              input: { prompt: "Start napper in background" },
+              name: "lead",
             },
           },
           "Lead returned.",
@@ -934,8 +935,8 @@ describe("durable core subagents", () => {
               {
                 toolCall: {
                   id: "grand-nap",
-                  input: { background: true, prompt: "Nap", target: "napper" },
-                  name: "agent",
+                  input: { background: true, prompt: "Nap" },
+                  name: "napper",
                 },
               },
               "Napper launched.",
@@ -991,8 +992,8 @@ describe("durable core subagents", () => {
         callId: "call-no-parent",
         definition: undefined,
         event: { sequence: 1, stepIndex: 0, turnId: "turn_0" },
-        input: { prompt: "hi", target: "worker" },
-        toolName: "agent",
+        input: { prompt: "hi" },
+        toolName: "worker",
       }),
     ).toEqual({
       callId: "call-no-parent",
@@ -1033,8 +1034,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-root-only",
-              input: { prompt: "Try calling root_direct", target: "worker" },
-              name: "agent",
+              input: { prompt: "Try calling root_direct" },
+              name: "worker",
             },
           },
           "Parent done.",
@@ -1075,8 +1076,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-cancel-usage",
-              input: { prompt: "Work and sleep", target: "worker" },
-              name: "agent",
+              input: { prompt: "Work and sleep" },
+              name: "worker",
             },
           },
           "Should not run after budget exceeded",
@@ -1119,8 +1120,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-wake-guard",
-              input: { prompt: "Sleep", target: "worker" },
-              name: "agent",
+              input: { prompt: "Sleep" },
+              name: "worker",
             },
           },
           "Done",
@@ -1155,8 +1156,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-origin-1",
-              input: { prompt: "Delete prod DB", target: "worker" },
-              name: "agent",
+              input: { prompt: "Delete prod DB" },
+              name: "worker",
             },
           },
           "All done.",
@@ -1224,13 +1225,13 @@ describe("durable core subagents", () => {
     toolCalls: [
       {
         id: "bg-a",
-        input: { background: true, prompt: "Ask A", target: "workerA" },
-        name: "agent",
+        input: { background: true, prompt: "Ask A" },
+        name: "workerA",
       },
       {
         id: "bg-b",
-        input: { background: true, prompt: "Ask B", target: "workerB" },
-        name: "agent",
+        input: { background: true, prompt: "Ask B" },
+        name: "workerB",
       },
     ],
   };
@@ -1274,7 +1275,7 @@ describe("durable core subagents", () => {
         model: createScriptedModel([
           launchBoth,
           "Launched both.",
-          { toolCall: { id: "w1", input: { taskId: "bg-a" }, name: "task_wait" } },
+          { toolCall: { id: "w1", input: {}, name: "eve__task_wait" } },
           "Parent final.",
         ]).model,
         subagents: {
@@ -1311,8 +1312,8 @@ describe("durable core subagents", () => {
         model: createScriptedModel([
           launchBoth,
           "Launched both.",
-          { toolCall: { id: "w1", input: { taskId: "bg-a" }, name: "task_wait" } },
-          { toolCall: { id: "w2", input: { taskId: "bg-a" }, name: "task_wait" } },
+          { toolCall: { id: "w1", input: {}, name: "eve__task_wait" } },
+          { toolCall: { id: "w2", input: {}, name: "eve__task_wait" } },
           "Parent final.",
         ]).model,
         subagents: {
@@ -1356,8 +1357,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "bg-0",
-            input: { background: true, prompt: "Ask", target: "worker" },
-            name: "agent",
+            input: { background: true, prompt: "Ask" },
+            name: "worker",
           },
         },
         `Lead ${label} launched.`,
@@ -1369,8 +1370,8 @@ describe("durable core subagents", () => {
         model: createScriptedModel([
           {
             toolCalls: [
-              { id: "fg-a", input: { prompt: "Lead", target: "leadA" }, name: "agent" },
-              { id: "fg-b", input: { prompt: "Lead", target: "leadB" }, name: "agent" },
+              { id: "fg-a", input: { prompt: "Lead" }, name: "leadA" },
+              { id: "fg-b", input: { prompt: "Lead" }, name: "leadB" },
             ],
           },
           "Both leads returned.",
@@ -1405,8 +1406,8 @@ describe("durable core subagents", () => {
     const launch = (target: string) => ({
       toolCall: {
         id: "call_0",
-        input: { background: true, prompt: `Ask ${target}`, target },
-        name: "agent",
+        input: { background: true, prompt: `Ask ${target}` },
+        name: target,
       },
     });
     const session = coreTestSession({
@@ -1463,12 +1464,12 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-x",
-          input: { background: true, prompt: "Work", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Work" },
+          name: "worker",
         },
       },
       "Launched.",
-      { toolCall: { id: "wait-x", input: { taskId: "bg-x" }, name: "task_wait" } },
+      { toolCall: { id: "wait-x", input: {}, name: "eve__task_wait" } },
       "Reported the failure.",
     ]);
     const session = coreTestSession({
@@ -1503,8 +1504,8 @@ describe("durable core subagents", () => {
         : {
             toolCall: {
               id: "sub-twice",
-              input: { prompt: "Run dangerous tool", target: "worker" },
-              name: "agent",
+              input: { prompt: "Run dangerous tool" },
+              name: "worker",
             },
           },
     );
@@ -1541,8 +1542,8 @@ describe("durable core subagents", () => {
             : {
                 toolCall: {
                   id: "sub-late",
-                  input: { prompt: "Run dangerous tool", target: "worker" },
-                  name: "agent",
+                  input: { prompt: "Run dangerous tool" },
+                  name: "worker",
                 },
               },
         ).model,
@@ -1566,8 +1567,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-spend-1",
-          input: { background: true, prompt: "Spend tokens", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Spend tokens" },
+          name: "worker",
         },
       },
       "Launched in background.",
@@ -1613,8 +1614,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "bg-nap",
-              input: { background: true, prompt: "Nap", target: "napper" },
-              name: "agent",
+              input: { background: true, prompt: "Nap" },
+              name: "napper",
             },
             usage: { inputTokens: 10, outputTokens: 1 },
           },
@@ -1672,8 +1673,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "bg-remote-1",
-            input: { background: true, prompt: "Hold open", target: "worker" },
-            name: "agent",
+            input: { background: true, prompt: "Hold open" },
+            name: "worker",
           },
         },
         { toolCall: { id: "confirm-1", input: {}, name: "confirm" } },
@@ -1738,8 +1739,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-nap",
-          input: { background: true, prompt: "Nap for a minute", target: "napper" },
-          name: "agent",
+          input: { background: true, prompt: "Nap for a minute" },
+          name: "napper",
         },
       },
       "Napping in the background.",
@@ -1826,8 +1827,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "sub-standalone-1",
-            input: { prompt: "Run secret then deploy", target: "worker" },
-            name: "agent",
+            input: { prompt: "Run secret then deploy" },
+            name: "worker",
           },
         },
         "Parent finished.",
@@ -1898,8 +1899,8 @@ describe("durable core subagents", () => {
           {
             toolCall: {
               id: "sub-harness-approval-1",
-              input: { prompt: "Run danger", target: "worker" },
-              name: "agent",
+              input: { prompt: "Run danger" },
+              name: "worker",
             },
           },
           "Parent completed.",
@@ -1955,6 +1956,7 @@ describe("durable core subagents", () => {
           question_child: {
             description: "Asks release target.",
             model: questionChild.model,
+            tools: { ask_question: DEFAULT_ASK_QUESTION },
           },
           stock_price: scriptedSubagent(
             [
@@ -1983,8 +1985,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "sub-stock",
-            input: { prompt: "Quote GOOG.", target: "stock_price" },
-            name: "agent",
+            input: { prompt: "Quote GOOG." },
+            name: "stock_price",
           },
         },
         ({ prompt }) =>
@@ -1994,8 +1996,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "sub-question",
-            input: { prompt: "Ask release target.", target: "question_child" },
-            name: "agent",
+            input: { prompt: "Ask release target." },
+            name: "question_child",
           },
         },
         ({ prompt }) =>
@@ -2086,8 +2088,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "sub-rp",
-            input: { prompt: "Ship release pair.", target: "release_pair" },
-            name: "agent",
+            input: { prompt: "Ship release pair." },
+            name: "release_pair",
           },
         },
         ({ prompt }) =>
@@ -2150,8 +2152,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "sub-budget",
-            input: { prompt: "Record release step.", target: "budget_child" },
-            name: "agent",
+            input: { prompt: "Record release step." },
+            name: "budget_child",
           },
         },
         "Still healthy.",
@@ -2214,8 +2216,8 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "sub-stock",
-            input: { prompt: "Quote GOOG.", target: "stock_price" },
-            name: "agent",
+            input: { prompt: "Quote GOOG." },
+            name: "stock_price",
           },
         },
         "Hello without stock check.",
@@ -2267,8 +2269,8 @@ describe("durable core subagents", () => {
             { id: "gate-1", input: { marker: "MIXED-PARK-COMPLETE" }, name: "collision_gate" },
             {
               id: "sub-coll-1",
-              input: { prompt: "Complete collision child.", target: "collision_child" },
-              name: "agent",
+              input: { prompt: "Complete collision child." },
+              name: "collision_child",
             },
           ],
         },
@@ -2370,8 +2372,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "sub-live-1",
-          input: { prompt: "Inspect alpha", target: "worker" },
-          name: "agent",
+          input: { prompt: "Inspect alpha" },
+          name: "worker",
         },
         usage: { inputTokens: 20, outputTokens: 5 },
       },
@@ -2464,8 +2466,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "gc-1",
-          input: { prompt: "Deep check", target: "grandchild" },
-          name: "agent",
+          input: { prompt: "Deep check" },
+          name: "grandchild",
         },
         usage: { inputTokens: 20, outputTokens: 4 },
       },
@@ -2475,8 +2477,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "ch-1",
-          input: { prompt: "Delegate deep check", target: "child" },
-          name: "agent",
+          input: { prompt: "Delegate deep check" },
+          name: "child",
         },
         usage: { inputTokens: 10, outputTokens: 2 },
       },
@@ -2553,8 +2555,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-live-1",
-          input: { background: true, prompt: "Work in background", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Work in background" },
+          name: "worker",
         },
         usage: { inputTokens: 10, outputTokens: 2 },
       },
@@ -2562,8 +2564,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "wait-bg-1",
-          input: { taskId: "bg-live-1" },
-          name: "task_wait",
+          input: {},
+          name: "eve__task_wait",
         },
         usage: { inputTokens: 6, outputTokens: 1 },
       },

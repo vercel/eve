@@ -848,7 +848,7 @@ export function defineDurableTool<Input = unknown>(
 ): ToolDefinition<Input, JsonValue> {
   const { admission, onCancel, onSteer, program, run, visibility, ...rest } = config;
   return createDurableTool<Input>(
-    { ...rest, ...(visibility === "hidden" && { deferred: true }) },
+    { ...rest, ...(visibility === "deferred" && { deferred: true }) },
     {
       ...(admission !== undefined && { admission }),
       build: withStackDurableBatchContinuation,

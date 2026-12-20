@@ -68,7 +68,7 @@ async function settleHistory(
       messages,
       observeOutput,
       outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
-      ...(hasStage(step.config.harness, "projectToolOutput") && {
+      ...(hasStage(step.config.harness, "toolResult") && {
         projectOutput: async (input) =>
           (
             await projectModelOutput(

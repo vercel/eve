@@ -236,6 +236,8 @@ function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): Jso
   return emitJsonSchema(source, direction);
 }
 
+export const PORTABLE_BUILTIN_TOOL = Symbol.for("eve.portable-builtin-tool");
+
 export const ASK_QUESTION_TOOL_DESCRIPTION =
   'Ask the user a question and wait for the answer. Use this only when you cannot make good progress without the user\'s input: to choose between materially different approaches, fill in a missing requirement, or confirm something risky or irreversible. Do not ask for information you can find with your other tools, and do not ask the user to confirm routine steps.\n\nUsage:\n- Ask one focused question that includes the context needed to answer it.\n- For a decision, offer 2-3 mutually exclusive options. Put the option you recommend first and end its label with "(Recommended)".\n- Do not add an "Other" option; the user can always type their own answer.\n- The result\'s `answer` is the chosen option\'s label or the user\'s own words.\n- If the question stopped early because a new message arrived, respond to that message instead.\n- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.';
 
@@ -257,33 +259,20 @@ export const toInterruptibleToolModelOutput = (
 
 export const sleepDurationMs = (seconds: number): number => Math.ceil(seconds * 1_000);
 
-export const ASK_QUESTION_BASE_SCHEMA: JsonObject = {
-  properties: {
-    options: {
-      items: {
-        properties: { description: { type: "string" }, label: { minLength: 1, type: "string" } },
-        required: ["label"],
-        type: "object",
-      },
-      maxItems: 3,
-      minItems: 2,
-      type: "array",
-    },
-    question: { minLength: 1, type: "string" },
-  },
-  required: ["question"],
-  type: "object",
-};
-
-export const ASK_QUESTION_STRICT_SCHEMA: JsonObject = {
+const strictObj = (properties: JsonObject, required?: readonly string[]): JsonObject => ({
   additionalProperties: false,
-  properties: {
+  properties,
+  ...(required && { required }),
+  type: "object",
+});
+
+export const ASK_QUESTION_SCHEMA: JsonObject = /*#__PURE__*/ strictObj(
+  {
     options: {
       description:
         'Two or three mutually exclusive choices, recommended option first. Omit for an open-ended question. Never include an "Other" option.',
-      items: {
-        additionalProperties: false,
-        properties: {
+      items: /*#__PURE__*/ strictObj(
+        {
           description: {
             description: "One short sentence on the impact or tradeoff of choosing this option.",
             maxLength: 200,
@@ -297,9 +286,8 @@ export const ASK_QUESTION_STRICT_SCHEMA: JsonObject = {
             type: "string",
           },
         },
-        required: ["description", "label"],
-        type: "object",
-      },
+        ["description", "label"],
+      ),
       maxItems: 3,
       minItems: 2,
       type: "array",
@@ -311,19 +299,33 @@ export const ASK_QUESTION_STRICT_SCHEMA: JsonObject = {
       type: "string",
     },
   },
-  required: ["question"],
-  type: "object",
+  ["question"],
+);
+
+export const INTERRUPTED_OUTPUT_SCHEMA_DATA: JsonObject = /*#__PURE__*/ strictObj(
+  { interrupted: { const: true, type: "boolean" } },
+  ["interrupted"],
+);
+
+export const ASK_QUESTION_OUTPUT_SCHEMA_DATA: JsonObject = {
+  oneOf: [
+    /*#__PURE__*/ strictObj(
+      {
+        answer: {
+          description: "The chosen option's label, or the user's own words.",
+          type: "string",
+        },
+        status: { const: "answered", type: "string" },
+      },
+      ["answer", "status"],
+    ),
+    INTERRUPTED_OUTPUT_SCHEMA_DATA,
+    /*#__PURE__*/ strictObj({ status: { const: "unavailable", type: "string" } }, ["status"]),
+  ],
 };
 
-export const SLEEP_BASE_SCHEMA: JsonObject = {
-  properties: { seconds: { exclusiveMinimum: 0, maximum: MAX_SLEEP_SECONDS, type: "number" } },
-  required: ["seconds"],
-  type: "object",
-};
-
-export const SLEEP_STRICT_SCHEMA: JsonObject = {
-  additionalProperties: false,
-  properties: {
+export const SLEEP_SCHEMA: JsonObject = /*#__PURE__*/ strictObj(
+  {
     seconds: {
       description: "How long to wait, in seconds.",
       exclusiveMinimum: 0,
@@ -331,6 +333,14 @@ export const SLEEP_STRICT_SCHEMA: JsonObject = {
       type: "number",
     },
   },
-  required: ["seconds"],
-  type: "object",
+  ["seconds"],
+);
+
+export const SLEEP_OUTPUT_SCHEMA_DATA: JsonObject = {
+  oneOf: [
+    /*#__PURE__*/ strictObj({ waitedSeconds: { exclusiveMinimum: 0, type: "number" } }, [
+      "waitedSeconds",
+    ]),
+    INTERRUPTED_OUTPUT_SCHEMA_DATA,
+  ],
 };

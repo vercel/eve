@@ -1,8 +1,7 @@
 import { createLogger } from "#context/logging.js";
 import { belowThreshold, thresholdTokens } from "#execution/compaction/strategies/budget.js";
-import { textCompaction } from "#execution/compaction/strategies/text.js";
-import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
-import { DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction-strategy.js";
+import { textCompactionStrategy } from "#execution/compaction/strategies/text.js";
+import { DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 
 const log = /*#__PURE__*/ createLogger("harness.compaction");
@@ -51,9 +50,7 @@ export const defaultCompactionHarness: Harness = /*#__PURE__*/ defineHarness({
   },
   compact: async (ctx, below) => {
     const threshold = ctx.threshold;
-    const runText = adaptCompactionStrategy(
-      textCompaction(threshold === undefined ? undefined : { threshold }),
-    );
+    const runText = textCompactionStrategy(threshold === undefined ? undefined : { threshold });
     const { native } = ctx;
     if (native === undefined) return await runText(ctx, below);
     return await nativeThenText(

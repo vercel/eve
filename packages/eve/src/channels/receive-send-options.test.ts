@@ -24,6 +24,7 @@ const options = {
   context: ["Alice is on call this week."],
   history: [{ role: "user", text: "Alice asked for the rollout plan." }],
   idempotencyKey: "github:delivery-42",
+  metadata: { source: "test" },
   outputSchema: { type: "object" },
   title: "Rollout plan",
   turnPolicy: "queue",

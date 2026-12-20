@@ -2,8 +2,7 @@ import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { JsonValue } from "#protocol/session-events/envelope.js";
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
-import type { TurnMode } from "#protocol/turn-mode.js";
-import type { Delivery } from "#shared/delivery.js";
+import type { Delivery, TurnDeliveryFields } from "#shared/delivery.js";
 import type { Answer, StrictAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
@@ -57,10 +56,8 @@ export interface SessionReader {
   stream(options?: SessionStreamOptions): AsyncIterable<SessionStreamEvent>;
 }
 
-export interface SessionSendTurnOptions {
-  readonly turnPolicy?: TurnMode;
-  readonly outputSchema?: JsonObject;
-}
+/** Options accepted by session turn-sending APIs. */
+export interface SessionSendTurnOptions extends TurnDeliveryFields {}
 
 export interface SessionRespondTurnOptions {
   readonly outputSchema?: JsonObject;

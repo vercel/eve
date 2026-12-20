@@ -1504,8 +1504,8 @@ describe("UI Message Stream v1 adapter (useChat)", () => {
           {
             toolCall: {
               id: "call-parent-delegate",
-              input: { prompt: "Clean up stale items", target: "ops" },
-              name: "agent",
+              input: { prompt: "Clean up stale items" },
+              name: "ops",
             },
           },
           "All child operations finished.",

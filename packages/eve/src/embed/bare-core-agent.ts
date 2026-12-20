@@ -16,6 +16,7 @@ import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
+import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type {
   AgentReasoningDefinition,
   EveLanguageModel,
@@ -23,7 +24,12 @@ import type {
   SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
-import { stagesOf, type Harness } from "#shared/harness-definition.js";
+import {
+  resolveHarnessMount,
+  stagesOf,
+  type Harness,
+  type HarnessMount,
+} from "#shared/harness-definition.js";
 import { definedFields } from "#shared/objects.js";
 import type { defineTool as DefineToolFn, ToolDefinition } from "#tools/definition.js";
 
@@ -43,8 +49,8 @@ export function coreAgentStepLifecycleOf(agent: CoreAgentInput): StepLifecyclePo
 }
 
 export const CORE_SUBAGENT_TOOL_NAME = "agent";
-export const CORE_TASK_WAIT_TOOL_NAME = "task_wait";
-export const CORE_TASK_CANCEL_TOOL_NAME = "task_cancel";
+export const CORE_TASK_WAIT_TOOL_NAME = TASK_WAIT_TOOL_NAME;
+export const CORE_TASK_CANCEL_TOOL_NAME = TASK_CANCEL_TOOL_NAME;
 
 export const defineTool = ((definition: ToolDefinition<unknown, unknown>) => {
   Object.assign(definition, { [TOOL_BRAND]: true });
@@ -73,6 +79,7 @@ export function composeModelResolver(
 }
 
 export interface CoreSubagentDefinition extends CoreAgentInput {
+  readonly deferred?: boolean;
   readonly description: string;
 }
 
@@ -94,7 +101,7 @@ export interface CoreAgentInput {
     >
   >;
   readonly subagents?: Readonly<Record<string, CoreSubagentDefinition>>;
-  readonly harness?: Harness;
+  readonly harness?: HarnessMount;
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
   readonly resolveModel?: KernelConfig["resolveModel"];
@@ -177,12 +184,17 @@ export function assembleCoreAgent(
     }
   }
 
-  const userHarness = stackOf([
-    ...(inputHarness ? [{ harness: inputHarness, label: id }] : []),
-    ...(defaults?.implicitHarness
-      ? [{ harness: defaults.implicitHarness, implicit: true as const, label: "eve" }]
-      : []),
-  ]);
+  const { harness: mountedHarness, replaceDefaults } = resolveHarnessMount(inputHarness);
+  const userHarness = stackOf(
+    [
+      ...(mountedHarness !== undefined ? [{ harness: mountedHarness, label: id }] : []),
+      ...(defaults?.implicitHarness
+        ? [{ harness: defaults.implicitHarness, implicit: true as const, label: "eve" }]
+        : []),
+    ],
+    undefined,
+    { replaceDefaults },
+  );
 
   const instructionList =
     instructions === undefined
