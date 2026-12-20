@@ -21,6 +21,11 @@ export interface SessionStoreStreamOpenOptions {
   readonly resolveHeaders: () => Readonly<Record<string, string>> | undefined;
   readonly resolveReconnectPolicy: () => SessionStreamOptions["reconnect"];
   readonly onCaughtUp: () => void;
+  readonly onPosition?: (position: number) => void;
+}
+
+export interface SessionStoreControlOptions {
+  readonly signal?: AbortSignal;
 }
 
 export interface SessionStoreTransport {
@@ -28,10 +33,10 @@ export interface SessionStoreTransport {
   readonly subagents?: SubagentReadable;
   openStream(options: SessionStoreStreamOpenOptions): AsyncIterable<SessionStreamEvent>;
   sendTurn(input: SendTurnPayload): Promise<Delivery>;
-  cancel(options?: SessionCancelOptions): Promise<Delivery>;
-  clear(): Promise<Delivery>;
-  compact(): Promise<Delivery>;
-  end(): Promise<Delivery>;
+  cancel(options?: SessionCancelOptions & SessionStoreControlOptions): Promise<Delivery>;
+  clear(options?: SessionStoreControlOptions): Promise<Delivery>;
+  compact(options?: SessionStoreControlOptions): Promise<Delivery>;
+  end(options?: SessionStoreControlOptions): Promise<Delivery>;
   dispose?(): Promise<void>;
   prepare?(signal: AbortSignal): Promise<void>;
   readInbox?(): string | undefined;
@@ -44,6 +49,7 @@ export function createHttpSessionTransport(session: ClientSession): SessionStore
     openStream(options) {
       return followClientSession(session, {
         onCaughtUp: options.onCaughtUp,
+        onPosition: options.onPosition,
         resolveHeaders: options.resolveHeaders,
         resolveReconnectPolicy: options.resolveReconnectPolicy,
         signal: options.signal,
@@ -52,9 +58,9 @@ export function createHttpSessionTransport(session: ClientSession): SessionStore
     },
     sendTurn: (input) => sendFollowedClientSession(session, input),
     cancel: (options) => session.cancel(options),
-    clear: () => session.clear(),
-    compact: () => session.compact(),
-    end: () => session.end(),
+    clear: (options) => session.clear(options),
+    compact: (options) => session.compact(options),
+    end: (options) => session.end(options),
     prepare: (signal) => session.prewarm({ signal }).then(() => undefined),
     readInbox: () => session.state.inbox,
   };
@@ -112,7 +118,8 @@ export function createHandleSessionTransport(handle: SessionHandle): SessionStor
         outputSchema,
       });
     },
-    cancel: (options) => handle.cancel(options),
+    cancel: (options) =>
+      handle.cancel(options === undefined ? undefined : { turnId: options.turnId }),
     clear: () => handle.clear(),
     compact: () => handle.compact(),
     end: () => {

@@ -297,7 +297,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       activeTurn(this.#conversationClient.view)?.turnId ??
       (await this.#submittedTurn(lifetime.signal));
     throwIfAborted(lifetime.signal);
-    return this.#control((session) => session.cancel({ turnId: turnId ?? null }));
+    return this.#control((session, signal) => session.cancel({ signal, turnId: turnId ?? null }));
   }
 
   async #submittedTurn(signal: AbortSignal): Promise<string | undefined> {
@@ -334,17 +334,17 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   }
 
   compact(): Promise<Delivery> {
-    return this.#control((session) => session.compact());
+    return this.#control((session, signal) => session.compact({ signal }));
   }
   clear(): Promise<Delivery> {
-    return this.#control((session) => session.clear());
+    return this.#control((session, signal) => session.clear({ signal }));
   }
   end(): Promise<Delivery> {
-    return this.#control((session) => session.end());
+    return this.#control((session, signal) => session.end({ signal }));
   }
 
   async #control(
-    dispatch: (session: SessionStoreTransport) => Promise<Delivery>,
+    dispatch: (session: SessionStoreTransport, signal: AbortSignal) => Promise<Delivery>,
   ): Promise<Delivery> {
     const lifetime = this.#controller;
     if (this.#session === undefined && this.#creation !== undefined) {
@@ -360,7 +360,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     this.#ensureStream();
     this.#publish();
     try {
-      const receipt = await dispatch(session);
+      const receipt = await dispatch(session, lifetime.signal);
       throwIfAborted(lifetime.signal);
       this.#acceptReceipt(receipt.deliveryId);
       return receipt;
@@ -437,6 +437,8 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     this.#pending.clear();
     this.#posting = 0;
     this.#finishes = 0;
+    this.#messageSubmissions.discardUnconfirmed();
+    this.#conversationClient.discardUnacceptedAnswers();
     this.#abandonLine();
   }
 
@@ -537,7 +539,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   }
 
   #ensureStream(
-    options: Omit<SessionEventStreamOptions, "onEvent" | "onError"> = {},
+    options: Omit<SessionEventStreamOptions, "onEvent" | "onError" | "onPosition"> = {},
   ): SessionEventStream {
     if (this.#session === undefined)
       throw new Error("A session is required before opening its stream.");
@@ -549,6 +551,9 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       ...options,
       onEvent: (event, historical) => {
         if (lifetime === this.#controller) this.#acceptServerEvent(event, historical);
+      },
+      onPosition: (position) => {
+        if (lifetime === this.#controller) this.#acceptPosition(position);
       },
       onError: (error) => {
         if (lifetime !== this.#controller) return;
@@ -565,6 +570,14 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       void stream.caughtUp.then(publishCaughtUp, publishCaughtUp);
     }
     return stream;
+  }
+
+  #acceptPosition(position: number): void {
+    const before = this.#conversationClient.view.position;
+    this.#conversationClient.advancePosition(position);
+    if (this.#conversationClient.view.position === before) return;
+    this.#callbacks.onSessionChange?.(this.#sessionState);
+    if (!this.#inLine) this.#publish();
   }
 
   #followAgents(): void {

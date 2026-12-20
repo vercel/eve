@@ -1894,4 +1894,160 @@ describe("SessionStore with a follow predicate", () => {
     expect(lockedCancels).toEqual([]);
     expect(cancelRejections).toEqual([]);
   });
+
+  it("clears unconfirmed optimistic submissions and pending answers when observe() releases during an in-flight send", async () => {
+    const postDeferred = Promise.withResolvers<Response>();
+    let postSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        postSignal = init?.signal ?? undefined;
+        return await new Promise<Response>((resolve, reject) => {
+          postSignal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+          void postDeferred.promise.then(resolve, reject);
+        });
+      }
+      return new Response(new ReadableStream(), {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const current = store({ baseUrl: "https://eve.test", followWhile: () => false });
+    const release = current.observe();
+
+    const pendingSend = current.send({ message: "Hello while detaching" });
+    await vi.waitFor(() => expect(postSignal).toBeDefined());
+    expect(current.snapshot.messages.some((message) => message.role === "user")).toBe(true);
+
+    release();
+    await expect(pendingSend).rejects.toThrow();
+
+    expect(postSignal?.aborted).toBe(true);
+    expect(current.snapshot.messages).toEqual([]);
+    expect(current.snapshot.status).toBe("idle");
+  });
+
+  it("aborts in-flight control commands via lifetime.signal when detached", async () => {
+    const signals: AbortSignal[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url =
+        typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
+      if ((init?.method ?? "GET") === "POST" && url.includes("/compact")) {
+        const signal = init?.signal;
+        if (signal !== undefined && signal !== null) signals.push(signal);
+        return await new Promise<Response>((_resolve, reject) => {
+          signal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+        });
+      }
+      return new Response(new ReadableStream(), {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const current = store({
+      session: client.sessions.attach("session_ctrl"),
+      followWhile: () => false,
+    });
+    const release = current.observe();
+
+    const compactPromise = current.compact();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(signals[0]!.aborted).toBe(false);
+
+    release();
+    await expect(compactPromise).rejects.toThrow();
+    expect(signals[0]!.aborted).toBe(true);
+  });
+
+  it("advances snapshot.session.streamIndex over root stream $eve position markers", async () => {
+    const encoder = new TextEncoder();
+    const lines = [
+      ...linesOf(
+        [{ type: "delivery.admitted", data: { deliveryId: "d_pos" } }],
+        "2026-10-10T00:00:00.000Z",
+      ).map((line) => JSON.stringify(line)),
+      JSON.stringify({ $eve: "position", next: 5 }),
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`${lines.join("\n")}\n`));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "4",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const current = store({
+      session: client.sessions.attach("session_pos"),
+      followWhile: () => false,
+    });
+    const release = current.observe();
+
+    await current.resume();
+    expect(current.snapshot.session?.streamIndex).toBe(5);
+    release();
+  });
+
+  it("re-renders touched turns when progress events reference scope.runId or previews.calls", async () => {
+    const { Conversation } = await import("#client/conversation.js");
+    const conversation = new Conversation();
+    const baseMeta = (line: number) => ({
+      endOfLine: true,
+      position: { index: 0, line },
+      timestamp: "2026-10-10T00:00:00.000Z",
+    });
+
+    conversation.observe({
+      type: "turn.started",
+      data: { cause: { deliveryId: "d_1" }, follows: null, turnId: "t_1" },
+      meta: baseMeta(0),
+      scope: { turnId: "t_1" },
+    } as never);
+    conversation.observe({
+      type: "model.requested",
+      data: { owner: { turnId: "t_1" }, runId: "r_1" },
+      meta: baseMeta(1),
+      scope: { runId: "r_1", turnId: "t_1" },
+    } as never);
+    conversation.observe({
+      type: "turn.settled",
+      data: { outcome: "completed", turnId: "t_1" },
+      meta: baseMeta(2),
+      scope: { turnId: "t_1" },
+    } as never);
+
+    const beforeMessages = conversation.state.messages;
+    conversation.observe({
+      type: "tool.call.delta",
+      data: { callId: "c_1", delta: '{"q":"hi"}', name: "search" },
+      meta: baseMeta(3),
+      scope: { runId: "r_1" },
+    } as never);
+    const afterDelta = conversation.state.messages;
+    expect(afterDelta).not.toBe(beforeMessages);
+
+    conversation.observe({
+      type: "tool.call.delta",
+      data: { callId: "c_1", delta: "!", name: "search" },
+      meta: baseMeta(4),
+    } as never);
+    expect(conversation.state.messages).not.toBe(afterDelta);
+  });
 });
