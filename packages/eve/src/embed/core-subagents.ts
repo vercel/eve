@@ -567,9 +567,11 @@ export function createCoreActorRuntime(
   const fenced = createFencedActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),
+    agentIdentity: core.agentIdentity,
     cacheScope: core.cacheScope,
     continuations,
     ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
+    ...(core.eagerToolExecution === true && { eagerToolExecution: true }),
     ...(subagents !== undefined && {
       externalUsage: (sid) => unchargedTaskUsage(options.storage, sid),
     }),

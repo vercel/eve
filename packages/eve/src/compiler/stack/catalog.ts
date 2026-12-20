@@ -1,3 +1,4 @@
+import type { ApprovalPolicy } from "#approval/definition.js";
 import { SessionIdKey, type OfferedCatalogTools } from "#context/keys.js";
 import { catalogReach, catalogTools } from "#execution/catalog/catalog-tools.js";
 import { dynamicToolAnnouncements } from "#execution/catalog/dynamic-tools.js";
@@ -14,11 +15,33 @@ import type {
   StepInfo,
   ToolTable,
 } from "#definitions/harness/stack.js";
+import type { CatalogChannel } from "#shared/step-catalog.js";
 import { modelSkillRootOf } from "./skills.js";
 
 const SPEC = { id: "eve.catalog", label: "eve's catalog tools" };
 
-export function catalogLayerFor(options?: { readonly trackDynamicTools?: boolean }): HarnessLayer {
+export interface CatalogLayerOptions {
+  readonly agentApproval?: ApprovalPolicy;
+  readonly channels?: readonly CatalogChannel[];
+  readonly skillRoot?: string;
+  readonly trackDynamicTools?: boolean;
+}
+
+function withCatalogMeta(
+  table: ToolTable,
+  options?: Pick<CatalogLayerOptions, "agentApproval" | "channels">,
+): ToolTable {
+  const addApproval = options?.agentApproval !== undefined && table.agentApproval === undefined;
+  const addChannels = options?.channels !== undefined && table.channels === undefined;
+  if (!addApproval && !addChannels) return table;
+  return {
+    ...table,
+    ...(addApproval && { agentApproval: options.agentApproval }),
+    ...(addChannels && { channels: options.channels }),
+  };
+}
+
+export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
   const trackDynamicTools = options?.trackDynamicTools !== false;
   const dynamicTools = (run: InternalLayerRun, callable: Callable, table: ToolTable) =>
     trackDynamicTools
@@ -33,13 +56,13 @@ export function catalogLayerFor(options?: { readonly trackDynamicTools?: boolean
       const existing = await below();
       const step = run.where.step;
       if (!trackDynamicTools || step === undefined) return existing;
-      const table = run.tools;
+      const table = withCatalogMeta(run.tools, options);
       const { callable, offered } = await reached(run, step, table);
       if (offered.tools || offered.searchableSkills || offered.subscriptions) return existing;
       return { ...existing, ...dynamicTools(run, callable, table) };
     },
     resolveTools: async (run, below) => {
-      const table = await below();
+      const table = withCatalogMeta(await below(), options);
       const step = run.where.step;
       if (step === undefined) return table;
       const { callable, offered: offeredTools } = await reached(run, step, table);
@@ -49,7 +72,7 @@ export function catalogLayerFor(options?: { readonly trackDynamicTools?: boolean
           skills: {
             ...dynamicSkillAnnouncements(
               [...callable.skills.values()].filter(({ source }) => source !== undefined),
-              { skillRoot: modelSkillRootOf(run.container) },
+              { skillRoot: options?.skillRoot ?? modelSkillRootOf(run.container) },
             ),
             ...(run.where.call?.skillCatalog === undefined
               ? {}
@@ -75,23 +98,29 @@ export function catalogLayerFor(options?: { readonly trackDynamicTools?: boolean
 
 export const catalogLayer: HarnessLayer = catalogLayerFor();
 
-export const standaloneCatalogLayer: HarnessLayer = {
-  id: "eve.tools.runtime",
-  label: "eve's tool runtime",
-  resolveTools: async (run, below) => {
-    const table = await below();
-    const step = run.where.step;
-    if (step === undefined) return table;
-    const built = buildStepCatalog({
-      ctx: run.container,
-      defer: false,
-      endsTurn: step.endsTurn,
-      session: step.session,
-      table,
-    });
-    return { ...table, catalog: built };
-  },
-};
+export function standaloneCatalogLayerFor(
+  options?: Pick<CatalogLayerOptions, "agentApproval" | "channels">,
+): HarnessLayer {
+  return {
+    id: "eve.tools.runtime",
+    label: "eve's tool runtime",
+    resolveTools: async (run, below) => {
+      const table = withCatalogMeta(await below(), options);
+      const step = run.where.step;
+      if (step === undefined) return table;
+      const built = buildStepCatalog({
+        ctx: run.container,
+        defer: false,
+        endsTurn: step.endsTurn,
+        session: step.session,
+        table,
+      });
+      return { ...table, catalog: built };
+    },
+  };
+}
+
+export const standaloneCatalogLayer: HarnessLayer = standaloneCatalogLayerFor();
 
 async function reached(run: InternalLayerRun, step: StepInfo, table: ToolTable) {
   const callable = callableOf({

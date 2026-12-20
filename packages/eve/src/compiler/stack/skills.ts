@@ -9,7 +9,7 @@ import {
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
 import { announcementDigest } from "#harness/announcements.js";
 import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
-import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
+import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import { declared, type ResolvedDynamicDefinition } from "#runtime/types.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { SKILL_NAME_PATTERN, SKILL_NAME_RULE } from "#shared/grammar.js";
@@ -39,8 +39,9 @@ import {
 } from "#definitions/harness/stack.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
-export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): string | undefined {
-  const bundle = compiledBundleOf(container);
+export function owningSandboxProviderFromBundle(
+  bundle: Pick<CompiledBundle, "graph" | "resolvedAgent"> | undefined,
+): string | undefined {
   if (bundle === undefined) return undefined;
   const registered = bundle.graph?.root?.sandboxRegistry?.sandbox;
   const sandbox =
@@ -48,54 +49,81 @@ export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): 
   return sandbox?.kind === "independent" ? sandbox.environment.provider : undefined;
 }
 
-export function modelSkillRootOf(container: Pick<ContextReader, "get">): string {
-  return owningSandboxProviderOf(container) === "host" ? MODEL_HOST_SKILL_ROOT : MODEL_SKILL_ROOT;
+export function owningSandboxProviderOf(container: Pick<ContextReader, "get">): string | undefined {
+  return owningSandboxProviderFromBundle(compiledBundleOf(container));
 }
 
-export const skillsLayer: HarnessLayer = {
-  id: "eve.skills",
-  label: "the agent's skills",
-  resolveSystem: async (run, below) => {
-    const existing = await below();
-    const bundle = compiledBundleOf(run.container);
-    const own = bundle?.resolvedAgent.skills ?? [];
-    const skillRoot = modelSkillRootOf(run.container);
-    const lower = run.tools;
-    const listed = skillsSection(
-      own.map((skill) => lower.skills.get(skill.name) ?? skill),
-      skillRoot,
-    );
-    return listed === undefined ? existing : [...existing, listed];
-  },
-  resolveTools: async (run, below) => {
-    const lower = await below();
-    const bundle = compiledBundleOf(run.container);
-    const own = bundle?.resolvedAgent.skills ?? [];
-    const nodeId = bundle?.nodeId ?? null;
-    const skillRoot = modelSkillRootOf(run.container);
-    const added = new Map(
-      own.map((skill) => [
-        skill.name,
-        {
-          deferred: skill.deferred === true,
-          description: skill.description,
-          markdown: skill.content,
-          name: skill.name,
-          path: skillFilePath(skill.name, skillRoot),
-          provenance:
-            skill.owner === undefined
-              ? undefined
-              : {
-                  identity: skill.sourceId,
-                  revision: announcementDigest("skill", skill.content),
-                  scope: staticSkillScope(skill.owner, nodeId),
-                },
-        },
-      ]),
-    );
-    return { ...lower, skills: mergeSkills(lower.skills, added) };
-  },
-};
+export function modelSkillRootForProvider(provider: string | undefined): string {
+  return provider === "host" ? MODEL_HOST_SKILL_ROOT : MODEL_SKILL_ROOT;
+}
+
+export function modelSkillRootOf(container: Pick<ContextReader, "get">): string {
+  return modelSkillRootForProvider(owningSandboxProviderOf(container));
+}
+
+export interface SkillsLayerOptions {
+  readonly nodeId?: string;
+  readonly sandboxProvider?: string;
+  readonly skills?: CompiledBundle["resolvedAgent"]["skills"];
+}
+
+export function skillsLayerFor(options?: SkillsLayerOptions): HarnessLayer {
+  return {
+    id: "eve.skills",
+    label: "the agent's skills",
+    resolveSystem: async (run, below) => {
+      const existing = await below();
+      const own =
+        options !== undefined
+          ? (options.skills ?? [])
+          : (compiledBundleOf(run.container)?.resolvedAgent.skills ?? []);
+      const skillRoot =
+        options !== undefined
+          ? modelSkillRootForProvider(options.sandboxProvider)
+          : modelSkillRootOf(run.container);
+      const lower = run.tools;
+      const listed = skillsSection(
+        own.map((skill) => lower.skills.get(skill.name) ?? skill),
+        skillRoot,
+      );
+      return listed === undefined ? existing : [...existing, listed];
+    },
+    resolveTools: async (run, below) => {
+      const lower = await below();
+      const bundle = options === undefined ? compiledBundleOf(run.container) : undefined;
+      const own =
+        options !== undefined ? (options.skills ?? []) : (bundle?.resolvedAgent.skills ?? []);
+      const nodeId = options !== undefined ? (options.nodeId ?? null) : (bundle?.nodeId ?? null);
+      const skillRoot =
+        options !== undefined
+          ? modelSkillRootForProvider(options.sandboxProvider)
+          : modelSkillRootOf(run.container);
+      const added = new Map(
+        own.map((skill) => [
+          skill.name,
+          {
+            deferred: skill.deferred === true,
+            description: skill.description,
+            markdown: skill.content,
+            name: skill.name,
+            path: skillFilePath(skill.name, skillRoot),
+            provenance:
+              skill.owner === undefined
+                ? undefined
+                : {
+                    identity: skill.sourceId,
+                    revision: announcementDigest("skill", skill.content),
+                    scope: staticSkillScope(skill.owner, nodeId),
+                  },
+          },
+        ]),
+      );
+      return { ...lower, skills: mergeSkills(lower.skills, added) };
+    },
+  };
+}
+
+export const skillsLayer: HarnessLayer = skillsLayerFor();
 
 function staticSkillScope(owner: AgentSourceOwner, nodeId: string | null): string {
   switch (owner.kind) {
@@ -127,11 +155,32 @@ function skillsSection(
     : section("eve.skills", listed, { order: SECTION_ORDER.skills, staticPrefix: true });
 }
 
-export function skillLayer(resolver: ResolvedDynamicDefinition<"skill">): HarnessLayer {
+export interface DynamicSkillLayerOptions {
+  readonly install?: (ctx: ContextContainer) => Promise<void>;
+  readonly orderedSkillIds?: readonly string[];
+  readonly sandboxProvider?: string;
+}
+
+export function createSkillFileSync(
+  resolvers: readonly ResolvedDynamicDefinition<"skill">[],
+): (ctx: ContextContainer) => Promise<void> {
+  const orderedIds = resolvers.map(skillId);
+  return (ctx) => syncDynamicSkillFiles(ctx, orderedIds);
+}
+
+export function skillLayer(
+  resolver: ResolvedDynamicDefinition<"skill">,
+  options?: DynamicSkillLayerOptions,
+): HarnessLayer {
   const id = skillId(resolver);
   const evaluate = authoredEvaluate(resolver.evaluate);
+  const install =
+    options?.install ??
+    (options?.orderedSkillIds !== undefined
+      ? (ctx: ContextContainer) => syncDynamicSkillFiles(ctx, options.orderedSkillIds)
+      : syncDynamicSkillFiles);
   return dynamicSlotLayer(
-    { id, install: syncDynamicSkillFiles, label: resolver.logicalPath },
+    { id, install, label: resolver.logicalPath },
     async (evaluation) => {
       const skills = namedEntries(resolver, await evaluate(evaluation), SKILLS).map(
         ({ entry, name }) => normalizeSkillPackage({ ...(entry as SkillPackageDefinition), name }),
@@ -145,7 +194,10 @@ export function skillLayer(resolver: ResolvedDynamicDefinition<"skill">): Harnes
     },
     {
       tools: (lower, kept, run) => {
-        const skillRoot = modelSkillRootOf(run.container);
+        const skillRoot =
+          options !== undefined && "sandboxProvider" in options
+            ? modelSkillRootForProvider(options.sandboxProvider)
+            : modelSkillRootOf(run.container);
         const hasSandbox = run.container.get(SandboxKey) !== undefined;
         const own = slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(kept?.value ?? null);
         const added = new Map(
@@ -170,20 +222,30 @@ export function skillLayer(resolver: ResolvedDynamicDefinition<"skill">): Harnes
   );
 }
 
-function ownedSkills(ctx: Pick<ContextReader, "get">): {
+function ownedSkills(
+  ctx: Pick<ContextReader, "get">,
+  orderedSkillIds?: readonly string[],
+): {
   readonly id: string;
   readonly live?: unknown;
   readonly skills: DurableDynamicSkillMetadata[];
 }[] {
-  const bundle = compiledBundleOf(ctx);
   const owners = new Set<string>();
   const allSlots = slotsOf(ctx, "skill");
+  const ids =
+    orderedSkillIds ??
+    (() => {
+      const bundle = compiledBundleOf(ctx);
+      return bundle === undefined
+        ? undefined
+        : declared(bundle.resolvedAgent, "skill").map(skillId);
+    })();
   const ordered =
-    bundle !== undefined
+    ids !== undefined
       ? (() => {
           const byId = new Map(allSlots.map((slot) => [slot.id, slot]));
-          return declared(bundle.resolvedAgent, "skill").flatMap((resolver) => {
-            const kept = byId.get(skillId(resolver));
+          return ids.flatMap((id) => {
+            const kept = byId.get(id);
             return kept === undefined ? [] : [kept];
           });
         })()
@@ -201,13 +263,16 @@ function ownedSkills(ctx: Pick<ContextReader, "get">): {
   }));
 }
 
-export async function syncDynamicSkillFiles(ctx: ContextContainer): Promise<void> {
+export async function syncDynamicSkillFiles(
+  ctx: ContextContainer,
+  orderedSkillIds?: readonly string[],
+): Promise<void> {
   const access = ctx.get(SandboxKey);
   if (access === undefined) return;
   const kept = new Set<string>();
   const desired = new Map<string, string>();
   const packages = new Map<string, MaterializableSkillPackage>();
-  for (const { live, skills } of ownedSkills(ctx)) {
+  for (const { live, skills } of ownedSkills(ctx, orderedSkillIds)) {
     const rendered = new Map(
       ((live as readonly MaterializableSkillPackage[] | undefined) ?? []).map((skill) => [
         skill.name,

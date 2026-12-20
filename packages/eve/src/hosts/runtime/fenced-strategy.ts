@@ -1,13 +1,9 @@
-import { composeModelResolver } from "#embed/core-agent.js";
 import {
   createCoreActorRuntime,
   SUBAGENT_SESSION_MARKER,
-  withSubagentTasks,
   type CoreActorRuntime,
 } from "#embed/core-subagents.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { compiledAgentActorBindings } from "./session-agent-actor.js";
-import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import {
   createActorLineStore,
   storedLineCount,
@@ -35,7 +31,6 @@ import { createKvRuntimeBlobBackend } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
 import {
-  getLoadedAgentInternals,
   registerSessionStrategy,
   type RuntimeBackend,
   type RuntimeSessionOpenOptions,
@@ -120,32 +115,7 @@ async function buildActorRuntime(
   liveness?: OwnerLivenessHandle,
   agentKey?: string,
 ): Promise<CoreActorRuntime> {
-  const loaded = getLoadedAgentInternals(agentInput);
-  if (loaded !== undefined) {
-    const bindings = await compiledAgentActorBindings(loaded.sessionAgent, init.hostPorts);
-    const fenced = createFencedActorRuntime({
-      ...bindings,
-      capabilities: init.capabilities,
-      ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
-      handoverReserveMs: options.handoverReserveMs,
-      isOwnerAlive: liveness?.isOwnerAlive,
-      leaseMs: options.leaseMs,
-      lines,
-      maxDurationMs: options.maxDurationMs,
-      now: init.now,
-      onHandover: options.onHandover,
-      ownerId: liveness?.ownerId,
-      resolveModel: composeModelResolver(loaded.resolveModel, init.resolveModel),
-      shutdownSignal: options.shutdownSignal,
-      storage,
-    });
-    return withSubagentTasks(fenced, {
-      now: init.now,
-      rootOf: async (id) => id,
-      tasksOf: async () => [],
-    });
-  }
-  const coreInput = (init.toCoreAgent ?? toCoreAgentInput)(agentInput, agentKey);
+  const coreInput = await (init.toCoreAgent ?? toCoreAgentInput)(agentInput, agentKey);
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
