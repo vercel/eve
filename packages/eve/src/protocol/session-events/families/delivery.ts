@@ -7,13 +7,21 @@ import type { Envelope, JsonObject, JsonValue, Principal, UserPart } from "../en
  * `child.sent`.
  */
 export type DeliverySource =
-  | { readonly channel: string; readonly scheduleId?: string; readonly hook?: string }
+  | {
+      readonly channel: string;
+      /** Authored channel or connection name that originated the delivery, when known. */
+      readonly channelName?: string;
+      readonly scheduleId?: string;
+      readonly hook?: string;
+    }
   | { readonly control: string }
   | { readonly callback: string };
 
 /** The payload of `delivery.admitted`: the session accepted a delivery, with who sent it and from where. */
 export interface DeliveryAdmittedData {
   readonly deliveryId: string;
+  /** Optional structured metadata attached to the delivery when it was sent. */
+  readonly metadata?: JsonObject;
   /** Absent for deliveries without auth, such as a sign-in callback. */
   readonly principal?: Principal;
   readonly source?: DeliverySource;

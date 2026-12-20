@@ -24,7 +24,9 @@ import {
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
+import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
+import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 
@@ -50,6 +52,33 @@ export function publicToolsFromToolSet(
   );
 }
 
+function withGatewayAnthropicThinking(
+  profile: ModelProfile,
+  reasoning: AgentReasoningDefinition | undefined,
+  providerOptions: Record<string, JsonObject> | undefined,
+): Record<string, JsonObject> | undefined {
+  if (
+    !profile.gateway ||
+    profile.provider !== "anthropic" ||
+    reasoning === undefined ||
+    reasoning === "none" ||
+    reasoning === "provider-default"
+  ) {
+    return providerOptions;
+  }
+  const existingAnthropic = providerOptions?.anthropic;
+  if (isObject(existingAnthropic) && existingAnthropic.thinking !== undefined) {
+    return providerOptions;
+  }
+  return {
+    ...providerOptions,
+    anthropic: {
+      ...(isObject(existingAnthropic) ? existingAnthropic : undefined),
+      thinking: { display: "summarized", type: "adaptive" },
+    },
+  };
+}
+
 export function prepareStepRequest(input: {
   readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
@@ -58,17 +87,23 @@ export function prepareStepRequest(input: {
   readonly profile: ModelProfile;
   readonly promptCache?: "none";
   readonly providerOptions?: Record<string, JsonObject>;
+  readonly reasoning?: AgentReasoningDefinition;
   readonly session: HarnessSession;
   readonly suppressGatewayTranscripts?: boolean;
 }): NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> {
   const { profile } = input;
+  const withThinking = withGatewayAnthropicThinking(
+    profile,
+    input.reasoning,
+    input.providerOptions,
+  );
   const resolved = resolveCallProviderOptions({
     agentTag: input.agentTag,
     auth: input.auth ?? null,
     ctx: input.ctx,
     profile,
     ...(input.promptCache !== undefined && { promptCache: input.promptCache }),
-    providerOptions: input.providerOptions,
+    providerOptions: withThinking,
     session: input.session,
     suppressGatewayTranscripts: input.suppressGatewayTranscripts,
   });

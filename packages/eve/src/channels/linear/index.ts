@@ -2,6 +2,10 @@ export {
   LinearApiError,
   callLinearGraphQL,
   createLinearAgentActivity,
+  createLinearAgentSessionOnComment,
+  createLinearAgentSessionOnIssue,
+  listLinearAgentSessionActivities,
+  updateLinearAgentSession,
   type LinearAgentActivityContent,
   type LinearAgentActivityCreateInput,
   type LinearAgentActivityRecord,
@@ -22,6 +26,7 @@ export { defaultLinearAuth } from "#channels/linear/defaults.js";
 
 export {
   linearContinuationToken,
+  parseLinearWebhookEvent,
   type LinearAgentActivityRef,
   type LinearAgentSessionAction,
   type LinearAgentSessionEvent,
@@ -46,4 +51,9 @@ export {
   type LinearReceiveTarget,
   type LinearSessionContext,
 } from "#channels/linear/linearChannel.js";
-export { type LinearWebhookVerifier } from "#channels/linear/verify.js";
+export {
+  signLinearWebhookBody,
+  verifyLinearRequest,
+  type LinearVerifyOptions,
+  type LinearWebhookVerifier,
+} from "#channels/linear/verify.js";

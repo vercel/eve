@@ -21,7 +21,12 @@ import { createKernel } from "#execution/core/kernel-host.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
-import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
+import {
+  modelInstructions,
+  prepareStepRequest,
+  withToolResultBoundary,
+  withTrailingUserNote,
+} from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
 const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthropic" } as const;
@@ -753,5 +758,57 @@ describe("fallback target identity", () => {
     });
     expect(warnedModels).toEqual(["openai/gpt-5", "anthropic/claude-sonnet-4-5"]);
     expect(recordedAttributes.at(-1)?.["$eve.model"]).toBe("gateway/anthropic/claude-sonnet-4-5");
+  });
+
+  it("requests summarized adaptive Claude thinking for gateway Anthropic models when reasoning is enabled", () => {
+    const baseSession = {
+      compaction: {},
+      continuationToken: "test:think",
+      history: [],
+      sessionId: "s-think",
+    };
+    const fullGatewayAnthropic = {
+      ...gatewayAuto,
+      filesOutsideToolResults: false,
+      googleSearchDropsTools: false,
+      nativeCompaction: undefined,
+      rejectsAssistantFinalPrompt: false,
+    };
+    const withReasoning = prepareStepRequest({
+      messages: [],
+      profile: fullGatewayAnthropic,
+      reasoning: "low",
+      session: baseSession,
+    });
+    expect(withReasoning.providerOptions?.anthropic).toEqual({
+      thinking: { display: "summarized", type: "adaptive" },
+    });
+
+    const explicit = prepareStepRequest({
+      messages: [],
+      profile: fullGatewayAnthropic,
+      providerOptions: { anthropic: { thinking: { budgetTokens: 1024, type: "enabled" } } },
+      reasoning: "high",
+      session: baseSession,
+    });
+    expect(explicit.providerOptions?.anthropic).toEqual({
+      thinking: { budgetTokens: 1024, type: "enabled" },
+    });
+
+    const disabled = prepareStepRequest({
+      messages: [],
+      profile: fullGatewayAnthropic,
+      reasoning: "none",
+      session: baseSession,
+    });
+    expect(disabled.providerOptions?.anthropic).toBeUndefined();
+
+    const nonAnthropic = prepareStepRequest({
+      messages: [],
+      profile: { ...fullGatewayAnthropic, provider: "openai" },
+      reasoning: "high",
+      session: baseSession,
+    });
+    expect(nonAnthropic.providerOptions?.anthropic).toBeUndefined();
   });
 });

@@ -16,12 +16,14 @@ import { isObject } from "#shared/guards.js";
  */
 export type LinearWebhookVerifier = (request: Request, body: string) => unknown | Promise<unknown>;
 
+/** Options for verifying an inbound Linear webhook request. */
 export interface LinearVerifyOptions {
   readonly maxSkewMs?: number;
   readonly webhookSecret?: LinearWebhookSecret;
   readonly webhookVerifier?: LinearWebhookVerifier;
 }
 
+/** Verifies an inbound Linear webhook request signature and timestamp, returning the raw JSON body. */
 export async function verifyLinearRequest(
   request: Request,
   options: LinearVerifyOptions,
@@ -48,6 +50,7 @@ export async function verifyLinearRequest(
   return body;
 }
 
+/** Computes the HMAC-SHA256 hex signature for a Linear webhook payload body. */
 export function signLinearWebhookBody(body: string, secret: string): string {
   return createHmac("sha256", secret).update(body).digest("hex");
 }

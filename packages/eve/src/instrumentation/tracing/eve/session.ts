@@ -188,7 +188,10 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
   async function endTurn(
     sessionId: string,
     turnId: string,
-    ending?: Pick<InstrumentationTurnSettledEvent, "outcome" | "error" | "errorCode">,
+    ending?: Pick<
+      InstrumentationTurnSettledEvent,
+      "outcome" | "error" | "errorCode" | "steps" | "toolCalls"
+    >,
   ) {
     const turn = await input.stateStore.get("turn", turnKey(sessionId, turnId));
     if (turn === undefined) return;
@@ -196,7 +199,11 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     const operation = await turnFor(sessionId, turnId);
     if (operation !== undefined) {
       const metadata = eveActivationMetadata({ session, turn, sessionId });
-      operation.attributes(metadata.attributes ?? {});
+      operation.attributes({
+        ...metadata.attributes,
+        ...(ending?.steps !== undefined && { "eve.turn.steps": ending.steps }),
+        ...(ending?.toolCalls !== undefined && { "eve.turn.tool_calls": ending.toolCalls }),
+      });
       operation.links(activationLinks(turn) ?? []);
       if (ending === undefined) await operation.complete({ outcomeUnknown: true });
       else if (ending.outcome === "failed") {

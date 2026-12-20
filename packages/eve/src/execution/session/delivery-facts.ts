@@ -7,6 +7,8 @@ import { userPartsOf } from "#execution/attachments/user-parts.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { DeliveryRow } from "#protocol/session-projection/tables.js";
+import type { JsonObject } from "#shared/json.js";
+import { isObject } from "#shared/guards.js";
 import { toImportedHistoryMessages } from "#internal/session-history.js";
 
 export interface DeliveryAdmission {
@@ -36,24 +38,34 @@ export function planAdmission(input: {
         "Session delivery has no identity. Assign delivery metadata at dispatch before admission.",
       );
     const deliveryId = metadata.deliveryId;
+    const deliveryMetadata = isObject(payload.metadata)
+      ? (payload.metadata as JsonObject)
+      : undefined;
     const source: DeliverySource = defined({
       channel: metadata.channelKind ?? input.channelKind,
+      channelName: metadata.channelName,
       hook: metadata.hook,
       scheduleId: delivery.schedule?.definition,
     });
     const status = input.status?.(deliveryId);
     if (stepInput === undefined) {
       if (status !== "settled")
-        deliveries.push({
-          deliveryId,
-          ignored: {},
-          principal,
-          recorded: status !== undefined,
-          source,
-        });
+        deliveries.push(
+          defined({
+            deliveryId,
+            ignored: {},
+            metadata: deliveryMetadata,
+            principal,
+            recorded: status !== undefined,
+            source,
+          }),
+        );
       continue;
     }
-    if (status === undefined) deliveries.push(defined({ deliveryId, principal, reply, source }));
+    if (status === undefined)
+      deliveries.push(
+        defined({ deliveryId, metadata: deliveryMetadata, principal, reply, source }),
+      );
     const consumed: ConsumedDelivery = defined({
       deliveryId,
       history:

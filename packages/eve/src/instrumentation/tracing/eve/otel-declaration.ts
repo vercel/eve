@@ -1,3 +1,4 @@
+import { OTLPHttpJsonTraceExporter, OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { PROVIDER, type InstrumentationProvider } from "#instrumentation/provider.js";
 import type { InstrumentationModelStartedInput } from "#instrumentation/public-types.js";
 import type { JsonObject } from "#shared/json.js";
@@ -192,15 +193,65 @@ export function managedOtelIntegration(options: OtelIntegrationOptions = {}): Ot
   return createOtelIntegration(options);
 }
 
+function parseOtlpHeaders(raw: string | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (raw === undefined || raw.trim().length === 0) return headers;
+  for (const entry of raw.split(",")) {
+    const separator = entry.indexOf("=");
+    if (separator <= 0) continue;
+    const rawKey = entry.slice(0, separator).trim();
+    const rawValue = entry.slice(separator + 1).trim();
+    if (rawKey.length === 0) continue;
+    let key = rawKey;
+    let value = rawValue;
+    try {
+      key = decodeURIComponent(rawKey);
+      value = decodeURIComponent(rawValue);
+    } catch {}
+    headers[key] = value;
+  }
+  return headers;
+}
+
+function buildEnvOtlpTraceExporter(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): SpanExporter | undefined {
+  const tracesEndpoint = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim();
+  const baseEndpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+  const url =
+    tracesEndpoint !== undefined && tracesEndpoint.length > 0
+      ? tracesEndpoint
+      : baseEndpoint !== undefined && baseEndpoint.length > 0
+        ? `${baseEndpoint.replace(/\/+$/u, "")}/v1/traces`
+        : undefined;
+  if (url === undefined) return undefined;
+
+  const headers = {
+    ...parseOtlpHeaders(env.OTEL_EXPORTER_OTLP_HEADERS),
+    ...parseOtlpHeaders(env.OTEL_EXPORTER_OTLP_TRACES_HEADERS),
+  };
+  const protocol = (
+    env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL?.trim() ||
+    env.OTEL_EXPORTER_OTLP_PROTOCOL?.trim() ||
+    "http/protobuf"
+  ).toLowerCase();
+  const config = Object.keys(headers).length > 0 ? { headers, url } : { url };
+  return protocol === "http/json"
+    ? new OTLPHttpJsonTraceExporter(config)
+    : new OTLPHttpProtoTraceExporter(config);
+}
+
 function createOtelIntegration(options: OtelIntegrationOptions): OtelIntegration {
   assertNoRemovedContentOptions(options);
   const declared = options.spanProcessors ?? [];
+  const exporter =
+    options.traceExporter ?? (declared.length === 0 ? buildEnvOtlpTraceExporter() : undefined);
   const spanProcessors =
-    options.traceExporter === undefined
+    exporter === undefined
       ? declared
       : [
           ...declared,
-          batchSpanProcessor(options.traceExporter, {
+          batchSpanProcessor(exporter, {
             diagnostic: (message, details) =>
               log.warn(message, {
                 ...details,

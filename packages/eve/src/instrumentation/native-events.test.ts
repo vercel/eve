@@ -610,4 +610,33 @@ describe("interactions", () => {
     ]);
     expect(of(heard, "interaction.settled")[0]).toMatchObject({ answer: undefined });
   });
+
+  it("attaches step and tool call counts to turn.settled", async () => {
+    const { commit, heard } = session({ capturesContent: true });
+    await commit(...opening);
+    await commit(started("run_0", 0));
+    await commit(requested("call_0", { kind: "tool", name: "lookup" }));
+    await commit({
+      data: { callId: "call_0", outcome: "completed", output: { ok: true } },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "call.settled",
+    } as SessionEvent);
+    await commit({
+      data: { outcome: "completed", runId: "run_0" },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "model.settled",
+    } as SessionEvent);
+    await commit({
+      data: { outcome: "completed", turnId: "turn_0" },
+      scope: turn,
+      type: "turn.settled",
+    } as SessionEvent);
+
+    expect(of(heard, "turn.settled")[0]).toMatchObject({
+      outcome: "completed",
+      steps: 1,
+      toolCalls: 1,
+      turnId: "turn_0",
+    });
+  });
 });

@@ -2,7 +2,7 @@ import type {
   SpanExporter,
   SpanProcessor,
 } from "#instrumentation/tracing/eve/otel-configuration.js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   agentRunsIntegration,
@@ -201,5 +201,31 @@ describe("collectOtelPipeline", () => {
     const collected = collectOtelPipeline([otel({ redactSpanAttributes })]);
 
     expect(collected.configuration.redactSpanAttributes).toBe(redactSpanAttributes);
+  });
+});
+
+describe("otelIntegration env OTLP fallback", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("constructs no processor when no exporter, processor, or OTEL_EXPORTER_OTLP_* env is set", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "");
+    expect(otelIntegration().spanProcessors).toHaveLength(0);
+  });
+
+  it("builds a batching OTLP exporter from OTEL_EXPORTER_OTLP_ENDPOINT and headers", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example.com/");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=abc%20123");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json");
+    const integration = otelIntegration();
+    expect(integration.spanProcessors).toHaveLength(1);
+  });
+
+  it("does not add an env exporter when explicit spanProcessors are supplied", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otel.example.com/v1/traces");
+    const integration = otelIntegration({ spanProcessors: [processor()] });
+    expect(integration.spanProcessors).toHaveLength(1);
   });
 });
