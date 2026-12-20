@@ -47,20 +47,21 @@ export function assembleApprovalCoreAgent(
   input: CoreAgentInput,
   defaults?: Pick<
     NonNullable<Parameters<typeof assembleCoreAgent>[1]>,
-    "applyDefaults" | "implicitHarness"
+    "extraBaseLayers" | "implicitHarness"
   >,
 ): CoreAgent {
   const subagentLayers =
     input.subagents !== undefined && Object.keys(input.subagents).length > 0
       ? stackOf([{ harness: subagentToolsHarness(input.subagents), label: "eve.subagents" }]).layers
       : [];
+  const extraLayers = [...subagentLayers, ...(defaults?.extraBaseLayers ?? [])];
   const core = assembleCoreAgent(input, {
     ...defaults,
     approvalLayer: coreAgentApprovalLayer,
-    extraBaseLayers: [approvalsLayer, ...subagentLayers],
+    extraBaseLayers: [approvalsLayer, ...extraLayers],
   });
   const tools = core.tools as Map<string, HarnessToolDefinition>;
-  for (const layer of subagentLayers) {
+  for (const layer of extraLayers) {
     for (const [name, entry] of layer.staticTools ?? []) {
       if (!tools.has(name)) tools.set(name, entry.definition);
     }

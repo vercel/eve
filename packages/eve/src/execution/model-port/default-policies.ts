@@ -2,9 +2,8 @@ import { createLogger } from "#context/logging.js";
 import { defineState } from "#definitions/authoring/state.js";
 import {
   EmptyModelResponseError,
-  extractUnsupportedProviderToolTypes,
   isContextOverflowError,
-  isImageRejectionError,
+  toModelCallError,
 } from "#execution/model-port/call/errors.js";
 import {
   DEFAULT_COMPACTION_MAX_OUTPUT_TOKENS,
@@ -26,11 +25,11 @@ import {
   type HarnessCallOverrides,
   type HarnessRequest,
 } from "#shared/harness-definition.js";
+import { definedFields } from "#shared/objects.js";
 import {
   awaitsProviderToolResult,
   flattenProviderToolHistory,
 } from "#shared/provider-tool-history.js";
-import { resolveFrameworkToolFromUpstreamType } from "#shared/web-search.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
@@ -54,7 +53,7 @@ interface EmptyResponseNudge {
   readonly reasoning?: HarnessCallOverrides["reasoning"];
 }
 
-const rejected = (e: unknown) => !isModelCallError(e) || e.reason.kind === "request_rejected";
+const reasonOf = (e: unknown) => (isModelCallError(e) ? e.reason : toModelCallError(e).reason);
 const logIds = (ctx: HarnessCallContext) => ({ sessionId: ctx.sessionId, turnId: ctx.turnId });
 const actorLabel = (ctx: HarnessCallContext) =>
   ctx.purpose === "compaction" ? "compaction model" : "provider";
@@ -78,7 +77,8 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
       try {
         return await below();
       } catch (error) {
-        if (!rejected(error) || !isImageRejectionError(error)) throw error;
+        const reason = reasonOf(error);
+        if (reason.kind !== "request_rejected" || reason.imageRejected !== true) throw error;
         log.warn(
           `${actorLabel(ctx)} rejected image input; retrying without inline images`,
           logIds(ctx),
@@ -114,16 +114,16 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
             nudge = createEmptyResponseNudge(emptyInfo, ctx.request.messages);
             continue;
           }
-          if (nudge !== undefined || !rejected(error)) throw error;
-          const upstreamTypes = extractUnsupportedProviderToolTypes(error);
-          const added = collectUnsupportedTools(upstreamTypes, disabled);
+          if (nudge !== undefined) throw error;
+          const reason = reasonOf(error);
+          if (reason.kind !== "request_rejected" || !reason.unsupportedTools?.length) throw error;
+          const added = [...new Set(reason.unsupportedTools.filter((name) => !disabled.has(name)))];
           if (added.length === 0) throw error;
           disabled = new Set([...disabled, ...added]);
           const merged = [...disabled];
           log.warn("disabling unsupported provider tool(s); retrying step", {
             disabled: merged,
             ...logIds(ctx),
-            upstreamTypes,
           });
           disabledNote = `The following ${merged.length === 1 ? "tool is" : "tools are"} not available with the current model and has been removed: ${merged.join(", ")}. Proceed using the remaining tools or your training knowledge.`;
           if (ctx.model.id) {
@@ -142,11 +142,13 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
         try {
           return await below(cap !== explicit ? { maxOutputTokens: cap } : undefined);
         } catch (error) {
-          if (!rejected(error)) throw error;
+          const reason = reasonOf(error);
+          if (reason.kind !== "request_rejected") throw error;
           const adjustment = nextMaxOutputTokensOverride(
             error,
             cap,
             typeof cap === "number" ? cap : undefined,
+            reason.maxOutputTokensLimit,
           );
           if (adjustment === undefined) throw error;
           log.warn(
@@ -205,18 +207,6 @@ function initialMaxOutputTokens(
   return resolveMaxOutputTokens(ctx.model.contextWindowTokens, inputTokens, cached, target);
 }
 
-function collectUnsupportedTools(
-  upstreamTypes: readonly string[],
-  disabled: ReadonlySet<string>,
-): readonly string[] {
-  const added: string[] = [];
-  for (const type of upstreamTypes) {
-    const name = resolveFrameworkToolFromUpstreamType(type);
-    if (name !== null && !disabled.has(name) && !added.includes(name)) added.push(name);
-  }
-  return added;
-}
-
 function buildTurnRecoveryOverride(
   request: HarnessRequest,
   disabled: ReadonlySet<string>,
@@ -239,20 +229,13 @@ function buildTurnRecoveryOverride(
     .filter((text): text is string => text !== undefined)
     .map((text) => ({ text }));
   const instructions = notes.length > 0 ? [...request.instructions, ...notes] : undefined;
-  if (
-    tools === undefined &&
-    instructions === undefined &&
-    messages === undefined &&
-    nudge?.reasoning === undefined
-  ) {
-    return undefined;
-  }
-  return {
-    ...(instructions !== undefined && { instructions }),
-    ...(messages !== undefined && { messages }),
-    ...(nudge?.reasoning !== undefined && { reasoning: nudge.reasoning }),
-    ...(tools !== undefined && { tools }),
-  };
+  const out = definedFields<HarnessCallOverrides>({
+    instructions,
+    messages,
+    reasoning: nudge?.reasoning,
+    tools,
+  });
+  return Object.keys(out).length ? out : undefined;
 }
 
 function createEmptyResponseNudge(

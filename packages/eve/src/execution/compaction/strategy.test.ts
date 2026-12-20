@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import type { NativeCompactionPort } from "#context/core-host.js";
+import { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 import {
   compactionContext,
   toCompactionContext,
@@ -279,5 +281,75 @@ describe("compactionContext", () => {
       expect(request).not.toHaveProperty("system");
       expect(request).not.toHaveProperty("promptCache");
     }
+  });
+
+  it("exposes ctx.native from StrategyRun.nativeCompaction without coreHost and runs defaultCompactionHarness fallback", async () => {
+    const compactMock = vi.fn(async () => [
+      { content: "native compacted", role: "assistant" as const },
+    ]);
+    const preserveMock = vi.fn(
+      (
+        summarize: (
+          ctx: import("#shared/compaction-strategy.js").CompactionContext,
+        ) => Promise<
+          readonly import("#shared/history-message.js").StoredHistoryMessage[] | undefined
+        >,
+      ) =>
+        async (ctx: import("#shared/compaction-strategy.js").CompactionContext) => {
+          const rest = await summarize(ctx);
+          return rest === undefined
+            ? undefined
+            : ([{ content: "native-record", role: "assistant" as const }, ...rest] as const);
+        },
+    );
+    const nativePort: NativeCompactionPort = {
+      nativeFor: () => ({
+        compact: compactMock,
+        isTrigger: () => false,
+        keepRecord: preserveMock,
+        prepare: ({ messages, providerOptions }) => ({ messages: [...messages], providerOptions }),
+      }),
+      prepareNative: (_profile, req) => ({
+        messages: [...req.messages],
+        providerOptions: req.providerOptions,
+      }),
+      warnUnreadable: () => undefined,
+    };
+
+    const ctx = await compactionContext(run({ nativeCompaction: nativePort, requested: true }), {
+      history,
+      tokens: 10,
+    });
+    expect(ctx.native).toBeDefined();
+    expect(await ctx.native!.isEnabled()).toBe(true);
+    expect(await ctx.native!.compact({ threshold: 0.7 })).toEqual([
+      { content: "native compacted", role: "assistant" },
+    ]);
+    expect(compactMock).toHaveBeenCalledWith(expect.anything(), 0.7);
+
+    const preserved = await ctx.native!.preserveNativeRecords(async () => [
+      { content: "summary", kind: "context.compaction", role: "user" },
+    ]);
+    expect(preserved).toEqual([
+      { content: "native-record", role: "assistant" },
+      { content: "summary", kind: "context.compaction", role: "user" },
+    ]);
+
+    compactMock.mockRejectedValueOnce(new Error("native endpoint error"));
+    const compactLayer = defaultCompactionHarness.layers[0]!.compact!;
+    const fallbackCtx = await compactionContext(
+      run({
+        call: async () => ({
+          finishReason: "stop",
+          messages: [{ content: "fallback text", role: "assistant" }],
+          text: "fallback text",
+        }),
+        nativeCompaction: nativePort,
+        requested: true,
+      }),
+      { history, tokens: 10 },
+    );
+    const fallbackResult = await compactLayer(fallbackCtx, async () => undefined);
+    expect(fallbackResult?.[0]).toEqual({ content: "native-record", role: "assistant" });
   });
 });

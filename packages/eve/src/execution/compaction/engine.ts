@@ -2,6 +2,7 @@ import type { ModelMessage } from "ai";
 
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { CompactionState, PromptMeasurement } from "#harness/types.js";
+import { definedFields } from "#shared/objects.js";
 import { isUsageReading } from "#shared/token-usage-math.js";
 
 const DEFAULT_ESTIMATE_RATIO = 1.6;
@@ -73,25 +74,25 @@ export function withPromptMeasurement(
     measured.promptMessages === undefined
       ? undefined
       : estimateTokens(measured.promptMessages) + (measured.requestEnvelopeTokens ?? 0);
-  const measurement: PromptMeasurement = {
+  const measurement: PromptMeasurement = definedFields({
     inputTokens,
     promptMessageCount: measured.promptMessageCount,
-    ...(measured.requestEnvelopeTokens !== undefined && {
-      requestEnvelopeTokens: measured.requestEnvelopeTokens,
-    }),
-  };
+    requestEnvelopeTokens: measured.requestEnvelopeTokens,
+  });
   return {
     ...next,
-    ...(recentRewrite === true && config.lastKnownInputTokens === undefined && { recentRewrite }),
-    ...(estimatedTokens !== undefined &&
-      estimatedTokens > 0 &&
-      inputTokens > 0 && { estimateRatio: inputTokens / estimatedTokens }),
-    lastKnownInputTokens: measurement.inputTokens,
-    lastKnownPromptMessageCount: measurement.promptMessageCount,
-    ...(measurement.requestEnvelopeTokens !== undefined && {
+    ...definedFields({
+      estimateRatio:
+        estimatedTokens !== undefined && estimatedTokens > 0 && inputTokens > 0
+          ? inputTokens / estimatedTokens
+          : undefined,
+      lastKnownInputTokens: measurement.inputTokens,
+      lastKnownPromptMessageCount: measurement.promptMessageCount,
+      measurementsByModel: { ...measurementsByModel, [measured.modelId]: measurement },
+      recentRewrite:
+        recentRewrite === true && config.lastKnownInputTokens === undefined ? true : undefined,
       requestEnvelopeTokens: measurement.requestEnvelopeTokens,
     }),
-    measurementsByModel: { ...measurementsByModel, [measured.modelId]: measurement },
   };
 }
 
@@ -108,9 +109,9 @@ export function withModelPromptMeasurement(
   const { requestEnvelopeTokens: _envelope, ...rest } = config;
   const selected = {
     ...rest,
-    lastKnownInputTokens: own.inputTokens,
-    lastKnownPromptMessageCount: own.promptMessageCount,
-    ...(own.requestEnvelopeTokens !== undefined && {
+    ...definedFields({
+      lastKnownInputTokens: own.inputTokens,
+      lastKnownPromptMessageCount: own.promptMessageCount,
       requestEnvelopeTokens: own.requestEnvelopeTokens,
     }),
   };

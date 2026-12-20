@@ -9,7 +9,10 @@ import {
 import { announce } from "#definitions/messages.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { applyLastToolCacheBreakpoint } from "#execution/model-port/prompt-cache.js";
+import {
+  applyLastToolCacheBreakpoint,
+  type ModelProfile,
+} from "#execution/model-port/prompt-cache.js";
 import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -22,6 +25,7 @@ import type {
   InstructionBlock,
 } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { toModelSchema } from "#tools/schema.js";
 
@@ -88,6 +92,8 @@ export async function shapeAttemptRequest(
   let callMessages: ModelMessage[] | undefined;
   let effectiveTools = prepared.tools;
   let excludedTools: ReadonlySet<string> | undefined;
+  let effectiveProfile: ModelProfile = active.profile;
+  let disablePromptCaching = false;
   let effectiveProviderOptions = prepared.providerOptions;
   let effectiveReasoning = override.reasoning;
   let effectiveMaxOutputTokens = override.maxOutputTokens;
@@ -108,18 +114,16 @@ export async function shapeAttemptRequest(
             : tool;
       }
     }
-    const baseRequest: HarnessRequest = {
+    const baseRequest: HarnessRequest = definedFields<HarnessRequest>({
       instructions: override.instructions,
+      maxOutputTokens: override.maxOutputTokens,
       messages: override.messages,
+      promptCache: override.promptCache,
+      providerOptions: effectiveProviderOptions,
+      reasoning: override.reasoning,
       tools: bottomTools,
-      ...(override.reasoning !== undefined && { reasoning: override.reasoning }),
-      ...(override.maxOutputTokens !== undefined && {
-        maxOutputTokens: override.maxOutputTokens,
-      }),
-      ...(effectiveProviderOptions !== undefined && {
-        providerOptions: effectiveProviderOptions,
-      }),
-    };
+    });
+    const sessionOutputSchema = store.session().outputSchema;
     const shaped = await runRequestStage(
       stack,
       () => ({
@@ -127,6 +131,7 @@ export async function shapeAttemptRequest(
           history: request.history,
           instructions: activeInitialInstructions,
           model: activeSnapshot,
+          ...(sessionOutputSchema !== undefined && { outputSchema: sessionOutputSchema }),
           tools: activeDraftTools,
           view: store.view().projection.view,
         }),
@@ -142,7 +147,7 @@ export async function shapeAttemptRequest(
       async () => baseRequest,
     );
     shapedRequest = shaped;
-    if (shaped !== baseRequest) {
+    if (shaped !== baseRequest || shaped.promptCache !== undefined) {
       requestShaped = true;
       const preparedShaped = await prepareAndMaterializeShapedAttempt(runtime, active, {
         instructions: shaped.instructions,
@@ -150,8 +155,11 @@ export async function shapeAttemptRequest(
           shaped.messages === initialMessages
             ? request.nonSystemMessages
             : toAiSdkMessages(shaped.messages),
+        promptCache: shaped.promptCache,
         providerOptions: shaped.providerOptions,
       });
+      effectiveProfile = preparedShaped.profile;
+      disablePromptCaching = preparedShaped.disablePromptCaching;
       instructions = preparedShaped.instructions;
       callMessages = preparedShaped.messages;
       effectiveTools = narrowRequestTools(prepared.tools, shaped.tools);
@@ -162,7 +170,7 @@ export async function shapeAttemptRequest(
   }
   callMessages ??= await materializeAttempt(
     prepared.messages,
-    active.profile,
+    effectiveProfile,
     runtime.ctx,
     runtime.hostPorts.host.attachments,
   );
@@ -209,31 +217,47 @@ export async function shapeAttemptRequest(
       attemptAnnouncements[key] = metadata ? { ...rest, metadata: { ...metadata } } : rest;
     }
     if (Object.keys(attemptAnnouncements).length > 0) {
+      const turnSet = new Set(turnMessages);
       const next = announce(
         { historyState: request.historyState, record: request.history },
-        new Set(turnMessages),
+        turnSet,
         attemptAnnouncements,
       );
       if (next.record !== request.history || next.historyState !== request.historyState) {
         const existing = new Set(request.history);
-        const added = next.record.filter((m) => !existing.has(m));
-        if (added.length > 0) {
+        const firstTurnIdx = next.record.findIndex((m) => turnSet.has(m));
+        const addedBefore: HarnessModelMessage[] = [];
+        const addedAfter: HarnessModelMessage[] = [];
+        next.record.forEach((m, i) => {
+          if (existing.has(m)) return;
+          if (firstTurnIdx !== -1 && i > firstTurnIdx) addedAfter.push(m);
+          else addedBefore.push(m);
+        });
+        if (addedBefore.length || addedAfter.length) {
           const out = [...callMessages];
-          const first = turnMessages[0];
-          const firstText = first && messageTextOf(first.content);
-          const index = first
-            ? out.findLastIndex(
-                (m) =>
-                  m.role === first.role &&
-                  (m.content === first.content ||
-                    (firstText !== undefined && messageTextOf(m.content) === firstText)),
-              )
-            : out.length;
-          out.splice(
-            index === -1 ? Math.max(0, out.length - turnMessages.length) : index,
-            0,
-            ...added,
-          );
+          const findTurn = (t?: HarnessModelMessage) => {
+            if (!t) return -1;
+            const text = messageTextOf(t.content);
+            return out.findLastIndex(
+              (m) =>
+                m.role === t.role &&
+                (m.content === t.content ||
+                  (text !== undefined && messageTextOf(m.content) === text)),
+            );
+          };
+          const firstIdx = findTurn(turnMessages[0]);
+          if (addedAfter.length) {
+            const lastIdx = findTurn(turnMessages.at(-1));
+            out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...addedAfter);
+          }
+          if (addedBefore.length) {
+            const at = !turnMessages.length
+              ? out.length - addedAfter.length
+              : firstIdx === -1
+                ? Math.max(0, out.length - turnMessages.length - addedAfter.length)
+                : firstIdx;
+            out.splice(at, 0, ...addedBefore);
+          }
           callMessages = out;
         }
         pendingRequest = { ...request, history: next.record, historyState: next.historyState };
@@ -243,12 +267,15 @@ export async function shapeAttemptRequest(
 
   let envelopeTokens: number | undefined;
   if (shapeRequest) {
-    if (active.profile.anthropicCache) {
-      effectiveTools = applyLastToolCacheBreakpoint(effectiveTools, active.profile.anthropicCache);
+    if (effectiveProfile.anthropicCache) {
+      effectiveTools = applyLastToolCacheBreakpoint(
+        effectiveTools,
+        effectiveProfile.anthropicCache,
+      );
     }
     if (requestShaped || pendingRequest !== undefined) {
       envelopeTokens = await estimateRequestEnvelope({
-        history: prepareNativeRequest(nativeCompaction, active.profile, {
+        history: prepareNativeRequest(nativeCompaction, effectiveProfile, {
           messages: projectedMessages,
           providerOptions: undefined,
         }).messages,
@@ -270,5 +297,7 @@ export async function shapeAttemptRequest(
     excludedTools,
     pendingRequest,
     envelopeTokens,
+    effectiveProfile,
+    disablePromptCaching,
   ] as const;
 }

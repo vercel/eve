@@ -10,11 +10,13 @@ import {
 import { sessionAuthSummary } from "#context/turn-authority.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 import type { SessionFrame } from "#dynamic/session-frame.js";
-import { currentView } from "#harness/session-machine/current.js";
+import { appliedSession, currentView } from "#harness/session-machine/current.js";
+import type { HarnessSession } from "#harness/types.js";
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 import { isNonEmptyString } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import { latestTurn } from "./turn.js";
 
@@ -37,13 +39,19 @@ export function channelOf(ctx: ContextReader): SessionFrame["channel"] {
 
 export function sessionFrameOf(
   ctx: ContextReader,
-  input: { readonly view?: SessionView; readonly at?: string; readonly sessionId?: string } = {},
+  input: {
+    readonly at?: string;
+    readonly outputSchema?: JsonObject;
+    readonly sessionId?: string;
+    readonly view?: SessionView;
+  } = {},
 ): SessionFrame {
   const id = ctx.get(SessionIdKey) ?? input.sessionId;
   if (!isNonEmptyString(id)) throw new Error("Reaction state requires a session ID.");
   const conversation = ctx.get(ConversationContextKey);
   const parent = ctx.get(ParentSessionKey);
   const view = input.view ?? currentView(ctx);
+  const outputSchema = input.outputSchema ?? appliedSession<HarnessSession>(ctx)?.outputSchema;
   const reactionsKey = resolveKey("eve.reactions") as
     | ContextKey<{ readonly at?: string }>
     | undefined;
@@ -62,7 +70,7 @@ export function sessionFrameOf(
       predecessor: ctx.get(SessionPredecessorKey),
       schedule: readSessionSchedule(ctx),
     },
-    turn: latestTurn(view),
+    turn: latestTurn(view, outputSchema),
     view: snapshotOf(view),
   };
 }

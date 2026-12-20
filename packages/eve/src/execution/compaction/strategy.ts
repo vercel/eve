@@ -1,11 +1,13 @@
 import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
-import { coreHost } from "#context/core-host.js";
+import type { NativeCompactionPort } from "#context/core-host.js";
+import { assertThreshold } from "#execution/compaction/strategies/budget.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
   copyCompactionInternals,
+  DEFAULT_COMPACTION_THRESHOLD,
   getSandboxOf,
   type CompactionContext,
   type CompactionStrategy,
@@ -19,9 +21,11 @@ import type {
   HarnessCompactionStrategy,
   HarnessContext,
   HarnessModelSnapshot,
+  HarnessNativeCompaction,
 } from "#shared/harness-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
 
 export interface CompactionCallOptions {
   readonly promptCache?: "turn" | "none";
@@ -46,6 +50,7 @@ export interface StrategyRun
     HarnessModelSnapshot,
     "contextWindowTokens" | "maxOutputTokens" | "reasoning"
   >;
+  readonly nativeCompaction?: NativeCompactionPort;
   readonly recompacting: boolean;
   call(
     request: HarnessCompactionCallRequest,
@@ -69,16 +74,36 @@ export async function compactionContext(
   const { allowNative, isNativeEnabled, modelId, provider } = await run.identity();
   const base = await run.base();
   const baseNative =
-    allowNative === false
-      ? undefined
-      : coreHost().provider?.nativeCompaction?.nativeFor({ modelId, provider });
+    allowNative === false ? undefined : run.nativeCompaction?.nativeFor({ modelId, provider });
   const nativeCompaction =
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
   let history: EveModelMessage[] | undefined;
   const call: StrategyRun["call"] = (request, options) => run.call(request, options);
-  return withCompactionInternals<HarnessCompactContext>(
+  const native: HarnessNativeCompaction | undefined = nativeCompaction && {
+    compact: async (options) => {
+      const fraction = options?.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
+      assertThreshold(fraction);
+      const res = await nativeCompaction.compact(toCompactionContext(ctx), fraction);
+      return res && fromAiSdkMessages(res as readonly ModelMessage[]);
+    },
+    isEnabled: async () => (nativeCompaction.isEnabled ? await nativeCompaction.isEnabled() : true),
+    preserveNativeRecords: async (summarize) => {
+      const res = await nativeCompaction.keepRecord(async (sub) => {
+        const subCtx: HarnessCompactContext = copyCompactionInternals(ctx, {
+          ...ctx,
+          fixedTokens: sub.fixedTokens,
+          history: fromAiSdkMessages(sub.history as readonly ModelMessage[]),
+          tokens: sub.tokens,
+        });
+        const out = await summarize(subCtx);
+        return out && (toAiSdkMessages(out) as StoredHistoryMessage[]);
+      })(toCompactionContext(ctx));
+      return res && fromAiSdkMessages(res as readonly ModelMessage[]);
+    },
+  };
+  const ctx = withCompactionInternals<HarnessCompactContext>(
     {
       ...base,
       abortSignal: run.abortSignal,
@@ -94,19 +119,21 @@ export async function compactionContext(
         id: modelId,
         provider,
       },
+      ...(native !== undefined && { native }),
       overflow: run.overflow,
       requested: run.requested,
       tokens: input.tokens,
     },
-    {
-      ...(run.defaultThreshold !== undefined && { defaultThreshold: run.defaultThreshold }),
+    definedFields({
+      defaultThreshold: run.defaultThreshold,
       estimateRatio: run.estimateRatio,
-      ...(run.getSandbox !== undefined && { getSandbox: run.getSandbox }),
-      ...(nativeCompaction !== undefined && { nativeCompaction }),
+      getSandbox: run.getSandbox,
+      nativeCompaction,
       recompacting: run.recompacting,
       summaryRatio: run.summaryRatio,
-    },
+    }),
   );
+  return ctx;
 }
 
 export function toCompactionContext(ctx: HarnessCompactContext): CompactionContext {
@@ -117,14 +144,12 @@ export function toCompactionContext(ctx: HarnessCompactContext): CompactionConte
     abortSignal: ctx.abortSignal,
     call: async (request) => {
       const { promptCache, providerOptions, system, ...rest } = request;
-      const bridged: HarnessCompactionCallRequest = {
+      const bridged: HarnessCompactionCallRequest = definedFields({
         ...rest,
-        ...(system !== undefined && { instructions: system === "" ? [] : system }),
-        ...(providerOptions !== undefined && {
-          providerOptions: providerOptions as Readonly<Record<string, JsonObject>>,
-        }),
+        instructions: system !== undefined ? (system === "" ? [] : system) : undefined,
         messages: fromAiSdkMessages(request.messages as readonly ModelMessage[]),
-      };
+        providerOptions: providerOptions as Readonly<Record<string, JsonObject>> | undefined,
+      });
       const result = await call(bridged, { promptCache: promptCache ?? "none" });
       return {
         finishReason: result.finishReason,
@@ -138,16 +163,12 @@ export function toCompactionContext(ctx: HarnessCompactContext): CompactionConte
     get history() {
       return (history ??= toAiSdkMessages(ctx.history) as StoredHistoryMessage[]);
     },
-    model: {
-      ...(ctx.model.contextWindowTokens !== undefined && {
-        contextWindowTokens: ctx.model.contextWindowTokens,
-      }),
-      ...(ctx.model.maxOutputTokens !== undefined && {
-        maxOutputTokens: ctx.model.maxOutputTokens,
-      }),
+    model: definedFields({
+      contextWindowTokens: ctx.model.contextWindowTokens,
+      maxOutputTokens: ctx.model.maxOutputTokens,
       modelId: ctx.model.id,
       provider: ctx.model.provider ?? "unknown",
-    },
+    }),
     overflow: ctx.overflow,
     requested: ctx.requested,
     session: { id: ctx.session.id },
