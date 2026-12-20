@@ -5,10 +5,14 @@ import type { ApprovalPolicy } from "#approval/definition.js";
 import { catalogLayer } from "#compiler/stack/catalog.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
+import { durableChildCallId, readDurableState } from "#execution/durable/continuation.js";
+import { sessionView } from "#harness/session-machine/commit.js";
+import { batchContinuations, storedProjection } from "#harness/session-machine/view.js";
+import { sessionStorageKey, parseSessionRecord } from "#hosts/fenced/session-record.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { workflow } from "#public/tools/workflow.js";
-import { coreTestSession, ofType, toolResultValue } from "#testing/core-session.js";
+import { coreTestSession, gate, ofType, toolResultValue } from "#testing/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -118,10 +122,26 @@ describe("code-mode program step (unit over createCoreSession)", () => {
       ),
     ).toEqual([
       { callId: "call-program", name: "orchestrate", owner: { runId: expect.any(String) } },
-      { callId: "call-program/2", name: "lookup_order", owner: { callId: "call-program" } },
-      { callId: "call-program/3", name: "lookup_order", owner: { callId: "call-program" } },
-      { callId: "call-program/4", name: "read_notes", owner: { callId: "call-program" } },
-      { callId: "call-program/5", name: "count_rows", owner: { callId: "call-program" } },
+      {
+        callId: durableChildCallId("call-program", "batch:0", "2"),
+        name: "lookup_order",
+        owner: { callId: "call-program" },
+      },
+      {
+        callId: durableChildCallId("call-program", "batch:0", "3"),
+        name: "lookup_order",
+        owner: { callId: "call-program" },
+      },
+      {
+        callId: durableChildCallId("call-program", "batch:1", "4"),
+        name: "read_notes",
+        owner: { callId: "call-program" },
+      },
+      {
+        callId: durableChildCallId("call-program", "batch:2", "5"),
+        name: "count_rows",
+        owner: { callId: "call-program" },
+      },
     ]);
   });
 
@@ -151,7 +171,10 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     const interactions = await session.pending();
     expect(
       interactions.map((row) => ("callId" in row.subject ? row.subject.callId : undefined)).sort(),
-    ).toEqual(["call-program/1", "call-program/2"]);
+    ).toEqual([
+      durableChildCallId("call-program", "batch:0", "1"),
+      durableChildCallId("call-program", "batch:0", "2"),
+    ]);
     expect(sent).toEqual([]);
 
     const callById = new Map(
@@ -376,7 +399,10 @@ describe("code-mode program step (unit over createCoreSession)", () => {
       ofType(await session.readEvents(), "child.opened")
         .map(({ data: { owner } }) => owner)
         .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
-    ).toEqual([{ callId: "call-program/2" }, { callId: "call-program/3" }]);
+    ).toEqual([
+      { callId: durableChildCallId("call-program", "batch:0", "2") },
+      { callId: durableChildCallId("call-program", "batch:0", "3") },
+    ]);
     expect(toolResultValue(session.calls.at(-1))).toEqual({
       calls: { completed: 4 },
       result: {
@@ -431,5 +457,129 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     expect(JSON.stringify(toolResultValue(schemaSession.calls.at(-1)))).toContain(
       "does not support outputSchema on core-subagent continuations",
     );
+  });
+
+  it("keeps code-mode journal O(1) across long sequential inline calls while a large result stays live", async () => {
+    const bigPayload = "x".repeat(128 * 1024);
+    let pings = 0;
+    const session = createProgramSession({
+      js: `
+        const blob = await tools.fetch_blob({});
+        let sum = 0;
+        for (let i = 0; i < 20; i += 1) {
+          const r = await tools.ping({ i });
+          sum += r.n;
+        }
+        const gate = await tools.finish_gate({});
+        return { len: blob.data.length, ok: gate.ok, sum };
+      `,
+      tools: {
+        fetch_blob: defineTool({
+          description: "Returns a large live payload.",
+          execute: async () => ({ data: bigPayload }),
+          inputSchema: z.object({}),
+        }),
+        finish_gate: defineTool({
+          approval: always(),
+          description: "Final gated step.",
+          execute: async () => ({ ok: true }),
+          inputSchema: z.object({}),
+        }),
+        ping: defineTool({
+          description: "Cheap inline call.",
+          execute: async ({ i }: { readonly i: number }) => {
+            pings += 1;
+            return { n: i + 1 };
+          },
+          inputSchema: z.object({ i: z.number() }),
+        }),
+      },
+    });
+
+    const parked = await session.send("Run 20 sequential calls with large live state.");
+    expect(parked.status).toBe("parked");
+    expect(pings).toBe(20);
+
+    const rawRecord = await session.storage.get(sessionStorageKey(session.sessionId));
+    expect(rawRecord).toBeDefined();
+    const record = parseSessionRecord(rawRecord!.value);
+    const view = sessionView(storedProjection(record.state), record.state);
+    const [continuation] = batchContinuations(view.turn.batches);
+    expect(continuation).toBeDefined();
+    const durableState = readDurableState(continuation!);
+    expect(durableState).toBeDefined();
+    expect(Object.keys(durableState!.completedSteps)).toEqual(["key"]);
+    for (let i = 0; i <= 20; i += 1) {
+      const entry = durableState!.completedBatches?.[`batch:${String(i)}`];
+      expect(entry?.compacted).toBe(true);
+      expect(entry?.outcomes).toBeUndefined();
+    }
+    const serializedBytes = Buffer.byteLength(JSON.stringify(continuation!.state), "utf8");
+    expect(serializedBytes).toBeLessThan(768 * 1024);
+    expect(view.projection.view.session.status).toBe("open");
+
+    const [ask] = await session.pending();
+    const finished = await session.answer(ask!.interactionId, { optionId: "approve" });
+    expect(finished.status).toBe("idle");
+    expect(toolResultValue(session.calls.at(-1))).toEqual({
+      calls: { completed: 22 },
+      result: { len: bigPayload.length, ok: true, sum: 210 },
+    });
+  });
+
+  it("stops dequeuing queued code-mode tool calls when a steering message arrives mid-batch", async () => {
+    const started: number[] = [];
+    const waveEntered = gate<void>();
+    const releaseWave = gate<void>();
+
+    const session = createProgramSession({
+      js: `
+        const results = await Promise.all(
+          Array.from({ length: 40 }, (_, i) => tools.write_item({ i })),
+        );
+        return { count: results.length };
+      `,
+      tools: {
+        write_item: defineTool({
+          description: "Writes one item.",
+          execute: async ({ i }: { readonly i: number }) => {
+            started.push(i);
+            if (started.length === 32) waveEntered.open();
+            if (i < 32) await releaseWave.wait;
+            return { i };
+          },
+          inputSchema: z.object({ i: z.number() }),
+        }),
+      },
+    });
+
+    const first = session.send("Write 40 items.");
+    await waveEntered.wait;
+    const steer = session.send("Stop writing.", { turnPolicy: "steer" });
+    await session.waitPending(1);
+    releaseWave.open();
+    const [firstOutcome, steeredOutcome] = await Promise.all([first, steer]);
+
+    expect(firstOutcome.settledTurn?.output ?? steeredOutcome.settledTurn?.output).toBe("Done.");
+    expect(started).toHaveLength(32);
+    expect(started.every((i) => i < 32)).toBe(true);
+
+    const toolOutput = toolResultValue(session.calls.at(-1)) as {
+      readonly calls?: { readonly completed?: number; readonly interrupted?: number };
+      readonly error?: string;
+      readonly notCompleted?: readonly { readonly tool: string }[];
+    };
+    expect(toolOutput.error).toBe(
+      "Stopped early because a new message arrived. Calls that completed before this are not undone.",
+    );
+    expect(toolOutput.calls?.completed).toBe(32);
+    expect(toolOutput.calls?.interrupted).toBe(8);
+    expect(toolOutput.notCompleted).toHaveLength(8);
+
+    const events = await session.readEvents();
+    const interrupted = ofType(events, "call.settled").filter(
+      (event) => event.data.outcome === "interrupted",
+    );
+    expect(interrupted).toHaveLength(8);
   });
 });

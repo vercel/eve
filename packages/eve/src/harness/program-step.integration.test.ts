@@ -311,7 +311,7 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
           eventData(events, "child.opened")
             .map(({ owner }) => owner)
             .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
-        ).toEqual([{ callId: "call-program/2" }, { callId: "call-program/3" }]);
+        ).toEqual([{ callId: "call-program/batch%3A0/2" }, { callId: "call-program/batch%3A0/3" }]);
         expect(eventData(events, "task.started")).toEqual([]);
         expect(await violations(runtime, delivery.sessionId)).toEqual([]);
       },
