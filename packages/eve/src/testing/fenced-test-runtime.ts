@@ -458,9 +458,13 @@ export function createFencedTestRuntime(
     const meta = active(sid);
     if (!meta) return inactiveCommandResult(id);
     if (id.kind === "emit-data") {
-      return (await appendLineBytes(sid, buildOutOfBandDataLineBytes(id.data)))
-        ? activeCommandResult(id, sid)
-        : inactiveCommandResult(id);
+      const rt = await ensureAgent();
+      const bytes = buildOutOfBandDataLineBytes(id.data);
+      const emitted =
+        rt.backend.emitData !== undefined
+          ? await rt.backend.emitData(sid, bytes)
+          : await appendLineBytes(sid, bytes);
+      return emitted ? activeCommandResult(id, sid) : inactiveCommandResult(id);
     }
     const rt = await ensureAgent();
     if (
@@ -685,14 +689,29 @@ export function createFencedTestRuntime(
       const sid = continuations.get(token);
       return sid && (await isLive(sid)) ? { sessionId: sid } : undefined;
     },
-    getEventStream: async (sid, opts) =>
-      toReadable((await ensureAgent()).eve.session(sid).stream(opts)),
+    getEventStream: async (sid, opts) => {
+      const ac = new AbortController();
+      return toReadable(
+        (await ensureAgent()).eve.session(sid).stream({
+          ...opts,
+          signal: opts?.signal ? AbortSignal.any([opts.signal, ac.signal]) : ac.signal,
+        }),
+        () => ac.abort(),
+      );
+    },
     getLineStream: async (sid, opts) => {
       const rt = await ensureAgent();
+      const ac = new AbortController();
       return toReadable(
         (async function* () {
-          for await (const { line } of rt.backend.streamLines(sid, opts)) yield line;
+          for await (const { line } of rt.backend.streamLines(sid, {
+            ...opts,
+            signal: opts?.signal ? AbortSignal.any([opts.signal, ac.signal]) : ac.signal,
+          })) {
+            yield line;
+          }
         })(),
+        () => ac.abort(),
       );
     },
     getStreamTailIndex: (sid) => lineStore.tail(sid),

@@ -1,3 +1,7 @@
+import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { anchorToTurn, createFrameworkUserMessage } from "#harness/messages.js";
+import { endRunningTask } from "#harness/session-machine/transitions.js";
+import { changeHistory } from "#harness/session-machine/history.js";
 import { commitAfterTurnCall, createStickyState } from "#execution/catalog/sticky-state.js";
 import {
   continuationsOfKind,
@@ -82,14 +86,43 @@ function createDetachedTaskControlDriver(now: () => number): ContinuationDriver 
       if (toolName === TASK_CANCEL_TOOL_NAME) {
         const id =
           isObject(state.input) && typeof state.input.taskId === "string" ? state.input.taskId : "";
-        const target = active.find((c) => c.callId === id);
-        if (!target)
+        const target = active.find((c) => {
+          if (c.callId === id) return true;
+          const st = isObject(c.state) && isObject(c.state.state) ? c.state.state : undefined;
+          return typeof st?.taskId === "string" && st.taskId === id;
+        });
+        if (!target) {
+          const view = store.view();
+          const runningTask = view.projection.view.tasks[id];
+          if (runningTask?.status === "running") {
+            const sessions = rt.hostPorts?.host?.sessions;
+            if (sessions) {
+              const port = sessions.createPort({ callId, ctx: rt.ctx, runtime: rt, store });
+              await port.cancel(id).catch(() => undefined);
+              await port.close(id).catch(() => undefined);
+            }
+            if (store.view().projection.view.tasks[id]?.status === "running") {
+              await store.apply(endRunningTask(store.view(), id, "cancelled"));
+            }
+            return await done(`Cancelled background task "${id}".`);
+          }
           return await done({ code: UNKNOWN_TASK_CODE, message: `No active task "${id}".` }, true);
+        }
         const owner = rt.config.continuations?.find((d) => d.kind === target.kind);
-        if (owner) await owner.cancel(rt, store, id);
+        if (owner) await owner.cancel(rt, store, target.callId);
         return await done(`Cancelled background task "${id}".`);
       }
-      if (typeof state.completed === "string") return await done(state.completed);
+      if (typeof state.completed === "string") {
+        await done(state.completed);
+        const turnId = activeTurnIdOf(store.view().projection);
+        const msg = createFrameworkUserMessage("task.result", state.completed);
+        store.setSession(
+          changeHistory(store.session(), {
+            append: [turnId === undefined ? msg : anchorToTurn(msg, turnId)],
+          }),
+        );
+        return cont();
+      }
       if (!active.length) return await done("No background tasks running.");
       const secs =
         isObject(state.input) && typeof state.input.timeoutSeconds === "number"
@@ -108,15 +141,31 @@ function createDetachedTaskControlDriver(now: () => number): ContinuationDriver 
         nextWake !== undefined && deadline !== undefined
           ? Math.min(nextWake, deadline)
           : (nextWake ?? deadline);
+      let unparkedChild = false;
+      for (const entry of active) {
+        if (entry.waiting?.hookTokens?.includes("detached-child-wait")) {
+          const { waiting: _ew, ...ready } = entry;
+          await replaceContinuation(store, ready);
+          unparkedChild = true;
+        }
+      }
       const { waiting: _w, ...unparked } = current;
       await replaceContinuation(store, {
         ...unparked,
         state: { ...state, ...(deadline !== undefined && { deadline }) },
         waiting: wakeAt !== undefined ? { wakeAt } : { hookTokens: ["detached-task-done"] },
       });
-      return parkSession(rt, store, wakeAt);
+      return unparkedChild ? cont() : parkSession(rt, store, wakeAt);
     },
-    start({ callId, definition, detached, hasHostBackgroundTasks, input, toolName }) {
+    start({
+      callId,
+      definition,
+      detached,
+      hasHostBackgroundTasks,
+      input,
+      runningTaskIds,
+      toolName,
+    }) {
       if (
         (toolName !== TASK_WAIT_TOOL_NAME && toolName !== TASK_CANCEL_TOOL_NAME) ||
         definition?.behavior?.handling?.kind === "dispatch"
@@ -126,7 +175,12 @@ function createDetachedTaskControlDriver(now: () => number): ContinuationDriver 
       if (hasHostBackgroundTasks) {
         if (toolName === TASK_CANCEL_TOOL_NAME) {
           const id = isObject(input) && typeof input.taskId === "string" ? input.taskId : "";
-          if (!active.some((c) => c.callId === id)) return undefined;
+          const matchesDetached = active.some((c) => {
+            if (c.callId === id) return true;
+            const st = isObject(c.state) && isObject(c.state.state) ? c.state.state : undefined;
+            return typeof st?.taskId === "string" && st.taskId === id;
+          });
+          if (!matchesDetached && !runningTaskIds?.has(id)) return undefined;
         } else if (active.length === 0) {
           return undefined;
         }

@@ -29,8 +29,25 @@ import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#shared/client-context.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
-import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
+import {
+  stepSourceOf,
+  workingTaskIdsOf,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/core/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+
+export function hasPendingTaskWake(
+  runtime: Pick<StepRuntime, "hostPorts">,
+  store: SessionStore,
+): boolean {
+  const session = store.session();
+  const hold = nextTaskHold.read(session.state);
+  if (hold === undefined || hold.turnId !== store.position().turnId) return false;
+  if (hold.woke === true) return true;
+  const working = workingTaskIdsOf(runtime, store);
+  return hold.taskIds.some((taskId) => !working.includes(taskId));
+}
 
 export function consumeTaskWake(
   runtime: Pick<StepRuntime, "hostPorts">,
@@ -42,7 +59,7 @@ export function consumeTaskWake(
   store.setSession({ ...session, state: nextTaskHold.write(session.state, undefined) });
   if (hold.turnId !== store.position().turnId) return false;
   if (hold.woke === true) return true;
-  const working = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [];
+  const working = workingTaskIdsOf(runtime, store);
   return hold.taskIds.some((taskId) => !working.includes(taskId));
 }
 

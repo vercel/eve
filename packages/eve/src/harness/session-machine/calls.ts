@@ -24,9 +24,51 @@ export function requestProviderCalls(calls: readonly Requested[]): Commit {
   );
 }
 
-export function startCall(clearance: Clearance): Commit {
+export function startCall(
+  clearance: Clearance,
+  task?: {
+    readonly child?: {
+      readonly name: string;
+      readonly sessionId: string;
+      readonly turnId?: string;
+    };
+    readonly kind: "agent" | "tool";
+    readonly name: string;
+    readonly reuseTask?: boolean;
+    readonly taskId: string;
+  },
+): Commit {
   const { callId, clearedBy } = clearance;
-  return commitOf([callStarted(callId, clearedBy === undefined ? {} : { clearedBy })]);
+  const started = callStarted(callId, {
+    ...(clearedBy !== undefined && { clearedBy }),
+    ...(task !== undefined && { taskId: task.taskId }),
+  });
+  if (task === undefined || task.reuseTask === true) return commitOf([started]);
+  return commitOf([
+    fact("task.started", {
+      kind: task.kind,
+      name: task.name,
+      startedBy: { callId },
+      taskId: task.taskId,
+    }),
+    started,
+    ...(task.child !== undefined
+      ? [
+          {
+            ...fact("child.opened", {
+              name: task.child.name,
+              owner: { callId },
+              sessionId: task.child.sessionId,
+              stream: `/eve/v1/session/${encodeURIComponent(task.child.sessionId)}/stream`,
+            }),
+            scope: {
+              taskId: task.taskId,
+              ...(task.child.turnId !== undefined && { turnId: task.child.turnId }),
+            },
+          },
+        ]
+      : []),
+  ]);
 }
 
 export function settleCall(...settled: Settled): Commit {

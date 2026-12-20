@@ -7,6 +7,7 @@ import type {
   RunInput,
   Runtime,
   SessionAuthContext,
+  TurnCaller,
 } from "#channel/types.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
@@ -40,7 +41,7 @@ import { readClientContext } from "#shared/client-context.js";
 import type { Delivery } from "#shared/delivery.js";
 import { readInputText } from "#shared/input-text.js";
 import { parseAnswers } from "#shared/input.js";
-import type { JsonObject } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import type { SessionLineStore } from "#shared/session-line-store.js";
 import { createUlid } from "#shared/ulid.js";
@@ -73,15 +74,25 @@ const channelsOf = (agent: SessionAgent) =>
       e.definition !== undefined,
   );
 
-function loadedAgentOf(agent: SessionAgent) {
+function loadedAgentOf(
+  agent: SessionAgent,
+  options?: {
+    readonly createChannelRuntime?: () => Runtime;
+    readonly sessionAgent?: () => SessionAgent;
+  },
+) {
   const graph = agent.compiled?.agentGraph;
   if (!graph) throw new Error(`Session agent "${agent.id}" is missing its compiled AgentGraph.`);
   return registerLoadedAgent({
     compiledTaskSubagents: true,
+    ...(options?.createChannelRuntime !== undefined && {
+      createChannelRuntime: options.createChannelRuntime,
+    }),
     graph,
     id: agent.id,
     name: agent.name,
     resolveModel: (ref) => resolveRuntimeModelReference(ref, { graph, nodeId: agent.nodeId }),
+    ...(options?.sessionAgent !== undefined && { sessionAgent: options.sessionAgent }),
   });
 }
 
@@ -129,12 +140,15 @@ export function createFencedChannelRuntime(
   const sessions = new Map<
     string,
     {
+      activeCaller?: TurnCaller;
+      activeCallerWatcher?: AbortController;
       readonly adapter?: ChannelAdapter;
       readonly channelKey?: string;
       readonly channelKind: string;
       readonly continuationToken?: string;
       readonly delegated?: boolean;
       ended: boolean;
+      pendingHistory?: readonly import("#shared/session-history.js").SessionHistoryMessage[];
       readonly retention?: number | "default";
     }
   >();
@@ -147,8 +161,13 @@ export function createFencedChannelRuntime(
   let currentKey = initialAgent.compiled?.agentGraph?.id;
   let adapters = new Map(channelsOf(initialAgent).map((e) => [e.name, e.definition.adapter]));
   const initialChannels = channelsOf(initialAgent);
+  let runtimeRef: FencedChannelRuntime | undefined;
   const eve = createAgent(
-    () => loadedAgentOf(getAgent()),
+    () =>
+      loadedAgentOf(getAgent(), {
+        createChannelRuntime: () => runtimeRef!,
+        sessionAgent: getAgent,
+      }),
     definedFields({
       callbackBaseUrl,
       channels: initialChannels.length
@@ -158,6 +177,10 @@ export function createFencedChannelRuntime(
     }),
   );
   const backend = getRuntimeBackend(eve);
+  const alarmTimer = setInterval(() => {
+    if (!disposed) void backend.wakeDueSessions().catch(() => undefined);
+  }, 250);
+  alarmTimer.unref?.();
   const encoder = new TextEncoder();
   function missingStream(sid: string): never {
     const error = new Error(`Session "${sid}" has no stream here.`);
@@ -250,12 +273,161 @@ export function createFencedChannelRuntime(
     if (meta.retention === 0) void purgeSessionStorage(sessionStorage, sid).catch(() => undefined);
   };
 
+  const watchRemoteCaller = (
+    sid: string,
+    caller: TurnCaller,
+    startIndex: number,
+  ): AbortController => {
+    const ac = new AbortController();
+    const url = caller.replyTo.kind === "callback" ? caller.replyTo.url : undefined;
+    if (url === undefined) return ac;
+    void (async () => {
+      let lastReply = "";
+      let totalUsage:
+        | {
+            cacheReadTokens: number;
+            cacheWriteTokens: number;
+            inputTokens: number;
+            outputTokens: number;
+          }
+        | undefined;
+      const callsById = new Map<
+        string,
+        { readonly callId: string; readonly input?: JsonValue; readonly name: string }
+      >();
+      try {
+        for await (const event of eve.session(sid).stream({
+          follow: true,
+          signal: ac.signal,
+          startIndex,
+        })) {
+          if (event.type === "call.requested") {
+            callsById.set(event.data.callId, {
+              callId: event.data.callId,
+              ...(event.data.input !== undefined && { input: event.data.input }),
+              name: event.data.capability.name,
+            });
+          } else if (
+            event.type === "content.completed" &&
+            event.data.kind === "text" &&
+            event.data.phase === "reply" &&
+            typeof event.data.value === "string"
+          ) {
+            lastReply = event.data.value;
+          } else if (event.type === "usage.recorded") {
+            const u = event.data.usage;
+            totalUsage = {
+              cacheReadTokens: (totalUsage?.cacheReadTokens ?? 0) + (u.cacheReadTokens ?? 0),
+              cacheWriteTokens: (totalUsage?.cacheWriteTokens ?? 0) + (u.cacheWriteTokens ?? 0),
+              inputTokens: (totalUsage?.inputTokens ?? 0) + (u.inputTokens ?? 0),
+              outputTokens: (totalUsage?.outputTokens ?? 0) + (u.outputTokens ?? 0),
+            };
+          } else if (
+            event.type === "interaction.opened" ||
+            event.type === "interaction.settled" ||
+            event.type === "response.admitted" ||
+            event.type === "response.settled"
+          ) {
+            const data =
+              event.type === "interaction.opened" && event.data.origin === undefined
+                ? (() => {
+                    const call =
+                      "callId" in event.data.subject
+                        ? callsById.get(event.data.subject.callId)
+                        : undefined;
+                    return {
+                      ...event.data,
+                      origin: {
+                        ...(call !== undefined && { call }),
+                        interactionId: event.data.interactionId,
+                        sessionId: sid,
+                      },
+                    };
+                  })()
+                : event.data;
+            await fetch(url, {
+              body: JSON.stringify({
+                callId: caller.callId,
+                childSessionId: sid,
+                events: [{ data, type: event.type }],
+                kind: "subagent-interaction",
+                subagentName: caller.subagentName,
+              }),
+              headers: { "content-type": "application/json" },
+              method: "POST",
+            }).catch(() => undefined);
+          } else if (event.type === "turn.settled") {
+            const failed = event.data.outcome === "failed";
+            const cancelled = event.data.outcome === "cancelled";
+            const errorMessage = failed
+              ? (event.data.error?.message ?? "Subagent failed.")
+              : cancelled
+                ? "The subagent turn was cancelled."
+                : undefined;
+            const usageDelta = totalUsage ?? {
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+            };
+            const body =
+              errorMessage !== undefined
+                ? {
+                    callId: caller.callId,
+                    error: { message: errorMessage },
+                    kind: "turn.failed",
+                    outcome: {
+                      kind: "parked",
+                      result: {
+                        error: { message: errorMessage },
+                        kind: "failed",
+                      },
+                      usageDelta,
+                    },
+                    sessionId: sid,
+                    subagentName: caller.subagentName,
+                  }
+                : {
+                    callId: caller.callId,
+                    kind: "turn.completed",
+                    outcome: {
+                      kind: "parked",
+                      result: {
+                        kind: "succeeded",
+                        output: lastReply,
+                      },
+                      usageDelta,
+                    },
+                    output: lastReply,
+                    sessionId: sid,
+                    subagentName: caller.subagentName,
+                  };
+            await fetch(url, {
+              body: JSON.stringify(body),
+              headers: { "content-type": "application/json" },
+              method: "POST",
+            }).catch(() => undefined);
+            ac.abort();
+            return;
+          } else if (event.type === "session.ended") {
+            ac.abort();
+            return;
+          }
+        }
+      } catch {
+        return;
+      }
+    })();
+    return ac;
+  };
+
   const send = async (
     sid: string,
     payload: DeliverPayload,
     override: ChannelAdapter | undefined,
     opts: {
       readonly auth?: SessionAuthContext | null;
+      readonly caller?: TurnCaller;
       readonly deliveryId?: string;
       readonly principalPolicy?: PrincipalPolicy;
       readonly turnPolicy?: "queue" | "steer";
@@ -264,6 +436,12 @@ export function createFencedChannelRuntime(
   ): Promise<Delivery> => {
     syncAgent();
     const meta = sessions.get(sid);
+    if (opts.caller !== undefined && meta !== undefined) {
+      meta.activeCallerWatcher?.abort();
+      meta.activeCaller = opts.caller;
+      const startIndex = (await backend.readRecord(sid))?.nextLineSeq ?? 0;
+      meta.activeCallerWatcher = watchRemoteCaller(sid, opts.caller, startIndex);
+    }
     const compiled = meta?.channelKey ? adapters.get(meta.channelKey) : undefined;
     const adapter = override?.deliver ? override : (compiled ?? override ?? meta?.adapter);
     const { channelMeta, continuationAliases, stepInput } = await prepareAdapterDelivery({
@@ -276,7 +454,9 @@ export function createFencedChannelRuntime(
       sessionId: sid,
     });
     registerAliases(sid, continuationAliases);
-    const history = [...(payload.history ?? []), ...(stepInput?.history ?? [])];
+    const pendingHistory = meta?.pendingHistory;
+    if (meta && pendingHistory !== undefined) meta.pendingHistory = undefined;
+    const history = [...(pendingHistory ?? []), ...(stepInput?.history ?? payload.history ?? [])];
     const clientContext = (stepInput && readClientContext(stepInput)) ?? readClientContext(payload);
     const typedAnswers =
       opts.typedAnswers === false || meta?.delegated === true ? false : opts.typedAnswers;
@@ -332,7 +512,18 @@ export function createFencedChannelRuntime(
         input.parent !== undefined ||
         input.adapter.kind === "subagent" ||
         hasDelegatedSessionContext(prepared.serializedContext);
-      const meta = {
+      const meta: {
+        activeCaller?: TurnCaller;
+        activeCallerWatcher?: AbortController;
+        readonly adapter?: ChannelAdapter;
+        readonly channelKey?: string;
+        readonly channelKind: string;
+        readonly continuationToken?: string;
+        readonly delegated?: boolean;
+        ended: boolean;
+        pendingHistory?: readonly import("#shared/session-history.js").SessionHistoryMessage[];
+        readonly retention?: number | "default";
+      } = {
         adapter: input.adapter,
         channelKey: key,
         channelKind: input.adapter.kind,
@@ -374,20 +565,40 @@ export function createFencedChannelRuntime(
       const { "eve.channel": _c, ...fencedContext } = prepared.serializedContext;
       await backend.seedHistory(sid, [], ch, fencedContext);
       const answerText = readInputText(input.input);
-      const d =
-        input.input.message !== undefined || (input.input.context?.length ?? 0) > 0
-          ? await send(
-              sid,
-              { ...input.input, ...(answerText !== undefined && { answerText }) },
-              input.adapter,
-              {
-                auth: input.auth,
-                deliveryId: input.idempotencyKey ?? prepared.input.delivery?.deliveryId,
-                principalPolicy: input.continuationConflictCommand?.principalPolicy,
-                turnPolicy: input.continuationConflictCommand?.turnPolicy,
+      const hasImmediateDelivery =
+        input.input.message !== undefined || (input.input.context?.length ?? 0) > 0;
+      if (!hasImmediateDelivery && input.input.history?.length) {
+        meta.pendingHistory = input.input.history;
+      }
+      const initialCaller: TurnCaller | undefined =
+        input.callback !== undefined
+          ? {
+              callId: input.callback.callId,
+              replyTo: {
+                kind: "callback",
+                token: input.callback.token,
+                url: input.callback.url,
               },
-            )
+              subagentName: input.callback.subagentName,
+            }
           : undefined;
+      const d = hasImmediateDelivery
+        ? await send(
+            sid,
+            {
+              ...input.input,
+              ...(answerText !== undefined && { answerText }),
+            },
+            input.adapter,
+            {
+              auth: input.auth,
+              ...(initialCaller !== undefined && { caller: initialCaller, typedAnswers: false }),
+              deliveryId: input.idempotencyKey ?? prepared.input.delivery?.deliveryId,
+              principalPolicy: input.continuationConflictCommand?.principalPolicy,
+              turnPolicy: input.continuationConflictCommand?.turnPolicy,
+            },
+          )
+        : undefined;
       const deliveryId = d?.deliveryId ?? prepared.input.delivery?.deliveryId;
       const handle: RunHandle = {
         ...(deliveryId && { deliveryId }),
@@ -401,9 +612,16 @@ export function createFencedChannelRuntime(
       if (rec === undefined) missingStream(sid);
       return (rec.nextLineSeq ?? 0) - 1;
     },
+    onSessionEnded,
     resolveActiveSessionId: async (t) => {
       const sid = continuations.get(t);
-      return sid && !sessions.get(sid)?.ended ? sid : undefined;
+      if (!sid || sessions.get(sid)?.ended) return undefined;
+      const rec = await backend.readRecord(sid);
+      if (rec?.linesClosed === true) {
+        onSessionEnded(sid);
+        return undefined;
+      }
+      return sid;
     },
     send,
     waitUntil: (task) => void task.catch(() => undefined),
@@ -427,6 +645,7 @@ export function createFencedChannelRuntime(
     async dispose() {
       if (disposed) return;
       disposed = true;
+      clearInterval(alarmTimer);
       try {
         await eve.close();
       } finally {
@@ -437,6 +656,7 @@ export function createFencedChannelRuntime(
       }
     },
   };
+  runtimeRef = runtime;
 
   embeddedOwners.set(runtime, {
     openSession(auth, disposeOnEnd) {

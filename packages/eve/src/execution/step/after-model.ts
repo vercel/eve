@@ -13,6 +13,7 @@ import type { JsonValue } from "#shared/json.js";
 import {
   failTurnForEffect,
   hasQueuedTurnInput,
+  workingTaskIdsOf,
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
@@ -144,8 +145,7 @@ export async function handleStepResult(
     );
   }
 
-  const workingTasks =
-    runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
+  const workingTasks = workingTaskIdsOf(runtime, store);
   const toolOutputs = stepToolOutputs(result, responseMessages);
   const endsTurn = await stepEndsTurn(result, toolOutputs, input.endsTurnTools);
   const decision = decideAfterModel({

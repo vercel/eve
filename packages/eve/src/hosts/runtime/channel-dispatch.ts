@@ -72,7 +72,10 @@ export const MAX_CHANNEL_META_BYTES = 64 * 1024;
 const utf8 = new TextEncoder();
 const log = createLogger("hosts.channel-dispatch");
 
-export function toReadable<T>(iterable: AsyncIterable<T>): ReadableStream<T> {
+export function toReadable<T>(
+  iterable: AsyncIterable<T>,
+  onCancel?: () => void,
+): ReadableStream<T> {
   const iterator = iterable[Symbol.asyncIterator]();
   return new ReadableStream<T>({
     async pull(controller) {
@@ -81,6 +84,7 @@ export function toReadable<T>(iterable: AsyncIterable<T>): ReadableStream<T> {
       else controller.enqueue(next.value);
     },
     async cancel() {
+      onCancel?.();
       await iterator.return?.();
     },
   });
@@ -385,6 +389,7 @@ interface EmbeddedChannel extends Pick<
   Runtime,
   "createSession" | "getStreamTailIndex" | "hasRunnableOwner"
 > {
+  readonly onSessionEnded?: (sessionId: string) => void;
   readonly resolveActiveSessionId: (token: string) => Promise<string | undefined>;
   readonly send: (
     sessionId: string,
@@ -392,6 +397,7 @@ interface EmbeddedChannel extends Pick<
     adapter: ChannelAdapter | undefined,
     options: {
       readonly auth?: SessionAuthContext | null;
+      readonly caller?: import("#channel/types.js").TurnCaller;
       readonly continuationToken?: string;
       readonly deliveryId?: string;
       readonly principalPolicy?: PrincipalPolicy;
@@ -422,6 +428,7 @@ export function createEmbeddedChannelRuntime(
     if (command.kind === "reset") {
       const delivery = await handle.end({ waitUntil });
       await delivery.result().catch(() => undefined);
+      channel.onSessionEnded?.(sessionId);
       return attachCommandDelivery(
         { previousSessionId: sessionId, status: "reset" } as SessionCommandResult<TCommand>,
         delivery,
@@ -446,9 +453,15 @@ export function createEmbeddedChannelRuntime(
           'Embedded channel runtime does not support reply-only sends ("session.reply()").',
         );
       }
+      const existing = await backend.readRecord(sessionId);
+      if (existing?.linesClosed === true) {
+        channel.onSessionEnded?.(sessionId);
+        return { status: "session_not_active" } as SessionCommandResult<TCommand>;
+      }
       const deliveryId = command.idempotencyKey ?? command.delivery?.deliveryId;
       const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
         auth: command.auth,
+        ...(command.caller !== undefined && { caller: command.caller }),
         continuationToken,
         deliveryId,
         principalPolicy: command.principalPolicy,

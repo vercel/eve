@@ -634,7 +634,7 @@ function createRemoteAgentContinueUrl(
   return createRemoteAgentRouteUrl(remote.url, createEveSessionRoutePath(sessionId));
 }
 
-async function resolveRemoteAgentRequestHeaders(
+export async function resolveRemoteAgentRequestHeaders(
   remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers">,
 ): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};

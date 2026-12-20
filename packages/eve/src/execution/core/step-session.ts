@@ -51,7 +51,9 @@ import type {
 } from "#harness/types.js";
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
+import { isObject } from "#shared/guards.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
@@ -168,13 +170,46 @@ export function hasQueuedTurnInput(view: SessionView): boolean {
   return hasWakingTurnInput(view.turn.queued);
 }
 
+export function detachedHoldTaskIdsOf(view: SessionView): readonly string[] {
+  const ids: string[] = [];
+  for (const entry of view.turn.detached ?? []) {
+    const outer = isObject(entry.state) ? entry.state : undefined;
+    const inner = outer && isObject(outer.state) ? outer.state : undefined;
+    if (inner?.holdsTurn === true) {
+      ids.push(typeof inner.taskId === "string" ? inner.taskId : entry.callId);
+    }
+  }
+  return ids;
+}
+
+export function workingTaskIdsOf(
+  runtime: Pick<StepRuntime, "hostPorts">,
+  store: Pick<SessionStore, "session" | "view">,
+): readonly string[] {
+  const hostIds = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
+  const detachedIds = detachedHoldTaskIdsOf(store.view());
+  if (detachedIds.length === 0) return hostIds;
+  if (hostIds.length === 0) return detachedIds;
+  return [...new Set([...hostIds, ...detachedIds])];
+}
+
 export function waitFactsOf(view: SessionView, state: HarnessSession["state"]): WaitFacts {
+  const activeTurnId = activeTurnIdOf(view.projection);
+  const hold = nextTaskHold.read(state);
+  const heldTaskIds =
+    hold !== undefined &&
+    hold.woke !== true &&
+    hold.turnId === activeTurnId &&
+    detachedHoldTaskIdsOf(view).length > 0
+      ? hold.taskIds
+      : [];
+  const waitCallIds = runtimeWait(state)?.callIds ?? [];
   return {
-    activeTurnId: activeTurnIdOf(view.projection),
+    activeTurnId,
     hasQueuedTurnInput: hasQueuedTurnInput(view),
     hasOtherPersonWait: view.signIns.length > 0,
     ownOpenRequestIds: ownOpenRequestIds(view),
-    taskCallIds: runtimeWait(state)?.callIds ?? [],
+    taskCallIds: heldTaskIds.length === 0 ? waitCallIds : [...waitCallIds, ...heldTaskIds],
     tables: view.projection.view,
   };
 }

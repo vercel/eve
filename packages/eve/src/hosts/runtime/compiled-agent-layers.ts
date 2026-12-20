@@ -1,30 +1,35 @@
 import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
 import { agentPlanOf } from "#compiler/stack/compiled-agent.js";
+import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
 import { staticToolsLayerFor } from "#compiler/stack/tools.js";
+import type { Runtime } from "#channel/types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import { SessionCallbackKey, ToolChannelKey } from "#context/keys.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
+import { channelOf } from "#definitions/frame.js";
+import { createToolChannelTo } from "#execution/tools/channel-to.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
-import { CORE_TASK_CANCEL_TOOL_NAME, CORE_TASK_WAIT_TOOL_NAME } from "#embed/bare-core-agent.js";
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 import {
   bindCoreAgentStepLifecycle,
   type CoreAgentInput,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
-import type * as SP from "#execution/core/sessions-port.js";
 import {
   liveRegistrationFields,
   registrationOf,
   type WorkflowToolEntryPoint,
 } from "#execution/core/tool-registration.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
-import { renderTaskReceipt, renderTaskResults, TASK_RESULT_TAG } from "#execution/tasks/render.js";
+import { renderTaskReceipt, renderTaskSentReceipt } from "#execution/tasks/render.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { KernelConfig } from "#harness/types.js";
 import {
   defineResumableTool,
   withStackResumableContinuation,
 } from "#hosts/fenced/durable-tools.js";
-import * as TT from "#protocol/task-tools.js";
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
 import { createAgentNodeBundle, type AgentGraph } from "#runtime/graph.js";
 import { isObject } from "#shared/guards.js";
@@ -38,12 +43,15 @@ import {
 } from "#tools/workflow-definition.js";
 
 import { markCompiledTaskSubagentAgent } from "./internal.js";
+import { createRemoteSubagentResumableTool } from "./remote-subagent-tool.js";
 import type { RuntimeStepLifecycle } from "./step-lifecycle.js";
 
 export interface ToCompiledCoreAgentOptions {
   readonly compiledTaskSubagents?: boolean;
+  readonly createChannelRuntime?: () => Runtime;
   readonly nodeId?: string;
   readonly resolveModel?: KernelConfig["resolveModel"];
+  readonly sessionAgent?: () => SessionAgent;
 }
 
 const compiledSubagentInputSchema = builtinJsonSchema(
@@ -57,185 +65,135 @@ const compiledSubagentInputSchema = builtinJsonSchema(
   ),
 );
 
-const compiledTaskWaitInputSchema = builtinJsonSchema(
-  objectSchema(
-    {
-      timeoutSeconds: {
-        description: TT.TASK_WAIT_TIMEOUT_DESCRIPTION,
-        minimum: 1,
-        type: "integer",
-      },
-    } as never,
-    [],
-  ),
-);
+function withDynamicSubagentConfig(
+  target: CoreSubagentDefinition | undefined,
+  dynamicAgentConfig: DynamicSubagentAgentConfig | undefined,
+): CoreSubagentDefinition | undefined {
+  if (target === undefined || dynamicAgentConfig === undefined) return target;
+  const configLayer: HarnessLayer = {
+    id: "eve.subagent.dynamic-config",
+    label: "dynamic subagent configuration",
+    resolveModel: async (run, below) => {
+      const reference =
+        run.where.model?.purpose === "compaction"
+          ? dynamicAgentConfig.compaction?.model
+          : dynamicAgentConfig.model;
+      return reference !== undefined ? { reference } : await below();
+    },
+  };
+  return {
+    ...target,
+    preLayers: [configLayer, ...(target.preLayers ?? [])],
+  };
+}
 
-const compiledTaskCancelInputSchema = builtinJsonSchema(
-  objectSchema(
+function createCompiledSubagentTool(
+  target: string,
+  description: string,
+  delegation: { readonly targets: Readonly<Record<string, CoreSubagentDefinition>> },
+  deferred?: boolean,
+  dynamicAgentConfig?: DynamicSubagentAgentConfig,
+) {
+  return defineResumableTool<
+    { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
     {
-      taskId: {
-        description: TT.TASK_CANCEL_TASK_ID_DESCRIPTION,
-        minLength: 1,
-        type: "string",
-      },
-    } as never,
-    ["taskId"],
-  ),
-);
+      readonly childSessionId?: string;
+      readonly holdsTurn?: true;
+      readonly keepTaskOpen: true;
+      readonly name: string;
+      readonly reuseTask?: true;
+      readonly taskId: string;
+      readonly taskKind: "agent";
+    }
+  >({
+    ...(deferred === true && { visibility: "deferred" as const }),
+    delegation,
+    description,
+    detaches: true,
+    inputSchema: compiledSubagentInputSchema,
+    onCancel: async (state, ctx) => {
+      const name = state?.name ?? ctx.callId;
+      await ctx.sessions?.cancel(name);
+      await ctx.sessions?.close(name);
+      return {
+        isError: true,
+        output: "The subagent call was cancelled before it finished.",
+      };
+    },
+    onSteer: "keep",
+    resume: (_state, ev) => {
+      if (ev.kind === "child" && ev.childEvents.length > 0) {
+        const first = ev.childEvents[0]!;
+        if (first.kind === "settled") {
+          return {
+            done: first.output ?? "",
+            ...(first.usage && { usage: first.usage }),
+          };
+        }
+        return {
+          done: first.error ?? "Subagent failed.",
+          isError: true,
+          ...(first.usage && { usage: first.usage }),
+        };
+      }
+      return { done: "Subagent finished without a result." };
+    },
+    start: async ({ message, prompt, taskId }, ctx) => {
+      const text = message ?? prompt;
+      if (typeof text !== "string" || text.length === 0) {
+        throw new Error(`Subagent "${target}" requires a non-empty message.`);
+      }
+      const sessions = ctx.sessions;
+      if (!sessions) throw new Error(`Tool "${target}" requires ctx.sessions.`);
+      const name = taskId ?? ctx.callId;
+      const existing = taskId !== undefined ? (await sessions.status(taskId))[0] : undefined;
+      const reuseTask = existing !== undefined && existing.state !== "closed";
+      const targetDef = withDynamicSubagentConfig(delegation.targets[target], dynamicAgentConfig);
+      const opened = await sessions.open(name, {
+        agent: targetDef ?? target,
+        onSettle: "manual",
+        relayApprovals: "human",
+        target,
+      });
+      await sessions.send(name, text);
+      return {
+        detach: {
+          receipt: reuseTask
+            ? renderTaskSentReceipt(name)
+            : renderTaskReceipt({ id: name, resumable: true, tool: target }),
+          state: {
+            childSessionId: opened.childSessionId,
+            holdsTurn: true,
+            keepTaskOpen: true,
+            name,
+            ...(reuseTask && { reuseTask: true }),
+            taskId: name,
+            taskKind: "agent",
+          },
+          wait: { child: [name] },
+        },
+      };
+    },
+  });
+}
 
 function compiledSubagentTaskToolsHarness(
-  subagents: Readonly<Record<string, CoreSubagentDefinition>>,
+  staticSubagents: Readonly<Record<string, CoreSubagentDefinition>>,
+  allSubagents: Readonly<Record<string, CoreSubagentDefinition>>,
 ): Harness {
-  const entries = Object.entries(subagents);
-  const delegation = { targets: subagents };
-  const tools: Record<
-    string,
-    ReturnType<typeof defineResumableTool<any, any>>
-  > = Object.fromEntries(
-    entries.map(([target, spec]) => [
+  const delegation = { targets: allSubagents };
+  const tools = Object.fromEntries(
+    Object.entries(staticSubagents).map(([target, spec]) => [
       target,
-      defineResumableTool<
-        { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
-        { readonly name: string }
-      >({
-        ...(spec.deferred === true && { visibility: "deferred" as const }),
+      createCompiledSubagentTool(
+        target,
+        spec.description || `Delegate a task to the "${target}" subagent.`,
         delegation,
-        description: spec.description || `Delegate a task to the "${target}" subagent.`,
-        inputSchema: compiledSubagentInputSchema,
-        onCancel: async (state, ctx) => {
-          await ctx.sessions?.cancel(state?.name ?? ctx.callId);
-          return {
-            isError: true,
-            output: "The subagent call was cancelled before it finished.",
-          };
-        },
-        onSteer: "cancel",
-        resume: () => ({ done: "" }),
-        start: async ({ message, prompt, taskId }, ctx) => {
-          const text = message ?? prompt;
-          if (typeof text !== "string" || text.length === 0) {
-            throw new Error(`Subagent "${target}" requires a non-empty message.`);
-          }
-          const sessions = ctx.sessions;
-          if (!sessions) throw new Error(`Tool "${target}" requires ctx.sessions.`);
-          const name = taskId ?? ctx.callId;
-          await sessions.open(name, {
-            agent: target,
-            onSettle: "deliver",
-            relayApprovals: "human",
-          });
-          await sessions.send(name, text);
-          return { done: renderTaskReceipt({ id: name, resumable: true, tool: target }) };
-        },
-      }),
+        spec.deferred,
+      ),
     ]),
   );
-
-  const taskResultFromEvent = (ev: SP.ChildSessionEvent) => ({
-    body:
-      ev.kind === "settled"
-        ? typeof ev.output === "string"
-          ? ev.output
-          : ev.output !== undefined
-            ? JSON.stringify(ev.output)
-            : ""
-        : (ev.error ?? "Subagent failed."),
-    status: (ev.kind === "settled" ? "completed" : "failed") as "completed" | "failed",
-    taskId: ev.name,
-    tool: ev.target,
-  });
-
-  return defineHarness({
-    async request(_ctx, below) {
-      const req = await below();
-      const nextMessages: (typeof req.messages)[number][] = [];
-      let changed = false;
-      for (const msg of req.messages) {
-        if (msg.role === "tool" && Array.isArray(msg.content)) {
-          const xmlParts: string[] = [];
-          const nextContent = msg.content.map((part) => {
-            if (part.type !== "tool-result" || part.toolName !== CORE_TASK_WAIT_TOOL_NAME) {
-              return part;
-            }
-            const value = typeof part.output === "string" ? part.output : undefined;
-            if (value === undefined || !value.startsWith(`${TASK_RESULT_TAG} `)) return part;
-            xmlParts.push(value);
-            changed = true;
-            return {
-              ...part,
-              output: "Background task settled.",
-              outputKind: "text" as const,
-            };
-          });
-          if (xmlParts.length > 0) {
-            nextMessages.push({ ...msg, content: nextContent });
-            nextMessages.push({ content: xmlParts.join("\n"), role: "user" });
-            continue;
-          }
-        }
-        nextMessages.push(msg);
-      }
-      return changed ? { ...req, messages: nextMessages } : req;
-    },
-    tools: {
-      ...tools,
-      [CORE_TASK_WAIT_TOOL_NAME]: defineResumableTool<
-        { readonly timeoutSeconds?: number },
-        { readonly names: readonly string[]; readonly waitSeconds: number }
-      >({
-        delegation,
-        description: TT.TASK_WAIT_DESCRIPTION,
-        inputSchema: compiledTaskWaitInputSchema,
-        onSteer: "cancel",
-        resume: ({ names, waitSeconds }, ev) => {
-          if (ev.kind === "child" && ev.timedOut) {
-            return { done: `Still running after ${waitSeconds}s: ${names.join(", ")}.` };
-          }
-          if (ev.kind === "child" && ev.childEvents.length > 0) {
-            const first = ev.childEvents[0]!;
-            return {
-              done: renderTaskResults(ev.childEvents.map(taskResultFromEvent)),
-              ...(first.usage && { usage: first.usage }),
-            };
-          }
-          return { done: "No background tasks are running." };
-        },
-        start: async ({ timeoutSeconds }, ctx) => {
-          const waitSeconds = timeoutSeconds ?? 1_800;
-          const sessions = ctx.sessions;
-          if (!sessions)
-            throw new Error(`Tool "${CORE_TASK_WAIT_TOOL_NAME}" requires ctx.sessions.`);
-          const names = (await sessions.status())
-            .filter((s) => s.state !== "closed")
-            .map((s) => s.name);
-          return !names.length
-            ? { done: "No background tasks are running." }
-            : {
-                state: { names, waitSeconds },
-                wait: { child: names, wakeAt: ctx.now() + waitSeconds * 1_000 },
-              };
-        },
-      }),
-      [CORE_TASK_CANCEL_TOOL_NAME]: defineResumableTool<{ readonly taskId: string }, null>({
-        delegation,
-        description: TT.TASK_CANCEL_DESCRIPTION,
-        inputSchema: compiledTaskCancelInputSchema,
-        onSteer: "cancel",
-        resume: () => ({ done: "" }),
-        start: async ({ taskId }, ctx) => {
-          const sessions = ctx.sessions;
-          if (!sessions) {
-            throw new Error(`Tool "${CORE_TASK_CANCEL_TOOL_NAME}" requires ctx.sessions.`);
-          }
-          if (!(await sessions.status(taskId)).length) {
-            return { done: `Unknown task "${taskId}".`, isError: true };
-          }
-          await sessions.cancel(taskId);
-          return { done: `Cancelled task ${taskId}.` };
-        },
-      }),
-    },
-  });
+  return defineHarness({ tools });
 }
 
 async function lowerCompiledNode(
@@ -259,6 +217,11 @@ async function lowerCompiledNode(
 
   const subagentToolNames = new Set(bundle.subagentRegistry.preparedTools.map((t) => t.name));
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];
+  const staticRemoteSubagents: (readonly [
+    string,
+    { readonly deferred: boolean; readonly description: string; readonly nodeId: string },
+  ])[] = [];
+  const dynamicLocalSubagents: (readonly [string, CoreSubagentDefinition])[] = [];
   for (const [subName, { definition: def }] of bundle.subagentRegistry.subagentsByName) {
     if (def.tool === false || !subagentToolNames.has(subName)) continue;
     if (def.kind === "remote") {
@@ -267,6 +230,14 @@ async function lowerCompiledNode(
           `Compiled agent "${label}" uses remote subagent "${subName}", which is not supported by createRuntime().`,
         );
       }
+      staticRemoteSubagents.push([
+        subName,
+        {
+          deferred: def.tool === "deferred",
+          description: def.description || `Delegate a task to the "${subName}" remote subagent.`,
+          nodeId: def.nodeId,
+        },
+      ]);
       continue;
     }
     subagentEntries.push([
@@ -280,34 +251,95 @@ async function lowerCompiledNode(
       )) as CoreSubagentDefinition,
     ]);
   }
+  const dynamicSubagentInfo = new Map<
+    string,
+    { readonly deferred: boolean; readonly hasLocalNode: boolean; readonly nodeId: string }
+  >();
+  if (options.compiledTaskSubagents === true) {
+    for (const resolver of enabledDynamic) {
+      const hasLocalNode = graph.nodesByNodeId.has(resolver.nodeId);
+      dynamicSubagentInfo.set(resolver.name, {
+        deferred: resolver.tool === "deferred",
+        hasLocalNode,
+        nodeId: resolver.nodeId,
+      });
+      if (hasLocalNode) {
+        dynamicLocalSubagents.push([
+          resolver.name,
+          (await lowerCompiledNode(
+            graph,
+            lifecycle,
+            { ...options, nodeId: resolver.nodeId },
+            undefined,
+            resolver.tool === "deferred",
+          )) as CoreSubagentDefinition,
+        ]);
+      }
+    }
+  }
+  const allSubagentsRecord = Object.fromEntries([...subagentEntries, ...dynamicLocalSubagents]);
+  const allDelegation = { targets: allSubagentsRecord };
 
   const node = bundle.node ?? bundle.graph.root;
   const staticTools = new Map<string, HarnessToolDefinition>();
   let selfBound: CoreAgentInput | undefined;
-  let hasSelfAgentTool = false;
   for (const [name, def] of createNodeHarnessTools({ node })) {
     if (subagentToolNames.has(name)) continue;
     const h = def.behavior?.handling;
-    if (h?.kind === "dispatch" && h.target.kind === "self-agent-call") {
+    const resolvedNodeTool = node.agent.tools.find((t) => t.name === name);
+    if (
+      (h?.kind === "dispatch" && h.target.kind === "self-agent-call") ||
+      resolvedNodeTool?.agentToolModels !== undefined
+    ) {
       if (options.compiledTaskSubagents === true) {
-        hasSelfAgentTool = true;
         const selfResumable = defineResumableTool<
-          { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
-          { readonly name: string }
+          {
+            readonly message?: string;
+            readonly model?: string;
+            readonly prompt?: string;
+            readonly taskId?: string;
+          },
+          {
+            readonly holdsTurn?: true;
+            readonly keepTaskOpen: true;
+            readonly name: string;
+            readonly reuseTask?: true;
+            readonly taskId: string;
+            readonly taskKind: "agent";
+          }
         >({
           ...(def.deferred === true && { visibility: "deferred" as const }),
           description: def.description,
+          detaches: true,
           inputSchema: compiledSubagentInputSchema,
           onCancel: async (state, ctx) => {
-            await ctx.sessions?.cancel(state?.name ?? ctx.callId);
+            const taskName = state?.name ?? ctx.callId;
+            await ctx.sessions?.cancel(taskName);
+            await ctx.sessions?.close(taskName);
             return {
               isError: true,
               output: "The subagent call was cancelled before it finished.",
             };
           },
-          onSteer: "cancel",
-          resume: () => ({ done: "" }),
-          start: async ({ message, prompt, taskId }, ctx) => {
+          onSteer: "keep",
+          resume: (_state, ev) => {
+            if (ev.kind === "child" && ev.childEvents.length > 0) {
+              const first = ev.childEvents[0]!;
+              if (first.kind === "settled") {
+                return {
+                  done: first.output ?? "",
+                  ...(first.usage && { usage: first.usage }),
+                };
+              }
+              return {
+                done: first.error ?? "Subagent failed.",
+                isError: true,
+                ...(first.usage && { usage: first.usage }),
+              };
+            }
+            return { done: "Subagent finished without a result." };
+          },
+          start: async ({ message, model, prompt, taskId }, ctx) => {
             const text = message ?? prompt;
             if (typeof text !== "string" || text.length === 0) {
               throw new Error(`Subagent "${name}" requires a non-empty message.`);
@@ -315,16 +347,97 @@ async function lowerCompiledNode(
             const sessions = ctx.sessions;
             if (!sessions) throw new Error(`Tool "${name}" requires ctx.sessions.`);
             const taskName = taskId ?? ctx.callId;
+            const existing = taskId !== undefined ? (await sessions.status(taskId))[0] : undefined;
+            const reuseTask = existing !== undefined && existing.state !== "closed";
+            const modelOverride =
+              typeof model === "string" && model.trim().length > 0 ? model.trim() : undefined;
+            const resolvedTool = node.agent.tools.find((t) => t.name === name);
+            const staticModelOption =
+              modelOverride !== undefined && resolvedTool?.agentToolModels?.kind === "static"
+                ? resolvedTool.agentToolModels.options.get(modelOverride)
+                : undefined;
+            const modelOverrideLayer: HarnessLayer | undefined =
+              staticModelOption !== undefined && resolvedTool !== undefined
+                ? {
+                    id: `eve.agent-model-override:${modelOverride}`,
+                    label: `agent model override (${modelOverride})`,
+                    resolveModel: () => {
+                      const sel = staticModelOption.selection;
+                      const selObj =
+                        typeof sel === "object" && sel !== null && "model" in sel
+                          ? (sel as {
+                              readonly model?: unknown;
+                              readonly modelContextWindowTokens?: number;
+                            })
+                          : undefined;
+                      const rawModel = selObj !== undefined ? selObj.model : sel;
+                      const ctxTokens = selObj?.modelContextWindowTokens;
+                      const modelId =
+                        typeof rawModel === "string"
+                          ? rawModel
+                          : typeof rawModel === "object" &&
+                              rawModel !== null &&
+                              "modelId" in rawModel &&
+                              typeof rawModel.modelId === "string"
+                            ? rawModel.modelId
+                            : modelOverride!;
+                      return {
+                        ...(typeof rawModel !== "string" &&
+                          rawModel !== undefined && { model: rawModel as never }),
+                        reference: {
+                          id: modelId,
+                          ...(ctxTokens !== undefined && {
+                            contextWindowTokens: ctxTokens,
+                          }),
+                          source: resolvedTool,
+                          sourceModelOption: modelOverride,
+                          sourceNodeId: bundle.nodeId,
+                        },
+                      };
+                    },
+                  }
+                : undefined;
+            const childAgent = bindCoreAgentStepLifecycle(
+              {
+                ...selfBound!,
+                description: def.description,
+                ...(modelOverrideLayer !== undefined
+                  ? {
+                      id: `${selfBound!.id ?? name}:${modelOverride}`,
+                      preLayers: [modelOverrideLayer, ...(selfBound!.preLayers ?? [])],
+                    }
+                  : modelOverride !== undefined
+                    ? {
+                        id: `${selfBound!.id ?? name}:${modelOverride}`,
+                        model: modelOverride,
+                      }
+                    : {}),
+              },
+              stepLifecycle,
+            );
             await sessions.open(taskName, {
-              agent: bindCoreAgentStepLifecycle(
-                { ...selfBound!, description: def.description },
-                stepLifecycle,
-              ),
-              onSettle: "deliver",
+              agent: childAgent,
+              onSettle: "manual",
               relayApprovals: "human",
+              ...(modelOverride !== undefined && { target: `${name}:${modelOverride}` }),
             });
             await sessions.send(taskName, text);
-            return { done: renderTaskReceipt({ id: taskName, resumable: true, tool: name }) };
+            return {
+              detach: {
+                receipt: reuseTask
+                  ? renderTaskSentReceipt(taskName)
+                  : renderTaskReceipt({ id: taskName, resumable: true, tool: name }),
+                state: {
+                  holdsTurn: true,
+                  keepTaskOpen: true,
+                  name: taskName,
+                  ...(reuseTask && { reuseTask: true }),
+                  taskId: taskName,
+                  taskKind: "agent",
+                },
+                wait: { child: [taskName] },
+              },
+            };
           },
         });
         const { behavior: _b, workflowId: _w, ...rest } = def;
@@ -363,6 +476,7 @@ async function lowerCompiledNode(
             ...rest,
             ...liveRegistrationFields({
               build: withStackResumableContinuation,
+              ...(ep !== "execute" && { detaches: true }),
               kind: "durable",
               onSteer: ep === "execute" ? "cancel" : "keep",
               spec: createLocalWorkflowToolSpec(
@@ -382,7 +496,7 @@ async function lowerCompiledNode(
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
     {
       ...basePlan,
-      subagents: [],
+      subagents: options.compiledTaskSubagents === true ? basePlan.subagents : [],
       tools: {
         ...basePlan.tools,
         staticLayer: staticTools.size
@@ -390,7 +504,7 @@ async function lowerCompiledNode(
           : undefined,
       },
     },
-    subagentEntries.length > 0 || (options.compiledTaskSubagents === true && hasSelfAgentTool)
+    options.compiledTaskSubagents !== true && subagentEntries.length > 0
       ? { skipTaskTools: true }
       : undefined,
   );
@@ -437,16 +551,91 @@ async function lowerCompiledNode(
     node.disabledToolNames !== undefined && node.disabledToolNames.length > 0
       ? new Set(node.disabledToolNames)
       : undefined;
-  const compiledTaskSubagentLayers: readonly HarnessLayer[] =
-    options.compiledTaskSubagents === true && (subagentEntries.length > 0 || hasSelfAgentTool)
+  const dynamicSubagentLayer: readonly HarnessLayer[] =
+    options.compiledTaskSubagents === true && dynamicSubagentInfo.size > 0
+      ? [
+          {
+            id: "eve.compiled-dynamic-subagents",
+            label: "compiled dynamic subagents",
+            resolveTools: async (run, below) => {
+              const lower = await below();
+              const entries = new Map(lower.entries);
+              const selections = readDynamicSubagentSelections(run.container);
+              let changed = false;
+              for (const [subName, info] of dynamicSubagentInfo) {
+                const entry = entries.get(subName);
+                if (!entry) continue;
+                const selection = selections[info.nodeId];
+                const isRemote = selection?.kind === "remote" || !info.hasLocalNode;
+                const tool = isRemote
+                  ? createRemoteSubagentResumableTool({
+                      deferred: entry.definition.deferred ?? info.deferred,
+                      description: entry.definition.description,
+                      dynamic: true,
+                      name: subName,
+                      nodeId: info.nodeId,
+                      subagentRegistry: bundle.subagentRegistry,
+                    })
+                  : createCompiledSubagentTool(
+                      subName,
+                      entry.definition.description,
+                      allDelegation,
+                      entry.definition.deferred,
+                      selection?.kind === "subagent" ? selection.agentConfig : undefined,
+                    );
+                const { behavior: _b, workflowId: _w, ...rest } = entry.definition;
+                entries.set(subName, {
+                  ...entry,
+                  definition: {
+                    ...rest,
+                    ...liveRegistrationFields(registrationOf(tool)),
+                  },
+                });
+                changed = true;
+              }
+              return changed ? { ...lower, entries } : lower;
+            },
+          } satisfies HarnessLayer,
+        ]
+      : [];
+  const staticRemoteHarnessLayers: readonly HarnessLayer[] =
+    options.compiledTaskSubagents === true && staticRemoteSubagents.length > 0
       ? stackOf([
           {
-            harness: compiledSubagentTaskToolsHarness(Object.fromEntries(subagentEntries)),
-            label: "subagent:compiled",
+            harness: defineHarness({
+              tools: Object.fromEntries(
+                staticRemoteSubagents.map(([subName, info]) => [
+                  subName,
+                  createRemoteSubagentResumableTool({
+                    deferred: info.deferred,
+                    description: info.description,
+                    name: subName,
+                    nodeId: info.nodeId,
+                    subagentRegistry: bundle.subagentRegistry,
+                  }),
+                ]),
+              ),
+            }),
+            label: "subagent:compiled-remote",
           },
         ]).layers
       : [];
+  const compiledTaskSubagentLayers: readonly HarnessLayer[] = [
+    ...(options.compiledTaskSubagents === true && subagentEntries.length > 0
+      ? stackOf([
+          {
+            harness: compiledSubagentTaskToolsHarness(
+              Object.fromEntries(subagentEntries),
+              allSubagentsRecord,
+            ),
+            label: "subagent:compiled",
+          },
+        ]).layers
+      : []),
+    ...staticRemoteHarnessLayers,
+  ];
   const effectivePreLayers: HarnessLayer[] = [
+    ...dynamicSubagentLayer,
     ...preLayers,
     ...(disabledTools !== undefined
       ? [
@@ -489,6 +678,42 @@ async function lowerCompiledNode(
         : undefined,
   });
 
+  const wrappedStepLifecycle =
+    options.sessionAgent !== undefined || options.createChannelRuntime !== undefined
+      ? {
+          ...stepLifecycle,
+          openStep: async (
+            stepArgs: Parameters<NonNullable<NonNullable<typeof stepLifecycle>["openStep"]>>[0],
+          ) => {
+            if (options.sessionAgent !== undefined) {
+              stepArgs.ctx.setVirtualContext(SessionAgentKey, options.sessionAgent());
+            }
+            if (
+              options.createChannelRuntime !== undefined &&
+              options.sessionAgent !== undefined &&
+              stepArgs.ctx.get(ToolChannelKey) === undefined
+            ) {
+              const createRuntime = options.createChannelRuntime;
+              const loadAgent = options.sessionAgent;
+              stepArgs.ctx.setVirtualContext(ToolChannelKey, {
+                channel: channelOf(stepArgs.ctx),
+                to: createToolChannelTo({
+                  createRuntime,
+                  delegated:
+                    resolvedNodeId !== ROOT_RUNTIME_AGENT_NODE_ID ||
+                    stepArgs.ctx.get(SessionCallbackKey) !== undefined ||
+                    channelOf(stepArgs.ctx)?.kind === "subagent",
+                  loadAgent,
+                }),
+              });
+            }
+            return stepLifecycle?.openStep !== undefined
+              ? await stepLifecycle.openStep(stepArgs)
+              : { session: stepArgs.session };
+          },
+        }
+      : stepLifecycle;
+
   const bound = bindCoreAgentStepLifecycle(
     description === undefined
       ? coreInput
@@ -497,7 +722,7 @@ async function lowerCompiledNode(
           ...(deferred === true && { deferred: true }),
           description,
         } as CoreSubagentDefinition),
-    stepLifecycle,
+    wrappedStepLifecycle,
   );
   selfBound = bound;
   if (options.compiledTaskSubagents === true) markCompiledTaskSubagentAgent(bound);

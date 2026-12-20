@@ -971,6 +971,7 @@ async function reactTo(
 const CORE_SKIP_CONTEXT_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   SESSION_AGENT_CONTEXT_KEY_NAME,
   BUNDLE_CONTEXT_KEY_NAME,
+  "eve.channel",
   UploadPolicyKey.name,
 ]);
 

@@ -974,6 +974,11 @@ export function createChildSessionsHost<
           )
             cid = SP.childIdOf(p, `${turnTag}:${name}`);
         }
+        if (existing && !existing.closed && existing.target !== target) {
+          throw new Error(
+            `Child session "${name}" belongs to "${existing.target}", not "${target}".`,
+          );
+        }
         const rec: ChildSessionRecord =
           existing && !existing.closed
             ? { ...existing, onSettle, relayApprovals }
@@ -990,7 +995,8 @@ export function createChildSessionsHost<
         const turnId = env.store?.position().turnId;
         if (env.store && turnId) {
           const view = env.store.view().projection.view;
-          if (!view.children[rec.childSessionId]) {
+          const callDeferred = view.calls[env.callId]?.status === "requested";
+          if (!callDeferred && !view.children[rec.childSessionId]) {
             await env.store.apply(
               unchangedBy(
                 openChild(
@@ -1303,7 +1309,9 @@ export function createChildSessionsHost<
       };
       const failEvent = async (error: string) => {
         const usage = await collectUsage();
-        await emitEnded(store, taskIdOf(targetName!, rec), "failed", error);
+        if (rec.onSettle === "deliver") {
+          await emitEnded(store, taskIdOf(targetName!, rec), "failed", error);
+        }
         return await done([
           {
             childSessionId: rec.childSessionId,
@@ -1493,12 +1501,14 @@ export function createChildSessionsHost<
       );
       const usage = await collectUsage(cr);
       const errStr = out.isError ? toErrStr(out.value) : undefined;
-      await emitEnded(
-        store,
-        taskIdOf(targetName, rec),
-        out.outcome === "settled" ? "completed" : out.outcome,
-        errStr,
-      );
+      if (rec.onSettle === "deliver") {
+        await emitEnded(
+          store,
+          taskIdOf(targetName, rec),
+          out.outcome === "settled" ? "completed" : out.outcome,
+          errStr,
+        );
+      }
       const ev: SP.ChildSessionEvent = {
         childSessionId: rec.childSessionId,
         kind: out.outcome,

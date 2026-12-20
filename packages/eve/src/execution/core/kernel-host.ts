@@ -16,7 +16,12 @@ import {
 import { runModelStep } from "#execution/model-port/call/run.js";
 import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
 import { isReplyInput, replyDirectly } from "#execution/step/direct-reply.js";
-import { consumeTaskWake, prepareTurnInput, settleRuntimeWork } from "#execution/step/intake.js";
+import {
+  consumeTaskWake,
+  hasPendingTaskWake,
+  prepareTurnInput,
+  settleRuntimeWork,
+} from "#execution/step/intake.js";
 import {
   createStepRuntimeAndStore,
   failTurnForEffect,
@@ -26,6 +31,7 @@ import {
   type SessionStore,
   type StepRuntime,
   waitOf,
+  workingTaskIdsOf,
 } from "#execution/core/step-session.js";
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
@@ -209,7 +215,7 @@ async function driveKernel(
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [],
+      workingTaskIds: workingTaskIdsOf(runtime, store),
     };
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
@@ -292,7 +298,11 @@ async function driveKernel(
         : undefined);
   if (stopped !== undefined) return stopped;
 
-  const step = { hasTurnMessages: turn.messages.length > 0, runtimeEndsTurn: runtimeWork.endsTurn };
+  const step = {
+    hasTurnMessages: turn.messages.length > 0,
+    runtimeEndsTurn: runtimeWork.endsTurn,
+    taskWake: hasPendingTaskWake(runtime, store),
+  };
   let next = decideNext(snapshot(), step);
   while (next.kind === "cancel_continuation") {
     await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);

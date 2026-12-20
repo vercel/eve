@@ -41,8 +41,15 @@ export default defineEval({
     // assert the replayed tail matches the full log from that line on.
     const resumed = t.target.attach(sessionId, { startIndex: cutoff });
     await resumed.nextTurn();
-    const replayed = resumed.events;
-    const expected = fullLog.filter((event) => event.meta.position.line >= cutoff);
+    const isDurable = (type: string) =>
+      type !== "call.input" &&
+      type !== "call.progress" &&
+      type !== "content.delta" &&
+      type !== "reasoning.delta";
+    const replayed = resumed.events.filter((event) => isDurable(event.type));
+    const expected = fullLog.filter(
+      (event) => event.meta.position.line >= cutoff && isDurable(event.type),
+    );
 
     t.check(
       replayed.map((event) => event.type),

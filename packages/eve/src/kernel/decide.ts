@@ -54,7 +54,11 @@ export function parksBeforeTurn(snapshot: KernelSnapshot, approvedCount: number)
 
 export function decideNext(
   snapshot: KernelSnapshot,
-  step: { readonly hasTurnMessages: boolean; readonly runtimeEndsTurn: boolean },
+  step: {
+    readonly hasTurnMessages: boolean;
+    readonly runtimeEndsTurn: boolean;
+    readonly taskWake?: boolean;
+  },
 ): NextEffect {
   const steered = step.hasTurnMessages || snapshot.queuedMessagePresent;
   const continuationStep = nextContinuationForStep(snapshot.continuations, { steered });
@@ -74,7 +78,7 @@ export function decideNext(
     return { kind: "yield_queued" };
   }
   const endsTurn = step.runtimeEndsTurn || snapshot.endingStepCommitted;
-  if (endsTurn && !step.hasTurnMessages && !snapshot.hasQueuedTurnInput) {
+  if (endsTurn && !step.hasTurnMessages && !snapshot.hasQueuedTurnInput && !step.taskWake) {
     return snapshot.workingTaskIds.length > 0
       ? { kind: "hold", taskIds: snapshot.workingTaskIds }
       : { kind: "settle_turn" };

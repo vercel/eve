@@ -8,6 +8,7 @@ import {
 } from "#execution/core/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
+import { registerSessionWaker } from "#hosts/fenced/durable-tools.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
@@ -487,6 +488,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     (id, claim, local) => driveClaimed(id, claim, local),
   );
 
+  const wakeSession = (sessionId: string, options?: { readonly abortSignal?: AbortSignal }) =>
+    claimed(sessionId, async (local) => {
+      const claim = await acquire(sessionId);
+      if (claim?.acquired !== true) return undefined;
+      return await driveClaimed(sessionId, claim, local, options?.abortSignal, "background");
+    });
+
   async function driveClaimed(
     sessionId: string,
     claimInfo: Claim,
@@ -494,6 +502,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     claimSignal?: AbortSignal,
     priority: "foreground" | "background" = "foreground",
   ): Promise<ActorDeliverResult> {
+    registerSessionWaker(sessionId, () => {
+      void wakeSession(sessionId).catch(() => undefined);
+    });
     const claim = claimInfo.record;
     const { fence } = claim;
     local.driving += 1;
@@ -1020,11 +1031,6 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         isOwnerAlive,
       ),
 
-    wake: (sessionId, options) =>
-      claimed(sessionId, async (local) => {
-        const claim = await acquire(sessionId);
-        if (claim?.acquired !== true) return undefined;
-        return await driveClaimed(sessionId, claim, local, options?.abortSignal, "background");
-      }),
+    wake: wakeSession,
   };
 }

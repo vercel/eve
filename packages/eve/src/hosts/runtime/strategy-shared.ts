@@ -1,4 +1,5 @@
 import { pickTurnDeliveryFields } from "#shared/delivery.js";
+import { toImportedHistoryMessages } from "#execution/session/delivery-facts.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
@@ -254,19 +255,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
           {
             deliveryId,
             ...(input.history?.length && {
-              history: input.history.map((e) => ({
-                ...(e.id !== undefined && { id: e.id }),
-                role: e.role,
-                text:
-                  "text" in e && typeof e.text === "string"
-                    ? e.text
-                    : "parts" in e && Array.isArray(e.parts)
-                      ? e.parts
-                          .filter((p) => p.type === "text")
-                          .map((p) => p.text)
-                          .join("\n")
-                      : "",
-              })),
+              history: toImportedHistoryMessages(input.history),
             }),
             parts: input.message !== undefined ? userPartsOf(input.message) : [],
             ...(input.deliveryPrincipal !== undefined && { principal: input.deliveryPrincipal }),

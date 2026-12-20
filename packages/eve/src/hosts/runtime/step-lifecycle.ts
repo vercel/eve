@@ -482,14 +482,17 @@ export function createRuntimeStepLifecycle(
             clearIdleTimer(trackedSandboxKey);
             ctx.delete(SandboxIdleDeadlineKey);
             computedIdleWakeAt = undefined;
-          } else if (idleOrParked && idleTimeoutMs <= 0 && hadStepWork) {
+          } else if (idleOrParked && idleTimeoutMs <= 0) {
             clearIdleTimer(trackedSandboxKey);
             committed = await stopSandboxIdleNow(committed, sharedAccess);
             if (activeSessionId !== undefined && !committed.sandboxState?.running) {
               sharedSandboxStates.delete(activeSessionId);
             }
             computedIdleWakeAt = undefined;
-          } else if (idleOrParked && hadStepWork) {
+          } else if (
+            idleOrParked &&
+            (hadStepWork || ctx.get(SandboxIdleDeadlineKey) === undefined)
+          ) {
             const deadline = stepNow() + idleTimeoutMs;
             computedIdleWakeAt = deadline;
             ctx.set(SandboxIdleDeadlineKey, deadline);

@@ -76,9 +76,13 @@ export interface DurableToolCallBatchOptions {
 
 export type ToolWait =
   | { readonly wakeAt: number }
-  | { readonly ask: ToolQuestion }
-  | { readonly asks: readonly ToolQuestion[] }
-  | { readonly hook: string }
+  | { readonly ask: ToolQuestion; readonly wakeHook?: string }
+  | { readonly asks: readonly ToolQuestion[]; readonly wakeHook?: string }
+  | {
+      readonly hook: string;
+      readonly hooks?: readonly string[];
+      readonly interactionIds?: readonly string[];
+    }
   | {
       readonly callTools: readonly DurableToolRequest[];
       readonly options?: DurableToolCallBatchOptions;
@@ -121,10 +125,12 @@ export interface ResumableToolContext {
   readonly getSandbox?: SessionContext["getSandbox"];
   readonly now: () => number;
   readonly pendingBatchCalls?: readonly DurableBatchCallRecord[];
+  readonly progress?: (update: JsonValue) => Promise<void>;
   readonly runOpenTool?: (
     name: string,
     input: unknown,
   ) => Promise<{ readonly value: JsonValue } | undefined>;
+  readonly sessionId?: string;
   readonly sessions?: ChildSessionsPort;
   readonly signal: AbortSignal;
   readonly steeringSignal?: AbortSignal;

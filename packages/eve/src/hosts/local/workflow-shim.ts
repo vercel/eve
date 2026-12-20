@@ -12,8 +12,11 @@ import type {
   ToolQuestion,
   ToolTransition,
 } from "#execution/core/tool-registration.js";
+import { runInWorkflowStep, runOutsideWorkflowStep } from "#context/workflow-step.js";
 import { deliverToHostedHook, registerHost } from "#execution/hosts.js";
-import { renderTaskReceipt } from "#execution/tasks/render.js";
+import { renderTaskReceipt, renderTaskSentReceipt } from "#execution/tasks/render.js";
+import { signalExternalHook } from "#hosts/fenced/durable-tools.js";
+import { isObject } from "#shared/guards.js";
 import {
   setInProcessWorkflowShim,
   type InProcessWorkflowShim,
@@ -22,7 +25,7 @@ import { workflowToolStep } from "#hosts/workflow/tools/step.js";
 import { withWorkflowStepAuthorization } from "#hosts/workflow/tools/step-execution.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { eveGlobal } from "#shared/eve-global.js";
-import type { JsonValue } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ToolContext } from "#tools/definition.js";
 
@@ -359,6 +362,7 @@ const makeHook = <T>(
       },
       [Symbol.dispose]: () => void dispose(),
       dispose,
+      getConflict: async () => null,
       token,
     },
     ["th", "en"].join(""),
@@ -574,16 +578,74 @@ const toToolAnswer = (a: DurableToolAskOutcome) =>
         ...(a.text !== undefined && { text: a.text }),
       } as const);
 
+interface LiveWorkflowAsk {
+  readonly q: ToolQuestion;
+  readonly resolve: (answer: ReturnType<typeof toToolAnswer>) => void;
+}
+
+interface ServeRequestItem {
+  readonly abortSignal: AbortSignal;
+  readonly callId: string;
+  readonly input: unknown;
+}
+
+interface LiveWorkflowChildWait {
+  readonly name: string;
+  readonly resolve: (
+    ev: import("#execution/core/sessions-port.js").ChildSessionEvent | undefined,
+  ) => void;
+}
+
+interface LiveWorkflowRun {
+  readonly abort: AbortController;
+  readonly entryPoint: "execute" | "task" | "serve";
+  readonly hookToken: string;
+  readonly liveId: string;
+  readonly sessionId?: string;
+  readonly toolName: string;
+  readonly serveQueue?: Q<ServeRequestItem>;
+  readonly serveReplies?: Map<
+    string,
+    { readonly hookToken: string; value?: JsonValue; replied: boolean }
+  >;
+  activeServeCallId?: string;
+  error?: string;
+  notify?: () => void;
+  pendingAsk?: LiveWorkflowAsk;
+  readonly pendingChildren: Map<string, LiveWorkflowChildWait>;
+  progressFn?: (update: JsonValue) => Promise<void>;
+  result?: JsonValue;
+  sessions?: ResumableToolContext["sessions"];
+  status: "running" | "settled" | "failed";
+}
+
+const liveWorkflowRuns = new Map<string, LiveWorkflowRun>();
+
+function notifyLiveRun(live: LiveWorkflowRun, hookToken = live.hookToken): void {
+  const fn = live.notify;
+  if (fn !== undefined) {
+    live.notify = undefined;
+    fn();
+  } else {
+    signalExternalHook(hookToken, live.sessionId);
+  }
+}
+
+function waitLiveTurnPoint(live: LiveWorkflowRun): Promise<void> {
+  if (live.status !== "running" || live.pendingAsk !== undefined || live.pendingChildren.size > 0) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    live.notify = resolve;
+  });
+}
+
 export function createLocalWorkflowToolSpec(
   fn: (...args: readonly unknown[]) => unknown,
   entryPoint: "execute" | "task" | "serve",
   toolName: string,
 ): ResumableToolSpec<unknown, JsonValue, JsonValue> {
-  const invoke = async (
-    input: unknown,
-    rCtx: ResumableToolContext,
-    answers: readonly JsonValue[] = [],
-  ): Promise<ToolTransition<JsonValue, JsonValue>> => {
+  const ensureHost = () => {
     if (!routed && (routed = true)) {
       registerHost({
         cancelRun: () => undefined,
@@ -592,46 +654,73 @@ export function createLocalWorkflowToolSpec(
         runEnded: () => undefined,
       });
     }
-    const stepOnly = () => {
-      throw new Error('Only available inside a "use step" helper.');
+  };
+
+  const stepOnly = () => {
+    throw new Error('Only available inside a "use step" helper.');
+  };
+
+  const startLive = (liveId: string, initialInput: unknown, rCtx: ResumableToolContext) => {
+    ensureHost();
+    const abort = new AbortController();
+    const hookToken = `eve:wf-live:${liveId}`;
+    const serveQueue: Q<ServeRequestItem> | undefined =
+      entryPoint === "serve" ? { q: [], w: [] } : undefined;
+    const serveReplies =
+      entryPoint === "serve"
+        ? new Map<string, { readonly hookToken: string; value?: JsonValue; replied: boolean }>()
+        : undefined;
+    const live: LiveWorkflowRun = {
+      abort,
+      entryPoint,
+      hookToken,
+      liveId,
+      pendingChildren: new Map(),
+      progressFn: rCtx.progress,
+      serveQueue,
+      serveReplies,
+      sessionId: rCtx.sessionId,
+      sessions: rCtx.sessions,
+      status: "running",
+      toolName,
     };
-    let cursor = 0;
-    const pendingAsks: ToolQuestion[] = [];
-    let flushAsks: (() => void) | undefined;
-    const asksFlushed = new Promise<void>((r) => {
-      flushAsks = r;
-    });
-    let flushScheduled = false;
+    liveWorkflowRuns.set(liveId, live);
+
     const wfCtx = {
-      abortSignal: rCtx.signal,
+      abortSignal: abort.signal,
       agent: (agent: string) => ({
         async send(msg: unknown) {
-          const c = `wf_${createUlid()}`;
-          await rCtx.sessions?.open(c, { agent, onSettle: "manual", relayApprovals: "human" });
-          await rCtx.sessions?.send(c, typeof msg === "string" ? msg : JSON.stringify(msg));
-          const ev = (await rCtx.sessions?.ready([c]))?.[0];
-          await rCtx.sessions?.close(c).catch(() => {});
-          const data = ev?.kind === "failed" ? undefined : ev?.output;
-          const status = ev?.kind === "settled" ? "completed" : (ev?.kind ?? "completed");
-          const res = {
-            data,
-            ...(ev?.kind === "failed" && { error: { message: ev.error ?? "Failed." } }),
-            reply: typeof data === "string" ? data : undefined,
-            sessionEnded: false,
-            status,
-          };
-          return { result: async () => res };
+          return await runOutsideWorkflowStep(async () => {
+            const c = `wf_${createUlid()}`;
+            const sessions = live.sessions;
+            await sessions?.open(c, { agent, onSettle: "manual", relayApprovals: "human" });
+            await sessions?.send(c, typeof msg === "string" ? msg : JSON.stringify(msg));
+            let ev = (await sessions?.ready([c]))?.[0];
+            if (ev === undefined && sessions !== undefined) {
+              ev = await new Promise((resolve) => {
+                live.pendingChildren.set(c, { name: c, resolve });
+                notifyLiveRun(live);
+              });
+            }
+            await live.sessions?.close(c).catch(() => {});
+            const data = ev?.kind === "failed" ? undefined : ev?.output;
+            const status = ev?.kind === "settled" ? "completed" : (ev?.kind ?? "completed");
+            const res = {
+              data,
+              ...(ev?.kind === "failed" && { error: { message: ev.error ?? "Failed." } }),
+              reply: typeof data === "string" ? data : undefined,
+              sessionEnded: false,
+              status,
+            };
+            return { result: async () => res };
+          });
         },
       }),
-      ask: (q: ToolQuestion) => {
-        if (cursor < answers.length) return Promise.resolve(answers[cursor++]);
-        pendingAsks.push(q);
-        if (!flushScheduled) {
-          flushScheduled = true;
-          queueMicrotask(() => flushAsks?.());
-        }
-        return new Promise<never>(() => {});
-      },
+      ask: (q: ToolQuestion) =>
+        new Promise<ReturnType<typeof toToolAnswer>>((resolve) => {
+          live.pendingAsk = { q, resolve };
+          notifyLiveRun(live);
+        }),
       callId: rCtx.callId,
       getSandbox: stepOnly,
       getToken: stepOnly,
@@ -639,68 +728,224 @@ export function createLocalWorkflowToolSpec(
       to: stepOnly,
       toolName,
     };
-    try {
-      const work = withRun(
-        { at: new Date(), id: `wrun_in_process_${createUlid()}`, next: 0, sig: rCtx.signal },
-        async () => {
-          let replied: JsonValue | undefined;
-          let got = false;
-          const req = { abortSignal: rCtx.signal, callId: rCtx.callId, input };
-          const next = () =>
-            got ? new Promise<never>(() => {}) : ((got = true), Promise.resolve(req));
-          const res =
-            entryPoint === "serve"
-              ? await fn(next, { ...wfCtx, reply: (v: JsonValue) => (replied = v) })
-              : await fn(input, wfCtx);
-          if (replied !== undefined) return replied;
-          if (!isAsyncIterable(res)) return (res ?? null) as JsonValue;
-          let last: unknown = null;
-          for await (const item of res) last = item;
-          return (last ?? null) as JsonValue;
-        },
-      );
-      const outcome = await Promise.race([
-        work.then((done) => ({ done, kind: "done" as const })),
-        asksFlushed.then(() => ({ kind: "asks" as const })),
-      ]);
-      if (outcome.kind === "asks") {
-        void work.catch(() => {});
-        const state = { answers: [...answers], input: (input ?? null) as JsonValue };
+
+    const runWork = async () => {
+      try {
+        const res = await runInWorkflowStep(() =>
+          withRun(
+            { at: new Date(), id: `wrun_in_process_${createUlid()}`, next: 0, sig: abort.signal },
+            async () => {
+              if (entryPoint === "serve") {
+                const next = async () => {
+                  const req = await pull(serveQueue!);
+                  live.activeServeCallId = req.callId;
+                  return req;
+                };
+                const reply = (v: JsonValue) => {
+                  const cid = live.activeServeCallId;
+                  if (cid === undefined) return;
+                  const slot = serveReplies?.get(cid);
+                  if (slot !== undefined && !slot.replied) {
+                    slot.replied = true;
+                    slot.value = (v ?? null) as JsonValue;
+                    signalExternalHook(slot.hookToken, live.sessionId);
+                  }
+                };
+                return await fn(next, { ...wfCtx, reply });
+              }
+              const out = await fn(initialInput, wfCtx);
+              if (!isAsyncIterable(out)) return (out ?? null) as JsonValue;
+              const iter = (out as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+              while (true) {
+                const step = await iter.next();
+                if (step.done) return (step.value ?? null) as JsonValue;
+                if (step.value !== undefined) {
+                  await live.progressFn?.(step.value as JsonValue).catch(() => undefined);
+                }
+              }
+            },
+          ),
+        );
+        live.status = "settled";
+        live.result = (res ?? null) as JsonValue;
+        live.pendingAsk = undefined;
+        if (serveReplies !== undefined) {
+          for (const slot of serveReplies.values()) {
+            if (!slot.replied) {
+              slot.replied = true;
+              slot.value = live.result;
+              signalExternalHook(slot.hookToken, live.sessionId);
+            }
+          }
+        }
+        notifyLiveRun(live);
+      } catch (e) {
+        live.status = "failed";
+        live.error = e instanceof Error ? e.message : String(e);
+        live.pendingAsk = undefined;
+        if (serveReplies !== undefined) {
+          for (const slot of serveReplies.values()) {
+            if (!slot.replied) {
+              slot.replied = true;
+              slot.value = live.error;
+              signalExternalHook(slot.hookToken, live.sessionId);
+            }
+          }
+        }
+        notifyLiveRun(live);
+      }
+    };
+    void runWork();
+    return live;
+  };
+
+  const inspectLive = (
+    live: LiveWorkflowRun,
+    state: JsonObject,
+    callId: string,
+  ): ToolTransition<JsonValue, JsonValue> => {
+    if (entryPoint === "serve") {
+      const slot = live.serveReplies?.get(callId);
+      if (slot?.replied) {
+        live.serveReplies?.delete(callId);
+        if (live.status === "failed") {
+          liveWorkflowRuns.delete(live.liveId);
+          return { done: live.error ?? "Failed.", isError: true };
+        }
+        return { done: slot.value ?? null };
+      }
+      if (live.pendingAsk !== undefined) {
         return {
           state,
-          wait: pendingAsks.length === 1 ? { ask: pendingAsks[0]! } : { asks: pendingAsks },
+          wait: { ask: live.pendingAsk.q, wakeHook: slot?.hookToken ?? live.hookToken },
         };
       }
-      return { done: outcome.done };
-    } catch (e) {
-      return { done: (e instanceof Error ? e.message : String(e)) as JsonValue, isError: true };
+      if (live.status === "failed") {
+        liveWorkflowRuns.delete(live.liveId);
+        return { done: live.error ?? "Failed.", isError: true };
+      }
+      if (live.status === "settled") {
+        liveWorkflowRuns.delete(live.liveId);
+        return { done: live.result ?? null };
+      }
+      return { state, wait: { hook: slot?.hookToken ?? live.hookToken } };
     }
+    if (live.status === "settled") {
+      liveWorkflowRuns.delete(live.liveId);
+      return { done: live.result ?? null };
+    }
+    if (live.status === "failed") {
+      liveWorkflowRuns.delete(live.liveId);
+      return { done: live.error ?? "Failed.", isError: true };
+    }
+    if (live.pendingAsk !== undefined) {
+      return { state, wait: { ask: live.pendingAsk.q, wakeHook: live.hookToken } };
+    }
+    if (live.pendingChildren.size > 0) {
+      return { state, wait: { child: [...live.pendingChildren.keys()] } };
+    }
+    return { state, wait: { hook: live.hookToken } };
   };
+
   return {
-    onCancel: () => ({ interrupted: true }),
-    resume: (state, ev, rCtx) => {
-      const prev =
-        typeof state === "object" && state !== null && "answers" in state
-          ? (state as { readonly answers: readonly JsonValue[]; readonly input: JsonValue })
-          : { answers: [], input: state };
-      const next =
-        ev.kind === "answer"
-          ? [...prev.answers, ...(ev.answers ?? [ev.answer]).map(toToolAnswer)]
-          : prev.answers;
-      return invoke(prev.input, rCtx, next);
+    onCancel: (state) => {
+      const rec = isObject(state) ? state : undefined;
+      const liveId = typeof rec?.liveId === "string" ? rec.liveId : undefined;
+      const live = liveId !== undefined ? liveWorkflowRuns.get(liveId) : undefined;
+      if (live !== undefined) {
+        live.abort.abort();
+        liveWorkflowRuns.delete(liveId!);
+      }
+      return { interrupted: true };
     },
-    start: (input, rCtx) => {
-      if (entryPoint === "execute") return invoke(input, rCtx);
+    resume: async (state, ev, rCtx) => {
+      const rec = isObject(state) ? (state as JsonObject) : {};
+      const liveId = typeof rec.liveId === "string" ? rec.liveId : rCtx.callId;
+      const live = liveWorkflowRuns.get(liveId);
+      if (live === undefined) {
+        return { done: "Workflow task state was lost before completion.", isError: true };
+      }
+      live.progressFn = rCtx.progress;
+      live.sessions = rCtx.sessions;
+      if (ev.kind === "answer" && live.pendingAsk !== undefined) {
+        const ask = live.pendingAsk;
+        live.pendingAsk = undefined;
+        const answers = ev.answers ?? [ev.answer];
+        ask.resolve(toToolAnswer(answers[0]!));
+        if (entryPoint === "execute") {
+          await waitLiveTurnPoint(live);
+        }
+      } else if (ev.kind === "child" && ev.childEvents.length > 0) {
+        for (const childEv of ev.childEvents) {
+          const waiter = live.pendingChildren.get(childEv.name);
+          if (waiter !== undefined) {
+            live.pendingChildren.delete(childEv.name);
+            waiter.resolve(childEv);
+          }
+        }
+        if (entryPoint === "execute") {
+          await waitLiveTurnPoint(live);
+        }
+      }
+      return inspectLive(live, rec, rCtx.callId);
+    },
+    start: async (input, rCtx) => {
+      if (entryPoint === "execute") {
+        const live = startLive(rCtx.callId, input, rCtx);
+        await waitLiveTurnPoint(live);
+        return inspectLive(live, { liveId: rCtx.callId }, rCtx.callId);
+      }
+      if (entryPoint === "serve") {
+        const requestedTaskId =
+          isObject(input) && typeof input.taskId === "string" ? input.taskId : undefined;
+        const candidate =
+          requestedTaskId !== undefined ? liveWorkflowRuns.get(requestedTaskId) : undefined;
+        if (
+          candidate !== undefined &&
+          (candidate.sessionId !== rCtx.sessionId ||
+            candidate.toolName !== toolName ||
+            candidate.entryPoint !== "serve")
+        ) {
+          throw new Error(`Unknown workflow task "${requestedTaskId}" for tool "${toolName}".`);
+        }
+        const existing = candidate;
+        const taskId = existing !== undefined ? existing.liveId : rCtx.callId;
+        const live = existing ?? startLive(taskId, input, rCtx);
+        live.progressFn = rCtx.progress;
+        live.sessions = rCtx.sessions;
+        const callHook = `eve:wf-serve:${taskId}:${rCtx.callId}`;
+        live.serveReplies!.set(rCtx.callId, { hookToken: callHook, replied: false });
+        push(live.serveQueue!, { abortSignal: live.abort.signal, callId: rCtx.callId, input });
+        const receipt =
+          existing !== undefined
+            ? renderTaskSentReceipt(taskId)
+            : renderTaskReceipt({ id: taskId, resumable: true, tool: toolName });
+        return {
+          detach: {
+            receipt,
+            state: {
+              holdsTurn: true,
+              keepTaskOpen: true,
+              liveId: taskId,
+              ...(existing !== undefined && { reuseTask: true }),
+              taskId,
+              taskKind: "tool",
+            },
+            wait: { hook: callHook },
+          },
+        };
+      }
+      const live = startLive(rCtx.callId, input, rCtx);
       const receipt = renderTaskReceipt({
         id: rCtx.callId,
-        resumable: entryPoint === "serve",
+        resumable: false,
         tool: toolName,
       });
       return {
         detach: {
           receipt,
-          state: { answers: [], input: (input ?? null) as JsonValue },
-          wait: { wakeAt: rCtx.now() },
+          state: { holdsTurn: true, liveId: rCtx.callId, taskId: rCtx.callId, taskKind: "tool" },
+          wait: { hook: live.hookToken },
         },
       };
     },

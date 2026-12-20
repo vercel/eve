@@ -343,10 +343,12 @@ export function interruptStartedCalls(
 ): Transition | undefined {
   const tables = view.projection.view;
   const work = new Map(view.turn.batches.flatMap((batch) => Object.entries(batch.work)));
+  const detachedCallIds = new Set((view.turn.detached ?? []).map((entry) => entry.callId));
   const calls = Object.values(tables.calls).filter(
     (row) =>
       row.status === "running" &&
       row.taskId === undefined &&
+      !detachedCallIds.has(row.callId) &&
       !("callId" in row.owner) &&
       !(
         row.clearedBy !== undefined &&
@@ -491,9 +493,13 @@ export function saveContinuations(
   let detached = view.turn.detached;
   for (const entry of continuations) {
     if (entry.detached) {
+      const stateObj = isObject(entry.state) ? entry.state : undefined;
+      const innerState = stateObj && isObject(stateObj.state) ? stateObj.state : undefined;
+      const taskId = typeof innerState?.taskId === "string" ? innerState.taskId : entry.callId;
+      const taskKind: "agent" | "tool" = innerState?.taskKind === "agent" ? "agent" : "tool";
       const existed =
         detached?.some((e) => e.callId === entry.callId) ||
-        view.projection.view.tasks[entry.callId] !== undefined;
+        view.projection.view.tasks[taskId] !== undefined;
       detached = [...(detached ?? []).filter((e) => e.callId !== entry.callId), entry];
       if (!existed) {
         const name =
@@ -502,10 +508,10 @@ export function saveContinuations(
             : entry.kind;
         events.push({
           data: {
-            kind: "tool",
+            kind: taskKind,
             name,
             startedBy: { callId: entry.callId },
-            taskId: entry.callId,
+            taskId,
           },
           ...(turnId !== undefined && { scope: { turnId } }),
           type: "task.started",
@@ -535,10 +541,35 @@ export function saveContinuations(
   });
 }
 
+export function endRunningTask(
+  view: SessionView,
+  taskId: string,
+  outcome: "cancelled" | "completed" | "failed" = "cancelled",
+): Transition {
+  if (view.projection.view.tasks[taskId]?.status !== "running") return unchanged(view, []);
+  const turnId = activeTurn(view.projection.view)?.turnId;
+  return unchanged(view, [
+    {
+      data: { outcome, taskId },
+      ...(turnId !== undefined && { scope: { turnId } }),
+      type: "task.ended",
+    },
+  ]);
+}
+
 export function endContinuation(
   view: SessionView,
   callId: string,
   outcome: "cancelled" | "completed" | "failed" = "completed",
+  options?: {
+    readonly keepTaskOpen?: boolean;
+    readonly settleCall?: {
+      readonly error?: string;
+      readonly outcome: "cancelled" | "completed" | "failed";
+      readonly output?: JsonValue;
+      readonly usage?: Usage;
+    };
+  },
 ): Transition {
   const batches = view.turn.batches
     .filter((batch) => batch.owner !== callId)
@@ -547,19 +578,48 @@ export function endContinuation(
         ? setWorkPhase(batch, callId, (work) => reduceWorkPhase(work.phase, { type: "end_driver" }))
         : batch,
     );
-  const wasDetached = view.turn.detached?.some((entry) => entry.callId === callId) === true;
+  const removed = view.turn.detached?.find((entry) => entry.callId === callId);
+  const wasDetached = removed !== undefined;
+  const stateObj = removed && isObject(removed.state) ? removed.state : undefined;
+  const innerState = stateObj && isObject(stateObj.state) ? stateObj.state : undefined;
+  const taskId = typeof innerState?.taskId === "string" ? innerState.taskId : callId;
+  const keepTaskOpen = options?.keepTaskOpen === true || innerState?.keepTaskOpen === true;
   const detached = view.turn.detached?.filter((entry) => entry.callId !== callId);
   const turnId = activeTurnIdOf(view.projection);
-  const events: SessionEvent[] =
-    wasDetached && view.projection.view.tasks[callId]?.status === "running"
-      ? [
-          {
-            data: { outcome, taskId: callId },
-            ...(turnId !== undefined && { scope: { turnId } }),
-            type: "task.ended",
-          },
-        ]
-      : [];
+  const events: SessionEvent[] = [];
+  if (
+    options?.settleCall !== undefined &&
+    view.projection.view.calls[callId] !== undefined &&
+    view.projection.view.calls[callId]?.status !== "settled"
+  ) {
+    const s = options.settleCall;
+    events.push({
+      data:
+        s.outcome === "completed"
+          ? {
+              callId,
+              outcome: "completed" as const,
+              ...(s.output !== undefined && { output: s.output }),
+            }
+          : s.outcome === "cancelled"
+            ? { callId, outcome: "interrupted" as const, reason: "task-cancelled" as const }
+            : {
+                callId,
+                error: { code: "TOOL_EXECUTION_ERROR", message: s.error ?? "Tool failed." },
+                outcome: "failed" as const,
+              },
+      ...(turnId !== undefined && { scope: { turnId } }),
+      type: "call.settled",
+    });
+    if (s.usage !== undefined) events.push(delegatedUsageFact(callId, s.usage));
+  }
+  if (wasDetached && !keepTaskOpen && view.projection.view.tasks[taskId]?.status === "running") {
+    events.push({
+      data: { outcome, taskId },
+      ...(turnId !== undefined && { scope: { turnId } }),
+      type: "task.ended",
+    });
+  }
   return transition({
     events,
     turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },

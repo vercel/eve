@@ -17,6 +17,9 @@ import {
   streamStoredLines,
   type ActorLineStore,
 } from "#hosts/fenced/session-lines.js";
+import { activeAlsContext } from "#context/container.js";
+import { LiveStepScopeKey } from "#execution/core/step-session.js";
+import { bytesToBase64 } from "#shared/bytes.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import {
   activeTurnOf,
@@ -27,6 +30,7 @@ import {
   scanAlarmIndex,
   sessionStorageKey,
   splitSessionContext,
+  type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
@@ -203,20 +207,68 @@ export function createStorageStrategy(
       const pubsub = options.createPubSub?.();
       const lines = createActorLineStore(storage);
       const subscribeSession = pubsub?.subscribe.bind(pubsub);
-      const actorLines: ActorLineStore =
-        pubsub === undefined
-          ? lines
-          : {
-              ...lines,
-              async drain(record, progress) {
-                try {
-                  await lines.drain(record, progress);
-                } finally {
-                  if (record.pendingLines?.length || record.linesClosed)
-                    inflight.track(pubsub.publish(record.sessionId));
-                }
-              },
-            };
+      const pendingOutOfBandData = new Map<string, Uint8Array[]>();
+      const writeOutOfBandData = async (sessionId: string, bytes: Uint8Array): Promise<boolean> => {
+        const als = activeAlsContext();
+        if (als?.get(LiveStepScopeKey)?.store.view().projection.view.session.status === "ended") {
+          return false;
+        }
+        type OutOfBandOutcome =
+          | { readonly kind: "closed" }
+          | { readonly kind: "defer" }
+          | { readonly kind: "written"; readonly record: SessionRecord };
+        const outcome = await casSessionRecord<OutOfBandOutcome>(storage, sessionId, (rec) => {
+          if (!rec || (rec.nextLineSeq ?? 0) === 0) {
+            return { kind: "done", result: { kind: "defer" } };
+          }
+          if (rec.linesClosed === true) {
+            return { kind: "done", result: { kind: "closed" } };
+          }
+          const seq = rec.nextLineSeq!;
+          const nextRec = {
+            ...rec,
+            nextLineSeq: seq + 1,
+            pendingLines: [...(rec.pendingLines ?? []), { encoded: bytesToBase64(bytes), seq }],
+          };
+          return {
+            kind: "write",
+            record: nextRec,
+            result: { kind: "written", record: nextRec },
+          };
+        });
+        if (outcome.kind === "closed") return false;
+        if (outcome.kind === "defer") {
+          const bucket = pendingOutOfBandData.get(sessionId) ?? [];
+          bucket.push(bytes);
+          pendingOutOfBandData.set(sessionId, bucket);
+          return true;
+        }
+        await actorLines.drain(outcome.record);
+        return true;
+      };
+      const actorLines: ActorLineStore = {
+        ...lines,
+        async drain(record, progress) {
+          try {
+            await lines.drain(record, progress);
+          } finally {
+            if (pubsub !== undefined && (record.pendingLines?.length || record.linesClosed)) {
+              inflight.track(pubsub.publish(record.sessionId));
+            }
+          }
+          if ((record.nextLineSeq ?? 0) > 0 && record.linesClosed !== true) {
+            const queued = pendingOutOfBandData.get(record.sessionId);
+            if (queued !== undefined && queued.length > 0) {
+              pendingOutOfBandData.delete(record.sessionId);
+              for (const item of queued) {
+                await writeOutOfBandData(record.sessionId, item);
+              }
+            }
+          } else if (record.linesClosed === true) {
+            pendingOutOfBandData.delete(record.sessionId);
+          }
+        },
+      };
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
       const liveBackgroundTasks = new Map<string, Map<string, number>>();
@@ -448,6 +500,7 @@ export function createStorageStrategy(
               wakeDueSessions,
             }),
         }),
+        emitData: writeOutOfBandData,
         hasPendingSignIn: (sessionId, connectionName, attemptId) =>
           hasRuntimePendingSignIn({
             attemptId,

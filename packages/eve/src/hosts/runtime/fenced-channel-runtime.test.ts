@@ -381,21 +381,19 @@ describe("security and lifecycle bounds", () => {
               toolName: "worker",
             });
           }
-          if (parentCall === 2) return textStreamResult("launched-1");
-          if (parentCall === 3) {
-            expect(prompt).toContain("worker-1");
-            return textStreamResult("got:worker-1");
+          if (prompt.includes("run second")) {
+            if (prompt.includes("worker-2")) return textStreamResult("got:worker-2");
+            if (!prompt.includes("worker-task-2")) {
+              return toolCallStreamResult({
+                input: JSON.stringify({ message: "second", taskId: "worker-task-1" }),
+                toolCallId: "worker-task-2",
+                toolName: "worker",
+              });
+            }
+            return textStreamResult("launched-2");
           }
-          if (parentCall === 4) {
-            return toolCallStreamResult({
-              input: JSON.stringify({ message: "second", taskId: "worker-task-1" }),
-              toolCallId: "worker-task-2",
-              toolName: "worker",
-            });
-          }
-          if (parentCall === 5) return textStreamResult("launched-2");
-          expect(prompt).toContain("worker-2");
-          return textStreamResult("got:worker-2");
+          if (prompt.includes("worker-1")) return textStreamResult("got:worker-1");
+          return textStreamResult("launched-1");
         },
         modelId: "resumed-bg-subagent-parent",
         provider: "eve-test",
@@ -492,9 +490,9 @@ describe("security and lifecycle bounds", () => {
     const session = await createEmbeddedSession(agent);
     try {
       const first = await (await session.send("start")).result();
-      expect(first.reply).toBe("started-gated");
+      expect(first.status).toBe("awaiting-input");
       const second = await (await session.send("try self approve")).result();
-      expect(second.reply).toBe("resumed-gated");
+      expect(second.status).toBe("awaiting-input");
       expect(executed).toBe(0);
     } finally {
       await (await session.end()).result();

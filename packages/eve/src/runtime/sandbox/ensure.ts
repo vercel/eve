@@ -7,6 +7,7 @@ import { ensureDevelopmentSandboxesPrepared } from "#runtime/sandbox/development
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";
+import { SessionKey } from "#context/keys.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { withRuntimeSandboxLifecycle } from "#sandbox/runtime/lifecycle-proxy.js";
 import {
@@ -193,7 +194,7 @@ export async function ensureSandboxAccess(
 
   function providerContext(turnId: string): SandboxSessionContext {
     const activeSession =
-      contextStorage.getStore() === undefined
+      contextStorage.getStore()?.get(SessionKey) === undefined
         ? {
             auth: { current: null, initiator: null },
             id: input.sessionId,

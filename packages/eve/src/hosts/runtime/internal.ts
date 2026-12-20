@@ -60,10 +60,12 @@ export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-s
 
 export interface LoadedAgentInternals {
   readonly compiledTaskSubagents?: boolean;
+  readonly createChannelRuntime?: () => import("#channel/types.js").Runtime;
   readonly graph: AgentGraph;
   readonly id: string;
   readonly name?: string;
   readonly resolveModel: KernelConfig["resolveModel"];
+  readonly sessionAgent?: () => import("#runtime/sessions/session-agent.js").SessionAgent;
 }
 
 export interface StrategyInit {
@@ -108,6 +110,7 @@ export interface RuntimeBackend {
     callback: AuthorizationCallbackInput,
     options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
   ): Promise<void>;
+  emitData?(sessionId: string, bytes: Uint8Array): Promise<boolean>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   runControl?(
     sessionId: string,

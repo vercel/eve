@@ -8,6 +8,7 @@ import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { DeliveryRow } from "#protocol/session-projection/tables.js";
 import { toImportedHistoryMessages } from "#internal/session-history.js";
+export { toImportedHistoryMessages };
 
 export interface DeliveryAdmission {
   readonly deliveries: readonly AdmittedDelivery[];

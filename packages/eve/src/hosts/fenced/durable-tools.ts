@@ -3,7 +3,9 @@ import type { AlsContext } from "#context/container.js";
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import * as cd from "#execution/core/continuation-driver.js";
 import { enforceDurableContinuationStepLimit } from "#execution/core/max-steps-harness.js";
+import { callProgress } from "#harness/call-facts.js";
 import {
+  LiveStepScopeKey,
   parkSession,
   stepSourceOf,
   type SessionStore,
@@ -132,11 +134,32 @@ export const answerOf = (row: ResponseRow) => ({
   ...(row.value?.text !== undefined && { text: row.value.text }),
 });
 
+const readyExternalHooks = new Set<string>();
+const sessionWakers = new Map<string, () => void>();
+
+export function registerSessionWaker(sessionId: string, wake: () => void): () => void {
+  sessionWakers.set(sessionId, wake);
+  return () => {
+    if (sessionWakers.get(sessionId) === wake) sessionWakers.delete(sessionId);
+  };
+}
+
+export function signalExternalHook(token: string, sessionId?: string): void {
+  readyExternalHooks.add(token);
+  if (sessionId !== undefined) sessionWakers.get(sessionId)?.();
+}
+
+export function consumeExternalHook(token: string): boolean {
+  return readyExternalHooks.delete(token);
+}
+
 export function inspectHooked(store: SessionStore, kind: string): ContinuationSummary[] {
   const tables = tablesOf(store);
   return cd.continuationsOfKind(store, kind).map((summary) => {
-    const ready = summary.waiting?.hookTokens?.some(
-      (id) => tables.interactions[id]?.status !== "open" || standingAnswer(store, id) !== undefined,
+    const ready = summary.waiting?.hookTokens?.some((id) =>
+      id in tables.interactions
+        ? tables.interactions[id]!.status !== "open" || standingAnswer(store, id) !== undefined
+        : readyExternalHooks.has(id),
     );
     if (ready !== true) return summary;
     const { waiting: _waiting, ...runnable } = summary;
@@ -238,7 +261,12 @@ function continuationWaitOf(wait: ToolWait | undefined): ContinuationWait | unde
     if (!Number.isFinite(wait.wakeAt)) throw new TypeError(`wakeAt must be finite: ${wait.wakeAt}`);
     return { wakeAt: wait.wakeAt };
   }
-  return "hook" in wait ? { hookTokens: [wait.hook] } : undefined;
+  if ("hook" in wait) {
+    return {
+      hookTokens: [wait.hook, ...(wait.hooks ?? []), ...(wait.interactionIds ?? [])],
+    };
+  }
+  return undefined;
 }
 
 async function checkpointSession(rt: StepRuntime, store: SessionStore): Promise<void> {
@@ -285,7 +313,11 @@ function packResumableContinuation(
   const wait = "detach" in tr ? tr.detach.wait : tr.wait;
   const state = "detach" in tr ? tr.detach.state : tr.state;
   const { pending: _pending, ...clean } = base;
-  const waiting = continuationWaitOf(wait);
+  const waiting =
+    continuationWaitOf(wait) ??
+    (detached && wait !== undefined && "child" in wait
+      ? { hookTokens: ["detached-child-wait"] as const }
+      : undefined);
   const record: ResumableContinuationRecord = {
     ...clean,
     ...(wait && !isSimpleWakeWait(wait) && { pending: wait as JsonObject }),
@@ -388,15 +420,24 @@ export function createResumableToolDriver(
     toolDirectory: ToolDirectory = EMPTY_TOOL_DIRECTORY,
     extra?: Partial<ResumableToolContext>,
     env?: { readonly runtime: StepRuntime; readonly store: SessionStore },
-  ): ResumableToolContext => ({
-    callId,
-    getSandbox: boundSandboxOf(als, sig),
-    now,
-    sessions: boundSessionsOf(als, callId, env),
-    signal: sig,
-    toolDirectory,
-    ...extra,
-  });
+  ): ResumableToolContext => {
+    const liveEnv = env ?? als?.get(LiveStepScopeKey);
+    return {
+      callId,
+      getSandbox: boundSandboxOf(als, sig),
+      now,
+      ...(liveEnv && {
+        progress: async (update: JsonValue) => {
+          await liveEnv.store.publish(callProgress(callId, update));
+        },
+        sessionId: liveEnv.store.session().sessionId,
+      }),
+      sessions: boundSessionsOf(als, callId, liveEnv),
+      signal: sig,
+      toolDirectory,
+      ...extra,
+    };
+  };
 
   const loadDef = async (rt: StepRuntime, store: SessionStore, name?: string, input?: unknown) => {
     const catalog =
@@ -442,7 +483,12 @@ export function createResumableToolDriver(
             )
           : undefined;
       if (cur?.detached)
-        return void (await store.apply(endContinuation(store.view(), callId, "cancelled")));
+        return void (await store.apply(
+          endContinuation(store.view(), callId, "cancelled", {
+            keepTaskOpen: false,
+            settleCall: { outcome: "cancelled" },
+          }),
+        ));
       const settle = (v: JsonValue, err: boolean, u?: TokenUsage) =>
         cd.settleProjectedContinuationCall(rt, store, callId, name, def, v, err, u);
       if (out !== undefined) {
@@ -479,7 +525,7 @@ export function createResumableToolDriver(
       ): Promise<StepResult> => {
         await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
         if (detached)
-          await cd.completeDetachedContinuation(rt, store, callId, rec.toolName, def, v, err);
+          await cd.completeDetachedContinuation(rt, store, callId, rec.toolName, def, v, err, u);
         else if (raw)
           await cd.settleContinuationCall(
             rt,
@@ -558,7 +604,13 @@ export function createResumableToolDriver(
         askIds: readonly string[],
         saved: Readonly<Record<string, DurableToolAskOutcome>>,
         askCount?: number,
+        wakeHook?: string,
       ): Promise<ToolTransition<JsonValue, JsonValue> | StepResult> => {
+        if (wakeHook !== undefined && consumeExternalHook(wakeHook)) {
+          await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
+          rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
+          return await runTr(spec.resume(rec.state, { kind: "hook" }, tCtx));
+        }
         const nextAnswers: Record<string, DurableToolAskOutcome> = { ...saved };
         const newlyAnswered = [];
         const pendingIds: string[] = [];
@@ -589,9 +641,18 @@ export function createResumableToolDriver(
           rec = {
             ...rec,
             ...(askCount !== undefined && { askCount }),
-            pending: { askIds: [...askIds], answers: serializedAnswers },
+            pending: {
+              askIds: [...askIds],
+              answers: serializedAnswers,
+              ...(wakeHook !== undefined && { wakeHook }),
+            },
           };
-          return (await persist({ hookTokens: [firstPending, ...restPending] }), park());
+          const tokens: [string, ...string[]] = [
+            firstPending,
+            ...restPending,
+            ...(wakeHook !== undefined ? [wakeHook] : []),
+          ];
+          return (await persist({ hookTokens: tokens }), park());
         }
         const answers = askIds.map((id) => nextAnswers[id]!);
         rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
@@ -628,10 +689,13 @@ export function createResumableToolDriver(
           const r = await runAsks(
             p.askIds as readonly string[],
             (p.answers as Readonly<Record<string, DurableToolAskOutcome>> | undefined) ?? {},
+            undefined,
+            typeof p.wakeHook === "string" ? p.wakeHook : undefined,
           );
           if ("outcome" in r) return r;
           tr = r;
         } else if (p && "hook" in p) {
+          if (typeof p.hook === "string") consumeExternalHook(p.hook);
           rec = dropPending(rec);
           tr = await runTr(spec.resume(rec.state, { kind: "hook" }, tCtx));
         } else {
@@ -664,8 +728,20 @@ export function createResumableToolDriver(
             if (wake.wakeAt! > now()) return (await persist(wake), park(wake.wakeAt));
             return (await persist(wake), cont());
           } else if ("hook" in wait) {
-            rec = { ...rec, pending: { hook: wait.hook } };
-            return (await persist({ hookTokens: [wait.hook] }), park());
+            const tokens: [string, ...string[]] = [
+              wait.hook,
+              ...(wait.hooks ?? []),
+              ...(wait.interactionIds ?? []),
+            ];
+            rec = {
+              ...rec,
+              pending: {
+                hook: wait.hook,
+                ...(wait.hooks?.length && { hooks: [...wait.hooks] }),
+                ...(wait.interactionIds?.length && { interactionIds: [...wait.interactionIds] }),
+              },
+            };
+            return (await persist({ hookTokens: tokens }), park());
           } else if ("ask" in wait || "asks" in wait) {
             const questions = "asks" in wait ? wait.asks : [wait.ask];
             const idx = rec.askCount ?? 0;
@@ -690,7 +766,7 @@ export function createResumableToolDriver(
                   ];
             });
             for (const item of toOpen) await openAsks(store, [item]);
-            const r = await runAsks(askIds, {}, idx + questions.length);
+            const r = await runAsks(askIds, {}, idx + questions.length, wait.wakeHook);
             if ("outcome" in r) return r;
             tr = r;
           } else {
@@ -743,7 +819,7 @@ export function createResumableToolDriver(
       const base = readResumableContinuationState(c);
       const reg = def && registrationOf(def);
       const spec =
-        base && !(reg?.kind === "durable" && (reg.batch || reg.delegation))
+        base && !(reg?.kind === "durable" && (reg.batch || (reg.delegation && !reg.detaches)))
           ? resumableSpecOf(specs, base.toolName, def)
           : undefined;
       if (!base || !spec) return { continuation: c, kind: "continuation" };

@@ -52,7 +52,11 @@ export function createAgent(
       if (!("model" in resolved)) {
         return toCompiledCoreAgentInput(resolved.graph, lifecycle, {
           ...(resolved.compiledTaskSubagents === true && { compiledTaskSubagents: true }),
+          ...(resolved.createChannelRuntime !== undefined && {
+            createChannelRuntime: resolved.createChannelRuntime,
+          }),
           resolveModel: resolved.resolveModel,
+          ...(resolved.sessionAgent !== undefined && { sessionAgent: resolved.sessionAgent }),
         });
       }
       return toServerCoreAgentInput(resolved, name, lifecycle);

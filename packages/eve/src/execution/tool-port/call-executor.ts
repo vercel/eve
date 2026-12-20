@@ -1,3 +1,5 @@
+import { registrationOf } from "#execution/core/tool-registration.js";
+import { isObject } from "#shared/guards.js";
 import { CoreHostKey } from "#context/core-host.js";
 import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -69,6 +71,7 @@ import { settleCall, startCall } from "#harness/session-machine/calls.js";
 import { withUsageCall } from "#harness/usage-sink.js";
 import { withModelCall } from "#context/model-call-scope.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
+import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toError } from "#shared/errors.js";
 import { resolveModelSchema } from "#tools/schema.js";
 import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
@@ -237,6 +240,13 @@ export async function executeToolCall(
     ...(input.ctx.get(CoreHostKey)?.host.backgroundTasks !== undefined && {
       hasHostBackgroundTasks: true,
     }),
+    ...(view !== undefined && {
+      runningTaskIds: new Set(
+        Object.values(view.projection.view.tasks)
+          .filter((t) => t.status === "running")
+          .map((t) => t.taskId),
+      ),
+    }),
     input: args,
     toolName,
   });
@@ -367,10 +377,19 @@ export async function runClearedToolCall(
       messages: [...input.messages],
       toolCall: { input: args, toolCallId: callId, toolName, type: "tool-call" },
     });
+    const reg = registrationOf(definition);
+    const defersStart =
+      input.inlineStart !== undefined && reg?.kind === "durable" && reg.detaches === true;
+    let startPublished = false;
+    const ensureStarted = async () => {
+      if (startPublished) return;
+      startPublished = true;
+      await input.publish(startCall(clearance));
+    };
     input.beforeExecute?.();
     input.onStarted?.();
     started = true;
-    await input.publish(startCall(clearance));
+    if (!defersStart) await ensureStarted();
     try {
       await input.beforeToolStart?.();
     } catch (error) {
@@ -397,6 +416,7 @@ export async function runClearedToolCall(
             if (input.inlineStart) {
               const res = await raceAbort(input.inlineStart(), abandon);
               if (res.kind === "continuation") {
+                await ensureStarted();
                 inlineContinuation = res.continuation;
                 inlineParked = true;
                 return;
@@ -405,7 +425,41 @@ export async function runClearedToolCall(
                 inlineContinuation = res.continuation;
                 inlineDetached = true;
                 output = res.receipt;
+                if (!startPublished) {
+                  startPublished = true;
+                  const stateObj = isObject(res.continuation.state)
+                    ? res.continuation.state
+                    : undefined;
+                  const innerState =
+                    stateObj && isObject(stateObj.state) ? stateObj.state : undefined;
+                  const taskId =
+                    typeof innerState?.taskId === "string" ? innerState.taskId : callId;
+                  const taskKind: "agent" | "tool" =
+                    innerState?.taskKind === "agent" ? "agent" : "tool";
+                  const reuseTask = innerState?.reuseTask === true;
+                  const childSessionId =
+                    typeof innerState?.childSessionId === "string"
+                      ? innerState.childSessionId
+                      : undefined;
+                  const turnId = input.view ? activeTurnIdOf(input.view().projection) : undefined;
+                  await input.publish(
+                    startCall(clearance, {
+                      ...(childSessionId !== undefined && {
+                        child: {
+                          name: toolName,
+                          sessionId: childSessionId,
+                          ...(turnId !== undefined && { turnId }),
+                        },
+                      }),
+                      kind: taskKind,
+                      name: toolName,
+                      ...(reuseTask && { reuseTask: true }),
+                      taskId,
+                    }),
+                  );
+                }
               } else {
+                await ensureStarted();
                 output = res.output;
               }
               if (res.kind === "done" && res.isError) {
@@ -504,19 +558,22 @@ export async function runClearedToolCall(
     };
     settled.push(completed);
     await input.beforeResult?.({ failure: failed ? thrown : undefined, invoked });
-    await input.publish(
-      settleCall(
-        createRuntimeToolResultFromValue({
-          callId,
-          isError: failed,
-          output: thrown ?? output,
-          toolName,
-        }),
-        {
-          label: failed ? undefined : projectToolLabel(definition, "complete", args, output),
-        },
-      ),
-    );
+    if (!startPublished) await ensureStarted();
+    if (!inlineDetached) {
+      await input.publish(
+        settleCall(
+          createRuntimeToolResultFromValue({
+            callId,
+            isError: failed,
+            output: thrown ?? output,
+            toolName,
+          }),
+          {
+            label: failed ? undefined : projectToolLabel(definition, "complete", args, output),
+          },
+        ),
+      );
+    }
     return {
       ...(inlineContinuation && { clearance, continuation: inlineContinuation }),
       settled,

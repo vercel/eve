@@ -13,6 +13,7 @@ import {
   failTurn,
   prepareModelCall,
   stepSourceOf,
+  workingTaskIdsOf,
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
@@ -37,6 +38,7 @@ import { requestCalls } from "#harness/session-machine/calls.js";
 import { completeParts } from "#harness/session-machine/content.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import { cancel, setNextState } from "#harness/session-machine/transitions.js";
+import { replaceContinuation } from "#execution/core/continuation-driver.js";
 import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
@@ -97,7 +99,7 @@ export async function runNextStage(
   const lastStep = input.lastStep?.();
 
   const session = store.session();
-  const workingTaskIds = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [];
+  const workingTaskIds = workingTaskIdsOf(runtime, store);
   const history = session.history;
   let baseCtx: HarnessObserverContext | undefined;
   const contextOf = (): HarnessObserverContext =>
@@ -196,6 +198,19 @@ export async function runNextStage(
     }
     commitNextInput(store, input);
     await saveNextState({});
+    const pendingChildren = (store.view().turn.detached ?? []).filter((entry) =>
+      entry.waiting?.hookTokens?.includes("detached-child-wait"),
+    );
+    if (pendingChildren.length > 0) {
+      for (const entry of pendingChildren) {
+        const { waiting: _ew, ...ready } = entry;
+        await replaceContinuation(store, ready);
+      }
+      return {
+        outcome: { kind: "continue" },
+        session: store.session(),
+      };
+    }
     if (turnId !== undefined) {
       const cur = store.session();
       store.setSession({

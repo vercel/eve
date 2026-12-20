@@ -25,6 +25,7 @@ import {
   withdrawInteractions,
   type ContinuationTransitionHooks,
 } from "#harness/session-machine/transitions.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { isObject } from "#shared/guards.js";
 import type { StepCoordinates, StepResult } from "#harness/types.js";
 import type { ContinuationSummary, ToolContinuation } from "#kernel/continuation.js";
@@ -43,6 +44,7 @@ export interface ContinuationStartInput {
   readonly excludedTools?: readonly string[];
   readonly hasHostBackgroundTasks?: boolean;
   readonly input: unknown;
+  readonly runningTaskIds?: ReadonlySet<string>;
   readonly toolName: string;
 }
 
@@ -279,8 +281,27 @@ export async function completeDetachedContinuation(
   definition: HarnessToolDefinition | undefined,
   val: JsonValue,
   isErr: boolean,
+  usage?: TokenUsage,
 ): Promise<void> {
-  await store.apply(endContinuation(store.view(), callId, isErr ? "failed" : "completed"));
+  const removed = store.view().turn.detached?.find((entry) => entry.callId === callId);
+  const stateObj = removed && isObject(removed.state) ? removed.state : undefined;
+  const innerState = stateObj && isObject(stateObj.state) ? stateObj.state : undefined;
+  const taskId = typeof innerState?.taskId === "string" ? innerState.taskId : callId;
+  await store.apply(
+    endContinuation(store.view(), callId, isErr ? "failed" : "completed", {
+      settleCall: isErr
+        ? {
+            error: typeof val === "string" ? val : JSON.stringify(val),
+            outcome: "failed",
+            ...(usage !== undefined && { usage }),
+          }
+        : {
+            outcome: "completed",
+            output: val,
+            ...(usage !== undefined && { usage }),
+          },
+    }),
+  );
   const projected = await projectContinuationOutput(
     runtime,
     store,
@@ -294,7 +315,7 @@ export async function completeDetachedContinuation(
     {
       body: renderModelOutputText(projected),
       status: isErr ? "failed" : "completed",
-      taskId: callId,
+      taskId,
       tool: toolName,
     },
   ]);
@@ -314,10 +335,19 @@ export async function completeDetachedContinuation(
       queued?.message !== undefined && frameworkMessageKindForStepInput(queued) !== "task.result";
     if (activeTurnId !== undefined || queuedHasNonTaskResult) {
       const msg = createFrameworkUserMessage("task.result", summary);
+      const curSession = store.session();
+      const hold = nextTaskHold.read(curSession.state);
+      const nextState =
+        hold !== undefined && hold.turnId === activeTurnId
+          ? nextTaskHold.write(curSession.state, { ...hold, woke: true })
+          : curSession.state;
       store.setSession(
-        changeHistory(store.session(), {
-          append: [activeTurnId === undefined ? msg : anchorToTurn(msg, activeTurnId)],
-        }),
+        changeHistory(
+          nextState === curSession.state ? curSession : { ...curSession, state: nextState },
+          {
+            append: [activeTurnId === undefined ? msg : anchorToTurn(msg, activeTurnId)],
+          },
+        ),
       );
       return;
     }

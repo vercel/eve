@@ -1,5 +1,8 @@
 import { programOf, registrationOf } from "#execution/core/tool-registration.js";
-import type { WorkflowProgramOptions } from "#execution/dynamic-workflow/schema.js";
+import {
+  DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
+  type WorkflowProgramOptions,
+} from "#execution/dynamic-workflow/schema.js";
 import type { JsonObject } from "#shared/json.js";
 
 export type { WorkflowProgramOptions } from "#execution/dynamic-workflow/schema.js";
@@ -36,6 +39,6 @@ export function createWorkflowProgramExecuteInput(
   if (typeof js !== "string") throw new TypeError('workflow requires a "js" string.');
   return {
     js,
-    maxSubagents: options.maxSubagents,
+    maxSubagents: options.maxSubagents ?? DEFAULT_WORKFLOW_PROGRAM_MAX_SUBAGENTS,
   };
 }

@@ -3,7 +3,7 @@ import type { CoreControl, CoreSnapshot, CoreStop } from "#execution/core/core-s
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
-import type { PrincipalAuth } from "#kernel/principal.js";
+import { continueTurnAuth, principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
@@ -337,6 +337,88 @@ export function observeMailboxForSlice(
   }
 }
 
+function mergeQueuedMessages(batch: readonly PendingDelivery[]): MessageContent | undefined {
+  const messages = batch
+    .map((entry) => entry.message)
+    .filter((m): m is MessageContent => m !== undefined);
+  if (messages.length === 0) return undefined;
+  if (messages.length === 1) return messages[0];
+  if (messages.every((m): m is string => typeof m === "string")) {
+    return messages.join("\n\n");
+  }
+  const parts: Exclude<MessageContent, string>[number][] = [];
+  for (const m of messages) {
+    if (typeof m === "string") parts.push({ text: m, type: "text" });
+    else parts.push(...m);
+  }
+  return parts;
+}
+
+function canBatchQueuedDeliveries(first: PendingDelivery, next: PendingDelivery): boolean {
+  if (first.turnPolicy !== "queue" || next.turnPolicy !== "queue") return false;
+  if (
+    first.message === undefined ||
+    next.message === undefined ||
+    first.answers !== undefined ||
+    next.answers !== undefined ||
+    first.outputSchema !== undefined ||
+    next.outputSchema !== undefined ||
+    first.history !== undefined ||
+    next.history !== undefined
+  ) {
+    return false;
+  }
+  if (first.auth == null || next.auth == null) return false;
+  if (principalOf(first.auth) !== principalOf(next.auth)) return false;
+  if (JSON.stringify(first.uploadPolicy) !== JSON.stringify(next.uploadPolicy)) return false;
+  return true;
+}
+
+function takeQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery | undefined {
+  const first = pending[0];
+  if (first === undefined) return undefined;
+  const batch: PendingDelivery[] = [first];
+  for (let i = 1; i < pending.length; i += 1) {
+    const next = pending[i]!;
+    if (!canBatchQueuedDeliveries(first, next)) break;
+    batch.push(next);
+  }
+  if (batch.length === 1) return first;
+  let auth = first.auth;
+  for (let i = 1; i < batch.length; i += 1) {
+    const nextAuth = batch[i]!.auth;
+    if (auth !== undefined && nextAuth !== undefined) {
+      auth = continueTurnAuth(auth, nextAuth, undefined, batch[i]!.preserveAuthAttributes);
+    }
+  }
+  const deliveries = batch.flatMap((entry) =>
+    entry.deliveries !== undefined
+      ? entry.deliveries
+      : entry.deliveryId !== undefined
+        ? [{ deliveryId: entry.deliveryId, parts: [] }]
+        : [],
+  );
+  const clientContext = batch.flatMap((entry) => entry.clientContext ?? []);
+  const context = batch.flatMap((entry) => entry.context ?? []);
+  return {
+    ...first,
+    ...(auth !== undefined && { auth }),
+    ...(clientContext.length > 0 && { clientContext }),
+    ...(context.length > 0 && { context }),
+    ...(deliveries.length > 0 && { deliveries }),
+    message: mergeQueuedMessages(batch),
+  };
+}
+
+function takenDeliveryIdsOf(taken: PendingDelivery | undefined): readonly string[] {
+  if (taken === undefined) return [];
+  const ids = new Set<string>();
+  const primary = deliveryIdOf(taken);
+  if (primary !== undefined) ids.add(primary);
+  for (const d of taken.deliveries ?? []) ids.add(d.deliveryId);
+  return [...ids];
+}
+
 export function planActorSlice<TResult extends ActorDeliverResult>(
   state: ActorDriveState<SessionRecord, TResult, any>,
   session: HarnessSession,
@@ -389,7 +471,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     if (stop === undefined) {
       taken =
         turnId === undefined
-          ? record.pendingInputs[0]
+          ? takeQueuedBatch(record.pendingInputs)
           : record.pendingInputs.find((entry) =>
               canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
             );
@@ -407,7 +489,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     local.activeTurnAuth = record.auth.current;
   }
   const takenId = deliveryIdOf(state.taken);
-  if (takenId !== undefined) state.takenIds.add(takenId);
+  for (const id of takenDeliveryIdsOf(state.taken)) state.takenIds.add(id);
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
   return { control, steps, stop, takenId, turnId };
 }
@@ -438,9 +520,12 @@ export function withoutTakenDelivery(
   taken: PendingDelivery | undefined,
 ): readonly PendingDelivery[] {
   if (taken === undefined) return pending;
-  const id = deliveryIdOf(taken);
-  const index = id === undefined ? 0 : pending.findIndex((entry) => deliveryIdOf(entry) === id);
-  return index < 0 ? pending : [...pending.slice(0, index), ...pending.slice(index + 1)];
+  const ids = new Set(takenDeliveryIdsOf(taken));
+  if (ids.size === 0) return pending.slice(1);
+  return pending.filter((entry) => {
+    const id = deliveryIdOf(entry);
+    return id === undefined || !ids.has(id);
+  });
 }
 
 interface ActorCommit {
@@ -502,12 +587,12 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const context = splitSessionContext(snapshot.serializedContext);
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
-  const id = deliveryIdOf(taken);
+  const takenIds = takenDeliveryIdsOf(taken);
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
   const deliveredIds =
-    id === undefined
+    takenIds.length === 0
       ? latest.deliveredIds
-      : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
+      : [...(latest.deliveredIds ?? []), ...takenIds].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
   const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {
