@@ -1,16 +1,12 @@
+import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
 import {
   INTERRUPTED_OUTPUT_SCHEMA,
   toInterruptibleModelOutput,
   type InterruptedOutput,
 } from "#tools/provided/interrupted.js";
-import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
-import { defineJsonSchema } from "#tools/schema.js";
-
-const MAX_SLEEP_SECONDS = Math.floor(Number.MAX_SAFE_INTEGER / 1_000);
-
-const SLEEP_TOOL_DESCRIPTION =
-  "Wait for a specified amount of time before continuing. Use this when a process or condition needs time to change before it is useful to check its progress or status again.";
+import { defineJsonSchema, SLEEP_STRICT_SCHEMA, SLEEP_TOOL_DESCRIPTION } from "#tools/schema.js";
+import { frameworkTool, interactionOnly } from "./framework-tool.js";
 
 /** Input to the `sleep` tool: how many seconds to wait. */
 export interface SleepToolInput {
@@ -23,27 +19,15 @@ export interface SleepToolInput {
  */
 export type SleepToolOutput = { waitedSeconds: number } | InterruptedOutput;
 
-export const SLEEP_INPUT_SCHEMA = defineJsonSchema<SleepToolInput>({
-  type: "object",
-  properties: {
-    seconds: {
-      type: "number",
-      exclusiveMinimum: 0,
-      maximum: MAX_SLEEP_SECONDS,
-      description: "How long to wait, in seconds.",
-    },
-  },
-  required: ["seconds"],
-  additionalProperties: false,
-});
+export const SLEEP_INPUT_SCHEMA = defineJsonSchema<SleepToolInput>(SLEEP_STRICT_SCHEMA);
 
 const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>({
   oneOf: [
     {
-      type: "object",
-      properties: { waitedSeconds: { type: "number", exclusiveMinimum: 0 } },
-      required: ["waitedSeconds"],
       additionalProperties: false,
+      properties: { waitedSeconds: { exclusiveMinimum: 0, type: "number" } },
+      required: ["waitedSeconds"],
+      type: "object",
     },
     INTERRUPTED_OUTPUT_SCHEMA,
   ],
@@ -72,4 +56,3 @@ export const sleep: WorkflowExecuteToolDefinition<SleepToolInput, SleepToolOutpu
     toModelOutput: toInterruptibleModelOutput,
   }),
 );
-import { frameworkTool, interactionOnly } from "./framework-tool.js";

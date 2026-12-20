@@ -66,29 +66,26 @@ const DEFAULT_ERROR_NAME = "WorkflowProgramError";
 const RUN_SOURCE_LINE_OFFSET = 2;
 const BUSY_RETRY_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 8_000];
 const LINE_TERMINATOR_RE = /[\r\n\u2028\u2029]/u;
+const failed = (error: string): ProgramSandboxOutcome => ({ error, logs: [], status: "failed" });
+const runEncodingLimit = (jsonBytes: number) => jsonBytes * 6 + 1024;
+const continuationTooLargeMessage = () =>
+  `EXECUTE_CONTINUATION_LIMIT_REACHED: the results the program holds while it waits are over ${String(PROGRAM_MAX_CONTINUATION_BYTES / (1024 * 1024))} MiB. Return less from each call, or make fewer calls per program.`;
 
-function buildBasePrelude(hostNamespace: string): string {
-  const maxConsoleBytes = String(PROGRAM_MAX_CONSOLE_BYTES);
-  return [
+function wrapProgram(code: string, hostNamespace: string, prelude: string | undefined): string {
+  const base = [
     `const [console, __readLogs, __formatError] = (() => {`,
     `const logs = []; let logBytes = 0;`,
     `const utf8Bytes = (s) => { let n = 0; for (let i = 0; i < s.length; i += 1) { const c = s.charCodeAt(i); if (c < 0x80) n += 1; else if (c < 0x800) n += 2; else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) { n += 4; i += 1; } else n += 3; } return n; };`,
     `const text = (value) => { if (typeof value === "string") return value; try { const json = JSON.stringify(value); return json === undefined ? String(value) : json; } catch { return String(value); } };`,
-    `const log = (...args) => { if (logBytes >= ${maxConsoleBytes}) return; const line = args.map(text).join(" "); const cost = utf8Bytes(JSON.stringify(line)) + 1; if (logBytes + cost > ${maxConsoleBytes}) { logBytes = ${maxConsoleBytes}; logs.push("(console output truncated)"); return; } logBytes += cost; logs.push(line); };`,
+    `const log = (...args) => { if (logBytes >= ${String(PROGRAM_MAX_CONSOLE_BYTES)}) return; const line = args.map(text).join(" "); const cost = utf8Bytes(JSON.stringify(line)) + 1; if (logBytes + cost > ${String(PROGRAM_MAX_CONSOLE_BYTES)}) { logBytes = ${String(PROGRAM_MAX_CONSOLE_BYTES)}; logs.push("(console output truncated)"); return; } logBytes += cost; logs.push(line); };`,
     `const formatError = (error) => ({ message: error instanceof Error ? error.message : text(error), name: error instanceof Error ? error.name : "", stack: error instanceof Error ? String(error.stack ?? "") : "" });`,
     `return [Object.freeze({ debug: log, error: log, info: log, log, warn: log }), () => logs.slice(), formatError];`,
     `})();`,
     `const __bridge = (kind, payload) => ${hostNamespace}[kind](JSON.stringify(payload)).then(JSON.parse);`,
   ].join(" ");
-}
-
-function wrapProgram(code: string, hostNamespace: string, prelude: string | undefined): string {
-  const base = buildBasePrelude(hostNamespace);
-  const header = prelude !== undefined && prelude.length > 0 ? `${base} ${prelude}` : base;
+  const header = prelude ? `${base} ${prelude}` : base;
   return `${header} try { const __value = await (async () => {${code}\n})(); return JSON.stringify({ ok: true, value: __value === undefined ? null : __value, logs: __readLogs() }); } catch (__error) { return JSON.stringify({ ok: false, error: __formatError(__error), logs: __readLogs() }); }`;
 }
-
-const runEncodingLimit = (jsonBytes: number) => jsonBytes * 6 + 1024;
 
 export async function runProgramSandbox(
   input: ProgramSandboxInput,
@@ -103,65 +100,62 @@ export async function runProgramSandbox(
     );
   }
   const hostNamespace = input.hostNamespace ?? DEFAULT_HOST_NAMESPACE;
-  const audience = input.audience ?? DEFAULT_CONTINUATION_AUDIENCE;
   const defaultErrorCode = input.errorCode ?? DEFAULT_ERROR_CODE;
   const defaultErrorName = input.errorName ?? DEFAULT_ERROR_NAME;
   const { createRunner, createSignedContinuationCodec, getHostFunctionContext, RunError } =
     await loadWorkflowSandboxModule();
-  const { maxAgeMs, signingKey } = input.security;
   const runner = createRunner({
-    continuationAudience: audience,
-    continuationCodec: createSignedContinuationCodec({ maxAgeMs, secret: signingKey }),
+    continuationAudience: input.audience ?? DEFAULT_CONTINUATION_AUDIENCE,
+    continuationCodec: createSignedContinuationCodec({
+      maxAgeMs: input.security.maxAgeMs,
+      secret: input.security.signingKey,
+    }),
   });
 
-  const guestError = (message: string, code: string, name: string) => {
-    const error = new RunError(message, code);
-    error.name = name;
-    return error;
-  };
+  const guestError = (message: string, code: string, name: string) =>
+    Object.assign(new RunError(message, code), { name });
 
-  const bridge =
-    (handler: ProgramSandboxHandler) =>
-    async (json: unknown): Promise<string> => {
-      const context = getHostFunctionContext();
-      const request: ProgramRequest = {
-        index: context.requestIndex,
-        interrupt: () => context.interrupt({ index: context.requestIndex }),
-        ...(context.resume !== undefined && { resumed: { resolution: context.resume.resolution } }),
-      };
-      const code = handler.errorCode ?? defaultErrorCode;
-      const name = handler.errorName ?? defaultErrorName;
-      let payload: unknown;
-      try {
-        payload = parseBridgeJson(json, `${handler.label} input`, PROGRAM_MAX_INPUT_BYTES);
-      } catch (error) {
-        throw guestError(toErrorMessage(error), code, name);
-      }
-      let output: JsonValue;
-      try {
-        output = await handler.handle(request, payload);
-      } catch (error) {
-        if (error instanceof ProgramCallError) throw guestError(error.message, code, name);
-        throw error;
-      }
-      const text = JSON.stringify(output ?? null);
-      const bytes = Buffer.byteLength(text);
-      if (bytes > PROGRAM_MAX_OUTPUT_BYTES) {
-        throw guestError(
-          `EXECUTE_OUTPUT_TOO_LARGE: ${handler.label} returned ${String(bytes)} bytes of JSON, over the ${String(PROGRAM_MAX_OUTPUT_BYTES)} byte limit for one result.`,
-          code,
-          name,
-        );
-      }
-      return text;
-    };
+  const hostFunctions = Object.fromEntries(
+    Object.entries(input.handlers).map(([name, handler]) => [
+      name,
+      async (json: unknown): Promise<string> => {
+        const context = getHostFunctionContext();
+        const request: ProgramRequest = {
+          index: context.requestIndex,
+          interrupt: () => context.interrupt({ index: context.requestIndex }),
+          ...(context.resume !== undefined && {
+            resumed: { resolution: context.resume.resolution },
+          }),
+        };
+        const code = handler.errorCode ?? defaultErrorCode;
+        const errName = handler.errorName ?? defaultErrorName;
+        let payload: unknown;
+        try {
+          payload = parseBridgeJson(json, `${handler.label} input`, PROGRAM_MAX_INPUT_BYTES);
+        } catch (error) {
+          throw guestError(toErrorMessage(error), code, errName);
+        }
+        let output: JsonValue;
+        try {
+          output = await handler.handle(request, payload);
+        } catch (error) {
+          if (error instanceof ProgramCallError) throw guestError(error.message, code, errName);
+          throw error;
+        }
+        const text = JSON.stringify(output ?? null);
+        const bytes = Buffer.byteLength(text);
+        if (bytes > PROGRAM_MAX_OUTPUT_BYTES) {
+          throw guestError(
+            `EXECUTE_OUTPUT_TOO_LARGE: ${handler.label} returned ${String(bytes)} bytes of JSON, over the ${String(PROGRAM_MAX_OUTPUT_BYTES)} byte limit for one result.`,
+            code,
+            errName,
+          );
+        }
+        return text;
+      },
+    ]),
+  );
 
-  const hostFunctions: Record<string, (json: unknown) => Promise<string>> = {};
-  for (const [name, handler] of Object.entries(input.handlers)) {
-    hostFunctions[name] = bridge(handler);
-  }
-
-  const emptyWrapper = wrapProgram("", hostNamespace, input.prelude);
   const limits: RunLimits = {
     cpuTimeoutMs: PROGRAM_CPU_TIMEOUT_MS,
     maxBridgeRequests: PROGRAM_MAX_CALLS * 2,
@@ -170,7 +164,8 @@ export async function runProgramSandbox(
     maxHostFunctionOutputBytes: runEncodingLimit(PROGRAM_MAX_OUTPUT_BYTES),
     maxInFlightBridgeRequests: PROGRAM_MAX_CALLS * 2,
     maxResultBytes: runEncodingLimit(PROGRAM_MAX_INPUT_BYTES + 2 * PROGRAM_MAX_CONSOLE_BYTES),
-    maxSourceBytes: PROGRAM_MAX_SOURCE_BYTES + Buffer.byteLength(emptyWrapper),
+    maxSourceBytes:
+      PROGRAM_MAX_SOURCE_BYTES + Buffer.byteLength(wrapProgram("", hostNamespace, input.prelude)),
     maxStackSizeBytes: PROGRAM_STACK_BYTES,
     memoryLimitBytes: PROGRAM_MEMORY_BYTES,
     timeoutMs: PROGRAM_TIMEOUT_MS,
@@ -243,10 +238,6 @@ export async function runProgramSandbox(
   return { error: guestFailureMessage(settled.error), logs, status: "failed" };
 }
 
-function failed(error: string): ProgramSandboxOutcome {
-  return { error, logs: [], status: "failed" };
-}
-
 function clampHostLogs(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const logs: string[] = [];
@@ -255,9 +246,7 @@ function clampHostLogs(raw: unknown): string[] {
     const line = String(entry);
     const cost = Buffer.byteLength(JSON.stringify(line)) + 1;
     if (bytes + cost > PROGRAM_MAX_CONSOLE_BYTES) {
-      if (logs.at(-1) !== "(console output truncated)") {
-        logs.push("(console output truncated)");
-      }
+      if (logs.at(-1) !== "(console output truncated)") logs.push("(console output truncated)");
       break;
     }
     bytes += cost;
@@ -283,10 +272,6 @@ function runFailureMessage(error: { readonly code: string; readonly message: str
         ? continuationTooLargeMessage()
         : error.message;
   }
-}
-
-function continuationTooLargeMessage(): string {
-  return `EXECUTE_CONTINUATION_LIMIT_REACHED: the results the program holds while it waits are over ${String(PROGRAM_MAX_CONTINUATION_BYTES / (1024 * 1024))} MiB. Return less from each call, or make fewer calls per program.`;
 }
 
 function guestFailureMessage(error: unknown): string {

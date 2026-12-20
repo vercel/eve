@@ -23,12 +23,8 @@ export function programCallKind(definition: HarnessToolDefinition): ProgramCallK
   ) {
     return "agent";
   }
-  if (isWorkflowProgramTool(definition)) return "program";
+  if (definition.workflowProgram !== undefined) return "program";
   return entryPointOf(definition) === "serve" ? "serve" : "workflow";
-}
-
-function isWorkflowProgramTool(definition: HarnessToolDefinition): boolean {
-  return definition.workflowProgram !== undefined;
 }
 
 export function splitProgramAgentInput(

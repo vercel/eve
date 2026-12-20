@@ -54,6 +54,7 @@ export interface HarnessTool {
   readonly description: string;
   readonly visibility: ToolVisibility;
   readonly source?: string;
+  readonly startsTasks?: boolean;
 }
 
 export interface ToolDirectoryEntry {
@@ -155,6 +156,7 @@ export interface HarnessModelContext extends HarnessObserverContext {
 }
 
 export interface HarnessToolsContext extends HarnessObserverContext {
+  readonly isSubagent?: boolean;
   readonly model: HarnessModelSnapshot | undefined;
   readonly namespaces: readonly ToolDirectoryNamespace[];
   resolveLazy(name: string): Promise<HarnessTool | undefined>;
@@ -361,6 +363,7 @@ interface HarnessCallContextBase {
   readonly request: HarnessRequest;
   readonly sessionId: string;
   readonly step: number;
+  readonly tasks?: HarnessTasksSnapshot;
   readonly turnId: string;
 }
 

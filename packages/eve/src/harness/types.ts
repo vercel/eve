@@ -130,7 +130,9 @@ export type StepFn = (session: HarnessSession, input?: HarnessStepInput) => Prom
 
 export type HarnessToolMap = ReadonlyMap<string, HarnessToolDefinition>;
 
-export type HarnessToolLookup = Pick<HarnessToolMap, "get">;
+export type HarnessToolLookup = Pick<HarnessToolMap, "get"> & {
+  readonly directory?: import("#shared/harness-definition.js").ToolDirectory;
+};
 
 export interface ToolCallLike {
   readonly input: unknown;

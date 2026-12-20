@@ -40,7 +40,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import {
   buildAgentStack,
-  parentModelLayer,
+  parentModelLayerFor,
   resolveEveDynamicModel,
   staticModelLayer,
 } from "#compiler/stack/compiled-stack.js";
@@ -240,7 +240,7 @@ export function definitionSession(
     memory: [],
     model: {
       layers: modelLayers,
-      parent: parentModelLayer,
+      parent: parentModelLayerFor(),
     },
     nodeId,
     resolveHarnessModel: (result) =>

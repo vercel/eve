@@ -1,16 +1,16 @@
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
+import type { ApprovalMemory } from "#approval/evaluation.js";
 import { hasNativeAsyncContext } from "#context/container.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import type { ApprovalMemory } from "#approval/evaluation.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { interruptStreamOnFailure } from "#execution/model-port/stream/interruptible-stream.js";
 import {
   executeInlineCalls,
-  type InlineCallResults,
   NO_INLINE_CALLS,
+  type InlineCallResults,
 } from "#execution/tool-port/call-executor.js";
 import {
   createEagerInlineCalls,
@@ -45,8 +45,8 @@ export async function executeAttemptStream(
   store: SessionStore,
   generation: GenerationSteering,
   approvalMemory: ApprovalMemory | undefined,
-  attemptCatalog: StepCatalog,
-  callMessages: ModelMessage[],
+  catalog: StepCatalog,
+  messages: ModelMessage[],
   excludedTools: ReadonlySet<string> | undefined,
   telemetry:
     | NonNullable<
@@ -61,6 +61,9 @@ export async function executeAttemptStream(
   onRetryBlocked: (error: unknown) => void,
   onInterruptedNote: (note: HarnessModelMessage) => void,
 ): Promise<HarnessStepResult> {
+  const beforeToolStart = async () => {
+    await runtime.config.checkpoint?.(store.session());
+  };
   try {
     const streamResult = createStream();
     let attemptAbandoned = false;
@@ -75,14 +78,12 @@ export async function executeAttemptStream(
             abortSignal: generation.signal,
             approvalMemory,
             beforeExecute: () => generation.protectToolExecution(),
-            beforeToolStart: async () => {
-              await runtime.config.checkpoint?.(store.session());
-            },
+            beforeToolStart,
             ctx: runtime.ctx,
-            messages: callMessages,
+            messages,
             modelCallId,
             telemetry,
-            tools: attemptCatalog,
+            tools: catalog,
           })
         : undefined;
     try {
@@ -91,9 +92,9 @@ export async function executeAttemptStream(
         store.position(),
         toEntryStream(
           interruptStreamOnFailure(streamResult.fullStream, generation.signal),
-          attemptCatalog.resolve,
-          createToolPrewarmer(attemptCatalog, runtime, generation.signal),
-          attemptCatalog.routes,
+          catalog.resolve,
+          createToolPrewarmer(catalog, runtime, generation.signal),
+          catalog.routes,
         ),
         {
           excludedActionToolNames: new Set(),
@@ -103,18 +104,16 @@ export async function executeAttemptStream(
             (runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) >
               0,
           interruptSignal: generation.signal,
-          ...(eager !== undefined && {
-            onToolCall: (toolCall, streamPublish) => eager.observe(toolCall, streamPublish),
-          }),
+          ...(eager && { onToolCall: (c, p) => eager.observe(c, p) }),
           sessionCall: (callId) => store.view().projection.view.calls[callId],
-          tools: attemptCatalog,
+          tools: catalog,
         },
       );
       throwIfTurnAborted(runtime.config.abortSignal);
       generation.check();
       const [stepResult, responseMessages] = toEntryStep(
         ...(await Promise.all([streamResult.finalStep, streamResult.responseMessages])),
-        attemptCatalog.resolve,
+        catalog.resolve,
       );
       assertUsableResponse(stepResult, responseMessages, {
         allowEmptyStop: !runtime.hasDelegatedCaller,
@@ -128,38 +127,30 @@ export async function executeAttemptStream(
           costUsd: extractGatewayCostUsd(stepResult.providerMetadata),
           usage: stepResult.usage,
         });
-        if (earlyUsage !== undefined) onEarlyUsage(earlyUsage);
+        if (earlyUsage) onEarlyUsage(earlyUsage);
       };
       const { sequence, stepIndex, turnId } = store.position();
       let calls: InlineCallResults;
       if (stepResult.finishReason !== "stop" && stepResult.finishReason !== "tool-calls") {
-        if (eager === undefined) {
+        if (!eager) {
           calls = NO_INLINE_CALLS;
         } else {
           if (eager.hasStarted()) notifyInlineUsage();
           const settled = await eager.settleStarted(store.publish);
           throwIfTurnAborted(runtime.config.abortSignal);
-          if (settled.calls.length === 0) {
-            calls = NO_INLINE_CALLS;
-          } else {
-            const parts = [];
-            const signIns = [];
-            const toolResults = [];
-            for (const { outcome } of settled.calls) {
-              parts.push(...outcome.settled.map((r) => r.part));
-              if (outcome.signIn !== undefined) signIns.push(outcome.signIn);
-              toolResults.push(...outcome.toolResults);
-            }
-            calls = {
-              approvals: [],
-              continuations: [],
-              parts,
-              promotedTasks: [],
-              signIns,
-              toolResults,
-              workflow: [],
-            };
-          }
+          calls = !settled.calls.length
+            ? NO_INLINE_CALLS
+            : {
+                approvals: [],
+                continuations: [],
+                parts: settled.calls.flatMap(({ outcome }) => outcome.settled.map((r) => r.part)),
+                promotedTasks: [],
+                signIns: settled.calls.flatMap(({ outcome }) =>
+                  outcome.signIn ? [outcome.signIn] : [],
+                ),
+                toolResults: settled.calls.flatMap(({ outcome }) => outcome.toolResults),
+                workflow: [],
+              };
         }
       } else {
         if (eager?.hasStarted()) notifyInlineUsage();
@@ -170,39 +161,36 @@ export async function executeAttemptStream(
             generation.protectToolExecution();
             notifyInlineUsage();
           },
-          beforeToolStart: async () => {
-            await runtime.config.checkpoint?.(store.session());
-          },
+          beforeToolStart,
           continuations: runtime.config.continuations,
           ctx: runtime.ctx,
-          ...(eager !== undefined && { eager }),
+          ...(eager && { eager }),
           event: { sequence, stepIndex, turnId },
           excludedCallIds: new Set([
             ...invalidInputToolCallIds,
             ...extractToolResultCallIds(responseMessages),
           ]),
-          ...(excludedTools !== undefined && { excludedTools: [...excludedTools] }),
-          messages: callMessages,
+          ...(excludedTools && { excludedTools: [...excludedTools] }),
+          messages,
           modelCallId: stepResult.callId,
           publish: store.publish,
           telemetry,
           toolCalls: (stepResult.toolCalls ?? []) as TypedToolCall<ToolSet>[],
-          tools: attemptCatalog,
+          tools: catalog,
         });
-        if (eager !== undefined) {
-          const strayStreamError = await eager.abort(
-            new Error("Eager call omitted from step result."),
+        if (eager) {
+          throwIfSessionStreamDead(
+            await eager.abort(new Error("Eager call omitted from step result.")),
           );
-          throwIfSessionStreamDead(strayStreamError);
         }
       }
       throwIfTurnAborted(runtime.config.abortSignal);
-      const handledCallIds = new Set([
+      const handled = new Set([
         ...invalidInputToolCallIds,
-        ...calls.parts.map((part) => part.toolCallId),
-        ...calls.signIns.map((signIn) => signIn.callId),
+        ...calls.parts.map((p) => p.toolCallId),
+        ...calls.signIns.map((s) => s.callId),
       ]);
-      const notRun = answerSkippedToolCalls(stepResult, attemptCatalog, handledCallIds);
+      const notRun = answerSkippedToolCalls(stepResult, catalog, handled);
       onStepSettled();
       await emitStepActions(store.publish, store.position(), stepResult, notRun);
       const step = withCallResults({
@@ -211,10 +199,10 @@ export async function executeAttemptStream(
         responseMessages,
         stepResult,
       });
-      return excludedTools === undefined ? step : { ...step, excludedTools: [...excludedTools] };
+      return excludedTools ? { ...step, excludedTools: [...excludedTools] } : step;
     } catch (error) {
-      if (eager === undefined) throw error;
-      const abandonEager = async (reason: unknown): Promise<void> => {
+      if (!eager) throw error;
+      const abandonEager = async (reason: unknown) => {
         attemptAbandoned = true;
         const eagerStreamError = await eager.abort(reason);
         throwIfSessionStreamDead(reason);
@@ -228,29 +216,24 @@ export async function executeAttemptStream(
         await abandonEager(error);
         throw error;
       }
+      const logFields = { sessionId: store.session().sessionId, turnId: store.position().turnId };
       let settled: Awaited<ReturnType<typeof eager.settleStarted>>;
       try {
         settled = await eager.settleStarted(store.publish);
         attemptAbandoned = true;
       } catch (settleError) {
         onRetryBlocked(error);
-        log.warn("suppressing model retry after eager settlement failure", {
-          sessionId: store.session().sessionId,
-          turnId: store.position().turnId,
-        });
+        log.warn("suppressing model retry after eager settlement failure", logFields);
         await abandonEager(settleError);
         throwIfTurnAborted(runtime.config.abortSignal);
         throw error;
       }
       if (settled.hasSignIn) {
         onRetryBlocked(error);
-        log.warn("suppressing model retry after eager authorization signal", {
-          sessionId: store.session().sessionId,
-          turnId: store.position().turnId,
-        });
+        log.warn("suppressing model retry after eager authorization signal", logFields);
       }
       const note = interruptedAttemptNote(settledEagerCallsToInterrupted(settled.calls));
-      if (note !== undefined) onInterruptedNote(note);
+      if (note) onInterruptedNote(note);
       throw error;
     }
   } catch (error) {

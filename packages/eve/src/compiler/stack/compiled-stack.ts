@@ -33,18 +33,13 @@ import {
   type ModelChoice,
 } from "#definitions/harness/stack.js";
 export {
+  assembleAgentPlanLayers,
   buildAgentStack,
-  planToCoreAgentLayers,
   type AgentPlan,
-  type PlanCoreAgentLayers,
+  type AssembledAgentPlan,
   type ResolveHarnessModel,
 } from "./agent-plan.js";
-export {
-  createDefaultRuntimeHarness,
-  createRuntimePolicyHarness,
-  defaultRuntimeHarness,
-  type DefaultRuntimeHarnessOptions,
-} from "./default-runtime-harness.js";
+export type { DefaultRuntimeHarnessOptions } from "./default-runtime-harness.js";
 
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
@@ -90,8 +85,6 @@ export function parentModelLayerFor(bundle?: CompiledBundle): HarnessLayer {
     },
   };
 }
-
-export const parentModelLayer: HarnessLayer = parentModelLayerFor();
 
 async function resolveParentModelResolver(
   run: InternalLayerRun,
@@ -196,25 +189,21 @@ export const compactionModelLayer = (
           run.where.model?.purpose === "compaction" ? { reference } : below(),
       };
 
-export async function loadDynamicModelLayer(
-  bundle: CompiledBundle,
-): Promise<HarnessLayer | undefined> {
-  const dynamicModel = bundle.turnAgent.dynamicModel;
-  if (dynamicModel === undefined) return undefined;
-  const definition = await loadDynamicRuntimeModelDefinition({
-    dynamicModel,
-    scope: { graph: bundle.graph, nodeId: bundle.nodeId },
-  });
-  const choose = authoredEvaluate(dynamicEvaluate(definition));
+export function dynamicModelSlotLayer(
+  slot: { readonly id: string; readonly label: string },
+  choose: (
+    ctx: Parameters<Parameters<typeof dynamicSlotLayer>[1]>[0],
+  ) => Promise<unknown> | unknown,
+  resolve: (
+    result: PublicAgentDynamicModelResult,
+  ) => Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }>,
+): HarnessLayer {
   return dynamicSlotLayer(
-    { id: "model:agent", label: `${dynamicModel.logicalPath}#model` },
+    slot,
     async (evaluation) => {
       const result = await choose(evaluation);
       try {
-        const { choice, live } = await resolveEveDynamicModel(
-          result as PublicAgentDynamicModelResult,
-          bundle,
-        );
+        const { choice, live } = await resolve(result as PublicAgentDynamicModelResult);
         return {
           ...(live !== undefined && { live }),
           value: parseJsonValue({ reference: choice.reference }),
@@ -234,6 +223,22 @@ export async function loadDynamicModelLayer(
         return (kept?.live as ModelChoice | undefined) ?? { reference: value.reference };
       },
     },
+  );
+}
+
+export async function loadDynamicModelLayer(
+  bundle: CompiledBundle,
+): Promise<HarnessLayer | undefined> {
+  const dynamicModel = bundle.turnAgent.dynamicModel;
+  if (dynamicModel === undefined) return undefined;
+  const definition = await loadDynamicRuntimeModelDefinition({
+    dynamicModel,
+    scope: { graph: bundle.graph, nodeId: bundle.nodeId },
+  });
+  return dynamicModelSlotLayer(
+    { id: "model:agent", label: `${dynamicModel.logicalPath}#model` },
+    authoredEvaluate(dynamicEvaluate(definition)),
+    (result) => resolveEveDynamicModel(result, bundle),
   );
 }
 

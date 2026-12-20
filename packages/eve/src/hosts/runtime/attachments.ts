@@ -766,7 +766,7 @@ export function createRuntimeAttachmentStager(
     async hydrateSandboxAttachments(
       messages: readonly ModelMessage[],
       ctx: ContextAccessor,
-      render?: RenderAttachment,
+      render: RenderAttachment,
     ): Promise<ModelMessage[]> {
       const blobs = getBlobs();
       let preHydrated: readonly ModelMessage[] = messages;

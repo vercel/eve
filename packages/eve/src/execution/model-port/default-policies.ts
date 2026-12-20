@@ -184,8 +184,6 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
   },
 ]);
 
-export const defaultRecoveryLayers: readonly Harness[] = [defaultRecoveryHarness];
-
 function initialMaxOutputTokens(
   ctx: HarnessCallContext,
   explicit: number | undefined,

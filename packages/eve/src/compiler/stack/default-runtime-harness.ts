@@ -1,25 +1,49 @@
 import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
 import { buildDirectoryHarness } from "#execution/catalog/directory-harness.js";
-import { defaultCoreHarness } from "#execution/core/default-harness.js";
-import { skillsHarness, skillsSearchSource } from "#execution/skills/harness.js";
 import {
-  subscriptionsHarness,
-  subscriptionsSearchSource,
+  createSkillsHarness,
+  createSkillsSearchSource,
+  type AuthoredSkillsSnapshot,
+} from "#execution/skills/harness.js";
+import {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  type SubscriptionAccessOverrides,
+  type SubscriptionAccessSnapshot,
 } from "#execution/subscriptions/harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
+import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
-import { workspaceHarness } from "./instructions.js";
+import { createWorkspaceHarness } from "./instructions.js";
 
 export interface DefaultRuntimeHarnessOptions {
   readonly hasDynamicSubagents?: boolean;
+  readonly readSkills?: () => AuthoredSkillsSnapshot;
+  readonly readSubscriptions?: (
+    overrides?: SubscriptionAccessOverrides,
+  ) => SubscriptionAccessSnapshot;
+  readonly sandboxProvider?: string;
   readonly trackDynamicTools?: boolean;
+  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
 }
 
 export function createRuntimeDirectoryHarness(
-  options?: Pick<DefaultRuntimeHarnessOptions, "trackDynamicTools">,
+  options?: Pick<
+    DefaultRuntimeHarnessOptions,
+    "readSkills" | "readSubscriptions" | "trackDynamicTools"
+  >,
 ): Harness {
   return buildDirectoryHarness({
-    sources: [skillsSearchSource, subscriptionsSearchSource],
+    sources: [
+      createSkillsSearchSource(
+        options?.readSkills !== undefined ? { readSkills: options.readSkills } : undefined,
+      ),
+      createSubscriptionsSearchSource(
+        options?.readSubscriptions !== undefined
+          ? { access: options.readSubscriptions }
+          : undefined,
+      ),
+    ],
     ...(options?.trackDynamicTools !== undefined && {
       trackDynamicTools: options.trackDynamicTools,
     }),
@@ -27,33 +51,31 @@ export function createRuntimeDirectoryHarness(
 }
 
 export function createRuntimeCapabilityHarness(
-  options?: Pick<DefaultRuntimeHarnessOptions, "hasDynamicSubagents">,
+  options?: Pick<
+    DefaultRuntimeHarnessOptions,
+    "hasDynamicSubagents" | "readSkills" | "readSubscriptions" | "sandboxProvider" | "workspaceSpec"
+  >,
 ): Harness {
   return defineHarness({
     use: [
-      skillsHarness,
-      subscriptionsHarness,
+      createSkillsHarness(
+        options?.readSkills !== undefined ? { readSkills: options.readSkills } : undefined,
+      ),
+      createSubscriptionsHarness(
+        options?.readSubscriptions !== undefined
+          ? { access: options.readSubscriptions }
+          : undefined,
+      ),
       createBackgroundTasksHarness({
         ...(options?.hasDynamicSubagents !== undefined && {
           hasDynamicSubagents: options.hasDynamicSubagents,
         }),
       }),
       sandboxAttachmentsHarness,
-      workspaceHarness,
+      createWorkspaceHarness({
+        ...(options?.sandboxProvider !== undefined && { sandboxProvider: options.sandboxProvider }),
+        ...(options?.workspaceSpec !== undefined && { workspaceSpec: options.workspaceSpec }),
+      }),
     ],
   });
 }
-
-export function createRuntimePolicyHarness(options?: DefaultRuntimeHarnessOptions): Harness {
-  return defineHarness({
-    use: [createRuntimeDirectoryHarness(options), createRuntimeCapabilityHarness(options)],
-  });
-}
-
-export function createDefaultRuntimeHarness(options?: DefaultRuntimeHarnessOptions): Harness {
-  return defineHarness({
-    use: [createRuntimePolicyHarness(options), defaultCoreHarness],
-  });
-}
-
-export const defaultRuntimeHarness: Harness = /*#__PURE__*/ createDefaultRuntimeHarness();
