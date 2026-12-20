@@ -655,6 +655,7 @@ function createMessageBody(
     body.turnPolicy = input.turnPolicy;
   }
   if (input.clientContext !== undefined) body.clientContext = input.clientContext;
+  if ("metadata" in input && input.metadata !== undefined) body.metadata = input.metadata;
   const outputSchema = serializeOutputSchema(input.outputSchema);
   if (outputSchema !== undefined) body.outputSchema = outputSchema;
 

@@ -1,14 +1,12 @@
 import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
 import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
+import { toInterruptibleModelOutput, type InterruptedOutput } from "#tools/provided/interrupted.js";
 import {
-  INTERRUPTED_OUTPUT_SCHEMA,
-  toInterruptibleModelOutput,
-  type InterruptedOutput,
-} from "#tools/provided/interrupted.js";
-import {
-  ASK_QUESTION_STRICT_SCHEMA,
+  ASK_QUESTION_OUTPUT_SCHEMA_DATA,
+  ASK_QUESTION_SCHEMA,
   ASK_QUESTION_TOOL_DESCRIPTION,
   defineJsonSchema,
+  PORTABLE_BUILTIN_TOOL,
 } from "#tools/schema.js";
 import { frameworkTool, interactionOnly } from "./framework-tool.js";
 
@@ -32,7 +30,7 @@ export type AskQuestionOutput =
   | { status: "unavailable" };
 
 export const ASK_QUESTION_INPUT_SCHEMA = defineJsonSchema<AskQuestionInput>(
-  ASK_QUESTION_STRICT_SCHEMA,
+  ASK_QUESTION_SCHEMA,
   (input) =>
     input.options !== undefined &&
     new Set(input.options.map((option) => option.label)).size !== input.options.length
@@ -40,29 +38,9 @@ export const ASK_QUESTION_INPUT_SCHEMA = defineJsonSchema<AskQuestionInput>(
       : undefined,
 );
 
-const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>({
-  oneOf: [
-    {
-      additionalProperties: false,
-      properties: {
-        answer: {
-          description: "The chosen option's label, or the user's own words.",
-          type: "string",
-        },
-        status: { const: "answered", type: "string" },
-      },
-      required: ["answer", "status"],
-      type: "object",
-    },
-    INTERRUPTED_OUTPUT_SCHEMA,
-    {
-      additionalProperties: false,
-      properties: { status: { const: "unavailable", type: "string" } },
-      required: ["status"],
-      type: "object",
-    },
-  ],
-});
+const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>(
+  ASK_QUESTION_OUTPUT_SCHEMA_DATA,
+);
 
 /**
  * Defines the opt-in `ask_question` tool.
@@ -80,12 +58,15 @@ const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>({
  * message that does not answer the question withdraws it.
  */
 export const askQuestion: WorkflowExecuteToolDefinition<AskQuestionInput, AskQuestionOutput> =
-  frameworkTool(
-    defineWorkflowTool({
-      description: ASK_QUESTION_TOOL_DESCRIPTION,
-      execute: interactionOnly(providedWorkflowTools.askQuestion),
-      inputSchema: ASK_QUESTION_INPUT_SCHEMA,
-      outputSchema: ASK_QUESTION_OUTPUT_SCHEMA,
-      toModelOutput: toInterruptibleModelOutput,
-    }),
+  Object.assign(
+    frameworkTool(
+      defineWorkflowTool({
+        description: ASK_QUESTION_TOOL_DESCRIPTION,
+        execute: interactionOnly(providedWorkflowTools.askQuestion),
+        inputSchema: ASK_QUESTION_INPUT_SCHEMA,
+        outputSchema: ASK_QUESTION_OUTPUT_SCHEMA,
+        toModelOutput: toInterruptibleModelOutput,
+      }),
+    ),
+    { [PORTABLE_BUILTIN_TOOL]: "ask_question" as const },
   );

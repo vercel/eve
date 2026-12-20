@@ -285,8 +285,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
           {
             toolCall: {
               id: "sub-1",
-              input: { prompt: "Try admin tool", target: "worker" },
-              name: "agent",
+              input: { prompt: "Try admin tool"},
+              name: "worker",
             },
           },
           "Done delegating.",
@@ -332,8 +332,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             return {
               toolCall: {
                 id: "bg-1",
-                input: { background: true, prompt: "Spend tokens", target: "spender" },
-                name: "agent",
+                input: { background: true, prompt: "Spend tokens"},
+                name: "spender",
               },
             };
           }
@@ -1331,8 +1331,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
           {
             toolCall: {
               id: "bg-1",
-              input: { background: true, prompt: "Run child", target: "worker" },
-              name: "agent",
+              input: { background: true, prompt: "Run child"},
+              name: "worker",
             },
           },
           { toolCall: { id: "hold-1", input: {}, name: "hold" } },

@@ -486,14 +486,14 @@ export function codeModeTool(
       ? programAdmission
       : {
           ...programAdmission,
-          checkEntry: (catalog, name, entry) => {
+          checkEntry(catalog, name, input) {
             if (excludedSet.has(name)) {
               return {
                 code: "UNAVAILABLE" as const,
                 issue: `Tool "${name}" is excluded from this program; call it directly instead.`,
               };
             }
-            return programAdmission.checkEntry!(catalog, name, entry);
+            return programAdmission.checkEntry!(catalog, name, input);
           },
         };
   const description = [
@@ -542,7 +542,7 @@ export function programFields(
 
 export function codeModeHarness(options?: CodeModeHarnessOptions): Harness {
   return defineHarness({
-    provideTools: {
+    tools: {
       [options?.name ?? "workflow"]: codeModeTool(
         options?.maxSubagents === undefined ? undefined : { maxSubagents: options.maxSubagents },
       ),

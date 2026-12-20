@@ -33,7 +33,7 @@ import {
 
 export const DEFAULT_LEASE_MS = 30_000;
 export const DEFAULT_MAX_STEPS_PER_SLICE = 1;
-export const DEFAULT_MAX_STEPS_PER_TURN = 50;
+export const DEFAULT_MAX_STEPS_PER_TURN = 500;
 export const DELIVERED_ID_LIMIT = 256;
 
 export type ActorOutcome = Pick<

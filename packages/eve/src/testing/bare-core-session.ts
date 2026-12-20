@@ -21,12 +21,11 @@ import type { CoreAgentInput } from "#embed/bare-core-agent.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import {
   createCoreSession,
-  type CoreSessionDeliverOptions,
   type CoreSessionHandle,
   type CoreSessionOptions,
+  type CoreSessionSendOptions,
 } from "#embed/core-session.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { createKernel } from "#execution/core/kernel-host.js";
@@ -37,13 +36,14 @@ import { ensureSessionProjection, foldPublication } from "#harness/session-machi
 import type { HarnessToolMap, KernelConfig, StepFn } from "#harness/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import {
   defineHarness,
   defineInternalHarness,
   isHarness,
   stagesOf,
   type Harness,
+  type HarnessCompactionStrategy,
+  type HarnessMount,
   type HarnessRequest,
   type ScheduledToolCallInput,
 } from "#shared/harness-definition.js";
@@ -73,7 +73,7 @@ export function withBareMockSandbox(
   };
 }
 
-export interface BareCoreSendOptions extends CoreSessionDeliverOptions {
+export interface BareCoreSendOptions extends CoreSessionSendOptions {
   readonly outputSchema?: JsonObject;
 }
 
@@ -115,12 +115,9 @@ export function createBareCoreTestSession(
     sandboxOption !== undefined && sandboxOption !== false
       ? withBareMockSandbox(sandboxOption === true ? undefined : sandboxOption, explicitHostPorts)
       : undefined;
-  const harness =
+  const harness: HarnessMount =
     explicitHarness ??
-    defineInternalHarness({
-      extends: false,
-      ...(use !== undefined && use.length > 0 && { use }),
-    });
+    (use !== undefined && use.length > 0 ? { replace: defineInternalHarness({ use }) } : false);
 
   const session = createCoreSession({
     agent: {
@@ -203,7 +200,7 @@ export type HarnessStageInput =
       readonly sessionId?: string;
     }
   | {
-      readonly stage: "projectToolOutput";
+      readonly stage: "toolResult";
       readonly toolName: string;
       readonly callId?: string;
       readonly input?: string;
@@ -268,7 +265,7 @@ export async function testHarnessStage(
         async () => input.request,
       );
     }
-    if (input.stage === "projectToolOutput") {
+    if (input.stage === "toolResult") {
       const base = harnessContext(ctx, { history: [] });
       return await runProjectToolOutput(
         stack,
@@ -308,7 +305,7 @@ export interface BareStepRunnerConfig extends Omit<KernelConfig, "ctx" | "harnes
   readonly harness?: HarnessStack | readonly Harness[];
   readonly tools?: HarnessToolMap;
   readonly agent?: {
-    readonly compactionStrategy?: CompactionStrategy;
+    readonly compactionStrategy?: Harness | HarnessCompactionStrategy;
     readonly harness?: Harness;
     readonly instructions?: string;
     readonly model: RuntimeModelReference;
@@ -319,7 +316,7 @@ function withBareStaticTools(stack: HarnessStack, tools: HarnessToolMap): Harnes
   if (tools.size === 0) return stack;
   const provided = new Set<string>();
   for (const layer of stack.layers) {
-    for (const name of Object.keys(layer.definition?.provideTools ?? {})) provided.add(name);
+    for (const name of Object.keys(layer.definition?.tools ?? {})) provided.add(name);
     for (const name of layer.staticTools?.keys() ?? []) provided.add(name);
   }
   const staticTools = new Map(
@@ -348,7 +345,11 @@ function bareStepStack(
     ...(extraHarnesses ?? []),
     ...(agent.harness !== undefined ? [agent.harness] : []),
     ...(agent.compactionStrategy !== undefined
-      ? [defineHarness({ compact: adaptCompactionStrategy(agent.compactionStrategy) })]
+      ? [
+          isHarness(agent.compactionStrategy)
+            ? agent.compactionStrategy
+            : defineHarness({ compact: agent.compactionStrategy }),
+        ]
       : []),
   ];
   const { harness: stack } = createCoreAgent({

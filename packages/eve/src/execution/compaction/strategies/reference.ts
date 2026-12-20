@@ -1,8 +1,14 @@
 import { isSummaryMessage, type ModelMessage } from "ai";
 
 import { createLogger } from "#context/logging.js";
-import { type CompactionContext, deriveCompactionContext } from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { deepEqual } from "#shared/deep-equal.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import {
+  defineHarness,
+  type Harness,
+  type HarnessCompactContext,
+} from "#shared/harness-definition.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import {
   MAX_SAVED_BYTES,
@@ -17,7 +23,7 @@ import {
 } from "./checkpoint-prompt.js";
 import { checkpointHead, extractPreviousCheckpoint, findCheckpoint } from "./default-engine.js";
 import { withoutInjected } from "./injected.js";
-import { textCompaction, type TextCompactionOptions } from "./text.js";
+import { textCompactionStrategy, type TextCompactionOptions } from "./text.js";
 
 const log = createLogger("harness.compaction");
 
@@ -28,113 +34,113 @@ const REFERENCES_HEADING =
 const REFERENCES_USAGE =
   "When this summary lacks an exact value, inspect the relevant file instead of loading a whole file.";
 
-/** What `referenceCompaction()` can change: everything `textCompaction()` takes, and where it saves. */
 export interface ReferenceCompactionOptions extends TextCompactionOptions {
-  /** The sandbox directory the transcripts go in. Defaults to `/tmp/.eve/compaction`. */
   readonly directory?: string;
-  /**
-   * Start the session's sandbox when a compaction needs to save and it is not open yet, which can
-   * take seconds. Defaults to `false`: a compaction that finds no open sandbox saves nothing.
-   */
   readonly ensureSandbox?: boolean;
 }
 
-/**
- * `textCompaction()` that saves what it compacts. The messages the summary replaces go to a
- * transcript file in the session's sandbox, and the summary ends with the file's path, so the
- * model can look up an exact value the summary left out. Each compaction adds a file and the
- * summary keeps the paths of the earlier ones that are still there. The files share the
- * 100-file, 100 MB limit `offloadContent()` keeps its saved results to. When no sandbox is open
- * the summary is `textCompaction()`'s and eve logs that nothing was saved.
- *
- * ```ts
- * experimental: {
- *   compaction: referenceCompaction({ threshold: 0.8 }),
- * },
- * ```
- */
-export function referenceCompaction(
-  options: ReferenceCompactionOptions = {},
-): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
+export function referenceCompaction(options: ReferenceCompactionOptions = {}): Harness {
   const {
     directory: configured = DEFAULT_DIRECTORY,
     ensureSandbox = false,
     ...textOptions
   } = options;
   const directory = configured.replace(/\/+$/, "") || "/";
-  const text = textCompaction(textOptions);
+  const text = textCompactionStrategy(textOptions);
   const store = sandboxFileStore({ directory, label: "compacted transcripts" });
   const prefix = directory.endsWith("/") ? directory : `${directory}/`;
   const warnedSessions = new Set<string>();
 
-  return async (ctx: CompactionContext) => {
-    const history = ctx.history as StoredHistoryMessage[];
-    const earlier = earlierReferences(history, prefix);
-    const reserved = ctx.estimate([
-      {
-        content: referencesBlock([
-          ...earlier.lines,
-          savedLine(
-            `${prefix}${safeName(ctx.session.id)}-${MAX_COUNT_PLACEHOLDER}.md`,
-            MAX_COUNT_PLACEHOLDER,
-          ),
-        ]),
-        role: "assistant",
-      },
-    ]);
-    const kept = await text(
-      deriveCompactionContext(ctx, {
-        fixedTokens: ctx.fixedTokens + reserved,
-        history: earlier.history,
-      }),
-    );
-    if (kept === undefined) return undefined;
+  return defineHarness({
+    compact: async (ctx, below) => {
+      const history = ctx.history;
+      const earlier = earlierReferences(history, prefix);
+      const reserved = ctx.estimate([
+        {
+          content: referencesBlock([
+            ...earlier.lines,
+            savedLine(
+              `${prefix}${safeName(ctx.session.id)}-${MAX_COUNT_PLACEHOLDER}.md`,
+              MAX_COUNT_PLACEHOLDER,
+            ),
+          ]),
+          role: "assistant",
+        },
+      ]);
+      const kept = await text(
+        {
+          ...ctx,
+          fixedTokens: ctx.fixedTokens + reserved,
+          history: earlier.history,
+        },
+        below,
+      );
+      if (kept === undefined) return undefined;
 
-    const at = findCheckpoint(kept as ModelMessage[]);
-    const summary = extractPreviousCheckpoint(kept as ModelMessage[]).previousCheckpoint;
-    if (at === undefined || summary === undefined) return kept;
+      const keptAi = toAiSdkMessages(kept);
+      const at = findCheckpoint(keptAi);
+      const summary = extractPreviousCheckpoint(keptAi).previousCheckpoint;
+      if (at === undefined || summary === undefined) return kept;
 
-    const keptSet = new Set<StoredHistoryMessage>(kept);
-    const compacted = withoutInjected(
-      history.filter(
-        (message, index) =>
-          !keptSet.has(message) && (index < earlier.at || index >= earlier.at + earlier.span),
-      ),
-    );
-    const sandbox = await openSandbox(ctx, ensureSandbox && compacted.length > 0);
-    const present = sandbox === undefined ? undefined : await listPaths(store, sandbox, ctx);
-    let paths = earlier.lines.filter(
-      (line) => present === undefined || present.has(pathOf(line) ?? ""),
-    );
-    const sequence = nextSequence(
-      [...earlier.lines.map((line) => pathOf(line) ?? ""), ...(present ?? [])],
-      prefix,
-      ctx.session.id,
-    );
-    const path = `${prefix}${safeName(ctx.session.id)}-${sequence}.md`;
-    const evicted =
-      compacted.length > 0
-        ? await save(store, sandbox, ctx, warnedSessions, {
-            path,
-            text: boundedTranscript(compacted, `${ctx.session.id} part ${sequence}`),
-          })
-        : undefined;
-    paths = paths.filter((line) => !evicted?.has(pathOf(line) ?? ""));
-    const references = [
-      ...paths,
-      ...(evicted === undefined ? [] : [savedLine(path, compacted.length)]),
-    ];
-    const content = [
-      summary,
-      ...(references.length === 0 ? [] : [referencesBlock(references)]),
-    ].join("\n\n");
-    const single = isSummaryMessage(kept[at] as ModelMessage);
-    const target = single ? at : at + 1;
-    const replacement = single
-      ? (checkpointHead(content)[0] as StoredHistoryMessage)
-      : ({ content, role: "assistant" } as StoredHistoryMessage);
-    return kept.map((message, index) => (index === target ? replacement : message));
-  };
+      const single = isSummaryMessage(keptAi[at]!);
+      const span = single ? 1 : 2;
+      const keptIndices = new Set<number>();
+      const nonCheckpointKept = kept.filter((_, index) => index < at || index >= at + span);
+      let searchEnd = history.length - 1;
+      for (let k = nonCheckpointKept.length - 1; k >= 0; k -= 1) {
+        const target = nonCheckpointKept[k]!;
+        for (let h = searchEnd; h >= 0; h -= 1) {
+          if (h >= earlier.at && h < earlier.at + earlier.span) continue;
+          if (deepEqual(history[h], target)) {
+            keptIndices.add(h);
+            searchEnd = h - 1;
+            break;
+          }
+        }
+      }
+      const compacted = withoutInjected(
+        history.filter(
+          (_, index) =>
+            !keptIndices.has(index) && (index < earlier.at || index >= earlier.at + earlier.span),
+        ),
+      );
+      const sandbox = await openSandbox(ctx, ensureSandbox && compacted.length > 0);
+      const present = sandbox === undefined ? undefined : await listPaths(store, sandbox, ctx);
+      let paths = earlier.lines.filter(
+        (line) => present === undefined || present.has(pathOf(line) ?? ""),
+      );
+      const sequence = nextSequence(
+        [...earlier.lines.map((line) => pathOf(line) ?? ""), ...(present ?? [])],
+        prefix,
+        ctx.session.id,
+      );
+      const path = `${prefix}${safeName(ctx.session.id)}-${sequence}.md`;
+      const evicted =
+        compacted.length > 0
+          ? await save(store, sandbox, ctx, warnedSessions, {
+              path,
+              text: boundedTranscript(
+                toAiSdkMessages(compacted),
+                `${ctx.session.id} part ${sequence}`,
+              ),
+            })
+          : undefined;
+      paths = paths.filter((line) => !evicted?.has(pathOf(line) ?? ""));
+      const references = [
+        ...paths,
+        ...(evicted === undefined ? [] : [savedLine(path, compacted.length)]),
+      ];
+      const content = [
+        summary,
+        ...(references.length === 0 ? [] : [referencesBlock(references)]),
+      ].join("\n\n");
+      const target = single ? at : at + 1;
+      const replacement: EveModelMessage = single
+        ? fromAiSdkMessages(checkpointHead(content))[0]!
+        : { content, role: "assistant" };
+      return kept.map((message, index) => (index === target ? replacement : message));
+    },
+  });
 }
 
 const MAX_COUNT_PLACEHOLDER = 9_999_999;
@@ -148,7 +154,7 @@ function savedLine(path: string, count: number): string {
 }
 
 async function openSandbox(
-  ctx: CompactionContext,
+  ctx: HarnessCompactContext,
   start: boolean,
 ): Promise<SandboxSession | undefined> {
   try {
@@ -165,7 +171,7 @@ async function openSandbox(
 async function listPaths(
   store: SandboxFileStore,
   sandbox: SandboxSession,
-  ctx: CompactionContext,
+  ctx: HarnessCompactContext,
 ): Promise<Set<string> | undefined> {
   try {
     return new Set((await store.list(sandbox)).map((file) => file.path));
@@ -181,7 +187,7 @@ async function listPaths(
 async function save(
   store: SandboxFileStore,
   sandbox: SandboxSession | undefined,
-  ctx: CompactionContext,
+  ctx: HarnessCompactContext,
   warnedSessions: Set<string>,
   file: { readonly path: string; readonly text: string },
 ): Promise<ReadonlySet<string> | undefined> {
@@ -213,19 +219,20 @@ async function save(
 const SAVED_PATH_LINE = /^- (.+) \(\d+ messages?\)$/;
 
 function earlierReferences(
-  history: StoredHistoryMessage[],
+  history: readonly EveModelMessage[],
   prefix: string,
 ): {
   readonly at: number;
   readonly span: number;
-  readonly history: StoredHistoryMessage[];
+  readonly history: readonly EveModelMessage[];
   readonly lines: string[];
 } {
   const none = { at: -2, history, lines: [], span: 0 };
-  const at = findCheckpoint(history as ModelMessage[]);
-  const previous = extractPreviousCheckpoint(history as ModelMessage[]).previousCheckpoint;
+  const aiHistory = toAiSdkMessages(history);
+  const at = findCheckpoint(aiHistory);
+  const previous = extractPreviousCheckpoint(aiHistory).previousCheckpoint;
   if (at === undefined || previous === undefined) return none;
-  const single = isSummaryMessage(history[at] as ModelMessage);
+  const single = isSummaryMessage(aiHistory[at]!);
   const span = single ? 1 : 2;
   const heading = previous.indexOf(REFERENCES_HEADING);
   if (heading === -1) return { at, history, lines: [], span };
@@ -235,9 +242,9 @@ function earlierReferences(
     .filter((line) => SAVED_PATH_LINE.exec(line)?.[1]?.startsWith(prefix) === true);
   const clean = previous.slice(0, heading).trimEnd();
   const target = single ? at : at + 1;
-  const replacement = single
-    ? (checkpointHead(clean)[0] as StoredHistoryMessage)
-    : ({ content: clean, role: "assistant" } as const);
+  const replacement: EveModelMessage = single
+    ? fromAiSdkMessages(checkpointHead(clean))[0]!
+    : { content: clean, role: "assistant" };
   return {
     at,
     history: history.map((message, index) => (index === target ? replacement : message)),
@@ -263,10 +270,10 @@ function safeName(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/g, "_");
 }
 
-function boundedTranscript(messages: readonly StoredHistoryMessage[], title: string): string {
+function boundedTranscript(messages: readonly ModelMessage[], title: string): string {
   const transcript = [
     `# Compacted messages of session ${title}`,
-    ...messages.map((message) => renderMessage(message as ModelMessage)),
+    ...messages.map((message) => renderMessage(message)),
   ].join("\n\n");
   const encoder = new TextEncoder();
   let clipped = transcript;

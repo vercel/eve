@@ -8,6 +8,7 @@ import type {
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
@@ -17,6 +18,7 @@ import {
   type InstructionsInput,
 } from "#shared/instructions.js";
 
+export { CompactionOverflowError } from "#shared/compaction.js";
 export {
   normalizeInstructionsInput,
   type InstructionBlock,
@@ -29,6 +31,7 @@ export {
 } from "#shared/model-error.js";
 
 const HARNESS: unique symbol = Symbol.for("eve:harness");
+const HARNESS_STAGES: unique symbol = Symbol.for("eve:harness-stages");
 export { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 
 export const HARNESS_STAGE = {
@@ -39,17 +42,18 @@ export const HARNESS_STAGE = {
   model: 1 << 4,
   next: 1 << 5,
   on: 1 << 6,
-  projectToolOutput: 1 << 10,
-  provideTools: 1 << 7,
   request: 1 << 8,
   scheduleToolCalls: 1 << 11,
-  tools: 1 << 9,
+  selectTools: 1 << 9,
+  toolResult: 1 << 10,
+  tools: 1 << 7,
   turnContext: 1 << 2,
 } as const;
 
-export type HarnessStage = keyof typeof HARNESS_STAGE;
+export type InternalHarnessStage = keyof typeof HARNESS_STAGE;
+export type HarnessStage = Exclude<keyof HarnessDefinition, "use">;
 
-export type ToolVisibility = "direct" | "hidden";
+export type ToolVisibility = "direct" | "deferred";
 
 export interface HarnessTool {
   readonly name: string;
@@ -125,6 +129,7 @@ export interface HarnessPromptCacheIntent {
 }
 
 export interface HarnessRequest extends HarnessModelOptions {
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   readonly instructions: readonly InstructionBlock[];
   readonly messages: readonly EveModelMessage[];
   readonly promptCache?: HarnessPromptCacheIntent;
@@ -177,6 +182,7 @@ export interface HarnessCompactionCallRequest extends HarnessModelOptions {
   readonly messages: readonly EveModelMessage[];
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: InstructionsInput;
+  readonly promptCache?: "turn" | "none";
   readonly tools?: "turn";
 }
 
@@ -207,6 +213,9 @@ export interface HarnessCompactionTuning {
 export interface HarnessCompactContext extends HarnessContext {
   readonly model: HarnessModelSnapshot;
   readonly native?: HarnessNativeCompaction;
+  readonly getSandbox?: (options?: {
+    readonly start?: boolean;
+  }) => Promise<SandboxSession | undefined>;
   readonly requested: boolean;
   readonly overflow: boolean;
   readonly tokens: number;
@@ -261,17 +270,58 @@ export interface HarnessLastStep {
 }
 
 export type HarnessAction =
-  | { readonly model: true | { readonly message?: string | EveModelMessage } }
+  | {
+      readonly model: true | { readonly message?: string | EveModelMessage };
+      readonly call?: never;
+      readonly cancel?: never;
+      readonly settle?: never;
+      readonly fail?: never;
+      readonly wait?: never;
+    }
   | {
       readonly call: readonly {
         readonly tool: string;
         readonly input?: unknown;
         readonly tag?: string;
       }[];
+      readonly model?: never;
+      readonly cancel?: never;
+      readonly settle?: never;
+      readonly fail?: never;
+      readonly wait?: never;
     }
-  | { readonly settle: string | { readonly text?: string; readonly value?: JsonValue } }
-  | { readonly fail: string | { readonly code?: string; readonly message: string } }
-  | { readonly wait: "tasks" };
+  | {
+      readonly settle: string | { readonly text?: string; readonly value?: JsonValue };
+      readonly model?: never;
+      readonly call?: never;
+      readonly cancel?: never;
+      readonly fail?: never;
+      readonly wait?: never;
+    }
+  | {
+      readonly fail: string | { readonly code?: string; readonly message: string };
+      readonly model?: never;
+      readonly call?: never;
+      readonly cancel?: never;
+      readonly settle?: never;
+      readonly wait?: never;
+    }
+  | {
+      readonly cancel: string;
+      readonly model?: never;
+      readonly call?: never;
+      readonly settle?: never;
+      readonly fail?: never;
+      readonly wait?: never;
+    }
+  | {
+      readonly wait: "tasks";
+      readonly model?: never;
+      readonly call?: never;
+      readonly cancel?: never;
+      readonly settle?: never;
+      readonly fail?: never;
+    };
 
 export interface HarnessNextContext extends HarnessObserverContext {
   readonly reason: "input" | "model" | "call" | "tasks";
@@ -347,13 +397,13 @@ export interface ToolOutputFileStorageControl {
   setInlineFileStorage(mode: "sandbox" | "inline"): void;
 }
 
-export type HarnessToolOutputOutcome = "ok" | "error" | "denied";
+export type HarnessToolResultOutcome = "ok" | "error" | "denied";
 
-export interface HarnessProjectToolOutputContext extends HarnessObserverContext {
+export interface HarnessToolResultContext extends HarnessObserverContext {
   readonly callId: string;
   readonly toolName: string;
   readonly authoredProjection: boolean;
-  readonly outcome: HarnessToolOutputOutcome;
+  readonly outcome: HarnessToolResultOutcome;
   readonly storage?: ToolOutputFileStorageControl;
 }
 
@@ -421,13 +471,12 @@ export type HarnessCallContext = HarnessTurnCallContext | HarnessCompactionCallC
 
 export interface HarnessDefinition {
   readonly use?: readonly Harness[];
-  readonly extends?: false;
-  readonly provideTools?: Readonly<Record<string, DynamicToolEntry>>;
+  readonly tools?: Readonly<Record<string, DynamicToolEntry>>;
   readonly model?: (
     ctx: HarnessModelContext,
     below: Below<PublicAgentDynamicModelResult | undefined>,
   ) => Maybe<PublicAgentDynamicModelResult | undefined>;
-  readonly tools?: (
+  readonly selectTools?: (
     ctx: HarnessToolsContext,
     below: Below<Readonly<Record<string, HarnessTool>>>,
   ) => Maybe<Readonly<Record<string, HarnessTool>>>;
@@ -450,6 +499,10 @@ export interface HarnessDefinition {
     ctx: HarnessCallContext,
     below: (override?: HarnessCallOverrides) => Promise<TResult>,
   ) => Promise<TResult>;
+  readonly toolResult?: (
+    ctx: HarnessToolResultContext,
+    below: Below<ToolModelOutput>,
+  ) => Maybe<ToolModelOutput>;
   readonly next?: (ctx: HarnessNextContext, below: Below<HarnessAction>) => Maybe<HarnessAction>;
   readonly on?: HarnessOn;
 }
@@ -459,10 +512,6 @@ export interface InternalHarnessDefinition extends Omit<HarnessDefinition, "requ
     ctx: InternalHarnessRequestContext,
     below: Below<HarnessRequest>,
   ) => Maybe<HarnessRequest>;
-  readonly projectToolOutput?: (
-    ctx: HarnessProjectToolOutputContext,
-    below: Below<ToolModelOutput>,
-  ) => Maybe<ToolModelOutput>;
   readonly scheduleToolCalls?: (
     ctx: HarnessToolScheduleContext,
     calls: readonly ScheduledToolCallInput[],
@@ -475,29 +524,37 @@ export interface InternalHarnessDefinition extends Omit<HarnessDefinition, "requ
 
 export interface Harness {
   readonly [HARNESS]: true;
-  readonly activeStages: number;
   readonly layers: readonly HarnessDefinition[];
 }
+
+interface InternalHarness extends Harness {
+  readonly [HARNESS_STAGES]: number;
+}
+
+export type HarnessMount = Harness | { readonly replace: Harness } | false;
 
 const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(Object.keys(HARNESS_STAGE));
 const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "admitLengthCalls",
-  "projectToolOutput",
   "scheduleToolCalls",
 ]);
 const STAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   instructions: ["function", "string"],
   on: ["object"],
-  provideTools: ["object"],
+  tools: ["object"],
 };
 
 export function stagesOf(definition: HarnessDefinition | InternalHarnessDefinition): number {
   let mask = 0;
   const record = definition as Readonly<Record<string, unknown>>;
   for (const key in HARNESS_STAGE) {
-    if (record[key] !== undefined) mask |= HARNESS_STAGE[key as HarnessStage];
+    if (record[key] !== undefined) mask |= HARNESS_STAGE[key as InternalHarnessStage];
   }
   return mask;
+}
+
+export function activeStagesOf(harness: Harness): number {
+  return (harness as Partial<InternalHarness>)[HARNESS_STAGES] ?? 0;
 }
 
 function buildHarness(
@@ -511,17 +568,16 @@ function buildHarness(
   const layers = (Array.isArray(definition) ? definition : [definition]).flatMap(
     (entry: InternalHarnessDefinition | Harness) => {
       if (isHarness(entry)) {
-        activeStages |= entry.activeStages;
+        activeStages |= activeStagesOf(entry);
         return entry.layers;
       }
       const layer = check(entry, allowInternal);
       activeStages |= stagesOf(layer);
-      for (const child of layer.use ?? []) activeStages |= child.activeStages;
+      for (const child of layer.use ?? []) activeStages |= activeStagesOf(child);
       return [layer as HarnessDefinition];
     },
   );
-  visitHarnessLayers(layers, "");
-  return { [HARNESS]: true, activeStages, layers };
+  return { [HARNESS]: true, [HARNESS_STAGES]: activeStages, layers } as InternalHarness;
 }
 
 export function defineHarness(
@@ -541,40 +597,38 @@ export function defineInternalHarness(
 
 export function visitHarnessLayers(
   layers: readonly HarnessDefinition[],
-  prefix: string,
-  onLayer?: (layer: HarnessDefinition) => void,
-  initialTerminalPath?: string,
-): string | undefined {
-  let terminalPath = initialTerminalPath;
-  const fail = (laterPath: string): never => {
-    throw new Error(
-      `A harness layer with \`extends: false\` at ${terminalPath} has nothing below it, so it must be the last layer of its stack (found later sibling at ${laterPath}).`,
-    );
-  };
-  const walk = (list: readonly HarnessDefinition[], base: string): void => {
-    for (let i = 0; i < list.length; i += 1) {
-      const layer = list[i]!;
-      const itemPath = list.length === 1 ? base : `${base}[${i}]`;
-      if (terminalPath !== undefined) fail(itemPath);
-      onLayer?.(layer);
-      if (layer.use !== undefined) {
-        for (let j = 0; j < layer.use.length; j += 1) {
-          const childPath = itemPath === "" ? `use[${j}]` : `${itemPath}.use[${j}]`;
-          if (terminalPath !== undefined) fail(childPath);
-          walk(layer.use[j]!.layers, childPath);
-        }
-      }
-      if (terminalPath === undefined && layer.extends === false) {
-        terminalPath = itemPath === "" ? "root" : itemPath;
-      }
+  onLayer: (layer: HarnessDefinition) => void,
+): void {
+  for (const layer of layers) {
+    onLayer(layer);
+    if (layer.use !== undefined) {
+      for (const child of layer.use) visitHarnessLayers(child.layers, onLayer);
     }
-  };
-  walk(layers, prefix);
-  return terminalPath;
+  }
 }
 
 export function isHarness(value: unknown): value is Harness {
   return typeof value === "object" && value !== null && HARNESS in value;
+}
+
+export function resolveHarnessMount(mount: HarnessMount | undefined): {
+  readonly harness: Harness | undefined;
+  readonly replaceDefaults: boolean;
+} {
+  if (mount === undefined) return { harness: undefined, replaceDefaults: false };
+  if (mount === false) return { harness: undefined, replaceDefaults: true };
+  if (isHarness(mount)) return { harness: mount, replaceDefaults: false };
+  if (
+    typeof mount === "object" &&
+    mount !== null &&
+    "replace" in mount &&
+    isHarness(mount.replace)
+  ) {
+    return { harness: mount.replace, replaceDefaults: true };
+  }
+  throw new Error(
+    "A harness mount must be a defineHarness() value, { replace: defineHarness(...) }, or false.",
+  );
 }
 
 function typeOf(value: unknown): string {
@@ -589,13 +643,13 @@ function check(
     throw new Error("defineHarness() takes a layer object, a harness, or an array of them.");
   }
   for (const [key, value] of Object.entries(definition)) {
-    if (key === "use" || key === "extends" || value === undefined) continue;
+    if (key === "use" || value === undefined) continue;
     if (!STAGES.has(key) || (!allowInternal && INTERNAL_STAGES.has(key))) {
       const list = [...STAGES]
         .filter((stage) => allowInternal || !INTERNAL_STAGES.has(stage))
         .join(", ");
       throw new Error(
-        `A harness layer has no "${key}" stage. Stages: ${list}; layer options: use, extends.`,
+        `A harness layer has no "${key}" stage. Stages: ${list}; layer options: use.`,
       );
     }
     if (key === "instructions") {
@@ -615,17 +669,12 @@ function check(
       );
     }
   }
-  if (definition.provideTools !== undefined) {
-    for (const [name, tool] of Object.entries(definition.provideTools)) {
+  if (definition.tools !== undefined) {
+    for (const [name, tool] of Object.entries(definition.tools)) {
       if (tool !== undefined && !isBrandedTool(tool)) {
-        throw new Error(`Harness layer "provideTools.${name}" must be a defineTool() definition.`);
+        throw new Error(`Harness layer "tools.${name}" must be a defineTool() definition.`);
       }
     }
-  }
-  if (definition.extends !== undefined && definition.extends !== false) {
-    throw new Error(
-      'Harness layer "extends" only accepts false, which drops eve\'s defaults below the layer. Omit it to keep them.',
-    );
   }
   if (
     definition.use !== undefined &&

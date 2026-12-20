@@ -79,8 +79,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
     });
 
     const fallback = defineHarness({
-      extends: false,
-      provideTools: {
+      tools: {
         backup_only: defineTool({
           description: "Tool available only on backup model.",
           execute: async () => "ok",
@@ -93,7 +92,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
         }),
       },
       use: [downstream],
-      async tools(ctx, below) {
+      async selectTools(ctx, below) {
         const all = await below();
         const allowed = ctx.model?.id === "backup-model" ? "backup_only" : "primary_only";
         return all[allowed] !== undefined ? { [allowed]: all[allowed] } : {};
@@ -123,7 +122,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
     const session = coreTestSession({
       agent: {
         defaultTools: false,
-        harness: fallback,
+        harness: { replace: fallback },
         model: primary.model,
         modelContextWindowTokens: 200_000,
       },
@@ -200,27 +199,28 @@ describe("harness fallback, request redaction, and output sizing regressions", (
     const session = coreTestSession({
       agent: {
         defaultTools: false,
-        harness: defineHarness({
-          extends: false,
-          async call(ctx, below) {
-            try {
-              return await below();
-            } catch (error) {
-              if (!isModelCallError(error) || ctx.hasEmittedOutput) throw error;
-              return await below({
-                messages: [
-                  ...ctx.request.messages,
-                  { content: "Retry payload SECRET-TOKEN-42", role: "user" },
-                ],
-              });
-            }
-          },
-          async request(ctx, below) {
-            requestLog.push({ attempt: ctx.attempt, purpose: ctx.purpose });
-            const req = await below();
-            return { ...req, messages: redactSecret(req.messages, "SECRET-TOKEN-42") };
-          },
-        }),
+        harness: {
+          replace: defineHarness({
+            async call(ctx, below) {
+              try {
+                return await below();
+              } catch (error) {
+                if (!isModelCallError(error) || ctx.hasEmittedOutput) throw error;
+                return await below({
+                  messages: [
+                    ...ctx.request.messages,
+                    { content: "Retry payload SECRET-TOKEN-42", role: "user" },
+                  ],
+                });
+              }
+            },
+            async request(ctx, below) {
+              requestLog.push({ attempt: ctx.attempt, purpose: ctx.purpose });
+              const req = await below();
+              return { ...req, messages: redactSecret(req.messages, "SECRET-TOKEN-42") };
+            },
+          }),
+        },
         modelContextWindowTokens: 200_000,
       },
       modelOptions: { modelId: "redact-model", provider: "test" },
@@ -246,7 +246,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
     const standalone = coreTestSession({
       agent: {
         defaultTools: false,
-        harness: defineHarness({ extends: false }),
+        harness: false,
         modelContextWindowTokens: 200_000,
       },
       modelOptions: { modelId: "standalone-model", provider: "test" },
@@ -349,7 +349,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
               ...(await below()),
               `INSTRUCTION_FOR_${ctx.model?.id ?? "none"}`,
             ],
-            provideTools: {
+            tools: {
               tool_a: defineTool({
                 description: "Tool for A.",
                 execute: async () => "a",
@@ -361,7 +361,7 @@ describe("harness fallback, request redaction, and output sizing regressions", (
                 inputSchema: {},
               }),
             },
-            tools: async (ctx, below) => {
+            selectTools: async (ctx, below) => {
               const all = await below();
               const wanted = ctx.model?.id === "model-b" ? "tool_b" : "tool_a";
               return all[wanted] !== undefined ? { [wanted]: all[wanted] } : {};

@@ -64,14 +64,14 @@ import {
   type HarnessModelPromptCache,
   type HarnessModelSnapshot,
   type HarnessObserverContext,
-  type HarnessProjectToolOutputContext,
+  type HarnessToolResultContext,
   type HarnessRequest,
-  type HarnessStage,
   type HarnessTool,
   type HarnessToolsContext,
   type InstructionsInput,
   type InternalHarnessDefinition,
   type InternalHarnessRequestContext,
+  type InternalHarnessStage,
   type ToolDirectory,
   type ToolDirectoryEntry,
   type ToolDirectoryFilter,
@@ -461,12 +461,12 @@ function publicLayer(
   index: number,
   resolveModel?: ResolveHarnessModel,
 ): HarnessLayer {
-  const { provideTools } = definition;
+  const { tools: providedTools } = definition;
   const staticTools =
-    provideTools === undefined
+    providedTools === undefined
       ? undefined
       : new Map<string, ToolEntry>(
-          Object.entries(provideTools)
+          Object.entries(providedTools)
             .filter(([, def]) => def !== undefined)
             .map(([name, def]) => {
               const reg = registrationOf(def as object);
@@ -492,11 +492,11 @@ function publicLayer(
 
 function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefined {
   const provided = layer.staticTools;
-  const tools = layer.definition?.tools;
-  if (provided === undefined && tools === undefined) return undefined;
+  const selectTools = layer.definition?.selectTools;
+  if (provided === undefined && selectTools === undefined) return undefined;
   const { label } = layer;
   return async (run, below) => {
-    if (tools === undefined) return mergeProvidedTools(await below(), provided!, label);
+    if (selectTools === undefined) return mergeProvidedTools(await below(), provided!, label);
     let lower: ToolTable | undefined;
     const resolvedLazy = new Map<string, ToolEntry>();
     const load = once(async () => {
@@ -523,11 +523,11 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
     };
     const chosen = await runInReadOnlyState(
       () =>
-        tools(
+        selectTools(
           toolsCtx,
           once(async () => toPublicTools(await load(), isSubagent)),
         ),
-      "tools",
+      "selectTools",
     );
     return fromPublicTools(lower ?? EMPTY_TOOLS, chosen, label, resolvedLazy);
   };
@@ -604,35 +604,31 @@ export function stackOf(
     readonly label: string;
   }[],
   resolveModel?: ResolveHarnessModel,
+  options?: { readonly replaceDefaults?: boolean },
 ): HarnessStack {
+  const replaceDefaults = options?.replaceDefaults === true;
   const resolved: { readonly definition: HarnessDefinition; readonly label: string }[] = [];
-  let terminalPath: string | undefined;
   let activeStages = 0;
   for (const { harness, implicit, label } of entries) {
-    if (implicit === true && terminalPath !== undefined) continue;
-    terminalPath = visitHarnessLayers(
-      harness.layers,
-      label,
-      (definition) => {
-        const stages = stagesOf(definition);
-        if (stages !== 0) {
-          resolved.push({ definition, label });
-          activeStages |= stages;
-        }
-      },
-      terminalPath,
-    );
+    if (implicit === true && replaceDefaults) continue;
+    visitHarnessLayers(harness.layers, (definition) => {
+      const stages = stagesOf(definition);
+      if (stages !== 0) {
+        resolved.push({ definition, label });
+        activeStages |= stages;
+      }
+    });
   }
   return {
     activeStages,
     layers: resolved.map(({ definition, label }, i) =>
       publicLayer(definition, label, resolved.length - 1 - i, resolveModel),
     ),
-    naked: terminalPath !== undefined,
+    naked: replaceDefaults,
   };
 }
 
-export const hasStage = (stack: HarnessStack, stage: HarnessStage): boolean =>
+export const hasStage = (stack: HarnessStack, stage: InternalHarnessStage): boolean =>
   (stack.activeStages & HARNESS_STAGE[stage]) !== 0;
 
 export async function runHarnessObservers(
@@ -717,7 +713,7 @@ export function takeBlockingFailure(ctx: object): unknown {
   return error ?? new Error("A blocking effect failed.");
 }
 
-function stageEntries<K extends "request" | "projectToolOutput">(
+function stageEntries<K extends "request" | "toolResult">(
   stack: HarnessStack,
   stage: K,
 ): { readonly fn: NonNullable<InternalHarnessDefinition[K]>; readonly label: string }[] {
@@ -756,11 +752,11 @@ export interface ProjectToolOutputResult {
 
 export async function runProjectToolOutput(
   stack: HarnessStack,
-  makeCtx: (storage: ToolOutputFileStorageControl) => HarnessProjectToolOutputContext,
+  makeCtx: (storage: ToolOutputFileStorageControl) => HarnessToolResultContext,
   initial: ToolModelOutput,
 ): Promise<ProjectToolOutputResult> {
   let inlineFileStorage: "sandbox" | "inline" = "inline";
-  const layers = stageEntries(stack, "projectToolOutput");
+  const layers = stageEntries(stack, "toolResult");
   if (layers.length === 0) return { inlineFileStorage, output: initial };
   const storage: ToolOutputFileStorageControl = {
     setInlineFileStorage(mode) {
@@ -770,14 +766,14 @@ export async function runProjectToolOutput(
       inlineFileStorage = mode;
     },
   };
-  let ctx: HarnessProjectToolOutputContext | undefined;
+  let ctx: HarnessToolResultContext | undefined;
   const output = await runOnion(
     layers,
     undefined,
     async ({ fn, label }, _, below) => {
       const next = await fn((ctx ??= makeCtx(storage)), () => below());
       if (next === null || typeof next !== "object") {
-        throw new Error(`Harness projectToolOutput "${label}" must return a ToolModelOutput.`);
+        throw new Error(`Harness toolResult "${label}" must return a ToolModelOutput.`);
       }
       return next;
     },
@@ -1409,7 +1405,7 @@ export function buildToolDirectory(
       source,
       visibility:
         catalog.deferred.has(name) || (!catalog.advertised.has(name) && def.deferred === true)
-          ? "hidden"
+          ? "deferred"
           : "direct",
     });
   };

@@ -119,7 +119,7 @@ export function announcementsFromDirectory(
   const reachableNames = new Set<string>();
   for (const entry of directory.entries) {
     reachableNames.add(namespaceOf(entry.name));
-    if (entry.visibility !== "hidden") continue;
+    if (entry.visibility !== "deferred") continue;
     const isAgent =
       entry.source?.startsWith("subagent:") === true || entry.source?.startsWith("agent:") === true;
     if (isAgent) deferredAgents.push(entry.name);
@@ -322,7 +322,7 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
     available: readonly SearchableSource[],
   ) => {
     const hasHidden = entries.some(
-      (t) => t.name !== searchToolName && t.name !== callToolName && t.visibility === "hidden",
+      (t) => t.name !== searchToolName && t.name !== callToolName && t.visibility === "deferred",
     );
     const hasConnections =
       namespaces.some((ns) => ns.kind === "connection") ||
@@ -433,7 +433,7 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
           }));
         }
       }),
-    provideTools: {
+    tools: {
       [searchToolName]: searchTool,
       ...(callTool !== undefined && { [callToolName]: callTool }),
     },
@@ -451,7 +451,7 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
       }
       return req;
     },
-    async tools(ctx, below) {
+    async selectTools(ctx, below) {
       const lower = { ...(await below()) };
       const state = offeringsFor(Object.values(lower), ctx.namespaces, availableSourcesFor(lower));
       generatedSearchDescriptions.add(state.nextSearchDescription);

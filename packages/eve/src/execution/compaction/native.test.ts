@@ -1,14 +1,15 @@
+import "#runtime/register-eve-host.js";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGateway } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { defaultCompaction } from "#execution/compaction/strategies/default.js";
+import { createCompactionHarness } from "#execution/compaction/strategies/default.js";
 import { textCompaction } from "#execution/compaction/strategies/text.js";
 import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 import type { HarnessSession } from "#harness/types.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
+import type { Harness, HarnessCompactionStrategy } from "#shared/harness-definition.js";
 import {
   INJECTED,
   type ResponsesBody,
@@ -419,7 +420,7 @@ describe("default compaction on an AI Gateway openai/ model", () => {
     const model = gatewayWithFetch(bodies, respond);
     const first = await run(() => turn(kernelFor(undefined, model, [], eager), fresh(), ASK));
     bodies.length = 0;
-    const strategy: CompactionStrategy = async (ctx) => {
+    const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
       await ctx.call({
         messages: [...ctx.history, { content: "STRATEGY-CALL", kind: "user", role: "user" }],
@@ -477,14 +478,19 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
 
   it.each([
     ["no strategy", undefined],
-    ["defaultCompaction()", defaultCompaction({ threshold: 0.02 })],
+    ["createCompactionHarness()", createCompactionHarness({ threshold: 0.02 })],
     ["below()", async (_ctx: never, below: () => Promise<unknown>) => await below()],
   ] as const)("compacts natively with %s", async (_name, strategy) => {
     const bodies: ResponsesBody[] = [];
 
     await run(() =>
       turn(
-        kernelFor(strategy as CompactionStrategy | undefined, openaiWithFetch(bodies), [], eager),
+        kernelFor(
+          strategy as Harness | HarnessCompactionStrategy | undefined,
+          openaiWithFetch(bodies),
+          [],
+          eager,
+        ),
         fresh(),
         ASK,
       ),
@@ -508,7 +514,7 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
     expect(hasSummary(session)).toBe(true);
   });
 
-  it("summarizes as text with defaultCompaction({ threshold: 0.02 }) when OpenAI refuses the compaction request", async () => {
+  it("summarizes as text with createCompactionHarness({ threshold: 0.02 }) when OpenAI refuses the compaction request", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const bodies: ResponsesBody[] = [];
     const model = openaiWithFetch(bodies, (body) =>
@@ -521,7 +527,7 @@ describe("choosing the compaction on an OpenAI Responses model", () => {
     );
 
     const session = await run(() =>
-      turn(kernelFor(defaultCompaction({ threshold: 0.02 }), model, [], eager), fresh(), ASK),
+      turn(kernelFor(createCompactionHarness({ threshold: 0.02 }), model, [], eager), fresh(), ASK),
     );
 
     expect(triggered(bodies)).toBe(true);

@@ -253,7 +253,7 @@ describe("buildStepCatalog", () => {
             description,
             name: connectionName,
             source: `connection:${connectionName}`,
-            visibility: "hidden" as const,
+            visibility: "deferred" as const,
           },
         ]),
       ]);

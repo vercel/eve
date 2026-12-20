@@ -23,6 +23,7 @@ const BROWSER_ENTRY_SOURCE = [
   'export { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";',
   'export { createRuntime } from "#hosts/runtime/create-runtime.js";',
   'export { indexedDb, memory, storage } from "#hosts/runtime/fenced-strategy.js";',
+  'export { DEFAULT_SLEEP as sleep } from "#tools/core-default-tools.js";',
 ].join("\n");
 
 async function buildRuntimeBrowserBundle(): Promise<RuntimeBrowserBundle> {
@@ -116,7 +117,7 @@ const HARNESS_HTML = `<!doctype html>
 <html>
 <body>
 <script type="module">
-import { createRuntime, defineAgent, indexedDb } from "/runtime.mjs";
+import { createRuntime, defineAgent, indexedDb, sleep } from "/runtime.mjs";
 
 function makeHttpModel(scenario, tabId) {
   return {
@@ -204,6 +205,7 @@ window.__chaos = {
       tools: {
         charge_card: makeHttpTool("charge_card", "Side-effecting charge.", scenario, tabId),
         hold_tool: makeHttpTool("hold_tool", "Holds active lease.", scenario, tabId),
+        sleep,
         slow_step: makeHttpTool("slow_step", "Slow multi-step tool.", scenario, tabId),
       },
     });

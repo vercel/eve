@@ -1,12 +1,10 @@
 import type { ModelMessage } from "ai";
 
 import type { NativeCompactionProfile } from "#execution/model-port/model-profile.js";
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { belowThreshold, thresholdTokens } from "#execution/compaction/strategies/budget.js";
-import {
-  type CompactionCallResult,
-  type CompactionContext,
-  copyCompactionInternals,
-} from "#shared/compaction-strategy.js";
+import type { HarnessCompactContext } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 
 const CONTINUATION: ModelMessage = { role: "user", content: "Continue." };
 
@@ -26,38 +24,39 @@ function keepNativeRecord(
   recordAt: (messages: readonly ModelMessage[]) => number,
 ): NativeCompactionProfile["keepRecord"] {
   return (summarize) => async (ctx) => {
-    const at = recordAt(ctx.history);
+    const at = recordAt(toAiSdkMessages(ctx.history));
     if (at === -1) return await summarize(ctx);
     const kept = ctx.history.slice(0, at + 1);
     const rest = ctx.history.slice(at + 1);
     if (rest.length === 0) return undefined;
     const keptTokens = ctx.estimate(kept);
-    const summarized = await summarize(
-      copyCompactionInternals(ctx, {
-        ...ctx,
-        fixedTokens: ctx.fixedTokens + keptTokens,
-        history: rest,
-        tokens: Math.max(0, ctx.tokens - keptTokens),
-      } satisfies CompactionContext),
-    );
+    const summarized = await summarize({
+      ...ctx,
+      fixedTokens: ctx.fixedTokens + keptTokens,
+      history: rest,
+      tokens: Math.max(0, ctx.tokens - keptTokens),
+    });
     return summarized === undefined ? undefined : [...kept, ...summarized];
   };
 }
 
 export function createNativeCompactionProfile(spec: {
-  readonly assertReply: (ctx: CompactionContext, result: CompactionCallResult) => void;
+  readonly assertReply: (
+    ctx: HarnessCompactContext,
+    result: { readonly finishReason: string; readonly messages: readonly ModelMessage[] },
+  ) => void;
   readonly gatewayOnlyError: (configured: readonly unknown[]) => string;
   readonly gatewayVendor: string;
   readonly isTrigger: NativeCompactionProfile["isTrigger"];
   readonly recordAt: (messages: readonly ModelMessage[]) => number;
-  readonly triggerOptions: () => Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly triggerOptions: () => Readonly<Record<string, JsonObject>>;
 }): NativeCompactionProfile {
   return {
     compact: async (ctx, fraction) => {
       if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
         return undefined;
       }
-      const at = spec.recordAt(ctx.history);
+      const at = spec.recordAt(toAiSdkMessages(ctx.history));
       if (at !== -1 && ctx.history.slice(at + 1).every((message) => message.role === "user")) {
         return undefined;
       }
@@ -69,7 +68,10 @@ export function createNativeCompactionProfile(spec: {
         providerOptions: spec.triggerOptions(),
         tools: "turn",
       });
-      spec.assertReply(ctx, result);
+      spec.assertReply(ctx, {
+        finishReason: result.finishReason,
+        messages: toAiSdkMessages(result.messages),
+      });
       return [...result.messages, ...ctx.history.slice(firstTrailing)];
     },
     isTrigger: spec.isTrigger,

@@ -4,14 +4,12 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createCoreAgent, defineTool } from "#embed/core-agent.js";
 import { withoutInjected } from "#execution/compaction/strategies/injected.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   defineHarness,
   type Harness,
   type HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import {
   INJECTED,
@@ -24,31 +22,7 @@ import {
 } from "#testing/openai-responses.js";
 import { foldingHandler } from "#testing/session-machine.js";
 
-const INJECTED_KINDS = new Set([
-  "memory.load",
-  "context.instruction",
-  "context.state",
-  "context.compaction",
-  "execution.retry",
-]);
-
-function withoutInjectedEve(history: readonly EveModelMessage[]): EveModelMessage[] {
-  return history.filter((message, index) => {
-    if (message.summary === true) return false;
-    if (message.role === "user") {
-      return message.kind === undefined || !INJECTED_KINDS.has(message.kind);
-    }
-    if (message.role !== "assistant") return true;
-    const before = history[index - 1];
-    return !(
-      before?.role === "user" &&
-      before.kind === "context.compaction" &&
-      before.summary !== true
-    );
-  });
-}
-
-const SUMMARIZE_PUBLIC: CompactionStrategy = async (ctx) => {
+const SUMMARIZE: HarnessCompactionStrategy = async (ctx) => {
   if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
   const { text } = await ctx.call({
     messages: withoutInjected(ctx.history),
@@ -58,21 +32,10 @@ const SUMMARIZE_PUBLIC: CompactionStrategy = async (ctx) => {
     { content: "Summary:", kind: "context.compaction", role: "user" },
     { content: text, role: "assistant" },
     ...ctx.history.slice(-1),
-  ] satisfies StoredHistoryMessage[];
-};
-
-const SUMMARIZE: HarnessCompactionStrategy = async (ctx) => {
-  if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
-  const { text } = await ctx.call({
-    messages: withoutInjectedEve(ctx.history),
-    providerOptions: { openai: { store: false } },
-  });
-  return [
-    { content: "Summary:", kind: "context.compaction", role: "user" },
-    { content: text, role: "assistant" },
-    ...ctx.history.slice(-1),
   ] satisfies EveModelMessage[];
 };
+const SUMMARIZE_PUBLIC = SUMMARIZE;
+const withoutInjectedEve = withoutInjected;
 
 const runInContext = <T>(fn: () => Promise<T>, sessionId?: string) => {
   const ctx = new ContextContainer();
@@ -599,7 +562,7 @@ describe("unified model stage with purpose: compaction", () => {
               ...ctx.history.slice(-1),
             ];
           },
-          provideTools: {
+          tools: {
             lookup: defineTool({
               description: "Look up a record.",
               execute: async () => "found",

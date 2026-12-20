@@ -66,6 +66,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { AuthorizationCallbackInput, HarnessStepInput, StepResult } from "#harness/types.js";
 import type { Harness } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { createLogger } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
@@ -221,6 +222,7 @@ export interface CoreTask {
   readonly childSessionId?: string;
   readonly deliveryId?: string;
   readonly error?: string;
+  readonly metadata?: JsonObject;
   readonly initiator?: SessionAuthContext | null;
   readonly prompt: string;
   readonly route?: readonly string[];
@@ -265,7 +267,13 @@ interface SubagentCallState {
 }
 
 type SubagentState =
-  | (SubagentCallState & { readonly op: "cancel" | "wait"; readonly taskId: string })
+  | (SubagentCallState & { readonly op: "cancel"; readonly taskId: string })
+  | (SubagentCallState & {
+      readonly deadlineAt?: number;
+      readonly op: "wait";
+      readonly taskId?: string;
+      readonly timeoutSeconds?: number;
+    })
   | (SubagentCallState & {
       readonly background?: true;
       readonly op?: undefined;
@@ -308,13 +316,21 @@ const isSubagentState = (raw: unknown): raw is SubagentState =>
   isObject(raw) &&
   opt(raw.childSessionId, isString) &&
   opt(raw.interactionIds, isStringArray) &&
-  (raw.op === "cancel" || raw.op === "wait"
+  (raw.op === "cancel"
     ? isString(raw.taskId)
-    : raw.op === undefined &&
-      isString(raw.prompt) &&
-      isString(raw.target) &&
-      opt(raw.turnId, isString) &&
-      (raw.background === undefined || raw.background === true));
+    : raw.op === "wait"
+      ? opt(raw.taskId, isString) &&
+        (raw.deadlineAt === undefined ||
+          (typeof raw.deadlineAt === "number" && Number.isFinite(raw.deadlineAt))) &&
+        (raw.timeoutSeconds === undefined ||
+          (typeof raw.timeoutSeconds === "number" &&
+            Number.isInteger(raw.timeoutSeconds) &&
+            raw.timeoutSeconds >= 1))
+      : raw.op === undefined &&
+        isString(raw.prompt) &&
+        isString(raw.target) &&
+        opt(raw.turnId, isString) &&
+        (raw.background === undefined || raw.background === true));
 
 const parseSubagentState = (raw: unknown): SubagentState | undefined =>
   isSubagentState(raw) ? raw : undefined;
@@ -934,6 +950,7 @@ export function createSubagentDriver(
 ): CoreSubagentDriver {
   const runtimes = new Map<string, CoreActorRuntime>();
   const running = new Map<string, Promise<unknown>>();
+  const claimedWaits = new Set<string>();
   const now = host.now ?? (() => Date.now());
 
   function runtimeFor(target: string): CoreActorRuntime | undefined {
@@ -970,7 +987,7 @@ export function createSubagentDriver(
         ? CORE_TASK_CANCEL_TOOL_NAME
         : state?.op === "wait"
           ? CORE_TASK_WAIT_TOOL_NAME
-          : CORE_SUBAGENT_TOOL_NAME;
+          : (state?.target ?? CORE_SUBAGENT_TOOL_NAME);
     return { entry, raw, state, toolName };
   };
 
@@ -1036,7 +1053,8 @@ export function createSubagentDriver(
     async resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult> {
       const found = stateOf(store, callId);
       if (!found) return { outcome: { kind: "continue" }, session: store.session() };
-      const { entry, raw, state, toolName } = found;
+      const { entry, state, toolName } = found;
+      let raw = found.raw;
       const parentId = store.session().sessionId;
       if (!parentId) throw new Error("Cannot run a core subagent without a parent sessionId.");
       const mirrorOrWithdraw = async (
@@ -1098,16 +1116,120 @@ export function createSubagentDriver(
         if (usage !== undefined && settledChildId !== undefined) {
           host.onUsageCharged?.(parentId, callId, settledChildId, usage);
         }
+        if (state?.op === "wait") {
+          const latest = (await host.readTasks(parentId))[taskId];
+          if (latest !== undefined && latest.collected !== true) {
+            await host.writeTask(parentId, taskId, { ...latest, collected: true });
+          }
+        }
         return { outcome: { kind: "continue" }, session: store.session() };
       };
 
       if (state === undefined) return await done(err(FAILED));
+      const outside = <T>(fn: () => T) => withoutActiveContextScope(fn, runtime.ctx);
       let taskId = callId;
       let task: CoreTask | undefined;
-      if (state.op !== undefined) {
+      if (state.op === "cancel") {
         taskId = state.taskId;
         task = (await host.readTasks(parentId))[taskId];
         if (!task) return await done(err(`Unknown task "${taskId}".`));
+      } else if (state.op === "wait") {
+        const waitSeconds = state.timeoutSeconds ?? 1_800;
+        const deadlineAt = state.deadlineAt ?? Date.now() + waitSeconds * 1_000;
+        const remainingMs = deadlineAt - Date.now();
+        if (remainingMs <= 0) {
+          return await done(text(`Still running after ${waitSeconds}s.`));
+        }
+        const allTasks = await host.readTasks(parentId);
+        if (state.taskId !== undefined) {
+          taskId = state.taskId;
+          task = allTasks[taskId];
+          if (!task) return await done(err(`Unknown task "${taskId}".`));
+        } else {
+          const claimed = new Set(
+            (store.view().turn.continuations ?? []).flatMap((c) =>
+              c.callId !== callId &&
+              c.kind === CORE_SUBAGENT_CONTINUATION_KIND &&
+              isObject(c.state) &&
+              c.state.op === "wait" &&
+              typeof c.state.taskId === "string"
+                ? [c.state.taskId]
+                : [],
+            ),
+          );
+          const active = Object.entries(allTasks).filter(
+            ([id, t]) =>
+              t.collected !== true && !claimed.has(id) && !claimedWaits.has(`${parentId}:${id}`),
+          );
+          if (active.length === 0) return await done(text("No background tasks are running."));
+          const ready = active.find(([id, t]) => {
+            const cid = t.childSessionId ?? childIdOf(parentId, id);
+            return t.error !== undefined || !running.has(cid);
+          });
+          if (ready) {
+            [taskId, task] = ready;
+            claimedWaits.add(`${parentId}:${taskId}`);
+          } else {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+              const races: Promise<readonly [string, CoreTask] | "timeout">[] = active.map(
+                ([id, t]) =>
+                  (running.get(t.childSessionId ?? childIdOf(parentId, id)) ?? Promise.resolve())
+                    .catch(() => {})
+                    .then(() => [id, t] as const),
+              );
+              const MAX_TIMEOUT_MS = 2_147_483_647;
+              races.push(
+                new Promise<"timeout">((r) => {
+                  const arm = () => {
+                    const left = deadlineAt - Date.now();
+                    if (left <= 0) {
+                      r("timeout");
+                      return;
+                    }
+                    timer = setTimeout(arm, Math.min(left, MAX_TIMEOUT_MS));
+                    if (typeof timer === "object" && timer !== null && "unref" in timer) {
+                      (timer as { unref?: () => void }).unref?.();
+                    }
+                  };
+                  arm();
+                }),
+              );
+              let w: readonly [string, CoreTask] | "timeout" | undefined;
+              await outside(() =>
+                untilSettledOrAborted(
+                  Promise.race(races).then((res) => {
+                    w = res;
+                  }),
+                  runtime.config.abortSignal,
+                ),
+              );
+              throwIfTurnAborted(runtime.config.abortSignal);
+              if (w === "timeout") {
+                return await done(
+                  text(
+                    `Still running after ${waitSeconds}s: ${active.map(([i]) => i).join(", ")}.`,
+                  ),
+                );
+              }
+              const candidate =
+                w !== undefined && !claimedWaits.has(`${parentId}:${w[0]}`)
+                  ? w
+                  : (active.find(([id]) => !claimedWaits.has(`${parentId}:${id}`)) ?? active[0]!);
+              [taskId, task] = candidate;
+              claimedWaits.add(`${parentId}:${taskId}`);
+              task = (await host.readTasks(parentId))[taskId] ?? task;
+            } finally {
+              clearTimeout(timer);
+            }
+          }
+          raw = { ...raw, deadlineAt, taskId };
+          try {
+            await replaceContinuation(store, { ...entry, state: raw });
+          } finally {
+            claimedWaits.delete(`${parentId}:${taskId}`);
+          }
+        }
       } else {
         task = { prompt: state.prompt, target: state.target };
       }
@@ -1163,11 +1285,15 @@ export function createSubagentDriver(
             : parentAuth;
       const inheritedSteeredBy =
         task.steeredBy !== undefined ? task.steeredBy : runtime.ctx.get(SteeredByKey);
+      const parentTurnId = store.position().turnId;
+      const inheritedMetadata =
+        task.metadata ??
+        (parentTurnId ? store.view().projection.view.turns[parentTurnId]?.metadata : undefined);
       const authFields = {
         ...(inheritedAuth !== undefined && { auth: inheritedAuth }),
         ...(inheritedInitiator !== undefined && { initiator: inheritedInitiator }),
-        ...(inheritedSteeredBy !== undefined &&
-          inheritedSteeredBy.length > 0 && { steeredBy: inheritedSteeredBy }),
+        ...(inheritedSteeredBy?.length && { steeredBy: inheritedSteeredBy }),
+        ...(inheritedMetadata && { metadata: inheritedMetadata }),
       };
       const promptInput = (): HarnessStepInput => ({
         ...authFields,
@@ -1203,7 +1329,6 @@ export function createSubagentDriver(
         );
       };
 
-      const outside = <T>(fn: () => T) => withoutActiveContextScope(fn, runtime.ctx);
       if (state.op === "cancel") {
         await stopChild(child, childSessionId, runtime.ctx);
         await outside(() => running.get(childSessionId));
@@ -1269,7 +1394,7 @@ export function createSubagentDriver(
         }
         return await done(
           text(
-            `Task ${taskId} started. Call ${CORE_TASK_WAIT_TOOL_NAME} with its taskId for the result.`,
+            `Task ${taskId} started. Call ${CORE_TASK_WAIT_TOOL_NAME} to wait for the next background task result.`,
           ),
         );
       }
@@ -1429,26 +1554,23 @@ export function createSubagentDriver(
 
     start(input) {
       if (!isObject(input.input)) return undefined;
-      const { background, prompt, target, taskId } = input.input;
-      const op =
-        input.toolName === CORE_TASK_WAIT_TOOL_NAME
-          ? "wait"
-          : input.toolName === CORE_TASK_CANCEL_TOOL_NAME
-            ? "cancel"
-            : undefined;
+      const { background, prompt, taskId, timeoutSeconds } = input.input;
       const state: JsonValue | undefined =
-        op !== undefined && typeof taskId === "string"
-          ? { op, taskId }
-          : input.toolName === CORE_SUBAGENT_TOOL_NAME &&
-              typeof target === "string" &&
-              typeof prompt === "string"
-            ? {
-                prompt,
-                target,
-                turnId: input.event.turnId,
-                ...(background === true && { background: true }),
-              }
-            : undefined;
+        input.toolName === CORE_TASK_WAIT_TOOL_NAME
+          ? {
+              op: "wait",
+              ...(typeof timeoutSeconds === "number" && { timeoutSeconds }),
+            }
+          : input.toolName === CORE_TASK_CANCEL_TOOL_NAME && typeof taskId === "string"
+            ? { op: "cancel", taskId }
+            : Object.hasOwn(subagents, input.toolName) && typeof prompt === "string"
+              ? {
+                  prompt,
+                  target: input.toolName,
+                  turnId: input.event.turnId,
+                  ...(background === true && { background: true }),
+                }
+              : undefined;
       return state === undefined
         ? undefined
         : {

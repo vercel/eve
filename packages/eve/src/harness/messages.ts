@@ -308,6 +308,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const deliveries = coalesceList(a.deliveries, b.deliveries);
   const frameworkMessageKind = coalesceFrameworkMessageKind(a, b);
   const ephemeralContext = coalesceList(readClientContext(a), readClientContext(b));
+  const metadata = b.metadata ?? a.metadata;
   const outputSchema = b.outputSchema ?? a.outputSchema;
   const uploadPolicy = mergeUploadPolicies(a.uploadPolicy, b.uploadPolicy);
   const result = {
@@ -316,6 +317,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
     ...(message !== undefined && { message }),
     ...(context && { context }),
     ...(history && { history }),
+    ...(metadata !== undefined && { metadata }),
     ...(outputSchema !== undefined && { outputSchema }),
     ...(uploadPolicy !== undefined && { uploadPolicy }),
   };

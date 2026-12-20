@@ -70,12 +70,12 @@ export const anthropicNativeCompaction: NativeCompactionProfile = createNativeCo
     const block = last === undefined ? undefined : compactionOf(last);
     if (block === undefined) {
       throw new Error(
-        `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request without a compaction block (finish reason: ${finishReason}).`,
+        `${ctx.model.provider ?? "unknown"} ${ctx.model.id} answered the compaction request without a compaction block (finish reason: ${finishReason}).`,
       );
     }
     if (!block.signed) {
       throw new Error(
-        `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request with an unsigned compaction block, which cannot be replayed.`,
+        `${ctx.model.provider ?? "unknown"} ${ctx.model.id} answered the compaction request with an unsigned compaction block, which cannot be replayed.`,
       );
     }
   },

@@ -8,11 +8,11 @@ import { hasStage, stackOf } from "#definitions/harness/stack.js";
 import { assembleCoreAgent, createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { defaultToolsHarness } from "#embed/default-tools.js";
+import { DEFAULT_CORE_TOOLS, defaultToolsHarness } from "#tools/core-default-tools.js";
 import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
-import { structuredOutputHarness } from "#execution/core/structured-output-harness.js";
+import { createStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
@@ -82,7 +82,7 @@ describe("createCoreAgent", () => {
           });
         },
         instructions: async (_ctx, below) => [...(await below()), "Be concise."],
-        tools: async (_ctx, below) => {
+        selectTools: async (_ctx, below) => {
           const { hidden: _hidden, ...rest } = await below();
           return rest;
         },
@@ -250,7 +250,7 @@ describe("createCoreAgent", () => {
     const promotedCore = createCoreAgent({
       defaultTools: false,
       harness: defineHarness({
-        async tools(_ctx, below) {
+        async selectTools(_ctx, below) {
           const lower = await below();
           return Object.fromEntries(
             Object.entries(lower).map(([k, t]) => [k, { ...t, visibility: "direct" as const }]),
@@ -285,13 +285,13 @@ describe("createCoreAgent", () => {
     });
     const optedInLayerIds = optedInCatalog.harness.layers.map(({ id }) => id);
     expect(optedInLayerIds).toContain("inline-agent-approval");
-    expect(hasStage(optedInCatalog.harness, "provideTools")).toBe(true);
+    expect(hasStage(optedInCatalog.harness, "tools")).toBe(true);
     expect(hasStage(optedInCatalog.harness, "request")).toBe(true);
 
     const standaloneScripted = createScriptedModel(["Standalone ok."]);
     const standaloneCore = createCoreAgent({
       defaultTools: false,
-      harness: defineHarness({ extends: false }),
+      harness: false,
       model: standaloneScripted.model,
       preLayers: [approvalLayer],
       tools: {
@@ -319,10 +319,11 @@ describe("createCoreAgent", () => {
     const core = createCoreAgent({
       model: createScriptedModel(["ok"]).model,
       subagents: { helper: { description: "Help" } },
+      tools: DEFAULT_CORE_TOOLS,
     });
     const sleep = core.tools.get("sleep")!;
     const ask = core.tools.get("ask_question")!;
-    const agent = core.tools.get("agent")!;
+    const helper = core.tools.get("helper")!;
 
     const toModel = (schema: unknown) => {
       if (!isToolSchema(schema)) throw new Error("Expected ToolSchema.");
@@ -341,17 +342,20 @@ describe("createCoreAgent", () => {
         {
           extra: 1,
           options: [
-            { extra: "drop", label: "A" },
-            { description: undefined, label: "B" },
+            { description: "First", extra: "drop", label: "A" },
+            { description: "Second", label: "B" },
           ],
           question: "Pick",
         },
         {
-          options: [{ label: "A" }, { description: undefined, label: "B" }],
+          options: [
+            { description: "First", label: "A" },
+            { description: "Second", label: "B" },
+          ],
           question: "Pick",
         },
       ],
-      [agent, { extra: true, prompt: "Go", target: "helper" }, { prompt: "Go", target: "helper" }],
+      [helper, { extra: true, prompt: "Go" }, { prompt: "Go" }],
     ] as const) {
       expect(await checkToolCallInput(tool, input, "ok")).toEqual({
         kind: "valid",
@@ -371,14 +375,14 @@ describe("createCoreAgent", () => {
       [ask, {}],
       [ask, { options: sparseOptions, question: "Pick" }],
       [ask, { options: [{ label: "" }, { label: "B" }], question: "Pick" }],
-      [agent, { prompt: "Go", target: "unknown" }],
-      [agent, { prompt: () => "Go", target: "helper" }],
+      [helper, { prompt: () => "Go" }],
+      [helper, { background: "yes", prompt: "Go" }],
     ] as const) {
       expect((await checkToolCallInput(tool, badInput, "bad")).kind).toBe("invalid");
     }
   });
 
-  it("preserves default tools while letting provideTools override durable sleep without duplicate registration", async () => {
+  it("preserves default tools while letting tools override durable sleep without duplicate registration", async () => {
     let clock = 2_000;
     const scripted = createScriptedModel([
       { toolCall: { id: "sleep-override-1", input: { ms: 250 }, name: "sleep" } },
@@ -386,7 +390,7 @@ describe("createCoreAgent", () => {
     ]);
     const core = createCoreAgent({
       harness: defineHarness({
-        provideTools: {
+        tools: {
           sleep: defineBuiltinDurableTool<{ readonly ms: number }>({
             description: "Custom durable sleep.",
             inputSchema: z.object({ ms: z.number() }),
@@ -399,6 +403,7 @@ describe("createCoreAgent", () => {
       }),
       model: scripted.model,
       name: "core-override-sleep",
+      tools: { ask_question: DEFAULT_CORE_TOOLS.ask_question },
     });
 
     expect(core.tools.has("ask_question")).toBe(true);
@@ -531,7 +536,7 @@ describe("createBareCoreAgent", () => {
     let dynamicRuns = 0;
     const dynamicBare = createBareCoreAgent({
       harness: defineHarness({
-        provideTools: {
+        tools: {
           deploy: defineCoreTool({
             approval: () => "user-approval",
             description: "Deploy.",
@@ -640,7 +645,7 @@ describe("createBareCoreAgent", () => {
   });
 });
 
-describe("structuredOutputHarness", () => {
+describe("createStructuredOutputHarness", () => {
   const schema = {
     additionalProperties: false,
     properties: {
@@ -651,7 +656,7 @@ describe("structuredOutputHarness", () => {
     type: "object",
   } as const;
 
-  it("settles structured output via provideTools + next, self-corrects invalid input, retries prose, and fails on exhaustion", async () => {
+  it("settles structured output via tools + next, self-corrects invalid input, retries prose, and fails on exhaustion", async () => {
     const scripted = createScriptedModel([
       "Plain prose first.",
       { toolCall: { id: "bad-1", input: { answer: 42, count: "nope" }, name: "structured_reply" } },
@@ -659,7 +664,7 @@ describe("structuredOutputHarness", () => {
     ]);
     const session = createCoreSession({
       agent: {
-        harness: structuredOutputHarness(schema),
+        harness: createStructuredOutputHarness(schema),
         model: scripted.model,
         name: "structured-trial",
       },
@@ -673,7 +678,7 @@ describe("structuredOutputHarness", () => {
     const stubborn = createScriptedModel(["prose 1", "prose 2", "prose 3"]);
     const failing = createCoreSession({
       agent: {
-        harness: structuredOutputHarness(schema),
+        harness: createStructuredOutputHarness(schema),
         model: stubborn.model,
         name: "structured-fail",
       },
@@ -825,7 +830,7 @@ describe("agent-level Approval configuration", () => {
   it("folds defaults.extraBaseLayers definitions into activeStages", () => {
     const extra = defineHarness({
       on: { "turn.settled": () => {} },
-      provideTools: {
+      tools: {
         extra_ping: defineTool({
           description: "Ping.",
           execute: () => "pong",
@@ -836,16 +841,16 @@ describe("agent-level Approval configuration", () => {
     });
     const core = createCoreAgent({
       defaultTools: true,
-      harness: defineHarness({ extends: false }),
+      harness: false,
       model: "openai/gpt-5.4",
     });
-    expect(hasStage(core.harness, "provideTools")).toBe(true);
+    expect(hasStage(core.harness, "tools")).toBe(false);
 
     const custom = assembleCoreAgent(
       { model: "openai/gpt-5.4" },
       { extraBaseLayers: stackOf([{ harness: extra, label: "extra" }]).layers },
     );
-    expect(hasStage(custom.harness, "provideTools")).toBe(true);
+    expect(hasStage(custom.harness, "tools")).toBe(true);
     expect(hasStage(custom.harness, "request")).toBe(true);
     expect(hasStage(custom.harness, "on")).toBe(true);
   });

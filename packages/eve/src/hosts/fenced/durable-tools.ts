@@ -1,3 +1,4 @@
+import { enforceDurableContinuationStepLimit } from "#execution/core/max-steps-harness.js";
 import type { ToolResultPart } from "ai";
 
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
@@ -484,6 +485,10 @@ export function createBuiltinDurableDriver(
       const sleepWakeAtByIndex: Record<string, number> = { ...state.sleepWakeAtByIndex };
       const answers: Record<string, AskAnswer> = { ...state.answers };
       const extraState: Record<string, JsonValue> = { ...(state as Record<string, JsonValue>) };
+      const reentries = (typeof extraState.reentries === "number" ? extraState.reentries : 0) + 1;
+      const limitError = enforceDurableContinuationStepLimit(runtime.ctx, reentries);
+      if (limitError !== undefined) return await finishError(limitError);
+      extraState.reentries = reentries;
       const asking: string[] = [];
       let parkStep: (() => Promise<StepResult>) | undefined;
       let sleepCounter = 0;

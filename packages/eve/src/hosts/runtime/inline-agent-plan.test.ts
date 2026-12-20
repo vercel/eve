@@ -59,14 +59,15 @@ describe("inline-agent-plan convergence", () => {
     }
   });
 
-  it("honors extends: false on inline defineAgent({ harness }) identically to disk-compiled agents", async () => {
+  it("honors { replace: harness } on inline defineAgent({ harness }) identically to disk-compiled agents", async () => {
     const scripted = createScriptedModel(["Naked reply."]);
     const agent = defineAgent({
       defaultTools: false,
-      harness: defineHarness({
-        extends: false,
-        instructions: "CUSTOM_NAKED_INSTRUCTION",
-      }),
+      harness: {
+        replace: defineHarness({
+          instructions: "CUSTOM_NAKED_INSTRUCTION",
+        }),
+      },
       instructions: "Authored floor instruction.",
       model: scripted.model,
       skills: [
@@ -113,23 +114,5 @@ describe("inline-agent-plan convergence", () => {
     } finally {
       session.close();
     }
-  });
-
-  it("throws a clear error when experimental.compaction is combined with an extends: false harness", () => {
-    const agent = defineAgent({
-      defaultTools: false,
-      experimental: {
-        compaction: () => undefined,
-      },
-      harness: defineHarness({
-        extends: false,
-        instructions: "Naked harness.",
-      }),
-      model: createScriptedModel(["ok"]).model,
-    });
-
-    expect(() => toServerCoreAgentInput(agent, "inline-conflict")).toThrow(
-      /experimental\.compaction.*extends: false/u,
-    );
   });
 });
