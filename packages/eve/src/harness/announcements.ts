@@ -10,6 +10,7 @@ export interface Announcement {
   readonly initial?: string;
   readonly metadata?: Record<string, unknown>;
   readonly kind?: Extract<UserMessageKind, "context.instruction" | "context.state">;
+  readonly placement?: "before_input" | "after_input";
 }
 
 export function announcementDigest(kind: unknown, content: unknown): string {

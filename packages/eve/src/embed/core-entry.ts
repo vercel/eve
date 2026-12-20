@@ -72,8 +72,9 @@ export {
 } from "#execution/core/cache-aware-waits.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
-export { defaultEveHarness } from "#execution/core/default-harness.js";
+export { defaultCoreHarness, defaultEveHarness } from "#execution/core/default-harness.js";
 export {
+  defaultStructuredOutputHarness,
   structuredOutputHarness,
   type StructuredOutputHarnessOptions,
 } from "#execution/core/structured-output-harness.js";
@@ -86,7 +87,9 @@ export {
   type HarnessAnnouncement,
   type HarnessContext,
   type HarnessModelPromptCache,
+  type HarnessNativeCompaction,
   type HarnessOn,
+  type HarnessPromptCacheIntent,
   type HarnessRequestContext,
   type HarnessTool,
   type HarnessToolsContext,

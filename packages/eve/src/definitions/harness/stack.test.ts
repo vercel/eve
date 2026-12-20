@@ -315,6 +315,7 @@ describe("defineHarness and stack composition", () => {
           request: { instructions: [], messages: [], tools: {} },
           rewriteHistory: () => {},
           sessionId: "s-custom",
+          step: 0,
           turnId: "t-1",
         },
         async () => {
@@ -332,6 +333,16 @@ describe("defineHarness and stack composition", () => {
     const nakedStack = nakedCore.harness;
     expect(nakedStack.naked).toBe(true);
     expect(hasStage(nakedStack, "call")).toBe(false);
+    expect(nakedCore.tools.has("ask_question")).toBe(true);
+    expect(nakedCore.tools.has("sleep")).toBe(true);
+
+    const noToolsCore = createCoreAgent({
+      defaultTools: false,
+      model: "openai/gpt-5.4",
+    });
+    expect(hasStage(noToolsCore.harness, "call")).toBe(true);
+    expect(hasStage(noToolsCore.harness, "compact")).toBe(true);
+    expect(noToolsCore.tools.size).toBe(0);
     expect(hasStage(nakedStack, "compact")).toBe(false);
     expect(hasStage(nakedStack, "next")).toBe(false);
     expect(hasStage(nakedStack, "request")).toBe(false);

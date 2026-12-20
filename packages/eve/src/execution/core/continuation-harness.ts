@@ -1,9 +1,8 @@
+import { defineState } from "#definitions/authoring/state.js";
 import {
   defineHarness,
-  MODEL_ONLY_NEXT_STAGE,
   type Harness,
   type HarnessAction,
-  type HarnessDefinition,
   type HarnessNextContext,
 } from "#shared/harness-definition.js";
 
@@ -11,25 +10,33 @@ const MAX_LENGTH_CONTINUATIONS = 3;
 const LENGTH_CONTINUATION_PROMPT =
   "Your previous response reached the output length limit before finishing. Continue directly from where it stopped and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";
 
+const lengthContinuationState = /*#__PURE__*/ defineState<
+  | { readonly turnId: string | undefined; readonly callCount: number; readonly count: number }
+  | undefined
+>("eve/length-continuation", () => undefined);
+
 const canRetrySettle = (ctx: HarnessNextContext, action: HarnessAction): boolean =>
   ctx.reason === "model" && "settle" in action && ctx.lastStep?.endedTurn !== true;
 
-const modelOnlyNext = (next: NonNullable<HarnessDefinition["next"]>): Harness =>
-  defineHarness({ next: Object.assign(next, { [MODEL_ONLY_NEXT_STAGE]: true as const }) });
-
-const lengthContinuation = /*#__PURE__*/ modelOnlyNext(async (ctx, below) => {
-  const action = await below();
-  if (!canRetrySettle(ctx, action) || ctx.lastStep?.finishReason !== "length") return action;
-  let count = 0;
-  for (let index = ctx.history.length - 1; index >= 0; index -= 1) {
-    const message = ctx.history[index];
-    if (message?.role === "assistant") continue;
-    if (message?.role !== "user" || message.content !== LENGTH_CONTINUATION_PROMPT) break;
-    count += 1;
-  }
-  return count < MAX_LENGTH_CONTINUATIONS
-    ? { model: { message: LENGTH_CONTINUATION_PROMPT } }
-    : action;
+const lengthContinuation: Harness = /*#__PURE__*/ defineHarness({
+  next: async (ctx, below) => {
+    const action = await below();
+    if (ctx.reason !== "model") return action;
+    if (!canRetrySettle(ctx, action) || ctx.lastStep?.finishReason !== "length") {
+      if (lengthContinuationState.get() !== undefined) {
+        lengthContinuationState.update(() => undefined);
+      }
+      return action;
+    }
+    const turnId = ctx.turn?.id;
+    const callCount = ctx.calls.length;
+    const prev = lengthContinuationState.get();
+    const count =
+      prev !== undefined && prev.turnId === turnId && prev.callCount === callCount ? prev.count : 0;
+    if (count >= MAX_LENGTH_CONTINUATIONS) return action;
+    lengthContinuationState.update(() => ({ callCount, count: count + 1, turnId }));
+    return { model: { message: LENGTH_CONTINUATION_PROMPT } };
+  },
 });
 
 export const defaultContinuationHarness: Harness = /*#__PURE__*/ defineHarness([

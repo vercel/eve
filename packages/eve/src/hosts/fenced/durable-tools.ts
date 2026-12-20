@@ -702,7 +702,7 @@ export function createBuiltinDurableDriver(
       }
       const mergedExcluded = [
         ...(input.excludedTools ?? []),
-        ...(def.workflowProgram?.exclude ?? []),
+        ...(def?.workflowProgram?.exclude ?? []),
       ];
       const excludedTools = mergedExcluded.length > 0 ? [...new Set(mergedExcluded)] : undefined;
       return {
