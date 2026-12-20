@@ -168,17 +168,30 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
       if (tc !== "auto" && tc !== "none" && tc !== "required") {
         mustBe(label, "toolChoice", '"auto", "none", "required", or { tool: string }');
       }
+      if (tc === "required" && Object.values(value.tools).every((entry) => entry === undefined)) {
+        throw new Error(
+          `Harness layer ${label}: request.toolChoice "required" cannot be used when request.tools is empty.`,
+        );
+      }
     } else if (!isObject(tc) || typeof tc.tool !== "string" || tc.tool.length === 0) {
       mustBe(label, "toolChoice", '"auto", "none", "required", or { tool: string }');
+    } else if (!Object.hasOwn(value.tools, tc.tool) || value.tools[tc.tool] === undefined) {
+      throw new Error(
+        `Harness layer ${label}: request.toolChoice tool "${tc.tool}" is not present in request.tools.`,
+      );
     }
   }
+  const MAX_TIMEOUT_MS = 2_147_483_647;
   for (const field of ["firstChunkTimeoutMs", "chunkTimeoutMs"] as const) {
     const timeout = value[field];
     if (
       timeout !== undefined &&
-      (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0)
+      (typeof timeout !== "number" ||
+        !Number.isFinite(timeout) ||
+        timeout <= 0 ||
+        timeout > MAX_TIMEOUT_MS)
     ) {
-      mustBe(label, field, "a positive finite number");
+      mustBe(label, field, `a positive finite number at most ${MAX_TIMEOUT_MS}`);
     }
   }
   const validated: unknown =

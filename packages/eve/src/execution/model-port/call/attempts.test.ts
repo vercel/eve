@@ -762,13 +762,37 @@ describe("image rejection recovery", () => {
     ).toThrow(/toolChoice/);
     expect(() =>
       validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: "required", tools: {} },
+        "test",
+      ),
+    ).toThrow(/toolChoice "required" cannot be used when request\.tools is empty/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: { tool: "missing" }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/tool "missing" is not present in request\.tools/);
+    expect(() =>
+      validateHarnessRequest(
         { firstChunkTimeoutMs: 0, instructions: [], messages: [], tools: {} },
         "test",
       ),
     ).toThrow(/firstChunkTimeoutMs/);
     expect(() =>
       validateHarnessRequest(
+        { firstChunkTimeoutMs: 2_147_483_648, instructions: [], messages: [], tools: {} },
+        "test",
+      ),
+    ).toThrow(/firstChunkTimeoutMs/);
+    expect(() =>
+      validateHarnessRequest(
         { chunkTimeoutMs: -1, instructions: [], messages: [], tools: {} },
+        "test",
+      ),
+    ).toThrow(/chunkTimeoutMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { chunkTimeoutMs: 2_147_483_648, instructions: [], messages: [], tools: {} },
         "test",
       ),
     ).toThrow(/chunkTimeoutMs/);

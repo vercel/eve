@@ -160,9 +160,7 @@ describe("createFetchHandler hooks and metadata passthrough", () => {
     }
   });
 
-  it("preserves original Request identity in canAccessSession during inline NDJSON POST streaming", async () => {
-    const authByRequest = new WeakMap<Request, { readonly id: string }>();
-    const seenRequests: Request[] = [];
+  it("falls back to 202 JSON receipt when a send-only policy allows POST but denies GET /stream", async () => {
     const runtime = createAgent(
       {
         instructions: "Test agent.",
@@ -171,11 +169,8 @@ describe("createFetchHandler hooks and metadata passthrough", () => {
       { storage: memory() },
     );
     const handler = createFetchHandler(runtime, {
-      authorize: (req) => authByRequest.get(req) ?? null,
-      canAccessSession: (_sessionId, _caller, req) => {
-        seenRequests.push(req);
-        return authByRequest.has(req);
-      },
+      authorize: (req) => (req.method === "POST" ? { id: "sender" } : null),
+      canAccessSession: "any",
     });
     try {
       const req = new Request("http://localhost/eve/v1/session?startIndex=0", {
@@ -186,16 +181,13 @@ describe("createFetchHandler hooks and metadata passthrough", () => {
         },
         method: "POST",
       });
-      authByRequest.set(req, { id: "alice" });
 
       const res = await handler(req);
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toContain("application/x-ndjson");
-      expect(seenRequests.length).toBeGreaterThan(0);
-      for (const seen of seenRequests) {
-        expect(seen).toBe(req);
-      }
-      await res.text();
+      expect(res.status).toBe(202);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      const receipt = (await res.json()) as { readonly ok: boolean; readonly sessionId: string };
+      expect(receipt.ok).toBe(true);
+      expect(typeof receipt.sessionId).toBe("string");
     } finally {
       await runtime.close();
     }
