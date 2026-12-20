@@ -706,7 +706,8 @@ describe("the Solid binding", () => {
 
   it("forwards redirect and operationId from all 4 framework bindings", async () => {
     vi.stubGlobal("window", {});
-    const requests: Array<{ readonly body?: string; readonly redirect?: RequestRedirect }> = [];
+    const requests: Array<{ readonly body?: string; readonly redirect?: RequestInit["redirect"] }> =
+      [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
       if ((init?.method ?? "GET") === "POST") {
         requests.push({ body: init?.body as string | undefined, redirect: init?.redirect });

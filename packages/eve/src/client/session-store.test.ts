@@ -2055,6 +2055,7 @@ describe("SessionStore with a follow predicate", () => {
   it("reports live stream failures via onError even after hydrating a historical failed turn", async () => {
     const failedTurnEvents = eventsOfLine(
       {
+        at: "",
         facts: [
           {
             type: "turn.started",
@@ -2071,6 +2072,7 @@ describe("SessionStore with a follow predicate", () => {
         ],
       },
       0,
+      "",
     );
     const onError = vi.fn();
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("stream boom"));
@@ -2091,7 +2093,8 @@ describe("SessionStore with a follow predicate", () => {
   });
 
   it("forwards redirect and operationId from SessionStoreInit", async () => {
-    const calls: Array<{ readonly body?: string; readonly redirect?: RequestRedirect }> = [];
+    const calls: Array<{ readonly body?: string; readonly redirect?: RequestInit["redirect"] }> =
+      [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
       if ((init?.method ?? "GET") === "POST") {
         calls.push({ body: init?.body as string | undefined, redirect: init?.redirect });
