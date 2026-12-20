@@ -45,21 +45,33 @@ function dictionary<T>(source?: Readonly<Record<string, T>>): Record<string, T> 
   return Object.assign(Object.create(null) as Record<string, T>, source);
 }
 
+const TABLE_NAMES: readonly TableName[] = [
+  "calls",
+  "changes",
+  "children",
+  "deliveries",
+  "interactions",
+  "parts",
+  "responses",
+  "runs",
+  "tasks",
+  "turns",
+];
+
+function emptyTables(source?: SessionView): MutableTables {
+  const out = {} as Record<TableName, Record<string, unknown>>;
+  for (const name of TABLE_NAMES) {
+    out[name] = dictionary(source?.[name] as Readonly<Record<string, unknown>> | undefined);
+  }
+  return out as MutableTables;
+}
+
 export function emptySessionView(): SessionView {
   return {
-    calls: dictionary(),
-    changes: dictionary(),
-    children: dictionary(),
+    ...emptyTables(),
     data: [],
-    deliveries: dictionary(),
-    interactions: dictionary(),
-    parts: dictionary(),
     position: 0,
-    responses: dictionary(),
-    runs: dictionary(),
     session: { status: "new", turnCount: 0 },
-    tasks: dictionary(),
-    turns: dictionary(),
     usage: { byKind: dictionary(), total: ZERO },
   };
 }
@@ -122,17 +134,8 @@ export interface ReceivedEvent {
 export function copyView(view: SessionView): SessionView {
   return {
     ...view,
-    calls: dictionary(view.calls),
-    changes: dictionary(view.changes),
-    children: dictionary(view.children),
+    ...emptyTables(view),
     data: [...(view.data ?? [])],
-    deliveries: dictionary(view.deliveries),
-    interactions: dictionary(view.interactions),
-    parts: dictionary(view.parts),
-    responses: dictionary(view.responses),
-    runs: dictionary(view.runs),
-    tasks: dictionary(view.tasks),
-    turns: dictionary(view.turns),
   };
 }
 
@@ -266,48 +269,47 @@ function foldFact(
   }
 }
 
-const LIFECYCLE: Partial<
-  Record<
-    Fact["type"],
-    {
-      readonly table: TableName;
-      readonly status?: string;
-      readonly from?: string;
-      readonly rename?: Readonly<Record<string, string>>;
-      readonly omit?: readonly string[];
-    }
-  >
-> = {
-  "call.requested": { status: "requested", table: "calls" },
-  "call.settled": { status: "settled", table: "calls" },
-  "call.started": { from: "requested", status: "running", table: "calls" },
-  "child.opened": { table: "children" },
-  "content.completed": { table: "parts" },
-  "context.settled": { status: "settled", table: "changes" },
-  "context.started": { status: "running", table: "changes" },
-  "delivery.admitted": { status: "admitted", table: "deliveries" },
-  "delivery.consumed": {
-    from: "admitted",
-    omit: ["history"],
-    status: "consumed",
-    table: "deliveries",
-  },
-  "delivery.settled": { status: "settled", table: "deliveries" },
-  "interaction.opened": { status: "open", table: "interactions" },
-  "interaction.settled": { status: "settled", table: "interactions" },
-  "model.requested": { status: "requested", table: "runs" },
-  "model.settled": { status: "settled", table: "runs" },
-  "model.started": { status: "running", table: "runs" },
-  "response.admitted": { from: "submitted", status: "admitted", table: "responses" },
-  "response.settled": { status: "settled", table: "responses" },
-  "response.submitted": { status: "submitted", table: "responses" },
-  "task.ended": { status: "ended", table: "tasks" },
-  "task.started": { status: "running", table: "tasks" },
-  "turn.settled": { rename: { cause: "endedBy" }, status: "settled", table: "turns" },
-  "turn.started": { omit: ["trace"], status: "running", table: "turns" },
+type LifecycleRule = {
+  readonly table: TableName;
+  readonly status?: string;
+  readonly from?: string;
+  readonly rename?: Readonly<Record<string, string>>;
+  readonly omit?: readonly string[];
 };
 
-const FOLD_FIELDS = new Set([
+const LIFECYCLE: Partial<Record<Fact["type"], LifecycleRule>> = /*#__PURE__*/ (() => {
+  const lr = (
+    table: TableName,
+    status?: string,
+    extra?: Omit<LifecycleRule, "status" | "table">,
+  ): LifecycleRule => ({ ...(status !== undefined && { status }), table, ...extra });
+  return {
+    "call.requested": lr("calls", "requested"),
+    "call.settled": lr("calls", "settled"),
+    "call.started": lr("calls", "running", { from: "requested" }),
+    "child.opened": lr("children"),
+    "content.completed": lr("parts"),
+    "context.settled": lr("changes", "settled"),
+    "context.started": lr("changes", "running"),
+    "delivery.admitted": lr("deliveries", "admitted"),
+    "delivery.consumed": lr("deliveries", "consumed", { from: "admitted", omit: ["history"] }),
+    "delivery.settled": lr("deliveries", "settled"),
+    "interaction.opened": lr("interactions", "open"),
+    "interaction.settled": lr("interactions", "settled"),
+    "model.requested": lr("runs", "requested"),
+    "model.settled": lr("runs", "settled"),
+    "model.started": lr("runs", "running"),
+    "response.admitted": lr("responses", "admitted", { from: "submitted" }),
+    "response.settled": lr("responses", "settled"),
+    "response.submitted": lr("responses", "submitted"),
+    "task.ended": lr("tasks", "ended"),
+    "task.started": lr("tasks", "running"),
+    "turn.settled": lr("turns", "settled", { rename: { cause: "endedBy" } }),
+    "turn.started": lr("turns", "running", { omit: ["trace"] }),
+  };
+})();
+
+const FOLD_FIELDS = /*#__PURE__*/ new Set([
   "introducedAt",
   "startedAt",
   "closedAt",
@@ -569,15 +571,23 @@ function prune(view: MutableView, keep: FoldOptions["keep"]): void {
     }
   };
   const isSettled = (row: { readonly status?: unknown }) => row.status === "settled";
-  dropWhere("delivery", view.deliveries, isSettled);
-  dropWhere("turn", view.turns, isSettled);
-  dropWhere("run", view.runs, isSettled);
+  for (const family of [
+    "delivery",
+    "turn",
+    "run",
+    "call",
+    "interaction",
+    "response",
+    "change",
+  ] as const) {
+    dropWhere(
+      family,
+      view[tableOf(family)] as Record<string, { readonly status?: unknown }>,
+      isSettled,
+    );
+  }
   dropWhere("part", view.parts, () => true);
-  dropWhere("call", view.calls, isSettled);
   dropWhere("task", view.tasks, (row) => row.status === "ended");
-  dropWhere("interaction", view.interactions, isSettled);
-  dropWhere("response", view.responses, isSettled);
-  dropWhere("change", view.changes, isSettled);
   for (const id in view.children) {
     const row = view.children[id]!;
     const owner =

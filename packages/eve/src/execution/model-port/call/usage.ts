@@ -44,15 +44,8 @@ export function runUsageOf(input: {
   readonly costUsd: number | undefined;
   readonly usage: LanguageModelUsage | undefined;
 }): Usage | undefined {
-  const { usage } = input;
-  if (usage === undefined && input.costUsd === undefined) return undefined;
-  return usageOf({
-    cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens,
-    cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens,
-    costUsd: input.costUsd,
-    inputTokens: usage?.inputTokens,
-    outputTokens: usage?.outputTokens,
-  });
+  const delta = extractTokenUsageDelta(input);
+  return delta === undefined ? undefined : usageOf(delta);
 }
 
 export function extractGatewayCostUsd(

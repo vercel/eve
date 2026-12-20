@@ -7,19 +7,13 @@ import type {
 } from "#shared/runtime-action-types.js";
 import { SKILL_ENTRY_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
-import { readHitlState } from "#harness/hitl/index.js";
-import {
-  findBlockingWorkflowToolRun,
-  removeBlockingWorkflowToolRuns,
-} from "#execution/core/workflow-tool-runs.js";
 import {
   normalizeToolModelOutput,
   toolModelOutputContext,
 } from "#execution/tool-port/tool-model-output.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ContextAccessor } from "#context/key.js";
-import { startsTasks } from "#execution/tasks/tool-entry-point.js";
-import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
+import type { HarnessToolLookup } from "#harness/types.js";
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;
 
@@ -33,25 +27,6 @@ export function assertUniqueCoordinationCallIds(
     }
     seen.add(request.callId);
   }
-}
-
-export function forgetFinishedRuns(
-  session: HarnessSession,
-  results: readonly RuntimeActionResult[],
-  turnId: string,
-): { readonly requestIds: readonly string[]; readonly session: HarnessSession } {
-  let next = session;
-  const requestIds: string[] = [];
-  for (const result of results) {
-    if (result.kind !== "tool-result") continue;
-    const record = findBlockingWorkflowToolRun(next.state, result.callId, turnId);
-    if (record === undefined) continue;
-    for (const [requestId, route] of readHitlState(next.state).relays) {
-      if (route.runId === record.address.runId) requestIds.push(requestId);
-    }
-    next = removeBlockingWorkflowToolRuns(next, turnId, record.callId);
-  }
-  return { requestIds, session: next };
 }
 
 export async function runtimeResultCalls(

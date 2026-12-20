@@ -54,7 +54,7 @@ import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 import { isContextOverflowError } from "#execution/model-port/call/errors.js";
 import type { TokenUsageDelta } from "#execution/model-port/call/usage.js";
-import { modelIdentity } from "#execution/model-port/model-profile.js";
+import { modelIdentity } from "#execution/model-port/prompt-cache.js";
 import { markUsageReported, NO_USAGE } from "#harness/session-usage.js";
 import { addTokenUsage } from "#shared/token-usage-math.js";
 import { usageOf } from "#harness/facts.js";
@@ -88,44 +88,52 @@ export async function historyBeforeCall(
   store: SessionStore,
   input: HistoryBeforeCallInput,
 ): Promise<HarnessModelMessage[] | undefined> {
-  const prompt = validateHarnessModelMessages(input.promptMessages);
-  const config = compactionConfig(store.session().compaction, input.reference, {
+  const {
+    messages,
+    model,
+    overflow,
+    promptMessages,
+    reference,
+    renew,
+    request,
+    requestEnvelopeTokens,
+    snapshot,
+  } = input;
+  const prompt = validateHarnessModelMessages(promptMessages);
+  const config = compactionConfig(store.session().compaction, reference, {
     messages: prompt,
-    requestEnvelopeTokens: input.requestEnvelopeTokens,
+    requestEnvelopeTokens,
   });
-  return await compactUnder(runtime, store, input, prompt, config);
-}
-
-async function compactUnder(
-  runtime: StepRuntime,
-  store: SessionStore,
-  input: HistoryBeforeCallInput,
-  prompt: HarnessModelMessage[],
-  config: CompactionConfig,
-): Promise<HarnessModelMessage[] | undefined> {
-  const previousEnvelope = config.requestEnvelopeTokens;
-  const tokens = getInputTokenCount(prompt, config, input.requestEnvelopeTokens, previousEnvelope);
+  const tokens = getInputTokenCount(
+    prompt,
+    config,
+    requestEnvelopeTokens,
+    config.requestEnvelopeTokens,
+  );
   const { projection } = store.view();
-  const turnId = store.position().turnId;
   const change = lazyChange(runtime, store, {
     changeId: nextChangeId(projection),
     prompt,
     runId: nextRunId(projection),
-    started: { kind: "compaction", trigger: { inputTokens: tokens }, turnId },
+    started: {
+      kind: "compaction",
+      trigger: { inputTokens: tokens },
+      turnId: store.position().turnId,
+    },
   });
   return await decideHistory(runtime, store, {
     change,
     compaction: config,
-    messages: input.messages,
-    overflow: input.overflow === true,
-    turnLiveModel: input.model,
-    turnModel: async () => ({ model: input.model, renew: input.renew }),
-    turnReference: input.reference,
+    messages,
+    overflow: overflow === true,
+    turnLiveModel: model,
+    turnModel: async () => ({ model, renew }),
+    turnReference: reference,
     promptMessages: prompt,
-    request: input.request,
-    requestEnvelopeTokens: input.requestEnvelopeTokens,
+    request,
+    requestEnvelopeTokens,
     size: tokens,
-    ...(input.snapshot !== undefined && { snapshot: input.snapshot }),
+    ...(snapshot !== undefined && { snapshot }),
     telemetryTurnId: activeTurnId(store.position()),
   });
 }
@@ -188,15 +196,26 @@ export async function decideHistory(
     readonly telemetryTurnId?: string;
   },
 ): Promise<HarnessModelMessage[] | undefined> {
-  const { change, compaction } = input;
+  const {
+    betweenTurns,
+    change,
+    compaction,
+    overflow,
+    request: fixedRequest,
+    snapshot: initialSnapshot,
+    telemetryTurnId,
+    turnLiveModel,
+    turnReference,
+  } = input;
+  const { config, ctx } = runtime;
   const before = validateHarnessModelMessages(input.messages);
   const summaryUsage: (TokenUsageDelta | undefined)[] = [];
   let responseModelId: string | undefined;
   let runOpen = false;
   const turnModel = once(input.turnModel);
-  const stack = runtime.config.harness;
+  const stack = config.harness;
   if (!hasStage(stack, "compact")) {
-    if (input.overflow === true) {
+    if (overflow === true) {
       throw new CompactionOverLimitError(
         "The model rejected the request as longer than its context window, and the compaction strategy kept the history as it was.",
       );
@@ -204,23 +223,23 @@ export async function decideHistory(
     return undefined;
   }
   const compactionChoice = once(() =>
-    chooseModel(stack, runtime.ctx, {
-      container: runtime.ctx,
+    chooseModel(stack, ctx, {
+      container: ctx,
       mode: "evaluate",
       where: {
         history: before,
         model: {
           purpose: "compaction",
-          ...(input.turnLiveModel !== undefined && { turnLiveModel: input.turnLiveModel }),
-          turnModel: input.turnReference,
+          ...(turnLiveModel !== undefined && { turnLiveModel }),
+          turnModel: turnReference,
         },
-        signal: runtime.config.abortSignal,
+        signal: config.abortSignal,
       },
     }),
   );
   const cachedPrefixes = new Map<LanguageModel, Promise<RequestPrefix>>();
   const requestOf = (model: LanguageModel): Promise<RequestPrefix> => {
-    if (input.request !== undefined) return Promise.resolve(input.request);
+    if (fixedRequest !== undefined) return Promise.resolve(fixedRequest);
     let cached = cachedPrefixes.get(model);
     if (cached === undefined) {
       cached = requestPrefix(stepSourceOf(runtime, store), model);
@@ -246,10 +265,10 @@ export async function decideHistory(
         defaultChoice,
         model: request.model,
         runId: change.runId,
-        telemetryTurnId: input.telemetryTurnId,
-        ...(input.turnLiveModel !== undefined && { turnLiveModel: input.turnLiveModel }),
+        telemetryTurnId,
+        ...(turnLiveModel !== undefined && { turnLiveModel }),
         turnModel,
-        turnReference: input.turnReference,
+        turnReference,
       });
     executors.set(request.model, executor);
     const { model, modelId, run } = await executor;
@@ -312,12 +331,12 @@ export async function decideHistory(
   const fixedTokens = aroundHistory(input, scale);
   const allowsNative = (choice: Awaited<ReturnType<typeof compactionChoice>>): boolean =>
     choice === undefined ||
-    (choice.reference.id === input.turnReference.id &&
+    (choice.reference.id === turnReference.id &&
       choice.reference.sourceField !== "compaction.model" &&
       (choice.model === undefined || !isDefinedModel(choice.model)));
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
   const identity = once(async () => {
-    if (input.betweenTurns !== true) {
+    if (betweenTurns !== true) {
       return {
         ...(await turnIdentity()),
         isNativeEnabled: async () => allowsNative(await compactionChoice()),
@@ -337,7 +356,7 @@ export async function decideHistory(
     };
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
-    if (input.snapshot !== undefined) return input.snapshot;
+    if (initialSnapshot !== undefined) return initialSnapshot;
     const draft = await stepDraft(stepSourceOf(runtime, store));
     return {
       instructions: partsOf(await draft.system()),
@@ -346,10 +365,10 @@ export async function decideHistory(
   });
   const baseFor = (history: readonly HarnessModelMessage[]) => async () => {
     const { instructions, tools } = await loadSnapshot();
-    return harnessContext(runtime.ctx, {
+    return harnessContext(ctx, {
       history,
       instructions,
-      model: modelSnapshotOf(input.turnReference),
+      model: modelSnapshotOf(turnReference),
       sessionId: store.session().sessionId,
       tools,
       view: store.view().projection.view,
@@ -357,14 +376,14 @@ export async function decideHistory(
   };
   const defaultThreshold = agentSettings(runtime).thresholdPercent;
   const runAt = (run: DecideRun, history: readonly HarnessModelMessage[]): StrategyRun => ({
-    abortSignal: runtime.config.abortSignal ?? new AbortController().signal,
+    abortSignal: config.abortSignal ?? new AbortController().signal,
     base: baseFor(history),
     call: run.call,
     ...(defaultThreshold !== undefined && { defaultThreshold }),
     estimateRatio: scale,
     fixedTokens,
     getSandbox: async (options) => {
-      const access = runtime.ctx.get(SandboxKey);
+      const access = ctx.get(SandboxKey);
       return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;
     },
     identity,

@@ -1,8 +1,8 @@
 import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
+import { coreHost } from "#context/core-host.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { nativeCompactionFor } from "#execution/model-port/model-profile.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import {
   copyCompactionInternals,
@@ -68,7 +68,10 @@ export async function compactionContext(
   }
   const { allowNative, isNativeEnabled, modelId, provider } = await run.identity();
   const base = await run.base();
-  const baseNative = allowNative === false ? undefined : nativeCompactionFor({ modelId, provider });
+  const baseNative =
+    allowNative === false
+      ? undefined
+      : coreHost().nativeCompaction?.nativeFor({ modelId, provider });
   const nativeCompaction =
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative

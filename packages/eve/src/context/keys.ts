@@ -1,5 +1,5 @@
 import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
-import type { TaskOutputObserver } from "#execution/core/background-tasks.js";
+import type { BackgroundTaskOutputObserver as TaskOutputObserver } from "#harness/types.js";
 
 import type {
   ChannelInstrumentationProjection,

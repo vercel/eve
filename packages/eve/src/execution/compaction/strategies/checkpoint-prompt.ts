@@ -1,6 +1,6 @@
-import type { ModelMessage, ToolResultPart } from "ai";
+import type { ModelMessage } from "ai";
 
-import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
+import { readSandboxRefMeta } from "#shared/attachments/media-metadata.js";
 import { utf8ByteLength } from "#shared/bytes.js";
 
 export const COMPACTION_RESUMPTION_MESSAGE = "Continue.";
@@ -138,67 +138,67 @@ function renderCompactionMessageContent(
       ? message.content.trim()
       : capText(message.content, conversationTextLimit);
   }
-
+  const payloadLimit =
+    conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
   return message.content
-    .map((part) => renderCompactionContentPart(part, conversationTextLimit))
-    .filter((summary) => summary.length > 0)
+    .map((part) => {
+      if (part.type === "text") {
+        return conversationTextLimit === undefined
+          ? part.text.trim()
+          : capText(part.text, conversationTextLimit);
+      }
+      if (part.type === "file") return renderAttachedFileStub(part.filename, part.mediaType);
+      if (part.type === "tool-call") {
+        const input = renderPayload(part.input, payloadLimit);
+        return input ? `Called ${part.toolName} with ${input}` : `Called ${part.toolName}`;
+      }
+      if (part.type === "tool-result") {
+        const outType =
+          part.output !== null && typeof part.output === "object" ? part.output.type : undefined;
+        const isError =
+          (part as { readonly isError?: boolean }).isError === true ||
+          outType === "error-text" ||
+          outType === "error-json";
+        const status = isError ? "errored" : "returned";
+        const parts = contentToolOutputParts(part.output);
+        const output =
+          parts === undefined
+            ? capPayload(serializeToolResultOutput(part.output), payloadLimit)
+            : capPayload(
+                parts
+                  .map((p) => {
+                    if (p === null || typeof p !== "object") return renderPayload(p, payloadLimit);
+                    const c = p as {
+                      readonly type?: unknown;
+                      readonly text?: unknown;
+                      readonly mediaType?: unknown;
+                    };
+                    if (c.type === "text" && typeof c.text === "string") return c.text;
+                    if (c.type === "file" || c.type === "media") {
+                      return renderAttachedFileStub(
+                        contentFileName(p),
+                        typeof c.mediaType === "string" ? c.mediaType : "unknown",
+                      );
+                    }
+                    return renderPayload(p, payloadLimit);
+                  })
+                  .filter(Boolean)
+                  .join(" "),
+                payloadLimit,
+              );
+        return output
+          ? `Tool ${part.toolName} ${status} ${output}`
+          : `Tool ${part.toolName} ${status}`;
+      }
+      return "";
+    })
+    .filter(Boolean)
     .join("\n")
     .trim();
 }
 
-type ModelMessageContentPart = Exclude<ModelMessage["content"], string>[number];
-
-function renderCompactionContentPart(
-  part: ModelMessageContentPart,
-  conversationTextLimit?: number,
-): string {
-  const payloadLimit =
-    conversationTextLimit === undefined ? TRANSCRIPT_PAYLOAD_LIMIT : COMPACT_PAYLOAD_LIMIT;
-  switch (part.type) {
-    case "text":
-      return conversationTextLimit === undefined
-        ? part.text.trim()
-        : capText(part.text, conversationTextLimit);
-    case "file":
-      return renderAttachedFileStub(part.filename, part.mediaType);
-    case "tool-call": {
-      const input = renderPayload(part.input, payloadLimit);
-      return input ? `Called ${part.toolName} with ${input}` : `Called ${part.toolName}`;
-    }
-    case "tool-result":
-      return renderTranscriptToolResult(part, payloadLimit);
-    default:
-      return "";
-  }
-}
-
 export const TRANSCRIPT_PAYLOAD_LIMIT = 2_000;
 const COMPACT_PAYLOAD_LIMIT = 280;
-
-function renderTranscriptToolResult(
-  part: ToolResultPart & { readonly isError?: boolean },
-  limit: number,
-): string {
-  const outputType =
-    part.output !== null && typeof part.output === "object" ? part.output.type : undefined;
-  const isError =
-    part.isError === true || outputType === "error-text" || outputType === "error-json";
-  const status = isError ? "errored" : "returned";
-  const output = renderToolResultOutput(part.output, limit);
-  return output ? `Tool ${part.toolName} ${status} ${output}` : `Tool ${part.toolName} ${status}`;
-}
-
-function renderToolResultOutput(value: unknown, limit: number): string {
-  const parts = contentToolOutputParts(value);
-  if (parts === undefined) {
-    return capPayload(serializeToolResultOutput(value), limit);
-  }
-  const rendered = parts
-    .map((part) => renderContentToolOutputPart(part, limit))
-    .filter((entry) => entry.length > 0)
-    .join(" ");
-  return capPayload(rendered, limit);
-}
 
 export function serializeToolResultOutput(output: unknown): string {
   if (output !== null && typeof output === "object") {
@@ -228,10 +228,7 @@ export function stubContentOutputFileParts(output: unknown): unknown {
   let changed = false;
   const value = parts.map((part) => {
     if (part === null || typeof part !== "object") return part;
-    const candidate = part as {
-      readonly type?: unknown;
-      readonly mediaType?: unknown;
-    };
+    const candidate = part as { readonly type?: unknown; readonly mediaType?: unknown };
     if (candidate.type !== "file" && candidate.type !== "media") return part;
     changed = true;
     return {
@@ -245,32 +242,11 @@ export function stubContentOutputFileParts(output: unknown): unknown {
   return changed ? { type: "content", value } : output;
 }
 
-function renderContentToolOutputPart(part: unknown, limit: number): string {
-  if (part === null || typeof part !== "object") return renderPayload(part, limit);
-  const candidate = part as {
-    readonly type?: unknown;
-    readonly text?: unknown;
-    readonly filename?: unknown;
-    readonly mediaType?: unknown;
-  };
-  if (candidate.type === "text" && typeof candidate.text === "string") {
-    return candidate.text;
-  }
-  if (candidate.type === "file" || candidate.type === "media") {
-    return renderAttachedFileStub(
-      contentFileName(part),
-      typeof candidate.mediaType === "string" ? candidate.mediaType : "unknown",
-    );
-  }
-  return renderPayload(part, limit);
-}
-
 function contentFileName(part: object): string | undefined {
   const { data, filename } = part as { readonly data?: unknown; readonly filename?: unknown };
   const tagged = data as { readonly type?: unknown; readonly url?: unknown } | undefined;
-  if (tagged?.type === "url" && isSandboxRefUrl(tagged.url)) {
-    return decodeSandboxRef(tagged.url).path;
-  }
+  const ref = tagged?.type === "url" ? readSandboxRefMeta(tagged.url) : undefined;
+  if (ref !== undefined) return ref.path;
   return typeof filename === "string" ? filename : undefined;
 }
 

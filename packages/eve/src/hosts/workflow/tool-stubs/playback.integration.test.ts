@@ -5,6 +5,7 @@ import { SessionIdKey, SessionKey, TaskOutputObserverKey, ToolStubsKey } from "#
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession } from "#harness/types.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import { previewPrompt } from "#execution/step/prompt.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
@@ -284,7 +285,7 @@ describe("durable tool stub playback", () => {
           context.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
           const prepared = await previewPrompt(
             {
-              config: { harness: stack },
+              config: { backgroundTasks: defaultBackgroundTasksPort, harness: stack },
               ctx: context,
               finalReplyOnly: false,
               session: snapshot,
