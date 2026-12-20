@@ -65,6 +65,7 @@ export {
   type CoreStepInput,
   type CoreStepResult,
 } from "#execution/core/core-step.js";
+export type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 export {
   type ContinuationDriver,
   type ContinuationStartInput,
