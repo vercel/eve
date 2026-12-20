@@ -1,42 +1,36 @@
-// @linux-only: late provider results
-import { APICallError, jsonSchema, type LanguageModel } from "ai";
-import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import { APICallError, jsonSchema } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
 import { ContextContainer } from "#context/container.js";
+import { preserveCancelledTurnMessage } from "#execution/cancelled-turn-message.js";
 import { takeDeferredMessage } from "#harness/hitl/index.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
-import { createTestKernel } from "#testing/kernel.js";
 import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
-
-type StreamPart =
-  Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer Part>
-    ? Part
-    : never;
-
-const usage = {
-  inputTokens: { cacheRead: undefined, cacheWrite: undefined, noCache: 1, total: 1 },
-  outputTokens: { reasoning: undefined, text: 1, total: 1 },
-};
-
-function finish(unified: "stop" | "tool-calls"): StreamPart {
-  return { finishReason: { raw: undefined, unified }, type: "finish", usage };
-}
+import { createTestKernel } from "#testing/kernel.js";
+import { finishChunk, streamChunks } from "#testing/scripted-model.js";
 
 const searchId = "srvtoolu_search";
-const searchResult: StreamPart = {
+const searchResult: LanguageModelV4StreamPart = {
   result: { tools: [] },
   toolCallId: searchId,
   toolName: "tool_search_tool_bm25",
   type: "tool-result",
 };
 
-function deferredHarness(later: (StreamPart[] | Error)[]) {
-  const responses: (StreamPart[] | Error)[] = [
+const reply: LanguageModelV4StreamPart[] = [
+  { id: "text", type: "text-start" },
+  { delta: "Done.", id: "text", type: "text-delta" },
+  { id: "text", type: "text-end" },
+  finishChunk("stop"),
+];
+
+function deferredHarness(later: (LanguageModelV4StreamPart[] | Error)[]) {
+  const responses: (LanguageModelV4StreamPart[] | Error)[] = [
     [
       { input: '{"command":"ls"}', toolCallId: "toolu_bash", toolName: "bash", type: "tool-call" },
       {
@@ -47,7 +41,7 @@ function deferredHarness(later: (StreamPart[] | Error)[]) {
         toolName: "tool_search_tool_bm25",
         type: "tool-call",
       },
-      finish("tool-calls"),
+      finishChunk("tool-calls"),
     ],
     ...later,
   ];
@@ -55,15 +49,9 @@ function deferredHarness(later: (StreamPart[] | Error)[]) {
     doStream: async () => {
       const next = responses.shift() ?? [];
       if (next instanceof Error) throw next;
-      return { stream: convertArrayToReadableStream(next) };
+      return streamChunks(next);
     },
   });
-  const bash = {
-    description: "Run a command",
-    execute: async () => ({ stdout: "" }),
-    inputSchema: jsonSchema({ type: "object" }),
-    name: "bash",
-  };
   const checker = createStreamChecker();
   const written = emptySessionView();
   const violations: unknown[] = [];
@@ -79,8 +67,18 @@ function deferredHarness(later: (StreamPart[] | Error)[]) {
         if ((fact.data as { callId?: string }).callId === searchId) searchFacts.push(fact.type);
       }
     },
-    resolveModel: async (): Promise<LanguageModel> => model,
-    tools: new Map([["bash", bash]]),
+    resolveModel: async () => model,
+    tools: new Map([
+      [
+        "bash",
+        {
+          description: "Run a command",
+          execute: async () => ({ stdout: "" }),
+          inputSchema: jsonSchema({ type: "object" }),
+          name: "bash",
+        },
+      ],
+    ]),
   });
   const session: HarnessSession = {
     compaction: {},
@@ -88,18 +86,21 @@ function deferredHarness(later: (StreamPart[] | Error)[]) {
     history: [],
     sessionId: "deferred-result",
   };
-  const prompts = () => model.doStreamCalls.map(({ prompt }) => prompt);
-  return { prompts, runStep, searchFacts, session, violations };
+  return {
+    prompts: () => model.doStreamCalls.map(({ prompt }) => prompt),
+    runStep,
+    searchFacts,
+    session,
+    violations,
+  };
 }
 
 type Prompt = ReturnType<ReturnType<typeof deferredHarness>["prompts"]>[number];
 
-function partsOf(prompt: Prompt) {
-  return prompt.flatMap(
-    (message): { type: string; toolCallId?: string; providerExecuted?: boolean }[] =>
-      Array.isArray(message.content) ? message.content : [],
+const partsOf = (prompt: Prompt) =>
+  prompt.flatMap((message): { type: string; toolCallId?: string; providerExecuted?: boolean }[] =>
+    Array.isArray(message.content) ? message.content : [],
   );
-}
 
 async function untilStopped(runStep: StepFn, result: StepResult): Promise<StepResult> {
   for (let steps = 0; result.outcome.kind === "continue" && steps < 5; steps += 1) {
@@ -110,7 +111,10 @@ async function untilStopped(runStep: StepFn, result: StepResult): Promise<StepRe
 
 const start = "List the files and find a weather tool.";
 
-async function runLateResult(later: StreamPart[][], options: { readonly steer?: string } = {}) {
+async function runLateResult(
+  later: LanguageModelV4StreamPart[][],
+  options: { readonly steer?: string } = {},
+) {
   const run = deferredHarness(later);
   const first = await run.runStep(run.session, { message: start });
   if (first.outcome.kind !== "continue") throw new TypeError("Expected the turn to continue.");
@@ -128,17 +132,9 @@ async function runLateResult(later: StreamPart[][], options: { readonly steer?: 
   return { requests, searchFacts: run.searchFacts, violations: run.violations };
 }
 
-const reply: StreamPart[] = [
-  { id: "text", type: "text-start" },
-  { delta: "Done.", id: "text", type: "text-delta" },
-  { id: "text", type: "text-end" },
-  finish("stop"),
-];
-
 describe("a provider result that arrives a step late", () => {
   it("settles the call the earlier step introduced", async () => {
     const { searchFacts, violations } = await runLateResult([[searchResult, ...reply]]);
-
     expect(violations).toEqual([]);
     expect(searchFacts).toEqual(["call.requested", "call.started", "call.settled"]);
   });
@@ -154,9 +150,8 @@ describe("a provider result that arrives a step late", () => {
       await run.runStep(answered.session, { message: "Thanks, Bob will use it." }),
     );
 
-    const search = partsOf(run.prompts()[2]!).filter((part) => part.toolCallId === searchId);
     expect(run.prompts()).toHaveLength(3);
-    expect(search).toEqual([
+    expect(partsOf(run.prompts()[2]!).filter((part) => part.toolCallId === searchId)).toEqual([
       expect.objectContaining({ providerExecuted: true, type: "tool-call" }),
       expect.objectContaining({
         output: { type: "json", value: { tools: [] } },
@@ -166,7 +161,7 @@ describe("a provider result that arrives a step late", () => {
   });
 
   it("settles it once when the step's first attempt fails after the result", async () => {
-    const overloaded: StreamPart = {
+    const overloaded: LanguageModelV4StreamPart = {
       error: { message: "Overloaded", type: "overloaded_error" },
       type: "error",
     };
@@ -192,20 +187,17 @@ describe("input while a provider result is still to come", () => {
     const { requests, violations } = await runLateResult([[searchResult, ...reply], reply], {
       steer,
     });
-
     expect(violations).toEqual([]);
     expect(requests.map(({ last }) => last)).toEqual([expect.anything(), localResult, steered]);
   });
 
   it("releases the message after a response without the result", async () => {
     const { requests } = await runLateResult([reply, reply], { steer });
-
     expect(requests.map(({ last }) => last)).toEqual([expect.anything(), localResult, steered]);
   });
 
   it("sends an empty-response retry's note as instructions", async () => {
     const { requests } = await runLateResult([[], [searchResult, ...reply]]);
-
     expect(requests).toHaveLength(3);
     expect(requests[2]).toEqual({
       last: localResult,
