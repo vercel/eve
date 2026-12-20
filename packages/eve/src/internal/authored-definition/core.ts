@@ -1,4 +1,5 @@
 import { validateScheduleTimezone } from "#shared/schedule-timezone.js";
+import { isHarness, type HarnessMount } from "#shared/harness-definition.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import { normalizeAgentApproval } from "#internal/authored-definition/approval.js";
 import type {
@@ -300,16 +301,34 @@ function normalizeAgentWorkflowWorldDefinition(
   return packageName;
 }
 
+function normalizeHarnessMount(value: unknown, message: string): HarnessMount {
+  if (value === false || isHarness(value)) return value;
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const keys = Object.keys(value);
+    const replace = (value as { readonly replace?: unknown }).replace;
+    if (keys.length === 1 && keys[0] === "replace" && isHarness(replace)) {
+      return { replace };
+    }
+  }
+  throw new Error(
+    `${message} "experimental.harness" must be a harness created with defineHarness(), { replace: harness }, or false.`,
+  );
+}
+
 function normalizeAgentExperimentalDefinition(
   value: unknown,
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["eagerToolExecution", "workflow"], message);
+  expectOnlyKnownKeys(record, ["eagerToolExecution", "harness", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
 
   if (record.eagerToolExecution !== undefined) {
     normalizedDefinition.eagerToolExecution = expectBoolean(record.eagerToolExecution, message);
+  }
+
+  if (record.harness !== undefined) {
+    normalizedDefinition.harness = normalizeHarnessMount(record.harness, message);
   }
 
   if (record.workflow !== undefined) {

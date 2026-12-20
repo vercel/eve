@@ -6,6 +6,7 @@ import type { JsonObject, JsonValue } from "#shared/json.js";
 const DEFAULT_TOOL_NAME = "structured_reply";
 const DEFAULT_MAX_RETRIES = 2;
 
+/** Options for {@link createStructuredOutputHarness}. */
 export interface StructuredOutputHarnessOptions {
   readonly maxRetries?: number;
   readonly toolName?: string;
@@ -73,10 +74,12 @@ function structuredOutputNext(
   };
 }
 
+/** Default structured-output harness included in {@link defaultCoreHarness}. */
 export const defaultStructuredOutputHarness: Harness = /*#__PURE__*/ defineHarness({
   next: structuredOutputNext(REPLY_TOOL_NAME, DEFAULT_MAX_RETRIES, true),
 });
 
+/** Creates a harness that enforces final structured output delivery via a dedicated tool. */
 export function createStructuredOutputHarness(
   schema: JsonObject,
   options?: StructuredOutputHarnessOptions,

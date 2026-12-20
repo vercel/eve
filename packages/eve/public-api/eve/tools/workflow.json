@@ -1,1 +1,7 @@
-["WorkflowExecuteTool", "WorkflowTool", "WorkflowToolInput", "WorkflowToolOptions", "workflow"]
+[
+  "WorkflowExecuteTool",
+  "WorkflowTool",
+  "WorkflowToolInput",
+  "WorkflowToolOptions",
+  "workflow"
+]

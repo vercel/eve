@@ -34,6 +34,7 @@ type ContentPart = Exclude<ModelMessage["content"], string>[number];
 
 export type CompactionStage = "summary-only" | "tail" | "text-tail";
 
+/** Where a text compaction summary checkpoint is placed in compacted history. */
 export type CheckpointPlacement = "top" | "bottom";
 
 export interface CompactionBudget {

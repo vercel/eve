@@ -7,7 +7,9 @@ import {
   type HarnessObserverContext,
 } from "#shared/harness-definition.js";
 
+/** Options for {@link createMaxStepsHarness}. */
 export interface MaxStepsHarnessOptions {
+  /** Policy when the per-turn step limit is reached. Defaults to `"fail"`. */
   readonly onExceed?: "cancel" | "fail" | "wrapUp";
 }
 
@@ -25,6 +27,7 @@ const maxStepsState = /*#__PURE__*/ defineState<StepCounterState | undefined>(
   () => undefined,
 );
 
+/** Creates a harness layer enforcing a per-turn step limit. */
 export function createMaxStepsHarness(
   limit: number | ((ctx: HarnessObserverContext) => number),
   options: MaxStepsHarnessOptions = {},
@@ -95,6 +98,7 @@ export function createMaxStepsHarness(
   });
 }
 
+/** Default core max-steps harness enforcing a 50-step per-turn limit. */
 export const defaultMaxStepsHarness: Harness = /*#__PURE__*/ createMaxStepsHarness(50);
 
 export function enforceDurableContinuationStepLimit(

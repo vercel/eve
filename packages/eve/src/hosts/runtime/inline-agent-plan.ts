@@ -356,11 +356,16 @@ function lowerInlineNode(
   }
   const hasConnections = staticConnections.length > 0 || dynamicConnectionLayers.length > 0;
 
+  if (def.harness !== undefined && def.experimental?.harness !== undefined) {
+    throw new Error(
+      `defineAgent(${JSON.stringify(name)}): cannot set both "harness" and "experimental.harness".`,
+    );
+  }
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
     definedFields<AgentPlan>({
       agentApproval: effectiveApproval,
       connections: { dynamic: dynamicConnectionLayers, hasAny: hasConnections },
-      harness: def.harness,
+      harness: def.harness ?? def.experimental?.harness,
       hooks: (def.hooks ?? []).map((hook, i) => {
         assertHookForm(hook, `defineAgent().hooks[${i}]`);
         const resolved: ResolvedHookDefinition = {

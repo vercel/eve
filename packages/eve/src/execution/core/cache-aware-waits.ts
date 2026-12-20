@@ -42,11 +42,13 @@ export function promptCacheAnnouncement(
   };
 }
 
+/** Options for {@link createPromptCacheHarness}. */
 export interface PromptCacheHarnessOptions {
   readonly experimentalCacheAwareWaitsOnly?: boolean;
   readonly shapePromptCache?: boolean;
 }
 
+/** Creates a prompt-caching harness that sets `promptCache` intent and optionally announces wait budgets. */
 export function createPromptCacheHarness(options: PromptCacheHarnessOptions = {}): Harness {
   const experimentalOnly = options.experimentalCacheAwareWaitsOnly === true;
   const shapePromptCache = options.shapePromptCache ?? true;
@@ -67,6 +69,7 @@ export function createPromptCacheHarness(options: PromptCacheHarnessOptions = {}
   });
 }
 
+/** Default prompt-cache harness included in {@link defaultCoreHarness}. */
 export const defaultPromptCacheHarness: Harness = /*#__PURE__*/ createPromptCacheHarness({
   experimentalCacheAwareWaitsOnly: true,
   shapePromptCache: true,
