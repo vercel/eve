@@ -25,6 +25,8 @@ import type {
 } from "#channel/types.js";
 import { isUploadsDisabled } from "#channel/upload-policy.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { deserializeValidatedCoreEntries, serializeCoreEntries } from "#context/serialize.js";
 import {
   AuthKey,
   ContinuationHookTokensKey,
@@ -168,11 +170,18 @@ function turnIdOfCommitted(event: SessionEvent | CommittedLine): string | undefi
   return turnId;
 }
 
+const ADAPTER_SKIP_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+  BUNDLE_CONTEXT_KEY_NAME,
+  "eve.channel",
+]);
+
 export function buildChannelAdapterCtx(input: {
   readonly adapter: ChannelAdapter;
   readonly auth: SessionAuthContext | null;
   readonly continuationToken?: string;
   readonly initiator?: SessionAuthContext | null;
+  readonly persistedContext?: Readonly<Record<string, unknown>>;
   readonly position?: ChannelAdapterContext["position"];
   readonly scope?: ChannelAdapterContext["scope"];
   readonly sessionId: string;
@@ -183,6 +192,9 @@ export function buildChannelAdapterCtx(input: {
   readonly waitUntil?: (task: Promise<unknown>) => void;
 }): { readonly container: ContextContainer; readonly ctx: ChannelAdapterContext } {
   const container = new ContextContainer();
+  if (input.persistedContext !== undefined) {
+    deserializeValidatedCoreEntries(input.persistedContext, container, ADAPTER_SKIP_CONTEXT_KEYS);
+  }
   container.set(SessionIdKey, input.sessionId);
   if (input.continuationToken !== undefined) {
     container.set(ContinuationTokenKey, input.continuationToken);
@@ -306,6 +318,7 @@ export async function prepareAdapterDelivery(input: {
   readonly continuationToken?: string;
   readonly existingBinding?: ChannelBindingRecord;
   readonly payload: DeliverPayload;
+  readonly persistedContext?: Readonly<Record<string, unknown>>;
   readonly principalPolicy?: PrincipalPolicy;
   readonly sessionId: string;
   readonly waitUntil?: (task: Promise<unknown>) => void;
@@ -317,6 +330,7 @@ export async function prepareAdapterDelivery(input: {
       : undefined;
   const merged = diffChannelStatePatch(undefined, pState, input.baseStatePatch);
   let adapterCtxPair: ReturnType<typeof buildChannelAdapterCtx> | undefined;
+  let contextPatch: Record<string, unknown> | undefined;
   let patch = merged;
   let stepInput;
   if (adapter && (adapter.deliver || adapter.fetchFile)) {
@@ -345,16 +359,29 @@ export async function prepareAdapterDelivery(input: {
       adapter,
       auth: effectiveAuth,
       continuationToken: input.continuationToken ?? prev?.continuationToken,
+      ...(input.persistedContext !== undefined && { persistedContext: input.persistedContext }),
       sessionId: input.sessionId,
       state,
       steeredBy,
       waitUntil: input.waitUntil,
     });
+    const beforeCtx = serializeCoreEntries(adapterCtxPair.container, ADAPTER_SKIP_CONTEXT_KEYS);
     stepInput = await contextStorage.run(adapterCtxPair.container, () =>
       adapter.deliver
         ? adapter.deliver(deliverPayload, adapterCtxPair!.ctx)
         : defaultDeliverResult(deliverPayload),
     );
+    const afterCtx = serializeCoreEntries(adapterCtxPair.container, ADAPTER_SKIP_CONTEXT_KEYS);
+    const delta: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(afterCtx)) {
+      if (JSON.stringify(beforeCtx[key]) !== JSON.stringify(value)) {
+        delta[key] = value;
+      }
+    }
+    for (const key of Object.keys(beforeCtx)) {
+      if (!(key in afterCtx)) delta[key] = undefined;
+    }
+    if (Object.keys(delta).length > 0) contextPatch = delta;
     if (stepInput) {
       patch = diffChannelStatePatch(before, adapterCtxPair.ctx.state, merged);
       if (adapter.fetchFile !== undefined && stepInput.message !== undefined) {
@@ -384,6 +411,7 @@ export async function prepareAdapterDelivery(input: {
   return {
     adapterCtxPair,
     channelMeta,
+    ...(contextPatch !== undefined && { contextPatch }),
     continuationAliases: adapterCtxPair?.container.get(ContinuationHookTokensKey),
     stepInput,
   };

@@ -513,6 +513,24 @@ export function createStorageStrategy(
         async info() {
           return agentIdentity(init.agent);
         },
+        async patchSerializedContext(sessionId, patch) {
+          await casSessionRecord<void>(storage, sessionId, (rec) => {
+            if (!rec) return { kind: "done", result: undefined };
+            const nextCtx: Record<string, unknown> = { ...rec.userState };
+            for (const [key, value] of Object.entries(patch)) {
+              if (value === undefined) delete nextCtx[key];
+              else nextCtx[key] = value;
+            }
+            return {
+              kind: "write",
+              record: {
+                ...rec,
+                userState: Object.keys(nextCtx).length > 0 ? nextCtx : undefined,
+              },
+              result: undefined,
+            };
+          });
+        },
         async prewarm(sessionId) {
           await cache.runtimeFor(sessionId);
           return { sessionId };

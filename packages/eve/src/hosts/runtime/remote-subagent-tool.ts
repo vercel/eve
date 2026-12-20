@@ -105,7 +105,7 @@ export function createRemoteSubagentResumableTool(options: {
   readonly dynamic?: boolean;
   readonly name: string;
   readonly nodeId: string;
-  readonly subagentRegistry: RuntimeSubagentRegistry;
+  readonly subagentRegistry: Pick<RuntimeSubagentRegistry, "subagentsByNodeId">;
 }) {
   const { deferred, description, name, nodeId, subagentRegistry } = options;
   return defineResumableTool<

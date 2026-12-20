@@ -27,7 +27,13 @@ import type {
 } from "#compiler/types.js";
 import type { StepLifecyclePort } from "#context/core-host.js";
 import { activeAlsContext } from "#context/container.js";
+import type { Runtime } from "#channel/types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import { SessionCallbackKey, ToolChannelKey } from "#context/keys.js";
+import { channelOf } from "#definitions/frame.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
 import {
   defineChannel,
@@ -53,13 +59,13 @@ import {
   type CoreAgentInput,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
-import { liveRegistrationFields } from "#execution/core/tool-registration.js";
+import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
 import {
   dynamicInstructionsLayer,
   type StaticInstructionEntry,
 } from "#execution/instructions/layer.js";
 import { skillLayer } from "#execution/skills/layer.js";
-import { subagentLayerFor } from "#execution/subagents/layer.js";
+import { readDynamicSubagentSelections, subagentLayerFor } from "#execution/subagents/layer.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import {
   createSubscriptionsHarness,
@@ -90,7 +96,7 @@ import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
 import type { NamedSkillDefinition, SkillPackageDefinition } from "#shared/skill-definition.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
-import type { ToolDefinition } from "#tools/definition.js";
+import { isDisabledToolSentinel, type ToolDefinition } from "#tools/definition.js";
 import {
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
@@ -103,8 +109,15 @@ import {
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
 
+import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
+import { isToolSchema } from "#tools/schema.js";
+import { agent as defaultAgentTool } from "#tools/framework/agent-entry.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+import { readAgentToolModels } from "#tools/agent-models.js";
+import { createRemoteSubagentResumableTool } from "./remote-subagent-tool.js";
 import {
   compiledSubagentTaskToolsHarness,
+  createCompiledSubagentResumableTool,
   createSelfAgentResumableTool,
 } from "./compiled-task-subagents.js";
 import { markCompiledTaskSubagentAgent } from "./internal.js";
@@ -597,16 +610,19 @@ function lowerServerWorkflowTool(
   const toModelOutput = Reflect.get(entry, "toModelOutput") as
     | ToolDefinition["toModelOutput"]
     | undefined;
+  const resolvedInputSchema =
+    ep === "serve" && isToolSchema(inputSchema) ? withTaskIdSchema(inputSchema) : inputSchema;
   return {
     ...(approval !== undefined && { approval }),
     ...(deferred === true && { deferred: true }),
     description: typeof description === "string" ? description : `Workflow tool ${toolName}.`,
-    inputSchema,
+    inputSchema: resolvedInputSchema,
     ...(label !== undefined && { label }),
     ...(outputSchema !== undefined && { outputSchema }),
     ...(toModelOutput !== undefined && { toModelOutput }),
     ...liveRegistrationFields({
       build: withStackResumableContinuation,
+      ...(ep !== "execute" && { detaches: true }),
       kind: "durable",
       onSteer: ep === "execute" ? "cancel" : "keep",
       spec: createLocalWorkflowToolSpec(
@@ -623,11 +639,15 @@ function createServerLoweringHooks(
   resolveModelOverride?: CoreAgentInput["resolveModel"],
   loweringOptions?: {
     readonly compiledTaskSubagents?: boolean;
+    readonly createChannelRuntime?: () => Runtime;
     readonly selfTargets?: Map<string, CoreAgentInput>;
+    readonly sessionAgent?: () => SessionAgent;
   },
 ): LowerAgentNodeHooks {
   const compiledTaskSubagents = loweringOptions?.compiledTaskSubagents === true;
+  const createChannelRuntime = loweringOptions?.createChannelRuntime;
   const selfTargets = loweringOptions?.selfTargets;
+  const sessionAgent = loweringOptions?.sessionAgent;
   return {
     prepareNode({
       def: rawDef,
@@ -655,10 +675,20 @@ function createServerLoweringHooks(
               () => resolvedStaticSkills,
             );
 
-      const rawTools: Record<string, unknown> =
-        sandboxInfo && def.defaultTools !== false
-          ? { ...DEFAULT_SANDBOX_TOOLS, ...def.tools }
-          : { ...def.tools };
+      const isRootNode =
+        resolvedNodeId === ROOT_RUNTIME_AGENT_NODE_ID || resolvedNodeId.startsWith("inline:");
+      const rawTools: Record<string, unknown> = {
+        ...(sandboxInfo && def.defaultTools !== false ? DEFAULT_SANDBOX_TOOLS : {}),
+        ...(compiledTaskSubagents &&
+          isRootNode &&
+          def.defaultTools !== false &&
+          def.tool !== false &&
+          !(def.tools !== undefined && AGENT_TOOL_NAME in def.tools) && {
+            [AGENT_TOOL_NAME]: defaultAgentTool(),
+          }),
+        ...def.tools,
+      };
+      const disabledToolNames: string[] = [...(def.disabledTools ?? [])];
       const staticTools: Record<string, ToolDefinition<any, any>> = {};
       const dynamicTools: HarnessLayer[] = [];
       const webSearchEntries: [string, ToolEntry["definition"]][] = [];
@@ -667,6 +697,10 @@ function createServerLoweringHooks(
 
       for (const [toolName, entry] of Object.entries(rawTools)) {
         if (entry === undefined) continue;
+        if (isDisabledToolSentinel(entry)) {
+          disabledToolNames.push(toolName);
+          continue;
+        }
         if (isDynamicSentinel(entry)) {
           dynamicTools.push(
             toolLayerFor({
@@ -697,7 +731,11 @@ function createServerLoweringHooks(
           ]);
         } else {
           const handling = readToolBehavior(entry)?.handling;
-          if (handling?.kind === "dispatch" && handling.action === "self-agent") {
+          const agentToolModels = readAgentToolModels(entry);
+          if (
+            (handling?.kind === "dispatch" && handling.action === "self-agent") ||
+            agentToolModels !== undefined
+          ) {
             if (compiledTaskSubagents) {
               const rawRec = entry as {
                 readonly deferred?: boolean;
@@ -709,23 +747,64 @@ function createServerLoweringHooks(
                   : `Delegate a task to "${toolName}".`;
               hasSelfAgentTool = true;
               staticTools[toolName] = createSelfAgentResumableTool({
+                ...(agentToolModels !== undefined && { agentToolModels }),
                 ...(rawRec.deferred === true && { deferred: true }),
                 description,
                 name: toolName,
-                resolveTarget: () => {
+                resolveTarget: (modelOverride) => {
                   const target = selfTargets?.get(resolvedNodeId);
                   if (target === undefined) {
                     throw new Error(
                       `Self-agent target for "${resolvedNodeId}" is not initialized.`,
                     );
                   }
-                  const subDef: CoreSubagentDefinition = { ...target, description };
+                  const aiOverrideModel =
+                    modelOverride?.rawModel !== undefined &&
+                    isRuntimeLanguageModel(modelOverride.rawModel)
+                      ? toAiSdkLanguageModel(modelOverride.rawModel)
+                      : undefined;
+                  const overrideLayer: HarnessLayer | undefined =
+                    modelOverride !== undefined && aiOverrideModel !== undefined
+                      ? {
+                          id: `eve.agent-model-override:${modelOverride.key}`,
+                          label: `agent model override (${modelOverride.key})`,
+                          resolveModel: () => ({
+                            model: aiOverrideModel,
+                            reference: {
+                              id:
+                                typeof aiOverrideModel === "string"
+                                  ? aiOverrideModel
+                                  : aiOverrideModel.modelId || modelOverride.key,
+                            },
+                          }),
+                        }
+                      : modelOverride?.layer;
+                  const modelPatch: Partial<CoreSubagentDefinition> =
+                    modelOverride === undefined
+                      ? {}
+                      : overrideLayer !== undefined
+                        ? {
+                            id: `${target.id ?? toolName}:${modelOverride.key}`,
+                            preLayers: [overrideLayer, ...(target.preLayers ?? [])],
+                            ...(aiOverrideModel !== undefined && {
+                              model: aiOverrideModel,
+                            }),
+                          }
+                        : {
+                            id: `${target.id ?? toolName}:${modelOverride.key}`,
+                            model: modelOverride.key,
+                          };
+                  const baseSubDef: CoreSubagentDefinition = {
+                    ...target,
+                    ...modelPatch,
+                    description,
+                  };
                   return nodeStepLifecycle !== undefined
                     ? (bindCoreAgentStepLifecycle(
-                        subDef,
+                        baseSubDef,
                         nodeStepLifecycle,
                       ) as CoreSubagentDefinition)
-                    : subDef;
+                    : baseSubDef;
                 },
               });
             }
@@ -797,9 +876,31 @@ function createServerLoweringHooks(
 
       const localSubagents: Record<string, AgentDefinition> = {};
       const dynamicSubagents: HarnessLayer[] = [];
-      for (const [subName, subEntry] of Object.entries(def.subagents ?? {})) {
+      const inlineRemoteNodes = new Map<
+        string,
+        import("#compiler/resolve/graph-types.js").RuntimeRegisteredSubagent
+      >();
+      const dynamicSubagentInfo = new Map<string, { readonly nodeId: string }>();
+      for (const [subName, subEntry] of Object.entries(
+        def.tool === false ? {} : (def.subagents ?? {}),
+      )) {
         const childNodeId = configSubagentNodeId(resolvedNodeId, subName);
         if (isDynamicSentinel(subEntry)) {
+          dynamicSubagentInfo.set(subName, { nodeId: childNodeId });
+          inlineRemoteNodes.set(childNodeId, {
+            definition: {
+              description: `Dynamic agent ${subName}.`,
+              exportName: "default",
+              kind: "remote",
+              logicalPath: `${childNodeId}.ts`,
+              name: subName,
+              nodeId: childNodeId,
+              path: "/api/eve",
+              sourceId: `inline:${name}:subagent:${subName}`,
+              sourceKind: "module",
+              url: "",
+            },
+          });
           dynamicSubagents.push(
             subagentLayerFor(
               {
@@ -821,7 +922,7 @@ function createServerLoweringHooks(
         } else if (isRemoteAgentDefinition(subEntry)) {
           if (def.tool !== false && subEntry.tool !== false) {
             const source = `subagent:${childNodeId}`;
-            const prepared = createPreparedRuntimeSubagentTool({
+            const remoteNode: import("#compiler/types.js").ResolvedRuntimeRemoteAgentNode = {
               ...(subEntry.auth !== undefined && { auth: subEntry.auth }),
               description: subEntry.description ?? `Remote agent ${subName}.`,
               exportName: "default",
@@ -839,28 +940,106 @@ function createServerLoweringHooks(
               sourceKind: "module",
               ...(subEntry.tool !== undefined && { tool: subEntry.tool }),
               url: typeof subEntry.url === "string" ? subEntry.url : "",
-            });
-            const definition = createPreparedWorkflowToolHarnessDefinition(prepared);
-            const staticEntries = new Map<string, ToolEntry>([
-              [definition.name, { definition, source }],
-            ]);
-            dynamicSubagents.push({
-              id: source,
-              label: `${childNodeId}.ts`,
-              resolveTools: async (_run, below) => {
-                const lower = await below();
-                const entries = new Map(lower.entries);
-                if (!entries.has(definition.name)) {
-                  entries.set(definition.name, { definition, source });
-                }
-                return { ...lower, catalog: undefined, entries };
-              },
-              staticTools: staticEntries,
-            });
+            };
+            inlineRemoteNodes.set(childNodeId, { definition: remoteNode });
+            if (compiledTaskSubagents) {
+              staticTools[subName] = createRemoteSubagentResumableTool({
+                deferred: subEntry.tool === "deferred",
+                description: remoteNode.description,
+                name: subName,
+                nodeId: childNodeId,
+                subagentRegistry: { subagentsByNodeId: inlineRemoteNodes },
+              });
+            } else {
+              const prepared = createPreparedRuntimeSubagentTool(remoteNode);
+              const definition = createPreparedWorkflowToolHarnessDefinition(prepared);
+              const staticEntries = new Map<string, ToolEntry>([
+                [definition.name, { definition, source }],
+              ]);
+              dynamicSubagents.push({
+                id: source,
+                label: `${childNodeId}.ts`,
+                resolveTools: async (_run, below) => {
+                  const lower = await below();
+                  const entries = new Map(lower.entries);
+                  if (!entries.has(definition.name)) {
+                    entries.set(definition.name, { definition, source });
+                  }
+                  return { ...lower, catalog: undefined, entries };
+                },
+                staticTools: staticEntries,
+              });
+            }
           }
         } else {
           localSubagents[subName] = subEntry;
         }
+      }
+      if (compiledTaskSubagents && dynamicSubagentInfo.size > 0) {
+        dynamicSubagents.push({
+          id: `inline:${name}:dynamic-subagents`,
+          label: "compiled dynamic subagents",
+          resolveTools: async (run, below) => {
+            const lower = await below();
+            const entries = new Map(lower.entries);
+            const selections = readDynamicSubagentSelections(run.container);
+            let changed = false;
+            for (const [subName, info] of dynamicSubagentInfo) {
+              const entry = entries.get(subName);
+              if (!entry) continue;
+              const selection = selections[info.nodeId];
+              const isRemote = selection?.kind === "remote";
+              const tool = isRemote
+                ? createRemoteSubagentResumableTool({
+                    deferred: entry.definition.deferred,
+                    description: entry.definition.description,
+                    dynamic: true,
+                    name: subName,
+                    nodeId: info.nodeId,
+                    subagentRegistry: { subagentsByNodeId: inlineRemoteNodes },
+                  })
+                : selection?.kind === "subagent"
+                  ? (() => {
+                      const cfg = selection.agentConfig;
+                      const dynamicAgentDef = {
+                        description: cfg.description,
+                        model: cfg.model?.id ?? def.model,
+                        ...(cfg.model?.contextWindowTokens !== undefined && {
+                          modelContextWindowTokens: cfg.model.contextWindowTokens,
+                        }),
+                        ...(cfg.reasoning !== undefined && { reasoning: cfg.reasoning }),
+                      } as AgentDefinition;
+                      const dynamicChildDef = toServerCoreAgentInput(
+                        dynamicAgentDef,
+                        subName,
+                        lifecycle,
+                        info.nodeId,
+                        { compiledTaskSubagents: true, resolveModel: resolveModelOverride },
+                      ) as CoreSubagentDefinition;
+                      return createCompiledSubagentResumableTool({
+                        deferred: entry.definition.deferred,
+                        delegation: { targets: { [subName]: dynamicChildDef } },
+                        description: entry.definition.description,
+                        dynamicAgentConfig:
+                          selection?.kind === "subagent" ? selection.agentConfig : undefined,
+                        target: subName,
+                      });
+                    })()
+                  : undefined;
+              if (!tool) continue;
+              const { behavior: _b, workflowId: _w, ...rest } = entry.definition;
+              entries.set(subName, {
+                ...entry,
+                definition: {
+                  ...rest,
+                  ...liveRegistrationFields(registrationOf(tool)),
+                },
+              });
+              changed = true;
+            }
+            return changed ? { ...lower, entries } : lower;
+          },
+        });
       }
 
       const hookLayers = hookListOf(def.hooks).map(([slug, hook]) => {
@@ -915,7 +1094,40 @@ function createServerLoweringHooks(
             )
           : undefined;
 
-      nodeStepLifecycle = stepLifecycle;
+      const wrappedStepLifecycle: StepLifecyclePort | undefined =
+        sessionAgent !== undefined || createChannelRuntime !== undefined
+          ? {
+              ...(stepLifecycle ?? lifecycle?.port),
+              openStep: async (stepArgs) => {
+                if (sessionAgent !== undefined) {
+                  stepArgs.ctx.setVirtualContext(SessionAgentKey, sessionAgent());
+                }
+                if (
+                  createChannelRuntime !== undefined &&
+                  sessionAgent !== undefined &&
+                  stepArgs.ctx.get(ToolChannelKey) === undefined
+                ) {
+                  stepArgs.ctx.setVirtualContext(ToolChannelKey, {
+                    channel: channelOf(stepArgs.ctx),
+                    to: createToolChannelTo({
+                      createRuntime: createChannelRuntime,
+                      delegated:
+                        !isRootNode ||
+                        stepArgs.ctx.get(SessionCallbackKey) !== undefined ||
+                        channelOf(stepArgs.ctx)?.kind === "subagent",
+                      loadAgent: sessionAgent,
+                    }),
+                  });
+                }
+                const baseLifecycle = stepLifecycle ?? lifecycle?.port;
+                return baseLifecycle?.openStep !== undefined
+                  ? await baseLifecycle.openStep(stepArgs)
+                  : { session: stepArgs.session };
+              },
+            }
+          : stepLifecycle;
+
+      nodeStepLifecycle = wrappedStepLifecycle;
       const staticToolsLayer: HarnessLayer | undefined =
         compiledTaskSubagents && Object.keys(staticTools).length > 0
           ? {
@@ -936,7 +1148,7 @@ function createServerLoweringHooks(
         capabilityHarnesses: [createSubscriptionsHarness({ access: readSubscriptions })],
         channels: resolvedChannels.length > 0 ? resolvedChannels : undefined,
         connectionsLayer: hasConnections ? connectionsLayer : undefined,
-        disabledTools: def.disabledTools,
+        disabledTools: disabledToolNames.length > 0 ? disabledToolNames : undefined,
         dynamicConnections,
         dynamicInstructions,
         dynamicSkills: skillsInfo.dynamic,
@@ -967,7 +1179,7 @@ function createServerLoweringHooks(
         staticSkills: skillsInfo.static,
         staticTools,
         ...(staticToolsLayer !== undefined && { staticToolsLayer }),
-        stepLifecycle,
+        stepLifecycle: wrappedStepLifecycle,
         subagents: Object.keys(localSubagents).length > 0 ? localSubagents : undefined,
         syncStaticSkillsToSandbox: skillsInfo.syncStaticToSandbox,
         workspaceSpec: def.workspaceSpec,
@@ -995,7 +1207,9 @@ export const toServerCoreAgentInput = (
   nodeId?: string,
   options?: {
     readonly compiledTaskSubagents?: boolean;
+    readonly createChannelRuntime?: () => Runtime;
     readonly resolveModel?: CoreAgentInput["resolveModel"];
+    readonly sessionAgent?: () => SessionAgent;
   },
 ): CoreAgentInput => {
   if (!isDefinedAgent(agent) && typeof (agent as { model?: unknown })?.model === "undefined") {
@@ -1007,7 +1221,11 @@ export const toServerCoreAgentInput = (
   const selfTargets = new Map<string, CoreAgentInput>();
   const baseHooks = createServerLoweringHooks(lifecycle, options?.resolveModel, {
     compiledTaskSubagents: options?.compiledTaskSubagents === true,
+    ...(options?.createChannelRuntime !== undefined && {
+      createChannelRuntime: options.createChannelRuntime,
+    }),
     selfTargets,
+    ...(options?.sessionAgent !== undefined && { sessionAgent: options.sessionAgent }),
   });
   const hooks: LowerAgentNodeHooks =
     options?.compiledTaskSubagents === true

@@ -139,6 +139,7 @@ export interface RuntimeBackend {
         | "ownerId"
         | "pendingInputs"
         | "sessionId"
+        | "userState"
       >
     | undefined
   >;
@@ -156,6 +157,10 @@ export interface RuntimeBackend {
   ): void;
   whenIdle?(): Promise<void>;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
+  patchSerializedContext?(
+    sessionId: string,
+    patch: Readonly<Record<string, unknown>>,
+  ): Promise<void>;
   prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;
   readStream?(
     sessionId: string,

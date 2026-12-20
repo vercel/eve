@@ -1,7 +1,13 @@
 import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
 import { agentPlanOf } from "#compiler/stack/compiled-agent.js";
 import { staticToolsLayerFor } from "#compiler/stack/tools.js";
+import type { Runtime } from "#channel/types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import { SessionCallbackKey, ToolChannelKey } from "#context/keys.js";
+import { channelOf } from "#definitions/frame.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import {
   bindCoreAgentStepLifecycle,
@@ -36,7 +42,9 @@ import {
 
 export interface CompiledBundleCoreAgentOptions {
   readonly compiledTaskSubagents?: boolean;
+  readonly createChannelRuntime?: () => Runtime;
   readonly resolveModel?: KernelConfig["resolveModel"];
+  readonly sessionAgent?: () => SessionAgent;
 }
 
 async function lowerBundleNode(
@@ -169,7 +177,7 @@ async function lowerBundleNode(
           : undefined,
       },
     },
-    subagentEntries.length > 0 || (options.compiledTaskSubagents === true && hasSelfAgentTool)
+    options.compiledTaskSubagents !== true && subagentEntries.length > 0
       ? { skipTaskTools: true }
       : undefined,
   );
@@ -270,6 +278,42 @@ async function lowerBundleNode(
         : undefined,
   });
 
+  const wrappedStepLifecycle =
+    options.sessionAgent !== undefined || options.createChannelRuntime !== undefined
+      ? {
+          ...stepLifecycle,
+          openStep: async (
+            stepArgs: Parameters<NonNullable<NonNullable<typeof stepLifecycle>["openStep"]>>[0],
+          ) => {
+            if (options.sessionAgent !== undefined) {
+              stepArgs.ctx.setVirtualContext(SessionAgentKey, options.sessionAgent());
+            }
+            if (
+              options.createChannelRuntime !== undefined &&
+              options.sessionAgent !== undefined &&
+              stepArgs.ctx.get(ToolChannelKey) === undefined
+            ) {
+              const createRuntime = options.createChannelRuntime;
+              const loadAgent = options.sessionAgent;
+              stepArgs.ctx.setVirtualContext(ToolChannelKey, {
+                channel: channelOf(stepArgs.ctx),
+                to: createToolChannelTo({
+                  createRuntime,
+                  delegated:
+                    resolvedNodeId !== ROOT_RUNTIME_AGENT_NODE_ID ||
+                    stepArgs.ctx.get(SessionCallbackKey) !== undefined ||
+                    channelOf(stepArgs.ctx)?.kind === "subagent",
+                  loadAgent,
+                }),
+              });
+            }
+            return stepLifecycle?.openStep !== undefined
+              ? await stepLifecycle.openStep(stepArgs)
+              : { session: stepArgs.session };
+          },
+        }
+      : stepLifecycle;
+
   const bound = bindCoreAgentStepLifecycle(
     description === undefined
       ? coreInput
@@ -278,7 +322,7 @@ async function lowerBundleNode(
           ...(deferred === true && { deferred: true }),
           description,
         } as CoreSubagentDefinition),
-    stepLifecycle,
+    wrappedStepLifecycle,
   );
   selfBound = bound;
   if (options.compiledTaskSubagents === true) markCompiledTaskSubagentAgent(bound);

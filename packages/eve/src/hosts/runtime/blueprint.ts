@@ -451,9 +451,6 @@ export function lowerAgentConfigNode(
       : prepareBrowserNode({ def, name });
 
   const localSubagents = prepared.subagents ?? {};
-  const hasLocalSubagents =
-    def.tool !== false && Object.values(localSubagents).some((subDef) => subDef.tool !== false);
-  const hasAnySubagents = hasLocalSubagents || prepared.dynamicSubagents.length > 0;
 
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
     definedFields<AgentPlan>({
@@ -494,7 +491,11 @@ export function lowerAgentConfigNode(
       },
       workspaceSpec: prepared.workspaceSpec,
     }),
-    hasAnySubagents || prepared.hasSelfAgentTool === true ? { skipTaskTools: true } : undefined,
+    hooks?.wrapSubagents === undefined &&
+      def.tool !== false &&
+      Object.values(localSubagents).some((subDef) => subDef.tool !== false)
+      ? { skipTaskTools: true }
+      : undefined,
   );
 
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];

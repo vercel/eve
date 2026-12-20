@@ -464,15 +464,21 @@ export function createFencedChannelRuntime(
     }
     const compiled = meta?.channelKey ? adapters.get(meta.channelKey) : undefined;
     const adapter = override?.deliver ? override : (compiled ?? override ?? meta?.adapter);
-    const { channelMeta, continuationAliases, stepInput } = await prepareAdapterDelivery({
-      adapter,
-      auth: opts.auth,
-      channelKey: compiled ? meta!.channelKey : undefined,
-      continuationToken: meta?.continuationToken,
-      existingBinding: adapter?.deliver ? (await backend.readRecord(sid))?.channel : undefined,
-      payload,
-      sessionId: sid,
-    });
+    const existingRec = adapter?.deliver ? await backend.readRecord(sid) : undefined;
+    const { channelMeta, contextPatch, continuationAliases, stepInput } =
+      await prepareAdapterDelivery({
+        adapter,
+        auth: opts.auth,
+        channelKey: compiled ? meta!.channelKey : undefined,
+        continuationToken: meta?.continuationToken,
+        existingBinding: existingRec?.channel,
+        payload,
+        persistedContext: existingRec?.userState,
+        sessionId: sid,
+      });
+    if (contextPatch !== undefined) {
+      await backend.patchSerializedContext?.(sid, contextPatch);
+    }
     registerAliases(sid, continuationAliases);
     const pendingHistory = meta?.pendingHistory;
     if (meta && pendingHistory !== undefined) meta.pendingHistory = undefined;

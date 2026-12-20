@@ -102,7 +102,6 @@ export function createAgent(
             ...(resolved.sessionAgent !== undefined && { sessionAgent: resolved.sessionAgent }),
           },
         );
->>>>>>> f052c7a6e7 (feat(agent): unify browser and server AgentConfig lowering and decouple runtime consumers from CompiledBundle)
       }
       return toServerCoreAgentInput(resolved, name, lifecycle);
     },

@@ -406,17 +406,23 @@ export function createFencedTestRuntime(
     ) {
       meta.activeAuth = opts.auth;
     }
-    const { channelMeta, continuationAliases, stepInput } = await prepareAdapterDelivery({
-      activeTurnAuth,
-      adapter,
-      auth: opts.auth,
-      channelKey: meta.channelKey && rt.adapters.has(meta.channelKey) ? meta.channelKey : undefined,
-      continuationToken: meta.continuationToken,
-      existingBinding,
-      payload,
-      principalPolicy: opts.principalPolicy,
-      sessionId: sid,
-    });
+    const { channelMeta, contextPatch, continuationAliases, stepInput } =
+      await prepareAdapterDelivery({
+        activeTurnAuth,
+        adapter,
+        auth: opts.auth,
+        channelKey:
+          meta.channelKey && rt.adapters.has(meta.channelKey) ? meta.channelKey : undefined,
+        continuationToken: meta.continuationToken,
+        existingBinding,
+        payload,
+        persistedContext: existingRecord?.userState,
+        principalPolicy: opts.principalPolicy,
+        sessionId: sid,
+      });
+    if (contextPatch !== undefined) {
+      await rt.backend.patchSerializedContext?.(sid, contextPatch);
+    }
     if (continuationAliases?.length && !meta.ended) {
       for (const token of continuationAliases) continuations.set(token, sid);
     }

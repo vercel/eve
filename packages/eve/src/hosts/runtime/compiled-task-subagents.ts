@@ -1,11 +1,11 @@
-import { CORE_TASK_CANCEL_TOOL_NAME, CORE_TASK_WAIT_TOOL_NAME } from "#embed/bare-core-agent.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 import type { CoreSubagentDefinition } from "#embed/core-agent.js";
-import type * as SP from "#execution/core/sessions-port.js";
-import { renderTaskReceipt, renderTaskResults, TASK_RESULT_TAG } from "#execution/tasks/render.js";
+import { renderTaskReceipt, renderTaskSentReceipt } from "#execution/tasks/render.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
-import * as TT from "#protocol/task-tools.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import type { AgentToolModelsConfig } from "#tools/agent-models.js";
 
 const compiledSubagentInputSchema = builtinJsonSchema(
   objectSchema(
@@ -18,55 +18,192 @@ const compiledSubagentInputSchema = builtinJsonSchema(
   ),
 );
 
-const compiledTaskWaitInputSchema = builtinJsonSchema(
+const compiledSelfAgentWithModelInputSchema = builtinJsonSchema(
   objectSchema(
     {
-      timeoutSeconds: {
-        description: TT.TASK_WAIT_TIMEOUT_DESCRIPTION,
-        minimum: 1,
-        type: "integer",
-      },
+      message: { description: "Self-contained instructions for the agent.", type: "string" },
+      model: { description: "Model option key to run this agent with.", type: "string" },
+      prompt: { type: "string" },
+      taskId: { type: "string" },
     } as never,
     [],
   ),
 );
 
-const compiledTaskCancelInputSchema = builtinJsonSchema(
-  objectSchema(
-    {
-      taskId: {
-        description: TT.TASK_CANCEL_TASK_ID_DESCRIPTION,
-        minLength: 1,
-        type: "string",
-      },
-    } as never,
-    ["taskId"],
-  ),
-);
+function withDynamicSubagentConfig(
+  target: CoreSubagentDefinition | undefined,
+  dynamicAgentConfig: DynamicSubagentAgentConfig | undefined,
+): CoreSubagentDefinition | undefined {
+  if (target === undefined || dynamicAgentConfig === undefined) return target;
+  const configLayer: HarnessLayer = {
+    id: "eve.subagent.dynamic-config",
+    label: "dynamic subagent configuration",
+    resolveModel: async (run, below) => {
+      const reference =
+        run.where.model?.purpose === "compaction"
+          ? dynamicAgentConfig.compaction?.model
+          : dynamicAgentConfig.model;
+      return reference !== undefined ? { reference } : await below();
+    },
+  };
+  return {
+    ...target,
+    preLayers: [configLayer, ...(target.preLayers ?? [])],
+  };
+}
 
-export function createSelfAgentResumableTool(input: {
+export function createCompiledSubagentResumableTool(input: {
   readonly deferred?: boolean;
+  readonly delegation: { readonly targets: Readonly<Record<string, CoreSubagentDefinition>> };
   readonly description: string;
-  readonly name: string;
-  readonly resolveTarget: () => CoreSubagentDefinition;
+  readonly dynamicAgentConfig?: DynamicSubagentAgentConfig;
+  readonly target: string;
 }) {
+  const { deferred, delegation, description, dynamicAgentConfig, target } = input;
   return defineResumableTool<
     { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
-    { readonly name: string }
+    {
+      readonly childSessionId?: string;
+      readonly holdsTurn: true;
+      readonly keepTaskOpen: true;
+      readonly name: string;
+      readonly reuseTask?: true;
+      readonly taskId: string;
+      readonly taskKind: "agent";
+    }
   >({
-    ...(input.deferred === true && { visibility: "deferred" as const }),
-    description: input.description,
+    ...(deferred === true && { visibility: "deferred" as const }),
+    delegation,
+    description,
+    detaches: true,
     inputSchema: compiledSubagentInputSchema,
     onCancel: async (state, ctx) => {
-      await ctx.sessions?.cancel(state?.name ?? ctx.callId);
+      const name = state?.name ?? ctx.callId;
+      await ctx.sessions?.cancel(name);
+      await ctx.sessions?.close(name);
       return {
         isError: true,
         output: "The subagent call was cancelled before it finished.",
       };
     },
-    onSteer: "cancel",
-    resume: () => ({ done: "" }),
+    onSteer: "keep",
+    resume: (_state, ev) => {
+      if (ev.kind === "child" && ev.childEvents.length > 0) {
+        const first = ev.childEvents[0]!;
+        if (first.kind === "settled") {
+          return {
+            done: first.output ?? "",
+            ...(first.usage && { usage: first.usage }),
+          };
+        }
+        return {
+          done: first.error ?? "Subagent failed.",
+          isError: true,
+          ...(first.usage && { usage: first.usage }),
+        };
+      }
+      return { done: "Subagent finished without a result." };
+    },
     start: async ({ message, prompt, taskId }, ctx) => {
+      const text = message ?? prompt;
+      if (typeof text !== "string" || text.length === 0) {
+        throw new Error(`Subagent "${target}" requires a non-empty message.`);
+      }
+      const sessions = ctx.sessions;
+      if (!sessions) throw new Error(`Tool "${target}" requires ctx.sessions.`);
+      const name = taskId ?? ctx.callId;
+      const existing = taskId !== undefined ? (await sessions.status(taskId))[0] : undefined;
+      const reuseTask = existing !== undefined && existing.state !== "closed";
+      const targetDef = withDynamicSubagentConfig(delegation.targets[target], dynamicAgentConfig);
+      const opened = await sessions.open(name, {
+        agent: targetDef ?? target,
+        onSettle: "manual",
+        relayApprovals: "human",
+        target,
+      });
+      await sessions.send(name, text);
+      return {
+        detach: {
+          receipt: reuseTask
+            ? renderTaskSentReceipt(name)
+            : renderTaskReceipt({ id: name, resumable: true, tool: target }),
+          state: {
+            childSessionId: opened.childSessionId,
+            holdsTurn: true,
+            keepTaskOpen: true,
+            name,
+            ...(reuseTask && { reuseTask: true }),
+            taskId: name,
+            taskKind: "agent",
+          },
+          wait: { child: [name] },
+        },
+      };
+    },
+  });
+}
+
+export function createSelfAgentResumableTool(input: {
+  readonly agentToolModels?: AgentToolModelsConfig;
+  readonly deferred?: boolean;
+  readonly description: string;
+  readonly name: string;
+  readonly resolveTarget: (modelOverride?: {
+    readonly key: string;
+    readonly layer?: HarnessLayer;
+    readonly rawModel?: unknown;
+  }) => CoreSubagentDefinition;
+}) {
+  const exposesModel = input.agentToolModels !== undefined;
+  return defineResumableTool<
+    {
+      readonly message?: string;
+      readonly model?: string;
+      readonly prompt?: string;
+      readonly taskId?: string;
+    },
+    {
+      readonly childSessionId?: string;
+      readonly holdsTurn: true;
+      readonly keepTaskOpen: true;
+      readonly name: string;
+      readonly reuseTask?: true;
+      readonly taskId: string;
+      readonly taskKind: "agent";
+    }
+  >({
+    ...(input.deferred === true && { visibility: "deferred" as const }),
+    description: input.description,
+    detaches: true,
+    inputSchema: exposesModel ? compiledSelfAgentWithModelInputSchema : compiledSubagentInputSchema,
+    onCancel: async (state, ctx) => {
+      const taskName = state?.name ?? ctx.callId;
+      await ctx.sessions?.cancel(taskName);
+      await ctx.sessions?.close(taskName);
+      return {
+        isError: true,
+        output: "The subagent call was cancelled before it finished.",
+      };
+    },
+    onSteer: "keep",
+    resume: (_state, ev) => {
+      if (ev.kind === "child" && ev.childEvents.length > 0) {
+        const first = ev.childEvents[0]!;
+        if (first.kind === "settled") {
+          return {
+            done: first.output ?? "",
+            ...(first.usage && { usage: first.usage }),
+          };
+        }
+        return {
+          done: first.error ?? "Subagent failed.",
+          isError: true,
+          ...(first.usage && { usage: first.usage }),
+        };
+      }
+      return { done: "Subagent finished without a result." };
+    },
+    start: async ({ message, model, prompt, taskId }, ctx) => {
       const text = message ?? prompt;
       if (typeof text !== "string" || text.length === 0) {
         throw new Error(`Subagent "${input.name}" requires a non-empty message.`);
@@ -74,13 +211,82 @@ export function createSelfAgentResumableTool(input: {
       const sessions = ctx.sessions;
       if (!sessions) throw new Error(`Tool "${input.name}" requires ctx.sessions.`);
       const taskName = taskId ?? ctx.callId;
-      await sessions.open(taskName, {
-        agent: input.resolveTarget(),
-        onSettle: "deliver",
+      const existing = taskId !== undefined ? (await sessions.status(taskId))[0] : undefined;
+      const reuseTask = existing !== undefined && existing.state !== "closed";
+      const modelKey =
+        typeof model === "string" && model.trim().length > 0 ? model.trim() : undefined;
+      const staticOpt =
+        modelKey !== undefined && input.agentToolModels?.kind === "static"
+          ? input.agentToolModels.options.get(modelKey)
+          : undefined;
+      let modelOverride:
+        | { readonly key: string; readonly layer?: HarnessLayer; readonly rawModel?: unknown }
+        | undefined;
+      if (modelKey !== undefined) {
+        if (staticOpt !== undefined) {
+          const sel = staticOpt.selection;
+          const selObj =
+            typeof sel === "object" && sel !== null && "model" in sel
+              ? (sel as {
+                  readonly model?: unknown;
+                  readonly modelContextWindowTokens?: number;
+                })
+              : undefined;
+          const rawModel = selObj !== undefined ? selObj.model : sel;
+          const ctxTokens = selObj?.modelContextWindowTokens;
+          const modelId =
+            typeof rawModel === "string"
+              ? rawModel
+              : typeof rawModel === "object" &&
+                  rawModel !== null &&
+                  "modelId" in rawModel &&
+                  typeof rawModel.modelId === "string"
+                ? rawModel.modelId
+                : modelKey;
+          modelOverride = {
+            key: modelKey,
+            layer: {
+              id: `eve.agent-model-override:${modelKey}`,
+              label: `agent model override (${modelKey})`,
+              resolveModel: () => ({
+                ...(typeof rawModel !== "string" &&
+                  rawModel !== undefined && { model: rawModel as never }),
+                reference: {
+                  id: modelId,
+                  ...(ctxTokens !== undefined && { contextWindowTokens: ctxTokens }),
+                },
+              }),
+            },
+            rawModel,
+          };
+        } else {
+          modelOverride = { key: modelKey, rawModel: modelKey };
+        }
+      }
+      const opened = await sessions.open(taskName, {
+        agent: input.resolveTarget(modelOverride),
+        onSettle: "manual",
         relayApprovals: "human",
+        ...(modelKey !== undefined && { target: `${input.name}:${modelKey}` }),
       });
       await sessions.send(taskName, text);
-      return { done: renderTaskReceipt({ id: taskName, resumable: true, tool: input.name }) };
+      return {
+        detach: {
+          receipt: reuseTask
+            ? renderTaskSentReceipt(taskName)
+            : renderTaskReceipt({ id: taskName, resumable: true, tool: input.name }),
+          state: {
+            childSessionId: opened.childSessionId,
+            holdsTurn: true,
+            keepTaskOpen: true,
+            name: taskName,
+            ...(reuseTask && { reuseTask: true }),
+            taskId: taskName,
+            taskKind: "agent",
+          },
+          wait: { child: [taskName] },
+        },
+      };
     },
   });
 }
@@ -93,146 +299,13 @@ export function compiledSubagentTaskToolsHarness(
   const tools = Object.fromEntries(
     entries.map(([target, spec]) => [
       target,
-      defineResumableTool<
-        { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
-        { readonly name: string }
-      >({
-        ...(spec.deferred === true && { visibility: "deferred" as const }),
+      createCompiledSubagentResumableTool({
+        deferred: spec.deferred,
         delegation,
         description: spec.description || `Delegate a task to the "${target}" subagent.`,
-        inputSchema: compiledSubagentInputSchema,
-        onCancel: async (state, ctx) => {
-          await ctx.sessions?.cancel(state?.name ?? ctx.callId);
-          return {
-            isError: true,
-            output: "The subagent call was cancelled before it finished.",
-          };
-        },
-        onSteer: "cancel",
-        resume: () => ({ done: "" }),
-        start: async ({ message, prompt, taskId }, ctx) => {
-          const text = message ?? prompt;
-          if (typeof text !== "string" || text.length === 0) {
-            throw new Error(`Subagent "${target}" requires a non-empty message.`);
-          }
-          const sessions = ctx.sessions;
-          if (!sessions) throw new Error(`Tool "${target}" requires ctx.sessions.`);
-          const name = taskId ?? ctx.callId;
-          await sessions.open(name, {
-            agent: target,
-            onSettle: "deliver",
-            relayApprovals: "human",
-          });
-          await sessions.send(name, text);
-          return { done: renderTaskReceipt({ id: name, resumable: true, tool: target }) };
-        },
+        target,
       }),
     ]),
   );
-
-  const taskResultFromEvent = (ev: SP.ChildSessionEvent) => ({
-    body:
-      ev.kind === "settled"
-        ? typeof ev.output === "string"
-          ? ev.output
-          : ev.output !== undefined
-            ? JSON.stringify(ev.output)
-            : ""
-        : (ev.error ?? "Subagent failed."),
-    status: (ev.kind === "settled" ? "completed" : "failed") as "completed" | "failed",
-    taskId: ev.name,
-    tool: ev.target,
-  });
-
-  return defineHarness({
-    async request(_ctx, below) {
-      const req = await below();
-      const nextMessages: (typeof req.messages)[number][] = [];
-      let changed = false;
-      for (const msg of req.messages) {
-        if (msg.role === "tool" && Array.isArray(msg.content)) {
-          const xmlParts: string[] = [];
-          const nextContent = msg.content.map((part) => {
-            if (part.type !== "tool-result" || part.toolName !== CORE_TASK_WAIT_TOOL_NAME) {
-              return part;
-            }
-            const value = typeof part.output === "string" ? part.output : undefined;
-            if (value === undefined || !value.startsWith(`${TASK_RESULT_TAG} `)) return part;
-            xmlParts.push(value);
-            changed = true;
-            return {
-              ...part,
-              output: "Background task settled.",
-              outputKind: "text" as const,
-            };
-          });
-          if (xmlParts.length > 0) {
-            nextMessages.push({ ...msg, content: nextContent });
-            nextMessages.push({ content: xmlParts.join("\n"), role: "user" });
-            continue;
-          }
-        }
-        nextMessages.push(msg);
-      }
-      return changed ? { ...req, messages: nextMessages } : req;
-    },
-    tools: {
-      ...tools,
-      [CORE_TASK_WAIT_TOOL_NAME]: defineResumableTool<
-        { readonly timeoutSeconds?: number },
-        { readonly names: readonly string[]; readonly waitSeconds: number }
-      >({
-        delegation,
-        description: TT.TASK_WAIT_DESCRIPTION,
-        inputSchema: compiledTaskWaitInputSchema,
-        onSteer: "cancel",
-        resume: ({ names, waitSeconds }, ev) => {
-          if (ev.kind === "child" && ev.timedOut) {
-            return { done: `Still running after ${waitSeconds}s: ${names.join(", ")}.` };
-          }
-          if (ev.kind === "child" && ev.childEvents.length > 0) {
-            const first = ev.childEvents[0]!;
-            return {
-              done: renderTaskResults(ev.childEvents.map(taskResultFromEvent)),
-              ...(first.usage && { usage: first.usage }),
-            };
-          }
-          return { done: "No background tasks are running." };
-        },
-        start: async ({ timeoutSeconds }, ctx) => {
-          const waitSeconds = timeoutSeconds ?? 1_800;
-          const sessions = ctx.sessions;
-          if (!sessions)
-            throw new Error(`Tool "${CORE_TASK_WAIT_TOOL_NAME}" requires ctx.sessions.`);
-          const names = (await sessions.status())
-            .filter((s) => s.state !== "closed")
-            .map((s) => s.name);
-          return !names.length
-            ? { done: "No background tasks are running." }
-            : {
-                state: { names, waitSeconds },
-                wait: { child: names, wakeAt: ctx.now() + waitSeconds * 1_000 },
-              };
-        },
-      }),
-      [CORE_TASK_CANCEL_TOOL_NAME]: defineResumableTool<{ readonly taskId: string }, null>({
-        delegation,
-        description: TT.TASK_CANCEL_DESCRIPTION,
-        inputSchema: compiledTaskCancelInputSchema,
-        onSteer: "cancel",
-        resume: () => ({ done: "" }),
-        start: async ({ taskId }, ctx) => {
-          const sessions = ctx.sessions;
-          if (!sessions) {
-            throw new Error(`Tool "${CORE_TASK_CANCEL_TOOL_NAME}" requires ctx.sessions.`);
-          }
-          if (!(await sessions.status(taskId)).length) {
-            return { done: `Unknown task "${taskId}".`, isError: true };
-          }
-          await sessions.cancel(taskId);
-          return { done: `Cancelled task ${taskId}.` };
-        },
-      }),
-    },
-  });
+  return defineHarness({ tools });
 }
