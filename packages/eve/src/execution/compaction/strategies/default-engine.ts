@@ -310,10 +310,10 @@ export function checkpointHead(summary: string): ModelMessage[] {
 
 function omitFiles(message: ModelMessage): ModelMessage {
   if (typeof message.content === "string") return message;
-  const parts: ContentPart[] = [];
   let noted = false;
-  for (const part of message.content) {
-    if (part.type === "text") parts.push(part);
+  const parts: ContentPart[] = [];
+  for (const p of message.content) {
+    if (p.type === "text") parts.push(p);
     else if (!noted) {
       noted = true;
       parts.push({ text: OMITTED_FILE_NOTE, type: "text" });
@@ -324,8 +324,8 @@ function omitFiles(message: ModelMessage): ModelMessage {
 
 function messageText(message: ModelMessage): string | undefined {
   if (typeof message.content === "string") return message.content;
-  const texts = message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
-  return texts.length === 0 ? undefined : texts.join("");
+  const texts = message.content.flatMap((p) => (p.type === "text" ? [p.text] : []));
+  return texts.length ? texts.join("") : undefined;
 }
 
 function splitMessageText(
@@ -345,52 +345,45 @@ function splitMessageText(
   }
   let offset = 0;
   let noted = false;
-  const cutParts: ContentPart[] = [];
+  const cut: ContentPart[] = [];
   const replay: ContentPart[] = [];
-  for (const part of message.content) {
-    if (part.type !== "text") {
-      cutParts.push(part);
-      replay.push(part);
+  for (const p of message.content) {
+    if (p.type !== "text") {
+      cut.push(p);
+      replay.push(p);
       continue;
     }
-    const from = Math.max(0, Math.min(part.text.length, start - offset));
-    const to = Math.max(from, Math.min(part.text.length, end - offset));
-    offset += part.text.length;
-    if (to > from) cutParts.push({ ...part, text: part.text.slice(from, to) });
-    const cutHere = to > from && !noted;
-    if (cutHere) noted = true;
-    const text = `${part.text.slice(0, from)}${cutHere ? note : ""}${part.text.slice(to)}`;
-    if (text.length > 0) replay.push({ ...part, text });
+    const from = Math.max(0, Math.min(p.text.length, start - offset));
+    const to = Math.max(from, Math.min(p.text.length, end - offset));
+    offset += p.text.length;
+    if (to > from) cut.push({ ...p, text: p.text.slice(from, to) });
+    const here = to > from && !noted;
+    if (here) noted = true;
+    const text = `${p.text.slice(0, from)}${here ? note : ""}${p.text.slice(to)}`;
+    if (text) replay.push({ ...p, text });
   }
   if (!noted) replay.push({ text: note, type: "text" });
   return {
-    cut: { ...message, content: cutParts } as ModelMessage,
+    cut: { ...message, content: cut } as ModelMessage,
     replay: { ...message, content: replay } as ModelMessage,
   };
 }
 
-function findLastRealUserIndex(conversation: readonly ModelMessage[]): number {
-  for (let index = conversation.length - 1; index >= 0; index -= 1) {
-    const message = conversation[index];
-    if (message?.role === "user" && !isFrameworkMessage(message)) return index;
-  }
-  return -1;
-}
+const findLastRealUserIndex = (conversation: readonly ModelMessage[]): number =>
+  conversation.findLastIndex((m) => m.role === "user" && !isFrameworkMessage(m));
 
 export function findCheckpoint(messages: readonly ModelMessage[]): number | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message !== undefined && isSummaryMessage(message)) return index;
-  }
-  for (let index = messages.length - 2; index >= 0; index -= 1) {
-    const marker = messages[index];
+  const sum = messages.findLastIndex(isSummaryMessage);
+  if (sum !== -1) return sum;
+  for (let i = messages.length - 2; i >= 0; i -= 1) {
+    const m = messages[i];
     if (
-      marker?.role === "user" &&
-      (marker as { readonly kind?: string }).kind === "context.compaction" &&
-      marker.content === COMPACTION_CHECKPOINT_MARKER &&
-      messages[index + 1]?.role === "assistant"
+      m?.role === "user" &&
+      (m as { readonly kind?: string }).kind === "context.compaction" &&
+      m.content === COMPACTION_CHECKPOINT_MARKER &&
+      messages[i + 1]?.role === "assistant"
     ) {
-      return index;
+      return i;
     }
   }
   return undefined;
@@ -403,72 +396,63 @@ export function extractPreviousCheckpoint(messages: readonly ModelMessage[]): {
   const { summary, messages: rest } = extractSummary(messages);
   if (summary !== undefined) {
     const text = assistantMessageText(summary);
-    const previousCheckpoint = text.startsWith(COMPACTION_CHECKPOINT_MARKER)
-      ? text.slice(COMPACTION_CHECKPOINT_MARKER.length).trimStart()
-      : text;
-    return { conversation: rest, previousCheckpoint };
+    return {
+      conversation: rest,
+      previousCheckpoint: text.startsWith(COMPACTION_CHECKPOINT_MARKER)
+        ? text.slice(COMPACTION_CHECKPOINT_MARKER.length).trimStart()
+        : text,
+    };
   }
-  const index = findCheckpoint(messages);
-  if (index === undefined) return { conversation: [...messages], previousCheckpoint: undefined };
-  return {
-    conversation: [...messages.slice(0, index), ...messages.slice(index + 2)],
-    previousCheckpoint: assistantMessageText(messages[index + 1]!),
-  };
+  const i = findCheckpoint(messages);
+  return i === undefined
+    ? { conversation: [...messages], previousCheckpoint: undefined }
+    : {
+        conversation: [...messages.slice(0, i), ...messages.slice(i + 2)],
+        previousCheckpoint: assistantMessageText(messages[i + 1]!),
+      };
 }
 
 function keepNonToolResultMessages(messages: readonly ModelMessage[]): ModelMessage[] {
-  return messages.flatMap((message): ModelMessage[] => {
-    if (message.role === "tool") return [];
-    if (message.role !== "assistant") return [message];
-    const text = assistantMessageText(message);
-    return text.length > 0 ? [{ content: text, role: "assistant" }] : [];
+  return messages.flatMap((m): ModelMessage[] => {
+    if (m.role === "tool") return [];
+    if (m.role !== "assistant") return [m];
+    const text = assistantMessageText(m);
+    return text ? [{ content: text, role: "assistant" }] : [];
   });
 }
 
-function assistantMessageText(message: ModelMessage): string {
-  if (typeof message.content === "string") return message.content.trim();
-  return message.content
-    .flatMap((part) => (part.type === "text" ? [part.text] : []))
-    .join("")
-    .trim();
-}
+const assistantMessageText = (m: ModelMessage): string => (messageText(m) ?? "").trim();
 
 function selectRecent(
   messages: readonly ModelMessage[],
   config: CompactionBudget,
   budget: number,
 ): ModelMessage[] {
+  const exchanges = groupMessageExchanges(messages);
+  const cap = Math.max(0, Math.min(config.recentWindowSize, messages.length - 1));
+  let counted = 0;
+  let kept = 0;
+  for (let i = exchanges.length - 1; i >= 0; i -= 1) {
+    const size = exchanges[i]!.messages.length;
+    if (counted + size > cap) break;
+    counted += size;
+    kept += 1;
+  }
   return splitMessages({
     countTokens: config.estimate,
     keepCurrentTurn: false,
-    keepRecentExchanges: recentExchangeCount(messages, config.recentWindowSize),
+    keepRecentExchanges: kept,
     maxRecentTokens: budget,
     messages,
   }).recent;
 }
 
-function recentExchangeCount(messages: readonly ModelMessage[], maxMessages: number): number {
-  const exchanges = groupMessageExchanges(messages);
-  const cap = Math.max(0, Math.min(maxMessages, messages.length - 1));
-  let counted = 0;
-  let kept = 0;
-  for (let index = exchanges.length - 1; index >= 0; index -= 1) {
-    const size = exchanges[index]!.messages.length;
-    if (counted + size > cap) break;
-    counted += size;
-    kept += 1;
-  }
-  return kept;
-}
-
-function frameworkMessage(
+const frameworkMessage = (
   kind: "context.compaction" | "execution.continuation",
   content: string,
-): ModelMessage {
-  return { content, kind, role: "user" } as ModelMessage;
-}
+): ModelMessage => ({ content, kind, role: "user" }) as ModelMessage;
 
-function isFrameworkMessage(message: ModelMessage): boolean {
-  const { kind } = message as { readonly kind?: string };
+const isFrameworkMessage = (m: ModelMessage): boolean => {
+  const { kind } = m as { readonly kind?: string };
   return kind !== undefined && kind !== "user";
-}
+};

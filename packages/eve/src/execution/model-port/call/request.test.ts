@@ -528,21 +528,8 @@ describe("Gateway auto-caching single ownership", () => {
       agent: {
         harness: defineHarness({
           request: async (_ctx, below) => {
-            const req = await below();
-            const gateway = req.providerOptions?.gateway;
-            if (gateway === undefined) return req;
-            const {
-              caching: _droppedCaching,
-              cacheAnchorMessageIndex: _droppedAnchor,
-              ...restGateway
-            } = gateway;
-            return {
-              ...req,
-              providerOptions: {
-                ...req.providerOptions,
-                gateway: restGateway,
-              },
-            };
+            const { promptCache: _droppedPromptCache, ...req } = await below();
+            return req;
           },
         }),
         model: strippedScripted.model,

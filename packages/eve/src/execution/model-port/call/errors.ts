@@ -15,6 +15,7 @@ import {
 import { toError, toErrorMessage, walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { resolveFrameworkToolFromUpstreamType } from "#shared/web-search.js";
 import {
   createModelCallError,
   isModelCallError,
@@ -240,7 +241,7 @@ export function extractMaxOutputTokensRejection(
     return undefined;
   }
   const hit =
-    /(?:<=|maximum(?:\s+of)?|at most|limit(?:\s+of)?|cannot exceed|must be less than or equal to|max(?:imum)?\s+value\s+is|up to)\s*([0-9,]+)/i.exec(
+    /(?:<=|>|maximum(?:\s+of)?|at most|limit(?:\s+of)?|cannot exceed|must be less than or equal to|max(?:imum)?\s+value\s+is|up to)\s*([0-9,]+)/i.exec(
       text,
     )?.[1];
   const parsed = hit ? Number(hit.replaceAll(",", "")) : Number.NaN;
@@ -360,11 +361,35 @@ function classifyReason(error: unknown): {
       | "context_overflow"
       | "content_filtered",
     withStatus = true,
-  ) => ({
-    class: cls,
-    reason: { kind, ...(withStatus && status !== undefined && { status }) } as ModelErrorReason,
-    retryable: cls === "retry",
-  });
+  ) => {
+    const rejectedExtras =
+      kind === "request_rejected"
+        ? (() => {
+            const unsupportedTools = [
+              ...new Set(
+                extractUnsupportedProviderToolTypes(error)
+                  .map((t) => resolveFrameworkToolFromUpstreamType(t))
+                  .filter((t): t is string => t !== null),
+              ),
+            ];
+            const maxOut = extractMaxOutputTokensRejection(error);
+            return {
+              ...(isImageRejectionSignals(signals) && { imageRejected: true as const }),
+              ...(unsupportedTools.length > 0 && { unsupportedTools }),
+              ...(maxOut?.maxAllowed !== undefined && { maxOutputTokensLimit: maxOut.maxAllowed }),
+            };
+          })()
+        : undefined;
+    return {
+      class: cls,
+      reason: {
+        kind,
+        ...(withStatus && status !== undefined && { status }),
+        ...rejectedExtras,
+      } as ModelErrorReason,
+      retryable: cls === "retry",
+    };
+  };
 
   if (gw?.maskedByok?.transient) return out("retry", "transient");
   if (summary?.id === "model-context-overflow" || isOverflowSignals(signals)) {

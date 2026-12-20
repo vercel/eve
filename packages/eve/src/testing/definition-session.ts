@@ -324,6 +324,7 @@ export async function announcedNext(
         request: shaped,
         rewriteHistory: async () => false,
         sessionId: ctx.get(SessionIdKey) ?? "test-session",
+        step: 0,
         turnId: "turn-1",
       },
       async () => undefined,
