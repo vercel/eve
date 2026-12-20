@@ -2411,4 +2411,47 @@ describe("slackChannel Slackbot system notices", () => {
       expect.objectContaining({ idempotencyKey: "EvMultiSend:1" }),
     );
   });
+
+  it("logs rejected onEvent waitUntil tasks and drains nested waitUntil calls", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const events: string[] = [];
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onEvent: (ctx) => {
+        ctx.waitUntil(Promise.reject(new Error("detached boom")));
+        ctx.waitUntil(
+          Promise.resolve().then(() => {
+            events.push("outer");
+            ctx.waitUntil(
+              Promise.resolve().then(() => {
+                events.push("nested");
+              }),
+            );
+          }),
+        );
+      },
+    });
+    const body = JSON.stringify({
+      authorizations: [{ user_id: "UBOT" }],
+      event: {
+        channel: "C01",
+        item: { channel: "C01", ts: "1700000000.000700", type: "message" },
+        reaction: "eyes",
+        type: "reaction_added",
+        user: "U01",
+      },
+      event_id: "EvWaitUntil",
+      team_id: "T01",
+      type: "event_callback",
+    });
+
+    const response = await firePost(channel, signed(body), vi.fn());
+    expect(response.status).toBe(200);
+    expect(events).toEqual(["outer", "nested"]);
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining("waitUntil work failed"),
+      expect.objectContaining({ adapterKind: "slack", eventType: "reaction_added" }),
+    );
+    errors.mockRestore();
+  });
 });

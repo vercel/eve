@@ -49,6 +49,31 @@ describe("renderTelegramInteraction", () => {
     expect(resolveTelegramAnswers(state, [telegramCallbackAnswer("eve:0", "99")])).toEqual([]);
   });
 
+  it("omits the approve button when an approval prompt exceeds TELEGRAM_PROMPT_MAX_LENGTH", () => {
+    const state: TelegramHitlState = {};
+    const request = {
+      call: { callId: "call_big", input: {}, name: "send_email" },
+      request: {
+        kind: "approval",
+        options: [
+          { id: "approve", label: "Approve" },
+          { id: "deny", label: "Deny" },
+        ],
+        prompt: "x".repeat(4500),
+      },
+      status: "open",
+      turnId: "turn_0",
+      stepIndex: 0,
+      interactionId: "approval_big",
+    } as const;
+    const rendered = renderTelegramInteraction(request, state);
+    const keyboard = (rendered.replyMarkup as { inline_keyboard: Array<Array<{ text: string }>> })
+      .inline_keyboard;
+    expect(rendered.text.length).toBeLessThanOrEqual(4000);
+    expect(rendered.text).toContain("truncated");
+    expect(keyboard.flat().map((b) => b.text)).toEqual(["Deny"]);
+  });
+
   it("renders freeform requests as ForceReply prompts", () => {
     const rendered = renderTelegramInteraction(
       {

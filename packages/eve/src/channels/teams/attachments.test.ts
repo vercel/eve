@@ -233,4 +233,67 @@ describe("collectTeamsFileParts", () => {
       [],
     );
   });
+
+  it("maps Office file types, normalizes image/*, and defers uploadPolicy enforcement to staging", () => {
+    const parts = collectTeamsFileParts(
+      [
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/plan.docx",
+            fileType: "docx",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "plan.docx",
+        },
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/budget.xlsx",
+            fileType: "xlsx",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "budget.xlsx",
+        },
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/deck.pptx",
+            fileType: "pptx",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "deck.pptx",
+        },
+        {
+          contentType: "image/*",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/A2/views/original",
+          name: "pasted",
+        },
+      ],
+      normalizeTeamsFilesPolicy({
+        uploadPolicy: {
+          allowedMediaTypes: [
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "image/png",
+          ],
+        },
+      }),
+    );
+
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      {
+        filename: "plan.docx",
+        mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      },
+      {
+        filename: "budget.xlsx",
+        mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      },
+      {
+        filename: "deck.pptx",
+        mediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      },
+      {
+        filename: "pasted",
+        mediaType: "application/octet-stream",
+      },
+    ]);
+  });
 });
