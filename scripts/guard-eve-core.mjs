@@ -202,6 +202,8 @@ const EXCLUDED_CORE_FILES = new Set([
   "shared/json-schemas.ts",
   "shared/portable-app-root.ts",
   "shared/ulid.ts",
+  "shared/workflow-lock.ts",
+  "shared/workflow-vm.ts",
   "shared/workflow-function-id.ts",
 ]);
 
@@ -457,8 +459,88 @@ if (min.bytes > MAX_MIN_BYTES) {
   );
 }
 
+const BARE_CORE_ENTRY = "\0bare-core-entry";
+const BARE_CORE_TARGET = path.join(SRC, "embed/bare-core-agent.ts");
+const BARE_CORE_MAX_MIN_BYTES = 55 * 1024;
+const BARE_CORE_BANNED = [
+  "default-harness",
+  "compaction-harness",
+  "continuation-harness",
+  "default-policies",
+  "default-tools",
+  "durable-tools",
+  "cache-aware-waits",
+  "validate-harness-request",
+];
+
+async function buildBareCoreBundle() {
+  const bundle = await rolldown({
+    external: (id) =>
+      id === "ai" ||
+      id.startsWith("ai/") ||
+      id === "zod" ||
+      id.startsWith("node:") ||
+      id.startsWith("#compiled/") ||
+      (!id.startsWith("#") && !id.startsWith(".") && !path.isAbsolute(id)),
+    input: BARE_CORE_ENTRY,
+    platform: "browser",
+    plugins: [
+      {
+        name: "eve-bare-core-entry",
+        resolveId(source) {
+          if (source === BARE_CORE_ENTRY) return BARE_CORE_ENTRY;
+          if (source.startsWith("#") && !source.startsWith("#compiled/")) {
+            const candidate = path.join(SRC, source.slice(1).replace(/\.js$/, ".ts"));
+            if (fs.existsSync(candidate)) return candidate;
+          }
+          return null;
+        },
+        load(id) {
+          if (id === BARE_CORE_ENTRY) {
+            return `export { createBareCoreAgent } from ${JSON.stringify(BARE_CORE_TARGET)};`;
+          }
+          return null;
+        },
+      },
+    ],
+  });
+  const unminResult = await bundle.generate({ format: "esm", minify: false });
+  const minResult = await bundle.generate({ format: "esm", minify: true });
+  await bundle.close();
+  return { minResult, unminResult };
+}
+
+const bareBundle = await buildBareCoreBundle();
+const bareUnmin = measureChunks(bareBundle.unminResult.output);
+const bareMin = measureChunks(bareBundle.minResult.output);
+const bareFiles = new Set();
+for (const chunk of bareUnmin.chunks) {
+  for (const modId of chunk.moduleIds) {
+    if (modId.startsWith("\0")) continue;
+    const rel = modId.startsWith(SRC_PREFIX)
+      ? path.relative(SRC, modId).replaceAll("\\", "/")
+      : modId;
+    bareFiles.add(rel);
+    for (const banned of BARE_CORE_BANNED) {
+      if (rel.includes(banned)) {
+        violations.push(
+          `Bare core bundle (createBareCoreAgent) pulled in banned module "${rel}" (matched "${banned}")`,
+        );
+      }
+    }
+  }
+}
+if (bareMin.bytes > BARE_CORE_MAX_MIN_BYTES) {
+  violations.push(
+    `Bare core minified bundle (${(bareMin.bytes / 1024).toFixed(1)} KB) exceeds budget (${(BARE_CORE_MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,
+  );
+}
+
 console.log(
   `[eve:guard:eve-core] files=${bundledFiles.size} loc=${totalLoc} bundleLines=${unmin.lines} chunks=${min.chunks.length} unmin=${(unmin.bytes / 1024).toFixed(1)}KB min=${(min.bytes / 1024).toFixed(1)}KB gzip=${(min.gzipBytes / 1024).toFixed(1)}KB bannedTypeEdges=${bannedTypeEdges.length}/${MAX_BANNED_TYPE_EDGES} unbundledPrefixFiles=${unbundledPrefixFiles.length}/${MAX_UNBUNDLED_PREFIX_FILES}`,
+);
+console.log(
+  `[eve:guard:eve-core] bare-core files=${bareFiles.size} unmin=${(bareUnmin.bytes / 1024).toFixed(1)}KB min=${(bareMin.bytes / 1024).toFixed(1)}KB gzip=${(bareMin.gzipBytes / 1024).toFixed(1)}KB`,
 );
 console.log(
   `[eve:guard:eve-core] compiled=[${[...compiledFound].sort().join(", ")}] node=[${[...builtinsFound].sort().join(", ")}] optionalNode=[${[...optionalBuiltinsFound].sort().join(", ")}] pkgs=[${[...pkgsFound].sort().join(", ")}]`,

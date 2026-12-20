@@ -21,7 +21,7 @@ import {
   turnAnchorOf,
 } from "#harness/messages.js";
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
 export function modelCallErrorInfo(error: unknown): ErrorInfo {
   return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error).message };

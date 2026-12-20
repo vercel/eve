@@ -15,6 +15,7 @@ import {
   findContinuation,
   replaceContinuation,
   settleContinuationCall,
+  STACK_CONTINUATION_BUILDER,
   type ContinuationDriver,
 } from "#execution/core/continuation-driver.js";
 import {
@@ -477,6 +478,9 @@ export function defineBuiltinDurableTool<Input = unknown>(config: {
   tool[BUILTIN_DURABLE_TOOL] = true;
   tool[TOOL_BRAND] = true;
   if (config.onSteer !== undefined) tool[BUILTIN_DURABLE_ON_STEER] = config.onSteer;
-  if (config.run !== undefined) tool[BUILTIN_DURABLE_BODY] = config.run;
+  if (config.run !== undefined) {
+    tool[BUILTIN_DURABLE_BODY] = config.run;
+    tool[STACK_CONTINUATION_BUILDER] = withStackDurableContinuation;
+  }
   return tool;
 }

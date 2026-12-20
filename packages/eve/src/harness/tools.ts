@@ -20,7 +20,7 @@ import type { JsonObject } from "#shared/json.js";
 import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
-const log = createLogger("harness.tools");
+const log = /*#__PURE__*/ createLogger("harness.tools");
 
 export function buildToolSet(input: {
   readonly describe: (definition: HarnessToolDefinition) => string;
