@@ -30,10 +30,13 @@ import {
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { flattenAgentConfigExtensions } from "#hosts/runtime/inline-agent-plan.js";
+import {
+  canonicalSubagentNodeId,
+  configSubagentNodeId,
+  flattenAgentConfigExtensions,
+} from "#hosts/runtime/inline-agent-plan.js";
 import { normalizeInlineSandbox } from "#hosts/runtime/inline-sandbox.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
-import { configSubagentNodeId } from "#hosts/runtime/inline-agent-plan.js";
 import { createCompiledSubagentNodeId, type HostBuildMetadata } from "#shared/host-metadata.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
@@ -417,6 +420,10 @@ function collectNodeConfigs(
   rootConfig: RuntimeAgentDefinition,
   hostMetadata?: HostBuildMetadata,
 ): readonly PrewarmNodeEntry[] {
+  const metaByCanonicalNodeId = new Map<string, HostBuildMetadata["nodes"][string]>();
+  for (const [metaId, meta] of Object.entries(hostMetadata?.nodes ?? {})) {
+    metaByCanonicalNodeId.set(canonicalSubagentNodeId(metaId), meta);
+  }
   const entries: PrewarmNodeEntry[] = [];
   const walk = (
     cfg: RuntimeAgentDefinition,
@@ -424,7 +431,10 @@ function collectNodeConfigs(
     compiledNodeId: string,
   ): void => {
     const flat = flattenAgentConfigExtensions(cfg);
-    const metaNode = hostMetadata?.nodes[compiledNodeId] ?? hostMetadata?.nodes[runtimeNodeId];
+    const metaNode =
+      hostMetadata?.nodes[compiledNodeId] ??
+      hostMetadata?.nodes[runtimeNodeId] ??
+      metaByCanonicalNodeId.get(canonicalSubagentNodeId(runtimeNodeId));
     entries.push({
       ...(metaNode !== undefined && { agentRoot: metaNode.agentRoot }),
       config: flat,

@@ -1360,6 +1360,44 @@ export function configSubagentNodeId(parentNodeId: string | undefined, subName: 
     : `subagents/${subName}`;
 }
 
+export function subagentNodeIdSegments(nodeId: string | undefined): readonly string[] {
+  if (nodeId === undefined || nodeId === ROOT_RUNTIME_AGENT_NODE_ID || nodeId === "root") {
+    return [];
+  }
+  const rawParts = nodeId.includes("::")
+    ? nodeId.split("::")
+    : nodeId.split("/subagents/").flatMap((part, index) => (index === 0 ? [part] : [part]));
+  const segments: string[] = [];
+  for (const rawPart of rawParts) {
+    let rest = rawPart;
+    const extNamespaces: string[] = [];
+    while (rest.startsWith("ext:")) {
+      const match = /^ext:([^:]+):(.*)$/.exec(rest);
+      if (match === null) break;
+      extNamespaces.push(match[1]!);
+      rest = match[2]!;
+    }
+    rest = rest.replace(/^subagents\//, "").replace(/^subagent:/, "");
+    const nested = rest.split("/subagents/").filter((s) => s.length > 0);
+    for (let i = 0; i < nested.length; i += 1) {
+      const seg = nested[i]!;
+      if (i === 0 && extNamespaces.length > 0) {
+        const prefix = `${extNamespaces.join("__")}__`;
+        segments.push(seg.startsWith(prefix) ? seg : `${prefix}${seg}`);
+      } else {
+        segments.push(seg);
+      }
+    }
+  }
+  return segments;
+}
+
+export function canonicalSubagentNodeId(nodeId: string | undefined): string {
+  const segments = subagentNodeIdSegments(nodeId);
+  if (segments.length === 0) return ROOT_RUNTIME_AGENT_NODE_ID;
+  return segments.map((s) => `subagents/${s}`).join("/");
+}
+
 export const toServerCoreAgentInput = (
   agent: DefinedAgent<any> | AgentDefinition,
   name = "agent",

@@ -1,4 +1,4 @@
-import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";

@@ -202,6 +202,7 @@ async function runBuildManifest(
       allExternals,
       bindings,
       loadNamespace,
+      nodeId,
       selected,
       staticResources,
     });
@@ -263,7 +264,7 @@ async function runBuildManifest(
       subagents: subSlots,
       workspaceRootEntries,
     });
-    const cfg = assembleNodeConfig(slots, collected.loaded, staticResources, childConfigs);
+    const cfg = assembleNodeConfig(slots, collected.loaded, staticResources, childConfigs, nodeId);
     assertRootOnlyWorkflowConfig(cfg, isRoot, manifest.agentId);
     const sandboxProviderName = extractSandboxProviderName(cfg.sandbox);
     skillsByNodeId.set(nodeId, collected.nodeSkills);

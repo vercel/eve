@@ -141,6 +141,12 @@ export function createStaticAgentEntryData(input: {
   };
 }
 
+function staticResourceKey(nodeId: string | undefined, sourceId: string): string {
+  return nodeId === undefined || nodeId === ROOT_COMPILED_AGENT_NODE_ID
+    ? sourceId
+    : `${nodeId}::${sourceId}`;
+}
+
 export function createStaticAgentEntrySource(input: {
   readonly agentEntryPath: string;
   readonly data: "factory" | "inline";
@@ -219,8 +225,12 @@ export function createStaticAgentEntrySource(input: {
     const exprs = exprByNode.get(nodeId) ?? new Map<string, string>();
     if (slots === undefined) throw new Error(`Missing static node slots for "${nodeId}".`);
     const modDefault = (sourceId: string): string => `(${exprs.get(sourceId)}?.default)`;
+    const staticKeyFor = (sourceId: string): string => {
+      const scoped = staticResourceKey(nodeId, sourceId);
+      return scoped in input.staticResources ? scoped : sourceId;
+    };
     const staticRef = (sourceId: string): string =>
-      `data.staticResources[${JSON.stringify(sourceId)}]`;
+      `data.staticResources[${JSON.stringify(staticKeyFor(sourceId))}]`;
     const renderRecord = (entries: ReadonlyArray<readonly [string, string]>): string =>
       entries.length === 0
         ? "{}"
@@ -230,7 +240,7 @@ export function createStaticAgentEntrySource(input: {
     const configExpr =
       slots.configSourceId === undefined
         ? undefined
-        : slots.configSourceId in input.staticResources
+        : staticKeyFor(slots.configSourceId) in input.staticResources
           ? staticRef(slots.configSourceId)
           : modDefault(slots.configSourceId);
     if (configExpr !== undefined) {
@@ -554,11 +564,18 @@ export function assembleNodeConfig(
   modules: ReadonlyMap<string, ProgrammaticModuleNamespace>,
   staticResources: Readonly<Record<string, unknown>>,
   childConfigs: ReadonlyMap<string, RuntimeAgentDefinition>,
+  nodeId?: string,
 ): RuntimeAgentDefinition {
   const mod = (id: string) => modules.get(id)?.default;
-  const base = (slots.configSourceId ? mod(slots.configSourceId) : undefined) as
-    | Partial<RuntimeAgentDefinition>
-    | undefined;
+  const staticVal = (id: string) => {
+    const scoped = staticResourceKey(nodeId, id);
+    return scoped in staticResources ? staticResources[scoped] : staticResources[id];
+  };
+  const base = (
+    slots.configSourceId
+      ? (staticVal(slots.configSourceId) ?? mod(slots.configSourceId))
+      : undefined
+  ) as Partial<RuntimeAgentDefinition> | undefined;
   const mapMods = (rec: Readonly<Record<string, string>>) =>
     Object.fromEntries(Object.entries(rec).map(([k, id]) => [k, mod(id)]));
   const mapMixed = (
@@ -569,7 +586,7 @@ export function assembleNodeConfig(
     Object.fromEntries(
       Object.entries(rec).map(([k, e]) => [
         k,
-        e.kind === "static" ? staticResources[e.sourceId] : mod(e.sourceId),
+        e.kind === "static" ? staticVal(e.sourceId) : mod(e.sourceId),
       ]),
     );
   const sNs = slots.sandboxSourceId ? modules.get(slots.sandboxSourceId) : undefined;
@@ -586,7 +603,7 @@ export function assembleNodeConfig(
     ]),
   );
   const instructions = slots.instructions.map((e) =>
-    e.kind === "static" ? staticResources[e.sourceId] : mod(e.sourceId),
+    e.kind === "static" ? staticVal(e.sourceId) : mod(e.sourceId),
   );
   const merge = (a: Record<string, unknown>, b?: unknown) =>
     Object.keys(a).length > 0 || b !== undefined
@@ -785,9 +802,11 @@ export async function collectStaticNodeSlots(input: {
   readonly allExternals: Set<string>;
   readonly bindings?: Record<string, CompiledModuleBinding>;
   readonly loadNamespace: (sourceId: string) => Promise<ProgrammaticModuleNamespace>;
+  readonly nodeId?: string;
   readonly selected: readonly ReturnType<typeof projectSelectedSources>[number][];
   readonly staticResources: Record<string, unknown>;
 }) {
+  const staticKey = (sourceId: string) => staticResourceKey(input.nodeId, sourceId);
   const loaded = new Map<string, ProgrammaticModuleNamespace>();
   const nodeSkills: MaterializableNodeSkill[] = [];
   const instructions: StaticNodeSlotMap["instructions"][number][] = [];
@@ -809,17 +828,17 @@ export async function collectStaticNodeSlots(input: {
   for (const item of input.selected) {
     if (item.candidate.backing.kind === "resource") {
       if (item.kind === "instructions" && item.source.sourceKind === "markdown") {
-        input.staticResources[item.source.sourceId] = item.source.definition;
+        input.staticResources[staticKey(item.source.sourceId)] = item.source.definition;
         instructions.push({ kind: "static", sourceId: item.source.sourceId });
       } else if (item.kind === "schedule" && item.source.sourceKind === "markdown") {
-        input.staticResources[item.source.sourceId] = item.source.definition;
+        input.staticResources[staticKey(item.source.sourceId)] = item.source.definition;
         schedules[slugOf(item.source.logicalPath)] = {
           kind: "static",
           sourceId: item.source.sourceId,
         };
       } else if (item.kind === "skill" && item.source.sourceKind === "markdown") {
         const slug = slugOf(item.source.logicalPath);
-        input.staticResources[item.source.sourceId] = item.source.definition;
+        input.staticResources[staticKey(item.source.sourceId)] = item.source.definition;
         skills[slug] = { kind: "static", sourceId: item.source.sourceId };
         nodeSkills.push({
           content: item.source.definition.content,
@@ -839,7 +858,7 @@ export async function collectStaticNodeSlots(input: {
           ...(s.metadata !== undefined && { metadata: s.metadata }),
           name: s.name,
         };
-        input.staticResources[s.sourceId] = pkg;
+        input.staticResources[staticKey(s.sourceId)] = pkg;
         skills[s.name] = { kind: "static", sourceId: s.sourceId };
         nodeSkills.push({
           content: s.content,
@@ -868,7 +887,7 @@ export async function collectStaticNodeSlots(input: {
         )?.build?.externalDependencies ?? []
       ).forEach((d) => input.allExternals.add(d));
       if (isPlainStaticJsonConfig(ns.default)) {
-        input.staticResources[item.source.sourceId] = ns.default;
+        input.staticResources[staticKey(item.source.sourceId)] = ns.default;
         const binding = input.bindings?.[item.source.sourceId];
         if (binding !== undefined) {
           input.bindings![item.source.sourceId] = {
@@ -881,10 +900,7 @@ export async function collectStaticNodeSlots(input: {
       instructions.push({ kind: "module", sourceId: item.source.sourceId });
     else if (item.kind === "tool") {
       tools[slug] = item.source.sourceId;
-      if (
-        item.candidate.owner.kind === "framework" &&
-        item.candidate.owner.feature === "eve:defaults"
-      ) {
+      if (item.candidate.owner.kind === "framework") {
         frameworkDefaultTools.push([slug, item.source.sourceId]);
       }
     } else if (item.kind === "channel") channels[slug] = item.source.sourceId;

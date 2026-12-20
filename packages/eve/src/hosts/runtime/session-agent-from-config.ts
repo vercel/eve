@@ -36,6 +36,7 @@ import {
   configSubagentNodeId,
   flattenAgentConfigExtensions,
   resolveChannelsFromConfig,
+  subagentNodeIdSegments,
   toServerCoreAgentInput,
 } from "./inline-agent-plan.js";
 import { normalizeInlineSandbox } from "./inline-sandbox.js";
@@ -60,12 +61,10 @@ function findConfigForNodeId(
   root: RuntimeAgentDefinition,
   nodeId: string | undefined,
 ): RuntimeAgentDefinition {
-  if (nodeId === undefined || nodeId === ROOT_RUNTIME_AGENT_NODE_ID || nodeId === "root") {
+  const segments = subagentNodeIdSegments(nodeId);
+  if (segments.length === 0) {
     return root;
   }
-  const segments = nodeId.includes("::")
-    ? nodeId.split("::").map((part) => part.replace(/^subagents\//, "").replace(/^subagent:/, ""))
-    : nodeId.split("/").filter((part, index) => !(index % 2 === 0 && part === "subagents"));
   let current = flattenAgentConfigExtensions(root);
   for (const segment of segments) {
     const next = current.subagents?.[segment];
