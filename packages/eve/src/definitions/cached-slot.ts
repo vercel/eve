@@ -48,7 +48,7 @@ import { openMemos } from "./memos.js";
 
 export { digestOf, MEMOS_CAP, memoBytes };
 
-const log = createLogger("definitions");
+const log = /*#__PURE__*/ createLogger("definitions");
 const neverAborted = new AbortController().signal;
 
 export type Slot = {

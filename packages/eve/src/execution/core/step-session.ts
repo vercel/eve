@@ -54,7 +54,7 @@ import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
-const log = createLogger("harness.step");
+const log = /*#__PURE__*/ createLogger("harness.step");
 
 export interface SessionStore {
   readonly session: () => HarnessSession;

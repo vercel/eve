@@ -105,7 +105,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
-const log = createLogger("execution.core-step");
+const log = /*#__PURE__*/ createLogger("execution.core-step");
 
 const EMPTY_HOST_PORTS: HostPorts = {};
 

@@ -6,6 +6,7 @@ import type { ContextReader } from "#context/key.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
+import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { currentView } from "#harness/session-machine/current.js";
@@ -283,6 +284,7 @@ export function coreToolDefinition(
   const durableTool = Reflect.get(def, BUILTIN_DURABLE_TOOL);
   const durableBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
   const durableOnSteer = Reflect.get(def, BUILTIN_DURABLE_ON_STEER);
+  const continuationBuilder = Reflect.get(def, STACK_CONTINUATION_BUILDER);
   const deny = (what: string) => () => {
     throw new Error(`Tool "${name}" requested ${what} without a host.`);
   };
@@ -365,6 +367,9 @@ export function coreToolDefinition(
     ...(durableTool === true && { [BUILTIN_DURABLE_TOOL]: true }),
     ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
     ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
+    ...(typeof continuationBuilder === "function" && {
+      [STACK_CONTINUATION_BUILDER]: continuationBuilder,
+    }),
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
 }
