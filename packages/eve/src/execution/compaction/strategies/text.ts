@@ -47,6 +47,7 @@ function thresholdClearingTrigger(threshold: number): number {
   return Math.max(1, threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS);
 }
 
+/** Options for {@link textCompaction}. */
 export interface TextCompactionOptions {
   readonly model?: PublicAgentStaticModelDefinition;
   readonly instructions?: string;
@@ -162,6 +163,7 @@ export function textCompactionStrategy(
   };
 }
 
+/** Creates a harness that summarizes older conversation turns into a text checkpoint. */
 export function textCompaction(options: TextCompactionOptions = {}): Harness {
   return defineHarness({ compact: textCompactionStrategy(options) });
 }

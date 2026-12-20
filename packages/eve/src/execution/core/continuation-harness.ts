@@ -39,6 +39,7 @@ const lengthContinuation: Harness = /*#__PURE__*/ defineHarness({
   },
 });
 
+/** Default length-continuation harness included in {@link defaultCoreHarness}. */
 export const defaultContinuationHarness: Harness = /*#__PURE__*/ defineHarness([
   lengthContinuation,
 ]);

@@ -9,6 +9,7 @@ import {
 import { assertThreshold } from "./budget.js";
 import { textCompactionStrategy, type TextCompactionOptions } from "./text.js";
 
+/** Options for {@link createCompactionHarness}. */
 export type CompactionHarnessOptions = Omit<TextCompactionOptions, "placement">;
 
 export function defaultCompactionStrategy(
@@ -34,6 +35,7 @@ export function defaultCompactionStrategy(
   };
 }
 
+/** Creates eve's default compaction harness (native compaction with text-summary fallback). */
 export function createCompactionHarness(options: CompactionHarnessOptions = {}): Harness {
   return defineHarness({ compact: defaultCompactionStrategy(options) });
 }

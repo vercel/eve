@@ -30,7 +30,10 @@ describe("inline-agent-plan convergence", () => {
       },
     });
 
-    const scripted = createScriptedModel(["Hello from inline harness."]);
+    const scripted = createScriptedModel([
+      "Hello from experimental.",
+      "Hello from inline harness.",
+    ]);
     const agent = defineAgent({
       defaultTools: false,
       harness: userHarness,
@@ -40,6 +43,29 @@ describe("inline-agent-plan convergence", () => {
 
     const embedded = toCoreAgentInput(agent, "inline-embedded");
     expect(embedded.harness).toBe(userHarness);
+
+    const experimentalAgent = defineAgent({
+      experimental: { harness: userHarness },
+      instructions: "Base inline instruction.",
+      model: scripted.model,
+    });
+    expect(toCoreAgentInput(experimentalAgent, "inline-exp-embedded").harness).toBe(userHarness);
+    const expServerInput = toServerCoreAgentInput(experimentalAgent, "inline-exp-server");
+    const expSession = createCoreSession({
+      agent: expServerInput,
+      storage: memory(),
+    });
+    try {
+      const expResult = await expSession.send("Hi experimental");
+      expect(expResult.exit).toMatchObject({ kind: "settled" });
+      expect(requestSeen).toBe(true);
+      expect(callSeen).toBe(true);
+      expect(JSON.stringify(scripted.calls[0]?.prompt ?? [])).toContain("INLINE_HARNESS_MARKER");
+    } finally {
+      await expSession.close();
+    }
+    requestSeen = false;
+    callSeen = false;
 
     const serverInput = toServerCoreAgentInput(agent, "inline-server");
     const session = createCoreSession({
@@ -51,7 +77,7 @@ describe("inline-agent-plan convergence", () => {
       expect(result.exit).toMatchObject({ kind: "settled" });
       expect(requestSeen).toBe(true);
       expect(callSeen).toBe(true);
-      const firstPrompt = JSON.stringify(scripted.calls[0]?.prompt ?? []);
+      const firstPrompt = JSON.stringify(scripted.calls.at(-1)?.prompt ?? []);
       expect(firstPrompt).toContain("Base inline instruction.");
       expect(firstPrompt).toContain("INLINE_HARNESS_MARKER");
     } finally {
