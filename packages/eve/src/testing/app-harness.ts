@@ -38,6 +38,7 @@ import {
   type ActiveSessionInit,
   runWithActiveSessionContext,
 } from "#testing/active-session-context.js";
+import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import { createMinimalHostMetadata, toToolSpecRecord } from "#testing/compile-from-memory.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 
@@ -220,13 +221,7 @@ export async function createTestRuntime(descriptor: TestAppDescriptor = {}): Pro
 
   const appRoot = "/virtual/eve-memory-app";
   const hostMetadata = createMinimalHostMetadata({ agentName: name, appRoot });
-  const modelMetadata = {
-    fetchedAt: null,
-    kind: "eve-model-metadata" as const,
-    models: [],
-    providerAliases: {},
-    version: 1 as const,
-  };
+  const modelMetadata = await createCompiledRuntimeModelCatalogLoader(appRoot).loadModelMetadata();
   const source = createMemoryRuntimeCompiledArtifactsSource({
     agentConfig,
     appRoot,

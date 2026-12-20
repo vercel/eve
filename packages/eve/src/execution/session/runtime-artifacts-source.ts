@@ -11,6 +11,7 @@ import {
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { modelMetadataSchema, type ModelMetadata } from "#compiler/model-catalog.js";
+import { stampScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { assertBundleFormatVersion, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import {
   COMPILE_METADATA_KIND,
@@ -483,14 +484,59 @@ export async function resolveSessionAgentFromSource(input: {
       loadStaticAgentEntry({ compiledArtifactsSource: source }),
     ]);
     let agentConfig = entry.agentConfig;
+    const stampSchedules = (
+      schedules: RuntimeAgentDefinition["schedules"],
+      application: string,
+    ): void => {
+      if (schedules === undefined) return;
+      for (const [collection, def] of Object.entries(schedules)) {
+        if (def !== null && typeof def === "object") {
+          stampScheduleCollectionSource(def, {
+            application,
+            collection,
+            logicalPath: `schedules/${collection}.ts`,
+            sourceId: `schedules/${collection}.ts`,
+          });
+        }
+      }
+    };
+    stampSchedules(agentConfig.schedules, entry.agentName);
     if (source.kind === "disk" && source.scheduleCollectionsSource !== undefined) {
+      if (
+        source.scheduleCollectionsSource.kind === "disk" &&
+        source.scheduleCollectionsSource.scheduleCollectionsSource !== undefined
+      ) {
+        throw new Error(
+          "A scheduleCollectionsSource cannot itself name a scheduleCollectionsSource.",
+        );
+      }
       const hostEntry = await loadStaticAgentEntry({
         compiledArtifactsSource: source.scheduleCollectionsSource,
       });
-      if (hostEntry.agentConfig.schedules !== undefined) {
+      stampSchedules(hostEntry.agentConfig.schedules, hostEntry.agentName);
+      if (agentConfig.schedules !== undefined && hostEntry.agentConfig.schedules !== undefined) {
+        const hostSchedules = hostEntry.agentConfig.schedules;
+        const merged: Record<string, (typeof agentConfig.schedules)[string]> = {};
+        for (const collection of Object.keys(agentConfig.schedules)) {
+          const hostDef = hostSchedules[collection];
+          if (hostDef !== undefined) {
+            if (hostDef !== null && typeof hostDef === "object") {
+              const bound = { ...hostDef };
+              stampScheduleCollectionSource(bound, {
+                application: hostEntry.agentName,
+                collection,
+                logicalPath: `schedules/${collection}.ts`,
+                sourceId: `schedules/${collection}.ts`,
+              });
+              merged[collection] = bound;
+            } else {
+              merged[collection] = hostDef;
+            }
+          }
+        }
         agentConfig = {
           ...agentConfig,
-          schedules: { ...agentConfig.schedules, ...hostEntry.agentConfig.schedules },
+          schedules: merged,
         };
       }
     }

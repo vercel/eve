@@ -8,6 +8,7 @@ import pg from "pg";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
@@ -104,14 +105,36 @@ function makeTarget(
     agentConfig: {
       ...(channels !== undefined && {
         channels: Object.fromEntries(
-          channels.map((entry, idx) => [
-            (entry as { readonly name?: string })?.name ?? `ch-${idx}`,
-            (entry as { readonly definition?: unknown })?.definition ?? entry,
-          ]),
+          channels.map((entry, idx) => {
+            const raw = entry as {
+              readonly definition?: unknown;
+              readonly handler?: unknown;
+              readonly method?: string;
+              readonly name?: string;
+              readonly urlPath?: string;
+            };
+            const def =
+              raw.definition ??
+              (raw.method !== undefined && raw.urlPath !== undefined
+                ? { routes: [{ handler: raw.handler, method: raw.method, path: raw.urlPath }] }
+                : entry);
+            return [raw.name ?? `ch-${idx}`, def];
+          }),
         ),
       }),
       connections: {
-        issues: { connectionName: "issues", experimental_events: {} } as never,
+        issues: defineMcpClientConnection({
+          auth: {
+            getToken: async () => ({ token: "credential" }),
+            vercelConnect: {
+              connector: "oauth/issues",
+              experimental_events: { createAdapter: vi.fn(), verify: vi.fn() },
+            },
+          } as never,
+          description: "Issues",
+          experimental: { events: { onEvent: () => undefined } },
+          url: "https://issues.example/mcp",
+        }) as never,
       },
       ...(world !== undefined && { experimental: { workflow: { world } } }),
       name: "probe-agent",

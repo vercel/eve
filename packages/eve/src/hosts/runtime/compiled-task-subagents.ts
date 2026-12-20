@@ -1,11 +1,29 @@
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 import type { CoreSubagentDefinition } from "#embed/core-agent.js";
+import { createStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { renderTaskReceipt, renderTaskSentReceipt } from "#execution/tasks/render.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
-import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import { defineHarness, resolveHarnessMount, type Harness } from "#shared/harness-definition.js";
+import { isJsonObjectValue, type JsonObject } from "#shared/json.js";
 import type { AgentToolModelsConfig } from "#tools/agent-models.js";
+
+function withStructuredOutput(
+  target: CoreSubagentDefinition,
+  outputSchema: JsonObject | undefined,
+): CoreSubagentDefinition {
+  if (!isJsonObjectValue(outputSchema)) return target;
+  const structured = createStructuredOutputHarness(outputSchema, { toolName: REPLY_TOOL_NAME });
+  const { harness: existing, replaceDefaults } = resolveHarnessMount(target.harness);
+  const combined = existing !== undefined ? defineHarness([structured, existing]) : structured;
+  return {
+    ...target,
+    id: `${target.id ?? "subagent"}:structured`,
+    harness: replaceDefaults ? { replace: combined } : combined,
+  };
+}
 
 const compiledSubagentInputSchema = builtinJsonSchema(
   objectSchema(
@@ -61,11 +79,16 @@ export function createCompiledSubagentResumableTool(input: {
 }) {
   const { deferred, delegation, description, dynamicAgentConfig, target } = input;
   return defineResumableTool<
-    { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
+    {
+      readonly message?: string;
+      readonly outputSchema?: JsonObject;
+      readonly prompt?: string;
+      readonly taskId?: string;
+    },
     {
       readonly childSessionId?: string;
-      readonly holdsTurn: true;
-      readonly keepTaskOpen: true;
+      readonly holdsTurn?: true;
+      readonly keepTaskOpen?: true;
       readonly name: string;
       readonly reuseTask?: true;
       readonly taskId: string;
@@ -104,24 +127,35 @@ export function createCompiledSubagentResumableTool(input: {
       }
       return { done: "Subagent finished without a result." };
     },
-    start: async ({ message, prompt, taskId }, ctx) => {
+    start: async ({ message, outputSchema, prompt, taskId }, ctx) => {
       const text = message ?? prompt;
       if (typeof text !== "string" || text.length === 0) {
         throw new Error(`Subagent "${target}" requires a non-empty message.`);
       }
       const sessions = ctx.sessions;
       if (!sessions) throw new Error(`Tool "${target}" requires ctx.sessions.`);
+      const inBatch = ctx.callId.includes("/batch%3A");
       const name = taskId ?? ctx.callId;
       const existing = taskId !== undefined ? (await sessions.status(taskId))[0] : undefined;
       const reuseTask = existing !== undefined && existing.state !== "closed";
-      const targetDef = withDynamicSubagentConfig(delegation.targets[target], dynamicAgentConfig);
+      const baseDef = withDynamicSubagentConfig(delegation.targets[target], dynamicAgentConfig);
+      const structuredDef =
+        baseDef !== undefined && isJsonObjectValue(outputSchema)
+          ? withStructuredOutput(baseDef, outputSchema)
+          : undefined;
       const opened = await sessions.open(name, {
-        agent: targetDef ?? target,
-        onSettle: "manual",
+        agent: structuredDef ?? baseDef ?? target,
+        ...(!inBatch && { onSettle: "manual" }),
         relayApprovals: "human",
         target,
       });
       await sessions.send(name, text);
+      if (inBatch) {
+        return {
+          state: { name, taskId: name, taskKind: "agent" },
+          wait: { child: [name] },
+        };
+      }
       return {
         detach: {
           receipt: reuseTask
@@ -155,17 +189,18 @@ export function createSelfAgentResumableTool(input: {
   }) => CoreSubagentDefinition;
 }) {
   const exposesModel = input.agentToolModels !== undefined;
-  return defineResumableTool<
+  const tool = defineResumableTool<
     {
       readonly message?: string;
       readonly model?: string;
+      readonly outputSchema?: JsonObject;
       readonly prompt?: string;
       readonly taskId?: string;
     },
     {
       readonly childSessionId?: string;
-      readonly holdsTurn: true;
-      readonly keepTaskOpen: true;
+      readonly holdsTurn?: true;
+      readonly keepTaskOpen?: true;
       readonly name: string;
       readonly reuseTask?: true;
       readonly taskId: string;
@@ -203,13 +238,14 @@ export function createSelfAgentResumableTool(input: {
       }
       return { done: "Subagent finished without a result." };
     },
-    start: async ({ message, model, prompt, taskId }, ctx) => {
+    start: async ({ message, model, outputSchema, prompt, taskId }, ctx) => {
       const text = message ?? prompt;
       if (typeof text !== "string" || text.length === 0) {
         throw new Error(`Subagent "${input.name}" requires a non-empty message.`);
       }
       const sessions = ctx.sessions;
       if (!sessions) throw new Error(`Tool "${input.name}" requires ctx.sessions.`);
+      const inBatch = ctx.callId.includes("/batch%3A");
       const taskName = taskId ?? ctx.callId;
       const existing = taskId !== undefined ? (await sessions.status(taskId))[0] : undefined;
       const reuseTask = existing !== undefined && existing.state !== "closed";
@@ -264,12 +300,18 @@ export function createSelfAgentResumableTool(input: {
         }
       }
       const opened = await sessions.open(taskName, {
-        agent: input.resolveTarget(modelOverride),
-        onSettle: "manual",
+        agent: withStructuredOutput(input.resolveTarget(modelOverride), outputSchema),
+        ...(!inBatch && { onSettle: "manual" }),
         relayApprovals: "human",
         ...(modelKey !== undefined && { target: `${input.name}:${modelKey}` }),
       });
       await sessions.send(taskName, text);
+      if (inBatch) {
+        return {
+          state: { name: taskName, taskId: taskName, taskKind: "agent" },
+          wait: { child: [taskName] },
+        };
+      }
       return {
         detach: {
           receipt: reuseTask
@@ -287,6 +329,19 @@ export function createSelfAgentResumableTool(input: {
           wait: { child: [taskName] },
         },
       };
+    },
+  });
+  return Object.assign(tool, {
+    behavior: {
+      availability: ["root-session"] as const,
+      handling: {
+        kind: "dispatch" as const,
+        target: {
+          kind: "self-agent-call" as const,
+          nodeId: "__root__",
+          subagentName: input.name,
+        },
+      },
     },
   });
 }

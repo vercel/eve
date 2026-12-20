@@ -253,6 +253,7 @@ export interface PreparedAgentNode {
   readonly hooks: readonly HarnessLayer[];
   readonly memory: readonly HarnessLayer[];
   readonly modelLayers: readonly HarnessLayer[];
+  readonly parentModelLayer?: HarnessLayer;
   readonly postLayers?: readonly HarnessLayer[];
   readonly preLayers?: readonly HarnessLayer[];
   readonly resolveModel?: CoreAgentInput["resolveModel"];
@@ -454,6 +455,11 @@ export function lowerAgentConfigNode(
 
   const localSubagents = prepared.subagents ?? {};
 
+  const willMountCoreSubagentsHarness =
+    hooks?.wrapSubagents === undefined &&
+    def.tool !== false &&
+    Object.values(localSubagents).some((subDef) => subDef.tool !== false);
+
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
     definedFields<AgentPlan>({
       agentApproval: effectiveApproval,
@@ -474,7 +480,10 @@ export function lowerAgentConfigNode(
           : undefined,
       }),
       memory: prepared.memory,
-      model: { layers: prepared.modelLayers },
+      model: {
+        layers: prepared.modelLayers,
+        ...(prepared.parentModelLayer !== undefined && { parent: prepared.parentModelLayer }),
+      },
       nodeId: resolvedNodeId,
       sandboxProvider: prepared.sandboxProvider,
       schedules: prepared.schedules,
@@ -493,11 +502,7 @@ export function lowerAgentConfigNode(
       },
       workspaceSpec: prepared.workspaceSpec,
     }),
-    hooks?.wrapSubagents === undefined &&
-      def.tool !== false &&
-      Object.values(localSubagents).some((subDef) => subDef.tool !== false)
-      ? { skipTaskTools: true }
-      : undefined,
+    willMountCoreSubagentsHarness ? { skipTaskTools: true } : undefined,
   );
 
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];

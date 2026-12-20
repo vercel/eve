@@ -106,31 +106,35 @@ const prewarmAppSandboxesMock = vi.fn(async () => undefined);
 const runVercelBuildPrewarmMock = vi.fn(async () => undefined);
 
 vi.mock("nitro/builder", () => ({
-  build: buildNitroMock,
-  copyPublicAssets: copyPublicAssetsMock,
-  prepare: prepareMock,
-  prerender: prerenderMock,
+  build: (...args: Parameters<typeof buildNitroMock>) => buildNitroMock(...args),
+  copyPublicAssets: () => copyPublicAssetsMock(),
+  prepare: () => prepareMock(),
+  prerender: () => prerenderMock(),
 }));
 
 vi.mock("./create-host-nitro.js", () => ({
-  createHostNitro: createHostNitroMock,
+  createHostNitro: (...args: unknown[]) => createHostNitroMock(...args),
 }));
 
 vi.mock("./prepare-application-host.js", () => ({
-  prepareProductionApplicationHost: prepareProductionApplicationHostMock,
-  refreshProductionCompiledArtifacts: refreshProductionCompiledArtifactsMock,
+  prepareProductionApplicationHost: (...args: unknown[]) =>
+    prepareProductionApplicationHostMock(...args),
+  refreshProductionCompiledArtifacts: (...args: unknown[]) =>
+    (refreshProductionCompiledArtifactsMock as (...a: unknown[]) => Promise<undefined>)(...args),
 }));
 
 vi.mock("#discover/project.js", () => ({
-  resolveDiscoveryProject: resolveDiscoveryProjectMock,
+  resolveDiscoveryProject: (appRoot: string) => resolveDiscoveryProjectMock(appRoot),
 }));
 
 vi.mock("./vercel-build-prewarm.js", () => ({
-  runVercelBuildPrewarm: runVercelBuildPrewarmMock,
+  runVercelBuildPrewarm: (...args: unknown[]) =>
+    (runVercelBuildPrewarmMock as (...a: unknown[]) => Promise<undefined>)(...args),
 }));
 
 vi.mock("#sandbox/prewarm.js", () => ({
-  prewarmAppSandboxes: prewarmAppSandboxesMock,
+  prewarmAppSandboxes: (...args: unknown[]) =>
+    (prewarmAppSandboxesMock as (...a: unknown[]) => Promise<undefined>)(...args),
 }));
 
 const createScratchDirectory = useTemporaryDirectories({ scope: "file" });

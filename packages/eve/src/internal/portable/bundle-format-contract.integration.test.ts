@@ -48,7 +48,7 @@ describe("bundle format contract, serialized data", () => {
         }
       ).revision,
     }).toEqual({
-      data: ["hostMetadata", "nodes"],
+      data: ["hostMetadata", "staticResources"],
       hostMetadata: [
         "agentName",
         "agentRoot",
@@ -66,7 +66,6 @@ describe("bundle format contract, serialized data", () => {
         "channelRoutes",
         "extensionMounts",
         "externalDependencies",
-        "modelRouting",
         "remoteAgents",
         "sandboxProviderName",
         "sandboxWorkspaces",

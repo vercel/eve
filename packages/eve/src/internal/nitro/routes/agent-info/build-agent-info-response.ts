@@ -22,6 +22,7 @@ import {
   toInputSchema,
   toOutputSchema,
 } from "#tools/schema.js";
+import { isDisabledToolSentinel } from "#tools/definition.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
 
@@ -216,7 +217,7 @@ export function buildAgentInfoResponse(
       dynamicTools.push({ ...src, slug: name });
       continue;
     }
-    if (typeof entry !== "object" || entry === null) continue;
+    if (typeof entry !== "object" || entry === null || isDisabledToolSentinel(entry)) continue;
     const rec = entry as {
       readonly approval?: unknown;
       readonly description?: string;

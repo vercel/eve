@@ -46,7 +46,7 @@ import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
-import { holdSessionAgent } from "#execution/session/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import { readClientContext } from "#shared/client-context.js";
@@ -95,6 +95,7 @@ interface SessionMeta {
 interface Cached {
   readonly adapters: ReadonlyMap<string, ChannelAdapter>;
   readonly backend: RuntimeBackend;
+  readonly config: SessionAgent["config"];
   readonly eve: EveRuntime;
   readonly key: string;
 }
@@ -200,7 +201,7 @@ export function createFencedTestRuntime(
         nodeId: config.nodeId,
       }));
     const key = `${agent.id}:${process.env.VERCEL_DEPLOYMENT_ID ?? ""}`;
-    if (cached?.key === key) return cached;
+    if (cached?.key === key && cached.config === agent.config) return cached;
     const prev = cached;
     if (prev && inflight.size > 0) await Promise.allSettled(inflight);
     if (agent.config === undefined) {
@@ -234,6 +235,7 @@ export function createFencedTestRuntime(
     cached = {
       adapters: new Map(ch.map((e) => [e.name, e.definition.adapter])),
       backend,
+      config: agent.config,
       eve,
       key,
     };

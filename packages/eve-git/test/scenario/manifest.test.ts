@@ -69,7 +69,9 @@ test("built extension mounts as git with only session-resolved GitHub contributi
   const result = await compileConsumer("git-manifest-consumer", "{}");
   const rootSlots = result.nodeSlots.__root__!;
   assert.ok(Object.keys(rootSlots.skills).includes("git__pr"));
-  assert.ok(rootSlots.instructions.some((entry) => entry.sourceId.includes("git__github")));
+  assert.ok(
+    rootSlots.instructions.some((entry) => entry.sourceId.includes("ext:git:instructions/github")),
+  );
   assert.ok(Object.keys(rootSlots.tools).includes("git__gh"));
   assert.ok(isDynamicSentinel(result.agentConfig.tools?.git__gh));
 });

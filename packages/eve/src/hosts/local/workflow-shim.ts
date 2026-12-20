@@ -722,6 +722,7 @@ export function createLocalWorkflowToolSpec(
           notifyLiveRun(live);
         }),
       callId: rCtx.callId,
+      session: { id: rCtx.sessionId },
       getSandbox: stepOnly,
       getToken: stepOnly,
       requireAuth: stepOnly,

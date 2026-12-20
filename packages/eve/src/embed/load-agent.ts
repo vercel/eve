@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
 
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
+import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
+import { createMemoryRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import { loadAgentConfigFromDirectory } from "#embed/directory-loader.js";
-import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
+import {
+  createMinimalHostMetadata,
+  sessionAgentFromConfig,
+} from "#hosts/runtime/session-agent-from-config.js";
 
 export interface LoadAgentOptions {
   readonly appRoot?: string;
@@ -28,9 +33,34 @@ export async function loadAgent(
     .update(`${modeKey}:${options.cacheBust ?? "0"}`)
     .digest("hex")
     .slice(0, 12);
+  const hostMetadata = createMinimalHostMetadata({
+    agentConfig: loaded.config,
+    agentName: loaded.name,
+    agentRoot,
+    appRoot: loaded.appRoot,
+  });
+  const modelCatalog = createCompiledRuntimeModelCatalogLoader(loaded.appRoot);
+  const compiledArtifactsSource = createMemoryRuntimeCompiledArtifactsSource({
+    agentConfig: loaded.config,
+    appRoot: loaded.appRoot,
+    hostMetadata,
+    id: `${loaded.id}:${generationKey}`,
+    metadata: null,
+    modelMetadata: {
+      fetchedAt: null,
+      kind: "eve-model-metadata",
+      models: [],
+      providerAliases: {},
+      version: 1,
+    },
+    sandboxAppRoot: loaded.appRoot,
+  });
   return sessionAgentFromConfig(loaded.config, {
     appRoot: loaded.appRoot,
+    compiledArtifactsSource,
+    hostMetadata,
     id: loaded.id,
+    modelMetadata: () => modelCatalog.loadModelMetadata(),
     name: loaded.name,
     revision: `load-agent:${generationKey}`,
     runtimeReferenceId: `in-process:${modeKey}`,

@@ -19,6 +19,9 @@ import {
   resolveExtensionBindingMountId,
 } from "#compiler/load-binding-namespace.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
+import { workspaceSubagentName } from "#definitions/authoring/workspace-agent.js";
+import { findEveProjectContext } from "#internal/project-context.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import {
   listApplicationModulePaths,
   projectAgentSources,
@@ -59,6 +62,7 @@ import {
   createAuthoredModuleGraph,
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
+import { stampScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import {
   createCompiledSubagentNodeId,
@@ -220,10 +224,62 @@ async function runBuildManifest(
         const ns = await loadNamespace(sub.source.sourceId);
         collected.loaded.set(sub.source.sourceId, ns);
         subSlots[sub.source.subagentId] = { kind: "module", sourceId: sub.source.sourceId };
+        let exportedValue = ns.default;
+        const wsName = workspaceSubagentName(exportedValue);
+        if (wsName !== undefined && isRemoteAgentDefinition(exportedValue)) {
+          const workspaceContext = await findEveProjectContext(sub.source.rootPath);
+          if (workspaceContext?.kind !== "workspace-member") {
+            throw new Error(
+              `Workspace subagent "${sub.source.logicalPath}" must be authored by an agent workspace member.`,
+            );
+          }
+          const member = workspaceContext.workspace.members.find(
+            (candidate) => candidate.name === wsName,
+          );
+          if (member === undefined) {
+            throw new Error(
+              `Workspace subagent "${sub.source.logicalPath}" targets unknown workspace member ${JSON.stringify(wsName)}.`,
+            );
+          }
+          if (exportedValue.description.trim().length === 0) {
+            const peerProject = await resolveDiscoveryProject(member.appRoot);
+            const peer = await discoverAgent({
+              agentRoot: peerProject.agentRoot,
+              appRoot: peerProject.appRoot,
+            });
+            const configSource = peer.manifest.configModule;
+            if (configSource === undefined) {
+              throw new Error(
+                `Workspace member ${JSON.stringify(wsName)} has no agent config module.`,
+              );
+            }
+            const peerBinding = {
+              backing: {
+                externalDependencies: [],
+                kind: "filesystem" as const,
+                sourcePath: `${peerProject.agentRoot}/${configSource.logicalPath}`,
+              },
+              logicalPath: configSource.logicalPath,
+              owner: { kind: "application" as const },
+            };
+            const peerNs = await createCompiledBindingNamespaceLoader({
+              appRoot: peerProject.appRoot,
+              bindings: { [configSource.sourceId]: peerBinding },
+            })(configSource.sourceId);
+            const peerDesc = (peerNs.default as { readonly description?: unknown } | undefined)
+              ?.description;
+            if (typeof peerDesc !== "string" || peerDesc.trim().length === 0) {
+              throw new Error(
+                `Workspace member ${JSON.stringify(wsName)} must define a non-empty description.`,
+              );
+            }
+            exportedValue = { ...exportedValue, description: peerDesc };
+          }
+        }
         const remote = createRemoteAgentMetadataIfRemote({
           binding: b,
           childId,
-          exportedValue: ns.default,
+          exportedValue,
           logicalPath: sub.source.logicalPath,
           owner: sub.owner,
           parentNodeId: nodeId,
@@ -297,6 +353,19 @@ async function runBuildManifest(
   };
 
   const agentConfig = await scanNode(discovered.manifest, ROOT_COMPILED_AGENT_NODE_ID, "", true);
+  const rootAgentName = agentConfig.name ?? discovered.manifest.agentId;
+  if (agentConfig.schedules !== undefined) {
+    for (const [collection, def] of Object.entries(agentConfig.schedules)) {
+      if (def !== null && typeof def === "object") {
+        stampScheduleCollectionSource(def, {
+          application: rootAgentName,
+          collection,
+          logicalPath: `schedules/${collection}.ts`,
+          sourceId: `schedules/${collection}.ts`,
+        });
+      }
+    }
+  }
   const wf = agentConfig.experimental?.workflow;
   let hostMetadata: HostBuildMetadata = {
     agentName: agentConfig.name ?? discovered.manifest.agentId,

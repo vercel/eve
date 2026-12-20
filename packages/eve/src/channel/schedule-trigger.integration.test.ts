@@ -8,7 +8,7 @@ import { ContextContainer } from "#context/container.js";
 import { defineSchedule } from "#definitions/authoring/schedule.js";
 import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
-import type { SessionAgent } from "#execution/session/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { createScheduleRegistrations } from "#schedules/runtime/register.js";
 import {
   loadResolvedCompiledScheduleByTaskName,
@@ -64,14 +64,19 @@ async function simulateStepBoundary(
   adapter: ChannelAdapter,
   agent: SessionAgent,
 ): Promise<ChannelAdapter> {
-  const ctx = new ContextContainer();
-  ctx.set(SessionAgentKey, agent);
-  ctx.set(ChannelKey, adapter);
-  const { serializeContext, deserializeContext } =
-    await import("#execution/session/serialize-context.js");
-  const serialized = serializeContext(ctx);
-  const restored = await deserializeContext(serialized);
-  return restored.require(ChannelKey);
+  const release = agent.reference.kind === "runtime" ? holdSessionAgent(agent) : () => {};
+  try {
+    const ctx = new ContextContainer();
+    ctx.set(SessionAgentKey, agent);
+    ctx.set(ChannelKey, adapter);
+    const { serializeContext, deserializeContext } =
+      await import("#execution/session/serialize-context.js");
+    const serialized = serializeContext(ctx);
+    const restored = await deserializeContext(serialized);
+    return restored.require(ChannelKey);
+  } finally {
+    release();
+  }
 }
 
 describe("schedule trigger end-to-end", () => {

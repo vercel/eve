@@ -11,12 +11,21 @@ import type {
   ResolvedRuntimeDelegationNode,
 } from "#compiler/types.js";
 import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { isDisabledToolSentinel } from "#tools/definition.js";
+import { isFrameworkTool } from "#tools/provided/framework-tool.js";
+import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
+import { createDefaultRootChannels } from "#compiler/default-channels.js";
+import { getBoundSandboxEnvironment, isSandboxEnvironment } from "#context/sandbox-environment.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { agentConfigRoster, createDirectChildRuntime } from "#execution/agent-sessions/roster.js";
-import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import {
+  createMemoryRuntimeCompiledArtifactsSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import type { SessionAgent, SessionAgentReference } from "#execution/session/session-agent.js";
 import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
 import type { ModelMetadata } from "#compiler/model-catalog.js";
@@ -41,12 +50,22 @@ import {
 } from "./inline-agent-plan.js";
 import { normalizeInlineSandbox } from "./inline-sandbox.js";
 
+const PARENT_SANDBOX_SYMBOL = Symbol.for("eve.sandbox-parent-definition");
+
+function isParentSandboxConfig(sandbox: unknown): boolean {
+  return typeof sandbox === "function" && Reflect.get(sandbox, PARENT_SANDBOX_SYMBOL) === true;
+}
+
 export interface SessionAgentFromConfigOptions {
   readonly appRoot?: string;
   readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly hostMetadata?: HostBuildMetadata;
   readonly id?: string;
   readonly isTargetConfig?: boolean;
+  readonly parentSandbox?: {
+    readonly nodeId: string;
+    readonly registry: import("#sandbox/registry.js").RuntimeSandboxRegistry;
+  };
   readonly modelMetadata?: () => Promise<ModelMetadata>;
   readonly name?: string;
   readonly nodeId?: string;
@@ -197,6 +216,27 @@ export function sessionAgentFromConfig(
   const hasConnections = staticConnections.length > 0 || hasDynamicConnections;
 
   const { childConfigs, registry: subagentRegistry } = buildSubagentRegistry(def, name, nodeId);
+  const sandboxGraph = {
+    nodesByNodeId: new Map(
+      [...childConfigs.entries()].map(([childNodeId, childDef]) => [
+        childNodeId,
+        {
+          sandboxRegistry: {
+            sandbox:
+              childDef.sandbox !== undefined
+                ? {
+                    definition: {
+                      kind: isParentSandboxConfig(childDef.sandbox)
+                        ? ("parent" as const)
+                        : ("independent" as const),
+                    },
+                  }
+                : null,
+          },
+        },
+      ]),
+    ),
+  };
   const childAgentCache = new Map<string, SessionAgent>();
   const resolveChildAgent = (
     childNodeId: string,
@@ -210,6 +250,10 @@ export function sessionAgentFromConfig(
     const childDef = childConfigs.get(childNodeId);
     const childName = childNodeId.split("/").at(-1) ?? "subagent";
     if (childDef !== undefined) {
+      const inheritedSandbox =
+        sandboxInfo !== undefined
+          ? { nodeId: resolvedNodeId, registry: sandboxInfo.registry }
+          : parentSandbox;
       const child = sessionAgentFromConfig(rawConfig, {
         appRoot: options.appRoot,
         ...(options.compiledArtifactsSource !== undefined && {
@@ -220,6 +264,7 @@ export function sessionAgentFromConfig(
         ...(options.modelMetadata !== undefined && { modelMetadata: options.modelMetadata }),
         name: childDef.name ?? childName,
         nodeId: childNodeId,
+        ...(inheritedSandbox !== undefined && { parentSandbox: inheritedSandbox }),
         ...(options.preparedArtifacts !== undefined && {
           preparedArtifacts: options.preparedArtifacts,
         }),
@@ -277,9 +322,50 @@ export function sessionAgentFromConfig(
   const sandboxAppRoot =
     options.appRoot ??
     join(tmpdir(), `eve-config-sandbox-${name.replace(/[^a-zA-Z0-9._-]+/g, "_")}-${instanceId}`);
+  const parentSandbox = (() => {
+    if (options.parentSandbox !== undefined) return options.parentSandbox;
+    if (options.isTargetConfig === true || resolvedNodeId === ROOT_RUNTIME_AGENT_NODE_ID) {
+      return undefined;
+    }
+    const segments = subagentNodeIdSegments(resolvedNodeId);
+    if (segments.length === 0) return undefined;
+    let cursorDef = flattenAgentConfigExtensions(rawConfig);
+    let cursorNodeId: string = ROOT_RUNTIME_AGENT_NODE_ID;
+    let inherited:
+      | {
+          readonly nodeId: string;
+          readonly registry: import("#sandbox/registry.js").RuntimeSandboxRegistry;
+        }
+      | undefined;
+    for (const seg of segments) {
+      if (cursorDef.sandbox !== undefined) {
+        const info = normalizeInlineSandbox(
+          cursorDef.sandbox,
+          cursorDef.name ?? name,
+          cursorNodeId,
+          sandboxAppRoot,
+          undefined,
+          inherited,
+        );
+        inherited = { nodeId: cursorNodeId, registry: info.registry };
+      }
+      const nextSub = cursorDef.subagents?.[seg];
+      if (!nextSub || typeof nextSub !== "object" || isRemoteAgentDefinition(nextSub)) break;
+      cursorDef = flattenAgentConfigExtensions(nextSub as RuntimeAgentDefinition);
+      cursorNodeId = configSubagentNodeId(cursorNodeId, seg);
+    }
+    return inherited;
+  })();
   const sandboxInfo =
     def.sandbox !== undefined
-      ? normalizeInlineSandbox(def.sandbox, name, resolvedNodeId, sandboxAppRoot)
+      ? normalizeInlineSandbox(
+          def.sandbox,
+          name,
+          resolvedNodeId,
+          sandboxAppRoot,
+          undefined,
+          parentSandbox,
+        )
       : undefined;
   let preparedSandboxManifest: Awaited<
     ReturnType<NonNullable<typeof sandboxInfo>["prepare"]>
@@ -335,6 +421,7 @@ export function sessionAgentFromConfig(
     roster: (dynamicSelections) =>
       agentConfigRoster(
         {
+          graph: sandboxGraph,
           ...(options.modelMetadata !== undefined && { modelMetadata: options.modelMetadata }),
           nodeId,
           resolveChildRuntime:
@@ -377,9 +464,164 @@ export function sessionAgentFromConfig(
         sessionUsage: () => def.limits?.sessionUsage,
         workflowVm: def.experimental?.workflow?.vm ?? rootDef.experimental?.workflow?.vm,
       }),
-    ...(options.compiledArtifactsSource !== undefined && {
-      source: options.compiledArtifactsSource,
-    }),
+    source:
+      options.compiledArtifactsSource ??
+      createMemoryRuntimeCompiledArtifactsSource({
+        agentConfig: rootDef,
+        appRoot: sandboxAppRoot,
+        hostMetadata:
+          options.hostMetadata ??
+          createMinimalHostMetadata({
+            agentConfig: rootDef,
+            agentName: def.name ?? options.name ?? name,
+            appRoot: sandboxAppRoot,
+          }),
+        id: `memory:${options.id ?? name}:${revision}`,
+        metadata: null,
+        modelMetadata: {
+          fetchedAt: null,
+          kind: "eve-model-metadata",
+          models: [],
+          providerAliases: {},
+          version: 1,
+        },
+        sandboxAppRoot,
+      }),
   });
   return agent;
+}
+
+function extractSandboxProviderName(
+  sandbox: RuntimeAgentDefinition["sandbox"],
+): string | undefined {
+  if (sandbox === undefined) return undefined;
+  if (isSandboxEnvironment(sandbox)) return sandbox.provider;
+  if (typeof sandbox === "function") return getBoundSandboxEnvironment(sandbox)?.provider;
+  if (typeof sandbox === "object" && sandbox !== null && "environment" in sandbox) {
+    const env = (sandbox as { readonly environment?: unknown }).environment;
+    if (isSandboxEnvironment(env)) return env.provider;
+  }
+  return undefined;
+}
+
+export function createMinimalHostMetadata(input: {
+  readonly agentConfig?: RuntimeAgentDefinition;
+  readonly agentName: string;
+  readonly agentRoot?: string;
+  readonly appRoot: string;
+}): HostBuildMetadata {
+  const agentRoot = input.agentRoot ?? `${input.appRoot}/agent`;
+  const sandboxProviderName = extractSandboxProviderName(input.agentConfig?.sandbox);
+  const channels = resolveChannelsFromConfig(
+    { ...createDefaultRootChannels(), ...input.agentConfig?.channels },
+    input.agentName,
+  );
+  const channelRoutes = createCompiledChannelRoutePlan({
+    channels: channels.map((ch) => ({
+      ...(ch.adapter?.kind !== undefined && { adapterKind: ch.adapter.kind }),
+      ...(ch.cors !== undefined && { cors: ch.cors }),
+      exportName: ch.exportName ?? "default",
+      kind: "channel" as const,
+      ...(ch.manifest !== undefined && { manifest: ch.manifest }),
+      logicalPath: ch.logicalPath,
+      method: ch.method,
+      name: ch.name,
+      sourceId: ch.sourceId,
+      sourceKind: "module" as const,
+      urlPath: ch.urlPath,
+      ...(ch.vercelConnect !== undefined && { vercelConnect: ch.vercelConnect }),
+    })),
+    nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+  });
+  const externalDependencies = [
+    ...((
+      input.agentConfig as
+        | { readonly build?: { readonly externalDependencies?: readonly string[] } }
+        | undefined
+    )?.build?.externalDependencies ?? []),
+  ];
+  const toolBindings = Object.entries(input.agentConfig?.tools ?? {}).map(
+    ([toolName, toolEntry]) => {
+      const isFramework = isFrameworkTool(toolEntry);
+      const sourceId = `tool:${toolName}`;
+      return [
+        sourceId,
+        {
+          backing: {
+            kind: "programmatic" as const,
+            moduleId: sourceId,
+            registryId: input.agentName,
+            revision: "inline",
+          },
+          logicalPath: `tools/${toolName}.ts`,
+          owner: isFramework
+            ? ({ feature: "default-tools", kind: "framework" } as const)
+            : ({ kind: "application" } as const),
+          usage: { compile: false, runtimeEntry: true },
+        },
+      ] as const;
+    },
+  );
+  const disabledToolEntries = Object.entries(input.agentConfig?.tools ?? {})
+    .filter(([, toolEntry]) => isDisabledToolSentinel(toolEntry))
+    .map(([toolName]) => ({
+      kind: "disabled" as const,
+      source: {
+        backing: {
+          kind: "programmatic" as const,
+          moduleId: `tool:${toolName}`,
+          registryId: input.agentName,
+          revision: "inline",
+        },
+        form: "direct" as const,
+        layer: "application" as const,
+        logicalPath: `tools/${toolName}.ts`,
+        owner: { kind: "application" as const },
+        sourceId: `tool:${toolName}`,
+      },
+    }));
+  const bindings = Object.fromEntries([
+    ...channels.map((ch) => [
+      ch.sourceId,
+      {
+        backing: {
+          kind: "programmatic" as const,
+          moduleId: ch.sourceId,
+          registryId: input.agentName,
+          revision: "inline",
+        },
+        logicalPath: ch.logicalPath,
+        owner:
+          ch.name === "eve" || ch.name === "home"
+            ? ({ feature: ch.name, kind: "framework" } as const)
+            : ({ kind: "application" } as const),
+        usage: { compile: false, runtimeEntry: true },
+      },
+    ]),
+    ...toolBindings,
+  ]);
+  return {
+    agentName: input.agentName,
+    agentRoot,
+    appRoot: input.appRoot,
+    diagnosticsSummary: { errors: 0, warnings: 0 },
+    extensionMounts: [],
+    externalDependencies,
+    nodes: {
+      [ROOT_COMPILED_AGENT_NODE_ID]: {
+        agentRoot,
+        appRoot: input.appRoot,
+        bindings,
+        channelRoutes,
+        extensionMounts: [],
+        externalDependencies,
+        remoteAgents: [],
+        ...(sandboxProviderName !== undefined && { sandboxProviderName }),
+        sandboxWorkspaces: [],
+        sourceComposition: { entries: disabledToolEntries },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    },
+    subagents: [],
+  };
 }

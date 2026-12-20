@@ -48,22 +48,45 @@ export function normalizeInlineSandbox(
   nodeId: string,
   isolatedAppRoot: string,
   staticSkills?: () => readonly NamedSkillDefinition[],
+  parentSandbox?: {
+    readonly nodeId: string;
+    readonly registry: RuntimeSandboxRegistry;
+  },
 ): InlineSandboxInfo {
   if (typeof sandbox === "function" && Reflect.get(sandbox, PARENT_SANDBOX_SYMBOL) === true) {
+    const baseRegistry = createRuntimeSandboxRegistry({
+      sandbox: {
+        exportName: "default",
+        kind: "parent",
+        logicalPath: "sandbox.ts",
+        revisionHash: "",
+        selector: sandbox,
+        sourceId: `inline:${agentName}:sandbox`,
+        sourceKind: "module",
+      },
+      workspaceResourceRoot: { logicalPath: "workspace", rootEntries: [] },
+    });
+    const parentEntry = parentSandbox?.registry.sandbox;
+    const inheritedDef = parentEntry
+      ? (parentEntry.inheritance?.definition ?? parentEntry.definition)
+      : undefined;
+    const inheritance =
+      parentSandbox !== undefined &&
+      parentEntry !== undefined &&
+      inheritedDef?.kind === "independent"
+        ? {
+            definition: inheritedDef,
+            nodeId: parentEntry.inheritance?.nodeId ?? parentSandbox.nodeId,
+            workspaceResourceRoot:
+              parentEntry.inheritance?.workspaceResourceRoot ?? parentEntry.workspaceResourceRoot,
+          }
+        : undefined;
     return {
       prepare: async () => createSandboxPreparedArtifactsManifest([]),
-      registry: createRuntimeSandboxRegistry({
-        sandbox: {
-          exportName: "default",
-          kind: "parent",
-          logicalPath: "sandbox.ts",
-          revisionHash: "",
-          selector: sandbox,
-          sourceId: `inline:${agentName}:sandbox`,
-          sourceKind: "module",
-        },
-        workspaceResourceRoot: { logicalPath: "workspace", rootEntries: [] },
-      }),
+      registry:
+        inheritance !== undefined
+          ? { sandbox: { ...baseRegistry.sandbox, inheritance } }
+          : baseRegistry,
     };
   }
   let environment: SandboxEnvironmentIdentity;
@@ -113,7 +136,8 @@ export function normalizeInlineSandbox(
     preparedPromise ??= (async () => {
       const skills = (staticSkills?.() ?? []).map((skill) => normalizeSkillPackage(skill));
       if (
-        provider.providerName !== "just-bash" ||
+        provider.providerName === "docker" ||
+        provider.providerName === "local" ||
         provider.prepare !== undefined ||
         skills.length > 0
       ) {

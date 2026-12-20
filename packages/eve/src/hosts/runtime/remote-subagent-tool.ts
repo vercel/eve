@@ -34,7 +34,7 @@ import { createEveCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import type { Answer } from "#protocol/session-events/families/response.js";
 import { openInteractions } from "#protocol/session-projection/selectors.js";
-import type { RuntimeSubagentRegistry } from "#compiler/resolve/graph-types.js";
+import type { RuntimeSubagentRegistry } from "#subagents/registry.js";
 import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 import type { RemoteAgentCredentials } from "#subagents/dynamic-remote-agent-config.js";
 import { isObject } from "#shared/guards.js";

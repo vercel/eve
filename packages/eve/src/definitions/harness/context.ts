@@ -454,6 +454,7 @@ export function coreToolDefinition(
     "agentApprovalIncluded",
     "approval",
     "availableInSubagents",
+    "behavior",
     "deferred",
     "endsTurn",
     "frameworkAction",
