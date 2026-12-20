@@ -609,10 +609,17 @@ function createServerLoweringHooks(
         def.sandbox === undefined
           ? undefined
           : join(tmpdir(), `eve-inline-sandbox-${safeAgent}-${crypto.randomUUID()}`);
+      let resolvedStaticSkills: readonly NamedSkillDefinition[] = [];
       const sandboxInfo =
         def.sandbox === undefined
           ? undefined
-          : normalizeInlineSandbox(def.sandbox, name, resolvedNodeId, isolatedSandboxAppRoot!);
+          : normalizeInlineSandbox(
+              def.sandbox,
+              name,
+              resolvedNodeId,
+              isolatedSandboxAppRoot!,
+              () => resolvedStaticSkills,
+            );
 
       const rawTools: Record<string, unknown> =
         sandboxInfo && def.defaultTools !== false
@@ -681,8 +688,9 @@ function createServerLoweringHooks(
 
       const agentId = def.id ?? `inline:${name}:${runtimeInstanceId}`;
       const resolvedMemory = normalizeInlineMemory(def.memory, name, hasStableIdentity);
-      const sandboxProvider = sandboxInfo?.environment.provider;
+      const sandboxProvider = sandboxInfo?.environment?.provider;
       const skillsInfo = normalizeInlineSkills(def.skills, name, sandboxProvider);
+      resolvedStaticSkills = skillsInfo.static;
       const {
         dynamic: dynamicInstructions,
         staticSystem,
@@ -821,7 +829,7 @@ function createServerLoweringHooks(
                       return {
                         registry: sandboxInfo.registry,
                         template: {
-                          appRoot: isolatedSandboxAppRoot!,
+                          appRoot: process.cwd(),
                           prepareSandboxes: async () => {
                             manifest = await sandboxInfo.prepare();
                           },
@@ -917,7 +925,7 @@ export const toServerCoreAgentInput = (
             stackOf([
               {
                 harness: compiledSubagentTaskToolsHarness(subagents),
-                label: "eve.compiled-subagents",
+                label: "subagent:compiled",
               },
             ]).layers,
         }

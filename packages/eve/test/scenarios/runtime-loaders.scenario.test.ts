@@ -476,9 +476,11 @@ describe("runtime compiled artifact loaders", () => {
 
     await writeRuntimeLoaderFixture(agentRoot);
     const firstAgent = await loadAgent(agentRoot, { appRoot, cacheBust: "1" });
-    const firstTool = firstAgent.compiled!.resolvedAgent.tools.find(
-      (t) => t.name === "get_weather",
-    );
+    const firstTool =
+      (firstAgent.config?.tools?.get_weather as
+        | { readonly execute?: (input: unknown, ctx: unknown) => Promise<unknown> }
+        | undefined) ??
+      firstAgent.compiled?.resolvedAgent.tools.find((t) => t.name === "get_weather");
     await expect(
       firstTool?.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
     ).resolves.toEqual({ city: "Brooklyn", source: "lib" });
@@ -494,9 +496,11 @@ describe("runtime compiled artifact loaders", () => {
       cacheBust: "2",
       previous: firstAgent,
     });
-    const secondTool = secondAgent.compiled!.resolvedAgent.tools.find(
-      (t) => t.name === "get_weather",
-    );
+    const secondTool =
+      (secondAgent.config?.tools?.get_weather as
+        | { readonly execute?: (input: unknown, ctx: unknown) => Promise<unknown> }
+        | undefined) ??
+      secondAgent.compiled?.resolvedAgent.tools.find((t) => t.name === "get_weather");
     await expect(
       secondTool?.execute?.({ city: "Brooklyn" }, { messages: [], toolCallId: "call_1" }),
     ).resolves.toEqual({ city: "Brooklyn", source: "updated-lib" });

@@ -194,6 +194,7 @@ export async function createConfigAgentInfoPayload(input: {
     capabilities: { devRoutes: mode === "development" },
     channels: {
       routes: channels.map((channel) => ({
+        binding: { ...configSource.binding, logicalPath: channel.logicalPath },
         logicalPath: channel.logicalPath,
         method: channel.method,
         name: channel.name,
@@ -206,6 +207,7 @@ export async function createConfigAgentInfoPayload(input: {
     },
     composition: { disabled: [], shadowed: [] },
     connections: connections.map((connection) => ({
+      binding: { ...configSource.binding, logicalPath: connection.logicalPath },
       connectionName: connection.connectionName,
       description: connection.description ?? "",
       hasApproval: connection.approval !== undefined,
@@ -230,6 +232,7 @@ export async function createConfigAgentInfoPayload(input: {
     mode,
     remoteAgents: { entries: [], total: 0 },
     sandbox: {
+      binding: { ...configSource.binding, logicalPath: "sandbox.ts" },
       logicalPath: "sandbox.ts",
       owner,
       revisionHash: "",

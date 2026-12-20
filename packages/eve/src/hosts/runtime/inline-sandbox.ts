@@ -13,6 +13,8 @@ import { createRuntimeSandboxRegistry, type RuntimeSandboxRegistry } from "#sand
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
+import { normalizeSkillPackage, writeSkillPackagesToSandbox } from "#sandbox/skill-package.js";
+import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import {
   createSandboxPreparedArtifactsManifest,
   type SandboxPreparedArtifactsManifest,
@@ -32,8 +34,10 @@ export const DEFAULT_SANDBOX_TOOLS: Readonly<Record<string, ToolDefinition<any, 
   write_file: writeFile,
 };
 
+const PARENT_SANDBOX_SYMBOL = Symbol.for("eve.sandbox-parent-definition");
+
 export interface InlineSandboxInfo {
-  readonly environment: SandboxEnvironmentIdentity;
+  readonly environment?: SandboxEnvironmentIdentity;
   readonly prepare: () => Promise<SandboxPreparedArtifactsManifest>;
   readonly registry: RuntimeSandboxRegistry;
 }
@@ -43,7 +47,25 @@ export function normalizeInlineSandbox(
   agentName: string,
   nodeId: string,
   isolatedAppRoot: string,
+  staticSkills?: () => readonly NamedSkillDefinition[],
 ): InlineSandboxInfo {
+  if (typeof sandbox === "function" && Reflect.get(sandbox, PARENT_SANDBOX_SYMBOL) === true) {
+    return {
+      prepare: async () => createSandboxPreparedArtifactsManifest([]),
+      registry: createRuntimeSandboxRegistry({
+        sandbox: {
+          exportName: "default",
+          kind: "parent",
+          logicalPath: "sandbox.ts",
+          revisionHash: "",
+          selector: sandbox,
+          sourceId: `inline:${agentName}:sandbox`,
+          sourceKind: "module",
+        },
+        workspaceResourceRoot: { logicalPath: "workspace", rootEntries: [] },
+      }),
+    };
+  }
   let environment: SandboxEnvironmentIdentity;
   let selector: SandboxSelector;
   let explicitRevision: string | undefined;
@@ -89,17 +111,28 @@ export function normalizeInlineSandbox(
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
   const prepare = () => {
     preparedPromise ??= (async () => {
-      if (provider.providerName !== "just-bash" || provider.prepare !== undefined) {
+      const skills = (staticSkills?.() ?? []).map((skill) => normalizeSkillPackage(skill));
+      if (
+        provider.providerName !== "just-bash" ||
+        provider.prepare !== undefined ||
+        skills.length > 0
+      ) {
         await mkdir(isolatedAppRoot, { mode: 0o700, recursive: true });
       }
       const artifact = await provider.implementation.prepare({
         files: createSandboxProviderFiles(resolve(projectRoot, "sandbox")),
-        isEmpty: provider.prepare === undefined,
+        isEmpty: provider.prepare === undefined && skills.length === 0,
         log: () => undefined,
-        populate: async (c) => void (await provider.prepare?.(createConnectionSession(c))),
+        populate: async (c) => {
+          const session = createConnectionSession(c);
+          if (skills.length > 0) {
+            await writeSkillPackagesToSandbox({ sandbox: session, skills });
+          }
+          await provider.prepare?.(session);
+        },
         resolveProjectPath: (p) => resolve(projectRoot, p),
         resourcesDirectory: async () => undefined,
-        storagePath: join(isolatedAppRoot, ".eve", "sandbox-cache"),
+        storagePath: join(projectRoot, ".eve", "sandbox-cache"),
         templateKey: (id) => createSandboxProviderIdentity({ ...id, sourceRevision }),
       });
       return createSandboxPreparedArtifactsManifest([
