@@ -148,14 +148,14 @@ export function createCoreActorRuntime(
   const hostPorts = mergeCoreHost(options.hostPorts ?? {}, {
     host: { sessions: sessionsHost, ...(stepLifecycle && { stepLifecycle }) },
   });
-  const hasSubagents = defs !== undefined && Object.keys(defs).length > 0;
-  const effectiveExternalUsage: FencedActorConfig["externalUsage"] = hasSubagents
-    ? async (sid) =>
-        addUsage(
-          await options.externalUsage?.(sid),
-          await unchargedChildUsage(options.storage, ledger, sid),
-        )
-    : options.externalUsage;
+  const canHaveChildren = () => options.subagentRuntime === true || sessionsHost.hasTargets();
+  const effectiveExternalUsage: FencedActorConfig["externalUsage"] = async (sid) =>
+    addUsage(
+      await options.externalUsage?.(sid),
+      canHaveChildren() || agent.limits?.sessionUsage !== undefined
+        ? await unchargedChildUsage(options.storage, ledger, sid)
+        : undefined,
+    );
   const fenced = createFencedActorRuntime({
     ...options,
     ...core,
@@ -167,7 +167,7 @@ export function createCoreActorRuntime(
       if (!("type" in pub)) {
         if (options.subagentRuntime) ledger.observeCommit(sid, pub);
         if (
-          hasSubagents &&
+          canHaveChildren() &&
           pub.some((f) => f.type === "session.ended" || f.type === "turn.settled")
         ) {
           const stop = pub.some((f) => f.type === "session.ended")
@@ -184,6 +184,7 @@ export function createCoreActorRuntime(
     rootSessionIdOf,
   });
   const tasksOf = async (sid: string): Promise<readonly SubagentTaskRef[]> => {
+    if (!canHaveChildren()) return [];
     const out: SubagentTaskRef[] = [];
     for (const { children, ownerId } of await listChildGroups(options.storage, sid)) {
       const ownerRec = await readRecordDirect(options.storage, ownerId);

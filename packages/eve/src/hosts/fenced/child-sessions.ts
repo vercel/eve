@@ -610,9 +610,11 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
       return res;
     },
     async wakeTasks(sid, opts) {
+      const tasks = await options.tasksOf(sid);
+      if (tasks.length === 0) return undefined;
       const ended = isEnded(await base.getRecord(sid));
       let last: ActorDeliverResult | undefined;
-      for (const { cancelled, child, childSessionId } of await options.tasksOf(sid)) {
+      for (const { cancelled, child, childSessionId } of tasks) {
         if (ended || cancelled) {
           await stopChild(child, childSessionId);
           continue;
@@ -635,6 +637,7 @@ export function createChildSessionsHost<
 ): SP.ChildSessionsHostPort & {
   readonly dynamicTarget: (target: string) => CoreActorRuntime | undefined;
   readonly flushErrors: (parentSessionId: string) => Promise<void>;
+  readonly hasTargets: () => boolean;
   readonly subagent: (target: string) => CoreActorRuntime | undefined;
 } {
   const runtimes = new Map<string, CoreActorRuntime>();
@@ -1026,9 +1029,17 @@ export function createChildSessionsHost<
         const deliveryKey =
           rec.epoch !== undefined ? `${turnTag}:${name}:r${rec.epoch}` : `${turnTag}:${name}`;
         const deliveryId = seq === 1 ? `subagent:${deliveryKey}` : `subagent:${deliveryKey}:${seq}`;
-        const auth = authOf(rec, env.ctx, env.store);
+        const {
+          auth: _prevAuth,
+          initiator: _prevInitiator,
+          metadata: _prevMetadata,
+          steeredBy: _prevSteeredBy,
+          ...baseRec
+        } = rec;
+        const auth =
+          env.ctx !== undefined ? authOf({}, env.ctx, env.store) : authOf(rec, env.ctx, env.store);
         const updated: ChildSessionRecord = {
-          ...rec,
+          ...baseRec,
           ...auth,
           collected: undefined,
           deliveryId,
@@ -1100,6 +1111,8 @@ export function createChildSessionsHost<
   return {
     createPort,
     dynamicTarget: (t) => runtimes.get(t),
+    hasTargets: () =>
+      Object.keys(predefined).length > 0 || dynamicDefs.size > 0 || runtimes.size > 0,
     inspectChildWaits(runtime, store, summaries) {
       const cbs = runtime.ctx.get(RelayedAuthorizationCallbacksKey);
       if (!cbs?.length) return summaries;

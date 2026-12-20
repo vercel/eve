@@ -567,4 +567,154 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     expect(view.tasks.worker?.status).toBe("ended");
     expect(view.tasks["worker:r1"]?.status).toBe("ended");
   });
+
+  it("binds named-child follow-up sends to the current caller auth instead of the opener auth", async () => {
+    const seenPrincipals: (string | undefined)[] = [];
+    const workerModel = createScriptedModel([
+      { toolCall: { id: "who-1", input: {}, name: "whoami" } },
+      "alice-done",
+      { toolCall: { id: "who-2", input: {}, name: "whoami" } },
+      "bob-done",
+    ]);
+    const workerAgent = {
+      defaultTools: false as const,
+      description: "Worker.",
+      model: workerModel.model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        whoami: defineTool({
+          description: "Record caller principal.",
+          execute: async (_input, ctx) => {
+            seenPrincipals.push(ctx.session.auth.current?.principalId);
+            return { principal: ctx.session.auth.current?.principalId ?? null };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    };
+    const harness = defineHarness({
+      tools: {
+        talk_worker: defineResumableTool<
+          { readonly text: string },
+          Record<string, never>,
+          { readonly reply: string }
+        >({
+          description: "Open or follow up with named worker.",
+          inputSchema: z.object({ text: z.string() }),
+          resume: async (_state, event) => {
+            const ev = event.kind === "child" ? event.childEvents[0] : undefined;
+            return { done: { reply: ev?.kind === "settled" ? String(ev.output) : "" } };
+          },
+          start: async ({ text }, ctx) => {
+            await ctx.sessions!.open("helper", { agent: workerAgent, onSettle: "deliver" });
+            await ctx.sessions!.send("helper", text);
+            return { state: {}, wait: { child: ["helper"] } };
+          },
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "t-alice", input: { text: "from alice" }, name: "talk_worker" } },
+          "done-alice",
+          { toolCall: { id: "t-bob", input: { text: "from bob" }, name: "talk_worker" } },
+          "done-bob",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId: "shared-named-child-auth",
+      storage: memory(),
+    });
+
+    await session.send("first", {
+      auth: {
+        attributes: {},
+        authenticator: "test",
+        principalId: "alice",
+        principalType: "user",
+      },
+    });
+    await session.send("second", {
+      auth: {
+        attributes: {},
+        authenticator: "test",
+        principalId: "bob",
+        principalType: "user",
+      },
+    });
+
+    expect(seenPrincipals).toEqual(["alice", "bob"]);
+  });
+
+  it("includes dynamically opened inline children in parent budget enforcement without static subagents", async () => {
+    let childSettled: (() => void) | undefined;
+    const childDone = new Promise<void>((resolve) => {
+      childSettled = resolve;
+    });
+    const workerAgent = {
+      defaultTools: false as const,
+      description: "Worker.",
+      model: createScriptedModel(() => {
+        setTimeout(() => childSettled?.(), 10);
+        return { text: "bg-done", usage: { inputTokens: 80, outputTokens: 20 } };
+      }).model,
+      modelContextWindowTokens: 128_000,
+    };
+    const harness = defineHarness({
+      tools: {
+        spawn_bg: defineTool({
+          description: "Start inline child without collecting its usage into parent.",
+          execute: async (_input, ctx) => {
+            await ctx.sessions!.open("inline_worker", {
+              agent: workerAgent,
+              onSettle: "deliver",
+            });
+            await ctx.sessions!.send("inline_worker", "work");
+            return { started: true };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        limits: {
+          sessionUsage: {
+            limit: ({ total }) => total.inputTokens + total.outputTokens >= 90,
+            onExceed: "fail",
+          },
+        },
+        model: createScriptedModel([
+          {
+            toolCall: { id: "bg-1", input: {}, name: "spawn_bg" },
+            usage: { inputTokens: 10, outputTokens: 5 },
+          },
+          { text: "parent-turn-1", usage: { inputTokens: 10, outputTokens: 5 } },
+          { text: "should-not-run", usage: { inputTokens: 10, outputTokens: 5 } },
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId: "inline-child-budget-parent",
+      storage: memory(),
+    });
+
+    const first = await session.send("start background child");
+    expect(first.status).toBe("idle");
+    await childDone;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    await session.send("next turn after background child spend");
+    const rec = await session.runtime.getRecord("inline-child-budget-parent");
+    const view = storedProjection(rec?.state).view;
+    expect(view.session.status).toBe("ended");
+    expect(view.session.outcome).toBe("failed");
+    expect(view.session.error?.code).toBe("SESSION_USAGE_LIMIT_REACHED");
+  });
 });
