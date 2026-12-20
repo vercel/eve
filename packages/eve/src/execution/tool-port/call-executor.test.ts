@@ -390,3 +390,47 @@ it("propagates an error thrown by beforeResult during cleared execution without 
   expect(beforeResult).toHaveBeenNthCalledWith(2, { failure: boom, invoked: true });
   expect(publish).toHaveBeenCalledTimes(1);
 });
+
+it("publishes call.progress events emitted via options.onProgress before call.settled and ignores late progress", async () => {
+  const events: import("#protocol/session-event.js").SessionEvent[] = [];
+  let savedOnProgress: ((partial: unknown) => void) | undefined;
+  await executeToolCall(
+    { callId: "call-progress", input: {}, toolName: "sync" },
+    {
+      abortSignal: undefined,
+      ctx: new ContextContainer(),
+      definition: {
+        description: "Sync items",
+        execute: async (_input, options) => {
+          savedOnProgress = options.onProgress;
+          options.onProgress?.({ message: "Step 1", progress: 1, total: 2 });
+          options.onProgress?.({ message: "Step 2", progress: 2, total: 2 });
+          return "synced";
+        },
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "sync",
+      },
+      messages: [],
+      publish: async (publication) => {
+        events.push(...eventsOf(publication));
+      },
+    },
+    "evaluate",
+  );
+  savedOnProgress?.({ message: "Too late", progress: 3, total: 2 });
+
+  expect(events.map((event) => event.type)).toEqual([
+    "call.started",
+    "call.progress",
+    "call.progress",
+    "call.settled",
+  ]);
+  expect(events[1]?.data).toEqual({
+    callId: "call-progress",
+    output: { message: "Step 1", progress: 1, total: 2 },
+  });
+  expect(events[2]?.data).toEqual({
+    callId: "call-progress",
+    output: { message: "Step 2", progress: 2, total: 2 },
+  });
+});

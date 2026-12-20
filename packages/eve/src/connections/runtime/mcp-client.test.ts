@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+
 import { contextStorage, ContextContainer } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
 import {
@@ -264,6 +266,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(1);
     expect(createMCPClient).toHaveBeenCalledWith({
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -274,6 +277,7 @@ describe("McpConnectionClient", () => {
         type: "http",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -292,6 +296,7 @@ describe("McpConnectionClient", () => {
 
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenNthCalledWith(1, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -299,8 +304,10 @@ describe("McpConnectionClient", () => {
         type: "http",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -308,6 +315,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -327,6 +335,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(2);
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -334,6 +343,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -377,6 +387,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(2);
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -384,6 +395,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -403,6 +415,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(2);
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -410,6 +423,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -424,6 +438,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).rejects.toBe(error);
     expect(createMCPClient).toHaveBeenCalledTimes(1);
     expect(createMCPClient).toHaveBeenCalledWith({
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -431,7 +446,49 @@ describe("McpConnectionClient", () => {
         type: "http",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
+  });
+
+  it("forwards MCP notifications/progress through client.callTool when onProgress is provided", async () => {
+    const callTool = vi.fn(async ({ options }) => {
+      options?.onProgress?.({ message: "Indexing", progress: 1, progressToken: 1, total: 3 });
+      options?.onProgress?.({ progress: 3, progressToken: 1 });
+      return { content: [{ text: "done", type: "text" }] };
+    });
+    const client = {
+      callTool,
+      close: vi.fn(),
+      listTools: vi.fn().mockResolvedValue({
+        tools: [{ description: "Long task", inputSchema: { type: "object" }, name: "index" }],
+      }),
+      toolsFromDefinitions: vi.fn(),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const updates: unknown[] = [];
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const result = await mcpClient.executeTool(
+      "index",
+      { repo: "eve" },
+      {
+        callId: "call-progress-1",
+        onProgress: (progress) => {
+          updates.push(progress);
+        },
+      },
+    );
+
+    expect(result).toEqual({ content: [{ text: "done", type: "text" }] });
+    expect(callTool).toHaveBeenCalledWith({
+      arguments: { repo: "eve" },
+      name: "index",
+      options: {
+        onProgress: expect.any(Function),
+        signal: undefined,
+      },
+    });
+    expect(updates).toEqual([{ message: "Indexing", progress: 1, total: 3 }, { progress: 3 }]);
   });
 
   it("closes a late-resolving MCP client if close() ran while connect() was in flight", async () => {

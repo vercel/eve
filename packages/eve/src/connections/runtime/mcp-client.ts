@@ -1,3 +1,4 @@
+import { resolveEvePackageVersion } from "#instrumentation/setup-context.js";
 import { ConnectionEventActions } from "#runtime/subscriptions/actions.js";
 import type { ListToolsResult, MCPClient } from "@ai-sdk/mcp";
 import type { ToolSet } from "ai";
@@ -187,10 +188,13 @@ export class McpConnectionClient implements ConnectionClient {
     });
 
     const { createMCPClient } = await import("@ai-sdk/mcp");
+    const version = resolveEvePackageVersion();
     try {
       const client = await createMCPClient({
+        clientName: "eve",
         protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
         transport: { fetch, headers, type: "http", url },
+        version,
       });
       this.#transportKind = "http";
       return client;
@@ -200,8 +204,10 @@ export class McpConnectionClient implements ConnectionClient {
       }
       try {
         const client = await createMCPClient({
+          clientName: "eve",
           protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,
           transport: { fetch, headers, type: "sse", url },
+          version,
         });
         this.#transportKind = "sse";
         return client;
@@ -308,6 +314,35 @@ export class McpConnectionClient implements ConnectionClient {
       result = await this.#retryExpiredSession(async () => {
         const preloaded = catalog;
         catalog = undefined;
+        if (options.onProgress !== undefined) {
+          const client = await this.#connectedClient(toolName, preloaded);
+          if (typeof client.callTool === "function") {
+            const onProgress = options.onProgress;
+            return await withMcpToolCallSpan({
+              arguments: args,
+              connectionName: this.#connection.connectionName,
+              execute: async () => {
+                options.abortSignal?.throwIfAborted();
+                return await client.callTool({
+                  arguments: resolvedArgs as Record<string, unknown>,
+                  name: toolName,
+                  options: {
+                    onProgress: (event) => {
+                      onProgress({
+                        ...(event.message !== undefined && { message: event.message }),
+                        progress: event.progress,
+                        ...(event.total !== undefined && { total: event.total }),
+                      });
+                    },
+                    signal: options.abortSignal,
+                  },
+                });
+              },
+              protocolVersion: this.#client?.initializeResult?.protocolVersion,
+              toolName,
+            });
+          }
+        }
         const execute = await this.#sdkTool(toolName, preloaded);
         return await withMcpToolCallSpan({
           arguments: args,
@@ -362,6 +397,22 @@ export class McpConnectionClient implements ConnectionClient {
       );
     }
     return catalog;
+  }
+
+  async #connectedClient(toolName: string, preloaded?: McpToolCatalog): Promise<MCPClient> {
+    let catalog = preloaded ?? (await this.#ensureToolCatalog(toolName));
+    if (catalog.client !== undefined && catalog.client !== this.#client) {
+      catalog = await this.#ensureToolCatalog(toolName);
+    }
+    while (catalog.client === undefined || catalog.client !== this.#client) {
+      const client = await this.connect();
+      if (this.#catalog === catalog) {
+        catalog.client = client;
+      } else {
+        catalog = await this.#ensureToolCatalog(toolName);
+      }
+    }
+    return catalog.client;
   }
 
   async #sdkTool(toolName: string, preloaded?: McpToolCatalog) {

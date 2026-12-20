@@ -354,6 +354,18 @@ export async function runClearedToolCall(
         unfoldedMessages: provenance.unfoldedMessages,
       });
     }
+    let progressActive = true;
+    let progressChain = Promise.resolve();
+    const publishProgress = (partial: unknown) => {
+      if (!progressActive) return;
+      const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
+      const event = callProgress(
+        callId,
+        visible,
+        projectToolLabel(definition, "delta", args, visible),
+      );
+      progressChain = progressChain.then(() => input.publish(event).catch(() => {}));
+    };
     const executeOptions = definedFields({
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
@@ -361,6 +373,7 @@ export async function runClearedToolCall(
       ctx: input.ctx,
       excludedTools: input.excludedTools,
       messages: stepMessages,
+      onProgress: publishProgress,
       toolCallId: callId,
       toolDirectory: input.toolDirectory,
     });
@@ -370,23 +383,28 @@ export async function runClearedToolCall(
         try {
           const run = async () => {
             invoked = true;
-            const executed = invokeTool(definition, args, executeOptions, clearance);
-            if (isAsyncIterable(executed)) {
-              for await (const partial of untilAborted(executed, abandon, inspectTaskPromotion)) {
-                output = partial;
-                const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
-                await input.publish(
-                  callProgress(
-                    callId,
-                    visible,
-                    projectToolLabel(definition, "delta", args, visible),
-                  ),
-                );
+            try {
+              const executed = invokeTool(definition, args, executeOptions, clearance);
+              if (isAsyncIterable(executed)) {
+                for await (const partial of untilAborted(executed, abandon, inspectTaskPromotion)) {
+                  output = partial;
+                  const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
+                  await input.publish(
+                    callProgress(
+                      callId,
+                      visible,
+                      projectToolLabel(definition, "delta", args, visible),
+                    ),
+                  );
+                }
+              } else {
+                const execution = Promise.resolve(executed);
+                input.trackExecution?.(execution);
+                output = await raceAbort(execution, abandon, inspectTaskPromotion);
               }
-            } else {
-              const execution = Promise.resolve(executed);
-              input.trackExecution?.(execution);
-              output = await raceAbort(execution, abandon, inspectTaskPromotion);
+            } finally {
+              progressActive = false;
+              await progressChain;
             }
           };
           await withUsageCall(callId, () => withModelCall(run), input.publish);
