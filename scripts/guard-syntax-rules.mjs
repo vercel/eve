@@ -1946,4 +1946,37 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule94(file, state.rule94);
   checkRule95(file, v);
   checkRule96WorkflowQuarantine(file, v);
+  checkRule97NoFunctionToStringCacheKey(file, v);
+}
+
+export function checkRule97NoFunctionToStringCacheKey(file, violations) {
+  if (isTestFile(file.posix)) return;
+  if (
+    !file.posix.startsWith("packages/eve/src/sandbox/") &&
+    !file.posix.startsWith("packages/eve/src/hosts/")
+  ) {
+    return;
+  }
+  const ast = file.getAst();
+  walkAst(ast, (node) => {
+    if (!ts.isCallExpression(node)) return;
+    const expr = unwrapParens(node.expression);
+    if (!ts.isPropertyAccessExpression(expr) || expr.name.text !== "toString") return;
+    const target = unwrapParens(expr.expression);
+    const name = ts.isPropertyAccessExpression(target)
+      ? target.name.text
+      : ts.isIdentifier(target)
+        ? target.text
+        : undefined;
+    if (name === "prepare") {
+      push(
+        violations,
+        97,
+        file,
+        ast,
+        node,
+        "Never call prepare.toString() for template or cache keys — closure-captured state is invisible to source text (use an explicit revision or randomUUID()).",
+      );
+    }
+  });
 }

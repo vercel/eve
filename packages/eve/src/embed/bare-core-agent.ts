@@ -18,6 +18,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type {
+  AgentModelOptionsDefinition,
   AgentReasoningDefinition,
   EveLanguageModel,
   RuntimeModelReference,
@@ -90,6 +91,7 @@ export interface CoreAgentInput {
   readonly approval?: Approval;
   readonly model?: string | LanguageModel;
   readonly modelContextWindowTokens?: number;
+  readonly modelOptions?: AgentModelOptionsDefinition;
   readonly defaultTools?: boolean;
   readonly instructions?: string | readonly string[];
   readonly tools?: Readonly<
@@ -152,6 +154,7 @@ export function assembleCoreAgent(
     limits,
     model,
     modelContextWindowTokens,
+    modelOptions,
     name: actorName,
     nodeId,
     postLayers = [],
@@ -168,6 +171,7 @@ export function assembleCoreAgent(
         ? String(model.modelId)
         : "custom-model";
   const modelReference: RuntimeModelReference = definedFields({
+    ...modelOptions,
     contextWindowTokens: modelContextWindowTokens,
     id: modelId,
     reasoning,

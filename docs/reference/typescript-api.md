@@ -150,6 +150,24 @@ A workspace package bundled from TypeScript source can import its own assets the
 
 [Runtime Context (ctx) and Subpath Imports](./_parts/typescript-api/context-and-imports.md "eve:include")
 
+## Embedded agents (experimental)
+
+Use `createAgent(definition, options?)` to run an agent inside your application. The definition accepts inline instructions and tools. For `agent/agent.ts`, keep using `defineAgent` from `eve` and define tools on disk.
+
+```ts
+import { createAgent } from "eve/experimental/agent";
+
+const agent = createAgent({ model: "anthropic/claude-opus-5.5" });
+try {
+  const result = await agent.run("Summarize the benefits of composting.");
+  console.log(result.status, result.reply);
+} finally {
+  await agent.close();
+}
+```
+
+Use `agent.session(sessionId).send(message)` for conversations (`stream()` / `result()` on the delivery), or pass `(sessionId) => definition` to select an agent per session. Sessions default to in-memory; pass `{ storage: vercel() | kv() | indexedDb() }` from `eve/experimental/agent/storage` (import `createAgent` from `eve/experimental/agent/browser` in browsers; keep credentials server-side). Mount channel routes with `channels: { chat: channel }` and `createChannelHandler(agent, "chat")`.
+
 ## Stability policy
 
 eve follows [semantic versioning](https://semver.org/). A stable API changes incompatibly only in a major release, and a deprecated stable API keeps working until the next major release. Minor releases add backward-compatible features, and patch releases fix bugs.
