@@ -1510,11 +1510,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/owner.js",
       "tools/withdraw-step.js",
     ],
-    "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
-    "hosts/local/runtime.ts": [
-      "runtime/coordination-dispatch-step.js",
-      "tools/apply-run-messages.js",
-    ],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
     "hosts/runtime/provided-workflow-tools.ts": [
       "dynamic-workflow/tool.js",

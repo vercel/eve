@@ -205,6 +205,38 @@ describe("createMockAuthoredRuntimeModel", () => {
     ]);
   });
 
+  it("does not match a tool name inside a stale interaction requestId field", async () => {
+    const result = await generateWithPrompt(
+      [
+        {
+          content:
+            'A person responded to an earlier request: {"requestId": "turn_0:call_ask_question:ask:0", "answer": "Saturday"}',
+          role: "user",
+        },
+      ],
+      [
+        {
+          inputSchema: {
+            properties: {
+              question: { type: "string" },
+            },
+            type: "object",
+          },
+          name: "ask_question",
+          type: "function",
+        },
+      ],
+    );
+
+    expect(result.finishReason).toEqual({ raw: undefined, unified: "stop" });
+    expect(result.content).toEqual([
+      {
+        text: 'Bootstrap reply: A person responded to an earlier request: {"requestId": "turn_0:call_ask_question:ask:0", "answer": "Saturday"}',
+        type: "text",
+      },
+    ]);
+  });
+
   it("builds anchored string inputs from quoted spans following the property name", async () => {
     const result = await generateWithPrompt(
       [

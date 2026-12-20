@@ -6,7 +6,7 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createSession } from "#hosts/local/dev-session.js";
+import { createEmbeddedSession as createSession } from "#hosts/runtime/fenced-channel-runtime.js";
 import { watchAgent } from "#embed/watch-agent.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";

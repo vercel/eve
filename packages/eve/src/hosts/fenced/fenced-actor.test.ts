@@ -2099,4 +2099,49 @@ describe("FencedActor + chunked SessionRecord", () => {
       vi.useRealTimers();
     }
   });
+
+  it("honors an untargeted cancel arriving between deliver() and turn.started", async () => {
+    const storage = createMemoryStorage();
+    const enteredBegin = Promise.withResolvers<void>();
+    const releaseBegin = Promise.withResolvers<void>();
+    const scripted = createScriptedModel(["should not run"]);
+    const core = createCoreAgent({
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      name: "pre-turn-cancel",
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      hostPorts: {
+        host: {
+          stepLifecycle: {
+            openStep: async ({ session }) => {
+              enteredBegin.resolve();
+              await releaseBegin.promise;
+              return {
+                commit: async (nextSession) => nextSession,
+                dispose: async () => {},
+                session,
+              };
+            },
+          },
+        },
+      },
+      storage,
+    });
+    const sessionId = "sess-pre-turn-cancel";
+    const pending = actor.deliver(sessionId, { message: "Hello" });
+    await enteredBegin.promise;
+    let matched = false;
+    await actor.cancel(sessionId, {
+      onMatch: () => {
+        matched = true;
+      },
+    });
+    expect(matched).toBe(true);
+    releaseBegin.resolve();
+    const result = await pending;
+    expect(result).toMatchObject({ cancelled: true, exit: { kind: "settled" } });
+    expect(scripted.calls).toHaveLength(0);
+  });
 });

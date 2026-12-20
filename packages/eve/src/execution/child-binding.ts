@@ -1,4 +1,3 @@
-import { readInProcessRemoteBinding } from "#execution/hosts.js";
 import { workflowStorage } from "#hosts/runtime/workflow-host.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
@@ -33,8 +32,6 @@ export async function readRemoteChildBinding(
   parentSessionId: string,
   childSessionId: string,
 ): Promise<RemoteChildBinding | undefined> {
-  const inProcess = readInProcessRemoteBinding<RemoteChildBinding>(parentSessionId, childSessionId);
-  if (inProcess !== undefined) return inProcess;
   const value = await workflowStorage.readFirstRunNamespaceValue(
     parentSessionId,
     namespaceOf(childSessionId),

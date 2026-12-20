@@ -3,8 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -28,7 +27,7 @@ describe("answerText", () => {
       name: "answer-text",
       sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    const runtime = createLocalRuntime({ agent });
     try {
       const { from } = createChannelOperations({
         adapter: { kind: "channel:chat" },

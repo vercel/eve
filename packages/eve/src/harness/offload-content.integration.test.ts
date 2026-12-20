@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";

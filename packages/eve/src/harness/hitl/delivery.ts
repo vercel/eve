@@ -2,7 +2,7 @@ import { openRequests, promptQueueHead } from "#protocol/session-projection/read
 
 import { answerFromText } from "#shared/resolve-text.js";
 import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
-import { readAnswerText } from "#shared/input-text.js";
+import { readAnswerText, readInputText } from "#shared/input-text.js";
 import type { Answer } from "#shared/input.js";
 import type { SessionView as SessionTables } from "#protocol/session-projection/tables.js";
 import { batchApprovalAsks } from "#harness/session-machine/suspended-steps.js";
@@ -70,14 +70,23 @@ export function resolveTypedApproval(
     (entry) => entry.waiting?.hookTokens?.includes(first.interactionId) === true,
   );
   if (!parkedOwnApproval && !hooked) return stepInput;
+  const allowFreeformQuestion =
+    readInputText(stepInput) !== undefined ||
+    stepInput.deliveries?.some(
+      (d) => d.source !== undefined && "channel" in d.source && d.source.channel !== undefined,
+    ) === true;
   const response =
     first.request.kind === "approval" || first.request.kind === "budget"
       ? answerFromText(text, first)
-      : first.request.kind === "question" && (first.request.options?.length ?? 0) > 0
-        ? answerFromText(text, {
-            interactionId: first.interactionId,
-            request: { allowFreeform: false, options: first.request.options },
-          })
+      : first.request.kind === "question"
+        ? allowFreeformQuestion
+          ? answerFromText(text, first)
+          : (first.request.options?.length ?? 0) > 0
+            ? answerFromText(text, {
+                interactionId: first.interactionId,
+                request: { allowFreeform: false, options: first.request.options },
+              })
+            : undefined
         : undefined;
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;

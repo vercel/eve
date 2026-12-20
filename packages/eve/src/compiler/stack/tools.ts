@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
 import { normalizeLegacyZodInputSchema } from "#internal/authored-definition/schema-backed.js";
 import {
   createToolExecuteWithAuth,
@@ -316,7 +315,6 @@ function compiledWorkflow(source: ToolSource, name: string, entry: object): Comp
   if (workflowId === undefined && typeof fn === "function" && process.env.EVE_DEV === "1") {
     workflowId = `code-workflow:${source.logicalPath}:${name}:${entryPoint}:${randomUUID()}`;
     Object.defineProperty(fn, "workflowId", { configurable: true, value: workflowId });
-    registerCodeWorkflow(workflowId, fn as (...args: readonly unknown[]) => Promise<unknown>);
   }
   if (entryPoint === undefined || workflowId === undefined) {
     throw new Error(

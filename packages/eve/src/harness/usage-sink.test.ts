@@ -14,8 +14,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import { recordUsage } from "#harness/usage-sink.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -169,7 +168,7 @@ describe("usage a session's code records", () => {
         }),
       },
     });
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    const runtime = createLocalRuntime({ agent });
     let events: SessionStreamEvent[];
     try {
       const handle = await runtime.createSession({

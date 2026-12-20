@@ -11,10 +11,16 @@ import {
   SandboxTerminalCleanupKey,
   SessionIdKey,
   SessionKey,
+  ToolStubsKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
-import { installStack, readDefinitionsState, runEffects } from "#definitions/cached-slot.js";
+import {
+  installStack,
+  readDefinitionsState,
+  restoreStack,
+  runEffects,
+} from "#definitions/cached-slot.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import {
@@ -26,7 +32,14 @@ import {
   sandboxProvider,
 } from "#execution/session/step-scope/providers/sandbox.js";
 import { sessionProvider } from "#execution/session/step-scope/providers/session.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
+import {
+  getInProcessToolStubSession,
+  openInProcessToolStubSession,
+} from "#tool-stubs/in-process-state.js";
+import { StubPlayback } from "#tool-stubs/playback.js";
 import { eventsOf } from "#harness/publication.js";
+import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
@@ -126,7 +139,16 @@ export function createRuntimeStepLifecycle(
   const trackedSandboxes = new Map<string, TrackedSandboxSession>();
   const idleSandboxTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionCallbackBaseUrls = new Map<string, string>();
+  const toolStubPlaybacks = new Map<string, StubPlayback>();
+  const sessionStubTokens = new Map<string, Set<string>>();
   const explicitBaseUrl = options.callbackBaseUrl?.trim().replace(/\/+$/, "") || undefined;
+
+  const forgetSessionStubPlaybacks = (sessionId: string) => {
+    const tokens = sessionStubTokens.get(sessionId);
+    if (!tokens) return;
+    sessionStubTokens.delete(sessionId);
+    for (const token of tokens) toolStubPlaybacks.delete(token);
+  };
 
   const clearIdleTimer = (key: string | undefined) => {
     if (key === undefined) return;
@@ -196,6 +218,44 @@ export function createRuntimeStepLifecycle(
     }
 
     ctx.setVirtualContext(SessionKey, sessionProvider.create(ctx, hydratedSession).value);
+    const stubScope = ctx.get(ToolStubsKey);
+    if (stubScope !== undefined && ctx.get(ToolStubPlaybackKey) === undefined) {
+      const targetId = stubScope.rootSessionId ?? activeSessionId ?? hydratedSession.sessionId;
+      let playback = toolStubPlaybacks.get(stubScope.token);
+      if (!playback) {
+        openInProcessToolStubSession(targetId);
+        if (toolStubPlaybacks.size >= MAX_TRACKED_ENTRIES) {
+          const oldest = toolStubPlaybacks.keys().next().value;
+          if (oldest !== undefined) toolStubPlaybacks.delete(oldest);
+        }
+        toolStubPlaybacks.set(stubScope.token, (playback = new StubPlayback(stubScope.rules)));
+        let tokens = sessionStubTokens.get(targetId);
+        if (!tokens) {
+          if (sessionStubTokens.size >= MAX_TRACKED_ENTRIES) {
+            const oldestSession = sessionStubTokens.keys().next().value;
+            if (oldestSession !== undefined) forgetSessionStubPlaybacks(oldestSession);
+          }
+          tokens = new Set<string>();
+          sessionStubTokens.set(targetId, tokens);
+        }
+        tokens.add(stubScope.token);
+      }
+      const activePlayback = playback;
+      ctx.setVirtualContext(ToolStubPlaybackKey, {
+        call: async (call) => {
+          const r = activePlayback.call(call);
+          if (r.kind === "stub") getInProcessToolStubSession(targetId)?.matched.add(r.ruleId);
+          return r;
+        },
+        fail: async (callId, error) => {
+          const s =
+            activePlayback.fail(callId, error).kind === "error"
+              ? getInProcessToolStubSession(targetId)
+              : undefined;
+          if (s && s.failure === undefined) s.failure = error;
+        },
+      });
+    }
     if (resources?.agentId !== undefined && resources.nodeId !== undefined) {
       ctx.setVirtualContext(McpToolCatalogAgentScopeKey, {
         agentId: resources.catalogScopeId ?? resources.agentId,
@@ -287,6 +347,20 @@ export function createRuntimeStepLifecycle(
     }
 
     await installStack(ctx, harness);
+    const deploymentId = input !== undefined ? process.env.VERCEL_DEPLOYMENT_ID?.trim() : undefined;
+    if (deploymentId) {
+      await restoreStack(ctx, {
+        harness,
+        restoreLive: false,
+        revision: `deployment:${deploymentId}`,
+      });
+    }
+    const stepInstrumentation = bindSessionInstrumentation({
+      agentName: resources?.agentName ?? resources?.agentId ?? "agent",
+      ctx,
+      rootSessionId: hydratedSession.rootSessionId ?? hydratedSession.sessionId,
+      sessionId: hydratedSession.sessionId,
+    })?.prepareExecution();
 
     const syncSandboxState = async () => {
       if (sandboxCreated) {
@@ -296,6 +370,7 @@ export function createRuntimeStepLifecycle(
 
     return definedFields<StepLifecycleScope>({
       checkpoint: syncSandboxState,
+      instrumentation: stepInstrumentation,
       async commit(nextSession) {
         dropClosedSignInResults(ctx);
         let committed = nextSession;
@@ -351,11 +426,14 @@ export function createRuntimeStepLifecycle(
       },
       idleWakeAt: () => computedIdleWakeAt,
       async onEnd(reason) {
-        if (activeSessionId !== undefined) sessionCallbackBaseUrls.delete(activeSessionId);
+        if (activeSessionId !== undefined) {
+          sessionCallbackBaseUrls.delete(activeSessionId);
+          forgetSessionStubPlaybacks(activeSessionId);
+        }
         if (!sandboxCreated) return;
         try {
           const current = await sandboxCreated.value.captureState();
-          if (current.session !== null && isRetiredSandboxSessionState(current.session)) return;
+          if (current.session === null || isRetiredSandboxSessionState(current.session)) return;
           await ctx.get(SandboxTerminalCleanupKey)?.(reason === "failed" ? "failed" : "completed");
           await syncSandboxState();
         } finally {
@@ -419,6 +497,8 @@ export function createRuntimeStepLifecycle(
       for (const entry of trackedSandboxes.values()) sandboxConnectionPool.discardSession(entry);
       trackedSandboxes.clear();
       sessionCallbackBaseUrls.clear();
+      toolStubPlaybacks.clear();
+      sessionStubTokens.clear();
     },
     port: bindNode(),
     setCallbackBaseUrl(baseUrl: string, sessionId?: string) {

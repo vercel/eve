@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { WAIT_UNTIL_TIMEOUT_MS } from "#channel/background-work.js";
 import type { ChannelBindingRecord } from "#hosts/fenced/session-record.js";
+import { emptySessionView } from "#protocol/session-projection/fold.js";
+import { defineChannel } from "#definitions/authoring/channel.js";
 import {
   capAdapterWait,
   ChannelNotRegisteredError,
@@ -77,5 +79,62 @@ describe("channel dispatch reliability", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("folds incoming binding state patches when reusing a live slice across turns", async () => {
+    const seenReplyTos: string[] = [];
+    const ch = defineChannel({
+      context: (state) => state,
+      events: {
+        "content.completed": (_event, ctx) => {
+          seenReplyTos.push(ctx.channel.replyTo);
+        },
+      },
+      routes: [],
+      state: { replyTo: "initial" },
+    });
+    const host = createActorChannelHost(createRuntimeChannelRegistry({ demo: ch }));
+    const drive = {};
+    const prevBinding: ChannelBindingRecord = {
+      auth: null,
+      channelKey: "demo",
+      dispatchedSeq: 5,
+      state: { replyTo: "m1" },
+      turnId: "turn-1",
+    };
+    await host.dispatchProgress({
+      binding: prevBinding,
+      drive,
+      event: { data: { delta: "hi", kind: "text", partId: "p1" }, type: "content.delta" },
+      nextLineSeq: 6,
+      sessionId: "s1",
+      view: emptySessionView(),
+    });
+    const patchedBinding: ChannelBindingRecord = {
+      ...prevBinding,
+      state: { replyTo: "m2" },
+      turnId: "turn-2",
+    };
+    const next = await host.dispatchCommitted({
+      beforeView: emptySessionView(),
+      binding: patchedBinding,
+      drive,
+      ended: false,
+      items: [
+        {
+          kind: "line",
+          line: {
+            at: "2026-01-01T00:00:00.000Z",
+            facts: [{ data: { kind: "text", value: "done" }, type: "content.completed" }],
+          },
+          seq: 6,
+        },
+      ],
+      sessionId: "s1",
+      sliceEnd: true,
+      throughSeq: 6,
+    });
+    expect(seenReplyTos).toEqual(["m2"]);
+    expect(next.state).toEqual({ replyTo: "m2" });
   });
 });

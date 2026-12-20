@@ -7,7 +7,7 @@ import { isHttpRouteDefinition } from "#channel/routes.js";
 import type { Delivery } from "#shared/delivery.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

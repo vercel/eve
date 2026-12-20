@@ -1,0 +1,504 @@
+import { seedChannelState, type ChannelAdapter } from "#channel/adapter.js";
+import { attachCommandDelivery } from "#channel/delivery.js";
+import type {
+  DeliverPayload,
+  PrincipalPolicy,
+  RunHandle,
+  RunInput,
+  Runtime,
+  SessionAuthContext,
+} from "#channel/types.js";
+import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
+import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
+import { readRemoteChildBinding } from "#execution/child-binding.js";
+import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
+import { registerHost, registerInProcessRun, registerSessionLineStore } from "#execution/hosts.js";
+import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
+import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
+import {
+  SESSION_MEMBERS_ATTRIBUTE,
+  sessionAddressAttributes,
+  sessionMembersAttribute,
+} from "#execution/session-members.js";
+import { linesPrefix } from "#hosts/fenced/session-lines.js";
+import { sessionStorageKey, type ChannelBindingRecord } from "#hosts/fenced/session-record.js";
+import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
+import {
+  emptySessionView,
+  foldEvents,
+  openInteractions,
+} from "#protocol/session-projection/public-view.js";
+import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
+import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
+import {
+  holdSessionAgent,
+  resolveHeldSessionAgent,
+  type SessionAgent,
+} from "#runtime/sessions/session-agent.js";
+import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
+import { readClientContext } from "#shared/client-context.js";
+import type { Delivery } from "#shared/delivery.js";
+import { readInputText } from "#shared/input-text.js";
+import { parseAnswers } from "#shared/input.js";
+import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
+import type { SessionLineStore } from "#shared/session-line-store.js";
+import { createUlid } from "#shared/ulid.js";
+
+import {
+  createEmbeddedChannelRuntime,
+  prepareAdapterDelivery,
+  toReadable,
+} from "./channel-dispatch.js";
+import { storage as storageStrategy } from "./fenced-strategy.js";
+import { getRuntimeBackend, registerLoadedAgent } from "./internal.js";
+import { extractSessionIdFromAuthHookToken } from "./oauth-callback.js";
+import { createAgent } from "./server-runtime.js";
+import type { RuntimeSessionHandle } from "./types.js";
+
+export interface FencedChannelRuntime extends Runtime {
+  dispose(): Promise<void>;
+}
+
+export type EmbeddedSession = RuntimeSessionHandle & {
+  pending(): Promise<readonly Interaction[]>;
+};
+
+const channelKeyOf = (name?: string, kind?: string) =>
+  name && name !== "http" ? name : kind?.startsWith("channel:") ? kind.slice(8) : undefined;
+
+const channelsOf = (agent: SessionAgent) =>
+  (agent.compiled?.resolvedAgent.channels ?? []).filter(
+    (e): e is typeof e & { readonly definition: NonNullable<typeof e.definition> } =>
+      e.definition !== undefined,
+  );
+
+function loadedAgentOf(agent: SessionAgent) {
+  const graph = agent.compiled?.agentGraph;
+  if (!graph) throw new Error(`Session agent "${agent.id}" is missing its compiled AgentGraph.`);
+  return registerLoadedAgent({
+    graph,
+    id: agent.id,
+    name: agent.name,
+    resolveModel: (ref) => resolveRuntimeModelReference(ref, { graph, nodeId: agent.nodeId }),
+  });
+}
+
+async function purgeSessionStorage(storage: SessionStorage, sid: string): Promise<void> {
+  const entry = await storage.get(sessionStorageKey(sid));
+  if (entry !== undefined) {
+    try {
+      const rec = JSON.parse(entry.value) as {
+        readonly historyChunkIds?: readonly string[];
+        readonly retiredChunkIds?: readonly string[];
+      };
+      for (const id of [...(rec.historyChunkIds ?? []), ...(rec.retiredChunkIds ?? [])]) {
+        await storage.delete(`chunk:${id}`);
+      }
+    } catch {}
+    await storage.delete(sessionStorageKey(sid));
+  }
+  for (const key of await storage.list(linesPrefix(sid))) await storage.delete(key);
+}
+
+interface EmbeddedOwner {
+  openSession(identity: SessionAuthContext | null, disposeOnEnd: boolean): EmbeddedSession;
+}
+
+const embeddedOwners = new WeakMap<FencedChannelRuntime, EmbeddedOwner>();
+
+export function createFencedChannelRuntime(
+  config: Omit<SessionRuntimeConfig, "agent"> & {
+    readonly agent: SessionAgent | (() => SessionAgent);
+  },
+  options: { readonly callbackBaseUrl?: string; readonly storage?: SessionStorage } = {},
+): FencedChannelRuntime {
+  const getAgent = () => {
+    const raw = typeof config.agent === "function" ? config.agent() : config.agent;
+    if (raw.reference.kind === "runtime") {
+      try {
+        return resolveHeldSessionAgent(raw.reference.id);
+      } catch {}
+    }
+    return raw;
+  };
+  const sessionStorage = options.storage ?? createMemoryStorage();
+  const callbackBaseUrl = options.callbackBaseUrl?.replace(/\/$/, "");
+  const continuations = new Map<string, string>();
+  const sessions = new Map<
+    string,
+    {
+      readonly adapter?: ChannelAdapter;
+      readonly channelKey?: string;
+      readonly channelKind: string;
+      readonly continuationToken?: string;
+      readonly delegated?: boolean;
+      ended: boolean;
+      readonly retention?: number | "default";
+    }
+  >();
+  const releases: (() => void)[] = [];
+  let disposed = false;
+
+  const initialAgent = getAgent();
+  if (initialAgent.reference.kind === "runtime") releases.push(holdSessionAgent(initialAgent));
+
+  let currentKey = initialAgent.compiled?.agentGraph?.id;
+  let adapters = new Map(channelsOf(initialAgent).map((e) => [e.name, e.definition.adapter]));
+  const initialChannels = channelsOf(initialAgent);
+  const eve = createAgent(
+    () => loadedAgentOf(getAgent()),
+    definedFields({
+      callbackBaseUrl,
+      channels: initialChannels.length
+        ? Object.fromEntries(initialChannels.map((e) => [e.name, e.definition]))
+        : undefined,
+      storage: storageStrategy(sessionStorage),
+    }),
+  );
+  const backend = getRuntimeBackend(eve);
+  const encoder = new TextEncoder();
+  const lineStore: SessionLineStore = {
+    assertReadable: async () => {},
+    readable: (sid, startIndex = 0) => {
+      const ac = new AbortController();
+      const iterator = backend
+        .streamLines(sid, { follow: true, signal: ac.signal, startIndex })
+        [Symbol.asyncIterator]();
+      return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          const next = await iterator.next();
+          if (next.done) controller.close();
+          else controller.enqueue(encoder.encode(`${JSON.stringify(next.value.line)}\n`));
+        },
+        async cancel() {
+          ac.abort();
+          await iterator.return?.();
+        },
+      });
+    },
+    tail: async (sid) => ((await backend.readRecord(sid))?.nextLineSeq ?? 0) - 1,
+    tailInfo: async (sid) => {
+      const rec = await backend.readRecord(sid);
+      return { closed: rec?.linesClosed === true, tailIndex: (rec?.nextLineSeq ?? 0) - 1 };
+    },
+  };
+  const registerAliases = (sid: string, tokens: readonly string[] | undefined) => {
+    if (!tokens?.length || sessions.get(sid)?.ended) return;
+    for (const token of tokens) continuations.set(token, sid);
+  };
+  backend.setContinuationAliasListener?.(registerAliases);
+  releases.push(
+    registerHost({
+      cancelRun: () => undefined,
+      deliver: async (token, payload) => {
+        if (
+          typeof payload !== "object" ||
+          payload === null ||
+          !("kind" in payload) ||
+          payload.kind !== "authorization-callback"
+        ) {
+          return undefined;
+        }
+        const sid = extractSessionIdFromAuthHookToken(token);
+        if (!sid || !sessions.has(sid) || sessions.get(sid)?.ended) return undefined;
+        const item = (
+          payload as {
+            readonly payloads?: readonly {
+              readonly authorizationCallback?: Parameters<
+                NonNullable<typeof backend.deliverAuthorizationCallback>
+              >[1];
+            }[];
+          }
+        ).payloads?.[0]?.authorizationCallback;
+        if (!item) return undefined;
+        await backend.deliverAuthorizationCallback?.(sid, item);
+        return "delivered";
+      },
+      runEnded: () => undefined,
+    }),
+  );
+
+  const syncAgent = () => {
+    const agent = getAgent();
+    const nextKey = agent.compiled?.agentGraph?.id;
+    if (nextKey !== currentKey) {
+      currentKey = nextKey;
+      adapters = new Map(channelsOf(agent).map((e) => [e.name, e.definition.adapter]));
+      backend.invalidateAgents?.();
+    }
+  };
+
+  const onSessionEnded = (sid: string) => {
+    const meta = sessions.get(sid);
+    if (!meta) return;
+    meta.ended = true;
+    for (const [token, holder] of continuations) if (holder === sid) continuations.delete(token);
+    if (meta.retention === 0) void purgeSessionStorage(sessionStorage, sid).catch(() => undefined);
+  };
+
+  const send = async (
+    sid: string,
+    payload: DeliverPayload,
+    override: ChannelAdapter | undefined,
+    opts: {
+      readonly auth?: SessionAuthContext | null;
+      readonly deliveryId?: string;
+      readonly principalPolicy?: PrincipalPolicy;
+      readonly turnPolicy?: "queue" | "steer";
+      readonly typedAnswers?: boolean;
+    },
+  ): Promise<Delivery> => {
+    syncAgent();
+    const meta = sessions.get(sid);
+    const compiled = meta?.channelKey ? adapters.get(meta.channelKey) : undefined;
+    const adapter = override?.deliver ? override : (compiled ?? override ?? meta?.adapter);
+    const { channelMeta, continuationAliases, stepInput } = await prepareAdapterDelivery({
+      adapter,
+      auth: opts.auth,
+      channelKey: compiled ? meta!.channelKey : undefined,
+      continuationToken: meta?.continuationToken,
+      existingBinding: adapter?.deliver ? (await backend.readRecord(sid))?.channel : undefined,
+      payload,
+      sessionId: sid,
+    });
+    registerAliases(sid, continuationAliases);
+    const history = [...(payload.history ?? []), ...(stepInput?.history ?? [])];
+    const clientContext = (stepInput && readClientContext(stepInput)) ?? readClientContext(payload);
+    const typedAnswers =
+      opts.typedAnswers === false || meta?.delegated === true ? false : opts.typedAnswers;
+    const d = await backend.deliverStepInput(
+      sid,
+      definedFields({
+        ...stepInput,
+        ...opts,
+        channelMeta,
+        clientContext: clientContext?.length ? clientContext : undefined,
+        deliveryPrincipal: opts.auth
+          ? { id: opts.auth.principalId, type: opts.auth.principalType ?? "user" }
+          : undefined,
+        deliverySource: { channel: meta?.channelKind ?? "http" },
+        history: history.length ? history : undefined,
+        inputText: stepInput ? readInputText(stepInput) : undefined,
+        preserveAuthAttributes: adapter?.preserveAuthAttributes,
+        typedAnswers,
+        uploadPolicy: adapter?.uploadPolicy,
+      }),
+    );
+    void d.result().then(
+      (r) => {
+        if (r.sessionEnded) onSessionEnded(sid);
+      },
+      () => undefined,
+    );
+    return d;
+  };
+
+  const embedded = createEmbeddedChannelRuntime(eve, backend, {
+    async createSession(input: RunInput): Promise<RunHandle> {
+      syncAgent();
+      const existing = input.continuationToken
+        ? continuations.get(input.continuationToken)
+        : undefined;
+      if (existing && !sessions.get(existing)?.ended) {
+        if (input.continuationConflictCommand)
+          await embedded.dispatchSession({
+            command: input.continuationConflictCommand,
+            sessionId: existing,
+          });
+        return {
+          claimedContinuation: false,
+          events: toReadable(eve.session(existing).stream()),
+          sessionId: existing,
+        };
+      }
+      const prepared = await prepareInitialEntry({ agent: getAgent() }, input);
+      const sid = `session_${createUlid()}`;
+      const key = channelKeyOf(input.channelName, input.adapter.kind);
+      const delegated =
+        input.parent !== undefined ||
+        input.adapter.kind === "subagent" ||
+        hasDelegatedSessionContext(prepared.serializedContext);
+      const meta = {
+        adapter: input.adapter,
+        channelKey: key,
+        channelKind: input.adapter.kind,
+        continuationToken: input.continuationToken,
+        ...(delegated && { delegated: true }),
+        ended: false,
+        retention: prepared.entry.retention,
+      };
+      sessions.set(sid, meta);
+      if (meta.continuationToken) continuations.set(meta.continuationToken, sid);
+      const createdAt = new Date();
+      const attributes = {
+        [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
+        ...(input.parent === undefined && sessionAddressAttributes(input.continuationToken)),
+        ...(input.externalInvocation && buildInvocationAttributes(input.externalInvocation)),
+      };
+      releases.push(
+        registerSessionLineStore(sid, lineStore),
+        registerInProcessRun(sid, () => ({
+          attributes,
+          createdAt,
+          runId: sid,
+          status: meta.ended ? "completed" : "running",
+        })),
+      );
+      const chAdapter = key ? adapters.get(key) : undefined;
+      const ch: ChannelBindingRecord | undefined =
+        key && chAdapter
+          ? definedFields({
+              auth: input.auth ?? null,
+              channelKey: key,
+              continuationToken: meta.continuationToken,
+              dispatchedSeq: -1,
+              state: JSON.parse(
+                JSON.stringify(seedChannelState(chAdapter.state, undefined)),
+              ) as JsonObject,
+            })
+          : undefined;
+      const { "eve.channel": _c, ...fencedContext } = prepared.serializedContext;
+      await backend.seedHistory(sid, [], ch, fencedContext);
+      const answerText = readInputText(input.input);
+      const d =
+        input.input.message !== undefined || (input.input.context?.length ?? 0) > 0
+          ? await send(
+              sid,
+              { ...input.input, ...(answerText !== undefined && { answerText }) },
+              input.adapter,
+              {
+                auth: input.auth,
+                deliveryId: input.idempotencyKey ?? prepared.input.delivery?.deliveryId,
+                principalPolicy: input.continuationConflictCommand?.principalPolicy,
+                turnPolicy: input.continuationConflictCommand?.turnPolicy,
+              },
+            )
+          : undefined;
+      const deliveryId = d?.deliveryId ?? prepared.input.delivery?.deliveryId;
+      const handle: RunHandle = {
+        ...(deliveryId && { deliveryId }),
+        events: toReadable(eve.session(sid).stream()),
+        sessionId: sid,
+      };
+      return d ? attachCommandDelivery(handle, d) : handle;
+    },
+    getStreamTailIndex: async (sid) => ((await backend.readRecord(sid))?.nextLineSeq ?? 0) - 1,
+    resolveActiveSessionId: async (t) => {
+      const sid = continuations.get(t);
+      return sid && !sessions.get(sid)?.ended ? sid : undefined;
+    },
+    send,
+    waitUntil: (task) => void task.catch(() => undefined),
+  });
+
+  const runtime: FencedChannelRuntime = {
+    createSession: (i) => embedded.createSession(i),
+    dispatchContinuation: (i) => (syncAgent(), embedded.dispatchContinuation(i)),
+    dispatchSession: (i) => (syncAgent(), embedded.dispatchSession(i)),
+    getEventStream: (sid, o) => embedded.getEventStream(sid, o),
+    getLineStream: (sid, o) => embedded.getLineStream(sid, o),
+    getStreamTailIndex: (sid) => embedded.getStreamTailIndex(sid),
+    getStreamTailInfo: async (sid) => {
+      const rec = await backend.readRecord(sid);
+      return { closed: rec?.linesClosed === true, tailIndex: (rec?.nextLineSeq ?? 0) - 1 };
+    },
+    prewarmSession: (sid) => embedded.prewarmSession!(sid),
+    readChildBinding: readRemoteChildBinding,
+    resolveContinuation: (t) => embedded.resolveContinuation(t),
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      try {
+        await eve.close();
+      } finally {
+        for (const release of releases.splice(0)) release();
+        await mcpClientPool.closeIdle();
+        sandboxConnectionPool.clear();
+        mcpToolCatalogCache.clear();
+      }
+    },
+  };
+
+  embeddedOwners.set(runtime, {
+    openSession(auth, disposeOnEnd) {
+      const sid = `session_${createUlid()}`;
+      const retention =
+        getAgent().compiled?.resolvedAgent.config?.experimental?.workflow?.retention;
+      const meta = { channelKind: "http", ended: false, retention };
+      sessions.set(sid, meta);
+      const createdAt = new Date();
+      releases.push(
+        registerSessionLineStore(sid, lineStore),
+        registerInProcessRun(sid, () => ({
+          attributes: {},
+          createdAt,
+          runId: sid,
+          status: meta.ended ? "completed" : "running",
+        })),
+      );
+      const handle = eve.session(sid);
+      return {
+        ...handle,
+        cancel: (opts) => (syncAgent(), handle.cancel(opts)),
+        clear: () => (syncAgent(), handle.clear()),
+        compact: () => (syncAgent(), handle.compact()),
+        async end(): Promise<Delivery> {
+          syncAgent();
+          let d: Delivery;
+          try {
+            d = await handle.end();
+          } catch (error) {
+            meta.ended = true;
+            if (retention === 0) await purgeSessionStorage(sessionStorage, sid).catch(() => {});
+            if (disposeOnEnd) await runtime.dispose().catch(() => {});
+            throw error;
+          }
+          const settled = d.result().finally(async () => {
+            meta.ended = true;
+            if (retention === 0) await purgeSessionStorage(sessionStorage, sid).catch(() => {});
+            if (disposeOnEnd) await runtime.dispose().catch(() => {});
+          });
+          void settled.catch(() => {});
+          return { ...d, result: () => settled };
+        },
+        async pending() {
+          const events = [];
+          for await (const e of handle.stream({ follow: false })) events.push(e);
+          return openInteractions(foldEvents(emptySessionView(), events));
+        },
+        respond: (answers, opts = {}) => (
+          syncAgent(),
+          handle.respond(parseAnswers(answers), { ...opts, auth })
+        ),
+        send: (message, opts = {}) => (syncAgent(), handle.send(message, { ...opts, auth })),
+      };
+    },
+  });
+
+  return runtime;
+}
+
+export async function createEmbeddedSession(
+  agent: SessionAgent,
+  options: {
+    readonly identity?: SessionAuthContext | null;
+    readonly runtime?: FencedChannelRuntime;
+    readonly storage?: SessionStorage;
+  } = {},
+): Promise<EmbeddedSession> {
+  const owns = options.runtime === undefined;
+  const runtime =
+    options.runtime ?? createFencedChannelRuntime({ agent }, { storage: options.storage });
+  const owner = embeddedOwners.get(runtime);
+  if (owner === undefined) {
+    if (owns) await runtime.dispose().catch(() => {});
+    throw new Error("createEmbeddedSession() requires a FencedChannelRuntime.");
+  }
+  try {
+    return owner.openSession(options.identity ?? null, owns);
+  } catch (error) {
+    if (owns) await runtime.dispose().catch(() => {});
+    throw error;
+  }
+}

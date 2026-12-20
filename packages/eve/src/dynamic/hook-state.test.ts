@@ -9,8 +9,7 @@ import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
@@ -101,7 +100,7 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
     },
   });
   const continuationToken = "http:hook-state";
-  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+  const runtime = createLocalRuntime({ agent });
   try {
     const handle = await runtime.createSession({
       adapter: { kind: "http", state: {} },

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { SessionKey, ToolStubsKey } from "#context/keys.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
-import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
+import { createInProcessToolStubs } from "#testing/in-process-tool-stubs.js";
 import { invokeTool, isRunnableTool } from "#harness/tools.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import {

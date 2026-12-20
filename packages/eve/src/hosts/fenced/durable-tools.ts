@@ -554,21 +554,50 @@ export function createResumableToolDriver(
       const runTr = (
         p: Promise<ToolTransition<JsonValue, JsonValue>> | ToolTransition<JsonValue, JsonValue>,
       ) => raceAbort(Promise.resolve(p), abortSig);
-      const runAsk = async (
-        askId: string,
+      const runAsks = async (
+        askIds: readonly string[],
+        saved: Readonly<Record<string, DurableToolAskOutcome>>,
         askCount?: number,
       ): Promise<ToolTransition<JsonValue, JsonValue> | StepResult> => {
-        const ans = standingAnswer(store, askId);
-        if (!ans) {
-          const row = tablesOf(store).interactions[askId];
-          if (row && row.status !== "open")
-            throw new Error("The question was withdrawn before it was answered.");
-          if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
-          return (await persist({ hookTokens: [askId] }), park());
+        const nextAnswers: Record<string, DurableToolAskOutcome> = { ...saved };
+        const newlyAnswered = [];
+        const pendingIds: string[] = [];
+        for (const askId of askIds) {
+          if (nextAnswers[askId] !== undefined) continue;
+          const ans = standingAnswer(store, askId);
+          if (ans) {
+            newlyAnswered.push(ans);
+            nextAnswers[askId] = answerOf(ans);
+          } else {
+            const row = tablesOf(store).interactions[askId];
+            if (row && row.status !== "open")
+              throw new Error("The question was withdrawn before it was answered.");
+            pendingIds.push(askId);
+          }
         }
-        await settleAsks(store, [ans]);
+        if (newlyAnswered.length > 0) await settleAsks(store, newlyAnswered);
+        const [firstPending, ...restPending] = pendingIds;
+        if (firstPending !== undefined) {
+          const serializedAnswers: Record<string, JsonValue> = {};
+          for (const [k, v] of Object.entries(nextAnswers)) {
+            serializedAnswers[k] = {
+              ...(v.optionId !== undefined && { optionId: v.optionId }),
+              ...(v.text !== undefined && { text: v.text }),
+              ...(v.unavailable !== undefined && { unavailable: v.unavailable }),
+            };
+          }
+          rec = {
+            ...rec,
+            ...(askCount !== undefined && { askCount }),
+            pending: { askIds: [...askIds], answers: serializedAnswers },
+          };
+          return (await persist({ hookTokens: [firstPending, ...restPending] }), park());
+        }
+        const answers = askIds.map((id) => nextAnswers[id]!);
         rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
-        return await runTr(spec.resume(rec.state, { answer: answerOf(ans), kind: "answer" }, tCtx));
+        return await runTr(
+          spec.resume(rec.state, { answer: answers[0]!, answers, kind: "answer" }, tCtx),
+        );
       };
       let doneResult:
         | {
@@ -587,12 +616,19 @@ export function createResumableToolDriver(
         }
         const p = rec.pending;
         let tr: ToolTransition<JsonValue, JsonValue>;
-        if (p && ("ask" in p || "callTools" in p || "child" in p))
+        if (p && ("ask" in p || "asks" in p || "callTools" in p || "child" in p))
           tr = { state: rec.state, wait: p as ToolWait };
         else if (rec.pendingBatch || rec.pendingBatchOutcomes)
           tr = { state: rec.state, wait: { callTools: [] } };
         else if (p && typeof p.askId === "string") {
-          const r = await runAsk(p.askId);
+          const r = await runAsks([p.askId], {});
+          if ("outcome" in r) return r;
+          tr = r;
+        } else if (p && Array.isArray(p.askIds)) {
+          const r = await runAsks(
+            p.askIds as readonly string[],
+            (p.answers as Readonly<Record<string, DurableToolAskOutcome>> | undefined) ?? {},
+          );
           if ("outcome" in r) return r;
           tr = r;
         } else if (p && "hook" in p) {
@@ -630,25 +666,31 @@ export function createResumableToolDriver(
           } else if ("hook" in wait) {
             rec = { ...rec, pending: { hook: wait.hook } };
             return (await persist({ hookTokens: [wait.hook] }), park());
-          } else if ("ask" in wait) {
+          } else if ("ask" in wait || "asks" in wait) {
+            const questions = "asks" in wait ? wait.asks : [wait.ask];
             const idx = rec.askCount ?? 0;
-            const askId = `${rec.turnId ?? "turn"}:${callId}:ask:${idx}`;
-            if (!tablesOf(store).interactions[askId]) {
-              const q = wait.ask;
-              await openAsks(store, [
-                {
-                  interactionId: askId,
-                  request: {
-                    allowFreeform: q.allowFreeform ?? !q.options,
-                    kind: "question",
-                    prompt: q.prompt,
-                    ...(q.options && { display: "select", options: q.options }),
-                  },
-                  subject: { callId },
-                },
-              ]);
-            }
-            const r = await runAsk(askId, idx + 1);
+            const askIds = questions.map(
+              (_, i) => `${rec.turnId ?? "turn"}:${callId}:ask:${idx + i}`,
+            );
+            const toOpen = questions.flatMap((q, i) => {
+              const askId = askIds[i]!;
+              return tablesOf(store).interactions[askId]
+                ? []
+                : [
+                    {
+                      interactionId: askId,
+                      request: {
+                        allowFreeform: q.allowFreeform ?? !q.options,
+                        kind: "question" as const,
+                        prompt: q.prompt,
+                        ...(q.options && { display: "select" as const, options: q.options }),
+                      },
+                      subject: { callId },
+                    },
+                  ];
+            });
+            for (const item of toOpen) await openAsks(store, [item]);
+            const r = await runAsks(askIds, {}, idx + questions.length);
             if ("outcome" in r) return r;
             tr = r;
           } else {

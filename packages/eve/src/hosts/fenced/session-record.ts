@@ -367,6 +367,7 @@ const PENDING_DELIVERY_KEYS = [
   "steeredBy",
   "principalPolicy",
   "turnPolicy",
+  "typedAnswers",
 ] as const;
 
 export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): PendingDelivery {

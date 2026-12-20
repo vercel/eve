@@ -52,7 +52,6 @@ export interface InProcessRunRecord {
 
 interface Hosts {
   readonly routes: Set<HostedRoute>;
-  readonly remoteBindings: Map<string, unknown>;
   readonly runs: Map<string, () => InProcessRunRecord>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
@@ -62,26 +61,10 @@ interface Hosts {
 
 function hosts(): Hosts {
   return eveGlobal("eve.hosts", () => ({
-    remoteBindings: new Map(),
     routes: new Set(),
     runs: new Map(),
     streams: new Map(),
   }));
-}
-
-export function registerInProcessRemoteBinding(
-  parentSessionId: string,
-  childSessionId: string,
-  binding: unknown,
-): void {
-  hosts().remoteBindings.set(`${parentSessionId}\0${childSessionId}`, binding);
-}
-
-export function readInProcessRemoteBinding<T = unknown>(
-  parentSessionId: string,
-  childSessionId: string,
-): T | undefined {
-  return hosts().remoteBindings.get(`${parentSessionId}\0${childSessionId}`) as T | undefined;
 }
 
 export function registerInProcessRun(runId: string, read: () => InProcessRunRecord): () => void {

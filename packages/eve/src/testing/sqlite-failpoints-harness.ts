@@ -7,7 +7,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { createCoreSession } from "#embed/core-session.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
-import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createStoredLineStore } from "#testing/stored-line-store.js";
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";

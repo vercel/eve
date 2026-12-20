@@ -5,7 +5,7 @@ import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
 import { createAgent } from "#embed/create-agent.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { resetTestRealm } from "#testing/reset-test-realm.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";

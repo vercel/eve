@@ -602,7 +602,7 @@ function findRelevantTool(
   tools: readonly AvailableBootstrapTool[],
   message: string,
 ): AvailableBootstrapTool | null {
-  const normalizedMessage = normalizeText(message);
+  const normalizedMessage = normalizeText(message.replace(/"requestId"\s*:\s*"[^"]*"/gu, " "));
   const paddedMessage = ` ${normalizedMessage} `;
   const explicitTool = tools.find((tool) => {
     if (tool.name === "agent") return false;

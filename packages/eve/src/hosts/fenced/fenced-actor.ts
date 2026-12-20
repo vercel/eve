@@ -185,6 +185,10 @@ export interface FencedActorRuntime {
     options?: { readonly abortSignal?: AbortSignal },
   ): Promise<ActorDeliverResult>;
   end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
+  runControl?(
+    sessionId: string,
+    control: import("#execution/core/core-step.js").CoreControl,
+  ): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
 }
@@ -495,6 +499,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     local.driving += 1;
     local.fence = fence;
     local.activeTurnId = activeTurnOf(claim.state);
+    local.drivingTurn = local.activeTurnId !== undefined || claim.pendingInputs.length > 0;
     let driving = true;
     const leaseLost = new AbortController();
     const lostLease = () =>
@@ -855,7 +860,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       local.driving -= 1;
       driving = false;
       if (local.driving === 0) {
-        local.slice = local.steering = local.activeTurnId = undefined;
+        local.slice = local.steering = local.activeTurnId = local.drivingTurn = undefined;
       }
       rejectFailedWaiters(drive, error, now());
       await committing.catch(() => undefined);
@@ -888,7 +893,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       await stopHeartbeat();
       if (driving) local.driving -= 1;
       if (local.driving === 0) {
-        local.activeTurnId = undefined;
+        local.activeTurnId = local.drivingTurn = undefined;
         resolveInterruptWaiters(sessionId, lastResult);
       }
       if (local.driving === 0 && local.controls.length > 0) controls.redrive(sessionId, local);
@@ -905,6 +910,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     cancel: controls.cancel,
     clear: (sessionId) => controls.runControl(sessionId, "clear"),
     compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
+    runControl: (sessionId, control) => controls.runControl(sessionId, control),
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {

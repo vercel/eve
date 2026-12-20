@@ -36,7 +36,11 @@ export function createAgent(
   });
   const channels =
     options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
-  const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
+  let aliasListener: ((sessionId: string, tokens: readonly string[]) => void) | undefined;
+  const channelHost =
+    channels !== undefined
+      ? createActorChannelHost(channels, (sid, tokens) => aliasListener?.(sid, tokens))
+      : undefined;
   const base = createRuntimeWithInit(input, options, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
@@ -47,6 +51,7 @@ export function createAgent(
       const resolved = unwrapAgent(agent);
       if (!("model" in resolved)) {
         return toCompiledCoreAgentInput(resolved.graph, lifecycle, {
+          compiledTaskSubagents: true,
           resolveModel: resolved.resolveModel,
         });
       }
@@ -59,6 +64,9 @@ export function createAgent(
     handleAuthorizationCallback: (request, params, ctx) =>
       handleRuntimeOAuthCallback(request, params, innerBackend, ctx),
     setCallbackBaseUrl: (baseUrl, sessionId) => lifecycle.setCallbackBaseUrl(baseUrl, sessionId),
+    setContinuationAliasListener: (listener) => {
+      aliasListener = listener;
+    },
   };
   const runtime: EveRuntime = {
     ...base,

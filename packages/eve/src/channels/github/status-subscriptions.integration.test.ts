@@ -9,7 +9,7 @@ import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { registerInProcessSubscriptions } from "#execution/hosts.js";
-import { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
+import { createInProcessSubscriptionOwners } from "#hosts/runtime/in-process-subscriptions.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { createEmitChannelEventFn } from "#runtime/subscriptions/emit.js";
 import { offeredSubscriptions, subscribeToChannel } from "#runtime/subscriptions/tools.js";

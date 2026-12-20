@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createEmbeddedSession as createSession } from "#hosts/runtime/fenced-channel-runtime.js";
 import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
 import { defineTool } from "#tools/definition.js";
 import { workflow } from "#tools/provided/workflow.js";

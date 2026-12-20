@@ -140,6 +140,10 @@ export interface ChildSessionsHostAdapter<
     record: SessionRecord,
   ) => Promise<readonly HarnessModelMessage[]>;
   readonly now?: () => number;
+  readonly onBackgroundSettled?: (
+    parentSessionId: string,
+    event: SP.BackgroundChildSettlement,
+  ) => void;
   readonly onUsageCharged?: (
     parentSessionId: string,
     callId: string,
@@ -152,6 +156,11 @@ export interface ChildSessionsHostAdapter<
     name: string,
     update: (cur: ChildSessionRecord | undefined) => ChildSessionRecord,
   ) => Promise<void>;
+  readonly trackBackgroundWork?: (
+    parentSessionId: string,
+    name: string,
+    work: Promise<unknown>,
+  ) => void;
 }
 
 const viewOf = (r?: SessionRecord) => (r?.state ? storedProjection(r.state).view : undefined);
@@ -729,7 +738,14 @@ export function createChildSessionsHost<
     error?: string,
     reason?: string,
   ) => {
-    if (!store || store.view().projection.view.tasks[taskId]?.status !== "running") return;
+    const view = store?.view().projection.view;
+    const task = view?.tasks[taskId];
+    if (!store || task?.status !== "running") return;
+    const startedCallId = task.startedBy?.callId;
+    const openCallId =
+      startedCallId !== undefined && view?.calls[startedCallId]?.status !== "settled"
+        ? startedCallId
+        : undefined;
     await store.apply(
       unchangedBy(
         endChildTask(
@@ -740,6 +756,7 @@ export function createChildSessionsHost<
             taskId,
           },
           store.position().turnId,
+          openCallId,
         ),
         store.view().turn,
       ),
@@ -822,7 +839,7 @@ export function createChildSessionsHost<
       const responseId = `parent-${optionId}:${crypto.randomUUID()}`;
       const deliveryId = `parent-relay:${responseId}`;
       const responder = env.ctx?.get(AuthKey) ?? env.ctx?.get(InitiatorAuthKey) ?? null;
-      await outside(() =>
+      const childRes = await outside(() =>
         child.deliver(rec.childSessionId, {
           answers: [
             { deliveryId, interactionId, optionId, ...(text && { text }), responder, responseId },
@@ -830,6 +847,25 @@ export function createChildSessionsHost<
           deliveries: [{ deliveryId, parts: [] }],
         }),
       );
+      if (
+        rec.onSettle === "deliver" &&
+        adapter.onBackgroundSettled !== undefined &&
+        childRes.status === "idle"
+      ) {
+        const body =
+          typeof childRes.settledTurn?.output === "string"
+            ? childRes.settledTurn.output
+            : childRes.settledTurn?.output !== undefined
+              ? JSON.stringify(childRes.settledTurn.output)
+              : "";
+        adapter.onBackgroundSettled(pid(), {
+          body,
+          name,
+          seq: rec.seq ?? 0,
+          status: childRes.settledTurn?.isError === true ? "failed" : "completed",
+          target: rec.target,
+        });
+      }
       return await statusOf(name, rec);
     };
 
@@ -1062,14 +1098,30 @@ export function createChildSessionsHost<
           const prev = running.get(rec.childSessionId);
           const work = (async () => {
             try {
-              await outside(() =>
+              const childRes = await outside(() =>
                 child.deliver(rec.childSessionId, {
                   ...auth,
                   deliveries: [{ deliveryId, parts: [{ kind: "text", text: message }] }],
                   message,
+                  typedAnswers: false,
                 }),
               );
               if (prev) await prev.catch(() => {});
+              if (adapter.onBackgroundSettled !== undefined && childRes.status === "idle") {
+                const body =
+                  typeof childRes.settledTurn?.output === "string"
+                    ? childRes.settledTurn.output
+                    : childRes.settledTurn?.output !== undefined
+                      ? JSON.stringify(childRes.settledTurn.output)
+                      : "";
+                adapter.onBackgroundSettled(p, {
+                  body,
+                  name,
+                  seq,
+                  status: childRes.settledTurn?.isError === true ? "failed" : "completed",
+                  target: rec.target,
+                });
+              }
             } catch (error) {
               const msg = error instanceof Error ? error.message : String(error);
               liveErrors.set(rec.childSessionId, msg);
@@ -1088,12 +1140,20 @@ export function createChildSessionsHost<
               await adapter
                 .patchStoredChild?.(p, name, (c) => ({ ...(c ?? updated), error: msg }))
                 .catch(() => {});
+              adapter.onBackgroundSettled?.(p, {
+                body: msg,
+                name,
+                seq,
+                status: "failed",
+                target: rec.target,
+              });
             }
           })();
           const tracked = work.finally(
             () => running.get(rec.childSessionId) === tracked && running.delete(rec.childSessionId),
           );
           running.set(rec.childSessionId, tracked);
+          adapter.trackBackgroundWork?.(p, name, tracked);
         }
         return { childSessionId: rec.childSessionId, name, state: "working", target: rec.target };
       },
@@ -1300,6 +1360,7 @@ export function createChildSessionsHost<
                 ],
               }),
               ...(rec.prompt !== undefined && { message: rec.prompt }),
+              typedAnswers: false,
             }
           : {
               ...(answered.length && {
