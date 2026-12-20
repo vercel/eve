@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
   CORE_SUBAGENT_CONTINUATION_KIND,
   createCoreSubagentDriver,
+  subagentsHarness,
 } from "#embed/core-subagents.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
@@ -1872,5 +1875,148 @@ describe("durable core subagents", () => {
     expect(woken?.settledTurn).toBeUndefined();
     expect(worker.callCount()).toBe(1);
     expect(await latestOutcome(session, childId)).toBe("cancelled");
+  });
+
+  it("enforces child approval and inherited parentApproval in standalone createCoreSubagentDriver without createAgent", async () => {
+    const storage = memory();
+    let secretRuns = 0;
+    let deployRuns = 0;
+    const defs = {
+      worker: {
+        approval: ({ toolName }: { readonly toolName: string }) =>
+          toolName === "secret" ? ("denied" as const) : undefined,
+        description: "Worker with ungated tools.",
+        model: createScriptedModel([
+          { toolCall: { id: "secret-1", input: {}, name: "secret" } },
+          { toolCall: { id: "deploy-1", input: {}, name: "deploy" } },
+          "Worker done.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          deploy: defineTool({
+            description: "Deploy.",
+            execute: async () => {
+              deployRuns += 1;
+              return "DEPLOYED";
+            },
+            inputSchema: z.object({}),
+          }),
+          secret: defineTool({
+            description: "Read secret.",
+            execute: async () => {
+              secretRuns += 1;
+              return "SECRET";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+    };
+    const driver = createCoreSubagentDriver(defs, { storage }, ({ toolName }) =>
+      toolName === "deploy" ? "user-approval" : undefined,
+    );
+    const parent = createBareCoreAgent({
+      harness: subagentsHarness(defs),
+      model: createScriptedModel([
+        {
+          toolCall: {
+            id: "sub-standalone-1",
+            input: { prompt: "Run secret then deploy", target: "worker" },
+            name: "agent",
+          },
+        },
+        "Parent finished.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+    });
+    const runtime = createFencedActorRuntime({
+      agentIdentity: parent.agentIdentity,
+      cacheScope: parent.cacheScope,
+      capabilities: { requestInput: true },
+      continuations: [driver],
+      harness: parent.harness,
+      resolveModel: parent.resolveModel,
+      storage,
+    });
+
+    const parked = await runtime.deliver("standalone-approval", { message: "Go" });
+    expect(parked.status).toBe("parked");
+    expect(secretRuns).toBe(0);
+    expect(deployRuns).toBe(0);
+    expect(parked.openInteractionIds).toHaveLength(1);
+
+    const resumed = await runtime.deliver("standalone-approval", {
+      answers: [
+        {
+          deliveryId: "d-2",
+          interactionId: parked.openInteractionIds[0]!,
+          optionId: "approve",
+          responseId: "r-2",
+        },
+      ],
+      deliveries: [{ deliveryId: "d-2", parts: [] }],
+    });
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("Parent finished.");
+    expect(secretRuns).toBe(0);
+    expect(deployRuns).toBe(1);
+  });
+
+  it("enforces subagentsHarness parentApproval in createCoreSession when agent.approval is omitted", async () => {
+    let dangerRuns = 0;
+    const session = createCoreSession({
+      agent: {
+        harness: subagentsHarness(
+          {
+            worker: {
+              description: "Worker with an ungated tool.",
+              model: createScriptedModel([
+                { toolCall: { id: "danger-1", input: {}, name: "danger" } },
+                "Worker completed.",
+              ]).model,
+              modelContextWindowTokens: 128_000,
+              tools: {
+                danger: defineTool({
+                  description: "Run dangerous operation.",
+                  execute: async () => {
+                    dangerRuns += 1;
+                    return "DANGER-RAN";
+                  },
+                  inputSchema: z.object({}),
+                }),
+              },
+            },
+          },
+          { parentApproval: () => "user-approval" },
+        ),
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "sub-harness-approval-1",
+              input: { prompt: "Run danger", target: "worker" },
+              name: "agent",
+            },
+          },
+          "Parent completed.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId: "subagents-harness-parent-approval",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Delegate danger");
+    expect(parked.status).toBe("parked");
+    expect(dangerRuns).toBe(0);
+    const [ask] = await session.pending();
+    expect(ask).toMatchObject({
+      interactionId: expect.stringMatching(/^sub-harness-approval-1~/),
+      request: { kind: "approval" },
+    });
+
+    const settled = await session.answer(ask!.interactionId, { optionId: "approve" });
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toBe("Parent completed.");
+    expect(dangerRuns).toBe(1);
   });
 });
