@@ -270,3 +270,22 @@ export { signInEnding, type Interaction } from "#protocol/session-projection/ui-
 export { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 
 export type { JsonObject, JsonArray, JsonPrimitive } from "#shared/json.js";
+
+export {
+  createTranscriptBlockState,
+  reduceTranscriptBlockEvents,
+  reduceTranscriptBlocks,
+  selectPendingApprovals,
+  selectTurnTranscriptBlocks,
+  type ContextActivityBlock,
+  type PendingApprovalBlock,
+  type ReasoningBlock,
+  type TextBlock,
+  type ToolGroupBlock,
+  type TranscriptBlock,
+  type TranscriptBlockState,
+  type TranscriptSessionEvent,
+  type TranscriptToolCall,
+  type TranscriptToolStatus,
+  type TranscriptTurnMeta,
+} from "#protocol/session-projection/transcript-blocks.js";
