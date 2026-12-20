@@ -1,7 +1,25 @@
-export function truncate(value: string, maxLength: number): string {
+import {
+  graphemeBoundaryAtOrAfter,
+  nextGraphemeBoundary,
+  previousGraphemeBoundary,
+} from "#shared/text-boundaries.js";
+
+function graphemeBoundaryAtOrBefore(text: string, offset: number): number {
+  const clamped = Math.max(0, Math.min(offset, text.length));
+  if (clamped === 0 || clamped === text.length) return clamped;
+  const after = graphemeBoundaryAtOrAfter(text, clamped);
+  return after === clamped ? clamped : previousGraphemeBoundary(text, clamped);
+}
+
+export function truncate(value: string, maxLength: number, ellipsis = "..."): string {
   if (maxLength <= 0) return "";
   if (value.length <= maxLength) return value;
-  return `${value.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+  if (maxLength <= ellipsis.length) {
+    return ellipsis.slice(0, maxLength);
+  }
+  const budget = maxLength - ellipsis.length;
+  const cut = graphemeBoundaryAtOrBefore(value, budget);
+  return `${value.slice(0, cut).trimEnd()}${ellipsis}`;
 }
 
 export function chunk<T>(values: readonly T[], size: number): T[][] {
@@ -12,23 +30,124 @@ export function chunk<T>(values: readonly T[], size: number): T[][] {
   return result;
 }
 
+interface FenceState {
+  readonly marker: string;
+  readonly opener: string;
+}
+
+const FENCE_LINE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
+
+function updateFenceState(line: string, current: FenceState | undefined): FenceState | undefined {
+  const match = FENCE_LINE_PATTERN.exec(line);
+  if (match === null) return current;
+  const marker = match[1]!;
+  const info = match[2] ?? "";
+  if (current === undefined) {
+    if (marker[0] === "`" && info.includes("`")) return undefined;
+    return { marker, opener: `${marker}${info.trimEnd()}` };
+  }
+  if (
+    marker[0] === current.marker[0] &&
+    marker.length >= current.marker.length &&
+    info.trim().length === 0
+  ) {
+    return undefined;
+  }
+  return current;
+}
+
+function scanFenceState(text: string, initial: FenceState | undefined): FenceState | undefined {
+  let state = initial;
+  for (const line of text.split(/\r?\n/)) {
+    state = updateFenceState(line, state);
+  }
+  return state;
+}
+
+function findSplitOffset(
+  text: string,
+  budget: number,
+  options?: { readonly preferBlankLine?: boolean },
+): number {
+  const safeLimit = graphemeBoundaryAtOrBefore(text, budget);
+  if (safeLimit === 0) {
+    return nextGraphemeBoundary(text, 0);
+  }
+  let cut = options?.preferBlankLine ? text.lastIndexOf("\n\n", safeLimit) : -1;
+  if (cut <= 0) cut = text.lastIndexOf("\n", safeLimit);
+  if (cut <= 0) cut = text.lastIndexOf(" ", safeLimit);
+  if (cut <= 0) return safeLimit;
+  const aligned = graphemeBoundaryAtOrBefore(text, cut);
+  return aligned > 0 ? aligned : safeLimit;
+}
+
+function stripLeadingNewline(text: string): string {
+  if (text.startsWith("\r\n")) return text.slice(2);
+  if (text.startsWith("\n")) return text.slice(1);
+  return text;
+}
+
 export function splitMessageText(
   content: string,
   maxLength: number,
   options?: { readonly preferBlankLine?: boolean },
 ): readonly string[] {
+  if (!Number.isInteger(maxLength) || maxLength <= 0) {
+    throw new RangeError(`maxLength must be a positive integer, got ${maxLength}.`);
+  }
   if (content.length <= maxLength) return [content];
 
   const chunks: string[] = [];
   let rest = content;
-  while (rest.length > maxLength) {
-    let cut = options?.preferBlankLine ? rest.lastIndexOf("\n\n", maxLength) : -1;
-    if (cut <= 0) cut = rest.lastIndexOf("\n", maxLength);
-    if (cut <= 0) cut = rest.lastIndexOf(" ", maxLength);
-    if (cut <= 0) cut = maxLength;
-    chunks.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).trimStart();
+  let activeFence: FenceState | undefined;
+
+  const maxFenceOverhead = Math.floor(maxLength / 2);
+
+  while (rest.length > 0) {
+    const reopenPrefix =
+      activeFence !== undefined &&
+      activeFence.opener.length + 1 + activeFence.marker.length + 1 <= maxFenceOverhead
+        ? `${activeFence.opener}\n`
+        : "";
+    if (reopenPrefix.length + rest.length <= maxLength) {
+      chunks.push(`${reopenPrefix}${rest}`);
+      break;
+    }
+
+    const available = maxLength - reopenPrefix.length;
+    let cut = findSplitOffset(rest, available, options);
+    let candidate = rest.slice(0, cut);
+    let fenceAfter = scanFenceState(candidate, activeFence);
+
+    const canCloseFence =
+      fenceAfter !== undefined &&
+      reopenPrefix.length + fenceAfter.marker.length + 1 <= maxFenceOverhead;
+    if (fenceAfter !== undefined && canCloseFence) {
+      const closingSuffix = `\n${fenceAfter.marker}`;
+      const fencedBudget = available - closingSuffix.length;
+      if (fencedBudget > 0) {
+        cut = findSplitOffset(rest, fencedBudget, options);
+        candidate = rest.slice(0, cut);
+        fenceAfter = scanFenceState(candidate, activeFence);
+      }
+    }
+
+    const body = fenceAfter !== undefined ? candidate.replace(/[ \t]+$/, "") : candidate.trimEnd();
+    const closingSuffix =
+      fenceAfter !== undefined &&
+      reopenPrefix.length + fenceAfter.marker.length + 1 <= maxFenceOverhead &&
+      reopenPrefix.length + body.length + fenceAfter.marker.length + 1 <= maxLength
+        ? `\n${fenceAfter.marker}`
+        : "";
+    chunks.push(`${reopenPrefix}${body}${closingSuffix}`);
+
+    const tail = rest.slice(cut);
+    rest = fenceAfter !== undefined ? stripLeadingNewline(tail) : tail.trimStart();
+    const canReopenNext =
+      fenceAfter !== undefined &&
+      fenceAfter.opener.length + 1 + fenceAfter.marker.length + 1 <= maxFenceOverhead;
+    activeFence = closingSuffix.length > 0 && canReopenNext ? fenceAfter : undefined;
   }
-  chunks.push(rest);
+
   return chunks;
 }

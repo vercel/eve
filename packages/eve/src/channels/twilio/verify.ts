@@ -1,11 +1,10 @@
 import { createHmac } from "node:crypto";
 
+import { constantTimeCompare, readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 import { resolveTwilioCredential, TwilioApiError } from "@chat-adapter/twilio/api";
-import {
-  twilioSignatureBase,
-  verifyTwilioRequest as verifyPrimitive,
-  TwilioWebhookVerificationError,
-} from "@chat-adapter/twilio/webhook";
+import { twilioSignatureBase } from "@chat-adapter/twilio/webhook";
+
+const TWILIO_MAX_WEBHOOK_BYTES = 1024 * 1024;
 
 /** Twilio auth token, materialized directly or from an async secret provider. */
 export type TwilioAuthToken = string | (() => string | Promise<string>);
@@ -50,17 +49,23 @@ export async function verifyTwilioRequest(
   }
 
   const authToken = await resolveTwilioAuthToken(options.authToken);
-  try {
-    return await verifyPrimitive(request, {
-      authToken,
-      webhookUrl: options.webhookUrl,
-    });
-  } catch (error) {
-    if (error instanceof TwilioWebhookVerificationError) {
-      throw new Error("twilioChannel: inbound request signature mismatch.");
-    }
-    throw error;
-  }
+  const url =
+    typeof options.webhookUrl === "function"
+      ? await options.webhookUrl(request)
+      : (options.webhookUrl ?? request.url);
+
+  let params = new URLSearchParams();
+  const { body } = await readVerifiedWebhookBody(
+    request,
+    (_req, rawBody) => {
+      params = new URLSearchParams(rawBody);
+      const expected = signTwilioRequest({ authToken, params, url });
+      return constantTimeCompare(signature, expected);
+    },
+    "twilioChannel: inbound request signature mismatch.",
+    { maxBytes: TWILIO_MAX_WEBHOOK_BYTES },
+  );
+  return { body, params };
 }
 
 export function signTwilioRequest(input: {

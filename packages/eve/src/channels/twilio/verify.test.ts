@@ -2,6 +2,8 @@ import { createHmac } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
+import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
+import { verifyTwilioInbound } from "#channels/twilio/routing.js";
 import {
   buildTwilioSignatureBase,
   signTwilioRequest,
@@ -95,5 +97,33 @@ describe("verifyTwilioRequest", () => {
     await expect(
       verifyTwilioRequest(req, { authToken: AUTH_TOKEN, webhookUrl: publicUrl }),
     ).resolves.toMatchObject({ body: body.toString() });
+  });
+
+  it("rejects Twilio webhook bodies over 1 MiB before signature verification", async () => {
+    const oversized = `Body=${"a".repeat(1024 * 1024 + 16)}`;
+    const req = new Request("https://example.com/eve/v1/twilio/messages", {
+      body: oversized,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": "fake-sig",
+      },
+      method: "POST",
+    });
+
+    await expect(verifyTwilioRequest(req, { authToken: AUTH_TOKEN })).rejects.toThrow(
+      WebhookBodyTooLargeError,
+    );
+
+    const req2 = new Request("https://example.com/eve/v1/twilio/messages", {
+      body: oversized,
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-twilio-signature": "fake-sig",
+      },
+      method: "POST",
+    });
+    await expect(
+      verifyTwilioInbound(req2, { allowFrom: "*", credentials: { authToken: AUTH_TOKEN } }),
+    ).resolves.toBeNull();
   });
 });

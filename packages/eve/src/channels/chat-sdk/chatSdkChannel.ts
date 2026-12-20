@@ -21,7 +21,8 @@ import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { EveAttachmentError } from "#attachments/errors.js";
-import { assertWithinLimit } from "#attachments/limited-read.js";
+import { assertWithinLimit, overLimit } from "#attachments/limited-read.js";
+import { truncate as truncateText } from "#channel/text.js";
 import { createLogger } from "#context/logging.js";
 import type { RequestSettlement } from "#channel/interaction-prompts.js";
 import type { FetchFileResult } from "#shared/channel-definition.js";
@@ -607,7 +608,7 @@ function firstNonEmptyLine(text: string): string | undefined {
 }
 
 function truncate(text: string, max = MAX_TYPING_STATUS): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}\u2026`;
+  return truncateText(text, max, "\u2026");
 }
 
 async function bridgeSend<TAdapters extends ChatSdkAdapters>(
@@ -745,6 +746,10 @@ async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
       kind: "resolver-threw",
       message: `the ${ref.adapter} adapter can't download it after the webhook returns.`,
     });
+  }
+  const declaredSize = rehydrated.size ?? ref.attachment.size;
+  if (declaredSize !== undefined && declaredSize > DEFAULT_UPLOAD_POLICY.maxBytes) {
+    throw overLimit(DEFAULT_UPLOAD_POLICY.maxBytes, "chat-sdk");
   }
   let data: Buffer | ArrayBuffer;
   try {

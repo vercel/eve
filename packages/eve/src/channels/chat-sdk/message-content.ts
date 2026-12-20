@@ -40,6 +40,12 @@ export function messageContentOf(message: Message): MessageContent {
 
 function attachmentToPart(adapter: string, attachment: Attachment): MessagePart {
   const mediaType = attachment.mimeType ?? "application/octet-stream";
+  if (attachment.size !== undefined && attachment.size > DEFAULT_UPLOAD_POLICY.maxBytes) {
+    return {
+      text: `Attachment ${attachment.name ?? "file"} was not retrieved: it is over the upload limit.`,
+      type: "text",
+    };
+  }
   if (attachment.fetchData === undefined) {
     if (!attachment.url) {
       return {
@@ -48,12 +54,6 @@ function attachmentToPart(adapter: string, attachment: Attachment): MessagePart 
       };
     }
     return { data: new URL(attachment.url), filename: attachment.name, mediaType, type: "file" };
-  }
-  if (attachment.size !== undefined && attachment.size > DEFAULT_UPLOAD_POLICY.maxBytes) {
-    return {
-      text: `Attachment ${attachment.name ?? "file"} was not retrieved: it is over the upload limit.`,
-      type: "text",
-    };
   }
   return {
     data: encodeChatSdkFileRef({ adapter, attachment }),
