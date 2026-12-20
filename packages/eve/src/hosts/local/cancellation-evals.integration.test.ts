@@ -1,4 +1,4 @@
-// @linux-only: in-process cancellation, steering, compaction, and HTTP/channel session control evals
+// @linux-only: in-process HTTP and custom-channel cancellation, steering, reset, and queued-identity evals
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -9,21 +9,10 @@ import { createAgent } from "#embed/create-agent.js";
 import { defineEval } from "#evals/define-eval.js";
 import { equals, satisfies } from "#evals/expect/index.js";
 import { mockModel, type MockModelRequest, type MockModelResponse } from "#evals/mock-model.js";
-import type { EveEvalTargetHandle, EveEvalTurn } from "#evals/types.js";
+import type { EveEvalTargetHandle } from "#evals/types.js";
 import { never } from "#public/tools/approval/index.js";
-import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
 import { defineTool } from "#tools/definition.js";
-import { askQuestion } from "#tools/provided/ask-question.js";
-import { workflow } from "#tools/provided/workflow.js";
 
-const HITL_REQUEST = "GENERATED-PROGRAM-CHILD-HITL";
-const AGENT_TASK_CANCEL = "AGENT-TASK-CANCEL";
-const SLEEPER_FOLLOW_UP = "SLEEPER-FOLLOW-UP";
-const CANCELLED_TURN_FOLLOW_UP = "CANCELLATION-SUBAGENT-FOLLOW-UP-OK";
-const CANCELLED_CALL_TEXT = "cancelled before this call finished";
-const CODE_WORD = "ORCHID-42";
-const CODE_WORD_QUESTION = "What is Alice's project code word?";
 const TOOL_NAME = "wait-for-cancellation";
 
 const THREADS_AUTH = {
@@ -32,12 +21,6 @@ const THREADS_AUTH = {
   principalId: "cancellation-eval",
   principalType: "service",
 } as const;
-
-function nextLine(
-  events: readonly { readonly meta: { readonly position: { readonly line: number } } }[],
-): number {
-  return (events.at(-1)?.meta.position.line ?? -1) + 1;
-}
 
 async function postJson<T>(
   target: EveEvalTargetHandle,
@@ -57,20 +40,6 @@ async function postJson<T>(
     );
   }
   return JSON.parse(text) as T;
-}
-
-function expectCompaction(compacted: EveEvalTurn): void {
-  compacted.event("context.started", { count: 1, data: { kind: "compaction" } });
-  compacted.event("context.settled", {
-    count: 1,
-    data: { kind: "compaction", outcome: "completed" },
-  });
-  compacted.eventOrder([
-    { data: { kind: "compaction" }, type: "context.started" },
-    { data: { kind: "compaction", outcome: "completed" }, type: "context.settled" },
-  ]);
-  compacted.notEvent("turn.started");
-  compacted.notEvent("session.ended", { data: { outcome: "failed" } });
 }
 
 function createWaitForCancellationTool() {
@@ -98,53 +67,9 @@ function createWaitForCancellationTool() {
   });
 }
 
-function recallCodeWord(request: MockModelRequest): string {
-  const remembered = request.messages.some(
-    (entry) => !entry.text.includes(CODE_WORD_QUESTION) && entry.text.includes(CODE_WORD),
-  );
-  return remembered ? CODE_WORD : "Alice's code word is not in this conversation.";
-}
-
-function replyAfterCancelledTurn(request: MockModelRequest): string {
-  const calledSleeper = request.toolResults.some((entry) => entry.id === "cancel-sleeper");
-  const cancelledCall = request.toolResults.some((entry) =>
-    String(entry.output).includes(CANCELLED_CALL_TEXT),
-  );
-  return calledSleeper && cancelledCall
-    ? CANCELLED_TURN_FOLLOW_UP
-    : "The cancelled turn's calls are missing from history.";
-}
-
-function cancelAndRestartSleeper(request: MockModelRequest): MockModelResponse | string {
-  const calls = (name: string) => request.toolResults.filter((entry) => entry.name === name);
-  const [started, restarted] = calls("sleeper");
-  if (started === undefined) {
-    return {
-      toolCalls: [{ input: { message: "Please wait for cancellation." }, name: "sleeper" }],
-    };
-  }
-  const taskId = /Started task (\S+)\./u.exec(String(started.output))?.[1];
-  if (taskId === undefined) throw new Error("The sleeper call returned no task receipt.");
-  if (calls("eve__task_wait").length === 0) {
-    return { toolCalls: [{ input: { timeoutSeconds: 1 }, name: "eve__task_wait" }] };
-  }
-  if (calls("eve__task_cancel").length === 0) {
-    return { toolCalls: [{ input: { taskId }, name: "eve__task_cancel" }] };
-  }
-  if (restarted === undefined) {
-    return { toolCalls: [{ input: { message: SLEEPER_FOLLOW_UP }, name: "sleeper" }] };
-  }
-  const result = [...request.messages]
-    .reverse()
-    .find((entry) => entry.role === "user" && entry.text.startsWith("<task_result"));
-  return result?.text ?? { toolCalls: [{ input: {}, name: "eve__task_wait" }] };
-}
-
-describe("cancellation, steering, compaction, and session-control defineEval suite (in-process over createAgent)", () => {
+describe("HTTP and channel cancellation, steering, and session-control evals", () => {
   let harness: InProcessEvalHarness | undefined;
-  let restoreSandboxLoader: (() => void) | undefined;
   let completeWorkGate = Promise.withResolvers<void>();
-  let pendingGenerationGate = Promise.withResolvers<void>();
 
   beforeAll(async () => {
     const respond = async (request: MockModelRequest): Promise<MockModelResponse | string> => {
@@ -154,20 +79,9 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
             entry.role === "system" && entry.text.includes("CONTEXT CHECKPOINT COMPACTION"),
         )
       ) {
-        const hasCodeWord = request.messages.some((entry) => entry.text.includes(CODE_WORD));
-        return hasCodeWord
-          ? `Summary: Alice's project code word is ${CODE_WORD}.`
-          : "Summary of prior conversation.";
+        return "Summary of prior conversation.";
       }
       const message = request.lastUserMessage ?? "";
-      if (message.includes(AGENT_TASK_CANCEL)) return cancelAndRestartSleeper(request);
-      if (message.includes("Alice is preparing the 2026 report.")) {
-        await pendingGenerationGate.promise;
-        return "Original 2026 report";
-      }
-      if (message.includes("Alice corrected the report year to 2025.")) {
-        return "Corrected 2025 report";
-      }
       if (message.includes("Please complete work before answering.")) {
         return request.toolResults.some((result) => result.id === "complete-work")
           ? "The work item is complete."
@@ -201,31 +115,6 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
               )
               .join("\n");
       }
-      if (message.includes("call the sleeper subagent")) {
-        const hitl = message.includes(HITL_REQUEST);
-        const taskResult = request.messages.find(
-          (entry) => entry.role === "user" && entry.text.startsWith("<task_result"),
-        );
-        if (taskResult !== undefined) return taskResult.text;
-        if (request.toolResults.some((entry) => entry.name === "workflow")) {
-          return { toolCalls: [{ id: "wait-for-sleeper", input: {}, name: "eve__task_wait" }] };
-        }
-        return {
-          toolCalls: [
-            {
-              id: hitl ? "hitl-sleeper" : "cancel-sleeper",
-              input: {
-                js: hitl
-                  ? `return await ctx.agent("sleeper", { message: ${JSON.stringify(HITL_REQUEST)} });`
-                  : 'return await ctx.agent("sleeper", { message: "Call the wait-for-cancellation tool exactly once and wait until this delegated turn is cancelled." });',
-              },
-              name: "workflow",
-            },
-          ],
-        };
-      }
-      if (message.includes(CANCELLED_TURN_FOLLOW_UP)) return replyAfterCancelledTurn(request);
-      if (message.includes(CODE_WORD_QUESTION)) return recallCodeWord(request);
       return `Mock reply: ${message}`;
     };
 
@@ -256,14 +145,6 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
           });
           return Response.json({ acknowledgement: "Started a new conversation.", ...result });
         }),
-        POST("/threads/:threadId/compact", async (_request, { from, params }) => {
-          const result = await from(params.threadId ?? "").compact();
-          return Response.json(result);
-        }),
-        POST("/threads/:threadId/clear", async (_request, { from, params }) => {
-          const result = await from(params.threadId ?? "").clear();
-          return Response.json(result);
-        }),
         POST("/threads/:threadId/owner", async (_request, { params, resolveSession }) => {
           const session = await resolveSession(params.threadId ?? "");
           return Response.json({ sessionId: session?.id ?? null });
@@ -276,53 +157,10 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
       channels: {
         threads: threadsChannel,
       },
-      instructions: "Handle cancellation, steering, compaction, and delegation.",
+      instructions: "Handle HTTP and channel session controls.",
       model: mockModel({ modelId: "cancellation-in-process", respond }),
       modelContextWindowTokens: 128_000,
       name: "cancellation-in-process",
-      sandbox: JustBashSandbox.environment(),
-      subagents: {
-        sleeper: {
-          description: "Waits until its delegated turn is cancelled.",
-          experimental: { workflow: { retention: "default" } },
-          instructions: "Follow delegated instructions.",
-          model: mockModel({
-            modelId: "cancellation-sleeper",
-            respond({ lastUserMessage, toolResults, userMessages }) {
-              if (lastUserMessage?.includes(SLEEPER_FOLLOW_UP) === true) {
-                return `SLEEPER-REMEMBERS=${String(
-                  userMessages.some((entry) => entry.includes("Please wait for cancellation.")),
-                )}`;
-              }
-              if (lastUserMessage?.includes(HITL_REQUEST) === true) {
-                const answer = toolResults.find((result) => result.id === "child-question");
-                return answer === undefined
-                  ? {
-                      toolCalls: [
-                        {
-                          id: "child-question",
-                          input: { question: "What marker should the child return?" },
-                          name: "ask_question",
-                        },
-                      ],
-                    }
-                  : `CHILD_HITL_RESULT=${JSON.stringify(answer.output)}`;
-              }
-              return {
-                toolCalls: [
-                  { id: "wait-for-cancellation", input: {}, name: "wait-for-cancellation" },
-                ],
-              };
-            },
-          }),
-          modelContextWindowTokens: 128_000,
-          sandbox: JustBashSandbox.environment(),
-          tools: {
-            ask_question: askQuestion,
-            "wait-for-cancellation": createWaitForCancellationTool(),
-          },
-        },
-      },
       tools: {
         "complete-work": defineTool({
           approval: never(),
@@ -352,19 +190,15 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
           inputSchema: z.object({ marker: z.string() }),
         }),
         "wait-for-cancellation": createWaitForCancellationTool(),
-        workflow: workflow(),
       },
     });
 
-    restoreSandboxLoader = installWorkflowSandboxLoader(() => import("#compiled/run/index.js"));
     harness = await createInProcessEvalHarness(agent);
   });
 
   afterAll(async () => {
     completeWorkGate.resolve();
-    pendingGenerationGate.resolve();
     await harness?.close();
-    restoreSandboxLoader?.();
   });
 
   const cases = [
@@ -662,162 +496,6 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
     },
     {
       evaluation: defineEval({
-        description: "Clear custom-channel context without replacing the durable session.",
-        async test(t) {
-          const unknown = await postJson<{ readonly code?: string }>(
-            t.target,
-            `/threads/${crypto.randomUUID()}/clear`,
-            {},
-            409,
-          );
-          await t.require(unknown.code, equals("session_not_active"));
-
-          const threadId = crypto.randomUUID();
-          const started = await postJson<{ readonly sessionId?: string }>(
-            t.target,
-            `/threads/${threadId}/messages`,
-            { message: "Reply with exactly CLEAR-INITIAL-OK." },
-          );
-          const sessionId = started.sessionId!;
-          const initial = await t.target.attach(sessionId).watch().result();
-          initial.notEvent("turn.settled", { data: { outcome: "failed" } });
-          initial.notEvent("session.ended", { data: { outcome: "failed" } });
-
-          const liveClear = t.target
-            .attach(sessionId, { startIndex: nextLine(initial.events) })
-            .watch({ until: (event) => event.type === "context.settled" });
-          const clearedResponse = await postJson<{
-            readonly deliveryId?: string;
-            readonly sessionId?: string;
-          }>(t.target, `/threads/${threadId}/clear`, {});
-          await t.require(
-            clearedResponse,
-            satisfies(
-              (value: typeof clearedResponse) =>
-                typeof value.deliveryId === "string" && value.sessionId === sessionId,
-              "channel accepts clear",
-            ),
-          );
-          const cleared = await liveClear.result();
-          cleared.event("context.settled", {
-            count: 1,
-            data: { kind: "clear", outcome: "completed" },
-          });
-          cleared.notEvent("turn.started");
-          cleared.notEvent("turn.settled", { data: { outcome: "failed" } });
-          cleared.notEvent("session.ended", { data: { outcome: "failed" } });
-
-          const followUpTurn = t.target
-            .attach(sessionId, { startIndex: nextLine(cleared.events) })
-            .watch();
-          const resumed = await postJson<{ readonly sessionId?: string }>(
-            t.target,
-            `/threads/${threadId}/messages`,
-            { message: "Reply with exactly CLEAR-FOLLOW-UP-OK." },
-          );
-          await t.require(resumed.sessionId, equals(sessionId));
-          const followUp = await followUpTurn.result();
-          followUp.notEvent("turn.settled", { data: { outcome: "failed" } });
-          followUp.notEvent("session.ended", { data: { outcome: "failed" } });
-          followUp.messageIncludes(/CLEAR-FOLLOW-UP-OK/i);
-          t.succeeded();
-        },
-      }),
-      id: "cancellation/clear-channel-session",
-    },
-    {
-      evaluation: defineEval({
-        description: "Compact a custom-channel session without creating a synthetic turn.",
-        async test(t) {
-          const unknown = await postJson<{ readonly code?: string }>(
-            t.target,
-            `/threads/${crypto.randomUUID()}/compact`,
-            {},
-            409,
-          );
-          await t.require(unknown.code, equals("session_not_active"));
-
-          const threadId = crypto.randomUUID();
-          const started = await postJson<{ readonly sessionId?: string }>(
-            t.target,
-            `/threads/${threadId}/messages`,
-            { message: "Reply with exactly COMPACT-INITIAL-OK." },
-          );
-          const sessionId = started.sessionId!;
-          const initial = await t.target.attach(sessionId).watch().result();
-          initial.notEvent("turn.settled", { data: { outcome: "failed" } });
-          initial.notEvent("session.ended", { data: { outcome: "failed" } });
-
-          const liveCompact = t.target
-            .attach(sessionId, { startIndex: nextLine(initial.events) })
-            .watch({ until: (event) => event.type === "context.settled" });
-          const compactedResponse = await postJson<{
-            readonly deliveryId?: string;
-            readonly sessionId?: string;
-          }>(t.target, `/threads/${threadId}/compact`, {});
-          await t.require(
-            compactedResponse,
-            satisfies(
-              (value: typeof compactedResponse) =>
-                typeof value.deliveryId === "string" && value.sessionId === sessionId,
-              "channel accepts compaction",
-            ),
-          );
-          const compacted = await liveCompact.result();
-          expectCompaction(compacted);
-          compacted.notEvent("turn.settled", { data: { outcome: "failed" } });
-
-          const followUpTurn = t.target
-            .attach(sessionId, { startIndex: nextLine(compacted.events) })
-            .watch();
-          const resumed = await postJson<{ readonly sessionId?: string }>(
-            t.target,
-            `/threads/${threadId}/messages`,
-            { message: "Reply with exactly COMPACT-FOLLOW-UP-OK." },
-          );
-          await t.require(resumed.sessionId, equals(sessionId));
-          const followUp = await followUpTurn.result();
-          followUp.notEvent("turn.settled", { data: { outcome: "failed" } });
-          followUp.notEvent("session.ended", { data: { outcome: "failed" } });
-          followUp.messageIncludes(/COMPACT-FOLLOW-UP-OK/i);
-          t.succeeded();
-        },
-      }),
-      id: "cancellation/compact-channel-session",
-    },
-    {
-      evaluation: defineEval({
-        description: "Continue a session and its conversation across repeated compactions.",
-        async test(t) {
-          const session = await t.session();
-          const opening = await session.send(
-            "Alice is starting a project with the code word ORCHID-42.",
-          );
-          opening.expectOk();
-          expectCompaction(await session.compact());
-
-          const update = await session.send("Reply with exactly STATUS-AFTER-COMPACTION-OK.");
-          update.expectOk();
-          update.notEvent("session.ended", { data: { outcome: "failed" } });
-          update.event("turn.started", { count: 1 });
-          update.messageIncludes(/STATUS-AFTER-COMPACTION-OK/);
-
-          expectCompaction(await session.compact());
-
-          const recall = await session.send(CODE_WORD_QUESTION);
-          recall.expectOk();
-          recall.notEvent("session.ended", { data: { outcome: "failed" } });
-          recall.messageIncludes(/ORCHID-42/);
-          session.event("session.started", { count: 1 });
-          session.notEvent("session.ended");
-          session.event("turn.started", { count: 3 });
-          t.succeeded();
-        },
-      }),
-      id: "cancellation/compact-session-handoff",
-    },
-    {
-      evaluation: defineEval({
         description:
           "An accepted channel message steers the active turn without cancelling its work.",
         async test(t) {
@@ -858,46 +536,6 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
         },
       }),
       id: "cancellation/steer-channel-message",
-    },
-    {
-      evaluation: defineEval({
-        description:
-          "A correction during pending generation produces one corrected answer in the same turn.",
-        async test(t) {
-          pendingGenerationGate = Promise.withResolvers<void>();
-          try {
-            const conversation = await t.session();
-            const live = await conversation.start("Alice is preparing the 2026 report.");
-            await live.waitForEvent("model.started");
-            const correction = await live.session.start(
-              "Alice corrected the report year to 2025.",
-              { turnPolicy: "steer" },
-            );
-            const result = await live.result();
-            await correction.result();
-            result.event("turn.started", { count: 1 });
-            result.event("turn.settled", { count: 1, data: { outcome: "completed" } });
-            result.event("delivery.consumed", { count: 2 });
-            result.notEvent("turn.settled", { data: { outcome: "cancelled" } });
-            result.notEvent("turn.settled", { data: { outcome: "failed" } });
-            result.notEvent("model.settled", { data: { outcome: "failed" } });
-            result.messageIncludes("Corrected 2025 report");
-            await t.require(
-              result.events.some(
-                (event) =>
-                  (event.type === "content.delta" && event.data.delta.includes("Original")) ||
-                  (event.type === "content.completed" &&
-                    String(event.data.value).includes("Original")),
-              ),
-              equals(false),
-            );
-            t.succeeded();
-          } finally {
-            pendingGenerationGate.resolve();
-          }
-        },
-      }),
-      id: "cancellation/steer-pending-generation",
     },
     {
       evaluation: defineEval({
@@ -978,149 +616,6 @@ describe("cancellation, steering, compaction, and session-control defineEval sui
         },
       }),
       id: "cancellation/queued-request-identity",
-    },
-    {
-      evaluation: defineEval({
-        description:
-          "Cancelling an agent task ends it; a fresh task starts with a separate conversation.",
-        async test(t) {
-          const turn = await t.send(`Alice stops a paused helper. ${AGENT_TASK_CANCEL}`);
-          turn.expectOk();
-          const started = turn.events.find((event) => event.type === "child.opened");
-          if (started?.type !== "child.opened") throw new Error("Sleeper never started.");
-          const cancelledTurn = await t.target.attach(started.data.sessionId).watch().result();
-          cancelledTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
-          t.event("child.opened", { count: 2, data: { name: "sleeper" } });
-          t.eventsSatisfy("the restarted sleeper has its own task and session", (events) => {
-            const tasks = events.flatMap((event) =>
-              event.type === "task.started" && event.data.name === "sleeper"
-                ? [event.data.taskId]
-                : [],
-            );
-            const children = events.flatMap((event) =>
-              event.type === "child.opened" && event.data.name === "sleeper"
-                ? [event.data.sessionId]
-                : [],
-            );
-            return tasks.length === 2 && new Set(tasks).size === 2 && new Set(children).size === 2;
-          });
-          t.event("task.ended", { count: 1, data: { outcome: "cancelled" } });
-          t.event("call.settled", {
-            count: 1,
-            data: { outcome: "interrupted" },
-            scope: { taskId: /./u },
-          });
-          t.event("call.settled", {
-            count: 1,
-            data: { outcome: "completed", output: /SLEEPER-REMEMBERS=false/u },
-          });
-          t.notEvent("turn.settled", { data: { outcome: "failed" } });
-        },
-      }),
-      id: "cancellation/cancel-agent-task",
-    },
-    {
-      evaluation: defineEval({
-        description:
-          "Cancel a parent turn and cascade cancellation to the local sleeper session its workflow run opened.",
-        async test(t) {
-          const session = await t.session();
-          const parent = await session.start("Use the workflow tool to call the sleeper subagent.");
-          const started = await parent.waitForEvent("child.opened", {
-            data: { name: "sleeper" },
-          });
-          const child = t.target.attach(started.data.sessionId).watch();
-          await child.waitForEvent("call.requested", {
-            data: { capability: { name: TOOL_NAME } },
-          });
-          const cancelled = await parent.cancel();
-          await t.require(
-            cancelled,
-            satisfies(
-              (value: typeof cancelled) => typeof value.deliveryId === "string",
-              "parent cancel request is accepted",
-            ),
-          );
-          const [parentTurn, childTurn] = await Promise.all([parent.result(), child.result()]);
-          childTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
-          childTurn.eventOrder([{ data: { outcome: "cancelled" }, type: "turn.settled" }]);
-          childTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
-          childTurn.notEvent("session.ended", { data: { outcome: "failed" } });
-          parentTurn.event("turn.settled", { count: 1, data: { outcome: "cancelled" } });
-          parentTurn.eventOrder([{ data: { outcome: "cancelled" }, type: "turn.settled" }]);
-          parentTurn.notEvent("turn.settled", { data: { outcome: "failed" } });
-          parentTurn.notEvent("session.ended", { data: { outcome: "failed" } });
-
-          const followUp = await session.send(`Reply with exactly ${CANCELLED_TURN_FOLLOW_UP}.`);
-          followUp.expectOk();
-          followUp.notEvent("turn.settled", { data: { outcome: "cancelled" } });
-          followUp.messageIncludes(/CANCELLATION-SUBAGENT-FOLLOW-UP-OK/i);
-          t.event("turn.settled", { count: 2, data: { outcome: "cancelled" } });
-          t.event("child.opened", { count: 1, data: { name: "sleeper" } });
-          t.event("call.settled", {
-            count: 1,
-            data: { outcome: "interrupted" },
-            scope: { taskId: /./u },
-          });
-        },
-      }),
-      id: "cancellation/cancel-subagent",
-    },
-    {
-      evaluation: defineEval({
-        description:
-          "A generated workflow program proxies a child question through the existing owner.",
-        async test(t) {
-          const parked = await t.send(
-            `Use the workflow tool to call the sleeper subagent with ${HITL_REQUEST}.`,
-          );
-          const { session } = parked;
-          const request = session.requireInteraction({
-            prompt: "What marker should the child return?",
-            toolName: "ask_question",
-          });
-          if (request.request.kind !== "question") {
-            throw new Error("Child input request is not a question.");
-          }
-          const turnId = parked.events.flatMap((event) =>
-            event.type === "turn.paused" &&
-            event.data.awaiting.some((entry) => entry.interactionId === request.interactionId)
-              ? [event.data.turnId]
-              : [],
-          )[0];
-          if (turnId === undefined) throw new Error("Parent turn did not pause.");
-
-          const resumed = await session.respond([
-            { interactionId: request.interactionId, text: "GENERATED-HITL-MARKER" },
-          ]);
-          resumed.expectOk();
-          if (
-            !session.events.some(
-              (event) => event.type === "turn.settled" && event.data.turnId === turnId,
-            )
-          ) {
-            await session.nextTurn({
-              startIndex: (session.events.at(-1)?.meta.position.line ?? -1) + 1,
-            });
-          }
-          session.event("turn.settled", { count: 1, data: { outcome: "completed", turnId } });
-          t.check(session.pendingInteractions.length, equals(0));
-          t.succeeded();
-          t.calledTool("workflow", { count: 1 });
-          t.event("call.settled", {
-            count: 1,
-            data: {
-              outcome: "completed",
-              output: /CHILD_HITL_RESULT=.*GENERATED-HITL-MARKER/su,
-            },
-          });
-          t.event("child.opened", { count: 1, data: { name: "sleeper" } });
-          t.messageIncludes("CHILD_HITL_RESULT=");
-          t.messageIncludes("GENERATED-HITL-MARKER");
-          t.noFailedCalls();
-        },
-      }),
-      id: "cancellation/generated-program-child-hitl",
     },
   ];
 

@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
+import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { forgetSessionLive, readDefinitionsState } from "#definitions/cached-slot.js";
-import { evaluateValues } from "#testing/definition-session.js";
+import { evaluateStepValues, type HarnessStack } from "#definitions/harness/stack.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import * as compaction from "#execution/compaction/strategies/default-engine.js";
@@ -15,7 +16,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { eventsOf } from "#harness/publication.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
@@ -37,8 +38,6 @@ import {
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { defineTool } from "#tools/definition.js";
@@ -1061,7 +1060,7 @@ describe("announcements after a compaction during a turn", () => {
   });
 });
 
-function dynamicModelAgent(input: {
+async function dynamicModelStack(input: {
   readonly compactionModel?: { readonly id: string };
   readonly definitions?: readonly {
     readonly evaluate: (ctx: DynamicContext) => unknown;
@@ -1069,38 +1068,36 @@ function dynamicModelAgent(input: {
     readonly slug: string;
   }[];
   readonly model: PublicAgentDynamicModelDefinition;
-  readonly thresholdPercent?: number;
-}): SessionAgent {
+}): Promise<HarnessStack> {
   const sourceId = "agent.ts";
-  return fromCompiledBundle({
-    graph: { nodesByNodeId: new Map() },
-    modelMetadata: async () => ({}),
-    nodeId: "root",
-    resolvedAgent: {
-      config:
-        input.thresholdPercent === undefined
-          ? {}
-          : { compaction: { thresholdPercent: input.thresholdPercent } },
-      definitions: (input.definitions ?? []).map((definition) => {
-        const path = `${definition.kind === "tool" ? "tools" : "instructions"}/${definition.slug}.ts`;
-        return { ...definition, logicalPath: path, sourceId: path };
-      }),
-      instructions: [],
-      skills: [],
-    },
-    subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-    toolRegistry: { toolsByName: new Map() },
-    turnAgent: {
-      compactionModel: input.compactionModel,
-      dynamicModel: {
-        definition: input.model,
-        exportName: "default",
-        logicalPath: sourceId,
-        sourceId,
+  return buildAgentStack(
+    await agentContentsOf({
+      graph: { nodesByNodeId: new Map() },
+      modelMetadata: async () => ({}),
+      nodeId: "root",
+      resolvedAgent: {
+        config: {},
+        definitions: (input.definitions ?? []).map((definition) => {
+          const path = `${definition.kind === "tool" ? "tools" : "instructions"}/${definition.slug}.ts`;
+          return { ...definition, logicalPath: path, sourceId: path };
+        }),
+        instructions: [],
+        skills: [],
       },
-      id: "agent",
-    },
-  } as never);
+      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
+      toolRegistry: { toolsByName: new Map() },
+      turnAgent: {
+        compactionModel: input.compactionModel,
+        dynamicModel: {
+          definition: input.model,
+          exportName: "default",
+          logicalPath: sourceId,
+          sourceId,
+        },
+        id: "agent",
+      },
+    } as never),
+  );
 }
 
 const COMPACT_HISTORY: HarnessModelMessage[] = [
@@ -1110,44 +1107,55 @@ const COMPACT_HISTORY: HarnessModelMessage[] = [
 ];
 
 describe("between-turn compaction with dynamic models", () => {
-  it("evaluates a dynamic model with no persisted slot and leaves unrelated dynamic definitions unevaluated", async () => {
-    const modelEvaluations: number[] = [];
-    const dynamicTool = vi.fn(() => null);
-    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
+  async function compactDynamicModel(input: {
+    readonly ctx?: ContextContainer;
+    readonly harness: HarnessStack;
+    readonly resolveModel: NonNullable<Parameters<typeof createTestKernel>[0]["resolveModel"]>;
+    readonly sessionId: string;
+  }) {
     const events: SessionEvent[] = [];
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "dynamic-compact-fresh");
-    ctx.set(
-      SessionAgentKey,
-      dynamicModelAgent({
-        definitions: [{ evaluate: dynamicTool, kind: "tool", slug: "unused" }],
-        model: defineDynamicModel(async (evalCtx) => {
-          modelEvaluations.push((await evalCtx.messages()).length);
-          return { model: "openai/dynamic-model", modelContextWindowTokens: 20_000 };
-        }),
-      }),
-    );
-
+    const ctx = input.ctx ?? new ContextContainer();
+    ctx.set(SessionIdKey, input.sessionId);
     const result = await contextStorage.run(ctx, () =>
       createTestKernel({
-        agent: { model: { id: "unused-static" } },
         compactOnly: true,
         handleEvent: foldingHandler(async (event) => void events.push(event)),
-        resolveModel: async (reference) => {
-          expect(reference.id).toBe("openai/dynamic-model");
-          return model;
-        },
+        harness: input.harness,
+        resolveModel: input.resolveModel,
         tools: new Map(),
       })(
         {
           compaction: {},
-          continuationToken: "http:dynamic-compact-fresh",
+          continuationToken: `http:${input.sessionId}`,
           history: COMPACT_HISTORY,
-          sessionId: "dynamic-compact-fresh",
+          sessionId: input.sessionId,
         },
         {},
       ),
     );
+    return { ctx, events, result };
+  }
+
+  it("evaluates a dynamic model with no persisted slot and leaves unrelated dynamic definitions unevaluated", async () => {
+    const modelEvaluations: number[] = [];
+    const dynamicTool = vi.fn(() => null);
+    const model = new MockLanguageModelV4({ doStream: async () => summaryStream() });
+    const harness = await dynamicModelStack({
+      definitions: [{ evaluate: dynamicTool, kind: "tool", slug: "unused" }],
+      model: defineDynamicModel(async (evalCtx) => {
+        modelEvaluations.push((await evalCtx.messages()).length);
+        return { model: "openai/dynamic-model", modelContextWindowTokens: 20_000 };
+      }),
+    });
+
+    const { ctx, events, result } = await compactDynamicModel({
+      harness,
+      resolveModel: async (reference) => {
+        expect(reference.id).toBe("openai/dynamic-model");
+        return model;
+      },
+      sessionId: "dynamic-compact-fresh",
+    });
 
     expect(modelEvaluations).toEqual([COMPACT_HISTORY.length]);
     expect(dynamicTool).not.toHaveBeenCalled();
@@ -1174,44 +1182,34 @@ describe("between-turn compaction with dynamic models", () => {
         provider: "eve-test",
       }),
     );
-    const ctx = new ContextContainer();
     const sessionId = "dynamic-compact-cold-live";
+    const ctx = new ContextContainer();
     ctx.set(SessionIdKey, sessionId);
     enterSessionProjection(ctx, undefined);
-    ctx.set(
-      SessionAgentKey,
-      dynamicModelAgent({
-        model: defineDynamicModel(async (evalCtx) => {
-          seenMessages.push((await evalCtx.messages()).length);
-          return { model: liveModel, modelContextWindowTokens: 20_000 };
-        }),
+    const harness = await dynamicModelStack({
+      model: defineDynamicModel(async (evalCtx) => {
+        seenMessages.push((await evalCtx.messages()).length);
+        return { model: liveModel, modelContextWindowTokens: 20_000 };
       }),
+    });
+    await contextStorage.run(ctx, () =>
+      evaluateStepValues(
+        { config: { harness }, ctx, finalReplyOnly: false, session: { rootSessionId: sessionId } },
+        { conversation: COMPACT_HISTORY },
+      ),
     );
-    await contextStorage.run(ctx, () => evaluateValues(ctx, { conversation: COMPACT_HISTORY }));
     expect(readDefinitionsState(ctx).slots["model:agent"]?.live).toBe(true);
 
     forgetSessionLive(sessionId);
     const resolveModel = vi.fn(async () => {
       throw new Error("resolveModel should not be called for a live dynamic model");
     });
-    const events: SessionEvent[] = [];
-    const result = await contextStorage.run(ctx, () =>
-      createTestKernel({
-        agent: { model: { id: "unused-static" } },
-        compactOnly: true,
-        handleEvent: foldingHandler(async (event) => void events.push(event)),
-        resolveModel,
-        tools: new Map(),
-      })(
-        {
-          compaction: {},
-          continuationToken: `http:${sessionId}`,
-          history: COMPACT_HISTORY,
-          sessionId,
-        },
-        {},
-      ),
-    );
+    const { events, result } = await compactDynamicModel({
+      ctx,
+      harness,
+      resolveModel,
+      sessionId,
+    });
 
     expect(resolveModel).not.toHaveBeenCalled();
     expect(seenMessages).toEqual([COMPACT_HISTORY.length, COMPACT_HISTORY.length]);
@@ -1234,38 +1232,20 @@ describe("between-turn compaction with dynamic models", () => {
       modelId: "compaction-model",
       provider: "anthropic",
     });
-    const events: SessionEvent[] = [];
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "dynamic-compact-override");
-    ctx.set(
-      SessionAgentKey,
-      dynamicModelAgent({
-        compactionModel: { id: "anthropic/compaction-model" },
-        model: defineDynamicModel(() => ({
-          model: "openai/turn-model",
-          modelContextWindowTokens: 20_000,
-        })),
-      }),
-    );
+    const harness = await dynamicModelStack({
+      compactionModel: { id: "anthropic/compaction-model" },
+      model: defineDynamicModel(() => ({
+        model: "openai/turn-model",
+        modelContextWindowTokens: 20_000,
+      })),
+    });
 
-    await contextStorage.run(ctx, () =>
-      createTestKernel({
-        agent: { model: { id: "unused-static" } },
-        compactOnly: true,
-        handleEvent: foldingHandler(async (event) => void events.push(event)),
-        resolveModel: async (reference) =>
-          reference.id === "anthropic/compaction-model" ? compactionModel : turnModel,
-        tools: new Map(),
-      })(
-        {
-          compaction: {},
-          continuationToken: "http:dynamic-compact-override",
-          history: COMPACT_HISTORY,
-          sessionId: "dynamic-compact-override",
-        },
-        {},
-      ),
-    );
+    const { events } = await compactDynamicModel({
+      harness,
+      resolveModel: async (reference) =>
+        reference.id === "anthropic/compaction-model" ? compactionModel : turnModel,
+      sessionId: "dynamic-compact-override",
+    });
 
     expect(turnStream).not.toHaveBeenCalled();
     expect(compactionStream).toHaveBeenCalledOnce();
@@ -1282,34 +1262,13 @@ describe("between-turn compaction with dynamic models", () => {
     const choose = vi.fn(() => {
       throw new Error("Dynamic model router unavailable.");
     });
-    const events: SessionEvent[] = [];
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, "dynamic-compact-error");
-    ctx.set(
-      SessionAgentKey,
-      dynamicModelAgent({
-        model: defineDynamicModel(choose),
-      }),
-    );
+    const harness = await dynamicModelStack({ model: defineDynamicModel(choose) });
 
-    const result = await contextStorage.run(ctx, () =>
-      createTestKernel({
-        agent: { model: { id: "unused-static" } },
-        compactOnly: true,
-        handleEvent: foldingHandler(async (event) => void events.push(event)),
-        resolveModel: async () =>
-          new MockLanguageModelV4({ doStream: async () => summaryStream() }),
-        tools: new Map(),
-      })(
-        {
-          compaction: {},
-          continuationToken: "http:dynamic-compact-error",
-          history: COMPACT_HISTORY,
-          sessionId: "dynamic-compact-error",
-        },
-        {},
-      ),
-    );
+    const { events, result } = await compactDynamicModel({
+      harness,
+      resolveModel: async () => new MockLanguageModelV4({ doStream: async () => summaryStream() }),
+      sessionId: "dynamic-compact-error",
+    });
 
     expect(choose).toHaveBeenCalledOnce();
     expect(events.filter((event) => event.type === "delivery.settled")).toMatchObject([
@@ -2420,7 +2379,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
 
 describe("mid-turn compaction with dynamic definitions", () => {
   type DynamicDefinitionSpec = NonNullable<
-    Parameters<typeof dynamicModelAgent>[0]["definitions"]
+    Parameters<typeof dynamicModelStack>[0]["definitions"]
   >[number];
 
   async function runDynamicCompactionTurn(input: {
@@ -2465,25 +2424,21 @@ describe("mid-turn compaction with dynamic definitions", () => {
       sessionId: input.sessionId,
       turn: { id: "turn_0", sequence: 0 },
     });
-    ctx.set(
-      SessionAgentKey,
-      dynamicModelAgent({
-        definitions: input.definitions,
-        model: defineDynamicModel(
-          input.modelEvaluations ??
-            (() => ({
-              model: "openai/step-model",
-              modelContextWindowTokens: input.contextWindowTokens ?? 2_000,
-            })),
-        ),
-        thresholdPercent: input.thresholdPercent,
-      }),
-    );
+    const harness = await dynamicModelStack({
+      definitions: input.definitions,
+      model: defineDynamicModel(
+        input.modelEvaluations ??
+          (() => ({
+            model: "openai/step-model",
+            modelContextWindowTokens: input.contextWindowTokens ?? 2_000,
+          })),
+      ),
+    });
     const result = await contextStorage.run(ctx, () =>
       untilTurnEnds(
         createTestKernel({
           abortSignal: input.abortSignal,
-          agent: { model: { id: "unused-static" } },
+          defaultSettings: { thresholdPercent: input.thresholdPercent },
           handleEvent: foldingHandler(async (event) => {
             events.push(event);
             if (
@@ -2495,6 +2450,7 @@ describe("mid-turn compaction with dynamic definitions", () => {
               input.onCompactionSettled?.(compactions);
             }
           }),
+          harness,
           resolveModel: async () => model,
           tools: input.tools ?? new Map(),
         }),

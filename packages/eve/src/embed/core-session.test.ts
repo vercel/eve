@@ -5,6 +5,7 @@ import { z } from "#compiled/zod/index.js";
 import { Conversation } from "#client/conversation.js";
 import type { AuthorizationPort } from "#context/core-host.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
+import { coreTestSession, ofType } from "#testing/core-session.js";
 import {
   defineBuiltinDurableTool,
   type BuiltinDurableContext,
@@ -61,25 +62,21 @@ describe("createCoreSession", () => {
           })
         : upstream;
       const scripted = createScriptedModel(["Ready.", { error }, "Back online."]);
-      const session = createCoreSession({
-        agent: { model: scripted.model, modelContextWindowTokens: 128_000 },
+      const session = coreTestSession({
+        agent: { model: scripted.model },
       });
-      try {
-        expect((await session.send("Start.")).settledTurn?.output).toBe("Ready.");
-        const failure = await session.send("Check the report.");
-        const callsAfterFailure = scripted.callCount();
-        const next = await session.send("Try again.");
-        expect(callsAfterFailure).toBe(2);
-        if (billing) {
-          expect(failure.settledTurn?.isError).toBe(true);
-          expect(next.settledTurn?.output).toBe("Back online.");
-        } else {
-          expect(failure.exit?.kind).toBe("ended");
-          expect(next.exit?.kind).toBe("ended");
-          expect(scripted.callCount()).toBe(2);
-        }
-      } finally {
-        session.close();
+      expect((await session.send("Start.")).settledTurn?.output).toBe("Ready.");
+      const failure = await session.send("Check the report.");
+      const callsAfterFailure = scripted.callCount();
+      const next = await session.send("Try again.");
+      expect(callsAfterFailure).toBe(2);
+      if (billing) {
+        expect(failure.settledTurn?.isError).toBe(true);
+        expect(next.settledTurn?.output).toBe("Back online.");
+      } else {
+        expect(failure.exit?.kind).toBe("ended");
+        expect(next.exit?.kind).toBe("ended");
+        expect(scripted.callCount()).toBe(2);
       }
     },
   );
@@ -91,10 +88,9 @@ describe("createCoreSession", () => {
       { toolCall: { id: "corrected", input: { quantity: 2 }, name: "quote" } },
       "The quote is ready.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         tools: {
           quote: defineTool({
             description: "Quote an order quantity.",
@@ -110,7 +106,6 @@ describe("createCoreSession", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     const result = await session.send("Quote two items.");
@@ -128,7 +123,6 @@ describe("createCoreSession", () => {
         ]),
       }),
     );
-    session.close();
   });
 
   it("runs multi-turn tool + approval + durable sleep flows through memory() with zero in-process Workflow runtime", async () => {
@@ -140,14 +134,13 @@ describe("createCoreSession", () => {
     ]);
 
     const sleepBuiltIn = createDurableSleepTool();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         harness: defineHarness({
           instructions: async (_ctx, below) => [...(await below()), "Ship safely."],
         }),
         instructions: "Release bot.",
         model,
-        modelContextWindowTokens: 128_000,
         name: "release-bot",
         tools: {
           ship: defineTool({
@@ -161,7 +154,6 @@ describe("createCoreSession", () => {
       },
       now: () => clock,
       sessionId: "release-1",
-      storage: memory(),
     });
 
     const sleeping = await session.send("Wait 2.5s then ship staging");
@@ -179,7 +171,6 @@ describe("createCoreSession", () => {
     expect(finished.status).toBe("idle");
     expect(finished.settledTurn?.output).toBe("Shipped staging after nap!");
     expect((await session.history()).length).toBeGreaterThanOrEqual(4);
-    session.close();
   });
 
   it("commits a completed ctx.step before the first sleep so a crashed owner's successor never replays it", async () => {
@@ -214,7 +205,6 @@ describe("createCoreSession", () => {
     const agent = {
       instructions: "Charge the customer, wait for the warehouse, then ship.",
       model: scripted.model,
-      modelContextWindowTokens: 128_000,
       name: "checkout-bot",
       tools: {
         charge_then_ship: defineBuiltinDurableTool({
@@ -232,7 +222,7 @@ describe("createCoreSession", () => {
       },
     };
 
-    const first = createCoreSession({
+    const first = coreTestSession({
       agent,
       now: () => clock,
       sessionId: "checkout-1",
@@ -243,7 +233,7 @@ describe("createCoreSession", () => {
     expect(charges).toBe(1);
 
     clock += 30_001;
-    const successor = createCoreSession({
+    const successor = coreTestSession({
       agent,
       now: () => clock,
       sessionId: "checkout-1",
@@ -265,15 +255,13 @@ describe("createCoreSession", () => {
 
   it("enforces the agent's configured session usage limit on embedded turns", async () => {
     const scripted = createScriptedModel((_opts, n) => `Reply ${n}`);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         instructions: "Budgeted helper.",
         limits: { sessionUsage: ({ total }) => total.inputTokens >= 10 },
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         name: "budgeted",
       },
-      storage: memory(),
     });
 
     const first = await session.send("Hello from Alice");
@@ -292,12 +280,11 @@ describe("createCoreSession", () => {
         toolCall: { input: { order: `order-${n}` }, name: "lookup" },
         usage: { inputTokens: n === 1 ? unreadable : 1_000 },
       }));
-      const session = createCoreSession({
+      const session = coreTestSession({
         agent: {
           instructions: "Budgeted helper.",
           limits: { sessionUsage: ({ total }) => total.inputTokens >= 10 },
           model: scripted.model,
-          modelContextWindowTokens: 128_000,
           name: "budgeted",
           tools: {
             lookup: defineTool({
@@ -307,7 +294,6 @@ describe("createCoreSession", () => {
             }),
           },
         },
-        storage: memory(),
       });
 
       const stopped = await session.send("Look up Alice's orders");
@@ -337,7 +323,7 @@ describe("createCoreSession coherence", () => {
     await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
 
     const reasons: string[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         harness: defineHarness({
           next(ctx) {
@@ -348,7 +334,6 @@ describe("createCoreSession coherence", () => {
           },
         }),
         model: createScriptedModel([]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           lookup: defineTool({
             description: "Look up the order.",
@@ -403,10 +388,9 @@ describe("createCoreSession coherence", () => {
     await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
 
     const scripted = createScriptedModel(["Audit passed."]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
       },
       hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
       sessionId,
@@ -457,10 +441,9 @@ describe("createCoreSession coherence", () => {
       { toolCall: { id: "reply-early", input: { ok: true }, name: "eve__reply" } },
       "Waiting for scan.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
       },
       hostPorts: { backgroundTasks: defaultBackgroundTasksPort },
       sessionId,
@@ -488,14 +471,13 @@ describe("createCoreSession coherence", () => {
     const publications: unknown[] = [];
     const writes: string[] = [];
     const store = memory();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel((_options, n) => {
           if (n === 1) return { toolCall: { id: "ship-1", input: {}, name: "ship" } };
           enteredSecond.resolve();
           return finishSecond.promise;
         }).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           ship: defineBuiltinDurableTool({
             description: "Ship.",
@@ -545,9 +527,8 @@ describe("createCoreSession coherence", () => {
 
   it("runs a delivery once when the same deliveryId arrives twice", async () => {
     const scripted = createScriptedModel((_options, call) => `Reply ${call}`);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: { model: scripted.model, modelContextWindowTokens: 128_000 },
-      storage: memory(),
     });
     const input = { deliveries: [{ deliveryId: "d-alice-1", parts: [] }], message: "Hi" };
 
@@ -563,13 +544,12 @@ describe("createCoreSession coherence", () => {
   it("approves a pending tool when Alice types approve, and records her delivery as the cause", async () => {
     let shipped = false;
     const causes: unknown[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "ship-1", input: {}, name: "ship" } },
           "Shipped.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           ship: defineTool({
             approval: () => "user-approval",
@@ -586,7 +566,6 @@ describe("createCoreSession coherence", () => {
         for (const fact of factsOf(publication))
           if (fact.type === "turn.started") causes.push(fact.data?.cause);
       },
-      storage: memory(),
     });
 
     const asked = await session.send("Ship Alice's order");
@@ -603,13 +582,12 @@ describe("createCoreSession coherence", () => {
     let clock = 1_000;
     const sleep = createDurableSleepTool();
     const callFacts: string[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "nap-1", input: { ms: 3 }, name: "sleep" } },
           "Rested.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: { sleep: sleep.tool },
       },
       now: () => clock,
@@ -620,7 +598,6 @@ describe("createCoreSession coherence", () => {
           }
         }
       },
-      storage: memory(),
     });
 
     await session.send("Take a short nap");
@@ -640,13 +617,12 @@ describe("createCoreSession coherence", () => {
 
   it("returns a ctx.step result through the body's own try/catch", async () => {
     let charges = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "charge-1", input: {}, name: "charge" } },
           "Charged.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           charge: defineBuiltinDurableTool({
             description: "Charge.",
@@ -664,7 +640,6 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     const result = await session.send("Charge Alice");
@@ -676,11 +651,10 @@ describe("createCoreSession coherence", () => {
 
   it("runs each ctx.step under Promise.all once", async () => {
     const runs = { invoice: 0, receipt: 0 };
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([{ toolCall: { id: "pay-1", input: {}, name: "pay" } }, "Paid."])
           .model,
-        modelContextWindowTokens: 128_000,
         tools: {
           pay: defineBuiltinDurableTool({
             description: "Pay.",
@@ -702,7 +676,6 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     const result = await session.send("Pay Bob");
@@ -719,14 +692,12 @@ describe("createCoreSession coherence", () => {
       { toolCall: { id: "nap-1", input: { ms: 500 }, name: "sleep" } },
       "Awake now.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         tools: { sleep: sleep.tool },
       },
       now: () => clock,
-      storage: memory(),
     });
 
     expect((await session.send("Nap for a moment")).wakeAt).toBe(1_500);
@@ -755,10 +726,9 @@ describe("createCoreSession coherence", () => {
       { toolCall: { id: "nap-1", input: { ms: 5_000 }, name: "sleep" } },
       "Back, Bob.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         tools: { sleep: sleep.tool },
       },
       now: () => clock,
@@ -790,7 +760,7 @@ describe("createCoreSession coherence", () => {
     let duringTool: { progress: boolean; started: boolean; settled: boolean } | undefined;
     const settledAt: (string | undefined)[] = [];
     let session!: CoreSessionHandle;
-    session = createCoreSession({
+    session = coreTestSession({
       agent: {
         harness: defineHarness({
           on: {
@@ -804,7 +774,6 @@ describe("createCoreSession coherence", () => {
           { toolCall: { id: "export-1", input: {}, name: "export_report" } },
           "Exported.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           export_report: defineTool({
             description: "Export the report.",
@@ -828,7 +797,6 @@ describe("createCoreSession coherence", () => {
       onEvent: (publication) => {
         seen.push(publication);
       },
-      storage: memory(),
     });
 
     const result = await session.send("Export Alice's report");
@@ -844,10 +812,9 @@ describe("createCoreSession coherence", () => {
       { toolCall: { id: "slow-1", input: {}, name: "slow" } },
       "Second answer.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         tools: {
           slow: defineTool({
             description: "Slow work.",
@@ -864,7 +831,6 @@ describe("createCoreSession coherence", () => {
         for (const fact of factsOf(publication))
           if (fact.type === "turn.settled") outcomes.push(fact.data?.outcome);
       },
-      storage: memory(),
     });
 
     const aborted = await session.send("Alice starts the slow job", {
@@ -888,13 +854,12 @@ describe("createCoreSession coherence", () => {
 
   it("cancels a turn parked on an approval without running the tool", async () => {
     let ran = false;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "wire-1", input: {}, name: "wire" } },
           "Next turn.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           wire: defineTool({
             approval: () => "user-approval",
@@ -907,7 +872,6 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     expect((await session.send("Wire Bob $5")).openInteractionIds).toHaveLength(1);
@@ -938,10 +902,9 @@ describe("createCoreSession coherence", () => {
         return await base.get(key);
       },
     };
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel((_options, call) => `Reply ${call}`).model,
-        modelContextWindowTokens: 128_000,
       },
       storage,
     });
@@ -1014,13 +977,12 @@ describe("createCoreSession crash recovery", () => {
     const disk = memory();
     const crash = crashable(disk, "checkout-2");
     const shop = chargeTools(() => (crash.state.crashing = true));
-    const first = createCoreSession({
+    const first = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "l1", input: {}, name: "lookup" } },
           { toolCall: { id: "c1", input: {}, name: "charge" } },
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: shop.tools,
       },
       now: () => clock,
@@ -1032,7 +994,7 @@ describe("createCoreSession crash recovery", () => {
     crash.state.crashing = false;
     clock += 60_000;
     const successorModel = chargeUnlessWarned();
-    const successor = createCoreSession({
+    const successor = coreTestSession({
       agent: { model: successorModel.model, modelContextWindowTokens: 128_000, tools: shop.tools },
       now: () => clock,
       sessionId: "checkout-2",
@@ -1057,7 +1019,7 @@ describe("createCoreSession crash recovery", () => {
       if (shop.charges() === 1) crash.state.failOnce = true;
     });
     const scripted = chargeUnlessWarned();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: { model: scripted.model, modelContextWindowTokens: 128_000, tools: shop.tools },
       sessionId: "checkout-3",
       storage: crash.storage,
@@ -1076,10 +1038,9 @@ describe("createCoreSession crash recovery", () => {
     const disk = memory();
     const crash = crashable(disk, "wire-1");
     const shop = chargeTools(() => (crash.state.crashing = true), true);
-    const first = createCoreSession({
+    const first = coreTestSession({
       agent: {
         model: createScriptedModel([{ toolCall: { id: "c1", input: {}, name: "charge" } }]).model,
-        modelContextWindowTokens: 128_000,
         tools: shop.tools,
       },
       now: () => clock,
@@ -1094,7 +1055,7 @@ describe("createCoreSession crash recovery", () => {
     crash.state.crashing = false;
     clock += 60_000;
     const successorModel = chargeUnlessWarned();
-    const successor = createCoreSession({
+    const successor = coreTestSession({
       agent: { model: successorModel.model, modelContextWindowTokens: 128_000, tools: shop.tools },
       now: () => clock,
       sessionId: "wire-1",
@@ -1146,7 +1107,7 @@ describe("createCoreSession crash recovery", () => {
         },
         inputSchema: z.object({}),
       });
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
@@ -1157,7 +1118,6 @@ describe("createCoreSession crash recovery", () => {
           },
           "Both done.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: { a: tool("a"), b: tool("b") },
       },
       onEvent: async (publication) => {
@@ -1182,12 +1142,11 @@ describe("createCoreSession crash recovery", () => {
     let clock = 1_000;
     const crash = crashable(memory(), "loop-1");
     const shop = chargeTools(() => (crash.state.crashing = true));
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel((_options, call) => ({
           toolCall: { id: `c${call}`, input: {}, name: "charge" },
         })).model,
-        modelContextWindowTokens: 128_000,
         tools: shop.tools,
       },
       now: () => clock,
@@ -1229,7 +1188,7 @@ describe("createCoreSession observers and durable steps", () => {
   it("opens a new session before admitting its first delivery and forwards cascaded settlements to observers and on handlers", async () => {
     const committed: string[] = [];
     const handled: string[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         harness: defineHarness({
           on: {
@@ -1238,7 +1197,6 @@ describe("createCoreSession observers and durable steps", () => {
           },
         }),
         model: createScriptedModel([{ toolCall: { id: "wire-1", input: {}, name: "wire" } }]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           wire: defineTool({
             approval: () => "user-approval",
@@ -1251,7 +1209,6 @@ describe("createCoreSession observers and durable steps", () => {
       onEvent: (publication) => {
         if (Array.isArray(publication)) committed.push(...factsOf(publication).map((f) => f.type));
       },
-      storage: memory(),
     });
 
     await session.send("Wire Bob $5");
@@ -1265,7 +1222,7 @@ describe("createCoreSession observers and durable steps", () => {
 
   it("runs an embedded session through the host ports it was created with", async () => {
     const hydrated: number[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: { model: createScriptedModel(["Hello."]).model, modelContextWindowTokens: 128_000 },
       hostPorts: {
         attachments: {
@@ -1278,7 +1235,6 @@ describe("createCoreSession observers and durable steps", () => {
           stageToolResultMedia: async (messages) => [...messages],
         },
       },
-      storage: memory(),
     });
 
     expect((await session.send("Hi from Alice")).settledTurn?.output).toBe("Hello.");
@@ -1287,11 +1243,10 @@ describe("createCoreSession observers and durable steps", () => {
 
   it("runs a ctx.step id once when Promise.all starts it twice", async () => {
     let charges = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([{ toolCall: { id: "pay-1", input: {}, name: "pay" } }, "Paid."])
           .model,
-        modelContextWindowTokens: 128_000,
         tools: {
           pay: defineBuiltinDurableTool({
             description: "Pay.",
@@ -1306,7 +1261,6 @@ describe("createCoreSession observers and durable steps", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     expect((await session.send("Pay Bob")).settledTurn?.output).toBe("Paid.");
@@ -1324,13 +1278,12 @@ describe("createCoreSession observers and durable steps", () => {
       },
     };
     let caught = false;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "charge-1", input: {}, name: "charge" } },
           "Charged.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           charge: defineBuiltinDurableTool({
             description: "Charge.",
@@ -1359,13 +1312,12 @@ describe("createCoreSession observers and durable steps", () => {
     const packing = new Promise<void>((resolve) => (packed = resolve));
     const gate = new Promise<string>((resolve) => (release = () => resolve("box-1")));
     let shipped = false;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "ship-1", input: {}, name: "ship" } },
           "Never mind.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           ship: defineBuiltinDurableTool({
             description: "Ship.",
@@ -1383,7 +1335,6 @@ describe("createCoreSession observers and durable steps", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     const sending = session.send("Ship Alice's order");
@@ -1410,13 +1361,12 @@ describe("createCoreSession observers and durable steps", () => {
         return await base.cas(key, version, value);
       },
     };
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "nap-1", input: {}, name: "nap" } },
           "Reported.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           nap: defineBuiltinDurableTool({
             description: "Nap.",
@@ -1452,11 +1402,10 @@ describe("createCoreSession observers and durable steps", () => {
       "Awake.",
     ]).model;
     const open = (durable: boolean) =>
-      createCoreSession({
+      coreTestSession({
         agent: {
           defaultTools: durable,
           model,
-          modelContextWindowTokens: 128_000,
           tools: { sleep: durable ? sleep.tool : sleepWithoutBody },
         },
         now: () => clock,
@@ -1478,13 +1427,12 @@ describe("createCoreSession observers and durable steps", () => {
   it("memoizes a ctx.step whose id is __proto__ across a durable sleep", async () => {
     let clock = 1_000;
     let lookups = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "lookup-1", input: {}, name: "lookup" } },
           "Looked up once.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           lookup: defineBuiltinDurableTool({
             description: "Look up.",
@@ -1501,7 +1449,6 @@ describe("createCoreSession observers and durable steps", () => {
         },
       },
       now: () => clock,
-      storage: memory(),
     });
 
     expect((await session.send("Look up Alice's order")).wakeAt).toBe(2_000);
@@ -1515,13 +1462,12 @@ describe("createCoreSession observers and durable steps", () => {
     const waiting = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     let continued = false;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "ship-1", input: {}, name: "ship" } },
           "Never mind.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           ship: defineBuiltinDurableTool({
             description: "Ship.",
@@ -1537,7 +1483,6 @@ describe("createCoreSession observers and durable steps", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     const sending = session.send("Ship Alice's order");
@@ -1574,11 +1519,10 @@ describe("createCoreSession observers and durable steps", () => {
     };
     let answeredBeforeCommit: boolean | undefined;
     let charges = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([{ toolCall: { id: "pay-1", input: {}, name: "pay" } }, "Paid."])
           .model,
-        modelContextWindowTokens: 128_000,
         tools: {
           pay: defineBuiltinDurableTool({
             description: "Pay.",
@@ -1612,13 +1556,12 @@ describe("createCoreSession observers and durable steps", () => {
   it("does not run an inline tool when an observer cancels the turn at its start commit", async () => {
     let ran = false;
     let session!: CoreSessionHandle;
-    session = createCoreSession({
+    session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "ship-1", input: {}, name: "ship" } },
           "Never mind.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           ship: defineTool({
             description: "Ship.",
@@ -1635,7 +1578,6 @@ describe("createCoreSession observers and durable steps", () => {
           void session.cancel();
         }
       },
-      storage: memory(),
     });
 
     const result = await session.send("Ship Alice's order");
@@ -1659,7 +1601,7 @@ describe("createCoreSession observers and durable steps", () => {
         return inner.cas(key, expectedVersion, value);
       },
     };
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         harness: defineHarness({
           on: {
@@ -1693,7 +1635,6 @@ describe("createCoreSession observers and durable steps", () => {
           "First done.",
           "Second done.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           ping: defineTool({
             description: "Ping.",
@@ -1730,10 +1671,9 @@ describe("createCoreSession observers and durable steps", () => {
       { toolCall: { id: "secret-1", input: { id: "42" }, name: "fetch_secret" } },
       "Summary ready.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         tools: {
           fetch_secret: defineBuiltinDurableTool<{ readonly id: string }>({
             description: "Fetch a record containing a secret token.",
@@ -1762,7 +1702,6 @@ describe("createCoreSession observers and durable steps", () => {
           }
         }
       },
-      storage: memory(),
     });
 
     const parked = await session.send("Fetch record 42");
@@ -1785,15 +1724,12 @@ describe("createCoreSession observers and durable steps", () => {
 
 describe("createCoreSession unified session surface", () => {
   it("streams live events with follow: true and terminates on signal abort and on end()", async () => {
-    const storage = memory();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         instructions: "Helpful assistant.",
         model: createScriptedModel(["Hello Alice.", "Goodbye Alice."]).model,
-        modelContextWindowTokens: 128_000,
       },
       sessionId: "live-stream-1",
-      storage,
     });
 
     const abortController = new AbortController();
@@ -1845,10 +1781,9 @@ describe("createCoreSession unified session surface", () => {
     };
     const makeAgent = () => ({
       model: createScriptedModel(["Reply 1", "Reply 2"]).model,
-      modelContextWindowTokens: 128_000,
     });
 
-    const first = createCoreSession({
+    const first = coreTestSession({
       agent: makeAgent(),
       sessionId: "replay-1",
       storage: sharedStorage,
@@ -1857,15 +1792,12 @@ describe("createCoreSession unified session surface", () => {
     await first.end();
     expect(storageClosed).toBe(false);
 
-    const reopened = createCoreSession({
+    const reopened = coreTestSession({
       agent: makeAgent(),
       sessionId: "replay-1",
       storage: sharedStorage,
     });
-    const replayed: string[] = [];
-    for await (const event of reopened.stream({ follow: false })) {
-      replayed.push(event.type);
-    }
+    const replayed = (await reopened.readEvents()).map((event) => event.type);
     expect(replayed).toContain("session.started");
     expect(replayed).toContain("turn.settled");
     expect(replayed.at(-1)).toBe("session.ended");
@@ -1878,7 +1810,6 @@ describe("createCoreSession unified session surface", () => {
   });
 
   it("streams a durable subagent's committed events through agent(childSessionId)", async () => {
-    const storage = memory();
     const parentObserved: string[] = [];
     const researcher = createScriptedModel([
       { toolCall: { id: "lookup-1", input: { topic: "weather" }, name: "lookup" } },
@@ -1895,15 +1826,13 @@ describe("createCoreSession unified session surface", () => {
       "It is sunny and 72F.",
     ]);
 
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           researcher: {
             description: "Checks facts.",
             model: researcher.model,
-            modelContextWindowTokens: 128_000,
             tools: {
               lookup: defineTool({
                 description: "Lookup.",
@@ -1918,7 +1847,6 @@ describe("createCoreSession unified session surface", () => {
         for (const fact of factsOf(publication)) parentObserved.push(fact.type);
       },
       sessionId: "parent-stream-1",
-      storage,
     });
 
     const result = await session.send("What is the weather?");
@@ -1928,10 +1856,7 @@ describe("createCoreSession unified session surface", () => {
     const childReader = session.agent(childId);
     expect(childReader.id).toBe(childId);
 
-    const childEvents: string[] = [];
-    for await (const event of childReader.stream({ follow: false })) {
-      childEvents.push(event.type);
-    }
+    const childEvents = (await session.readEvents(childReader)).map((event) => event.type);
     expect(childEvents).toContain("session.started");
     expect(childEvents).toContain("call.requested");
     expect(childEvents).toContain("call.settled");
@@ -1940,13 +1865,12 @@ describe("createCoreSession unified session surface", () => {
   });
 
   it("reports open approval interactions from pending() and clears them after answer()", async () => {
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "deploy-1", input: { env: "prod" }, name: "deploy" } },
           "Deployed to prod.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           deploy: defineTool({
             approval: () => "user-approval",
@@ -1956,7 +1880,6 @@ describe("createCoreSession unified session surface", () => {
           }),
         },
       },
-      storage: memory(),
     });
 
     expect(await session.pending()).toEqual([]);
@@ -1992,12 +1915,10 @@ describe("createCoreSession unified session surface", () => {
         : "Fresh after clear.";
     });
 
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
       },
-      storage: memory(),
     });
 
     await session.send("Remember ALPHA-1.");
@@ -2021,27 +1942,22 @@ describe("createCoreSession unified session surface", () => {
     const afterClearTurn = await session.send("What do you remember?");
     expect(afterClearTurn.settledTurn?.output).toBe("Fresh after clear.");
 
-    const contextOutcomes: string[] = [];
-    for await (const event of session.stream({ follow: false })) {
-      if (event.type === "context.settled") {
-        contextOutcomes.push(`${event.data.kind}:${event.data.outcome}`);
-      }
-    }
+    const contextOutcomes = ofType(await session.readEvents(), "context.settled").map(
+      (event) => `${event.data.kind}:${event.data.outcome}`,
+    );
     expect(contextOutcomes).toEqual(["compaction:completed", "clear:completed"]);
   });
 
   it("cancels an in-flight turn and closes live followers when end() is called mid-turn", async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<string>();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel(() => {
           entered.resolve();
           return release.promise;
         }).model,
-        modelContextWindowTokens: 128_000,
       },
-      storage: memory(),
     });
 
     const types: string[] = [];
@@ -2066,17 +1982,15 @@ describe("createCoreSession unified session surface", () => {
 
   it("completes end() when called from onEvent on turn.settled after lease release", async () => {
     let endPromise: ReturnType<ReturnType<typeof createCoreSession>["end"]> | undefined;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel(["Done."]).model,
-        modelContextWindowTokens: 128_000,
       },
       onEvent: (publication) => {
         if (endPromise === undefined && JSON.stringify(publication).includes("turn.settled")) {
           endPromise = session.end("done");
         }
       },
-      storage: memory(),
     });
 
     const turn = await session.send("Hi");
@@ -2095,10 +2009,9 @@ describe("createCoreSession unified session surface", () => {
         entered.resolve();
         return release.promise;
       }).model,
-      modelContextWindowTokens: 128_000,
     };
-    const handleA = createCoreSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
-    const handleB = createCoreSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
+    const handleA = coreTestSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
+    const handleB = coreTestSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
 
     const inFlight = handleA.send("Run");
     await entered.promise;
@@ -2111,23 +2024,20 @@ describe("createCoreSession unified session surface", () => {
     const settled = await inFlight;
     expect(settled.settledTurn?.output).toBe("Finished.");
 
-    const reader = createCoreSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
-    const replayed: string[] = [];
-    for await (const event of reader.stream({ follow: false })) replayed.push(event.type);
+    const reader = coreTestSession({ agent, sessionId: "shared-end-1", storage: sharedStorage });
+    const replayed = (await reader.readEvents()).map((event) => event.type);
     expect(replayed).toContain("turn.settled");
     expect(replayed).not.toContain("session.ended");
   });
 
   it("preserves wake alarms when compact() runs on a timer-parked turn", async () => {
     let clock = 1_000;
-    const storage = memory();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "sleep-compact-1", input: {}, name: "nap" } },
           "Woke after compact.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           nap: defineBuiltinDurableTool({
             description: "Sleep before replying.",
@@ -2141,7 +2051,6 @@ describe("createCoreSession unified session surface", () => {
       },
       now: () => clock,
       sessionId: "compact-parked-1",
-      storage,
     });
 
     const parked = await session.send("Nap then reply");
@@ -2162,14 +2071,12 @@ describe("createCoreSession unified session surface", () => {
       { text: "First reply.", usage: { inputTokens: 80, outputTokens: 40 } },
       "Should never summarize over budget.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
       },
       sessionId: "compact-over-budget-1",
-      storage: memory(),
     });
 
     expect((await session.send("Spend the budget")).settledTurn?.output).toBe("First reply.");
@@ -2195,13 +2102,12 @@ describe("createCoreSession unified session surface", () => {
     };
     const observed: string[] = [];
     const handled: string[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         harness: defineHarness({
           on: { "turn.started": () => void handled.push("turn.started") },
         }),
         model: createScriptedModel(["Hi Alice."]).model,
-        modelContextWindowTokens: 128_000,
       },
       onEvent: (publication) => {
         for (const fact of factsOf(publication)) observed.push(fact.type);
@@ -2214,8 +2120,7 @@ describe("createCoreSession unified session surface", () => {
     expect(failLine).toBe(false);
     expect(observed).toEqual(expect.arrayContaining(["turn.started", "turn.settled"]));
     expect(handled).toEqual(["turn.started"]);
-    const replayed: string[] = [];
-    for await (const event of session.stream({ follow: false })) replayed.push(event.type);
+    const replayed = (await session.readEvents()).map((event) => event.type);
     expect(replayed).toEqual(expect.arrayContaining(["turn.started", "turn.settled"]));
   });
 
@@ -2232,9 +2137,8 @@ describe("createCoreSession unified session surface", () => {
     };
     const agent = {
       model: createScriptedModel(["Hello stream!", "Second turn!"]).model,
-      modelContextWindowTokens: 128_000,
     };
-    const session = createCoreSession({ agent, sessionId: "outbox-edge-1", storage });
+    const session = coreTestSession({ agent, sessionId: "outbox-edge-1", storage });
 
     const live: { readonly sent: boolean; readonly type: string }[] = [];
     let sent = false;
@@ -2259,8 +2163,7 @@ describe("createCoreSession unified session surface", () => {
     expect(idleRecord.nextLineSeq).toBe((await base.list("lines:outbox-edge-1/c/")).length);
 
     reading = true;
-    const firstStream: string[] = [];
-    for await (const event of session.stream({ follow: false })) firstStream.push(event.type);
+    const firstStream = (await session.readEvents()).map((event) => event.type);
     reading = false;
     expect(firstStream).not.toContain("content.delta");
     expect(firstStream).toContain("content.completed");
@@ -2273,23 +2176,21 @@ describe("createCoreSession unified session surface", () => {
     delete legacy.pendingLines;
     await base.cas("session:outbox-edge-1", legacyEntry.version, JSON.stringify(legacy));
 
-    const resumed = createCoreSession({ agent, sessionId: "outbox-edge-1", storage });
+    const resumed = coreTestSession({ agent, sessionId: "outbox-edge-1", storage });
     const second = await resumed.send("Second");
     expect(second.settledTurn?.output).toBe("Second turn!");
-    const fullStream: string[] = [];
-    for await (const event of resumed.stream({ follow: false })) fullStream.push(event.type);
+    const fullStream = (await resumed.readEvents()).map((event) => event.type);
     expect(fullStream.filter((type) => type === "turn.settled")).toHaveLength(2);
     expect(fullStream).not.toContain("content.delta");
   });
 
   it("lets a Conversation accept every live content.delta and show the preview before send() resolves", async () => {
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           { toolCall: { id: "look-1", input: {}, name: "look" } },
           "Hello stream!",
         ]).model,
-        modelContextWindowTokens: 128_000,
         tools: {
           look: defineTool({
             description: "Look around.",
@@ -2344,7 +2245,7 @@ describe("createCoreSession unified session surface", () => {
       "Worker finished.",
     ]);
 
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         approval: ({ toolName }) => (toolName === "agent" ? "approved" : "user-approval"),
         defaultTools: false,
@@ -2362,14 +2263,12 @@ describe("createCoreSession unified session surface", () => {
           },
         }),
         model: parentModel.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             approval: ({ toolName }) => (toolName === "blocked_tool" ? "denied" : "approved"),
             defaultTools: false,
             description: "Worker subagent.",
             model: workerModel.model,
-            modelContextWindowTokens: 128_000,
             tools: {
               blocked_tool: defineTool({
                 description: "Denied by child policy.",
@@ -2392,7 +2291,6 @@ describe("createCoreSession unified session surface", () => {
         },
       },
       sessionId: "core-approval-inheritance",
-      storage: memory(),
     });
 
     const firstPark = await session.send("Run both.");
@@ -2414,7 +2312,6 @@ describe("createCoreSession unified session surface", () => {
     expect(done.status).toBe("idle");
     expect(done.settledTurn?.output).toBe("All checks finished.");
     expect(executed).toEqual(["extra_tool", "child_tool"]);
-    session.close();
   });
 
   it("forwards auth and principalPolicy on send/answer and enforces responder authorization", async () => {
@@ -2448,11 +2345,10 @@ describe("createCoreSession unified session surface", () => {
       { toolCall: { id: "probe-1", input: {}, name: "probe_auth" } },
       "Steered turn done.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         defaultTools: false,
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         tools: {
           guarded: defineTool({
             approval: {
@@ -2492,7 +2388,6 @@ describe("createCoreSession unified session surface", () => {
         },
       },
       sessionId: "core-auth-principal",
-      storage: memory(),
     });
 
     const parked = await session.send("Run guarded.", { auth: alice });
@@ -2535,7 +2430,6 @@ describe("createCoreSession unified session surface", () => {
     expect(firstResult.status).toBe("idle");
     expect(steerResult.status).toBe("idle");
     expect(observed.at(-1)).toEqual({ caller: "alice", steeredBy: ["bob"] });
-    session.close();
   });
 
   it("drives tool OAuth sign-in and completeAuthorization through AuthorizationPort without StepLifecyclePort", async () => {
@@ -2598,11 +2492,10 @@ describe("createCoreSession unified session surface", () => {
       "Authorized!",
     ]);
     let observedToken: string | undefined;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         defaultTools: false,
         model: scripted.model,
-        modelContextWindowTokens: 128_000,
         tools: {
           auth_probe: defineTool({
             description: "Fetch token via AuthorizationPort.",
@@ -2620,7 +2513,6 @@ describe("createCoreSession unified session surface", () => {
       },
       hostPorts: { authorization },
       sessionId: "core-oauth-port",
-      storage: memory(),
     });
 
     const parked = await session.send("Run auth probe.");
@@ -2642,7 +2534,6 @@ describe("createCoreSession unified session surface", () => {
     expect(observedToken).toBe("tok-from-callback");
     expect(await session.pending()).toEqual([]);
     expect(cleanupCount).toBeGreaterThanOrEqual(2);
-    session.close();
   });
 
   it("relays subagent tool OAuth sign-in interactions and routes completeAuthorization to the owning child", async () => {
