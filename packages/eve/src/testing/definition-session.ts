@@ -24,7 +24,6 @@ import {
   evaluateStepValues,
   runCallStage,
   runRequestStage,
-  stackOf,
   stepCatalogFromTable,
   stepDraft,
   stepMessages,
@@ -37,19 +36,19 @@ import { announce } from "#definitions/messages.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessAnnouncementInput, HarnessRequest } from "#shared/harness-definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import {
   buildAgentStack,
+  parentModelLayer,
   resolveEveDynamicModel,
   staticModelLayer,
 } from "#compiler/stack/compiled-stack.js";
 import { connectionLayerFor } from "#compiler/stack/connections.js";
-import { dynamicInstructionsLayer, instructionsLayerFor } from "#compiler/stack/instructions.js";
-import { createSkillFileSync, skillLayer, skillsLayerFor } from "#compiler/stack/skills.js";
+import { dynamicInstructionsLayer } from "#compiler/stack/instructions.js";
+import { createSkillFileSync, skillLayer } from "#compiler/stack/skills.js";
 import { subagentLayerFor } from "#compiler/stack/subagents.js";
-import { toolLayerFor } from "#compiler/stack/tools.js";
+import { staticToolsLayer, toolLayerFor } from "#compiler/stack/tools.js";
 import type { PublicAgentDynamicModelResult } from "#shared/agent-definition.js";
 import { parseJsonValue } from "#shared/json.js";
 
@@ -218,10 +217,6 @@ export function definitionSession(
   }));
   const skillResolvers = (input.skills ?? []).map((source) => resolver("skill", source));
   const installSkills = createSkillFileSync(skillResolvers);
-  const baseHarness = stackOf(
-    [{ harness: defaultEveHarness, implicit: true, label: "eve" }],
-    (result) => resolveEveDynamicModel(result, { modelMetadata: loadModelMetadata }),
-  );
   const modelLayers = [
     staticModelLayer({ turnAgent: { model: input.model } }),
     input.dynamicModel === undefined ? undefined : testDynamicModelLayer(input.dynamicModel),
@@ -229,32 +224,42 @@ export function definitionSession(
 
   const harness = buildAgentStack({
     channels: [],
-    connections: (input.connections ?? []).map((source) =>
-      connectionLayerFor(resolver("connection", source), connectionNode),
-    ),
-    files: {
-      dynamicSubagents: subagentResolvers.map((source) => subagentLayerFor(source, subagentNode)),
-      hooks: [],
-      memory: [],
-      scheduleTools: [],
+    connections: {
+      dynamic: (input.connections ?? []).map((source) =>
+        connectionLayerFor(resolver("connection", source), connectionNode),
+      ),
+      hasAny: true,
     },
-    harness: baseHarness,
-    instructions: (input.instructions ?? []).map((source) =>
-      dynamicInstructionsLayer(resolver("instructions", source)),
-    ),
-    layers: {
-      instructions: instructionsLayerFor(staticInstructions as never),
-      skills: skillsLayerFor({
-        nodeId,
-        sandboxProvider: input.sandboxProvider,
-        skills: (input.authoredSkills ?? []) as never,
-      }),
+    hooks: [],
+    instructions: {
+      dynamic: (input.instructions ?? []).map((source) =>
+        dynamicInstructionsLayer(resolver("instructions", source)),
+      ),
+      static: staticInstructions,
     },
-    model: modelLayers,
-    skills: skillResolvers.map((source) =>
-      skillLayer(source, { install: installSkills, sandboxProvider: input.sandboxProvider }),
-    ),
-    tools: (input.tools ?? []).map((source) => toolLayerFor(resolver("tool", source), toolNode)),
+    memory: [],
+    model: {
+      layers: modelLayers,
+      parent: parentModelLayer,
+    },
+    nodeId,
+    resolveHarnessModel: (result) =>
+      resolveEveDynamicModel(result, { modelMetadata: loadModelMetadata }),
+    ...(input.sandboxProvider !== undefined && { sandboxProvider: input.sandboxProvider }),
+    schedules: [],
+    skills: {
+      dynamic: skillResolvers.map((source) =>
+        skillLayer(source, { install: installSkills, sandboxProvider: input.sandboxProvider }),
+      ),
+      static: (input.authoredSkills ?? []) as never,
+    },
+    subagents: subagentResolvers.map((source) => subagentLayerFor(source, subagentNode)),
+    tools: {
+      dynamic: (input.tools ?? []).map((source) =>
+        toolLayerFor(resolver("tool", source), toolNode),
+      ),
+      staticLayer: staticToolsLayer,
+    },
   });
 
   sessionHarnesses.set(ctx, harness);

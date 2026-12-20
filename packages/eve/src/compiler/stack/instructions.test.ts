@@ -9,8 +9,7 @@ import {
 } from "#testing/definition-session.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
-import { instructionsLayerFor, workspaceLayerFor } from "#compiler/stack/instructions.js";
-import { withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { evaluateStepValues, stepSystem } from "#definitions/harness/stack.js";
 import { restoreStack as restoreDefinitions } from "#definitions/cached-slot.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -98,26 +97,27 @@ function workspaceContext(input: {
     sessionId,
   } as never);
   const harness = buildAgentStack({
-    connections: [],
-    files: { dynamicSubagents: [], hooks: [], memory: [], scheduleTools: [] },
-    instructions: [],
-    layers: {
-      instructions: instructionsLayerFor([
+    connections: { dynamic: [] },
+    hooks: [],
+    instructions: {
+      dynamic: [],
+      static: [
         {
           content: "Help the user.",
           name: "agent",
           owner: { kind: "application" },
           role: "system",
-        } as never,
-      ]),
-      workspace: workspaceLayerFor({
-        sandboxProvider: input.provider,
-        workspaceSpec: { rootEntries: input.rootEntries ?? [] },
-      }),
+        },
+      ],
     },
-    model: [],
-    skills: [],
-    tools: [],
+    memory: [],
+    model: { layers: [] },
+    sandboxProvider: input.provider,
+    schedules: [],
+    skills: { dynamic: [] },
+    subagents: [],
+    tools: { dynamic: [], staticLayer: staticToolsLayer },
+    workspaceSpec: { rootEntries: input.rootEntries ?? [] },
   });
   enterSessionProjection(ctx, undefined);
   const getSandbox = vi.fn(async () => ({

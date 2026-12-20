@@ -75,8 +75,6 @@ export async function runNextStage(
         return typeof fn === "function" ? [{ fn, key: `${layer.label}:${index}` }] : [];
       })
     : [];
-  const workingTasks =
-    runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
   const currentState = store.view().turn.next ?? {
     continuations: {},
     steps: 0,
@@ -89,12 +87,15 @@ export async function runNextStage(
   const lastStep = input.lastStep?.();
 
   const session = store.session();
+  const workingTaskIds = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [];
   const history = session.history;
   let baseCtx: HarnessObserverContext | undefined;
   const contextOf = (): HarnessObserverContext =>
     (baseCtx ??= harnessObserverContext(runtime.ctx, {
+      finalReplyOnly: runtime.finalReplyOnly,
       history: input.turnInput === undefined ? history : [...history, ...input.turnInput],
-      ...(session.outputSchema !== undefined && { outputSchema: session.outputSchema }),
+      outputSchema: session.outputSchema,
+      session,
       sessionId: session.sessionId,
       view,
     }));
@@ -113,7 +114,6 @@ export async function runNextStage(
           continuations: currentState.continuations[layer.key] ?? 0,
           lastStep,
           reason: input.reason,
-          workingTasks,
         };
         const chosen = validateAction(
           await layer.fn(context, async () => (belowAction = await below())),
@@ -143,12 +143,12 @@ export async function runNextStage(
     nextContinuations[key] = (nextContinuations[key] ?? 0) + 1;
   }
 
-  const saveNextState = async (patch: {
+  const saveNextState = (patch: {
     readonly lastReason?: "call";
     readonly steps?: number;
     readonly tags?: Readonly<Record<string, string>>;
-  }) => {
-    await store.apply(
+  }) =>
+    store.apply(
       setNextState(
         store.view(),
         definedFields({
@@ -159,21 +159,19 @@ export async function runNextStage(
         }),
       ),
     );
-  };
 
   const failHarness = (msg: string, code = "HARNESS_FAILED") =>
     failTurn(runtime, store, new Error(msg), code);
 
   if ("fail" in action) {
     const f = action.fail;
-    return failHarness(
-      typeof f === "string" ? f : f.message,
-      typeof f === "string" ? "HARNESS_FAILED" : (f.code ?? "HARNESS_FAILED"),
-    );
+    return typeof f === "string"
+      ? failHarness(f)
+      : failHarness(f.message, f.code ?? "HARNESS_FAILED");
   }
 
   if ("wait" in action) {
-    if (workingTasks.length === 0) {
+    if (!workingTaskIds.length) {
       return failHarness(
         'Harness "next" returned `{ wait: "tasks" }` with no running background tasks.',
       );
@@ -181,22 +179,23 @@ export async function runNextStage(
     commitNextInput(store, input);
     await saveNextState({});
     if (turnId !== undefined) {
-      const session = store.session();
+      const cur = store.session();
       store.setSession({
-        ...session,
-        state: nextTaskHold.write(session.state, { turnId, taskIds: workingTasks }),
+        ...cur,
+        state: nextTaskHold.write(cur.state, { taskIds: workingTaskIds, turnId }),
       });
     }
     return {
-      outcome: { kind: "waiting", hold: { kind: "tasks", taskIds: workingTasks } },
+      outcome: { kind: "waiting", hold: { kind: "tasks", taskIds: workingTaskIds } },
       session: store.session(),
     };
   }
 
   if ("settle" in action) {
     commitNextInput(store, input);
-    const structuredOutput = typeof action.settle === "string" ? undefined : action.settle.value;
-    const text = typeof action.settle === "string" ? action.settle : action.settle.text;
+    const s = action.settle;
+    const structuredOutput = typeof s === "string" ? undefined : s.value;
+    const text = typeof s === "string" ? s : s.text;
     const emitReply = async (
       part: Parameters<typeof completeParts>[0][number],
       content: string,
@@ -247,30 +246,27 @@ export async function runNextStage(
   }
 
   if ("model" in action) {
-    const message = action.model === true ? undefined : action.model.message;
-    const appended = harnessMessage(message);
+    const appended = harnessMessage(action.model === true ? undefined : action.model.message);
     if (
-      nextLayers.length > 0 ||
-      incremented.size > 0 ||
+      nextLayers.length ||
+      incremented.size ||
       countsAsHarnessStep ||
       currentState.lastReason !== undefined
     ) {
       await saveNextState({ steps: nextSteps });
     }
-    if (input.runModel !== undefined && (input.turnInput?.length ?? 0) > 0) {
-      return await input.runModel(appended);
-    }
+    if (input.runModel && input.turnInput?.length) return await input.runModel(appended);
     commitNextInput(store, input);
-    if (appended !== undefined) {
-      store.setSession(changeHistory(store.session(), { append: [appended] }));
-    }
-    if (input.runModel !== undefined) return await input.runModel();
-    return { outcome: { kind: "continue" }, session: store.session() };
+    if (appended) store.setSession(changeHistory(store.session(), { append: [appended] }));
+    return input.runModel
+      ? await input.runModel()
+      : { outcome: { kind: "continue" }, session: store.session() };
   }
 
   commitNextInput(store, input);
   return await executeHarnessCalls(runtime, store, action.call, {
     abortSignal: input.abortSignal ?? runtime.config.abortSignal,
+    failHarness,
     nextSteps,
     saveNextState,
     settle: input.settle,
@@ -313,6 +309,7 @@ async function executeHarnessCalls(
   requested: readonly { readonly tool: string; readonly input?: unknown; readonly tag?: string }[],
   options: {
     readonly abortSignal?: AbortSignal;
+    readonly failHarness: (msg: string) => Promise<StepResult>;
     readonly nextSteps: number;
     readonly saveNextState: (patch: {
       readonly lastReason?: "call";
@@ -323,7 +320,7 @@ async function executeHarnessCalls(
     readonly tags: Readonly<Record<string, string>>;
   },
 ): Promise<StepResult> {
-  const failHarness = (msg: string) => failTurn(runtime, store, new Error(msg), "HARNESS_FAILED");
+  const { failHarness } = options;
   if (!requested.length)
     return failHarness('Harness "next" returned `{ call: [] }` with no tool calls.');
   const blocked =
@@ -376,24 +373,25 @@ async function executeHarnessCalls(
     ),
   );
 
-  const batch = await executeCalls(
-    toolCalls.map(({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName })),
-    {
-      abortSignal: options.abortSignal,
-      approvalMemory: humanInputContext(store).approvalMemory,
-      beforeToolStart: async () => {
-        await runtime.config.checkpoint?.(store.session());
+  const { asks, clearances, continuations, denied, promoted, settled, signIns, workflow } =
+    await executeCalls(
+      toolCalls.map(({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName })),
+      {
+        abortSignal: options.abortSignal,
+        approvalMemory: humanInputContext(store).approvalMemory,
+        beforeToolStart: async () => {
+          await runtime.config.checkpoint?.(store.session());
+        },
+        continuations: runtime.config.continuations,
+        ctx: runtime.ctx,
+        event: { sequence: event.sequence, stepIndex: event.stepIndex, turnId },
+        messages: store.session().history,
+        mode: "evaluate",
+        publish: store.publish,
+        tools: catalog,
       },
-      continuations: runtime.config.continuations,
-      ctx: runtime.ctx,
-      event: { sequence: event.sequence, stepIndex: event.stepIndex, turnId },
-      messages: store.session().history,
-      mode: "evaluate",
-      publish: store.publish,
-      tools: catalog,
-    },
-  );
-  const parts = [...batch.settled, ...batch.denied].map(({ part }) => part);
+    );
+  const parts = [...settled, ...denied].map(({ part }) => part);
   const assistantMessage: ModelMessage = { content: [...toolCalls], role: "assistant" };
   const responseMessages: ModelMessage[] = parts.length
     ? [assistantMessage, { content: parts, role: "tool" }]
@@ -401,7 +399,7 @@ async function executeHarnessCalls(
 
   await options.saveNextState({ lastReason: "call", steps: options.nextSteps, tags: nextTags });
   const endsTurn = await callsEndTurn(
-    batch.settled.map(({ part }) => ({
+    settled.map(({ part }) => ({
       failed: isToolResultError(part.output),
       output: part.output.type === "json" ? part.output.value : part.output,
       toolCallId: part.toolCallId,
@@ -410,13 +408,7 @@ async function executeHarnessCalls(
     endsTurnTools(catalog, true),
   );
 
-  if (
-    batch.asks.length ||
-    batch.workflow.length ||
-    batch.continuations.length ||
-    batch.promoted.length ||
-    batch.signIns.length
-  ) {
+  if (asks.length || workflow.length || continuations.length || promoted.length || signIns.length) {
     return await parkBatch(
       runtime,
       store,
@@ -427,12 +419,12 @@ async function executeHarnessCalls(
         tools: catalog,
       },
       {
-        asks: batch.asks,
-        clearances: batch.clearances,
-        continuations: batch.continuations,
-        promoted: batch.promoted,
-        signIns: batch.signIns,
-        workflowCalls: batch.workflow.map(({ callId: toolCallId, input, toolName }) => ({
+        asks,
+        clearances,
+        continuations,
+        promoted,
+        signIns,
+        workflowCalls: workflow.map(({ callId: toolCallId, input, toolName }) => ({
           input,
           toolCallId,
           toolName,
@@ -446,6 +438,13 @@ async function executeHarnessCalls(
     ? await options.settle({ stepOutput: null })
     : { outcome: { kind: "continue" }, session: store.session() };
 }
+
+const OUTCOME_STATUS: Readonly<Record<string, HarnessNextCall["status"]>> = {
+  abandoned: "cancelled",
+  completed: "completed",
+  interrupted: "cancelled",
+  rejected: "denied",
+};
 
 function settledTurnCalls(
   calls: Readonly<Record<string, CallRow>>,
@@ -462,14 +461,7 @@ function settledTurnCalls(
             error: row.error?.message,
             input: row.input,
             output: row.output,
-            status:
-              row.outcome === "completed"
-                ? "completed"
-                : row.outcome === "rejected"
-                  ? "denied"
-                  : row.outcome === "interrupted" || row.outcome === "abandoned"
-                    ? "cancelled"
-                    : "failed",
+            status: (row.outcome !== undefined && OUTCOME_STATUS[row.outcome]) || "failed",
             tag: Object.hasOwn(tags, row.callId) ? tags[row.callId] : undefined,
             tool: row.capability.name,
           }),

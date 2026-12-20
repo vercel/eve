@@ -304,9 +304,7 @@ describe("schedule creation and invocation", () => {
     await app.runAsSession(undefined, async () => {
       await bindCaller();
       const bundle = requireCompiledBundle(loadContext());
-      const slots = (await agentContentsOf(bundle)).files.scheduleTools.map(
-        (definition) => definition.id,
-      );
+      const slots = (await agentContentsOf(bundle)).schedules.map((definition) => definition.id);
       expect(slots).toEqual(["tool::schedule__workflows"]);
       const resolved = declared(bundle.resolvedAgent, "schedules");
       expect(resolved.map((collection) => collection.name)).toEqual([

@@ -74,7 +74,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "MW_L6ggjdvblt1US_-F3VR"
+      "shape": "BeqSgTMBRoAivfIqs23ZBo"
     },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
@@ -166,7 +166,11 @@
     "eve.stateLayout": 1,
     "eve.turnDeliveryIds": [
       "<uuid1>"
-    ]
+    ],
+    "eve/tasks-offered": {
+      "statusAnnounced": false,
+      "toolsOffered": true
+    }
   },
   "sessionState": {
     "continuationToken": "http:layout-memory",

@@ -315,6 +315,11 @@ export interface BackgroundTasksPort {
     results: readonly import("#shared/runtime-action-types.js").RuntimeActionResult[],
     turnId: string,
   ) => { readonly requestIds: readonly string[]; readonly session: HarnessSession };
+  readonly snapshot?: (
+    session: { readonly state?: SessionStateMap },
+    view?: import("#protocol/session-projection/tables.js").SessionView,
+    options?: { readonly finalReplyOnly?: boolean },
+  ) => import("#shared/harness-definition.js").HarnessTasksSnapshot;
   readonly workingError: (workingTasks: readonly string[]) => string;
   readonly workingTaskIds: (session: { readonly state?: SessionStateMap }) => readonly string[];
 }
