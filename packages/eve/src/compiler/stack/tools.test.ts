@@ -193,7 +193,7 @@ describe("dynamic tools", () => {
 
   it("keeps the first definition's tool when two return the same name, and logs the other", async () => {
     const logs = captureLogRecords();
-    const { ctx } = definitionSession({
+    const { ctx, harness } = definitionSession({
       tools: [
         { evaluate: () => ({ search: tool("First.") }), slug: "first" },
         { evaluate: () => ({ search: tool("Second.") }), slug: "second" },
@@ -204,6 +204,7 @@ describe("dynamic tools", () => {
       agentTools: new Map(),
       ctx,
       endsTurn: false,
+      harness,
       session: {},
     });
 
@@ -214,7 +215,7 @@ describe("dynamic tools", () => {
   });
 
   it("offers task control tools when a dynamic tool returns bash", async () => {
-    const { ctx } = definitionSession({
+    const { ctx, harness } = definitionSession({
       tools: [{ evaluate: () => ({ shell: defineTool({ ...bash }) }), slug: "shell" }],
     });
     await beforeModelCall(ctx);
@@ -222,6 +223,7 @@ describe("dynamic tools", () => {
       agentTools: new Map(),
       ctx,
       endsTurn: false,
+      harness,
       session: { rootSessionId: "root-session" },
     });
 

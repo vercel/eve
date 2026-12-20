@@ -97,6 +97,7 @@ export async function assembleRuntimeAgentNode(input: {
   return {
     agent: input.agent,
     channels: input.agent.channels,
+    ...(input.disabledToolNames.length > 0 && { disabledToolNames: input.disabledToolNames }),
     nodeId: input.nodeId,
     sandboxRegistry,
     ...(input.sourceId !== undefined && { sourceId: input.sourceId }),

@@ -16,7 +16,11 @@ import { agent } from "#public/tools/agent.js";
 import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { forgetSessionLive } from "./cached-slot.js";
-import { compactionModelLayer, parentModelLayer } from "#compiler/stack/compiled-stack.js";
+import {
+  compactionModelLayer,
+  parentModelLayer,
+  parentModelLayerFor,
+} from "#compiler/stack/compiled-stack.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
@@ -279,6 +283,51 @@ describe("parentModelLayer with sourceModelResolver", () => {
         where: {},
       }),
     ).rejects.toThrow('is no longer a resolver function in "tools/agent.ts"');
+  });
+
+  it("resolves sourceModelResolver from a closed-over bundle without SessionAgentKey in context", async () => {
+    const resolver = vi.fn((selection) => ({
+      model: selection.model,
+      reasoning: selection.reasoning,
+    }));
+    const tool = agent({ models: resolver });
+    const ctx = new ContextContainer();
+    enterSessionProjection(ctx, undefined);
+    ctx.set(SessionIdKey, "child-session");
+    ctx.set(AuthKey, {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user",
+    });
+    ctx.set(AgentSessionRuntimeOverridesKey, {
+      model: {
+        contextWindowTokens: 1_000_000,
+        id: "anthropic/claude-opus-5.5",
+        reasoning: "high",
+        source: toolSource,
+        sourceModelResolver: true,
+      },
+    });
+    const layer = parentModelLayerFor({
+      modelMetadata: async () => emptyMetadata,
+      resolvedAgent: {
+        tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
+      },
+    } as never);
+
+    const choice = await chooseModel({ activeStages: 0, layers: [layer], naked: false }, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {},
+    });
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(choice?.reference).toMatchObject({
+      contextWindowTokens: 1_000_000,
+      id: "anthropic/claude-opus-5.5",
+      reasoning: "high",
+    });
   });
 
   it("keeps the given reference in restore mode before the resolver slot is evaluated instead of falling through to agentModel", async () => {

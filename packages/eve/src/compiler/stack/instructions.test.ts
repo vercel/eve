@@ -3,27 +3,25 @@ import { describe, expect, it, vi } from "vitest";
 import {
   announcedNext,
   beforeModelCall,
+  definitionHarnessOf,
   evaluationError,
   definitionSession,
 } from "#testing/definition-session.js";
-import { sessionHarness } from "#definitions/agent.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
+import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import { instructionsLayerFor, workspaceLayerFor } from "#compiler/stack/instructions.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { evaluateStepValues, stepSystem } from "#definitions/harness/stack.js";
 import { restoreStack as restoreDefinitions } from "#definitions/cached-slot.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { createFrameworkUserMessage } from "#harness/messages.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { DefaultSandbox } from "#sandbox/providers/default.js";
-import { HostSandbox } from "#sandbox/providers/host.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 
 const system = async (ctx: ReturnType<typeof definitionSession>["ctx"]) => {
   const prompt = await stepSystem({
-    config: { harness: await sessionHarness(ctx) },
+    config: { harness: definitionHarnessOf(ctx)! },
     ctx,
     finalReplyOnly: false,
     session: {},
@@ -73,9 +71,9 @@ describe("dynamic instructions", () => {
   });
 
   it("doesn't announce a static user instruction a session from before holds in its history", async () => {
-    const { ctx } = definitionSession({ userInstructions: ["Pinned policy."] });
+    const { ctx, harness } = definitionSession({ userInstructions: ["Pinned policy."] });
     const conversation = [createFrameworkUserMessage("context.instruction", "Pinned policy.")];
-    await contextStorage.run(ctx, () => restoreDefinitions(ctx, { conversation }));
+    await contextStorage.run(ctx, () => restoreDefinitions(ctx, { conversation, harness }));
     expect(await announcedNext(ctx)).toEqual([]);
   });
 
@@ -99,44 +97,34 @@ function workspaceContext(input: {
     auth: { current: null, initiator: null },
     sessionId,
   } as never);
-  const environment =
-    input.provider === "host" ? HostSandbox.environment() : DefaultSandbox.environment();
-  ctx.set(
-    SessionAgentKey,
-    fromCompiledBundle({
-      graph: {
-        nodesByNodeId: new Map(),
-        root: {
-          sandboxRegistry: { sandbox: { definition: { environment, kind: "independent" } } },
-        },
-      },
-      resolvedAgent: {
-        channels: [],
-        definitions: [],
-        instructions: [
-          {
-            content: "Help the user.",
-            name: "agent",
-            owner: { kind: "application" },
-            role: "system",
-          },
-        ],
-        sandbox: { environment, kind: "independent" },
-        skills: [],
-      },
-      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-      toolRegistry: { toolsByName: new Map() },
-      turnAgent: {
+  const harness = buildAgentStack({
+    connections: [],
+    files: { dynamicSubagents: [], hooks: [], memory: [], scheduleTools: [] },
+    instructions: [],
+    layers: {
+      instructions: instructionsLayerFor([
+        {
+          content: "Help the user.",
+          name: "agent",
+          owner: { kind: "application" },
+          role: "system",
+        } as never,
+      ]),
+      workspace: workspaceLayerFor({
+        sandboxProvider: input.provider,
         workspaceSpec: { rootEntries: input.rootEntries ?? [] },
-      },
-    } as never),
-  );
+      }),
+    },
+    model: [],
+    skills: [],
+    tools: [],
+  });
   enterSessionProjection(ctx, undefined);
   const getSandbox = vi.fn(async () => ({
     resolvePath: () => input.sandboxCwd ?? "/testbed",
   }));
   ctx.set(SandboxKey, { get: getSandbox } as never);
-  return { ctx, getSandbox };
+  return { ctx, getSandbox, harness };
 }
 
 function stubTools(...names: string[]): Map<string, HarnessToolDefinition> {
@@ -150,9 +138,9 @@ function stubTools(...names: string[]): Map<string, HarnessToolDefinition> {
 
 describe("workspace working directory instruction", () => {
   it("adds Current working directory: /workspace when a sandbox tool exists on an isolated provider without opening the sandbox", async () => {
-    const { ctx, getSandbox } = workspaceContext({ provider: "default" });
+    const { ctx, getSandbox, harness } = workspaceContext({ provider: "default" });
     const step = {
-      config: { harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("bash")) },
+      config: { harness: withCompiledStaticTools(harness, stubTools("bash")) },
       ctx,
       finalReplyOnly: false,
       session: {},
@@ -165,10 +153,10 @@ describe("workspace working directory instruction", () => {
   });
 
   it("omits Current working directory when no sandbox tools are offered", async () => {
-    const { ctx, getSandbox } = workspaceContext({ provider: "host" });
+    const { ctx, getSandbox, harness } = workspaceContext({ provider: "host" });
     const step = {
       config: {
-        harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("web_fetch")),
+        harness: withCompiledStaticTools(harness, stubTools("web_fetch")),
       },
       ctx,
       finalReplyOnly: false,
@@ -182,14 +170,14 @@ describe("workspace working directory instruction", () => {
   });
 
   it("resolves and caches HostSandbox cwd once per session and combines it with workspace entries", async () => {
-    const { ctx, getSandbox } = workspaceContext({
+    const { ctx, getSandbox, harness } = workspaceContext({
       provider: "host",
       rootEntries: ["README.md"],
       sandboxCwd: "/testbed",
     });
     const step = {
       config: {
-        harness: withCompiledStaticTools(await sessionHarness(ctx), stubTools("read_file")),
+        harness: withCompiledStaticTools(harness, stubTools("read_file")),
       },
       ctx,
       finalReplyOnly: false,
