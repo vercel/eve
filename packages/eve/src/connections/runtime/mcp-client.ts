@@ -1,4 +1,4 @@
-import { ConnectionEventActions } from "#runtime/subscriptions/actions.js";
+import { ConnectionEventActions } from "#execution/subscriptions/actions.js";
 import type { ListToolsResult, MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
 import type { ToolSet } from "ai";
 
@@ -6,7 +6,7 @@ import {
   ConnectionAuthorizationRequiredError,
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { holdCallerIdentity } from "#connections/runtime/identity-hold.js";
 import type { McpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { evictScopedToken, resolveScopedToken } from "#connections/runtime/scoped-authorization.js";

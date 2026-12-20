@@ -8,7 +8,7 @@ import {
   prepareDevelopmentExtensions,
 } from "#compiler/development-extensions.js";
 import { createAgentSourceManifest } from "#discover/manifest.js";
-import { declared } from "#runtime/types.js";
+import { declared } from "#compiler/types.js";
 
 function manifest(appRoot = "/virtual/source-test") {
   return createAgentSourceManifest({

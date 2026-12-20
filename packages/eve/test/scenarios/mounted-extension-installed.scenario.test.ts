@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
-import { declared } from "#runtime/types.js";
+import { declared } from "#compiler/types.js";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 

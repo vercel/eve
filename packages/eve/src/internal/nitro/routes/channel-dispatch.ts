@@ -12,7 +12,7 @@ import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
 import type { InvokeToolFn } from "#channel/invoke-tool.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import type { AgentDescriptionRouteArgs } from "#channel/agent-description.js";
 import type { SkillFileSource } from "#channel/skill-files.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
@@ -25,7 +25,7 @@ import { traceChannelRequest } from "#internal/nitro/routes/channel-request-inst
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
-import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
+import { withLocalDevRequestScope } from "#services/dev-client/local-dev-capability.js";
 
 const log = createLogger("channel.dispatch");
 

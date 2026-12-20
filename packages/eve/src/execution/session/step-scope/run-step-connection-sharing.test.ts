@@ -4,7 +4,7 @@ import { ContextContainer } from "#context/container.js";
 import { ConnectionRegistryKey, LiveCacheScopeKey } from "#context/keys.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
@@ -14,8 +14,8 @@ import {
   mcpToolCatalogCache,
 } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 
 const testSession = vi.hoisted(() => ({ current: undefined as Session | undefined }));
 

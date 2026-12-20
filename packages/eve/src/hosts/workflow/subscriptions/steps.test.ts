@@ -5,14 +5,14 @@ import { RetryableError } from "#hosts/workflow/retryable-error.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   joinAckNamespace,
   SESSION_KEY_SOURCE,
   subscriptionHookToken,
   subscriptionKeyHookToken,
   type SubscriptionBinding,
-} from "../../../runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(async (_message: string, _options: unknown) => ({})),
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("#channel/session.js", () => ({ createAttachSessionFn: mocks.attachFactory }));
-vi.mock("#runtime/sessions/serialize-context.js", () => ({
+vi.mock("#execution/session/serialize-context.js", () => ({
   deserializeContext: async (data: { bundle: unknown; auth: SessionAuthContext | null }) => {
     const ctx = new ContextContainer();
     ctx.setVirtualContext(SessionAgentKey, { compiled: data.bundle } as never);
@@ -42,7 +42,7 @@ vi.mock("#runtime/sessions/serialize-context.js", () => ({
     return ctx;
   },
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
+vi.mock("#execution/session/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: mocks.loadBundle,
 }));
 vi.mock("./owner.js", async (importOriginal) => ({

@@ -22,7 +22,7 @@ import {
   resolveDefaultContentCapture,
   resolveInstrumentationTraceDecision,
 } from "#instrumentation/content-policy.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   applyLiveDeliveryAudienceCeiling,
   shouldSuppressGatewayTranscripts,

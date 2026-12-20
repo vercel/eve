@@ -11,11 +11,11 @@ import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-t
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { loadBundledAgentEntry } from "#runtime/loaders/bundled-artifacts.js";
-import { loadCompileMetadata } from "#runtime/loaders/compile-metadata.js";
-import { loadSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
+import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#compiler/resolve/cache-key.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { loadBundledAgentEntry } from "#compiler/resolve/bundled-artifacts.js";
+import { loadCompileMetadata } from "#compiler/resolve/compile-metadata.js";
+import { loadSandboxPreparedArtifactsManifest } from "#sandbox/prepared-artifacts.js";
 import { resolveLocalProviderTemplateRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";

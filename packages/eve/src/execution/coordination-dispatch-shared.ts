@@ -14,10 +14,10 @@ import {
 } from "#context/keys.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 import { ContextContainer } from "#context/container.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { sessionAgent } from "#definitions/agent.js";
-import { deserializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext } from "#execution/session/serialize-context.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { assertUniqueCoordinationCallIds } from "#execution/tool-port/coordination.js";
@@ -35,7 +35,7 @@ import { type DurableSessionState, readDurableSession } from "#execution/durable
 import { hydrateDurableSession } from "#execution/session.js";
 import { buildSubagentRunInput } from "#subagents/tool.js";
 import type { WorkflowToolRunOwner } from "#execution/tools/workflow/messages.js";
-import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
+import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 

@@ -3,17 +3,17 @@ import { randomUUID } from "node:crypto";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
-import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
-import { resolveChannelScopes } from "#runtime/subscriptions/resolve.js";
-import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
+import { SessionAgentKey, type CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import { openIdempotencyKey } from "#execution/subscriptions/keys.js";
+import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
+import { resolveChannelScopes } from "#execution/subscriptions/resolve.js";
+import { subscriptionSource } from "#execution/subscriptions/sources/index.js";
 import {
   sourceRef,
   type OpenedSubscription,
   type SubscriptionBinding,
   type SubscriptionOccurrence,
-} from "#runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
 

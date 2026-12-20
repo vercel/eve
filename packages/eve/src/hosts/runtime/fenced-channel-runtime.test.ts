@@ -21,9 +21,9 @@ import { createInProcessSubscriptionOwners } from "#hosts/runtime/in-process-sub
 import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { createAgentNodeBundle } from "#runtime/graph.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { offeredSubscriptions, subscribeToChannel } from "#runtime/subscriptions/tools.js";
+import { createAgentNodeBundle } from "#compiler/resolve/graph.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { offeredSubscriptions, subscribeToChannel } from "#execution/subscriptions/tools.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import {
   createScriptedModel,

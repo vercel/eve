@@ -13,15 +13,15 @@ import { ContextContainer } from "#context/container.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
-import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createMemoryRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import { createScheduleRegistrations } from "#schedules/runtime/register.js";
 import {
   loadResolvedCompiledScheduleByTaskName,
   loadResolvedCompiledSchedules,
 } from "#schedules/runtime/resolve-schedule.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
 
 interface CapturedRun {

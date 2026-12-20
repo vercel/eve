@@ -3,7 +3,7 @@ import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { describe, expect, it } from "vitest";
 
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
-import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
+import { getActiveRuntimeSession } from "#execution/session/runtime-session.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { readFirstTurnReply } from "#testing/events.js";

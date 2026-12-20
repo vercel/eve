@@ -26,7 +26,7 @@ import { type WrittenEvent } from "#protocol/session-event.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { type SessionView } from "#protocol/session-projection/tables.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 import { isDataEmittedLine, sameLine, type OrphanedLine } from "./orphaned-lines.js";
 

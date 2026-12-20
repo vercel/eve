@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
+import { createRuntimeAdapterRegistry } from "#channel/registry.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { ContextContainer } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { defineMountedState, defineState } from "#definitions/authoring/state.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import * as runtimeContextKeys from "#runtime/sessions/runtime-context-keys.js";
+import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import * as runtimeContextKeys from "#execution/session/runtime-context-keys.js";
 import {
   ChannelKey,
   compiledBundleOf,
   SessionAgentKey,
-} from "#runtime/sessions/runtime-context-keys.js";
+} from "#execution/session/runtime-context-keys.js";
 import { fromAgentGraph, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
-import * as manifestLoader from "#runtime/loaders/bundled-artifacts.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
+import * as manifestLoader from "#compiler/resolve/bundled-artifacts.js";
 
 const BaseKey = new ContextKey<string>("test.deserialize.base");
 const DerivedKey = new ContextKey<string>("test.deserialize.derived", {

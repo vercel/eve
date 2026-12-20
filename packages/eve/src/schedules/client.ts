@@ -2,8 +2,8 @@ import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-cha
 import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 import { type AlsContext, loadContext } from "#context/container.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
-import { declared } from "#runtime/types.js";
-import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
+import { declared } from "#compiler/types.js";
+import { compiledBundleOf } from "#execution/session/session-agent-key.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import {
   AuthKey,

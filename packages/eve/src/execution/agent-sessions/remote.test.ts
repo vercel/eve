@@ -14,7 +14,7 @@ import {
   startRemoteAgentSession,
 } from "#execution/agent-sessions/remote.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";

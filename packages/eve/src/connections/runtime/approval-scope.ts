@@ -1,7 +1,7 @@
 import type { SessionAuthContext } from "#channel/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
-import { createAuthorizationContext } from "#runtime/authorization-context.js";
+import { createAuthorizationContext } from "#connections/authorization-context.js";
 import type { ConnectionCallbackContext } from "#shared/connection-types.js";
 import type { ApprovedCall } from "#tools/definition.js";
 

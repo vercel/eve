@@ -23,7 +23,7 @@ import {
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
 } from "#protocol/routes.js";
 import { localDev, routeAuth } from "#channel/auth/definitions.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 
 export interface InProcessHttpServerOptions {
@@ -219,7 +219,7 @@ export async function startInProcessHttpServer(
       const hostMetadata =
         compiled.hostMetadata ??
         (await (
-          await import("#runtime/loaders/bundled-artifacts.js")
+          await import("#compiler/resolve/bundled-artifacts.js")
         ).loadHostMetadata({ compiledArtifactsSource: source }));
       const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
       const artifactsConfig = resolveArtifactsConfig();

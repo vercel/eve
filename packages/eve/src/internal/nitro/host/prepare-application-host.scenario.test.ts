@@ -13,7 +13,7 @@ import {
   prepareProductionApplicationHost,
   refreshProductionCompiledArtifacts,
 } from "#internal/nitro/host/prepare-application-host.js";
-import { writeSandboxPreparedArtifactsManifest } from "#runtime/sandbox/prepared-artifacts.js";
+import { writeSandboxPreparedArtifactsManifest } from "#sandbox/prepared-artifacts.js";
 
 const createAppRoot = useTemporaryAppRoots();
 

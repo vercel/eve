@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ResolvedSkillDefinition } from "#runtime/types.js";
+import type { ResolvedSkillDefinition } from "#compiler/types.js";
 import type {
   CatalogSkill,
   SkillLoadProvenance,

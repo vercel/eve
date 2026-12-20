@@ -8,14 +8,14 @@ import type { NitroEventHandler } from "nitro/types";
 import { isBuiltInHealthHandler } from "#eve-channel/support.js";
 import { normalizeRoutePattern } from "#compiler/channel-route-plan.js";
 import type { ChannelRoutePlan } from "#shared/host-metadata.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import { declared } from "#runtime/types.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
+import { declared } from "#compiler/types.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_SESSION_ROUTE_PATH,
 } from "#protocol/routes.js";
-import { connectionEventRoute } from "#runtime/subscriptions/path.js";
+import { connectionEventRoute } from "#execution/subscriptions/path.js";
 import { createVercelScheduleName } from "#internal/nitro/host/vercel-schedule-name.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";

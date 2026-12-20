@@ -9,8 +9,8 @@ import {
   VERCEL_EVE_AGENT_SUMMARY_VERSION,
   type VercelEveAgentSummary,
 } from "#internal/vercel-agent-summary.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import { connectionEventRoute } from "#runtime/subscriptions/path.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
+import { connectionEventRoute } from "#execution/subscriptions/path.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { joinEveRoutePath } from "#shared/eve-route-path.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";

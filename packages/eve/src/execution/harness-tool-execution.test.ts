@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ContextContainer } from "#context/container.js";
 import type { SessionParent, SessionTurn } from "#context/keys.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { runWithActiveSessionContext } from "#testing/active-session-context.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { mockTool } from "#testing/mocks/mock-tool.js";

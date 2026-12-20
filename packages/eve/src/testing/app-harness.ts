@@ -21,15 +21,15 @@ import {
 import { toToolSpecRecord } from "#testing/compile-from-memory.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import type { AgentGraph } from "#runtime/graph.js";
-import { installBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
+import type { AgentGraph } from "#compiler/resolve/graph.js";
+import { installBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
 import {
   createRuntimeSession,
   type RuntimeSession,
   withRuntimeSession,
-} from "#runtime/sessions/runtime-session.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+} from "#execution/session/runtime-session.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import {
   defineSandboxProvider,
   type SandboxSessionContext,

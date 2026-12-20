@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { buildDirectoryHarness, catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayer } from "#execution/catalog/floor-layer.js";
 import { memory } from "#embed/core-session.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import {

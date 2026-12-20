@@ -50,7 +50,7 @@ import {
 } from "#channels/photon/photonIMessageChannel.js";
 import { getEmoji, Message } from "#compiled/chat/index.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 describe("photonIMessageChannel", () => {
   beforeEach(() => {

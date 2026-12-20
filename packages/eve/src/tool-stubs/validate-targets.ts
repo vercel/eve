@@ -1,8 +1,11 @@
 import { isRootOnlyTool } from "#harness/execute-tool.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import type { ResolvedAgentGraphBundle, ResolvedRuntimeAgentNode } from "#runtime/graph.js";
-import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
-import { declared } from "#runtime/types.js";
+import type {
+  ResolvedAgentGraphBundle,
+  ResolvedRuntimeAgentNode,
+} from "#compiler/resolve/graph.js";
+import { findStaticAgentTarget } from "#subagents/registry.js";
+import { declared } from "#compiler/types.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { CONNECTION_SLUG_PATTERN, TOOL_SLUG_PATTERN } from "#shared/grammar.js";
 import {

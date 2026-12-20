@@ -5,9 +5,9 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import { CONNECTION_SLUG_PATTERN } from "#discover/grammar.js";
 import { readStampedConnectionProtocol } from "#definitions/authoring/connections/protocol.js";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
-import { resolveDynamicConnectionValue } from "#runtime/resolve-resources.js";
-import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#runtime/types.js";
+import { resolveDynamicConnectionValue } from "#compiler/resolve/resources.js";
+import { compiledBundleOf } from "#execution/session/session-agent-key.js";
+import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#compiler/types.js";
 import { parseJsonValue, type JsonObject } from "#shared/json.js";
 import {
   authoredEvaluate,

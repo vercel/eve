@@ -21,7 +21,7 @@ const BUILD_CODE_FILES = [
   "internal/application/import-specifier.js",
   "internal/application/package.js",
   "shared/package-name.js",
-  "runtime/subagents/workflow-reference.js",
+  "subagents/workflow-reference.js",
   "execution/core/tool-registration.js",
 ];
 

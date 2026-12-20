@@ -17,7 +17,7 @@ vi.mock("#internal/nitro/routes/runtime-artifacts.js", () => ({
 vi.mock("#schedules/runtime/dispatch-occurrence.js", () => ({
   dispatchScheduledOccurrence: mocks.admit,
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
+vi.mock("#execution/session/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: async () => ({
     graph: { root: { agent: { config: { name: "fixture" } }, channels: [] } },
     resolvedAgent: { config: { name: "fixture" } },

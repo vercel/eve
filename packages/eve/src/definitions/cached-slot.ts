@@ -22,13 +22,13 @@ import {
   runHookLayer,
   settleHookCommands,
 } from "#compiler/stack/hooks.js";
-import { staticUserInstructions } from "#compiler/stack/instructions.js";
+import { staticUserInstructions } from "#execution/instructions/layer.js";
 import type { DynamicContext } from "#dynamic/definition.js";
 import type { CatalogSkill } from "#execution/catalog/skills.js";
 import { announcementDigest, type Announcement } from "#harness/announcements.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";

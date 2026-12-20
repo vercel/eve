@@ -14,8 +14,8 @@ import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { AgentDefinition } from "#definitions/authoring/agent.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
-import type { AgentGraph } from "#runtime/graph.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+import type { AgentGraph } from "#compiler/resolve/graph.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import type { JsonObject } from "#shared/json.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";

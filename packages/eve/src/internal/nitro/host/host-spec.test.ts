@@ -6,7 +6,7 @@ import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 import { defineChannel, WS } from "#definitions/authoring/channel.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";

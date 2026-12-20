@@ -4,14 +4,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "../../src/compiler/compile-agent.js";
-import { BOOTSTRAP_RUNTIME_MODEL_ID } from "../../src/runtime/agent/bootstrap.js";
+import { BOOTSTRAP_RUNTIME_MODEL_ID } from "../../src/models/bootstrap.js";
 import { TEST_DEFAULT_MODEL_ID } from "#testing/app-harness.js";
-import { resolveBootstrapRuntimeModel } from "../../src/runtime/agent/bootstrap-model.js";
-import { createMockAuthoredRuntimeModel } from "../../src/runtime/agent/mock-model/mock-model-adapter.js";
-import { resolveRuntimeModelReference } from "../../src/runtime/agent/resolve-model.js";
+import { resolveBootstrapRuntimeModel } from "../../src/models/bootstrap-model.js";
+import { createMockAuthoredRuntimeModel } from "../../src/models/mock-model/mock-model-adapter.js";
+import { resolveRuntimeModelReference } from "../../src/models/resolve-model.js";
 import { MODEL_HELPERS } from "../../src/shared/model-helper.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "../../src/runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "../../src/runtime/sessions/compiled-agent-cache.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "../../src/compiler/resolve/compiled-artifacts-source.js";
+import { getCompiledRuntimeAgentBundle } from "../../src/execution/session/compiled-agent-cache.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();

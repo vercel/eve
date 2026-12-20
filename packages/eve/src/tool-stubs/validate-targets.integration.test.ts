@@ -17,7 +17,7 @@ import { agentRouter } from "#tools/provided/agent-router.js";
 import { defineTool, disableTool } from "#public/tools/index.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 import { validateToolStubTargets } from "#tool-stubs/validate-targets.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";

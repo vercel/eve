@@ -14,7 +14,7 @@ import type {
 import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
 import type { DynamicSentinel } from "#dynamic/definition.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
-import type { MemoryDefinition } from "#runtime/types.js";
+import type { MemoryDefinition } from "#compiler/types.js";
 import { isDefinedModel, type DefinedModel } from "#models/definition.js";
 import {
   isDynamicModelDefinition,

@@ -1,10 +1,10 @@
-import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
-import type { AgentNodeBundle } from "#runtime/graph-types.js";
+import type { RuntimeAdapterRegistry } from "#channel/registry.js";
+import type { AgentNodeBundle } from "#compiler/resolve/graph-types.js";
 import type {
   SessionAgent,
   SessionAgentReference,
   SessionAgentSettings,
-} from "#runtime/sessions/session-agent.js";
+} from "#execution/session/session-agent.js";
 import type { HarnessStack } from "./harness/stack.js";
 
 export interface SessionAgentInput {

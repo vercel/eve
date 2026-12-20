@@ -9,8 +9,11 @@ import {
 import type { CompiledModuleBinding } from "#compiler/source-graph.js";
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { tagExtensionMountId } from "#internal/bundler/extension-mount-plugin.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import { bundledNodeDescriptorOf, type BundledNodeDescriptor } from "#runtime/resolve-resources.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
+import {
+  bundledNodeDescriptorOf,
+  type BundledNodeDescriptor,
+} from "#compiler/resolve/resources.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { relativizeAppRootPaths } from "#shared/portable-app-root.js";
 

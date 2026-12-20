@@ -8,7 +8,7 @@ import { createTestSessionState } from "#testing/session-state.js";
 import { withPublished } from "#testing/session-machine.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
 it("binds dynamic remote credentials to the dispatch checkpoint's parent view", async () => {
   const ctx = new ContextContainer();

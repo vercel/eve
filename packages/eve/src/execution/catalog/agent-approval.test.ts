@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { SessionKey } from "#context/keys.js";
-import { resolveAgentApproval } from "#runtime/agent/resolve-approval.js";
+import { resolveAgentApproval } from "#approval/resolve-approval.js";
 import { decideApproval } from "#harness/tools.js";
 import {
   catalogContext,
@@ -13,7 +13,7 @@ import {
   workflowTool,
 } from "#testing/catalog-fixtures.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#compiler/resolve/graph.js";
 import { always } from "#tools/approval/policies.js";
 
 async function session(input: Parameters<typeof catalogContext>[0]) {

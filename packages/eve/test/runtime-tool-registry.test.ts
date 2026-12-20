@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { RuntimeRegistryError } from "../src/internal/runtime-registry.js";
-import { createRuntimeToolRegistry } from "../src/runtime/tools/registry.js";
-import type { ResolvedToolDefinition } from "../src/runtime/types.js";
+import { createRuntimeToolRegistry } from "../src/tools/registry.js";
+import type { ResolvedToolDefinition } from "../src/compiler/types.js";
 import { toInputSchema } from "../src/tools/schema.js";
 
 describe("createRuntimeToolRegistry", () => {

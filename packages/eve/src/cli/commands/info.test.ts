@@ -7,7 +7,7 @@ import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineSchedule } from "#definitions/authoring/schedule.js";
 import { getApplicationInfo } from "#internal/application/paths.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { inspectApplication } from "#services/inspect-application.js";
 import { defineTool } from "#tools/definition.js";
 

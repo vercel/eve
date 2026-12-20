@@ -26,12 +26,12 @@ import {
 } from "#execution/publish-session-events.js";
 import { type WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import {
   ChannelKey,
   compiledBundleOf,
   SessionAgentKey,
-} from "#runtime/sessions/runtime-context-keys.js";
+} from "#execution/session/runtime-context-keys.js";
 import {
   RemoteAgentSessionGoneError,
   resolveRemoteAgentStreamHeaders,

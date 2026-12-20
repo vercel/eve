@@ -1,5 +1,5 @@
 import type { AgentSourceOwner } from "#shared/agent-source.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 
 export interface CompiledToolBindings {
   readonly bindings?: Readonly<Record<string, { readonly owner: AgentSourceOwner }>>;

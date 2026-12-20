@@ -6,7 +6,7 @@ import {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { activeSessionRuntime } from "#execution/hosts.js";
 import type { CreateRuntime } from "#execution/node-step.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export function createToolChannelTo(input: {
   readonly createRuntime: CreateRuntime;

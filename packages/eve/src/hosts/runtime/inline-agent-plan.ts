@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,8 +14,8 @@ import { hookLayer } from "#compiler/stack/hooks.js";
 import {
   dynamicInstructionsLayer,
   type StaticInstructionEntry,
-} from "#compiler/stack/instructions.js";
-import { skillLayer } from "#compiler/stack/skills.js";
+} from "#execution/instructions/layer.js";
+import { skillLayer } from "#execution/skills/layer.js";
 import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
 import { assertHookForm } from "#definitions/authoring/hook.js";
 import {
@@ -44,15 +44,15 @@ import {
   resolveRuntimeModelReference,
   resolveRuntimeModelSelection,
   toAiSdkLanguageModel,
-} from "#runtime/agent/resolve-model.js";
-import { resolveConnectionValue } from "#runtime/resolve-resources.js";
+} from "#models/resolve-model.js";
+import { resolveConnectionValue } from "#compiler/resolve/resources.js";
 import type {
   MemoryDefinition,
   ResolvedConnectionDefinition,
   ResolvedDynamicDefinition,
   ResolvedHookDefinition,
   ResolvedMemoryDefinition,
-} from "#runtime/types.js";
+} from "#compiler/types.js";
 import { normalizeSkillPackage, writeSkillPackagesToSandbox } from "#sandbox/skill-package.js";
 import {
   isDynamicModelDefinition,

@@ -1,7 +1,7 @@
 import { ParentSessionKey } from "#context/keys.js";
-import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
+import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
 import type { ContextReader } from "#context/key.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 

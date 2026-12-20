@@ -20,9 +20,9 @@ import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module
 import { importInMemoryEsm, supportsInMemoryEsm } from "#internal/in-memory-esm.js";
 import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { createMemoryRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export interface LoadAgentOptions {
   readonly appRoot?: string;

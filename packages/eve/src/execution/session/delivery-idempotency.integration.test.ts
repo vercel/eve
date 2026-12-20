@@ -5,7 +5,7 @@ import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-ch
 import { createSession } from "#channel/session.js";
 import { deliveryIdForIdempotencyKey } from "#channel/delivery-idempotency.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { getRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { captureTurnEvents } from "#testing/events.js";
@@ -18,7 +18,7 @@ import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
 import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import { z } from "#compiled/zod/index.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();

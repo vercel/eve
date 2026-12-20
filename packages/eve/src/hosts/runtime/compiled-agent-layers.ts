@@ -25,8 +25,8 @@ import {
   withStackResumableContinuation,
 } from "#hosts/fenced/durable-tools.js";
 import * as TT from "#protocol/task-tools.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import { createAgentNodeBundle, type AgentGraph } from "#runtime/graph.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
+import { createAgentNodeBundle, type AgentGraph } from "#compiler/resolve/graph.js";
 import { isObject } from "#shared/guards.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { definedFields } from "#shared/objects.js";

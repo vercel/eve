@@ -33,7 +33,7 @@ import type { DataEmittedData, EmitDataOptions } from "#protocol/session-events/
 import type { TurnSettledData } from "#protocol/session-events/families/turn.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
-import type { ResolvedHookDefinition } from "#runtime/types.js";
+import type { ResolvedHookDefinition } from "#compiler/types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { defineHarness, type HarnessDefinition } from "#shared/harness-definition.js";
 import type { MessageContent } from "#shared/message-content.js";

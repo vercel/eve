@@ -1,5 +1,5 @@
 import { mkdir, stat, writeFile } from "node:fs/promises";
-import { declared } from "#runtime/types.js";
+import { declared } from "#compiler/types.js";
 import { join } from "node:path";
 
 import { describe, expect, it, vi } from "vitest";
@@ -7,12 +7,12 @@ import { describe, expect, it, vi } from "vitest";
 import { compileAgent } from "#compiler/compile-agent.js";
 import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { createAgentEntryData } from "#compiler/agent-entry.js";
 import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 
 const createAppRoot = useTemporaryAppRoots();
 

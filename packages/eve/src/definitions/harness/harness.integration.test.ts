@@ -1,7 +1,7 @@
 // @linux-only: harness request filtering with the workflow program runtime
 import { describe, expect, it } from "vitest";
 
-import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayer } from "#execution/catalog/floor-layer.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { codeModeTool } from "#execution/code-mode/harness.js";

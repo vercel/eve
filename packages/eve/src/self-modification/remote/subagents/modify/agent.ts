@@ -1,6 +1,6 @@
 import { defineAgent, defineDynamic } from "eve";
 
-import { inheritParentModel } from "#runtime/subagents/inherit-parent-model.js";
+import { inheritParentModel } from "#subagents/inherit-parent-model.js";
 import { DEFAULT_AGENT_MODEL_ID, DEFAULT_AGENT_REASONING } from "#shared/default-agent-model.js";
 
 import { hasGitHubCredential } from "../../../credentials.js";

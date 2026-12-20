@@ -2,7 +2,7 @@ import type { Runtime } from "#channel/types.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { createFencedTestRuntime, type FencedTestRuntime } from "#testing/fenced-test-runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { StoredWait } from "#testing/local-world-database.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";

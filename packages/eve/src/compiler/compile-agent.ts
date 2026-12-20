@@ -14,7 +14,7 @@ import { resolveDiscoveryProject, type ResolvedDiscoveryProject } from "#discove
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 
 export interface CompileAgentResult {
   diagnostics: CompilerDiagnostic[];
