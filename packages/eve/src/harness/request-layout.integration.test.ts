@@ -9,7 +9,7 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult, usage } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { readStoredTurnState } from "#testing/session-test-helpers.js";
 import { defineAgent } from "#definitions/authoring/agent.js";

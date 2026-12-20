@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -119,7 +119,7 @@ describe("offloadContent on an MCP tool turn", () => {
       },
     });
     await test.run(async () => {
-      const runtime = createTestInProcessRuntime({
+      const runtime = createLocalRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       const address = createChannelAddress({
