@@ -172,10 +172,8 @@ export async function weighResponders(
         }
         break;
       case "refused":
-        events.push(responseSettled(responseId, "refused", weighed.reason));
-        break;
       case "failed":
-        events.push(responseSettled(responseId, "failed", weighed.reason));
+        events.push(responseSettled(responseId, weighed.kind, weighed.reason));
         break;
       case "unavailable":
         events.push(responseSettled(responseId, "failed", UNAVAILABLE_REASON));

@@ -15,6 +15,7 @@ import {
   type DurableCancelView,
   type DurableRegistration,
 } from "#execution/core/tool-registration.js";
+import { HitlHandlersRequiredError, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import {
   parkSession,
   stepSourceOf,
@@ -576,6 +577,9 @@ export function createBuiltinDurableDriver(
           const row = store.view().projection.view.interactions[interactionId];
           if (row === undefined) {
             if (runtime.config.capabilities?.requestInput === false) return { unavailable: true };
+            if (resolveHitlHandlers(runtime.config) === undefined) {
+              throw new HitlHandlersRequiredError("interactive questions");
+            }
             const { allowFreeform, options, prompt } = question;
             await openAsks(store, [
               {
@@ -699,6 +703,7 @@ export function createBuiltinDurableDriver(
             return await finishError(error);
           }
         }
+        if (!ok && outcome.error instanceof HitlHandlersRequiredError) throw outcome.error;
         return await finishError(outcome.error);
       } finally {
         closed = true;
