@@ -51,7 +51,6 @@ import type {
   SlackMentionResult,
 } from "#channels/slack/types.js";
 import {
-  buildSlackStatusContext,
   clearStatus,
   hideStatus,
   lastStatusActivityAtMs,
@@ -61,6 +60,7 @@ import {
   showStatusBehindTurn,
   statusWritesSettled,
   stopStatusKeepalive,
+  threadDefaultText,
 } from "#channels/slack/thread-status.js";
 import {
   heldWithin,
@@ -111,19 +111,24 @@ function queueStatus(
   turnId: string,
   spec: () => { readonly text: string; readonly force?: boolean },
 ): void {
-  if (status === undefined) {
-    showStatusBehindTurn(ctx, spec);
-    return;
-  }
-  showStatusBehindTurn(ctx, () => {
-    const { force, text } = spec();
-    const resolved = resolveSlackStatus(
-      status,
-      buildSlackStatusContext({ channel: ctx.channel, phase: "working", turnId, view: ctx.view }),
-      text,
-    );
-    return { ...resolved, ...(force !== undefined && { force }) };
-  });
+  const computed = status === undefined ? undefined : spec();
+  showStatusBehindTurn(
+    ctx,
+    () => {
+      const { force, text } = computed ?? spec();
+      const resolved = resolveSlackStatus(
+        status,
+        { channel: ctx.channel, phase: "working", turnId, view: ctx.view },
+        text,
+      );
+      if (resolved === undefined) return { force, text };
+      return { ...resolved, ...(force !== undefined && { force }) };
+    },
+    {
+      bumpActivity: status === undefined,
+      ...(computed !== undefined && { defaultText: computed.text, force: computed.force }),
+    },
+  );
 }
 
 function showLiveStatus(
@@ -256,23 +261,19 @@ function slackSignInSurface(
         outcome: data.outcome,
         reason: data.reason,
       }),
-    typing: (text) =>
-      status !== undefined && turnContext !== undefined
-        ? showResolvedStatus(
-            channel,
-            resolveSlackStatus(
+    typing: (text) => {
+      const resolved =
+        turnContext === undefined
+          ? undefined
+          : resolveSlackStatus(
               status,
-              buildSlackStatusContext({
-                channel,
-                phase: "working",
-                turnId: turnContext.turnId,
-                view: turnContext.view,
-              }),
+              { channel, phase: "working", turnId: turnContext.turnId, view: turnContext.view },
               text,
-            ),
-            { force: true },
-          )
-        : showStatus(channel, text, { force: true }),
+            );
+      return resolved === undefined
+        ? showStatus(channel, text, { force: true })
+        : showResolvedStatus(channel, resolved, { defaultText: text, force: true });
+    },
     async deliverPrivately(event) {
       const recipientUserId = slackUserIdForPrincipal(channel.state, event.principalId) ?? null;
       if (
@@ -446,14 +447,7 @@ export function defaultInteractionEvents(
         await postRequestCards(batch, ctx, interactionCard, approvalChannel);
         return;
       }
-      await showSignIn(
-        view,
-        data.interactionId,
-        slackSignInSurface(ctx.channel, status, {
-          turnId: ctx.session?.turn?.id ?? "",
-          view: ctx.view,
-        }),
-      );
+      await showSignIn(view, data.interactionId, slackSignInSurface(ctx.channel));
     },
 
     async "response.admitted"({ data }, ctx) {
@@ -482,12 +476,13 @@ export function defaultInteractionEvents(
 
     async "interaction.settled"({ data }, ctx) {
       const view = sessionTables(ctx.view);
-      if (signInOf(view, data.interactionId) !== undefined) {
+      const signIn = signInOf(view, data.interactionId);
+      if (signIn !== undefined) {
         await settleSignIn(
           view,
           data,
           slackSignInSurface(ctx.channel, status, {
-            turnId: ctx.session?.turn?.id ?? "",
+            turnId: signIn.turnId ?? ctx.session?.turn?.id ?? "",
             view: ctx.view,
           }),
         );
@@ -501,19 +496,11 @@ export function defaultInteractionEvents(
 export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChannelInternalEvents {
   return {
     async "turn.paused"({ data }, ctx) {
-      const resolved =
-        status === undefined
-          ? undefined
-          : resolveSlackStatus(
-              status,
-              buildSlackStatusContext({
-                channel: ctx.channel,
-                phase: "paused",
-                turnId: data.turnId,
-                view: ctx.view,
-              }),
-              null,
-            );
+      const resolved = resolveSlackStatus(
+        status,
+        { channel: ctx.channel, phase: "paused", turnId: data.turnId, view: ctx.view },
+        null,
+      );
       await hideStatus(ctx.channel, resolved);
     },
 
@@ -540,7 +527,7 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       channel.state.pendingTaskResults = null;
       const results = pending?.turnId === turnId ? reviewingResults(pending.names) : undefined;
       queueStatus(ctx, status, turnId, () => {
-        const text = results ?? channel.state.threadStatus?.text ?? THINKING_STATUS;
+        const text = results ?? threadDefaultText(channel) ?? THINKING_STATUS;
         return { text, force: !firstRun || text !== THINKING_STATUS };
       });
     },
@@ -601,17 +588,16 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
 
     "call.started"(event, ctx) {
       const { channel } = ctx;
-      if (
-        channel.state.agentSessionStatus?.status !== "suspended" &&
-        channel.state.threadStatus?.atMs !== 0
-      ) {
+      const turnId = event.scope?.turnId ?? ctx.session?.turn?.id ?? "";
+      const paused =
+        channel.state.agentSessionStatus?.status === "suspended" ||
+        channel.state.threadStatus?.atMs === 0 ||
+        channel.state.threadStatus?.paused === true;
+      if (!paused || waiting(sessionTables(ctx.view), turnId)?.on === "interaction") {
         return;
       }
-      const text = channel.state.threadStatus?.text ?? "Working...";
-      queueStatus(ctx, status, event.scope?.turnId ?? ctx.session?.turn?.id ?? "", () => ({
-        force: true,
-        text,
-      }));
+      const text = threadDefaultText(channel) ?? "Working...";
+      queueStatus(ctx, status, turnId, () => ({ force: true, text }));
     },
 
     "call.progress"(event, ctx) {
@@ -666,19 +652,16 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       }
       channel.state.pendingToolCallMessage = null;
       if (!text) {
-        const resolved =
-          status === undefined
-            ? undefined
-            : resolveSlackStatus(
-                status,
-                buildSlackStatusContext({
-                  channel,
-                  phase: "settled",
-                  turnId: event.scope?.turnId ?? ctx.session?.turn?.id ?? "",
-                  view: ctx.view,
-                }),
-                null,
-              );
+        const resolved = resolveSlackStatus(
+          status,
+          {
+            channel,
+            phase: "settled",
+            turnId: event.scope?.turnId ?? ctx.session?.turn?.id ?? "",
+            view: ctx.view,
+          },
+          null,
+        );
         await clearStatus(channel, { resolved });
         return;
       }
@@ -697,19 +680,11 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       const { channel } = ctx;
       const notice =
         data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
-      const resolved =
-        status === undefined
-          ? undefined
-          : resolveSlackStatus(
-              status,
-              buildSlackStatusContext({
-                channel,
-                phase: "settled",
-                turnId: data.turnId,
-                view: ctx.view,
-              }),
-              null,
-            );
+      const resolved = resolveSlackStatus(
+        status,
+        { channel, phase: "settled", turnId: data.turnId, view: ctx.view },
+        null,
+      );
       await clearStatus(channel, { clearTyping: notice === undefined, resolved });
       if (notice !== undefined) await channel.thread.post(notice);
     },

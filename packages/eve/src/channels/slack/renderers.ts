@@ -214,7 +214,8 @@ export interface SlackRenderer {
    * Session lifecycle status (`session`), either of which may be `null`. Pure and synchronous:
    * eve evaluates the chain as the turn progresses, diffs writes, and owns queueing, keepalives,
    * rate-limit backoff, unsupported fallback, and cleanup. Call `next(status)` to compose with
-   * inner renderers and eve's default.
+   * inner renderers and eve's default. Pre-turn acknowledgements run in `received` separately,
+   * before session state exists.
    */
   readonly status?: (
     status: SlackStatusContext,
@@ -347,34 +348,32 @@ async function composeReceived(
   });
 }
 
-export type SlackInteractionCardChain = (
-  card: SlackInteractionCard,
-  last: (card: SlackInteractionCard) => SlackInteractionCardParts,
-) => SlackInteractionCardParts;
+type SyncChain<TIn, TOut> = (value: TIn, last: (value: TIn) => TOut) => TOut;
+
+function composeSyncHook<TIn, TOut>(
+  hooks: readonly ((value: TIn, next: (value: TIn) => TOut) => TOut)[],
+): SyncChain<TIn, TOut> {
+  return (value, last) => {
+    const run = (index: number, current: TIn): TOut =>
+      index === hooks.length
+        ? last(current)
+        : hooks[index]!(current, (next) => run(index + 1, next));
+    return run(0, value);
+  };
+}
+
+export type SlackInteractionCardChain = SyncChain<SlackInteractionCard, SlackInteractionCardParts>;
 
 export function composeInteractionCards(
   renderers: readonly SlackRenderer[],
 ): SlackInteractionCardChain {
-  const hooks = renderers.flatMap((renderer) => renderer.interactionCard ?? []);
-  return (card, last) => {
-    const run = (index: number, value: SlackInteractionCard): SlackInteractionCardParts =>
-      index === hooks.length ? last(value) : hooks[index]!(value, (next) => run(index + 1, next));
-    return run(0, card);
-  };
+  return composeSyncHook(renderers.flatMap((renderer) => renderer.interactionCard ?? []));
 }
 
-export type SlackStatusChain = (
-  status: SlackStatusContext,
-  last: (status: SlackStatusContext) => SlackStatus,
-) => SlackStatus;
+export type SlackStatusChain = SyncChain<SlackStatusContext, SlackStatus>;
 
 export function composeSlackStatus(renderers: readonly SlackRenderer[]): SlackStatusChain {
-  const hooks = renderers.flatMap((renderer) => renderer.status ?? []);
-  return (status, last) => {
-    const run = (index: number, value: SlackStatusContext): SlackStatus =>
-      index === hooks.length ? last(value) : hooks[index]!(value, (next) => run(index + 1, next));
-    return run(0, status);
-  };
+  return composeSyncHook(renderers.flatMap((renderer) => renderer.status ?? []));
 }
 
 function composeTaskCard(
