@@ -17,7 +17,12 @@ export {
   type CoreSessionReader,
   type CoreSessionStreamOptions,
 } from "#embed/core-session.js";
-export { createCoreSubagentDriver, type CoreSubagentDriverOptions } from "#embed/core-subagents.js";
+export {
+  createCoreSubagentDriver,
+  subagentsHarness,
+  type CoreSubagentDriverOptions,
+  type SubagentsHarnessOptions,
+} from "#embed/core-subagents.js";
 export {
   defineBuiltinDurableTool,
   type BuiltinDurableBody,
@@ -53,7 +58,11 @@ export {
   type ContinuationDriver,
   type ContinuationStartInput,
 } from "#execution/core/continuation-driver.js";
-export { cacheAwareWaitsHarness } from "#execution/core/cache-aware-waits.js";
+export {
+  cacheAwareWaitsHarness,
+  defaultPromptCacheHarness,
+  promptCacheHarness,
+} from "#execution/core/cache-aware-waits.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultEveHarness } from "#execution/core/default-harness.js";

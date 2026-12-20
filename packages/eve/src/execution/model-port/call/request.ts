@@ -13,7 +13,7 @@ import type { HistoryState } from "#context/keys.js";
 import {
   applyConversationCacheControl,
   applySystemCacheBreakpoint,
-  effectiveStepProviderOptions,
+  omitGatewayAutoCaching,
   type ModelProfile,
 } from "#execution/model-port/prompt-cache.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
@@ -49,25 +49,6 @@ export function publicToolsFromToolSet(
   );
 }
 
-export function stripDisabledProviderToolOptions(
-  providerOptions: Readonly<Record<string, JsonObject>> | undefined,
-  removedTools: ReadonlySet<string>,
-): Record<string, JsonObject> | undefined {
-  if (providerOptions === undefined) return undefined;
-  const copy: Record<string, JsonObject> = { ...providerOptions };
-  if (removedTools.has("web_search")) {
-    const openai = copy.openai;
-    if (openai !== undefined && Array.isArray(openai.include)) {
-      const filtered = openai.include.filter((item) => item !== "web_search_call.action.sources");
-      copy.openai =
-        filtered.length === 0
-          ? Object.fromEntries(Object.entries(openai).filter(([key]) => key !== "include"))
-          : { ...openai, include: filtered };
-    }
-  }
-  return copy;
-}
-
 export function prepareStepRequest(input: {
   readonly agentTag?: string;
   readonly auth?: SessionAuthContext | null;
@@ -85,18 +66,19 @@ export function prepareStepRequest(input: {
       : [...input.messages],
   };
 
-  const effectiveOptions = effectiveStepProviderOptions(
+  const resolvedOptions = resolveCallProviderOptions({
+    agentTag: input.agentTag,
+    auth: input.auth ?? null,
+    ctx: input.ctx,
     profile,
-    resolveCallProviderOptions({
-      agentTag: input.agentTag,
-      auth: input.auth ?? null,
-      ctx: input.ctx,
-      profile,
-      providerOptions: input.providerOptions,
-      session: input.session,
-      suppressGatewayTranscripts: input.suppressGatewayTranscripts,
-    }),
-  );
+    providerOptions: input.providerOptions,
+    session: input.session,
+    suppressGatewayTranscripts: input.suppressGatewayTranscripts,
+  });
+  const effectiveOptions =
+    profile.gateway && profile.anthropicCache !== undefined && resolvedOptions !== undefined
+      ? omitGatewayAutoCaching(resolvedOptions)
+      : resolvedOptions;
   if (effectiveOptions !== undefined) {
     result.providerOptions = effectiveOptions as NonNullable<typeof result.providerOptions>;
   }

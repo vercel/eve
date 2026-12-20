@@ -184,3 +184,6 @@ export const PendingDataPublicationsKey = new ContextKey<
 
 export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
 export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");
+export const AnswerRespondersKey = new ContextKey<
+  Readonly<Record<string, SessionAuthContext | null>>
+>("eve.answerResponders");
