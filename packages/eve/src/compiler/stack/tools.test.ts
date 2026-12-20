@@ -581,6 +581,22 @@ describe("dynamic tools", () => {
       '"fallback" applies only to provider "native"',
     );
 
+    const wrongDynamicName = definitionSession({
+      tools: [
+        {
+          evaluate: () => webSearch({ provider: "exa" }),
+          slug: "search",
+        },
+      ],
+    });
+    expect(await evaluationError(wrongDynamicName.ctx)).toContain(
+      'The webSearch() definition must be exported as "web_search", got "search".',
+    );
+
+    expect(() => defineHarness({ tools: { search: webSearch({ provider: "exa" }) } })).toThrow(
+      'The webSearch() definition must be exported as "web_search", got "search".',
+    );
+
     const harness = defineHarness({
       tools: { web_search: webSearch({ provider: "exa" }) },
     });

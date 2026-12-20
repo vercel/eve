@@ -11,13 +11,13 @@ import { extractTextFromHtml } from "#execution/web-fetch/html.js";
 import { parseHttpsUrl, requestPublicUrl } from "#execution/web-fetch/request.js";
 import {
   createWebFetchPolicyEvaluator,
-  resolveWebFetchUrlPolicy,
-  type WebFetchUrlPolicy,
+  isSameCanonicalUrl,
   type WebFetchUrlPolicyFn,
 } from "#execution/web-fetch/url-policy.js";
 import { truncateHead } from "#sandbox/runtime/truncate-output.js";
 import { isObject } from "#shared/guards.js";
 import { convertHtmlToMarkdown } from "#shared/html-to-markdown.js";
+import { mapConcurrent } from "#shared/map-concurrent.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import type { ToolContext } from "#tools/definition.js";
 
@@ -33,7 +33,6 @@ type Format = "html" | "markdown" | "text";
 
 export interface WebFetchInput {
   readonly format?: Format;
-  readonly prompt?: string;
   readonly timeout?: number;
   readonly url: string;
 }
@@ -97,95 +96,84 @@ export function normalizeWebFetchProvider(
 export async function executeWebFetchTool(
   args: WebFetchInput,
   options?: WebFetchExecuteOptions,
-): Promise<WebFetchResult> {
-  const { format = "markdown", prompt, timeout, url } = args;
-  const provider = options?.provider ?? { kind: "http" };
-  const timeoutMs = resolveTimeoutMs(timeout);
-  const signal = buildTimeoutSignal(timeoutMs, options?.abortSignal);
-  const evaluatePolicy = resolvePolicyEvaluator(options?.urlPolicy, options?.ctx);
-
-  await admitInitialUrls([url], provider, evaluatePolicy);
-
-  if (provider.kind === "http") {
-    return await executeHttpSingleFetch(url, format, signal, evaluatePolicy);
-  }
-  const pages = await executeProviderBatch({
-    ctx: options?.ctx,
-    format,
-    prompt,
-    provider,
-    signal,
-    timeoutMs,
-    urls: [url],
-  });
-  return pages[0]!;
-}
-
-export async function executeWebFetchBatchTool(
+): Promise<WebFetchResult>;
+export async function executeWebFetchTool(
   args: WebFetchBatchInput,
   options?: WebFetchExecuteOptions,
+): Promise<WebFetchResult | WebFetchBatchResult>;
+export async function executeWebFetchTool(
+  args: WebFetchInput | WebFetchBatchInput,
+  options?: WebFetchExecuteOptions,
 ): Promise<WebFetchResult | WebFetchBatchResult> {
-  const { format = "markdown", prompt, timeout } = args;
-  const isBatch = args.urls !== undefined;
-  const urls = isBatch ? [...args.urls!] : args.url !== undefined ? [args.url] : [];
+  const format = args.format ?? "markdown";
+  const prompt = "prompt" in args ? args.prompt : undefined;
+  const rawUrls = "urls" in args ? args.urls : undefined;
+  const isBatch = rawUrls !== undefined;
+  const urls = isBatch ? [...rawUrls] : args.url !== undefined ? [args.url] : [];
   if (urls.length === 0) {
     throw new Error("Provide a non-empty url or urls list.");
   }
 
   const provider = options?.provider ?? { kind: "http" };
-  const timeoutMs = resolveTimeoutMs(timeout);
-  const signal = buildTimeoutSignal(timeoutMs, options?.abortSignal);
-  const evaluatePolicy = resolvePolicyEvaluator(options?.urlPolicy, options?.ctx);
+  const timeoutMs = Math.min(
+    args.timeout !== undefined ? args.timeout * 1000 : DEFAULT_TIMEOUT_MS,
+    MAX_TIMEOUT_MS,
+  );
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal =
+    options?.abortSignal === undefined
+      ? timeoutSignal
+      : AbortSignal.any([options.abortSignal, timeoutSignal]);
+
+  let evaluatePolicy: ReturnType<typeof createWebFetchPolicyEvaluator> | undefined;
+  if (options?.urlPolicy !== undefined) {
+    if (options.ctx === undefined) {
+      throw new Error("web_fetch urlPolicy requires a tool execution context.");
+    }
+    evaluatePolicy = createWebFetchPolicyEvaluator(options.urlPolicy, options.ctx);
+  }
 
   await admitInitialUrls(urls, provider, evaluatePolicy);
 
-  let results: WebFetchResult[];
   if (provider.kind === "http") {
-    results = await mapWithConcurrency(urls, MAX_HTTP_BATCH_CONCURRENCY, (targetUrl) =>
-      executeHttpSingleFetch(targetUrl, format, signal, evaluatePolicy),
-    );
-  } else {
-    results = await executeProviderBatch({
-      ctx: options?.ctx,
-      format,
-      prompt,
-      provider,
-      signal,
-      timeoutMs,
+    if (!isBatch) {
+      return await executeHttpSingleFetch(urls[0]!, format, signal, evaluatePolicy);
+    }
+    const results = await mapConcurrent(
       urls,
-    });
+      async (targetUrl): Promise<WebFetchResult> => {
+        try {
+          return await executeHttpSingleFetch(targetUrl, format, signal, evaluatePolicy);
+        } catch (error) {
+          if (options?.abortSignal?.aborted) throw error;
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            content: message,
+            contentType: "text/plain",
+            error: message,
+            truncated: false,
+            url: targetUrl,
+          };
+        }
+      },
+      MAX_HTTP_BATCH_CONCURRENCY,
+    );
+    return { results };
   }
+
+  const results = await executeProviderBatch({
+    ctx: options?.ctx,
+    evaluatePolicy,
+    format,
+    isBatch,
+    prompt,
+    provider,
+    signal,
+    timeoutMs,
+    urls,
+  });
 
   return isBatch ? { results } : results[0]!;
-}
-
-export function resolveConfiguredUrlPolicy(
-  policy: WebFetchUrlPolicy | undefined,
-): WebFetchUrlPolicyFn | undefined {
-  return resolveWebFetchUrlPolicy(policy);
-}
-
-function resolveTimeoutMs(timeoutSeconds: number | undefined): number {
-  return Math.min(
-    timeoutSeconds !== undefined ? timeoutSeconds * 1000 : DEFAULT_TIMEOUT_MS,
-    MAX_TIMEOUT_MS,
-  );
-}
-
-function buildTimeoutSignal(timeoutMs: number, abortSignal: AbortSignal | undefined): AbortSignal {
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  return abortSignal === undefined ? timeoutSignal : AbortSignal.any([abortSignal, timeoutSignal]);
-}
-
-function resolvePolicyEvaluator(
-  urlPolicy: WebFetchUrlPolicyFn | undefined,
-  ctx: ToolContext | undefined,
-): ReturnType<typeof createWebFetchPolicyEvaluator> | undefined {
-  if (urlPolicy === undefined) return undefined;
-  if (ctx === undefined) {
-    throw new Error("web_fetch urlPolicy requires a tool execution context.");
-  }
-  return createWebFetchPolicyEvaluator(urlPolicy, ctx);
 }
 
 async function admitInitialUrls(
@@ -193,8 +181,7 @@ async function admitInitialUrls(
   provider: ResolvedWebFetchProvider,
   evaluatePolicy: ReturnType<typeof createWebFetchPolicyEvaluator> | undefined,
 ): Promise<void> {
-  const needsUpfrontValidation = provider.kind !== "http" || evaluatePolicy !== undefined;
-  if (!needsUpfrontValidation) return;
+  if (provider.kind === "http" && evaluatePolicy === undefined) return;
 
   for (const rawUrl of urls) {
     const parsed = parseHttpsUrl(rawUrl);
@@ -218,7 +205,9 @@ async function admitInitialUrls(
 
 async function executeProviderBatch(input: {
   readonly ctx: ToolContext | undefined;
+  readonly evaluatePolicy: ReturnType<typeof createWebFetchPolicyEvaluator> | undefined;
   readonly format: Format;
+  readonly isBatch: boolean;
   readonly prompt: string | undefined;
   readonly provider: Exclude<ResolvedWebFetchProvider, { readonly kind: "http" }>;
   readonly signal: AbortSignal;
@@ -244,26 +233,85 @@ async function executeProviderBatch(input: {
   }
 
   const requestedSet = new Set(input.urls);
-  const byUrl = new Map(pages.map((page) => [page.url, page]));
-  return input.urls.map((url, index) => {
-    const indexed = pages[index];
+  const byRequestedUrl = new Map<string, WebFetchProviderPage>();
+  const byUrl = new Map<string, WebFetchProviderPage>();
+  let reordered = false;
+  if (input.provider.kind !== "exa") {
+    for (let index = 0; index < pages.length; index += 1) {
+      const page = pages[index]!;
+      if (page.requestedUrl !== undefined && !byRequestedUrl.has(page.requestedUrl)) {
+        byRequestedUrl.set(page.requestedUrl, page);
+      }
+      if (!byUrl.has(page.url)) byUrl.set(page.url, page);
+      if (
+        page.requestedUrl === undefined &&
+        page.url !== "" &&
+        page.url !== input.urls[index] &&
+        requestedSet.has(page.url) &&
+        pages.some((other, otherIndex) => otherIndex !== index && other.url === input.urls[index])
+      ) {
+        reordered = true;
+      }
+    }
+  }
+  const allowPositional =
+    input.provider.kind === "exa" ||
+    (pages.length === input.urls.length && byRequestedUrl.size === 0 && !reordered);
+
+  const results: WebFetchResult[] = [];
+  for (let index = 0; index < input.urls.length; index += 1) {
+    const url = input.urls[index]!;
     const page =
-      byUrl.get(url) ??
-      (indexed !== undefined && (indexed.url === "" || !requestedSet.has(indexed.url))
-        ? indexed
-        : undefined);
+      input.provider.kind === "exa"
+        ? pages[index]
+        : (byRequestedUrl.get(url) ?? (allowPositional ? pages[index] : byUrl.get(url)));
     if (page === undefined) {
       const errorMessage = "Request failed: no content returned by provider.";
-      return {
+      results.push({
         content: errorMessage,
         contentType: "text/plain",
         error: errorMessage,
         truncated: false,
         url,
-      };
+      });
+      continue;
     }
-    return finalizeProviderPage(page, url, input.format);
-  });
+
+    const reportedUrl = page.url || url;
+    const initialUrl = parseHttpsUrl(url);
+    try {
+      const resolvedUrl = parseHttpsUrl(reportedUrl);
+      if (resolvedUrl.username !== "" || resolvedUrl.password !== "") {
+        throw new Error("Redirect URL must not include credentials.");
+      }
+      assertPublicHostname(resolvedUrl.hostname, { allowLoopback: false });
+      if (input.evaluatePolicy !== undefined && !isSameCanonicalUrl(initialUrl, resolvedUrl)) {
+        await input.evaluatePolicy({
+          initialUrl,
+          phase: "redirect",
+          rawUrl: reportedUrl,
+          redirectCount: 1,
+          redirectFrom: initialUrl,
+          url: resolvedUrl,
+        });
+      }
+    } catch (error) {
+      if (!input.isBatch) throw error;
+      const message = error instanceof Error ? error.message : String(error);
+      results.push({
+        content: message,
+        contentType: "text/plain",
+        error: message,
+        truncated: false,
+        url,
+      });
+      continue;
+    }
+
+    results.push(finalizeProviderPage(page, url, input.format));
+  }
+
+  return results;
 }
 
 function finalizeProviderPage(
@@ -342,7 +390,6 @@ async function executeHttpSingleFetch(
     (contentType.trim() === "" && /^\s*<(?:!doctype\s+html|html)[\s>]/i.test(body));
 
   let rawContent: string;
-
   if (format === "markdown" && isHtml) {
     rawContent = convertHtmlToMarkdown(body);
   } else if (format === "text" && isHtml) {
@@ -366,40 +413,13 @@ async function executeHttpSingleFetch(
   };
 }
 
-async function mapWithConcurrency<TInput, TOutput>(
-  items: readonly TInput[],
-  concurrency: number,
-  worker: (item: TInput, index: number) => Promise<TOutput>,
-): Promise<TOutput[]> {
-  if (items.length <= 1) {
-    return items.length === 0 ? [] : [await worker(items[0]!, 0)];
-  }
-  const results = Array.from<TOutput>({ length: items.length });
-  let nextIndex = 0;
-  const runWorker = async (): Promise<void> => {
-    while (nextIndex < items.length) {
-      const index = nextIndex;
-      nextIndex += 1;
-      results[index] = await worker(items[index]!, index);
-    }
-  };
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => runWorker());
-  await Promise.all(workers);
-  return results;
-}
-
 function buildHeaders(format: Format): Record<string, string> {
-  let accept: string;
-
-  if (format === "markdown") {
-    accept =
-      "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1";
-  } else if (format === "text") {
-    accept = "text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1";
-  } else {
-    accept =
-      "text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, text/markdown;q=0.7, */*;q=0.1";
-  }
+  const accept =
+    format === "markdown"
+      ? "text/markdown;q=1.0, text/x-markdown;q=0.9, text/plain;q=0.8, text/html;q=0.7, */*;q=0.1"
+      : format === "text"
+        ? "text/plain;q=1.0, text/markdown;q=0.9, text/html;q=0.8, */*;q=0.1"
+        : "text/html;q=1.0, application/xhtml+xml;q=0.9, text/plain;q=0.8, text/markdown;q=0.7, */*;q=0.1";
 
   return {
     Accept: accept,

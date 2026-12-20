@@ -29,9 +29,7 @@ import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
-  resolveWebSearchActivityLabel,
   validateWebSearchSelection,
-  WEB_SEARCH_TOOL_DESCRIPTION,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
 } from "#shared/web-search.js";
@@ -59,6 +57,7 @@ import {
   slotsOf,
   type InternalContext,
 } from "#definitions/cached-slot.js";
+import { webSearchHarnessToolDefinition } from "#definitions/harness/context.js";
 import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
@@ -164,27 +163,28 @@ export function toolsLayer(
                   return [
                     info.name,
                     {
-                      definition: {
-                        ...(info.availableInSubagents === false && { availableInSubagents: false }),
-                        ...(info.provider !== undefined && {
-                          behavior: {
-                            availability: [],
-                            handling: {
-                              ...(info.fallback !== undefined && { fallback: info.fallback }),
-                              kind: "provider-tool" as const,
-                              provider: info.provider,
+                      definition:
+                        info.provider !== undefined
+                          ? webSearchHarnessToolDefinition(
+                              info.name,
+                              {
+                                ...(info.fallback !== undefined && { fallback: info.fallback }),
+                                provider: info.provider,
+                              },
+                              { version: versionOf(decl) },
+                            )
+                          : {
+                              ...(info.availableInSubagents === false && {
+                                availableInSubagents: false,
+                              }),
+                              ...(info.deferred === true && { deferred: true }),
+                              description: info.description ?? "",
+                              ...(info.endsTurn === true && { endsTurn: true }),
+                              inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+                              name: info.name,
+                              ...(info.promotesToTask === true && { promotesToTask: true }),
+                              version: versionOf(decl),
                             },
-                          },
-                          frameworkTool: true,
-                        }),
-                        ...(info.deferred === true && { deferred: true }),
-                        description: info.description ?? "",
-                        ...(info.endsTurn === true && { endsTurn: true }),
-                        inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-                        name: info.name,
-                        ...(info.promotesToTask === true && { promotesToTask: true }),
-                        version: versionOf(decl),
-                      },
                       source: id,
                     },
                   ];
@@ -304,7 +304,7 @@ export function contributeTools(
 
 const TOOLS: EntryKind = {
   is: (value) => isBrandedToolEntry(value) || isWebSearchToolDefinition(value),
-  made: "defineTool()",
+  made: "defineTool() or webSearch()",
   noun: "tool",
   pattern: TOOL_SLUG_PATTERN,
   qualifiedPattern: TOOL_SLUG_PATTERN,
@@ -405,21 +405,7 @@ function liveTool(
       authored,
       `The defineDynamic() in "${source.logicalPath}" returned an invalid webSearch() tool "${name}":`,
     );
-    return {
-      behavior: {
-        availability: [],
-        handling: {
-          ...(selection.fallback !== undefined && { fallback: selection.fallback }),
-          kind: "provider-tool",
-          provider: selection.provider,
-        },
-      },
-      description: WEB_SEARCH_TOOL_DESCRIPTION,
-      frameworkTool: true,
-      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-      label: { start: resolveWebSearchActivityLabel },
-      name,
-    };
+    return webSearchHarnessToolDefinition(name, selection);
   }
   const entry = authored as ToolDefinition<unknown, unknown>;
   const definition = entry as ToolDefinition<unknown, unknown> & Partial<InternalToolDefinition>;

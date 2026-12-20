@@ -1,12 +1,13 @@
+import { readBoundedBytes } from "#attachments/limited-read.js";
 import { extractTextFromHtml } from "#execution/web-fetch/html.js";
-import { isObject } from "#shared/guards.js";
+import { isObject, readNonEmptyString } from "#shared/guards.js";
 import { readEnv } from "#shared/node-runtime.js";
 import type { ToolContext } from "#tools/definition.js";
 
-export const DEFAULT_EXA_BASE_URL = "https://api.exa.ai";
-export const DEFAULT_EXA_LIVECRAWL_TIMEOUT_MS = 5_000;
-export const DEFAULT_EXA_MAX_AGE_HOURS = 1;
-export const DEFAULT_EXA_MAX_CHARACTERS = 50_000;
+const DEFAULT_EXA_BASE_URL = "https://api.exa.ai";
+const DEFAULT_EXA_LIVECRAWL_TIMEOUT_MS = 5_000;
+const DEFAULT_EXA_MAX_AGE_HOURS = 1;
+const DEFAULT_EXA_MAX_CHARACTERS = 50_000;
 const MAX_EXA_LIVECRAWL_TIMEOUT_MS = 90_000;
 const MAX_EXA_MAX_AGE_HOURS = 720;
 const MIN_EXA_MAX_AGE_HOURS = -1;
@@ -52,6 +53,8 @@ export interface WebFetchProviderPage {
   readonly content: string;
   readonly contentType?: string;
   readonly error?: string;
+  /** Original URL requested when the provider followed a redirect or reordered batch results. */
+  readonly requestedUrl?: string;
   readonly source?: "cached" | "crawled";
   readonly title?: string;
   readonly url: string;
@@ -91,10 +94,32 @@ export interface ResolvedExaProviderConfig {
   readonly promptMode: "summary" | "highlights";
 }
 
+function assertIntRange(value: number, min: number, max: number, field: string): number {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new TypeError(`Exa web_fetch ${field} must be an integer between ${min} and ${max}.`);
+  }
+  return value;
+}
+
+const EXA_OPTION_KEYS = new Set([
+  "apiKey",
+  "baseUrl",
+  "kind",
+  "livecrawlTimeoutMs",
+  "maxAgeHours",
+  "maxCharacters",
+  "promptMode",
+]);
+
 export function normalizeExaProviderOptions(
   options: WebFetchExaProviderOptions,
 ): ResolvedExaProviderConfig {
-  const baseUrl = options.baseUrl ?? DEFAULT_EXA_BASE_URL;
+  for (const key of Object.keys(options)) {
+    if (!EXA_OPTION_KEYS.has(key)) {
+      throw new TypeError(`Unknown Exa web_fetch option "${key}".`);
+    }
+  }
+  const baseUrl = (options.baseUrl ?? DEFAULT_EXA_BASE_URL).trim();
   let parsedBase: URL;
   try {
     parsedBase = new URL(baseUrl);
@@ -105,16 +130,12 @@ export function normalizeExaProviderOptions(
     throw new TypeError("Exa web_fetch baseUrl must use http:// or https://.");
   }
 
-  const livecrawlTimeoutMs = options.livecrawlTimeoutMs ?? DEFAULT_EXA_LIVECRAWL_TIMEOUT_MS;
-  if (
-    !Number.isInteger(livecrawlTimeoutMs) ||
-    livecrawlTimeoutMs < 1 ||
-    livecrawlTimeoutMs > MAX_EXA_LIVECRAWL_TIMEOUT_MS
-  ) {
-    throw new TypeError(
-      `Exa web_fetch livecrawlTimeoutMs must be an integer between 1 and ${MAX_EXA_LIVECRAWL_TIMEOUT_MS}.`,
-    );
-  }
+  const livecrawlTimeoutMs = assertIntRange(
+    options.livecrawlTimeoutMs ?? DEFAULT_EXA_LIVECRAWL_TIMEOUT_MS,
+    1,
+    MAX_EXA_LIVECRAWL_TIMEOUT_MS,
+    "livecrawlTimeoutMs",
+  );
 
   const maxAgeHours = options.maxAgeHours ?? DEFAULT_EXA_MAX_AGE_HOURS;
   if (
@@ -128,16 +149,12 @@ export function normalizeExaProviderOptions(
     );
   }
 
-  const maxCharacters = options.maxCharacters ?? DEFAULT_EXA_MAX_CHARACTERS;
-  if (
-    !Number.isInteger(maxCharacters) ||
-    maxCharacters < 1 ||
-    maxCharacters > MAX_EXA_MAX_CHARACTERS
-  ) {
-    throw new TypeError(
-      `Exa web_fetch maxCharacters must be an integer between 1 and ${MAX_EXA_MAX_CHARACTERS}.`,
-    );
-  }
+  const maxCharacters = assertIntRange(
+    options.maxCharacters ?? DEFAULT_EXA_MAX_CHARACTERS,
+    1,
+    MAX_EXA_MAX_CHARACTERS,
+    "maxCharacters",
+  );
 
   const promptMode = options.promptMode ?? "summary";
   if (promptMode !== "summary" && promptMode !== "highlights") {
@@ -174,13 +191,13 @@ export async function fetchWithExa(
   request: WebFetchProviderRequest,
   config: ResolvedExaProviderConfig,
 ): Promise<readonly WebFetchProviderPage[]> {
-  const apiKey = config.apiKey?.trim() || readEnv("EXA_API_KEY")?.trim();
-  if (!apiKey) {
+  const apiKey = readNonEmptyString(config.apiKey) ?? readNonEmptyString(readEnv("EXA_API_KEY"));
+  if (apiKey === undefined) {
     throw new Error("Exa web_fetch requires EXA_API_KEY or provider.apiKey.");
   }
 
-  const prompt = request.prompt?.trim();
-  const hasPrompt = prompt !== undefined && prompt.length > 0;
+  const prompt = readNonEmptyString(request.prompt);
+  const hasPrompt = prompt !== undefined;
   const livecrawlTimeout = Math.min(
     config.livecrawlTimeoutMs,
     Math.max(1, Math.floor(request.timeoutMs)),
@@ -212,10 +229,17 @@ export async function fetchWithExa(
       "x-api-key": apiKey,
     },
     method: "POST",
+    redirect: "error",
     signal: request.abortSignal,
   });
 
-  const rawText = await readBoundedResponseText(response, MAX_EXA_RESPONSE_BYTES);
+  const rawText = (
+    await readBoundedBytes(
+      response,
+      MAX_EXA_RESPONSE_BYTES,
+      (max) => new Error(`Exa web_fetch response too large (exceeds ${max} bytes).`),
+    )
+  ).toString("utf8");
   if (!response.ok) {
     if (response.status === 401 || response.status === 403) {
       throw new Error(
@@ -246,26 +270,39 @@ export async function fetchWithExa(
 
   const resultsByKey = new Map<string, ExaContentsResultItem>();
   for (const item of results) {
-    if (!isObject(item)) continue;
-    if (typeof item.id === "string") {
+    if (isObject(item) && typeof item.id === "string" && !resultsByKey.has(item.id)) {
       resultsByKey.set(item.id, item);
-      resultsByKey.set(normalizeLookupUrl(item.id), item);
     }
-    if (typeof item.url === "string") {
-      resultsByKey.set(item.url, item);
-      resultsByKey.set(normalizeLookupUrl(item.url), item);
-    }
+  }
+  for (const item of results) {
+    if (!isObject(item) || typeof item.id !== "string") continue;
+    const normalized = normalizeLookupUrl(item.id);
+    if (!resultsByKey.has(normalized)) resultsByKey.set(normalized, item);
+  }
+  for (const item of results) {
+    if (!isObject(item) || typeof item.url !== "string") continue;
+    if (!resultsByKey.has(item.url)) resultsByKey.set(item.url, item);
+    const normalized = normalizeLookupUrl(item.url);
+    if (!resultsByKey.has(normalized)) resultsByKey.set(normalized, item);
   }
 
   const statusesByKey = new Map<string, ExaContentsStatusItem>();
   for (const status of statuses) {
+    if (isObject(status) && typeof status.id === "string" && !statusesByKey.has(status.id)) {
+      statusesByKey.set(status.id, status);
+    }
+  }
+  for (const status of statuses) {
     if (!isObject(status) || typeof status.id !== "string") continue;
-    statusesByKey.set(status.id, status);
-    statusesByKey.set(normalizeLookupUrl(status.id), status);
+    const normalized = normalizeLookupUrl(status.id);
+    if (!statusesByKey.has(normalized)) statusesByKey.set(normalized, status);
   }
 
-  const defaultContentType =
-    request.format === "html"
+  const defaultContentType = hasPrompt
+    ? request.format === "text"
+      ? "text/plain"
+      : "text/markdown"
+    : request.format === "html"
       ? "text/html"
       : request.format === "text"
         ? "text/plain"
@@ -277,10 +314,8 @@ export async function fetchWithExa(
     const status = statusesByKey.get(url) ?? statusesByKey.get(normalized);
     const source =
       status?.source === "cached" || status?.source === "crawled" ? status.source : undefined;
-    const title =
-      typeof item?.title === "string" && item.title.trim().length > 0
-        ? item.title.trim()
-        : undefined;
+    const title = readNonEmptyString(item?.title);
+    const resolvedUrl = readNonEmptyString(item?.url) ?? url;
     const extracted = extractExaItemContent(item, hasPrompt, config.promptMode, request.format);
 
     if (status?.status === "error" || (item === undefined && extracted.length === 0)) {
@@ -291,7 +326,7 @@ export async function fetchWithExa(
         error: errorMessage,
         ...(source !== undefined && { source }),
         ...(title !== undefined && { title }),
-        url,
+        url: resolvedUrl,
       };
     }
 
@@ -300,7 +335,7 @@ export async function fetchWithExa(
       contentType: defaultContentType,
       ...(source !== undefined && { source }),
       ...(title !== undefined && { title }),
-      url,
+      url: resolvedUrl,
     };
   });
 }
@@ -312,21 +347,19 @@ function extractExaItemContent(
   format: "markdown" | "text" | "html",
 ): string {
   if (item === undefined) return "";
-  const summary = typeof item.summary === "string" ? item.summary : undefined;
-  const text = typeof item.text === "string" ? item.text : undefined;
+  const summary = readNonEmptyString(item.summary);
+  const text = readNonEmptyString(item.text);
   const highlights = Array.isArray(item.highlights)
-    ? item.highlights.filter((entry): entry is string => typeof entry === "string").join("\n\n")
+    ? readNonEmptyString(
+        item.highlights.filter((entry): entry is string => typeof entry === "string").join("\n\n"),
+      )
     : undefined;
 
-  let content: string;
-  if (hasPrompt) {
-    content =
-      promptMode === "highlights"
-        ? (nonEmpty(highlights) ?? nonEmpty(summary) ?? nonEmpty(text) ?? "")
-        : (nonEmpty(summary) ?? nonEmpty(highlights) ?? nonEmpty(text) ?? "");
-  } else {
-    content = nonEmpty(text) ?? nonEmpty(summary) ?? nonEmpty(highlights) ?? "";
-  }
+  const content = hasPrompt
+    ? promptMode === "highlights"
+      ? (highlights ?? summary ?? text ?? "")
+      : (summary ?? highlights ?? text ?? "")
+    : (text ?? summary ?? highlights ?? "");
 
   if (format === "text" && /^\s*<(?:!doctype\s+html|html)[\s>]/iu.test(content)) {
     return extractTextFromHtml(content);
@@ -334,15 +367,8 @@ function extractExaItemContent(
   return content;
 }
 
-function nonEmpty(value: string | undefined): string | undefined {
-  return value !== undefined && value.length > 0 ? value : undefined;
-}
-
 function formatExaStatusError(status: ExaContentsStatusItem | undefined): string {
-  const tag =
-    isObject(status?.error) && typeof status.error.tag === "string" && status.error.tag.length > 0
-      ? status.error.tag
-      : undefined;
+  const tag = isObject(status?.error) ? readNonEmptyString(status.error.tag) : undefined;
   const code =
     isObject(status?.error) && typeof status.error.httpStatusCode === "number"
       ? status.error.httpStatusCode
@@ -369,57 +395,14 @@ function normalizeLookupUrl(raw: string): string {
   }
 }
 
-async function readBoundedResponseText(response: Response, maxBytes: number): Promise<string> {
-  const declared = Number(response.headers.get("content-length") ?? "");
-  if (Number.isFinite(declared) && declared > maxBytes) {
-    throw new Error(`Exa web_fetch response too large (exceeds ${maxBytes} bytes).`);
-  }
-  if (response.body === null) {
-    const buffer = await response.arrayBuffer();
-    if (buffer.byteLength > maxBytes) {
-      throw new Error(`Exa web_fetch response too large (exceeds ${maxBytes} bytes).`);
-    }
-    return new TextDecoder().decode(buffer);
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error(`Exa web_fetch response too large (exceeds ${maxBytes} bytes).`);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(combined);
-}
-
 function extractSafeErrorDetail(rawText: string, apiKey: string): string {
   let detail = rawText.trim();
   if (detail.startsWith("{")) {
     try {
       const parsed: unknown = JSON.parse(detail);
       if (isObject(parsed)) {
-        const message =
-          typeof parsed.error === "string"
-            ? parsed.error
-            : typeof parsed.message === "string"
-              ? parsed.message
-              : undefined;
-        if (message !== undefined) detail = message.trim();
+        const message = readNonEmptyString(parsed.error) ?? readNonEmptyString(parsed.message);
+        if (message !== undefined) detail = message;
       }
     } catch {}
   }

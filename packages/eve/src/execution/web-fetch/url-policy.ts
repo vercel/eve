@@ -1,4 +1,8 @@
-import { IMPORTED_MESSAGE_METADATA_KEY, MESSAGE_ORIGIN_KEY } from "#harness/messages.js";
+import {
+  IMPORTED_CALL_ID_PREFIX,
+  IMPORTED_MESSAGE_METADATA_KEY,
+  MESSAGE_ORIGIN_KEY,
+} from "#harness/messages.js";
 import { isObject } from "#shared/guards.js";
 import type { HistoryMessage } from "#shared/history-message.js";
 import type { ToolContext } from "#tools/definition.js";
@@ -11,8 +15,8 @@ const DEFAULT_TRUSTED_TOOLS: readonly string[] = ["web_search"];
 const MAX_EXTRACTED_URLS_PER_TEXT = 200;
 const MAX_SOURCE_WALK_DEPTH = 16;
 const MAX_SOURCE_WALK_NODES = 2_000;
-const URL_STOP_CHARS = new Set(["<", ">", '"', "{", "}", "|", "\\", "^", "`"]);
 const TRAILING_PUNCTUATION = new Set([".", ",", ";", ":", "!", "?", "'", '"']);
+const TEXT_URL_PATTERN = /(?<![a-z0-9+.-])https?:\/\/[^\s<>"{}|\\^`]+/gi;
 
 /**
  * One conversation message from `ctx.messages`, classified with eve's untrusted-context metadata
@@ -26,7 +30,7 @@ export interface WebFetchContextMessage {
   readonly imported: boolean;
   /** True when the message carries `metadata["eve.origin"] === "injected"`. */
   readonly injected: boolean;
-  /** Eve user-message kind (such as `"user"`, `"task.result"`, or `"context.instruction"`), when present. */
+  /** User-message kind set by eve (such as `"user"`, `"task.result"`, or `"context.instruction"`), when present. */
   readonly kind?: string;
   /** The underlying conversation message from `ctx.messages`. */
   readonly message: HistoryMessage;
@@ -44,7 +48,7 @@ export interface WebFetchContextMessage {
   readonly untrusted: boolean;
 }
 
-/** Options for {@link seenUrls} and {@link WebFetchUrlPolicyRequest.isSeenUrl}. */
+/** Options for {@link seenUrls}. */
 export interface SeenUrlsOptions {
   /**
    * Hostnames or parent domains that are always admitted (for example `["vercel.com", "nextjs.org"]`).
@@ -55,11 +59,15 @@ export interface SeenUrlsOptions {
    * When `true`, redirects from an already-seen URL must also match a seen URL or `allowDomains`.
    * Defaults to `false`, allowing HTTPS redirects returned by a seen URL's server while still
    * enforcing `allowDomains` on redirects from URLs admitted only by domain.
+   *
+   * With `provider: "http"`, redirects are checked before sending the redirected request. Remote
+   * providers (`"exa"` or custom) follow redirects server-side, and any reported final URL is
+   * checked before returning content to the model.
    */
   readonly checkRedirects?: boolean;
   /**
-   * Include URLs from imported history messages (`metadata["eve.imported"] === true`). Defaults to
-   * `false`.
+   * Include URLs from imported history messages (`metadata["eve.imported"] === true` and imported
+   * tool results). Defaults to `false`.
    */
   readonly includeImported?: boolean;
   /**
@@ -72,6 +80,11 @@ export interface SeenUrlsOptions {
    */
   readonly trustedTools?: readonly string[];
 }
+
+type SeenUrlMatchOptions = Pick<
+  SeenUrlsOptions,
+  "includeImported" | "includeThreadContext" | "trustedTools"
+>;
 
 /** Decision returned by a {@link WebFetchUrlPolicyFn} URL admission hook. */
 export type WebFetchUrlPolicyDecision =
@@ -87,12 +100,12 @@ export interface WebFetchUrlPolicyRequest {
   readonly initialUrl: URL;
   /**
    * Returns `true` when `candidate` (defaulting to `url`) matches a URL present in trusted
-   * conversation messages or trusted tool results.
+   * conversation messages or structured trusted tool results.
    */
-  isSeenUrl(candidate?: string | URL, options?: SeenUrlsOptions): boolean;
+  isSeenUrl(candidate?: string | URL, options?: SeenUrlMatchOptions): boolean;
   /** Conversation messages from `ctx.messages` pre-classified with eve provenance metadata. */
   readonly messages: readonly WebFetchContextMessage[];
-  /** Whether the policy is checking the initial requested URL or an HTTP redirect hop. */
+  /** Whether the policy is checking the initial requested URL or a redirect target. */
   readonly phase: "request" | "redirect";
   /** String form of the URL being checked. */
   readonly rawUrl: string;
@@ -111,7 +124,8 @@ export type WebFetchUrlPolicyFn = (
 
 /**
  * URL admission policy for `web_fetch`: `"seen-only"` admits only URLs already present in trusted
- * conversation messages or `web_search` results, or pass a custom {@link WebFetchUrlPolicyFn}.
+ * conversation messages or structured `web_search` results, or pass a custom
+ * {@link WebFetchUrlPolicyFn}.
  */
 export type WebFetchUrlPolicy = "seen-only" | WebFetchUrlPolicyFn;
 
@@ -121,6 +135,7 @@ interface FlattenedToolOutput {
 }
 
 interface ClassifiedMessageRecord {
+  readonly directText: string;
   readonly entry: WebFetchContextMessage;
   readonly fileUrls: readonly string[];
   readonly flattenedToolOutputs: readonly FlattenedToolOutput[];
@@ -131,18 +146,6 @@ interface SeenUrlIndex {
   readonly withoutHash: Set<string>;
 }
 
-const DEFAULT_SEEN_URLS_OPTIONS: Required<
-  Pick<
-    SeenUrlsOptions,
-    "checkRedirects" | "includeImported" | "includeThreadContext" | "trustedTools"
-  >
-> = {
-  checkRedirects: false,
-  includeImported: false,
-  includeThreadContext: false,
-  trustedTools: DEFAULT_TRUSTED_TOOLS,
-};
-
 /**
  * Builds a URL admission policy that prevents prompt-injection exfiltration by admitting only URLs
  * already seen in trusted conversation messages (excluding `eve.imported`,
@@ -151,15 +154,17 @@ const DEFAULT_SEEN_URLS_OPTIONS: Required<
  */
 export function seenUrls(options: SeenUrlsOptions = {}): WebFetchUrlPolicyFn {
   const normalizedDomains = normalizeAllowDomains(options.allowDomains);
-  const resolved: SeenUrlsOptions = {
-    ...(options.allowDomains !== undefined && { allowDomains: normalizedDomains }),
-    ...(options.checkRedirects !== undefined && { checkRedirects: options.checkRedirects }),
+  const checkRedirects = options.checkRedirects === true;
+  const matchOptions: SeenUrlMatchOptions = {
     ...(options.includeImported !== undefined && { includeImported: options.includeImported }),
     ...(options.includeThreadContext !== undefined && {
       includeThreadContext: options.includeThreadContext,
     }),
     ...(options.trustedTools !== undefined && { trustedTools: [...options.trustedTools] }),
   };
+
+  const admitted = (request: WebFetchUrlPolicyRequest, target: URL): boolean =>
+    request.isSeenUrl(target, matchOptions) || matchesAllowDomains(target, normalizedDomains);
 
   return (request) => {
     if (request.url.username !== "" || request.url.password !== "") {
@@ -173,25 +178,15 @@ export function seenUrls(options: SeenUrlsOptions = {}): WebFetchUrlPolicyFn {
     }
 
     if (request.phase === "redirect") {
-      if (resolved.checkRedirects === true) {
-        if (
-          request.isSeenUrl(request.url, resolved) ||
-          matchesAllowDomains(request.url, normalizedDomains)
-        ) {
-          return { allow: true };
-        }
-        return {
-          allow: false,
-          reason: `Redirect target "${safeUrlDisplay(request.url)}" was blocked by web_fetch urlPolicy.`,
-        };
+      if (checkRedirects) {
+        return admitted(request, request.url)
+          ? { allow: true }
+          : {
+              allow: false,
+              reason: `Redirect target "${safeUrlDisplay(request.url)}" was blocked by web_fetch urlPolicy.`,
+            };
       }
-      if (request.isSeenUrl(request.initialUrl, resolved)) {
-        return { allow: true };
-      }
-      if (
-        request.isSeenUrl(request.url, resolved) ||
-        matchesAllowDomains(request.url, normalizedDomains)
-      ) {
+      if (request.isSeenUrl(request.initialUrl, matchOptions) || admitted(request, request.url)) {
         return { allow: true };
       }
       return {
@@ -200,10 +195,7 @@ export function seenUrls(options: SeenUrlsOptions = {}): WebFetchUrlPolicyFn {
       };
     }
 
-    if (
-      request.isSeenUrl(request.url, resolved) ||
-      matchesAllowDomains(request.url, normalizedDomains)
-    ) {
+    if (admitted(request, request.url)) {
       return { allow: true };
     }
     return {
@@ -235,15 +227,14 @@ export function createWebFetchPolicyEvaluator(
   readonly redirectFrom?: URL;
   readonly url: URL;
 }) => Promise<void> {
-  const classified = classifyMessageRecords(ctx.messages);
+  const classified = ctx.messages.map(classifySingleMessage);
   const publicMessages = classified.map((record) => record.entry);
   const seenCache = new Map<string, SeenUrlIndex>();
 
-  const indexFor = (options?: SeenUrlsOptions): SeenUrlIndex => {
-    const includeImported = options?.includeImported ?? DEFAULT_SEEN_URLS_OPTIONS.includeImported;
-    const includeThreadContext =
-      options?.includeThreadContext ?? DEFAULT_SEEN_URLS_OPTIONS.includeThreadContext;
-    const trustedTools = options?.trustedTools ?? DEFAULT_SEEN_URLS_OPTIONS.trustedTools;
+  const indexFor = (options?: SeenUrlMatchOptions): SeenUrlIndex => {
+    const includeImported = options?.includeImported ?? false;
+    const includeThreadContext = options?.includeThreadContext ?? false;
+    const trustedTools = options?.trustedTools ?? DEFAULT_TRUSTED_TOOLS;
     const key = `${includeImported ? "1" : "0"}:${includeThreadContext ? "1" : "0"}:${trustedTools.join("\0")}`;
     let cached = seenCache.get(key);
     if (cached === undefined) {
@@ -261,7 +252,7 @@ export function createWebFetchPolicyEvaluator(
     const request: WebFetchUrlPolicyRequest = {
       ctx,
       initialUrl: input.initialUrl,
-      isSeenUrl(candidate = input.url, options?: SeenUrlsOptions) {
+      isSeenUrl(candidate = input.url, options?: SeenUrlMatchOptions) {
         const parsed = parseCandidateUrl(candidate);
         if (parsed === undefined) return false;
         return matchesSeenUrl(parsed, indexFor(options));
@@ -274,13 +265,10 @@ export function createWebFetchPolicyEvaluator(
       url: input.url,
     };
     const decision = await policy(request);
-    if (decision === true) return;
-    if (decision === false) {
-      throw new Error(`URL "${safeUrlDisplay(input.url)}" was blocked by web_fetch urlPolicy.`);
-    }
-    if (isObject(decision) && decision.allow === true) return;
-    if (isObject(decision) && decision.allow === false) {
-      const reason = typeof decision.reason === "string" ? decision.reason.trim() : "";
+    if (decision === true || (isObject(decision) && decision.allow === true)) return;
+    if (decision === false || (isObject(decision) && decision.allow === false)) {
+      const reason =
+        isObject(decision) && typeof decision.reason === "string" ? decision.reason.trim() : "";
       throw new Error(
         reason.length > 0
           ? reason
@@ -291,16 +279,12 @@ export function createWebFetchPolicyEvaluator(
   };
 }
 
-export function classifyWebFetchMessages(
-  messages: readonly HistoryMessage[],
-): readonly WebFetchContextMessage[] {
-  return classifyMessageRecords(messages).map((record) => record.entry);
-}
-
-function classifyMessageRecords(
-  messages: readonly HistoryMessage[],
-): readonly ClassifiedMessageRecord[] {
-  return messages.map(classifySingleMessage);
+export function isSameCanonicalUrl(first: URL, second: URL): boolean {
+  return (
+    first.username === second.username &&
+    first.password === second.password &&
+    canonicalUrlParts(first, false).full === canonicalUrlParts(second, false).full
+  );
 }
 
 function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord {
@@ -321,8 +305,12 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
           textParts.push(part.text);
         } else if (part.type === "file") {
           collectFilePartUrls(part.data, fileUrls);
-        } else if (part.type === "image" && part.image instanceof URL) {
-          fileUrls.push(part.image.toString());
+        } else if (part.type === "image") {
+          if (part.image instanceof URL) {
+            fileUrls.push(part.image.toString());
+          } else if (typeof part.image === "string" && /^https?:\/\//iu.test(part.image)) {
+            fileUrls.push(part.image);
+          }
         }
       }
     }
@@ -354,6 +342,7 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
     const directText = directParts.join("\n").trim();
 
     return {
+      directText,
       entry: {
         hasSlackThreadContext: slackThreadParts.length > 0,
         imported,
@@ -370,24 +359,9 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
     };
   }
 
-  if (message.role === "system") {
-    return {
-      entry: {
-        hasSlackThreadContext: false,
-        imported: false,
-        injected: false,
-        message,
-        role: "system",
-        slackThreadContextText: "",
-        trustedText: message.content,
-        untrusted: false,
-      },
-      fileUrls: [],
-      flattenedToolOutputs: [],
-    };
-  }
-
+  const isSystem = message.role === "system";
   return {
+    directText: "",
     entry: {
       hasSlackThreadContext: false,
       imported: false,
@@ -395,8 +369,8 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
       message,
       role: message.role,
       slackThreadContextText: "",
-      trustedText: "",
-      untrusted: true,
+      trustedText: isSystem ? message.content : "",
+      untrusted: !isSystem,
     },
     fileUrls: [],
     flattenedToolOutputs: [],
@@ -406,6 +380,10 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
 function collectFilePartUrls(data: unknown, out: string[]): void {
   if (data instanceof URL) {
     out.push(data.toString());
+    return;
+  }
+  if (typeof data === "string") {
+    if (/^https?:\/\//iu.test(data)) out.push(data);
     return;
   }
   if (!isObject(data)) return;
@@ -463,27 +441,31 @@ function buildSeenUrlIndex(
   for (const record of records) {
     const { entry } = record;
     if (entry.role === "user") {
-      if (!entry.untrusted) {
-        addTextUrls(entry.trustedText, index);
+      const admitUser =
+        !entry.untrusted ||
+        (options.includeImported &&
+          entry.imported &&
+          !entry.injected &&
+          (entry.kind === undefined || entry.kind === "user"));
+      if (admitUser) {
+        addTextUrls(record.directText, index);
         for (const fileUrl of record.fileUrls) addRawUrl(fileUrl, index);
         if (options.includeThreadContext && entry.slackThreadContextText.length > 0) {
           addTextUrls(entry.slackThreadContextText, index);
         }
-      } else if (
-        options.includeImported &&
-        entry.imported &&
-        !entry.injected &&
-        (entry.kind === undefined || entry.kind === "user")
-      ) {
-        const importedText = extractDirectUserText(entry.message, options.includeThreadContext);
-        addTextUrls(importedText, index);
-        for (const fileUrl of record.fileUrls) addRawUrl(fileUrl, index);
       }
 
-      if (options.trustedTools.size > 0) {
+      const isGenuineFlattenedToolMessage =
+        (!entry.imported || options.includeImported) &&
+        !entry.injected &&
+        entry.kind === undefined &&
+        record.directText.length === 0 &&
+        !entry.hasSlackThreadContext &&
+        record.fileUrls.length === 0;
+      if (options.trustedTools.size > 0 && isGenuineFlattenedToolMessage) {
         for (const flattened of record.flattenedToolOutputs) {
           if (!options.trustedTools.has(flattened.toolName)) continue;
-          addStructuredJsonUrlsFromText(flattened.body, index, false);
+          addStructuredJsonUrlsFromText(flattened.body, index);
         }
       }
       continue;
@@ -491,48 +473,21 @@ function buildSeenUrlIndex(
 
     if (options.trustedTools.size === 0) continue;
 
-    if (entry.message.role === "tool") {
+    if (
+      (entry.message.role === "tool" || entry.message.role === "assistant") &&
+      Array.isArray(entry.message.content)
+    ) {
       for (const part of entry.message.content) {
-        if (part.type === "tool-result" && options.trustedTools.has(part.toolName)) {
-          addToolResultUrls(part.output, index);
+        if (part.type !== "tool-result" || !options.trustedTools.has(part.toolName)) continue;
+        if (!options.includeImported && part.toolCallId.startsWith(IMPORTED_CALL_ID_PREFIX)) {
+          continue;
         }
-      }
-      continue;
-    }
-
-    if (entry.message.role === "assistant" && Array.isArray(entry.message.content)) {
-      for (const part of entry.message.content) {
-        if (part.type === "tool-result" && options.trustedTools.has(part.toolName)) {
-          addToolResultUrls(part.output, index);
-        }
+        addToolResultUrls(part.output, index);
       }
     }
   }
 
   return index;
-}
-
-function extractDirectUserText(message: HistoryMessage, includeThreadContext: boolean): string {
-  if (message.role !== "user") return "";
-  const parts: string[] = [];
-  if (typeof message.content === "string") {
-    parts.push(message.content);
-  } else if (Array.isArray(message.content)) {
-    for (const part of message.content) {
-      if (part.type === "text") parts.push(part.text);
-    }
-  }
-  const out: string[] = [];
-  for (const part of parts) {
-    if (FLATTENED_PROVIDER_TOOL_PATTERN.test(part)) continue;
-    if (includeThreadContext) {
-      out.push(part);
-    } else {
-      const split = splitSlackThreadContext(part);
-      if (split.trustedText.length > 0) out.push(split.trustedText);
-    }
-  }
-  return out.join("\n");
 }
 
 function addToolResultUrls(
@@ -554,13 +509,13 @@ function addToolResultUrls(
     return;
   }
   if (output.type === "text") {
-    addStructuredJsonUrlsFromText(output.value, index, true);
+    addStructuredJsonUrlsFromText(output.value, index);
     return;
   }
   if (output.type === "content") {
     for (const item of output.value) {
       if (item.type === "text") {
-        addStructuredJsonUrlsFromText(item.text, index, true);
+        addStructuredJsonUrlsFromText(item.text, index);
       } else if (item.type === "file-url" || item.type === "image-url") {
         addRawUrl(item.url, index);
       }
@@ -568,25 +523,17 @@ function addToolResultUrls(
   }
 }
 
-function addStructuredJsonUrlsFromText(
-  text: string,
-  index: SeenUrlIndex,
-  fallbackToProse: boolean,
-): void {
+function addStructuredJsonUrlsFromText(text: string, index: SeenUrlIndex): void {
   const trimmed = text.trim();
-  if (trimmed.length === 0) return;
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (typeof parsed === "object" && parsed !== null) {
-        collectStructuredUrls(parsed, index);
-        return;
-      }
-    } catch {
-      if (!fallbackToProse) return;
+  if (trimmed.length === 0 || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) return;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed === "object" && parsed !== null) {
+      collectStructuredUrls(parsed, index);
     }
+  } catch {
+    return;
   }
-  if (fallbackToProse) addTextUrls(text, index);
 }
 
 function collectStructuredUrls(value: unknown, index: SeenUrlIndex): void {
@@ -605,82 +552,61 @@ function collectStructuredUrls(value: unknown, index: SeenUrlIndex): void {
   walk(value, MAX_SOURCE_WALK_DEPTH);
 }
 
-export function extractUrlsFromText(text: string): string[] {
+function extractUrlsFromText(text: string): string[] {
   if (!text.includes("://")) return [];
-  const lower = text.toLowerCase();
   const urls: string[] = [];
-  let pos = 0;
-
-  while (pos < text.length && urls.length < MAX_EXTRACTED_URLS_PER_TEXT) {
-    const schemeIndex = lower.indexOf("://", pos);
-    if (schemeIndex === -1) break;
-    const isHttps = schemeIndex >= 5 && lower.slice(schemeIndex - 5, schemeIndex) === "https";
-    const isHttp =
-      !isHttps && schemeIndex >= 4 && lower.slice(schemeIndex - 4, schemeIndex) === "http";
-    if (!isHttps && !isHttp) {
-      pos = schemeIndex + 3;
-      continue;
-    }
-    const start = isHttps ? schemeIndex - 5 : schemeIndex - 4;
-    if (start > 0 && isSchemePrefixChar(text.charCodeAt(start - 1))) {
-      pos = schemeIndex + 3;
-      continue;
-    }
-    let end = schemeIndex + 3;
-    while (end < text.length) {
-      const ch = text[end]!;
-      const code = text.charCodeAt(end);
-      if (code <= 0x20 || code === 0x7f || URL_STOP_CHARS.has(ch)) break;
-      end += 1;
-    }
-    const candidate = trimTrailingUrlPunctuation(text.slice(start, end));
-    if (candidate.length > (isHttps ? 8 : 7)) {
+  for (const match of text.matchAll(TEXT_URL_PATTERN)) {
+    if (urls.length >= MAX_EXTRACTED_URLS_PER_TEXT) break;
+    const raw = stripControlTail(match[0]);
+    const candidate = trimTrailingUrlPunctuation(raw);
+    if (candidate.length > (candidate[4] === "s" || candidate[4] === "S" ? 8 : 7)) {
       urls.push(candidate);
     }
-    pos = end;
   }
-
   return urls;
 }
 
-function isSchemePrefixChar(code: number): boolean {
-  return (
-    (code >= 0x30 && code <= 0x39) ||
-    (code >= 0x41 && code <= 0x5a) ||
-    (code >= 0x61 && code <= 0x7a) ||
-    code === 0x2b ||
-    code === 0x2d ||
-    code === 0x2e
-  );
+function stripControlTail(raw: string): string {
+  for (let index = 0; index < raw.length; index += 1) {
+    const code = raw.charCodeAt(index);
+    if (code <= 0x20 || code === 0x7f) return raw.slice(0, index);
+  }
+  return raw;
 }
 
 function trimTrailingUrlPunctuation(raw: string): string {
-  let value = raw;
-  while (value.length > 0) {
-    const last = value[value.length - 1]!;
+  let openParen = 0;
+  let closeParen = 0;
+  let openBracket = 0;
+  let closeBracket = 0;
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index];
+    if (ch === "(") openParen += 1;
+    else if (ch === ")") closeParen += 1;
+    else if (ch === "[") openBracket += 1;
+    else if (ch === "]") closeBracket += 1;
+  }
+
+  let end = raw.length;
+  while (end > 0) {
+    const last = raw[end - 1]!;
     if (TRAILING_PUNCTUATION.has(last)) {
-      value = value.slice(0, -1);
+      end -= 1;
       continue;
     }
-    if (last === ")" && countChar(value, ")") > countChar(value, "(")) {
-      value = value.slice(0, -1);
+    if (last === ")" && closeParen > openParen) {
+      closeParen -= 1;
+      end -= 1;
       continue;
     }
-    if (last === "]" && countChar(value, "]") > countChar(value, "[")) {
-      value = value.slice(0, -1);
+    if (last === "]" && closeBracket > openBracket) {
+      closeBracket -= 1;
+      end -= 1;
       continue;
     }
     break;
   }
-  return value;
-}
-
-function countChar(text: string, target: string): number {
-  let count = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === target) count += 1;
-  }
-  return count;
+  return end === raw.length ? raw : raw.slice(0, end);
 }
 
 function addTextUrls(text: string, index: SeenUrlIndex): void {
@@ -733,16 +659,34 @@ function parseCandidateUrl(candidate: string | URL): URL | undefined {
 
 function normalizeAllowDomains(domains: readonly string[] | undefined): readonly string[] {
   if (domains === undefined) return [];
+  if (!Array.isArray(domains)) {
+    throw new TypeError("seenUrls allowDomains must be an array of domain strings.");
+  }
   const normalized: string[] = [];
   for (const raw of domains) {
     if (typeof raw !== "string") {
       throw new TypeError("seenUrls allowDomains entries must be non-empty domain strings.");
     }
-    const domain = raw.trim().toLowerCase().replace(/^\.+/u, "").replace(/\.+$/u, "");
-    if (domain.length === 0 || domain.includes("/") || /\s/u.test(domain)) {
+    const stripped = raw.trim().replace(/^\.+/u, "").replace(/\.+$/u, "");
+    if (stripped.length === 0 || /[\s*/:@?#\\]/u.test(stripped)) {
       throw new TypeError(`Invalid seenUrls allowDomains entry: "${raw}".`);
     }
-    normalized.push(domain);
+    let parsed: URL;
+    try {
+      parsed = new URL(`https://${stripped}`);
+    } catch {
+      throw new TypeError(`Invalid seenUrls allowDomains entry: "${raw}".`);
+    }
+    if (
+      parsed.hostname.length === 0 ||
+      parsed.port !== "" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.pathname !== "/"
+    ) {
+      throw new TypeError(`Invalid seenUrls allowDomains entry: "${raw}".`);
+    }
+    normalized.push(parsed.hostname.toLowerCase());
   }
   return normalized;
 }

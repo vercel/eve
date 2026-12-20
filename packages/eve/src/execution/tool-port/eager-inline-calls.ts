@@ -237,6 +237,7 @@ export function createEagerInlineCalls(input: {
       };
 
       const entryAbort = new AbortController();
+      const messagesSnapshot = [...input.messages];
       entryAborts.set(callId, entryAbort);
       const entryGateSignal = AbortSignal.any([gateSignal, entryAbort.signal]);
       const isEntryAborted = () => isGateClosed(callId) || entryGateSignal.aborted;
@@ -273,7 +274,7 @@ export function createEagerInlineCalls(input: {
             beforeToolStart: input.beforeToolStart,
             ctx: input.ctx,
             definition,
-            messages: input.messages,
+            messages: messagesSnapshot,
             modelCallId: input.modelCallId(),
             onStarted: () => {
               state.started = true;

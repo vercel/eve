@@ -38,10 +38,12 @@ import {
   type InstructionsInput,
 } from "#shared/harness-definition.js";
 import {
+  assertWebSearchToolName,
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
   validateWebSearchSelection,
   WEB_SEARCH_TOOL_DESCRIPTION,
+  type WebSearchSelection,
   type WebSearchToolDefinition,
 } from "#shared/web-search.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
@@ -420,6 +422,30 @@ export function sectionsOf(
   });
 }
 
+export function webSearchHarnessToolDefinition(
+  name: string,
+  selection: WebSearchSelection,
+  options?: { readonly version?: string },
+): HarnessToolDefinition {
+  assertWebSearchToolName(name);
+  return {
+    behavior: {
+      availability: [],
+      handling: {
+        ...(selection.fallback !== undefined && { fallback: selection.fallback }),
+        kind: "provider-tool",
+        provider: selection.provider,
+      },
+    },
+    description: WEB_SEARCH_TOOL_DESCRIPTION,
+    frameworkTool: true,
+    inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+    label: { start: resolveWebSearchActivityLabel },
+    name,
+    ...(options?.version !== undefined && { version: options.version }),
+  };
+}
+
 export function coreToolDefinition(
   name: string,
   def:
@@ -430,20 +456,7 @@ export function coreToolDefinition(
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(def)) {
     const selection = validateWebSearchSelection(def, `Harness tool "${name}":`);
-    return {
-      behavior: {
-        availability: [],
-        handling: {
-          ...(selection.fallback !== undefined && { fallback: selection.fallback }),
-          kind: "provider-tool",
-          provider: selection.provider,
-        },
-      },
-      description: WEB_SEARCH_TOOL_DESCRIPTION,
-      frameworkTool: true,
-      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-      label: { start: resolveWebSearchActivityLabel },
-      name,
+    return webSearchHarnessToolDefinition(name, selection, {
       version: declarationVersionFor({
         description: WEB_SEARCH_TOOL_DESCRIPTION,
         inputSchema: {
@@ -452,7 +465,7 @@ export function coreToolDefinition(
         },
         name,
       }),
-    };
+    });
   }
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
   const outputSchema = toOutputSchema(def.outputSchema);

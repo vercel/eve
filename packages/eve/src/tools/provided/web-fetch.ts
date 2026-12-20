@@ -1,10 +1,7 @@
 import {
-  executeWebFetchBatchTool,
   executeWebFetchTool,
   normalizeWebFetchProvider,
-  resolveConfiguredUrlPolicy,
   type WebFetchBatchInput,
-  type WebFetchInput,
 } from "#execution/web-fetch/execute.js";
 import type {
   WebFetchCustomProvider,
@@ -15,6 +12,7 @@ import type {
   WebFetchProviderRequest,
 } from "#execution/web-fetch/exa.js";
 import {
+  resolveWebFetchUrlPolicy,
   seenUrls,
   type SeenUrlsOptions,
   type WebFetchContextMessage,
@@ -23,6 +21,7 @@ import {
   type WebFetchUrlPolicyFn,
   type WebFetchUrlPolicyRequest,
 } from "#execution/web-fetch/url-policy.js";
+import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { toolOutput } from "#tools/model-output-builders.js";
@@ -113,8 +112,8 @@ export interface WebFetchHttpToolOptions {
   /** Fetch backend. Omit or pass `"http"` for eve's built-in SSRF-checked HTTP GET fetcher. */
   readonly provider?: "http";
   /**
-   * Optional URL admission guard evaluated before fetching a URL (and before following HTTP
-   * redirects). Pass `"seen-only"`, {@link seenUrls}, or a custom {@link WebFetchUrlPolicyFn}.
+   * Optional URL admission guard evaluated before fetching a URL and before following HTTP
+   * redirects. Pass `"seen-only"`, {@link seenUrls}, or a custom {@link WebFetchUrlPolicyFn}.
    */
   readonly urlPolicy?: WebFetchUrlPolicy;
 }
@@ -136,26 +135,39 @@ export interface WebFetchToolOptions {
    */
   readonly provider?: WebFetchProviderOption;
   /**
-   * Optional URL admission guard evaluated before fetching any URL (and before following HTTP
-   * redirects). Pass `"seen-only"`, {@link seenUrls}, or a custom {@link WebFetchUrlPolicyFn}.
+   * Optional URL admission guard evaluated before fetching each URL. With `provider: "http"`,
+   * redirects are checked before following; with remote providers (`"exa"` or custom), any
+   * reported final URL is checked before returning content to the model. Pass `"seen-only"`,
+   * {@link seenUrls}, or a custom {@link WebFetchUrlPolicyFn}.
    */
   readonly urlPolicy?: WebFetchUrlPolicy;
 }
+
+const WEB_FETCH_COMMON_INPUT_PROPERTIES = {
+  format: {
+    type: "string",
+    enum: ["markdown", "text", "html"],
+    description:
+      'The format to return the content in (text, markdown, or html). HTML responses are automatically converted to the requested format. Defaults to "markdown".',
+  },
+  timeout: {
+    type: "number",
+    description: "Optional timeout in seconds, greater than 0. Defaults to 30, max 120.",
+  },
+} as const;
+
+const WEB_FETCH_BASE_OUTPUT_PROPERTIES = {
+  content: { type: "string" },
+  contentType: { type: "string" },
+  truncated: { type: "boolean" },
+  url: { type: "string" },
+} as const;
 
 export const WEB_FETCH_INPUT_SCHEMA = defineJsonSchema<WebFetchToolInput>(
   {
     type: "object",
     properties: {
-      format: {
-        type: "string",
-        enum: ["markdown", "text", "html"],
-        description:
-          'The format to return the content in (text, markdown, or html). HTML responses are automatically converted to the requested format. Defaults to "markdown".',
-      },
-      timeout: {
-        type: "number",
-        description: "Optional timeout in seconds, greater than 0. Defaults to 30, max 120.",
-      },
+      ...WEB_FETCH_COMMON_INPUT_PROPERTIES,
       url: {
         type: "string",
         description: "The fully-formed URL to fetch content from. Must start with https://.",
@@ -172,12 +184,7 @@ export const WEB_FETCH_INPUT_SCHEMA = defineJsonSchema<WebFetchToolInput>(
 
 export const WEB_FETCH_OUTPUT_SCHEMA = defineJsonSchema<WebFetchToolOutput>({
   type: "object",
-  properties: {
-    content: { type: "string" },
-    contentType: { type: "string" },
-    truncated: { type: "boolean" },
-    url: { type: "string" },
-  },
+  properties: WEB_FETCH_BASE_OUTPUT_PROPERTIES,
   required: ["content", "contentType", "truncated", "url"],
   additionalProperties: false,
 });
@@ -185,13 +192,10 @@ export const WEB_FETCH_OUTPUT_SCHEMA = defineJsonSchema<WebFetchToolOutput>({
 const WEB_FETCH_PAGE_SCHEMA: JsonObject = {
   type: "object",
   properties: {
-    content: { type: "string" },
-    contentType: { type: "string" },
+    ...WEB_FETCH_BASE_OUTPUT_PROPERTIES,
     error: { type: "string" },
     source: { type: "string", enum: ["cached", "crawled"] },
     title: { type: "string" },
-    truncated: { type: "boolean" },
-    url: { type: "string" },
   },
   required: ["content", "contentType", "truncated", "url"],
   additionalProperties: false,
@@ -216,6 +220,8 @@ const WEB_FETCH_BATCH_OUTPUT_SCHEMA = defineJsonSchema<WebFetchBatchToolOutput>(
 
 const DEFAULT_HTTP_DESCRIPTION =
   "Fetch an `https://` URL and return its content as markdown, text, or html (max 5 MB response, capped at 50 KB / 2000 lines).";
+
+const WEB_FETCH_OPTION_KEYS = new Set(["maxUrls", "provider", "urlPolicy"]);
 
 /**
  * Creates a configured `web_fetch` tool with an optional URL admission / seen-URL exfiltration
@@ -245,64 +251,46 @@ export function createWebFetch(
   | ToolDefinition<WebFetchToolInput, WebFetchToolOutput>
   | ToolDefinition<WebFetchBatchToolInput, WebFetchBatchToolOutput> {
   if (typeof options !== "object" || options === null || Array.isArray(options)) {
-    throw new TypeError("createWebFetch options must be an object.");
+    throw new TypeError("createWebFetch() options must be an object.");
   }
-  const unknownKeys = Object.keys(options).filter(
-    (key) => key !== "maxUrls" && key !== "provider" && key !== "urlPolicy",
-  );
-  if (unknownKeys.length > 0) {
-    throw new TypeError(`createWebFetch options do not support ${unknownKeys.join(", ")}.`);
+  for (const key of Object.keys(options)) {
+    if (!WEB_FETCH_OPTION_KEYS.has(key)) {
+      throw new TypeError(`Unknown createWebFetch() option "${key}".`);
+    }
   }
 
   const provider = normalizeWebFetchProvider(options.provider);
-  const urlPolicy = resolveConfiguredUrlPolicy(options.urlPolicy);
-  const defaultMaxUrls = provider.kind === "http" ? 1 : DEFAULT_PROVIDER_MAX_URLS;
-  const maxUrls = options.maxUrls ?? defaultMaxUrls;
+  const urlPolicy = resolveWebFetchUrlPolicy(options.urlPolicy);
+  const maxUrls = options.maxUrls ?? (provider.kind === "http" ? 1 : DEFAULT_PROVIDER_MAX_URLS);
   if (!Number.isInteger(maxUrls) || maxUrls < 1 || maxUrls > MAX_BATCH_URLS) {
-    throw new TypeError(
-      `createWebFetch maxUrls must be an integer between 1 and ${MAX_BATCH_URLS}.`,
-    );
+    throw new TypeError(`web_fetch maxUrls must be an integer between 1 and ${MAX_BATCH_URLS}.`);
   }
 
-  if (provider.kind === "http" && maxUrls === 1) {
-    return frameworkTool(
-      defineTool({
-        description: DEFAULT_HTTP_DESCRIPTION,
-        async execute(input, ctx) {
-          return await executeWebFetchTool(input as WebFetchInput, {
-            abortSignal: ctx.abortSignal,
-            ctx,
-            provider,
-            ...(urlPolicy !== undefined && { urlPolicy }),
-          });
-        },
-        inputSchema: WEB_FETCH_INPUT_SCHEMA,
-        label: { start: (input) => toolLabel("Fetch", input.url) },
-        outputSchema: WEB_FETCH_OUTPUT_SCHEMA,
-        toModelOutput: webFetchModelOutput,
-      }),
-    );
-  }
-
-  const supportsPrompt = provider.kind !== "http";
-  const inputSchema = buildBatchInputSchema(maxUrls, supportsPrompt);
-  const description = buildConfiguredDescription(provider.kind, maxUrls);
+  const singleHttp = provider.kind === "http" && maxUrls === 1;
+  const inputSchema = singleHttp
+    ? WEB_FETCH_INPUT_SCHEMA
+    : buildBatchInputSchema(maxUrls, provider.kind !== "http");
+  const outputSchema = singleHttp ? WEB_FETCH_OUTPUT_SCHEMA : WEB_FETCH_BATCH_OUTPUT_SCHEMA;
 
   return frameworkTool(
     defineTool({
-      description,
+      description: singleHttp
+        ? DEFAULT_HTTP_DESCRIPTION
+        : buildConfiguredDescription(provider.kind, maxUrls),
       async execute(input, ctx) {
-        return await executeWebFetchBatchTool(input as WebFetchBatchInput, {
+        return await executeWebFetchTool(input as WebFetchBatchInput, {
           abortSignal: ctx.abortSignal,
           ctx,
           provider,
           ...(urlPolicy !== undefined && { urlPolicy }),
         });
       },
-      inputSchema,
-      label: { start: resolveBatchFetchLabel },
-      outputSchema: WEB_FETCH_BATCH_OUTPUT_SCHEMA,
-      toModelOutput: webFetchBatchModelOutput,
+      inputSchema: inputSchema as typeof WEB_FETCH_INPUT_SCHEMA &
+        ReturnType<typeof buildBatchInputSchema>,
+      label: { start: resolveFetchLabel },
+      outputSchema: outputSchema as typeof WEB_FETCH_OUTPUT_SCHEMA &
+        typeof WEB_FETCH_BATCH_OUTPUT_SCHEMA,
+      toModelOutput: (output) => formatWebFetchModelOutput(output, !singleHttp),
     }),
   );
 }
@@ -316,20 +304,13 @@ export const webFetch: ToolDefinition<WebFetchToolInput, WebFetchToolOutput> =
 
 function buildBatchInputSchema(maxUrls: number, supportsPrompt: boolean) {
   const properties: Record<string, JsonObject> = {
-    format: {
-      type: "string",
-      enum: ["markdown", "text", "html"],
-      description:
-        'The format to return the content in (text, markdown, or html). Defaults to "markdown".',
-    },
-    timeout: {
-      type: "number",
-      description: "Optional timeout in seconds, greater than 0. Defaults to 30, max 120.",
-    },
+    ...WEB_FETCH_COMMON_INPUT_PROPERTIES,
     url: {
       type: "string",
       description:
-        "A single fully-formed https:// URL to fetch. Provide either url or urls, not both.",
+        maxUrls > 1
+          ? "A single fully-formed https:// URL to fetch. Provide either url or urls, not both."
+          : "The fully-formed URL to fetch content from. Must start with https://.",
     },
   };
   if (maxUrls > 1) {
@@ -351,6 +332,7 @@ function buildBatchInputSchema(maxUrls: number, supportsPrompt: boolean) {
     {
       type: "object",
       properties,
+      ...(maxUrls === 1 && { required: ["url"] }),
       additionalProperties: false,
     },
     (input) => {
@@ -387,7 +369,7 @@ function buildConfiguredDescription(kind: "http" | "exa" | "custom", maxUrls: nu
   return `Fetch one or more \`https://\` URLs (up to ${maxUrls}) and return their content as markdown, text, or html (max 5 MB per response, capped at 50 KB / 2000 lines per URL).`;
 }
 
-function resolveBatchFetchLabel(input: Readonly<WebFetchBatchToolInput>): string {
+function resolveFetchLabel(input: Readonly<WebFetchBatchToolInput>): string {
   if (typeof input.url === "string" && input.url.trim() !== "") {
     return toolLabel("Fetch", input.url);
   }
@@ -399,78 +381,61 @@ function resolveBatchFetchLabel(input: Readonly<WebFetchBatchToolInput>): string
 }
 
 const WEB_FETCH_OUTPUT_KEYS = new Set(["content", "contentType", "truncated", "url"]);
-const WEB_FETCH_PAGE_KEYS = new Set([
-  "content",
-  "contentType",
-  "error",
-  "source",
-  "title",
-  "truncated",
-  "url",
-]);
+const WEB_FETCH_PAGE_KEYS = new Set([...WEB_FETCH_OUTPUT_KEYS, "error", "source", "title"]);
 
-function webFetchModelOutput(output: unknown): ToolModelOutput {
+function formatWebFetchModelOutput(output: unknown, allowBatch: boolean): ToolModelOutput {
   if (typeof output === "string") return toolOutput.text(output);
-  if (isWebFetchResult(output)) {
-    return toolOutput.text(output.truncated ? `${output.content}\n[truncated]` : output.content);
+  if (isWebFetchPage(output, allowBatch)) {
+    return toolOutput.text(formatPageBody(output));
   }
-  return toolOutput.json(output);
-}
-
-function webFetchBatchModelOutput(output: unknown): ToolModelOutput {
-  if (typeof output === "string") return toolOutput.text(output);
-  if (isWebFetchPageResult(output)) {
-    return toolOutput.text(output.truncated ? `${output.content}\n[truncated]` : output.content);
-  }
-  if (isWebFetchBatchResult(output)) {
+  if (allowBatch && isWebFetchBatchResult(output)) {
     const sections = output.results.map((page) => {
       const heading = page.title ? `## ${page.url} — ${page.title}` : `## ${page.url}`;
-      const body = page.truncated ? `${page.content}\n[truncated]` : page.content;
-      return `${heading}\n\n${body}`;
+      return `${heading}\n\n${formatPageBody(page)}`;
     });
     return toolOutput.text(sections.join("\n\n---\n\n"));
   }
   return toolOutput.json(output);
 }
 
-function isWebFetchResult(output: unknown): output is WebFetchToolOutput {
-  if (typeof output !== "object" || output === null) return false;
-  const value = output as Record<string, unknown>;
-  return (
-    Object.keys(value).every((key) => WEB_FETCH_OUTPUT_KEYS.has(key)) &&
-    typeof value.content === "string" &&
-    typeof value.contentType === "string" &&
-    typeof value.truncated === "boolean" &&
-    typeof value.url === "string"
-  );
+function formatPageBody(page: WebFetchPageResult): string {
+  const base =
+    page.error !== undefined && page.error.length > 0 && !page.content.includes(page.error)
+      ? page.content.length > 0
+        ? `Error: ${page.error}\n${page.content}`
+        : `Error: ${page.error}`
+      : page.content;
+  return page.truncated ? `${base}\n[truncated]` : base;
 }
 
-function isWebFetchPageResult(output: unknown): output is WebFetchPageResult {
-  if (typeof output !== "object" || output === null) return false;
-  const value = output as Record<string, unknown>;
+function isWebFetchPage(
+  output: unknown,
+  allowProviderFields: boolean,
+): output is WebFetchPageResult {
+  if (!isObject(output)) return false;
+  const allowedKeys = allowProviderFields ? WEB_FETCH_PAGE_KEYS : WEB_FETCH_OUTPUT_KEYS;
   return (
-    Object.keys(value).every((key) => WEB_FETCH_PAGE_KEYS.has(key)) &&
-    typeof value.content === "string" &&
-    typeof value.contentType === "string" &&
-    typeof value.truncated === "boolean" &&
-    typeof value.url === "string" &&
-    (value.error === undefined || typeof value.error === "string") &&
-    (value.title === undefined || typeof value.title === "string") &&
-    (value.source === undefined || value.source === "cached" || value.source === "crawled")
+    Object.keys(output).every((key) => allowedKeys.has(key)) &&
+    typeof output.content === "string" &&
+    typeof output.contentType === "string" &&
+    typeof output.truncated === "boolean" &&
+    typeof output.url === "string" &&
+    (output.error === undefined || typeof output.error === "string") &&
+    (output.title === undefined || typeof output.title === "string") &&
+    (output.source === undefined || output.source === "cached" || output.source === "crawled")
   );
 }
 
 function isWebFetchBatchResult(
   output: unknown,
 ): output is { readonly results: readonly WebFetchPageResult[] } {
-  if (typeof output !== "object" || output === null) return false;
-  const value = output as Record<string, unknown>;
-  const keys = Object.keys(value);
+  if (!isObject(output)) return false;
+  const keys = Object.keys(output);
   return (
     keys.length === 1 &&
     keys[0] === "results" &&
-    Array.isArray(value.results) &&
-    value.results.every(isWebFetchPageResult)
+    Array.isArray(output.results) &&
+    output.results.every((entry) => isWebFetchPage(entry, true))
   );
 }
 

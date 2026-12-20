@@ -12,7 +12,11 @@ import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
-import { isWebSearchToolDefinition, validateWebSearchSelection } from "#shared/web-search.js";
+import {
+  assertWebSearchToolName,
+  isWebSearchToolDefinition,
+  validateWebSearchSelection,
+} from "#shared/web-search.js";
 import {
   normalizeInstructionsInput,
   type InstructionBlock,
@@ -716,6 +720,7 @@ function check(
     for (const [name, tool] of Object.entries(definition.tools)) {
       if (tool === undefined) continue;
       if (isWebSearchToolDefinition(tool)) {
+        assertWebSearchToolName(name);
         validateWebSearchSelection(tool, `Harness layer "tools.${name}":`);
         continue;
       }

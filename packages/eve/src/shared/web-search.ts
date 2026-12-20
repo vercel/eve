@@ -1,3 +1,5 @@
+import { isObject } from "#shared/guards.js";
+
 /** Web search providers that AI Gateway runs for any Gateway model. */
 export const WEB_SEARCH_FALLBACK_PROVIDERS = ["exa", "parallel", "browserbase", "tako"] as const;
 
@@ -44,56 +46,57 @@ export const WEB_SEARCH_TOOL_DESCRIPTION =
   "Search the web for real-time information. Use this to find up-to-date information about current events, recent developments, or topics that may have changed since the knowledge cutoff.";
 
 export function isWebSearchToolDefinition(value: unknown): value is WebSearchToolDefinition {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    (value as { kind?: unknown }).kind === WEB_SEARCH_TOOL_KIND
-  );
+  return isObject(value) && value.kind === WEB_SEARCH_TOOL_KIND;
+}
+
+export function assertWebSearchToolName(name: string): void {
+  if (name !== WEB_SEARCH_TOOL_NAME) {
+    throw new Error(
+      `The webSearch() definition must be exported as "${WEB_SEARCH_TOOL_NAME}", got "${name}".`,
+    );
+  }
+}
+
+function readOneOf<const T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  field: string,
+  message: string,
+): T {
+  if (typeof value !== "string") {
+    throw new Error(`${message} Expected a string, got ${typeof value}.`);
+  }
+  if (!(allowed as readonly string[]).includes(value)) {
+    throw new Error(`${message} Expected "${field}" to be one of: ${allowed.join(", ")}.`);
+  }
+  return value as T;
 }
 
 export function validateWebSearchSelection(value: unknown, message: string): WebSearchSelection {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new Error(`${message} Expected a webSearch() definition object.`);
+  if (!isObject(value)) {
+    throw new Error(`${message} Expected an object.`);
   }
-  const record = value as Record<string, unknown>;
-  if (record.deferred !== undefined) {
+  if (value.deferred !== undefined) {
     throw new Error(
       `${message} Provider tools can't be deferred: the provider has to see their definition. Remove "deferred".`,
     );
   }
-  const unknownKeys = Object.keys(record).filter(
-    (key) => key !== "fallback" && key !== "kind" && key !== "provider",
-  );
-  if (unknownKeys.length > 0) {
-    throw new Error(`${message} Unknown field(s): ${unknownKeys.join(", ")}.`);
+  for (const key of Object.keys(value)) {
+    if (key !== "fallback" && key !== "kind" && key !== "provider") {
+      throw new Error(`${message} Unknown key "${key}".`);
+    }
   }
-  const provider = record.provider;
-  if (
-    typeof provider !== "string" ||
-    !(WEB_SEARCH_PROVIDERS as readonly string[]).includes(provider)
-  ) {
-    throw new Error(
-      `${message} Expected "provider" to be one of ${WEB_SEARCH_PROVIDERS.map((entry) => JSON.stringify(entry)).join(", ")}.`,
-    );
-  }
-  if (record.fallback === undefined) {
-    return { provider: provider as WebSearchProvider };
+  const provider = readOneOf(value.provider, WEB_SEARCH_PROVIDERS, "provider", message);
+  if (value.fallback === undefined) {
+    return { provider };
   }
   if (provider !== "native") {
     throw new Error(
       `${message} "fallback" applies only to provider "native"; provider "${provider}" serves every AI Gateway model.`,
     );
   }
-  const fallback = record.fallback;
-  if (
-    typeof fallback !== "string" ||
-    !(WEB_SEARCH_FALLBACK_PROVIDERS as readonly string[]).includes(fallback)
-  ) {
-    throw new Error(
-      `${message} Expected "fallback" to be one of ${WEB_SEARCH_FALLBACK_PROVIDERS.map((entry) => JSON.stringify(entry)).join(", ")}.`,
-    );
-  }
-  return { fallback: fallback as WebSearchFallbackProvider, provider: "native" };
+  const fallback = readOneOf(value.fallback, WEB_SEARCH_FALLBACK_PROVIDERS, "fallback", message);
+  return { fallback, provider: "native" };
 }
 
 export function resolveWebSearchActivityLabel(input: unknown): string {

@@ -1,93 +1,126 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  DEFAULT_EXA_LIVECRAWL_TIMEOUT_MS,
-  DEFAULT_EXA_MAX_AGE_HOURS,
-  DEFAULT_EXA_MAX_CHARACTERS,
   fetchWithExa,
   normalizeExaProviderOptions,
+  type WebFetchExaProviderOptions,
+  type WebFetchProviderRequest,
 } from "#execution/web-fetch/exa.js";
+import { normalizeWebFetchProvider } from "#execution/web-fetch/execute.js";
 
-describe("normalizeExaProviderOptions", () => {
-  it("applies 5s livecrawl with cache-fallback defaults", () => {
-    expect(normalizeExaProviderOptions({ kind: "exa" })).toEqual({
-      baseUrl: "https://api.exa.ai",
-      livecrawlTimeoutMs: DEFAULT_EXA_LIVECRAWL_TIMEOUT_MS,
-      maxAgeHours: DEFAULT_EXA_MAX_AGE_HOURS,
-      maxCharacters: DEFAULT_EXA_MAX_CHARACTERS,
+function runExa(
+  requestOverrides: Partial<WebFetchProviderRequest> = {},
+  optionOverrides: Partial<Omit<WebFetchExaProviderOptions, "kind">> = {},
+) {
+  return fetchWithExa(
+    {
+      abortSignal: new AbortController().signal,
+      format: "markdown",
+      timeoutMs: 30_000,
+      urls: ["https://docs.example.com/a"],
+      ...requestOverrides,
+    },
+    normalizeExaProviderOptions({ apiKey: "exa-test-key", kind: "exa", ...optionOverrides }),
+  );
+}
+
+describe("normalizeExaProviderOptions & normalizeWebFetchProvider", () => {
+  it("normalizes http, exa, trimmed baseUrl, custom providers, and rejects invalid options", () => {
+    expect(normalizeWebFetchProvider(undefined)).toEqual({ kind: "http" });
+    expect(normalizeWebFetchProvider("http")).toEqual({ kind: "http" });
+    expect(
+      normalizeExaProviderOptions({ baseUrl: "  https://exa.internal/v1/  ", kind: "exa" }),
+    ).toEqual({
+      baseUrl: "https://exa.internal/v1",
+      livecrawlTimeoutMs: 5_000,
+      maxAgeHours: 1,
+      maxCharacters: 50_000,
       promptMode: "summary",
     });
-  });
 
-  it.each([
-    [{ kind: "exa" as const, livecrawlTimeoutMs: 0 }, "livecrawlTimeoutMs"],
-    [{ kind: "exa" as const, livecrawlTimeoutMs: 90_001 }, "livecrawlTimeoutMs"],
-    [{ kind: "exa" as const, maxAgeHours: -2 }, "maxAgeHours"],
-    [{ kind: "exa" as const, maxAgeHours: 721 }, "maxAgeHours"],
-    [{ kind: "exa" as const, maxCharacters: 0 }, "maxCharacters"],
-    [{ kind: "exa" as const, baseUrl: "ftp://api.exa.ai" }, "baseUrl"],
-    [{ kind: "exa" as const, promptMode: "invalid" as never }, "promptMode"],
-  ])("rejects invalid option %j", (options, expected) => {
-    expect(() => normalizeExaProviderOptions(options)).toThrow(expected);
+    const custom = { fetch: vi.fn(async () => []), kind: "custom" as const };
+    expect(normalizeWebFetchProvider(custom)).toEqual({ adapter: custom, kind: "custom" });
+
+    expect(() => normalizeExaProviderOptions({ kind: "exa", livecrawlTimeoutMs: 0 })).toThrow(
+      "livecrawlTimeoutMs",
+    );
+    expect(() => normalizeExaProviderOptions({ kind: "exa", maxAgeHours: -2 })).toThrow(
+      "maxAgeHours",
+    );
+    expect(() => normalizeExaProviderOptions({ kind: "exa", maxCharacters: 0 })).toThrow(
+      "maxCharacters",
+    );
+    expect(() => normalizeExaProviderOptions({ baseUrl: "ftp://api.exa.ai", kind: "exa" })).toThrow(
+      "http:// or https://",
+    );
+    expect(() => normalizeWebFetchProvider({ kind: "unknown" } as never)).toThrow(
+      "web_fetch provider",
+    );
+    expect(() =>
+      normalizeExaProviderOptions({ kind: "exa", liveCrawlTimeoutMs: 2_000 } as never),
+    ).toThrow("Unknown Exa web_fetch option");
   });
 });
 
 describe("fetchWithExa", () => {
-  const originalExaKey = process.env.EXA_API_KEY;
-  let fetchMock: ReturnType<typeof vi.fn>;
+  const originalKey = process.env.EXA_API_KEY;
 
   beforeEach(() => {
-    fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
     delete process.env.EXA_API_KEY;
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    if (originalExaKey === undefined) delete process.env.EXA_API_KEY;
-    else process.env.EXA_API_KEY = originalExaKey;
+    if (originalKey === undefined) delete process.env.EXA_API_KEY;
+    else process.env.EXA_API_KEY = originalKey;
   });
 
-  it("throws an actionable error when neither provider.apiKey nor EXA_API_KEY is set", async () => {
+  it("throws an actionable error when EXA_API_KEY and provider.apiKey are missing", async () => {
     await expect(
       fetchWithExa(
         {
           abortSignal: new AbortController().signal,
           format: "markdown",
           timeoutMs: 30_000,
-          urls: ["https://example.com"],
+          urls: ["https://docs.example.com/a"],
         },
         normalizeExaProviderOptions({ kind: "exa" }),
       ),
     ).rejects.toThrow("EXA_API_KEY");
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("sends batched URLs with 5s livecrawl and cache fallback and maps per-URL statuses", async () => {
-    process.env.EXA_API_KEY = "exa-env-key";
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          requestId: "req_1",
-          results: [
-            {
-              id: "https://example.com/a/",
-              text: "# Page A\nRendered by JS",
-              title: "Page A",
-              url: "https://example.com/a/",
-            },
-          ],
-          statuses: [
-            { id: "https://example.com/a/", source: "crawled", status: "success" },
-            {
-              error: { httpStatusCode: 404, tag: "CRAWL_NOT_FOUND" },
-              id: "https://example.com/missing",
-              status: "error",
-            },
-          ],
-        }),
-        { headers: { "Content-Type": "application/json" }, status: 200 },
-      ),
+  it("sends livecrawl + cache-fallback defaults with redirect: error, batches URLs, preserves resolved final URLs, and maps per-URL statuses", async () => {
+    process.env.EXA_API_KEY = "exa-secret-key";
+    let capturedUrl: string | undefined;
+    let capturedInit: RequestInit | undefined;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (url, init) => {
+        capturedUrl = String(url);
+        capturedInit = init;
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: "https://docs.example.com/a",
+                text: "# Page A\n\nRendered content",
+                title: "Page A",
+                url: "https://docs.example.com/a-final",
+              },
+            ],
+            statuses: [
+              { id: "https://docs.example.com/a", source: "crawled", status: "success" },
+              {
+                error: { httpStatusCode: 404, tag: "CRAWL_NOT_FOUND" },
+                id: "https://docs.example.com/missing",
+                status: "error",
+              },
+            ],
+          }),
+          { headers: { "content-type": "application/json" }, status: 200 },
+        );
+      }),
     );
 
     const pages = await fetchWithExa(
@@ -95,176 +128,154 @@ describe("fetchWithExa", () => {
         abortSignal: new AbortController().signal,
         format: "markdown",
         timeoutMs: 30_000,
-        urls: ["https://example.com/a", "https://example.com/missing"],
+        urls: ["https://docs.example.com/a", "https://docs.example.com/missing"],
       },
       normalizeExaProviderOptions({ kind: "exa" }),
     );
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [endpoint, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(endpoint).toBe("https://api.exa.ai/contents");
-    expect(init.method).toBe("POST");
-    expect(init.headers).toEqual({
-      "Content-Type": "application/json",
-      "x-api-key": "exa-env-key",
-    });
-    expect(JSON.parse(String(init.body))).toEqual({
+    expect(capturedUrl).toBe("https://api.exa.ai/contents");
+    expect(capturedInit?.method).toBe("POST");
+    expect(capturedInit?.redirect).toBe("error");
+    expect((capturedInit!.headers as Record<string, string>)["x-api-key"]).toBe("exa-secret-key");
+    expect(JSON.parse(String(capturedInit?.body))).toEqual({
       livecrawlTimeout: 5_000,
       maxAgeHours: 1,
       text: { maxCharacters: 50_000 },
-      urls: ["https://example.com/a", "https://example.com/missing"],
+      urls: ["https://docs.example.com/a", "https://docs.example.com/missing"],
     });
 
     expect(pages).toEqual([
       {
-        content: "# Page A\nRendered by JS",
+        content: "# Page A\n\nRendered content",
         contentType: "text/markdown",
         source: "crawled",
         title: "Page A",
-        url: "https://example.com/a",
+        url: "https://docs.example.com/a-final",
       },
       {
         content: "Request failed (CRAWL_NOT_FOUND, HTTP 404)",
         contentType: "text/plain",
         error: "Request failed (CRAWL_NOT_FOUND, HTTP 404)",
-        url: "https://example.com/missing",
+        url: "https://docs.example.com/missing",
       },
     ]);
   });
 
-  it("sends prompt-focused summary or highlights queries and supports fallback freshness + html format", async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          results: [
-            {
-              id: "https://nextjs.org/docs",
-              summary: "cacheLife configures cache profiles.",
-              title: "Caching",
-              url: "https://nextjs.org/docs",
-            },
-          ],
-          statuses: [{ id: "https://nextjs.org/docs", source: "cached", status: "success" }],
-        }),
-        { status: 200 },
+  it("keeps item.id precedence over redirected item.url in batch collisions", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        async () =>
+          new Response(
+            JSON.stringify({
+              results: [
+                {
+                  id: "https://docs.example.com/a",
+                  text: "Redirected from A",
+                  url: "https://docs.example.com/b",
+                },
+                {
+                  id: "https://docs.example.com/b",
+                  text: "Original B",
+                  url: "https://docs.example.com/b",
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
       ),
     );
 
-    const summaryPages = await fetchWithExa(
-      {
-        abortSignal: new AbortController().signal,
-        format: "markdown",
-        prompt: "How does cacheLife work?",
-        timeoutMs: 2_500,
-        urls: ["https://nextjs.org/docs"],
-      },
-      normalizeExaProviderOptions({
-        apiKey: "explicit-key",
-        kind: "exa",
-        maxAgeHours: "fallback",
-      }),
-    );
-
-    const summaryBody = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body));
-    expect(summaryBody).toEqual({
-      livecrawlTimeout: 2_500,
-      summary: { query: "How does cacheLife work?" },
-      urls: ["https://nextjs.org/docs"],
-    });
-    expect("maxAgeHours" in summaryBody).toBe(false);
-    expect(summaryPages[0]).toMatchObject({
-      content: "cacheLife configures cache profiles.",
-      source: "cached",
-      title: "Caching",
+    const pages = await runExa({
+      urls: ["https://docs.example.com/a", "https://docs.example.com/b"],
     });
 
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          results: [
-            {
-              highlights: ["Snippet 1", "Snippet 2"],
-              id: "https://nextjs.org/docs",
-              url: "https://nextjs.org/docs",
-            },
-          ],
-          statuses: [{ id: "https://nextjs.org/docs", source: "crawled", status: "success" }],
-        }),
-        { status: 200 },
-      ),
-    );
-
-    const highlightPages = await fetchWithExa(
-      {
-        abortSignal: new AbortController().signal,
-        format: "markdown",
-        prompt: "Key highlights",
-        timeoutMs: 10_000,
-        urls: ["https://nextjs.org/docs"],
-      },
-      normalizeExaProviderOptions({
-        apiKey: "explicit-key",
-        kind: "exa",
-        maxCharacters: 8_000,
-        promptMode: "highlights",
-      }),
-    );
-
-    const highlightBody = JSON.parse(String((fetchMock.mock.calls[1]![1] as RequestInit).body));
-    expect(highlightBody.highlights).toEqual({ maxCharacters: 8_000, query: "Key highlights" });
-    expect(highlightPages[0]!.content).toBe("Snippet 1\n\nSnippet 2");
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          results: [{ id: "https://example.com", text: "<h1>Hi</h1>", url: "https://example.com" }],
-        }),
-        { status: 200 },
-      ),
-    );
-
-    await fetchWithExa(
-      {
-        abortSignal: new AbortController().signal,
-        format: "html",
-        timeoutMs: 10_000,
-        urls: ["https://example.com"],
-      },
-      normalizeExaProviderOptions({ apiKey: "explicit-key", kind: "exa" }),
-    );
-    const htmlBody = JSON.parse(String((fetchMock.mock.calls[2]![1] as RequestInit).body));
-    expect(htmlBody.text).toEqual({ includeHtmlTags: true, maxCharacters: 50_000 });
+    expect(pages[0]).toMatchObject({
+      content: "Redirected from A",
+      url: "https://docs.example.com/b",
+    });
+    expect(pages[1]).toMatchObject({
+      content: "Original B",
+      url: "https://docs.example.com/b",
+    });
   });
 
-  it("reports auth errors clearly and redacts API keys from upstream failure payloads", async () => {
-    fetchMock.mockResolvedValueOnce(new Response("Unauthorized", { status: 401 }));
-    await expect(
-      fetchWithExa(
-        {
-          abortSignal: new AbortController().signal,
-          format: "markdown",
-          timeoutMs: 10_000,
-          urls: ["https://example.com"],
-        },
-        normalizeExaProviderOptions({ apiKey: "secret-exa-token", kind: "exa" }),
-      ),
-    ).rejects.toThrow("Exa web_fetch authentication failed (HTTP 401)");
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: "Rate limited for secret-exa-token" }), { status: 429 }),
+  it("sends summary or highlights when prompt is provided and clamps livecrawlTimeout to timeoutMs", async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                highlights: ["Chunk 1", "Chunk 2"],
+                id: "https://docs.example.com/a",
+                summary: "Concise answer",
+                url: "https://docs.example.com/a",
+              },
+            ],
+            statuses: [{ id: "https://docs.example.com/a", source: "cached", status: "success" }],
+          }),
+          { status: 200 },
+        );
+      }),
     );
-    const failure = await fetchWithExa(
-      {
-        abortSignal: new AbortController().signal,
-        format: "markdown",
-        timeoutMs: 10_000,
-        urls: ["https://example.com"],
-      },
-      normalizeExaProviderOptions({ apiKey: "secret-exa-token", kind: "exa" }),
-    ).catch((error: unknown) => error);
 
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toContain("HTTP 429");
-    expect((failure as Error).message).not.toContain("secret-exa-token");
+    const summaryPages = await runExa(
+      { prompt: "What changed?", timeoutMs: 2_000 },
+      { maxAgeHours: "fallback", promptMode: "summary" },
+    );
+    expect(bodies[0]).toEqual({
+      livecrawlTimeout: 2_000,
+      summary: { query: "What changed?" },
+      urls: ["https://docs.example.com/a"],
+    });
+    expect(summaryPages[0]).toMatchObject({ content: "Concise answer", source: "cached" });
+
+    const highlightPages = await runExa(
+      { prompt: "Pricing?" },
+      { maxCharacters: 12_000, promptMode: "highlights" },
+    );
+    expect(bodies[1]).toEqual({
+      highlights: { maxCharacters: 12_000, query: "Pricing?" },
+      livecrawlTimeout: 5_000,
+      maxAgeHours: 1,
+      urls: ["https://docs.example.com/a"],
+    });
+    expect(highlightPages[0]?.content).toBe("Chunk 1\n\nChunk 2");
+  });
+
+  it("redacts API keys in upstream HTTP errors and rejects oversized responses", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        async () =>
+          new Response(JSON.stringify({ error: "Upstream failed for key exa-super-secret" }), {
+            status: 500,
+          }),
+      ),
+    );
+
+    const err = await runExa({}, { apiKey: "exa-super-secret" }).catch((e: unknown) =>
+      e instanceof Error ? e.message : String(e),
+    );
+    expect(err).toContain("HTTP 500");
+    expect(err).toContain("[REDACTED]");
+    expect(err).not.toContain("exa-super-secret");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(
+        async () =>
+          new Response("", {
+            headers: { "content-length": String(20 * 1024 * 1024) },
+            status: 200,
+          }),
+      ),
+    );
+
+    await expect(runExa()).rejects.toThrow("response too large");
   });
 });

@@ -73,7 +73,11 @@ export function dynamicTool(
   resolved: DynamicToolResult,
   name: string
 ): ToolDefinition {
-  if (!resolved || "inputSchema" in resolved) {
+  if (
+    !resolved ||
+    "inputSchema" in resolved ||
+    ("kind" in resolved && resolved.kind === "eve:web-search-tool")
+  ) {
     throw new Error(`Expected a dynamic tool map containing ${name}.`);
   }
   const entry = resolved[name];

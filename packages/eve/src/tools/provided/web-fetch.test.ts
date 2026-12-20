@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { toolOutputContext } from "#testing/tool-output-context.js";
+import { serializeInputSchema } from "#tools/schema.js";
 import {
   createWebFetch,
   seenUrls,
@@ -147,6 +148,54 @@ describe("createWebFetch", () => {
       value:
         "## https://example.com/a — Alpha\n\n# A\n\n---\n\n## https://example.com/b\n\nBody B\n[truncated]",
     });
+
+    expect(
+      await exaFetch.toModelOutput?.(
+        {
+          content: "",
+          contentType: "text/plain",
+          error: "Backend quota exhausted",
+          truncated: false,
+          url: "https://example.com/fail",
+        },
+        toolOutputContext("web_fetch", "call_err_single"),
+      ),
+    ).toEqual({
+      type: "text",
+      value: "Error: Backend quota exhausted",
+    });
+
+    expect(
+      await exaFetch.toModelOutput?.(
+        {
+          results: [
+            {
+              content: "",
+              contentType: "text/plain",
+              error: "Backend quota exhausted",
+              truncated: false,
+              url: "https://example.com/fail",
+            },
+          ],
+        },
+        toolOutputContext("web_fetch", "call_err_batch"),
+      ),
+    ).toEqual({
+      type: "text",
+      value: "## https://example.com/fail\n\nError: Backend quota exhausted",
+    });
+
+    const singleExa = createWebFetch({ maxUrls: 1, provider: "exa" });
+    const singleSchema = serializeInputSchema(singleExa.inputSchema) as {
+      readonly properties: {
+        readonly url: { readonly description: string };
+        readonly urls?: unknown;
+      };
+      readonly required?: readonly string[];
+    };
+    expect(singleSchema.required).toEqual(["url"]);
+    expect(singleSchema.properties.urls).toBeUndefined();
+    expect(singleSchema.properties.url.description).not.toContain("urls");
 
     const wrapped = { extra: true, results: [] };
     expect(

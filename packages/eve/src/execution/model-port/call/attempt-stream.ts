@@ -41,6 +41,7 @@ import {
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import type { HarnessModelSnapshot } from "#shared/harness-definition.js";
+import type { JsonValue } from "#shared/json.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
 import type { streamModelAttempt } from "./attempt-helpers.js";
@@ -89,6 +90,18 @@ export async function executeAttemptStream(
       onAcceptedOutput();
       await store.publish(publication, published);
     };
+    const stepToolMessages: ModelMessage[] = [...messages];
+    const seenProviderResultIds = new Set<string>();
+    const appendProviderToolResult = (
+      part: Extract<
+        Extract<ModelMessage, { role: "tool" }>["content"][number],
+        { type: "tool-result" }
+      >,
+    ): void => {
+      if (seenProviderResultIds.has(part.toolCallId)) return;
+      seenProviderResultIds.add(part.toolCallId);
+      stepToolMessages.push({ content: [part], role: "tool" });
+    };
     const eager =
       runtime.config.eagerToolExecution === true && hasNativeAsyncContext
         ? createEagerInlineCalls({
@@ -97,7 +110,7 @@ export async function executeAttemptStream(
             beforeExecute: () => generation.protectToolExecution(),
             beforeToolStart,
             ctx: runtime.ctx,
-            messages,
+            messages: stepToolMessages,
             modelCallId,
             ...(hasScheduleHook && {
               scheduleCall: (call) =>
@@ -129,6 +142,17 @@ export async function executeAttemptStream(
             (runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) >
               0,
           interruptSignal: generation.signal,
+          onProviderToolResult: (result) => {
+            appendProviderToolResult({
+              output:
+                typeof result.output === "string"
+                  ? { type: "text", value: result.output }
+                  : { type: "json", value: (result.output ?? null) as JsonValue },
+              toolCallId: result.toolCallId,
+              toolName: result.toolName,
+              type: "tool-result",
+            });
+          },
           ...(eager && { onToolCall: (c, p) => eager.observe(c, p) }),
           sessionCall: (callId) => store.view().projection.view.calls[callId],
           tools: catalog,
@@ -140,6 +164,19 @@ export async function executeAttemptStream(
         ...(await Promise.all([streamResult.finalStep, streamResult.responseMessages])),
         catalog.resolve,
       );
+      for (const message of responseMessages) {
+        if (
+          (message.role !== "assistant" && message.role !== "tool") ||
+          !Array.isArray(message.content)
+        ) {
+          continue;
+        }
+        for (const part of message.content) {
+          if (part.type === "tool-result") {
+            appendProviderToolResult(part);
+          }
+        }
+      }
       assertUsableResponse(stepResult, responseMessages, {
         allowEmptyStop: !runtime.hasDelegatedCaller,
         hasInlineResults: trailingInlineToolResultParts.length > 0,
@@ -197,7 +234,7 @@ export async function executeAttemptStream(
           event: { sequence, stepIndex, turnId },
           excludedCallIds,
           ...(excludedTools && { excludedTools: [...excludedTools] }),
-          messages,
+          messages: stepToolMessages,
           modelCallId: stepResult.callId,
           publish: store.publish,
           ...(schedule && { schedule }),

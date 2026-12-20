@@ -673,6 +673,7 @@ export async function runModelStep(
       effectiveProfile,
       disablePromptCaching,
       requestHeaders,
+      toolMessages,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -724,7 +725,7 @@ export async function runModelStep(
       generation,
       approvalMemory,
       attemptCatalog,
-      callMessages,
+      toolMessages,
       excludedTools,
       attemptInstrumentation?.telemetry,
       () => modelCallId,

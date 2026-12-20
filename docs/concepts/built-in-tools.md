@@ -220,7 +220,7 @@ export default createWebFetch({
 });
 ```
 
-`urlPolicy: "seen-only"` (or `seenUrls()`) blocks model-invented URLs before any request runs. It admits URLs from direct user messages and `web_search` results, while excluding imported history (`eve.imported`), `<slack_thread_context>`, framework messages, and untrusted tool output by default. Pass a custom function to inspect classified `messages`, `isSeenUrl()`, `phase` (`"request"` or `"redirect"`), and `ctx`.
+`urlPolicy: "seen-only"` (or `seenUrls()`) blocks model-invented URLs before any request runs. It admits URLs from direct user messages and structured `web_search` `.url` results, excluding `eve.imported`, `<slack_thread_context>`, framework messages, and untrusted tool output by default. Redirects are blocked pre-request on `"http"` and checked against the reported final URL before returning content on remote providers. Pass a custom function to inspect `messages`, `isSeenUrl()`, `phase`, and `ctx.channel`.
 
 `provider: "exa"` calls Exa Contents (`EXA_API_KEY`) for JS-rendered pages, 5-second live crawl with cache fallback, multi-URL batching (`urls`, up to 10 by default), and `prompt`-focused summaries. Pass `{ kind: "exa", ... }` to tune freshness or `{ kind: "custom", fetch }` for another backend. Wrap `webFetch` with `defineTool({ ...webFetch })` to customize its description or approval.
 
@@ -328,7 +328,7 @@ import { defineDynamic } from "eve/tools";
 import { webSearch } from "eve/tools/web_search";
 
 export default defineDynamic((ctx) =>
-  ctx.channel.kind === "slack" ? webSearch({ provider: "exa" }) : null,
+  ctx.channel.kind === "channel:slack" ? webSearch({ provider: "exa" }) : null,
 );
 ```
 
