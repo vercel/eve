@@ -610,8 +610,8 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       const turnId = event.scope?.turnId ?? ctx.session?.turn?.id ?? "";
       const paused =
         channel.state.agentSessionStatus?.status === "suspended" ||
-        channel.state.threadStatus?.atMs === 0 ||
-        channel.state.threadStatus?.paused === true;
+        channel.state.threadStatus?.paused === true ||
+        (channel.state.threadStatus?.atMs === 0 && channel.state.threadStatus.text.length > 0);
       if (!paused || waiting(sessionTables(ctx.view), turnId)?.on === "interaction") {
         return;
       }

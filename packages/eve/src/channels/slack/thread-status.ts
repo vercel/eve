@@ -58,6 +58,7 @@ interface PendingStatus {
 interface StatusQueue {
   closed: boolean;
   inFlight: Promise<void> | undefined;
+  keepaliveSession: "processing" | null | undefined;
   keepaliveTimer: ReturnType<typeof setTimeout> | undefined;
   lastActivityAtMs: number | undefined;
   pending: PendingStatus | undefined;
@@ -71,6 +72,7 @@ function statusQueueFor(state: SlackChannelState): StatusQueue {
     queue = {
       closed: false,
       inFlight: undefined,
+      keepaliveSession: undefined,
       keepaliveTimer: undefined,
       lastActivityAtMs: undefined,
       pending: undefined,
@@ -83,7 +85,7 @@ function statusQueueFor(state: SlackChannelState): StatusQueue {
 export function threadDefaultText(channel: SlackEventContext): string | null {
   const current = channel.state.threadStatus;
   if (current == null) return null;
-  return current.defaultText ?? current.text;
+  return current.defaultText ?? (current.text.length > 0 ? current.text : null);
 }
 
 function isOpenSession(status: string | undefined): status is "processing" | "suspended" {
@@ -170,7 +172,12 @@ function armStatusKeepalive(channel: SlackEventContext): void {
     if (queue.closed || queue.inFlight !== undefined) return;
     const active = channel.state.threadStatus;
     if (active == null || active.atMs <= 0 || active.text.length === 0) return;
-    const session = channel.state.agentSessionStatus?.status === "processing" ? "processing" : null;
+    const session =
+      queue.keepaliveSession !== undefined
+        ? queue.keepaliveSession
+        : channel.state.agentSessionStatus?.status === "processing"
+          ? "processing"
+          : null;
     startPump(channel, queue, {
       next: () => ({
         defaultText: active.defaultText ?? active.text,
@@ -514,8 +521,19 @@ async function writeResolvedStatus(
   },
 ): Promise<void> {
   const now = Date.now();
+  const queue = statusQueueFor(channel.state);
+  queue.keepaliveSession = resolved.session === "processing" ? "processing" : null;
+  const rawText = options?.defaultText ?? undefined;
   const plan = planStatusWrite(channel, resolved, now, options?.force === true);
-  if (!plan.needsTyping && !plan.clearsTyping && plan.sessionTransition === null) return;
+  if (!plan.needsTyping && !plan.clearsTyping && plan.sessionTransition === null) {
+    if (!isCodeChannel(channel) && rawText !== undefined && rawText !== null) {
+      const current = channel.state.threadStatus;
+      channel.state.threadStatus = current
+        ? { ...current, defaultText: rawText }
+        : { atMs: 0, defaultText: rawText, text: "" };
+    }
+    return;
+  }
 
   const tasks: Promise<void>[] = [];
   if (plan.sessionTransition !== null) {
@@ -523,8 +541,7 @@ async function writeResolvedStatus(
   }
   if (plan.needsTyping && plan.status !== null) {
     const status = plan.status;
-    const rawText = options?.defaultText ?? undefined;
-    statusQueueFor(channel.state).lastActivityAtMs = now;
+    queue.lastActivityAtMs = now;
     stopStatusKeepalive(channel.state);
     tasks.push(
       channel.thread.startTyping(status).then(() => {
@@ -538,9 +555,13 @@ async function writeResolvedStatus(
     );
   } else if (plan.clearsTyping) {
     stopStatusKeepalive(channel.state);
+    const preserved = rawText ?? channel.state.threadStatus?.defaultText;
     tasks.push(
       channel.thread.startTyping().then(() => {
-        channel.state.threadStatus = null;
+        channel.state.threadStatus =
+          preserved !== undefined && preserved !== null
+            ? { atMs: 0, defaultText: preserved, text: "" }
+            : null;
       }),
     );
   }
@@ -574,7 +595,7 @@ export async function restoreStatus(
     return;
   }
   const current = channel.state.threadStatus;
-  if (current) {
+  if (current && current.text.length > 0) {
     await writeStatus(channel, current.text, { defaultText: current.defaultText, force: true });
   }
 }
@@ -586,7 +607,10 @@ export async function hideStatus(
   await statusWritesSettled(channel, { dropPending: true });
   stopStatusKeepalive(channel.state);
   const queue = statusQueues.get(channel.state);
-  if (queue !== undefined) queue.lastActivityAtMs = undefined;
+  if (queue !== undefined) {
+    queue.lastActivityAtMs = undefined;
+    queue.keepaliveSession = resolved?.session === "processing" ? "processing" : null;
+  }
   const current = channel.state.threadStatus;
   const preservedDefault = threadDefaultText(channel);
   const pausedText = resolved === undefined ? null : normalizedTypingText(resolved.text);
@@ -630,7 +654,10 @@ export async function clearStatus(
   await statusWritesSettled(channel, { dropPending: true });
   stopStatusKeepalive(channel.state);
   const queue = statusQueues.get(channel.state);
-  if (queue !== undefined) queue.lastActivityAtMs = undefined;
+  if (queue !== undefined) {
+    queue.lastActivityAtMs = undefined;
+    queue.keepaliveSession = undefined;
+  }
   channel.state.threadStatus = null;
   const session = channel.state.agentSessionStatus;
   channel.state.agentSessionStatus = null;

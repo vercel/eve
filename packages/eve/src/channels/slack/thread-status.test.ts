@@ -1282,6 +1282,92 @@ describe("Slack renderer status hook", () => {
     expect(typingStatuses().at(-1)).toBe("plan:Read file");
   });
 
+  it("retries failed processing on keepalive and stops refreshing when a hook suppresses session", async () => {
+    vi.useFakeTimers();
+    let failFirstProcessing = true;
+    const retryHarness = createChannelHarness([], {
+      respond(method, body) {
+        if (
+          method === "agents.sessions.setStatus" &&
+          body.status === "processing" &&
+          failFirstProcessing
+        ) {
+          failFirstProcessing = false;
+          return Response.json({ error: "ratelimited", ok: false });
+        }
+        return undefined;
+      },
+    });
+    await startTurn(retryHarness.commit, "r1");
+    expect(retryHarness.sessionStatuses()).toEqual(["processing"]);
+    expect(retryHarness.channel.state.agentSessionStatus?.status).toBe("failed");
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    await retryHarness.drain();
+    expect(retryHarness.sessionStatuses()).toEqual(["processing", "processing"]);
+    expect(retryHarness.channel.state.agentSessionStatus?.status).toBe("processing");
+    stopStatusKeepalive(retryHarness.channel.state, { close: true });
+
+    let suppressSession = false;
+    const suppressed = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const base = next(ctx);
+          return suppressSession ? { ...base, session: null } : base;
+        },
+      }),
+    ]);
+    await startTurn(suppressed.commit, "r1");
+    expect(suppressed.sessionStatuses()).toEqual(["processing"]);
+    suppressSession = true;
+    await suppressed.commit(callReq("c1", "read_file", { runId: "r1" }));
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await suppressed.drain();
+    expect(suppressed.sessionStatuses()).toEqual(["processing"]);
+    stopStatusKeepalive(suppressed.channel.state, { close: true });
+  });
+
+  it("retains raw defaultText while typing is suppressed so nested plan refresh restores the tool label", async () => {
+    const { commit, sessionStatuses, typingStatuses } = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const base = next(ctx);
+          if (ctx.phase !== "working") return base;
+          return hasPlan(ctx.view, ctx.turnId) ? base : { session: null, text: null };
+        },
+      }),
+    ]);
+
+    await startTurn(commit, "r1");
+    await commit(callReq("c1", "read_file", { runId: "r1" }));
+    expect(typingStatuses()).toEqual([]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await commit(callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput }));
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(typingStatuses()).toEqual(["Read file"]);
+
+    const cleared = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const base = next(ctx);
+          if (ctx.phase !== "working") return base;
+          if (hasPlan(ctx.view, ctx.turnId)) return base;
+          return selectCalls(ctx.view, { name: "read_file", turnId: ctx.turnId }).length > 0
+            ? { session: null, text: null }
+            : { ...base, session: null };
+        },
+      }),
+    ]);
+    await startTurn(cleared.commit, "r1");
+    await cleared.commit(callReq("c1", "read_file", { runId: "r1" }));
+    expect(cleared.typingStatuses()).toEqual(["Thinking...", ""]);
+    await cleared.commit(
+      callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput }),
+    );
+    expect(cleared.typingStatuses()).toEqual(["Thinking...", "", "Read file"]);
+  });
+
   it("preserves code-channel session updates and suppresses them when returned null", async () => {
     const seen: Array<{ readonly codeChannel: boolean; readonly text: string | null }> = [];
     const kept = createChannelHarness(
