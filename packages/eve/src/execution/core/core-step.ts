@@ -253,7 +253,7 @@ async function settleInterruptedCalls(
 
 export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult> {
   const hostPorts = input.hostPorts ?? EMPTY_HOST_PORTS;
-  const stepLifecycle = hostPorts.stepLifecycle;
+  const stepLifecycle = hostPorts.host?.stepLifecycle;
   const execute = async (): Promise<CoreStepResult> => {
     const stack = input.harness;
     const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
@@ -353,7 +353,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     const kernelConfig: KernelConfig = {
       abortSignal: effectiveAbortSignal,
-      backgroundTasks: hostPorts.backgroundTasks,
       capabilities,
       checkpoint: runCheckpoint,
       continuations,
@@ -513,7 +512,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
       const wasEnded = beforeView.session.status === "ended";
       const incomingAuthCallbacks = effectiveInput?.authorizationCallbacks;
-      const authStep = hostPorts.authorization?.consumeCallbacks?.({
+      const authStep = hostPorts.auth?.authorization?.consumeCallbacks?.({
         ctx,
         input: effectiveInput,
         session,

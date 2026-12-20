@@ -1,14 +1,9 @@
+import { withRegistration } from "#execution/core/tool-registration.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolCallLike } from "#harness/types.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
-import {
-  ROUTE_TOOL,
-  type Route,
-  type RouteContext,
-  type RouteToolConfig,
-  type StepCatalog,
-} from "#shared/step-catalog.js";
+import type { Route, RouteContext, RouteToolConfig, StepCatalog } from "#shared/step-catalog.js";
 import type { DynamicToolEntry, ToolExecuteOptions } from "#tools/definition.js";
 import { defineJsonSchema, markPlainJsonSchema, type ToolSchema } from "#tools/schema.js";
 
@@ -82,7 +77,7 @@ export function defineRouteTool(config: RouteToolConfig): DynamicToolEntry {
     inputSchema: config.inputSchema,
   };
   return Object.assign(entry, {
-    [ROUTE_TOOL]: route,
+    ...withRegistration({ kind: "route", route }),
     [TOOL_BRAND]: true,
     ...(config.frameworkTool === true && { [FRAMEWORK_TOOL]: true }),
   });

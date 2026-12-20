@@ -67,7 +67,7 @@ export function createToolPrewarmer(
     const run =
       def.prewarm ??
       (def.frameworkTool === true &&
-      runtime.hostPorts.attachments.isSandboxFrameworkTool?.(def.name) === true
+      runtime.hostPorts.host.attachments.isSandboxFrameworkTool?.(def.name) === true
         ? async ({ abortSignal }: { readonly abortSignal: AbortSignal }) => {
             if (!abortSignal.aborted) await runtime.ctx.get(SandboxKey)?.open();
           }

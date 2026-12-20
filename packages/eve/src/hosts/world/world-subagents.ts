@@ -1,5 +1,6 @@
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
+import { mergeCoreHost } from "#context/core-host.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";
 import {
@@ -216,7 +217,7 @@ export function createWorldAgentRuntime(
   const hostPorts =
     boundStepLifecycle === undefined
       ? options.hostPorts
-      : { ...options.hostPorts, stepLifecycle: boundStepLifecycle };
+      : mergeCoreHost(options.hostPorts ?? {}, { host: { stepLifecycle: boundStepLifecycle } });
   base = createWorldActorRuntime({
     ...options,
     ...(core.actorName !== undefined && { actorName: core.actorName }),

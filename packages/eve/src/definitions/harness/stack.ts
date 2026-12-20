@@ -23,6 +23,8 @@ import {
   type RouteContext,
   type StepCatalog,
 } from "#shared/step-catalog.js";
+import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
 import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import type { Announcement } from "#harness/announcements.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -259,6 +261,7 @@ type Resolver<T> = (run: InternalLayerRun, below: () => Promise<T>) => Promise<T
 export type HarnessLayer = {
   readonly id?: string;
   readonly label: string;
+  readonly continuationBuilder?: StackContinuationBuilder;
   readonly definition?: HarnessDefinition;
   readonly staticTools?: ReadonlyMap<string, ToolEntry>;
   readonly slotIds?: readonly string[];
@@ -420,8 +423,6 @@ const ctxFor = (run: InternalLayerRun): HarnessContext =>
     ...(run.where.step?.view !== undefined && { view: run.where.step.view().projection.view }),
   });
 
-const ROUTE_TOOL_SYM = /*#__PURE__*/ Symbol.for("eve:route-tool");
-
 function publicLayer(
   definition: HarnessDefinition,
   label: string,
@@ -437,7 +438,8 @@ function publicLayer(
           Object.entries(provideTools)
             .filter(([, def]) => def !== undefined)
             .map(([name, def]) => {
-              const route = Reflect.get(def, ROUTE_TOOL_SYM) as Route | undefined;
+              const reg = registrationOf(def as object);
+              const route = reg?.kind === "route" ? reg.route : undefined;
               return [
                 name,
                 {
@@ -1251,23 +1253,27 @@ export function buildToolDirectory(
 function buildCoreStepCatalog(
   table: ToolTable,
   subagent: boolean,
-  excludedNames?: ReadonlySet<string>,
+  excludedTools?: ReadonlySet<string>,
 ): StepCatalog {
   const entries = new Map<string, HarnessToolDefinition>();
   const deferred = new Map<string, HarnessToolDefinition>();
+  const routes = new Map<string, Route>();
   const sources = new Map<string, string>();
   const visible = (e: ToolEntry) => !subagent || !isRootOnlyTool(e.definition);
   for (const [name, e] of table.entries) {
-    if (!visible(e) || excludedNames?.has(name)) continue;
+    if (!visible(e) || excludedTools?.has(name)) continue;
     if (e.source !== undefined) sources.set(name, e.source);
-    if (e.route) continue;
+    if (e.route) {
+      routes.set(name, e.route);
+      continue;
+    }
     entries.set(name, e.definition);
     if (e.definition.deferred) deferred.set(name, e.definition);
   }
   const { connections, lazySource } = table;
   const advertised = new Map<string, HarnessToolDefinition>();
   const get = (name: string) =>
-    excludedNames?.has(name) ? undefined : (entries.get(name) ?? lazySource?.get?.(name));
+    excludedTools?.has(name) ? undefined : (entries.get(name) ?? lazySource?.get?.(name));
   const base = {
     agentApproval: table.agentApproval,
     connections,
@@ -1289,6 +1295,7 @@ function buildCoreStepCatalog(
     get directory() {
       return (directory ??= buildToolDirectory(catalog, sources, lazySource));
     },
+    ...(excludedTools && { excluded: excludedTools }),
     narrow: (excluded) =>
       excluded.size
         ? buildCoreStepCatalog(
@@ -1300,29 +1307,29 @@ function buildCoreStepCatalog(
               ...(lazySource?.narrow && { lazySource: lazySource.narrow(excluded) }),
             },
             subagent,
-            excludedNames ? new Set([...excludedNames, ...excluded]) : excluded,
+            excludedTools ? new Set([...excludedTools, ...excluded]) : excluded,
           )
         : catalog,
     resolve: (call) => {
-      if (excludedNames?.has(call.toolName)) return undefined;
-      const e = table.entries.get(call.toolName);
-      if (!e || !visible(e)) return undefined;
-      if (!e.route) {
+      if (excludedTools?.has(call.toolName)) return undefined;
+      const route = routes.get(call.toolName);
+      if (!route) {
         const definition = advertised.get(call.toolName);
         return definition && { call, definition };
       }
-      const target = e.route.target(call.input, routeCtx);
+      const target = route.target(call.input, routeCtx);
       if ("issue" in target) return undefined;
       const definition = get(target.name);
       return (
         definition && { call: { ...call, input: target.input, toolName: target.name }, definition }
       );
     },
+    routes,
     sources,
   };
   routeCtx = { advertisedNames, callable: base, catalog };
   for (const [name, e] of table.entries) {
-    if (!visible(e) || excludedNames?.has(name)) continue;
+    if (!visible(e) || excludedTools?.has(name)) continue;
     if (e.route) {
       if (!e.definition.deferred) {
         advertisedNames.add(name);

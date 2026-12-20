@@ -6,6 +6,8 @@ import { ContextContainer } from "#context/container.js";
 import {
   CoreHostNotRegisteredError,
   coreHost,
+  mergeCoreHost,
+  NOOP_ATTACHMENTS,
   resolveCoreHost,
   resolvedCoreHost,
   withCoreHost,
@@ -40,7 +42,7 @@ describe("resolveCoreHost fail-closed defaults", () => {
   it("fails closed on contract ports when full eve host is not registered", () => {
     const host = resolveCoreHost({});
     expect(() =>
-      host.webSearchProvider.resolveWebSearchBackend({
+      host.provider.webSearchProvider.resolveWebSearchBackend({
         gateway: false,
         provider: "openai",
       } as never),
@@ -51,7 +53,9 @@ describe("resolveCoreHost fail-closed defaults", () => {
     const host = resolveCoreHost({});
     expect(host.telemetry.packageUserAgent()).toBe("eve/0.0.0");
     expect(() => host.telemetry.recordErrorOnActiveSpan("ok")).not.toThrow();
-    expect(await host.attachments.stageHistoryAttachments([], new ContextContainer())).toEqual([]);
+    expect(await host.host.attachments.stageHistoryAttachments([], new ContextContainer())).toEqual(
+      [],
+    );
   });
 
   it("fills default packageUserAgent when partial telemetry host is provided", () => {
@@ -61,6 +65,28 @@ describe("resolveCoreHost fail-closed defaults", () => {
       },
     });
     expect(host.telemetry.packageUserAgent()).toBe("eve/0.0.0");
+  });
+
+  it("deep-merges each of the 4 top-level sub-ports without clobbering siblings", () => {
+    const seedContext = () => {};
+    const merged = mergeCoreHost(
+      {
+        host: { attachments: NOOP_ATTACHMENTS },
+        provider: {
+          gateway: { attributionHeaders: () => ({ "x-title": "base" }) },
+        },
+      },
+      {
+        host: { stepLifecycle: { seedContext } },
+        provider: { modelErrors: {} },
+      },
+    );
+    expect(merged.host?.attachments).toBe(NOOP_ATTACHMENTS);
+    expect(merged.host?.stepLifecycle?.seedContext).toBe(seedContext);
+    expect(merged.provider?.gateway?.attributionHeaders?.({} as never, undefined)).toEqual({
+      "x-title": "base",
+    });
+    expect(merged.provider?.modelErrors).toEqual({});
   });
 });
 
@@ -118,15 +144,17 @@ describe("scoped HostPorts isolation", () => {
         cacheScope: core.cacheScope,
         harness: core.harness,
         hostPorts: {
-          attachments: {
-            hydrateSandboxAttachments: async (messages) => {
-              await new Promise((resolve) => setTimeout(resolve, id === "a" ? 15 : 5));
-              observedAgents[id] = resolvedCoreHost().telemetry.packageUserAgent();
-              return [...messages];
+          host: {
+            attachments: {
+              hydrateSandboxAttachments: async (messages) => {
+                await new Promise((resolve) => setTimeout(resolve, id === "a" ? 15 : 5));
+                observedAgents[id] = resolvedCoreHost().telemetry.packageUserAgent();
+                return [...messages];
+              },
+              stageAttachmentsToSandbox: async (message) => message,
+              stageHistoryAttachments: async (messages) => [...messages],
+              stageToolResultMedia: async (messages) => [...messages],
             },
-            stageAttachmentsToSandbox: async (message) => message,
-            stageHistoryAttachments: async (messages) => [...messages],
-            stageToolResultMedia: async (messages) => [...messages],
           },
           telemetry: {
             packageUserAgent: () => ua,

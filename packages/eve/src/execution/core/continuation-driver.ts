@@ -2,6 +2,7 @@ import type { ToolResultPart } from "ai";
 
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import { registrations } from "#execution/core/tool-registration.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   endContinuation,
@@ -36,10 +37,6 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
 }
 
-export const STACK_CONTINUATION_BUILDER: unique symbol = Symbol.for(
-  "eve:stack-continuation-builder",
-);
-
 export type StackContinuationBuilder = (
   continuations: readonly ContinuationDriver[] | undefined,
   harness: HarnessStack,
@@ -53,19 +50,14 @@ export function withAttachedStackContinuations(
 ): readonly ContinuationDriver[] | undefined {
   let result = continuations;
   let seen: Set<StackContinuationBuilder> | undefined;
-  const applyBuilder = (builder: unknown) => {
-    if (typeof builder !== "function") return;
-    seen ??= new Set();
-    if (seen.has(builder as StackContinuationBuilder)) return;
-    seen.add(builder as StackContinuationBuilder);
-    result = (builder as StackContinuationBuilder)(result, harness, now);
+  const applyBuilder = (builder: StackContinuationBuilder | undefined) => {
+    if (builder === undefined || seen?.has(builder)) return;
+    (seen ??= new Set()).add(builder);
+    result = builder(result, harness, now);
   };
-  for (const layer of harness.layers) {
-    applyBuilder(Reflect.get(layer, STACK_CONTINUATION_BUILDER));
-    if (layer.staticTools === undefined) continue;
-    for (const entry of layer.staticTools.values()) {
-      applyBuilder(Reflect.get(entry.definition, STACK_CONTINUATION_BUILDER));
-    }
+  for (const layer of harness.layers) applyBuilder(layer.continuationBuilder);
+  for (const { registration } of registrations(harness)) {
+    if (registration.kind !== "route") applyBuilder(registration.build);
   }
   return result;
 }
