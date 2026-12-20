@@ -7,7 +7,7 @@ import { once } from "#tools/approval/policies.js";
 
 import { defineJsonSchema, serializeInputSchema } from "#tools/schema.js";
 
-import { catalogReach } from "./catalog-tools.js";
+import { createSubscriptionsSearchSource } from "#execution/subscriptions/harness.js";
 import { subscriptionSources, subscriptionTools } from "./subscription-tools.js";
 import type { Callable } from "./step-catalog.js";
 
@@ -104,15 +104,12 @@ it("keeps eve__subscribe's schema and description the same however many events a
 });
 
 it("reaches eve__search for an agent whose only source is a channel with events", () => {
-  const reach = catalogReach({
-    ...callable({ channels: [channel("github")] }),
-    deferred: new Map(),
-    skills: new Map(),
-  } as never);
-  expect(reach).toMatchObject({ subscriptions: true, tools: false, connections: false });
-  expect(
-    catalogReach({ ...callable({}), deferred: new Map(), skills: new Map() } as never),
-  ).toMatchObject({ subscriptions: false });
+  const withChannel = createSubscriptionsSearchSource({
+    access: () => callable({ channels: [channel("github")] }),
+  });
+  const empty = createSubscriptionsSearchSource({ access: () => callable({}) });
+  expect(withChannel.hasEntries?.()).toBe(true);
+  expect(empty.hasEntries?.()).toBe(false);
 });
 
 it("offers no connection source under an allow list that names no event subscription", () => {
@@ -128,9 +125,8 @@ it("offers a subagent no subscription source, search result or tool", () => {
   const input = { channels: [channel("github")], connections: [tracker], subagent: true };
   expect(tools(input).size).toBe(0);
   expect(subscriptionSources(callable(input))).toEqual({ channels: [], connections: [] });
-  expect(
-    catalogReach({ ...callable(input), deferred: new Map(), skills: new Map() } as never),
-  ).toMatchObject({ subscriptions: false });
+  const source = createSubscriptionsSearchSource({ access: () => callable(input) });
+  expect(source.hasEntries?.()).toBe(false);
 });
 
 it("rejects a source that no channel or connection offers and points to eve__search", () => {

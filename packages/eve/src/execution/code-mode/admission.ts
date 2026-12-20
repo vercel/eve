@@ -7,6 +7,8 @@ import {
   programSearch,
 } from "#execution/catalog/catalog-tools.js";
 import { connectionToolOutputSchema } from "#execution/catalog/connection-entry.js";
+import { readActiveContextKey } from "#context/container.js";
+import { ContextKey } from "#context/key.js";
 import { programCallKind, splitProgramAgentInput } from "#execution/code-mode/program-calls.js";
 import { ProgramCallError } from "#execution/code-mode/sandbox.js";
 import type { StepRuntime } from "#execution/core/step-session.js";
@@ -18,7 +20,7 @@ import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import { stepCatalogOfDirectory, type StepCatalog } from "#shared/step-catalog.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 import { toModelSchema, toOutputSchema } from "#tools/schema.js";
 
 export interface DurableAdmission {
@@ -119,15 +121,26 @@ export const programAdmission: DurableAdmission = {
   },
 };
 
+export interface ProgramSearchScope {
+  readonly ctx: StepRuntime["ctx"];
+  readonly excludedSet: ReadonlySet<string>;
+  readonly loadCatalog: () => Promise<StepCatalog>;
+}
+
+export const ProgramSearchScopeKey = /*#__PURE__*/ new ContextKey<ProgramSearchScope>(
+  "eve.internal.programSearchScope",
+);
+
 export async function previewProgramSearch(
-  directory: ToolDirectory,
+  _directory: ToolDirectory,
   input: unknown,
 ): Promise<JsonValue | undefined> {
-  const catalog = stepCatalogOfDirectory(directory);
-  if (catalog === undefined) return undefined;
-  if (catalog.excluded?.has(SEARCH_TOOL_NAME) === true) {
+  const scope = readActiveContextKey(ProgramSearchScopeKey);
+  if (scope === undefined) return undefined;
+  if (scope.excludedSet.has(SEARCH_TOOL_NAME)) {
     throw new ProgramCallError(`"${SEARCH_TOOL_NAME}" is not available in this call.`);
   }
+  const catalog = await scope.loadCatalog();
   const searchEntry = catalog.get(SEARCH_TOOL_NAME);
   if (
     searchEntry !== undefined &&
@@ -137,7 +150,7 @@ export async function previewProgramSearch(
     return undefined;
   }
   try {
-    return toJsonValue(await programSearch(catalog.callable, input, catalog.ctx));
+    return toJsonValue(await programSearch(catalog.callable, input, scope.ctx));
   } catch (error) {
     throw new ProgramCallError(toErrorMessage(error));
   }

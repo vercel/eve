@@ -1,7 +1,7 @@
 import { asSchema, type ToolCallPart } from "ai";
 
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
-import { programAdmission } from "#execution/code-mode/admission.js";
+import { programAdmission, ProgramSearchScopeKey } from "#execution/code-mode/admission.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import {
@@ -185,6 +185,11 @@ const durableBatchPlugin: DurableBatchPlugin = {
       runtime.setFrameworkTools(frameworkToolNames(cachedCatalog));
       return cachedCatalog;
     };
+    runtime.ctx.setVirtualContext(ProgramSearchScopeKey, {
+      ctx: runtime.ctx,
+      excludedSet,
+      loadCatalog,
+    });
 
     const validateOutcome = async (
       catalog: StepCatalog,
