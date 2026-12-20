@@ -38,7 +38,10 @@ import {
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 import { filterEventsByType } from "#testing/events.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
+import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
+import { stackOf } from "#definitions/harness/stack.js";
+import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { streamChunks, textStreamResult, type EdgeStreamResult } from "#testing/scripted-model.js";
 import { foldingHandler } from "#testing/session-machine.js";
 import { defineTool } from "#tools/definition.js";
@@ -193,7 +196,7 @@ async function compactWith(
   compactionStrategy?: CompactionStrategy,
   measurement: HarnessSession["compaction"] = {},
 ) {
-  return createTestKernel({
+  return createBareStepRunner({
     agent: { compactionStrategy, model: { id: "summary-model" } },
     compactOnly: true,
     handleEvent: (publication) => handleEvent(eventsOf(publication)),
@@ -203,13 +206,13 @@ async function compactWith(
 }
 
 async function runKernelStep(
-  config: Omit<TestKernelConfig, "handleEvent" | "tools"> & { readonly tools?: HarnessToolMap },
+  config: Omit<BareStepRunnerConfig, "handleEvent" | "tools"> & { readonly tools?: HarnessToolMap },
   session: HarnessSession,
   message?: string,
   options?: { readonly finishTurn?: boolean },
 ) {
   const events: SessionEvent[] = [];
-  const kernel = createTestKernel({
+  const kernel = createBareStepRunner({
     ...config,
     handleEvent: async (publication) => void events.push(...eventsOf(publication)),
     tools: config.tools ?? new Map(),
@@ -696,7 +699,7 @@ describe("compaction summary call", () => {
       isCompactionSystem(prompt) ? summaryStream() : turnCalls(),
     );
 
-    const result = await createTestKernel({
+    const result = await createBareStepRunner({
       agent: { model: { contextWindowTokens: 200_000, id: "model-a" } },
       handleEvent: async (publication) => void events.push(...eventsOf(publication)),
       resolveModel: async () => model,
@@ -869,6 +872,10 @@ describe("announcements after a compaction during a turn", () => {
     ["lookup", lookupTool],
     ["refund_invoice", { ...lookupTool, deferred: true, name: "refund_invoice" }],
   ]);
+  const catalogLayers = [
+    ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }]).layers,
+    catalogFloorLayer,
+  ];
   const catalog = expect.stringContaining("eve__search");
 
   it("announces the catalog again before the turn's question, not after it", async () => {
@@ -884,8 +891,9 @@ describe("announcements after a compaction during a turn", () => {
 
     await contextStorage.run(new ContextContainer(), () =>
       untilTurnEnds(
-        createTestKernel({
+        createBareStepRunner({
           agent: { model: { contextWindowTokens: 2_000, id: "step-model" }, thresholdPercent: 1 },
+          extraLayers: catalogLayers,
           handleEvent: foldingHandler(),
           resolveModel: async () => model,
           tools: deferredTools,
@@ -920,11 +928,12 @@ describe("announcements after a compaction during a turn", () => {
     };
 
     await contextStorage.run(new ContextContainer(), async () => {
-      const kernel = createTestKernel({
+      const kernel = createBareStepRunner({
         agent: {
           compactionStrategy: dropsAnnouncements,
           model: { contextWindowTokens: 20_000, id: "step-model" },
         },
+        extraLayers: catalogLayers,
         handleEvent: foldingHandler(),
         resolveModel: async () => model,
         tools: deferredTools,
@@ -988,14 +997,14 @@ describe("between-turn compaction with dynamic models", () => {
   async function compactDynamicModel(input: {
     readonly ctx?: ContextContainer;
     readonly harness: HarnessStack;
-    readonly resolveModel: NonNullable<Parameters<typeof createTestKernel>[0]["resolveModel"]>;
+    readonly resolveModel: NonNullable<Parameters<typeof createBareStepRunner>[0]["resolveModel"]>;
     readonly sessionId: string;
   }) {
     const events: SessionEvent[] = [];
     const ctx = input.ctx ?? new ContextContainer();
     ctx.set(SessionIdKey, input.sessionId);
     const result = await contextStorage.run(ctx, () =>
-      createTestKernel({
+      createBareStepRunner({
         compactOnly: true,
         handleEvent: foldingHandler(async (event) => void events.push(event)),
         harness: input.harness,
@@ -1348,7 +1357,7 @@ describe("an authored compaction strategy", () => {
 
       await contextStorage.run(new ContextContainer(), () =>
         untilTurnEnds(
-          createTestKernel({
+          createBareStepRunner({
             agent: {
               compactionStrategy: defaultCompaction(),
               model: {
@@ -1458,7 +1467,7 @@ describe("an authored compaction strategy", () => {
     ) =>
       contextStorage.run(new ContextContainer(), async () => {
         const events: SessionEvent[] = [];
-        const stepped = await createTestKernel({
+        const stepped = await createBareStepRunner({
           agent: {
             compactionStrategy: strategy,
             model: {
@@ -1537,7 +1546,7 @@ describe("an authored compaction strategy", () => {
 
     await contextStorage.run(new ContextContainer(), () =>
       untilTurnEnds(
-        createTestKernel({
+        createBareStepRunner({
           agent: {
             compactionStrategy: (ctx) => {
               asked.push({ overflow: ctx.overflow, requested: ctx.requested });
@@ -1578,7 +1587,7 @@ describe("an authored compaction strategy", () => {
     const stepped = await contextStorage.run(new ContextContainer(), () => {
       const fold = foldingHandler();
       return untilTurnEnds(
-        createTestKernel({
+        createBareStepRunner({
           agent: { compactionStrategy: strategy, instructions: system, model: modelReference },
           handleEvent: async (publication, messages) => {
             await handle(eventsOf(publication));
@@ -1785,7 +1794,7 @@ describe("a request over the model's context window", () => {
     const events: SessionEvent[] = [];
     const result = await contextStorage.run(new ContextContainer(), () =>
       untilTurnEnds(
-        createTestKernel({
+        createBareStepRunner({
           agent: {
             compactionStrategy: input.compactionStrategy ?? defaultCompaction(),
             instructions: "You help Alice.",
@@ -1960,7 +1969,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   ) => {
     const model = options.model ?? mockModel(async () => summaryStream());
     return contextStorage.run(new ContextContainer(), () =>
-      createTestKernel({
+      createBareStepRunner({
         abortSignal: options.abortSignal,
         agent: { compactionStrategy, model: { id: "summary-model" } },
         compactOnly: true,
@@ -1999,7 +2008,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     };
 
     await contextStorage.run(new ContextContainer(), () =>
-      createTestKernel({
+      createBareStepRunner({
         agent: {
           compactionModel: { id: "compaction-model" },
           compactionStrategy: strategy,
@@ -2173,7 +2182,7 @@ describe("mid-turn compaction with dynamic definitions", () => {
     });
     const result = await contextStorage.run(ctx, () =>
       untilTurnEnds(
-        createTestKernel({
+        createBareStepRunner({
           abortSignal: input.abortSignal,
           defaultSettings: { thresholdPercent: input.thresholdPercent },
           handleEvent: foldingHandler(async (event) => {
@@ -2515,7 +2524,7 @@ describe("compaction start lifecycle events", () => {
       )
       .mockImplementation(async () => answer());
 
-    await createTestKernel({
+    await createBareStepRunner({
       agent: {
         compactionStrategy: async (ctx) => {
           const started = events.some(

@@ -1,6 +1,5 @@
 import type { ModelMessage } from "ai";
 import { sessionHarness } from "#definitions/agent.js";
-import { evaluateValues } from "#testing/definition-session.js";
 import {
   DefinitionFailedError,
   evaluateStepValues,
@@ -52,7 +51,7 @@ import {
   definitionHarnessOf,
   definitionSession,
   dynamicTools as dynamicToolsWithHarness,
-} from "#testing/definition-session.js";
+} from "#compiler/stack/stack.fixtures.js";
 import {
   MEMOS_CAP,
   dynamicSlotLayer,
@@ -134,10 +133,18 @@ async function commit(ctx: ContextContainer, input: Parameters<typeof runEffects
 
 async function beforeCall(ctx: ContextContainer, conversation: readonly ModelMessage[] = []) {
   const harness = await sessionHarness(ctx);
-  return await contextStorage.run(
-    ctx,
-    async () => await evaluateValues(ctx, { conversation }, harness),
-  );
+  return await contextStorage.run(ctx, async () => {
+    const activeHarness = harness ?? (await sessionHarness(ctx));
+    return await evaluateStepValues(
+      {
+        config: { harness: activeHarness },
+        ctx,
+        finalReplyOnly: false,
+        session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
+      },
+      { conversation },
+    );
+  });
 }
 
 async function announcedNext(ctx: ContextContainer) {

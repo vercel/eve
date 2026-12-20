@@ -21,7 +21,7 @@ import {
   type HarnessToolScheduleContext,
 } from "#shared/harness-definition.js";
 import { gate } from "#testing/core-session.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { type EdgeStreamResult } from "#testing/scripted-model.js";
 import { eachEvent } from "#testing/session-machine.js";
 
@@ -106,7 +106,7 @@ function makeKernel(options: {
     options.harness === undefined
       ? undefined
       : createCoreAgent({ defaultTools: false, harness: options.harness, model: "m" }).harness;
-  return createTestKernel({
+  return createBareStepRunner({
     agent: { model: { id: "m" } },
     ...(options.eagerToolExecution === true && { eagerToolExecution: true }),
     handleEvent: eachEvent(() => {}),

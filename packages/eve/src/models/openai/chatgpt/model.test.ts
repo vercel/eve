@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createDurableSessionValues } from "#execution/durable-session-store.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { createCodexSubscriptionModel } from "./model.js";
 import type { CodexTokenBroker } from "./token-broker.js";
 
@@ -324,7 +324,7 @@ describe("ChatGPT streamed reasoning replay", () => {
       },
     );
     const execute = vi.fn(async () => ({ id: "invoice-1", total: 42 }));
-    const runStep = createTestKernel({
+    const runStep = createBareStepRunner({
       agent: { model: { id: "chatgpt-reasoning-test" } },
       handleEvent: async () => {},
       resolveModel: async () => model,

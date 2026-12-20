@@ -44,7 +44,7 @@ import {
 } from "#shared/harness-definition.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { coreTestSession, withMockSandbox } from "#testing/core-session.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { foldingHandler } from "#testing/session-machine.js";
@@ -975,7 +975,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
     oauthCtx.set(SessionIdKey, "clock1-post-oauth");
     enterSessionProjection(oauthCtx, undefined);
 
-    const step1Kernel = createTestKernel({
+    const step1Kernel = createBareStepRunner({
       agent: { harness: redactor, model: { id: "openai/gpt-5" } },
       ctx: oauthCtx,
       handleEvent: foldingHandler(),
@@ -1004,7 +1004,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
       attemptIds: ["oauth-attempt-1"],
     });
     session = saveTransition(session, matched);
-    const step2Kernel = createTestKernel({
+    const step2Kernel = createBareStepRunner({
       agent: { harness: redactor, model: { id: "openai/gpt-5" } },
       ctx: oauthCtx,
       handleEvent: foldingHandler(),
