@@ -61,7 +61,9 @@ export async function handleStepResult(
     }
   }
   const normalizeHistory =
-    providerExecutedOutcomeIds.size > 0 ? coreHost().normalizeProviderToolHistory : undefined;
+    providerExecutedOutcomeIds.size > 0
+      ? coreHost().provider?.normalizeProviderToolHistory
+      : undefined;
   const normalizedProviderHistory =
     normalizeHistory !== undefined
       ? normalizeHistory({
@@ -70,7 +72,7 @@ export async function handleStepResult(
           providerExecutedOutcomeIds,
         })
       : { messages: rawResponseMessages, outcomeEndsResponse: false };
-  const responseMessages = await runtime.hostPorts.attachments.stageToolResultMedia(
+  const responseMessages = await runtime.hostPorts.host.attachments.stageToolResultMedia(
     normalizedProviderHistory.messages,
     runtime.ctx,
   );
@@ -133,7 +135,8 @@ export async function handleStepResult(
     );
   }
 
-  const workingTasks = runtime.config.backgroundTasks?.workingTaskIds(store.session()) ?? [];
+  const workingTasks =
+    runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
   const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
   const decision = decideAfterModel({
     endsTurn,

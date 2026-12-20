@@ -29,7 +29,7 @@ import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/co
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export function consumeTaskWake(
-  runtime: Pick<StepRuntime, "config">,
+  runtime: Pick<StepRuntime, "hostPorts">,
   store: SessionStore,
 ): boolean {
   const session = store.session();
@@ -38,12 +38,12 @@ export function consumeTaskWake(
   store.setSession({ ...session, state: nextTaskHold.write(session.state, undefined) });
   if (hold.turnId !== store.position().turnId) return false;
   if (hold.woke === true) return true;
-  const working = runtime.config.backgroundTasks?.workingTaskIds(session) ?? [];
+  const working = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [];
   return hold.taskIds.some((taskId) => !working.includes(taskId));
 }
 
 export async function settleRuntimeWork(
-  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,
+  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly" | "hostPorts">,
   store: SessionStore,
   input: HarnessStepInput | undefined,
 ): Promise<
@@ -54,7 +54,7 @@ export async function settleRuntimeWork(
     }
   | undefined
 > {
-  const { config, ctx } = runtime;
+  const { config, ctx, hostPorts } = runtime;
   const pending = runtimeWait(store.session().state);
   if (pending === undefined) {
     await recordLateSpend(store, input?.delegatedUsage, new Set());
@@ -67,7 +67,7 @@ export async function settleRuntimeWork(
     results: input?.runtimeActionResults ?? [],
   });
   if (ready === undefined) return undefined;
-  const finished = config.backgroundTasks?.forgetFinishedRuns(
+  const finished = hostPorts.host.backgroundTasks?.forgetFinishedRuns(
     store.session(),
     ready,
     pending.event.turnId,

@@ -16,7 +16,7 @@ export function buildGatewayAttributionHeaders(
   profile: ModelProfile,
   runtimeIdentity: KernelConfig["runtimeIdentity"],
 ): Record<string, string> | undefined {
-  return coreHost().gateway?.attributionHeaders?.(profile, runtimeIdentity);
+  return coreHost().provider?.gateway?.attributionHeaders?.(profile, runtimeIdentity);
 }
 
 const MAX_GATEWAY_TAG_LENGTH = 64;
@@ -50,7 +50,10 @@ export function withGatewayTraceContext(
   profile: ModelProfile,
   createTraceContextHeaders?: () => Record<string, string> | undefined,
 ): LanguageModel {
-  return coreHost().gateway?.withTraceContext?.(model, profile, createTraceContextHeaders) ?? model;
+  return (
+    coreHost().provider?.gateway?.withTraceContext?.(model, profile, createTraceContextHeaders) ??
+    model
+  );
 }
 
 export async function resolveEffectiveRuntimeModel(

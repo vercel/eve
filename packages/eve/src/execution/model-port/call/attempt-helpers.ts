@@ -174,7 +174,7 @@ export async function prepareAndMaterializeShapedAttempt(
   readonly messages: ModelMessage[];
   readonly providerOptions: Record<string, JsonObject> | undefined;
 }> {
-  const native = prepareNativeRequest(runtime.hostPorts.nativeCompaction, active.profile, {
+  const native = prepareNativeRequest(runtime.hostPorts.provider.nativeCompaction, active.profile, {
     messages: input.messages,
     providerOptions: input.providerOptions,
   });
@@ -184,7 +184,7 @@ export async function prepareAndMaterializeShapedAttempt(
       native.messages,
       active.profile,
       runtime.ctx,
-      runtime.hostPorts.attachments,
+      runtime.hostPorts.host.attachments,
     ),
     providerOptions: native.providerOptions,
   };
@@ -222,7 +222,7 @@ export function refreshSwitchedRequest(input: {
 }
 
 export function prepareNativeRequest(
-  nativeCompaction: StepRuntime["hostPorts"]["nativeCompaction"],
+  nativeCompaction: StepRuntime["hostPorts"]["provider"]["nativeCompaction"],
   profile: ModelProfile,
   request: {
     readonly messages: readonly ModelMessage[];
@@ -240,8 +240,8 @@ export async function resolveAttemptModel(
   override: CallAttemptRequest["model"],
   base: AttemptModelTarget,
   resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
-  modelCredentials: StepRuntime["hostPorts"]["modelCredentials"],
-  nativeCompaction?: StepRuntime["hostPorts"]["nativeCompaction"],
+  modelCredentials: NonNullable<StepRuntime["hostPorts"]["auth"]>["modelCredentials"],
+  nativeCompaction?: StepRuntime["hostPorts"]["provider"]["nativeCompaction"],
 ): Promise<AttemptModelTarget> {
   if (override === undefined || override === base.reference.id || override === base.model)
     return base;
@@ -325,8 +325,8 @@ export async function resolveModelSwitchTarget(
     nextModel,
     baseTarget,
     runtime.config.resolveModel,
-    runtime.hostPorts.modelCredentials,
-    runtime.hostPorts.nativeCompaction,
+    runtime.hostPorts.auth?.modelCredentials,
+    runtime.hostPorts.provider.nativeCompaction,
   );
   const activeSnapshot = modelSnapshotOf(
     active.reference,

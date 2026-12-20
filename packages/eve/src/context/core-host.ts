@@ -245,12 +245,8 @@ export interface TaskPromotionInfo {
   readonly workflowId: string;
 }
 
-export interface CoreHost {
-  readonly telemetry?: TelemetryHost;
-  readonly attachments?: AttachmentStager;
-  readonly backgroundTasks?: BackgroundTasksPort;
+export interface ProviderHostPort {
   readonly gateway?: GatewayModelPort;
-  readonly inspectTaskPromotion?: (value: unknown) => TaskPromotionInfo | undefined;
   readonly modelErrors?: ModelErrorsPort;
   readonly nativeCompaction?: NativeCompactionPort;
   readonly normalizeProviderToolHistory?: (input: {
@@ -259,20 +255,43 @@ export interface CoreHost {
     readonly profile?: { readonly gateway: boolean; readonly provider: string };
   }) => { readonly messages: ModelMessage[]; readonly outcomeEndsResponse: boolean };
   readonly webSearchProvider?: WebSearchProviderPort;
-  readonly modelCredentials?: ModelCredentialsPort;
+}
+
+export interface AuthHostPort {
   readonly authorization?: AuthorizationPort;
+  readonly modelCredentials?: ModelCredentialsPort;
+}
+
+export interface ExecutionHostPort {
+  readonly attachments?: AttachmentStager;
+  readonly backgroundTasks?: BackgroundTasksPort;
+  readonly inspectTaskPromotion?: (value: unknown) => TaskPromotionInfo | undefined;
   readonly stepLifecycle?: StepLifecyclePort;
+}
+
+export interface CoreHost {
+  readonly provider?: ProviderHostPort;
+  readonly auth?: AuthHostPort;
+  readonly host?: ExecutionHostPort;
+  readonly telemetry?: TelemetryHost;
 }
 
 export type HostPorts = CoreHost;
 
-type DefaultedPort = "attachments" | "webSearchProvider";
+export interface ResolvedProviderHostPort extends ProviderHostPort {
+  readonly webSearchProvider: WebSearchProviderPort;
+}
 
-export type ResolvedCoreHost = { readonly [K in DefaultedPort]-?: NonNullable<CoreHost[K]> } & {
+export interface ResolvedExecutionHostPort extends ExecutionHostPort {
+  readonly attachments: AttachmentStager;
+}
+
+export interface ResolvedCoreHost {
+  readonly provider: ResolvedProviderHostPort;
+  readonly auth?: AuthHostPort;
+  readonly host: ResolvedExecutionHostPort;
   readonly telemetry: ResolvedTelemetryHost;
-  readonly modelCredentials?: ModelCredentialsPort;
-  readonly nativeCompaction?: NativeCompactionPort;
-};
+}
 
 export type ResolvedHostPorts = ResolvedCoreHost;
 
@@ -286,22 +305,19 @@ export class CoreHostNotRegisteredError extends Error {
   }
 }
 
-function failClosed(port: keyof CoreHost, detail: string): never {
-  throw new CoreHostNotRegisteredError(port, detail);
-}
-
 const DEFAULT_TELEMETRY: ResolvedTelemetryHost = {
   packageUserAgent: () => `${EVE_PACKAGE_NAME}/${readStampedPackageVersion() ?? "0.0.0"}`,
   recordErrorOnActiveSpan: () => {},
 };
 
-const WEB_SEARCH_UNREGISTERED =
-  "Provider-native web search tools require the full eve host or a registered webSearchProvider.";
+const failPort = (port: keyof CoreHost, detail: string) => (): never => {
+  throw new CoreHostNotRegisteredError(port, detail);
+};
 
-const ATTACHMENTS_UNREGISTERED =
-  "Sandbox attachment staging requires the full eve host or an explicit HostPorts.attachments port.";
-
-const failAttachments = (): never => failClosed("attachments", ATTACHMENTS_UNREGISTERED);
+const failAttachments = failPort(
+  "host",
+  "Sandbox attachment staging requires the full eve host or an explicit host.attachments port.",
+);
 const copyMessages = async <T>(messages: readonly T[]): Promise<T[]> => [...messages];
 
 const UNREGISTERED_ATTACHMENTS: AttachmentStager = {
@@ -318,15 +334,14 @@ export const NOOP_ATTACHMENTS: AttachmentStager = {
   stageToolResultMedia: copyMessages,
 };
 
-const failWebSearch = (): never => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED);
+const failWebSearch = failPort(
+  "provider",
+  "Provider-native web search tools require the full eve host or a registered provider.webSearchProvider.",
+);
 
-const DEFAULT_CORE_HOST: ResolvedCoreHost = {
-  attachments: NOOP_ATTACHMENTS,
-  telemetry: DEFAULT_TELEMETRY,
-  webSearchProvider: {
-    resolveWebSearchBackend: failWebSearch,
-    resolveWebSearchProviderTool: failWebSearch,
-  },
+const DEFAULT_WEB_SEARCH_PROVIDER: WebSearchProviderPort = {
+  resolveWebSearchBackend: failWebSearch,
+  resolveWebSearchProviderTool: failWebSearch,
 };
 
 interface ScopedHostState {
@@ -337,19 +352,17 @@ interface ScopedHostState {
 const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
 const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
-const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
-  active: {} as CoreHost,
-  resolved: {
-    ...DEFAULT_CORE_HOST,
-    attachments: UNREGISTERED_ATTACHMENTS,
-  } as ResolvedCoreHost,
-}));
-
-export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
+export function resolveCoreHost(
+  host: CoreHost,
+  defaultAttachments: AttachmentStager = NOOP_ATTACHMENTS,
+): ResolvedCoreHost {
   return {
-    attachments: host.attachments ?? DEFAULT_CORE_HOST.attachments,
-    modelCredentials: host.modelCredentials,
-    nativeCompaction: host.nativeCompaction,
+    ...(host.auth !== undefined && { auth: host.auth }),
+    host: { ...host.host, attachments: host.host?.attachments ?? defaultAttachments },
+    provider: {
+      ...host.provider,
+      webSearchProvider: host.provider?.webSearchProvider ?? DEFAULT_WEB_SEARCH_PROVIDER,
+    },
     telemetry:
       host.telemetry === undefined
         ? DEFAULT_TELEMETRY
@@ -357,22 +370,27 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
             packageUserAgent: host.telemetry.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent,
             recordErrorOnActiveSpan: host.telemetry.recordErrorOnActiveSpan,
           },
-    webSearchProvider: host.webSearchProvider ?? DEFAULT_CORE_HOST.webSearchProvider,
   };
 }
 
+const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
+  active: {} as CoreHost,
+  resolved: resolveCoreHost({}, UNREGISTERED_ATTACHMENTS),
+}));
+
+export function mergeCoreHost(base: CoreHost | undefined, patch: Partial<CoreHost>): CoreHost {
+  const out: Record<string, unknown> = {};
+  for (const key of ["provider", "auth", "host", "telemetry"] as const) {
+    const a = base?.[key];
+    const b = patch[key];
+    if (a || b) out[key] = a && b ? { ...a, ...b } : (b ?? a);
+  }
+  return out as CoreHost;
+}
+
 export function registerCoreHost(patch: Partial<CoreHost>): void {
-  hostState.active = {
-    ...hostState.active,
-    ...patch,
-    ...(patch.telemetry !== undefined && {
-      telemetry: { ...hostState.active.telemetry, ...patch.telemetry },
-    }),
-  };
-  hostState.resolved = {
-    ...resolveCoreHost(hostState.active),
-    ...(hostState.active.attachments === undefined && { attachments: UNREGISTERED_ATTACHMENTS }),
-  };
+  hostState.active = mergeCoreHost(hostState.active, patch);
+  hostState.resolved = resolveCoreHost(hostState.active, UNREGISTERED_ATTACHMENTS);
 }
 
 const scopedHostStates = new WeakMap<HostPorts, ScopedHostState>();
@@ -400,5 +418,5 @@ export function resolvedCoreHost(): ResolvedCoreHost {
 }
 
 export function coreAttachments(): AttachmentStager {
-  return resolvedCoreHost().attachments;
+  return resolvedCoreHost().host.attachments;
 }

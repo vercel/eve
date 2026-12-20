@@ -82,7 +82,7 @@ export async function shapeAttemptRequest(
   projectedMessages: readonly ModelMessage[],
   turnMessages: readonly HarnessModelMessage[],
 ) {
-  const nativeCompaction = runtime.hostPorts.nativeCompaction;
+  const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   let attemptCatalog = initialCatalog;
   let instructions = prepared.instructions;
   let callMessages: ModelMessage[] | undefined;
@@ -164,7 +164,7 @@ export async function shapeAttemptRequest(
     prepared.messages,
     active.profile,
     runtime.ctx,
-    runtime.hostPorts.attachments,
+    runtime.hostPorts.host.attachments,
   );
 
   const removed = new Set(

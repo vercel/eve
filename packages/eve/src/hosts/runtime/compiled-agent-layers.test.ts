@@ -213,7 +213,7 @@ describe("toCompiledCoreAgentInput", () => {
           ...lowered,
           resolveModel: async () => scripted.model,
         },
-        hostPorts: { stepLifecycle: coreAgentStepLifecycleOf(lowered) },
+        hostPorts: { host: { stepLifecycle: coreAgentStepLifecycleOf(lowered) } },
         storage: memory(),
       });
       try {

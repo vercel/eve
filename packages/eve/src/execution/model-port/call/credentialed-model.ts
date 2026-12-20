@@ -36,7 +36,7 @@ export async function resolveModel(
   } catch (error) {
     return { failed: await failModelSelection(runtime, store, error) };
   }
-  const creds = runtime.hostPorts.modelCredentials;
+  const creds = runtime.hostPorts.auth?.modelCredentials;
   try {
     const loaded = await credentialedModelOf(resolved.model, creds);
     return { ...loaded, reference: resolved.choice.reference };

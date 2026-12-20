@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { withCoreHost } from "#context/core-host.js";
+import { resolveCoreHost, withCoreHost } from "#context/core-host.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -113,6 +113,7 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
   const runtime = {
     config: { abortSignal: undefined } as KernelConfig,
     ctx: new ContextContainer(),
+    hostPorts: resolveCoreHost({}),
     instrumentation: undefined,
     isFrameworkTool: () => false,
     setFrameworkTools: () => {},
@@ -333,6 +334,7 @@ it("starts the continuation of an approved durable tool instead of reporting it 
       continuations: [createBuiltinDurableDriver({ "durable-sleep": durable.body })],
     } as Partial<KernelConfig> as KernelConfig,
     ctx: new ContextContainer(),
+    hostPorts: resolveCoreHost({}),
     instrumentation: undefined,
     isFrameworkTool: () => false,
     setFrameworkTools: () => {},

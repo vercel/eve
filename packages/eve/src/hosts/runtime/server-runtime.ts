@@ -1,4 +1,4 @@
-import { coreHost } from "#context/core-host.js";
+import { coreHost, mergeCoreHost } from "#context/core-host.js";
 import { ensureEveCoreHostRegistered } from "#runtime/register-eve-host.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
@@ -31,10 +31,9 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
   const base = createRuntimeWithInit(options, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
-    hostPorts: {
-      ...coreHost(),
-      stepLifecycle: lifecycle.port,
-    },
+    hostPorts: mergeCoreHost(coreHost(), {
+      host: { stepLifecycle: lifecycle.port },
+    }),
     toCoreAgent: (agent, name) => {
       const loaded = getLoadedAgentInternals(agent);
       if (loaded !== undefined) {

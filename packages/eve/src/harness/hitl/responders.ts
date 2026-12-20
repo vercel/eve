@@ -264,7 +264,7 @@ async function weigh(input: {
   const policy =
     approval !== undefined && typeof approval !== "function" ? approval.response : undefined;
   if (policy === undefined) return { kind: "failed", reason: TEMPORARILY_UNAVAILABLE_REASON };
-  const authorization = coreHost().authorization;
+  const authorization = coreHost().auth?.authorization;
   try {
     const context = buildCallbackContext(input.ctx);
     const requestContext = {

@@ -1,5 +1,6 @@
 import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { coreHost, mergeCoreHost } from "#context/core-host.js";
 import { ConnectionRegistryKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { catalogLayer } from "#compiler/stack/catalog.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
@@ -50,7 +51,6 @@ export function createTestKernel({
   const baseHarness = explicitStack ?? testHarness(agent!, extraHarnesses);
   const harness = tools === undefined ? baseHarness : withCompiledStaticTools(baseHarness, tools);
   const base: Omit<KernelConfig, "ctx" | "harness"> = {
-    backgroundTasks: defaultBackgroundTasksPort,
     continuations: defaultContinuationDrivers(),
     ...(compactOnly === true && { control: compactHistory }),
     ...config,
@@ -64,6 +64,10 @@ export function createTestKernel({
     },
   };
   const run: StepFn = async (session, input) => {
+    const hostPorts = mergeCoreHost(
+      mergeCoreHost(coreHost(), { host: { backgroundTasks: defaultBackgroundTasksPort } }),
+      config.hostPorts ?? {},
+    );
     const defaultSession = {
       auth: { current: null, initiator: null },
       sessionId: session.sessionId,
@@ -76,7 +80,7 @@ export function createTestKernel({
       if (!ambient.has(ConnectionRegistryKey)) {
         ambient.set(ConnectionRegistryKey, new ConnectionRegistryImpl([]));
       }
-      return await createKernel({ ...base, ctx: ambient, harness })(session, input);
+      return await createKernel({ ...base, ctx: ambient, harness, hostPorts })(session, input);
     }
     const own = new ContextContainer();
     own.set(SessionIdKey, session.sessionId);
@@ -90,6 +94,7 @@ export function createTestKernel({
         await config.handleEvent?.(publication, messages);
       },
       harness,
+      hostPorts,
     });
     return await contextStorage.run(own, () => folding(session, input));
   };

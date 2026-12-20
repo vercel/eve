@@ -19,7 +19,8 @@ import {
   getTurnClientContextState,
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
-import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
+import type { HostPorts, ResolvedCoreHost } from "#context/core-host.js";
+import type { HarnessSession } from "#harness/types.js";
 import type { TurnInput } from "./intake.js";
 
 type ClientContext = NonNullable<ReturnType<typeof getTurnClientContextState>>;
@@ -30,7 +31,8 @@ export interface Prompt {
 }
 
 type PromptStepSource = StepSource & {
-  readonly config: StepSource["config"] & { readonly backgroundTasks?: BackgroundTasksPort };
+  readonly config: StepSource["config"] & { readonly hostPorts?: HostPorts };
+  readonly hostPorts?: ResolvedCoreHost;
   readonly session: HarnessSession;
 };
 
@@ -57,9 +59,11 @@ async function settleHistory(
     turn = { ...turn, storedClientContext };
     session = setTurnClientContextState(session, storedClientContext);
   }
-  if (!hasUnansweredToolCall(messages) && step.config.backgroundTasks !== undefined) {
+  const backgroundTasks =
+    step.hostPorts?.host.backgroundTasks ?? step.config.hostPorts?.host?.backgroundTasks;
+  if (!hasUnansweredToolCall(messages) && backgroundTasks !== undefined) {
     const observeOutput = step.ctx.get(TaskOutputObserverKey);
-    const taskContext = await step.config.backgroundTasks.appendContext({
+    const taskContext = await backgroundTasks.appendContext({
       messages,
       observeOutput,
       outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
