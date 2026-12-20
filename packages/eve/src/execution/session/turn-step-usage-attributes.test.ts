@@ -2,15 +2,16 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { stampSessionIdentity } from "#execution/session/owner-boot.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { writeAgentReference } from "#runtime/sessions/session-agent-key.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -26,9 +27,15 @@ async function drainPendingTurns(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 15));
 }
 
-function createTurnStepInput(sessionId: string, message: string, channelKind = "channel:chat") {
+function createTurnStepInput(
+  agent: SessionAgent,
+  sessionId: string,
+  message: string,
+  channelKind = "channel:chat",
+) {
   const continuationToken = `${channelKind}:${sessionId}`;
   const initial = createInitialSessionValues({ continuationToken, sessionId });
+  const [refKey, refValue] = writeAgentReference(agent.reference);
   return {
     history: initial.history,
     input: {
@@ -47,10 +54,18 @@ function createTurnStepInput(sessionId: string, message: string, channelKind = "
       },
     },
     serializedContext: stampSessionIdentity(
-      buildSerializedContext({
-        channelKind,
-        continuationToken,
-      }),
+      {
+        [refKey]: refValue,
+        "eve.auth": null,
+        "eve.stateLayout": 1,
+        "eve.channel": { kind: channelKind, state: {} },
+        "eve.channelDelivery": {
+          channelKind,
+          channelName: "test",
+          deliveryId: "delivery-initial",
+        },
+        "eve.continuationToken": continuationToken,
+      },
       sessionId,
     ),
     sessionState: initial.state,
@@ -101,38 +116,34 @@ describe("turnStepOn usage attributes", () => {
       },
     });
 
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          experimental: { workflow: { modelCallsPerStep: 4 } },
-          model: defineDynamic(() => ({
-            model: mockModel(({ toolResults }) => {
-              if (toolResults.length === 0) {
-                return {
-                  toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
-                  usage: { inputTokens: 10, outputTokens: 5 },
-                };
-              }
-              usageWritesBeforeSecondCall = usageWrites.length;
-              return {
-                text: "Done.",
-                usage: { inputTokens: 20, outputTokens: 8 },
-              };
-            }),
-            modelContextWindowTokens: 200_000,
-          })),
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      experimental: { workflow: { modelCallsPerStep: 4 } },
+      model: defineDynamic(() => ({
+        model: mockModel(({ toolResults }) => {
+          if (toolResults.length === 0) {
+            return {
+              toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
+              usage: { inputTokens: 10, outputTokens: 5 },
+            };
+          }
+          usageWritesBeforeSecondCall = usageWrites.length;
+          return {
+            text: "Done.",
+            usage: { inputTokens: 20, outputTokens: 8 },
+          };
         }),
-        name: "usage-coalesce-multi-call",
-      },
-      channels: {
-        chat: channel,
-      },
-      tools: {
-        lookup: lookup,
-      },
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "usage-coalesce-multi-call",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: { lookup },
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(
         createStepHost(async (attributes) => {
           if ("$eve.input_tokens" in attributes) {
@@ -144,12 +155,12 @@ describe("turnStepOn usage attributes", () => {
       );
 
       let settled = false;
-      const stepPromise = runStep(createTurnStepInput("sess-multi-call", "Look it up.")).then(
-        (result) => {
-          settled = true;
-          return result;
-        },
-      );
+      const stepPromise = runStep(
+        createTurnStepInput(agent, "sess-multi-call", "Look it up."),
+      ).then((result) => {
+        settled = true;
+        return result;
+      });
 
       try {
         await drainStarted.promise;
@@ -178,7 +189,9 @@ describe("turnStepOn usage attributes", () => {
         usageGate.resolve();
         await stepPromise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 
   it("starts a single-call step's usage write before turn settlement finishes and without waiting on title", async () => {
@@ -201,25 +214,23 @@ describe("turnStepOn usage attributes", () => {
       },
     });
 
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({
-            model: mockModel(() => ({
-              text: "Hello.",
-              usage: { inputTokens: 7, outputTokens: 3 },
-            })),
-            modelContextWindowTokens: 200_000,
-          })),
-        }),
-        name: "usage-overlap-single-call",
-      },
-      channels: {
-        chat: channel,
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      model: defineDynamic(() => ({
+        model: mockModel(() => ({
+          text: "Hello.",
+          usage: { inputTokens: 7, outputTokens: 3 },
+        })),
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "usage-overlap-single-call",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(
         createStepHost(async (attributes) => {
           if ("$eve.title" in attributes) {
@@ -236,7 +247,7 @@ describe("turnStepOn usage attributes", () => {
       );
 
       let settled = false;
-      const stepPromise = runStep(createTurnStepInput("sess-single-call", "Say hi.")).then(
+      const stepPromise = runStep(createTurnStepInput(agent, "sess-single-call", "Say hi.")).then(
         (result) => {
           settled = true;
           return result;
@@ -273,7 +284,9 @@ describe("turnStepOn usage attributes", () => {
         usageGate.resolve();
         await stepPromise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 
   it("flushes earlier call usage when a later call in the batch cancels without waiting behind title", async () => {
@@ -298,39 +311,35 @@ describe("turnStepOn usage attributes", () => {
       },
     });
 
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          experimental: { workflow: { modelCallsPerStep: 4 } },
-          model: defineDynamic(() => ({
-            model: mockModel(() => {
-              modelCalls += 1;
-              if (modelCalls === 1) {
-                return {
-                  toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
-                  usage: { inputTokens: 12, outputTokens: 4 },
-                };
-              }
-              abortController.abort();
-              return {
-                text: "Cancelled before finishing.",
-                usage: { inputTokens: 99, outputTokens: 99 },
-              };
-            }),
-            modelContextWindowTokens: 200_000,
-          })),
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      experimental: { workflow: { modelCallsPerStep: 4 } },
+      model: defineDynamic(() => ({
+        model: mockModel(() => {
+          modelCalls += 1;
+          if (modelCalls === 1) {
+            return {
+              toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
+              usage: { inputTokens: 12, outputTokens: 4 },
+            };
+          }
+          abortController.abort();
+          return {
+            text: "Cancelled before finishing.",
+            usage: { inputTokens: 99, outputTokens: 99 },
+          };
         }),
-        name: "usage-flush-on-cancel",
-      },
-      channels: {
-        chat: channel,
-      },
-      tools: {
-        lookup: lookup,
-      },
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "usage-flush-on-cancel",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: { lookup },
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(
         createStepHost(async (attributes) => {
           if ("$eve.title" in attributes) {
@@ -347,7 +356,7 @@ describe("turnStepOn usage attributes", () => {
 
       let settled = false;
       const stepPromise = runStep({
-        ...createTurnStepInput("sess-cancel-batch", "Cancel mid-batch."),
+        ...createTurnStepInput(agent, "sess-cancel-batch", "Cancel mid-batch."),
         abortSignal: abortController.signal,
       }).then((result) => {
         settled = true;
@@ -375,7 +384,9 @@ describe("turnStepOn usage attributes", () => {
         usageGate.resolve();
         await stepPromise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 
   it("starts usage attribute write before inline tool execution finishes without duplicating at step end", async () => {
@@ -400,28 +411,24 @@ describe("turnStepOn usage attributes", () => {
       },
     });
 
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({
-            model: mockModel(() => ({
-              toolCalls: [{ id: "call-1", input: {}, name: "slow_tool" }],
-              usage: { inputTokens: 19, outputTokens: 6 },
-            })),
-            modelContextWindowTokens: 200_000,
-          })),
-        }),
-        name: "usage-overlap-inline-tools",
-      },
-      channels: {
-        chat: channel,
-      },
-      tools: {
-        slow_tool: slowTool,
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      model: defineDynamic(() => ({
+        model: mockModel(() => ({
+          toolCalls: [{ id: "call-1", input: {}, name: "slow_tool" }],
+          usage: { inputTokens: 19, outputTokens: 6 },
+        })),
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "usage-overlap-inline-tools",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: { slow_tool: slowTool },
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(
         createStepHost(async (attributes) => {
           if ("$eve.input_tokens" in attributes) {
@@ -431,7 +438,9 @@ describe("turnStepOn usage attributes", () => {
         }),
       );
 
-      const stepPromise = runStep(createTurnStepInput("sess-inline-overlap", "Run slow tool."));
+      const stepPromise = runStep(
+        createTurnStepInput(agent, "sess-inline-overlap", "Run slow tool."),
+      );
       try {
         await toolStarted.promise;
         await usageStarted.promise;
@@ -449,7 +458,9 @@ describe("turnStepOn usage attributes", () => {
         toolGate.resolve();
         await stepPromise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 
   it("writes once for parallel inline tools, waits on an in-flight write, and retries if the early write fails", async () => {
@@ -466,32 +477,28 @@ describe("turnStepOn usage attributes", () => {
       },
     });
 
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({
-            model: mockModel(() => ({
-              toolCalls: [
-                { id: "c1", input: { id: "a" }, name: "parallel_tool" },
-                { id: "c2", input: { id: "b" }, name: "parallel_tool" },
-                { id: "c3", input: { id: "c" }, name: "parallel_tool" },
-              ],
-              usage: { inputTokens: 25, outputTokens: 10 },
-            })),
-            modelContextWindowTokens: 200_000,
-          })),
-        }),
-        name: "usage-overlap-parallel-and-retry",
-      },
-      channels: {
-        chat: channel,
-      },
-      tools: {
-        parallel_tool: tool,
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      model: defineDynamic(() => ({
+        model: mockModel(() => ({
+          toolCalls: [
+            { id: "c1", input: { id: "a" }, name: "parallel_tool" },
+            { id: "c2", input: { id: "b" }, name: "parallel_tool" },
+            { id: "c3", input: { id: "c" }, name: "parallel_tool" },
+          ],
+          usage: { inputTokens: 25, outputTokens: 10 },
+        })),
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "usage-overlap-parallel-and-retry",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: { parallel_tool: tool },
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const slowGate = Promise.withResolvers<void>();
       const slowStarted = Promise.withResolvers<void>();
       const slowWrites: Array<Record<string, EveAttributeValue>> = [];
@@ -505,12 +512,12 @@ describe("turnStepOn usage attributes", () => {
           }
         }),
       );
-      const slowStep = runSlow(createTurnStepInput("sess-parallel-slow", "Run parallel.")).then(
-        (res) => {
-          slowSettled = true;
-          return res;
-        },
-      );
+      const slowStep = runSlow(
+        createTurnStepInput(agent, "sess-parallel-slow", "Run parallel."),
+      ).then((res) => {
+        slowSettled = true;
+        return res;
+      });
       await Promise.all([slowStarted.promise, allToolsDone.promise]);
       await drainPendingTurns();
       expect(slowSettled).toBe(false);
@@ -536,13 +543,17 @@ describe("turnStepOn usage attributes", () => {
           }
         }),
       );
-      const retryStep = runRetry(createTurnStepInput("sess-early-fail", "Retry attr write."));
+      const retryStep = runRetry(
+        createTurnStepInput(agent, "sess-early-fail", "Retry attr write."),
+      );
       await Promise.all([failStarted.promise, allToolsDone.promise]);
       await drainPendingTurns();
       failGate.resolve();
       const retryResult = await retryStep;
       expect(retryResult.action).toBe("continue");
       expect(attempts).toBe(2);
-    });
+    } finally {
+      release();
+    }
   });
 });

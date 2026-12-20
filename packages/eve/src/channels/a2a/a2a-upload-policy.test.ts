@@ -2,13 +2,13 @@ import type { UserContent } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { requestPublicUrl } from "#execution/web-fetch/request.js";
+import { a2aChannel } from "#channels/a2a/index.js";
+import { none } from "#channels/auth.js";
 import { stageAttachmentsToSandbox } from "#execution/attachments/staging.js";
-import { createTestRuntime } from "#testing/app-harness.js";
+import { requestPublicUrl } from "#execution/web-fetch/request.js";
+import { runWithActiveSessionContext } from "#testing/active-session-context.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { none } from "#channels/auth.js";
-import { a2aChannel } from "#channels/a2a/index.js";
 
 vi.mock("#execution/web-fetch/request.js", () => ({ requestPublicUrl: vi.fn() }));
 
@@ -23,7 +23,6 @@ describe("a2aChannel upload policy at staging", () => {
     });
     if (!isCompiledChannel(channel)) throw new Error("Expected a compiled channel.");
     const sandbox = mockSandbox({ id: "sbx_a2a_policy" });
-    const runtime = await createTestRuntime();
     const content: UserContent = [
       {
         data: "https://example.com/big.png",
@@ -40,8 +39,14 @@ describe("a2aChannel upload policy at staging", () => {
       { data: pngBytes(1, 1), filename: "dot.png", mediaType: "image/png", type: "file" },
     ];
 
-    const staged = (await runtime.runAsSession({ channel: channel.adapter, sandbox }, async (ctx) =>
-      stageAttachmentsToSandbox(content, ctx),
+    const staged = (await runWithActiveSessionContext(
+      {
+        channel: channel.adapter,
+        sandbox: sandbox.access,
+        sessionId: "session_test",
+        turn: { id: "turn_test_001", sequence: 1 },
+      },
+      (ctx) => stageAttachmentsToSandbox(content, ctx),
     )) as Exclude<UserContent, string>;
 
     expect(vi.mocked(requestPublicUrl)).toHaveBeenCalledWith(
