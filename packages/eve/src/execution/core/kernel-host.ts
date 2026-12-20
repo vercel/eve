@@ -6,7 +6,7 @@ import {
   withAttachedStackContinuations,
 } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
-import { withCoreHost } from "#context/core-host.js";
+import { withCoreHost, type HostPorts } from "#context/core-host.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
 import { runModelStep } from "#execution/model-port/call/run.js";
 import { handleStepResult, settleTurn } from "#execution/step/after-model.js";
@@ -67,6 +67,8 @@ import {
 import { earliestWakeAt } from "#kernel/continuation.js";
 import { dueContinuations } from "#kernel/wait.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
+
+const EMPTY_HOST_PORTS: HostPorts = {};
 
 class MissingContinuationDriverError extends Error {
   constructor(kind: string, callId: string) {
@@ -163,7 +165,7 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
         ) ?? executeStep()
       );
     };
-    return config.hostPorts === undefined ? run() : withCoreHost(config.hostPorts, run);
+    return withCoreHost(config.hostPorts ?? EMPTY_HOST_PORTS, run);
   }
 
   return runStep;
@@ -227,6 +229,7 @@ async function driveKernel(
     return parkSession(runtime, store, earliestWakeAt(beforeTurn.continuations));
   }
   const turn = await prepareTurnInput(store, received, {
+    attachments: runtime.hostPorts.host.attachments,
     consumedMessage: intake.consumedMessage,
     ctx: runtime.ctx,
   });

@@ -1,6 +1,6 @@
 import { gateway as defaultGateway, type LanguageModel } from "ai";
 
-import { coreHost } from "#context/core-host.js";
+import type { GatewayModelPort } from "#context/core-host.js";
 import type { KernelConfig } from "#harness/types.js";
 import {
   evaluateStepModel,
@@ -15,8 +15,9 @@ import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 export function buildGatewayAttributionHeaders(
   profile: ModelProfile,
   runtimeIdentity: KernelConfig["runtimeIdentity"],
+  gateway?: GatewayModelPort,
 ): Record<string, string> | undefined {
-  return coreHost().provider?.gateway?.attributionHeaders?.(profile, runtimeIdentity);
+  return gateway?.attributionHeaders?.(profile, runtimeIdentity);
 }
 
 const MAX_GATEWAY_TAG_LENGTH = 64;
@@ -49,11 +50,9 @@ export function withGatewayTraceContext(
   model: LanguageModel,
   profile: ModelProfile,
   createTraceContextHeaders?: () => Record<string, string> | undefined,
+  gateway?: GatewayModelPort,
 ): LanguageModel {
-  return (
-    coreHost().provider?.gateway?.withTraceContext?.(model, profile, createTraceContextHeaders) ??
-    model
-  );
+  return gateway?.withTraceContext?.(model, profile, createTraceContextHeaders) ?? model;
 }
 
 export async function resolveEffectiveRuntimeModel(

@@ -11,7 +11,7 @@ import { createErrorId, createLogger, formatError } from "#context/logging.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
-import { coreHost } from "#context/core-host.js";
+import type { ModelErrorsPort } from "#context/core-host.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import { fail } from "#harness/session-machine/transitions.js";
 import { changeHistory } from "#harness/session-machine/history.js";
@@ -23,12 +23,12 @@ import {
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
-export function modelCallErrorInfo(error: unknown): ErrorInfo {
-  return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error).message };
+export function modelCallErrorInfo(error: unknown, modelErrors?: ModelErrorsPort): ErrorInfo {
+  return { code: "MODEL_CALL_FAILED", message: describeModelCallError(error, modelErrors).message };
 }
 
 export async function reportModelCallFailure(
-  runtime: Pick<StepRuntime, "emit" | "hasDelegatedCaller" | "instrumentation">,
+  runtime: Pick<StepRuntime, "emit" | "hasDelegatedCaller" | "hostPorts" | "instrumentation">,
   store: SessionStore,
   error: unknown,
   options: { readonly perUserModel: boolean; readonly usage?: Usage },
@@ -40,8 +40,8 @@ export async function reportModelCallFailure(
   const { turnId } = store.position();
   const errorId = createErrorId();
   const coordinates = { errorId, sessionId, turnId };
-  const streamWriteDetails =
-    coreHost().provider?.modelErrors?.extractWorkflowStreamWriteDetails?.(error) ?? null;
+  const modelErrors = runtime.hostPorts.provider.modelErrors;
+  const streamWriteDetails = modelErrors?.extractWorkflowStreamWriteDetails?.(error) ?? null;
   if (streamWriteDetails !== null) {
     log.error("workflow stream write failed — parking session for retry by the user", {
       ...streamWriteDetails,
@@ -59,9 +59,9 @@ export async function reportModelCallFailure(
     return { outcome: { kind: "idle" }, session: store.session() };
   }
 
-  const { message, refused, rejection, summary } = describeModelCallError(error);
+  const { message, refused, rejection, summary } = describeModelCallError(error, modelErrors);
   const output = summary?.hint === undefined ? message : `${message} ${summary.hint}`;
-  const diagnostics = extractModelCallErrorDetails(error);
+  const diagnostics = extractModelCallErrorDetails(error, modelErrors);
   const details: JsonObject =
     summary !== null
       ? {
@@ -75,7 +75,7 @@ export async function reportModelCallFailure(
       : rejection !== null
         ? { errorId, message: toErrorMessage(error), name: rejection.name, ...diagnostics }
         : { ...formatError(error, errorId), ...diagnostics };
-  const terminal = endsSession(error, options.perUserModel);
+  const terminal = endsSession(error, options.perUserModel, modelErrors);
   if (terminal && summary !== null) {
     log.error(`${summary.name}: ${summary.message}`, { ...coordinates, hint: summary.hint });
   } else {
@@ -116,9 +116,13 @@ export async function reportModelCallFailure(
   };
 }
 
-function endsSession(error: unknown, perUserModel: boolean): boolean {
+function endsSession(
+  error: unknown,
+  perUserModel: boolean,
+  modelErrors?: ModelErrorsPort,
+): boolean {
   if (refusesOnlyTheCaller(error, perUserModel)) return false;
-  return classifyModelCallError(error) === "terminal";
+  return classifyModelCallError(error, modelErrors) === "terminal";
 }
 
 const REFUSED_TURN_NOTE = createFrameworkUserMessage(
