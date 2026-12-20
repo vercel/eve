@@ -17,6 +17,7 @@ import { reconcileSessionContinuationToken } from "#execution/reconcile-session-
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
 import { formatSupersededTasksContext } from "#execution/tasks/session.js";
+import { LEGACY_CODE_MODE_CONTINUATION_KIND } from "#backcompat/legacy-code-mode/driver.js";
 import { reconcileInterruptedTasks } from "#backcompat/superseded-tasks/reconcile-interrupted-tasks.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
@@ -29,9 +30,12 @@ import {
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import { supersede } from "#harness/session-machine/cascade.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
-import { codeModeContinuationDriver } from "#execution/code-mode/continuation-driver.js";
-import { isProgramCall, programsOf } from "#execution/code-mode/programs.js";
-import { batchApprovalAsks } from "#harness/session-machine/view.js";
+import {
+  durableContinuationRecoveryHooks,
+  durableContinuationsOf,
+  isDurableChildCall,
+} from "#execution/durable/continuation.js";
+import { batchApprovalAsks, batchContinuations } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
 import {
   applyTransition,
@@ -249,13 +253,18 @@ export async function recoverInterruptedStep(input: {
 
   const currentView = view();
   const recoveryDrivers =
-    programsOf(currentView.turn).length > 0
-      ? [...defaultContinuationDrivers(), codeModeContinuationDriver]
+    durableContinuationsOf(currentView.turn).length > 0
+      ? [...defaultContinuationDrivers(), durableContinuationRecoveryHooks]
       : defaultContinuationDrivers();
   const stop = stopInterruptedSteps(currentView, attempt, recoveryDrivers);
-  const programs = programsOf(stop.turn).map(({ callId }) => callId);
+  const durablePrograms = durableContinuationsOf(stop.turn).map(({ callId }) => callId);
+  const legacyPrograms = batchContinuations(stop.turn.batches)
+    .filter((entry) => entry.kind === LEGACY_CODE_MODE_CONTINUATION_KIND)
+    .map(({ callId }) => callId);
+  const programs = [...durablePrograms, ...legacyPrograms];
   const programCall = (callId: string) =>
-    programs.some((program) => isProgramCall(program, callId));
+    durablePrograms.some((program) => isDurableChildCall(program, callId)) ||
+    legacyPrograms.some((program) => callId.startsWith(`${program}/`));
   const asked = new Set(
     stop.stopped.flatMap((batch) =>
       batchApprovalAsks(batch).map((request) => request.interactionId),

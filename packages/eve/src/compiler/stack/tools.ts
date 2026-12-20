@@ -10,7 +10,13 @@ import {
   createToolPrewarmWithAuth,
   readToolPrewarm,
 } from "#execution/tool-auth.js";
-import { withStackCodeModeContinuation } from "#execution/code-mode/continuation-driver.js";
+import { codeModeDurableProperties } from "#execution/code-mode/harness.js";
+import {
+  BUILTIN_DURABLE_BODY,
+  BUILTIN_DURABLE_ON_STEER,
+  BUILTIN_DURABLE_TOOL,
+} from "#hosts/fenced/durable-tools.js";
+import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
 import { STACK_CONTINUATION_BUILDER } from "#execution/core/continuation-driver.js";
 import { startsTasks } from "#execution/tasks/tool-entry-point.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
@@ -190,7 +196,7 @@ export function toolsLayer(
         return { ...lower, entries: mergeToolEntries(lower.entries, added) };
       },
     }),
-    { [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation },
+    { [STACK_CONTINUATION_BUILDER]: withStackDurableBatchContinuation },
   );
 }
 
@@ -428,9 +434,8 @@ function liveTool(
       definition: {
         ...common,
         ...(workflowProgram !== undefined && { workflowProgram }),
-        ...(workflowProgram?.tools === true && {
-          [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation,
-        }),
+        ...(workflowProgram?.tools === true &&
+          codeModeDurableProperties(workflowProgram.maxSubagents)),
         behavior: {
           availability: [],
           handling: {
@@ -452,7 +457,21 @@ function liveTool(
         ...common,
         workflowProgram,
       },
-      { [STACK_CONTINUATION_BUILDER]: withStackCodeModeContinuation },
+      codeModeDurableProperties(workflowProgram.maxSubagents),
+    );
+  }
+  if (Reflect.get(entry, BUILTIN_DURABLE_TOOL) === true) {
+    const durableBody = Reflect.get(entry, BUILTIN_DURABLE_BODY);
+    const durableOnSteer = Reflect.get(entry, BUILTIN_DURABLE_ON_STEER);
+    const builder = Reflect.get(entry, STACK_CONTINUATION_BUILDER);
+    return Object.assign(
+      { ...common },
+      {
+        [BUILTIN_DURABLE_TOOL]: true,
+        ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
+        ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
+        ...(typeof builder === "function" && { [STACK_CONTINUATION_BUILDER]: builder }),
+      },
     );
   }
   const prewarm = readToolPrewarm(entry);
