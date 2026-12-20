@@ -128,6 +128,8 @@ const allowedDeclarationPackages = new Set([
   ...Object.keys(manifest.peerDependencies ?? {}),
   manifest.name,
 ]);
+allowedDeclarationPackages.delete("zod");
+const BACKCOMPAT_BUNDLE_V1_PREFIX = "dist/src/backcompat/bundle-v1/";
 
 function extractDeclarationSpecifiers(source, filePath) {
   const ast = parseAst(source, { astType: "ts", lang: "dts", sourceType: "module" }, filePath);
@@ -151,6 +153,14 @@ for (const file of surviving) {
       continue;
     }
     const pkg = parsePackageName(specifier);
+    if (pkg === "zod") {
+      if (!rel.startsWith(BACKCOMPAT_BUNDLE_V1_PREFIX)) {
+        declarationLeaks.push(
+          `${rel} leaks banned public declaration dependency "${specifier}" (package "zod").`,
+        );
+      }
+      continue;
+    }
     if (!allowedDeclarationPackages.has(pkg)) {
       declarationLeaks.push(
         `${rel} leaks vendored or undeclared package "${specifier}" (package "${pkg}").`,

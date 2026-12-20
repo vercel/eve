@@ -7,7 +7,7 @@ import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
 import { known } from "#protocol/session-events/common.js";
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
 import { interactionSchemas } from "#protocol/session-events/families/interaction-schemas.js";
-import { agentTurnOutcomeWithCostSchema } from "#shared/agent-turn-outcome.js";
+import { agentTurnOutcomeWithCostSchema } from "#shared/agent-turn-outcome-schemas.js";
 import { jsonValueSchema } from "#shared/json-schemas.js";
 import {
   parseProtocolTwoInputCallback,

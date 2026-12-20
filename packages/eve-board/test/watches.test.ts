@@ -1297,9 +1297,10 @@ test("updating a watch rewrites a stale held registration path and branch while 
 });
 
 test("the extension refuses `can` patterns the board can't read and invalid `route` paths", () => {
-  const parses = (input: unknown) =>
-    (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
-      .success;
+  const parses = (input: unknown) => {
+    const result = extension.schema["~standard"].validate(input);
+    return !(result instanceof Promise) && result.issues === undefined;
+  };
   assert.equal(
     parses({ can: { "*": ["read"], "work/": ["read", "label"], incidents: "all" } }),
     true,
@@ -1314,31 +1315,27 @@ test("the extension refuses `can` patterns the board can't read and invalid `rou
 });
 
 test("the extension refuses the removed `configurers` option instead of dropping it", () => {
-  const parse = (input: unknown) =>
-    (
-      extension.schema as {
-        safeParse(input: unknown): {
-          success: boolean;
-          error?: { issues: { message: string; path: PropertyKey[] }[] };
-        };
-      }
-    ).safeParse(input);
+  const parse = (input: unknown) => {
+    const result = extension.schema["~standard"].validate(input);
+    if (result instanceof Promise) throw new Error("Expected synchronous validation");
+    return result;
+  };
   const authorize = () => true;
   const authorizeClaim = () => true;
-  assert.equal(parse({ authorize, authorizeClaim }).success, true);
+  assert.equal(parse({ authorize, authorizeClaim }).issues, undefined);
   assert.equal(
-    parse({ boards: { a: { name: "alpha", authorize, authorizeClaim } } }).success,
-    true,
+    parse({ boards: { a: { name: "alpha", authorize, authorizeClaim } } }).issues,
+    undefined,
   );
 
   const topLevel = parse({ configurers: ["slack:U123"] });
-  assert.equal(topLevel.success, false);
-  assert.deepEqual(topLevel.error?.issues[0]?.path, ["configurers"]);
-  assert.match(topLevel.error?.issues[0]?.message ?? "", /use `authorize`/u);
+  assert.notEqual(topLevel.issues, undefined);
+  assert.deepEqual(topLevel.issues?.[0]?.path, ["configurers"]);
+  assert.match(topLevel.issues?.[0]?.message ?? "", /use `authorize`/u);
 
   const perBoard = parse({ boards: { a: { name: "alpha", configurers: [] } } });
-  assert.equal(perBoard.success, false);
-  assert.deepEqual(perBoard.error?.issues[0]?.path, ["boards", "a", "configurers"]);
+  assert.notEqual(perBoard.issues, undefined);
+  assert.deepEqual(perBoard.issues?.[0]?.path, ["boards", "a", "configurers"]);
 });
 
 test("watch({ id, ... }) updates instructions and filters in place, skips redundant registration writes, rolls back on register failure, and rejects unknown or retired IDs", async () => {

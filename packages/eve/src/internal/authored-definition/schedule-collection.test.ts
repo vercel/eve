@@ -151,6 +151,70 @@ describe("schedule collection tool payloads", () => {
     });
   });
 
+  it("validates and emits JSON Schema identically for Zod and non-Zod Standard Schema payloads", async () => {
+    const zodDefinition = defineDynamicSchedules({
+      ...valid,
+      inputSchema: z.object({ task: z.string().default("Send report"), count: z.number().int() }),
+    });
+    const zodTools = scheduleCollectionTools(zodDefinition, "requests")!;
+    const zodCreate = zodTools.schedule__requests__create!;
+    const zodUpdate = zodTools.schedule__requests__update!;
+
+    expect(serializeInputSchema(zodCreate.inputSchema)).toMatchObject({
+      type: "object",
+      additionalProperties: false,
+      required: ["name", "expression", "payload"],
+      properties: {
+        payload: {
+          type: "object",
+          properties: {
+            task: { type: "string", default: "Send report" },
+            count: { type: "integer" },
+          },
+          required: ["count"],
+        },
+      },
+    });
+    await expect(
+      toInputSchema(zodCreate.inputSchema)!["~standard"].validate({
+        name: "report",
+        expression: { type: "delay", minutes: 1 },
+        payload: { count: 2 },
+      }),
+    ).resolves.toEqual({
+      value: {
+        name: "report",
+        expression: { type: "delay", minutes: 1 },
+        payload: { task: "Send report", count: 2 },
+      },
+    });
+    await expect(
+      toInputSchema(zodCreate.inputSchema)!["~standard"].validate({
+        name: "report",
+        expression: { type: "delay", minutes: 1 },
+        payload: { count: "bad" },
+      }),
+    ).resolves.toMatchObject({
+      issues: [{ path: ["payload", "count"] }],
+    });
+    await expect(
+      toInputSchema(zodUpdate.inputSchema)!["~standard"].validate({ name: "report--1" }),
+    ).resolves.toMatchObject({
+      issues: [{ message: "Schedule update requires an expression or replacement payload." }],
+    });
+    await expect(
+      toInputSchema(zodUpdate.inputSchema)!["~standard"].validate({
+        name: "report--1",
+        expression: { type: "cron", cron: "0 9 * * *", timezone: "UTC", jitter: 5 },
+      }),
+    ).resolves.toEqual({
+      value: {
+        name: "report--1",
+        expression: { type: "cron", cron: "0 9 * * *", timezone: "UTC", jitter: 5 },
+      },
+    });
+  });
+
   it("rebases document-local references in the advertised payload schema", () => {
     const inputSchema = defineJsonSchema({
       type: "object",

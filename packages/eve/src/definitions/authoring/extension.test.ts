@@ -84,4 +84,41 @@ describe("defineExtension", () => {
     expect(apiKey).toBe("k");
     expect(tier).toBe("free");
   });
+
+  it("infers input and output types from a non-Zod Standard Schema", () => {
+    const schema: StandardSchemaV1<
+      { readonly apiKey: string; readonly retries?: number },
+      { readonly apiKey: string; readonly retries: number }
+    > = {
+      "~standard": {
+        version: 1,
+        vendor: "custom",
+        validate(value) {
+          if (typeof value !== "object" || value === null) {
+            return { issues: [{ message: "Expected an object." }] };
+          }
+          const record = value as Record<string, unknown>;
+          if (typeof record.apiKey !== "string") {
+            return { issues: [{ message: "Expected string.", path: ["apiKey"] }] };
+          }
+          return {
+            value: {
+              apiKey: record.apiKey,
+              retries: typeof record.retries === "number" ? record.retries : 3,
+            },
+          };
+        },
+      },
+    };
+    const ext = defineExtension({ config: schema });
+    ext({ apiKey: "custom-key" });
+    const apiKey: string = ext.config.apiKey;
+    const retries: number = ext.config.retries;
+    // @ts-expect-error retries is a number, not a string
+    const wrong: string = ext.config.retries;
+    void wrong;
+
+    expect(apiKey).toBe("custom-key");
+    expect(retries).toBe(3);
+  });
 });

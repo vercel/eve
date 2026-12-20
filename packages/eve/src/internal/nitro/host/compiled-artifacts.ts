@@ -8,7 +8,7 @@ import {
   stringifyEsmImportSpecifier,
   stringifyNitroDataImportSpecifier,
 } from "#internal/application/import-specifier.js";
-import { modelMetadataSchema } from "#internal/model-catalog.js";
+import { modelMetadataSchema } from "#internal/model-catalog-schemas.js";
 import {
   resolveInstalledPackageInfo,
   resolvePackageSourceFilePath,
@@ -20,7 +20,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { resolveEffectiveWorkflowVm } from "#shared/workflow-vm.js";
 import { WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
-import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
+import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts-schemas.js";
 import {
   COMPILED_AGENT_ENTRY_FILE_NAME,
   COMPILED_CHANNELS_ENTRY_FILE_NAME,

@@ -470,10 +470,264 @@ export async function checkSnapshot(sessionId: string) {
         'import type * as Client from "eve/client";',
         'import type * as ClientErrors from "eve/client/errors";',
         'import type * as Events from "eve/events";',
+        'import type * as Extension from "eve/extension";',
+        'import type * as CodeExtension from "eve/extensions/code";',
+        'import type * as GitExtension from "eve/extensions/git";',
+        'import type * as CustomSkillsExtension from "eve/experimental/extensions/custom-skills";',
+        'import type * as A2a from "eve/channels/a2a";',
         'import type * as Slack from "eve/channels/slack";',
         'import type * as Otel from "eve/instrumentation/otel";',
-        "export type Verified = [typeof Eve, typeof Client, typeof ClientErrors, typeof Events, typeof Slack, typeof Otel];",
+        "export type Verified = [typeof Eve, typeof Client, typeof ClientErrors, typeof Events, typeof Extension, typeof CodeExtension, typeof GitExtension, typeof CustomSkillsExtension, typeof A2a, typeof Slack, typeof Otel];",
       ].join("\n"),
+    );
+    await writeFile(
+      join(app, "standard-schema-consumer.ts"),
+      `
+import { defineAgent } from "eve";
+import type { Client, SessionStore } from "eve/client";
+import { createAgent } from "eve/experimental/agent";
+import { memory } from "eve/experimental/agent/storage";
+import { defineExtension, type MountedExtension } from "eve/extension";
+import code from "eve/extensions/code";
+import git from "eve/extensions/git";
+import customSkills from "eve/experimental/extensions/custom-skills";
+import { defineDynamicSchedules } from "eve/schedules";
+import { inMemoryScheduleProvider } from "eve/schedules/testing";
+import type { DeliveryResult } from "eve/sessions";
+import { defineTool } from "eve/tools";
+
+interface PlainStandardSchema<TInput, TOutput = TInput> {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: "plain-test";
+    readonly types?: {
+      readonly input: TInput;
+      readonly output: TOutput;
+    };
+    readonly validate: (
+      value: unknown,
+    ) =>
+      | { readonly value: TOutput; readonly issues?: undefined }
+      | { readonly issues: ReadonlyArray<{ readonly message: string; readonly path?: ReadonlyArray<PropertyKey> }> };
+    readonly jsonSchema: {
+      readonly input: (options: { readonly target: string }) => Record<string, unknown>;
+      readonly output: (options: { readonly target: string }) => Record<string, unknown>;
+    };
+  };
+}
+
+function createPlainSchema<TInput, TOutput = TInput>(
+  jsonSchema: Record<string, unknown>,
+  validate: (
+    value: unknown,
+  ) =>
+    | { readonly value: TOutput; readonly issues?: undefined }
+    | { readonly issues: ReadonlyArray<{ readonly message: string; readonly path?: ReadonlyArray<PropertyKey> }> },
+): PlainStandardSchema<TInput, TOutput> {
+  return {
+    "~standard": {
+      version: 1,
+      vendor: "plain-test",
+      validate,
+      jsonSchema: {
+        input: () => jsonSchema,
+        output: () => jsonSchema,
+      },
+    },
+  };
+}
+
+const searchInputSchema = createPlainSchema<
+  { readonly query: string; readonly limit?: number },
+  { readonly query: string; readonly limit: number }
+>(
+  {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      query: { type: "string" },
+      limit: { type: "integer", default: 10 },
+    },
+    required: ["query"],
+  },
+  (value) => {
+    const record = value as Record<string, unknown>;
+    return typeof record?.query === "string"
+      ? {
+          value: {
+            query: record.query,
+            limit: typeof record.limit === "number" ? record.limit : 10,
+          },
+        }
+      : { issues: [{ message: "query required", path: ["query"] }] };
+  },
+);
+
+const searchOutputSchema = createPlainSchema<{ readonly matches: readonly string[] }>(
+  {
+    type: "object",
+    additionalProperties: false,
+    properties: { matches: { type: "array", items: { type: "string" } } },
+    required: ["matches"],
+  },
+  (value) => ({ value: value as { readonly matches: readonly string[] } }),
+);
+
+export const searchTool = defineTool({
+  description: "Search without zod.",
+  inputSchema: searchInputSchema,
+  outputSchema: searchOutputSchema,
+  label: {
+    start(input) {
+      const query: string = input.query;
+      const limit: number = input.limit;
+      // @ts-expect-error limit is inferred as number from Standard Schema output
+      const badLimit: string = input.limit;
+      void badLimit;
+      return \`\${query}:\${limit}\`;
+    },
+  },
+  approval: ({ toolInput }) => ((toolInput?.limit ?? 0) > 50 ? "user-approval" : "approved"),
+  execute: async (input) => {
+    const query: string = input.query;
+    const limit: number = input.limit;
+    return { matches: [\`\${query}#\${limit}\`] };
+  },
+});
+
+const extensionConfigSchema = createPlainSchema<
+  { readonly apiKey: string; readonly retries?: number },
+  { readonly apiKey: string; readonly retries: number }
+>(
+  {
+    type: "object",
+    properties: { apiKey: { type: "string" }, retries: { type: "integer" } },
+    required: ["apiKey"],
+  },
+  (value) => {
+    const record = value as Record<string, unknown>;
+    return typeof record?.apiKey === "string"
+      ? {
+          value: {
+            apiKey: record.apiKey,
+            retries: typeof record.retries === "number" ? record.retries : 2,
+          },
+        }
+      : { issues: [{ message: "apiKey required", path: ["apiKey"] }] };
+  },
+);
+
+export const plainExtension = defineExtension({ config: extensionConfigSchema });
+export const mountedPlain: MountedExtension = plainExtension({ apiKey: "sk-plain" });
+// @ts-expect-error apiKey is required by the non-Zod Standard Schema input type
+plainExtension({});
+const plainRetries: number = plainExtension.config.retries;
+// @ts-expect-error retries is inferred as number from the Standard Schema output type
+const badRetries: string = plainExtension.config.retries;
+void plainRetries;
+void badRetries;
+
+export const mountedBuiltins: readonly MountedExtension[] = [code({}), git({}), customSkills({})];
+
+export const filesystemAgent = defineAgent({ model: "openai/gpt-5.4" });
+
+const structuredOutputSchema = createPlainSchema<{ readonly summary: string; readonly score: number }>(
+  {
+    type: "object",
+    additionalProperties: false,
+    properties: { summary: { type: "string" }, score: { type: "number" } },
+    required: ["summary", "score"],
+  },
+  (value) => ({ value: value as { readonly summary: string; readonly score: number } }),
+);
+
+const embeddedAgent = createAgent({ model: "openai/gpt-5.4" }, { storage: memory() });
+export async function runStructured(client: Client, store: SessionStore) {
+  const embedded: DeliveryResult<{ readonly summary: string; readonly score: number }> =
+    await embeddedAgent.run("summarize", { outputSchema: structuredOutputSchema });
+  const score: number | undefined = embedded.data?.score;
+  // @ts-expect-error score is inferred as number from StandardJSONSchemaV1
+  const badScore: string | undefined = embedded.data?.score;
+  const fromClient = await (
+    await client.sessions.attach("s").send("summarize", { outputSchema: structuredOutputSchema })
+  ).result();
+  const fromStore = await (
+    await store.send({ message: "summarize", outputSchema: structuredOutputSchema })
+  ).result();
+  const a: string | undefined = fromClient.data?.summary;
+  const b: number | undefined = fromStore.data?.score;
+  void score;
+  void badScore;
+  void a;
+  void b;
+}
+
+const schedulePayloadSchema = createPlainSchema<
+  { readonly task: string; readonly priority?: number },
+  { readonly task: string; readonly priority: number }
+>(
+  {
+    type: "object",
+    additionalProperties: false,
+    properties: { task: { type: "string" }, priority: { type: "integer", default: 1 } },
+    required: ["task"],
+  },
+  (value) => {
+    const record = value as Record<string, unknown>;
+    return typeof record?.task === "string"
+      ? {
+          value: {
+            task: record.task,
+            priority: typeof record.priority === "number" ? record.priority : 1,
+          },
+        }
+      : { issues: [{ message: "task required", path: ["task"] }] };
+  },
+);
+
+export const directSchedule = defineDynamicSchedules({
+  provider: inMemoryScheduleProvider(),
+  inputSchema: schedulePayloadSchema,
+  auth: ({ payload }) => {
+    const task: string = payload.task;
+    const priority: number = payload.priority;
+    // @ts-expect-error priority is inferred as number from Standard Schema output
+    const badPriority: string = payload.priority;
+    void task;
+    void priority;
+    void badPriority;
+    return null;
+  },
+  run: async ({ payload }) => {
+    const priority: number = payload.priority;
+    void priority;
+  },
+});
+
+export const preparedSchedule = defineDynamicSchedules({
+  provider: inMemoryScheduleProvider(),
+  inputSchema: schedulePayloadSchema,
+  preparePayload: (payload) => ({
+    label: \`\${payload.task}@\${payload.priority}\`,
+    priority: payload.priority,
+  }),
+  approval: {
+    create: ({ payload }) => {
+      const label: string = payload.label;
+      void label;
+      return "user-approval";
+    },
+  },
+  auth: () => null,
+  run: async ({ payload }) => {
+    const label: string = payload.label;
+    // @ts-expect-error prepared payload label is string, not number
+    const badLabel: number = payload.label;
+    void label;
+    void badLabel;
+  },
+});
+`,
     );
     await writeFile(
       join(app, "tsconfig.json"),
@@ -488,12 +742,19 @@ export async function checkSnapshot(sessionId: string) {
           module: "NodeNext",
           lib: ["ES2024", "DOM", "DOM.Iterable"],
         },
-        include: ["consumer.ts"],
+        include: ["consumer.ts", "standard-schema-consumer.ts"],
       }),
     );
-    await execute(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "-p", app], {
-      maxBuffer: 2 * 1024 * 1024,
-    });
+    try {
+      await execute(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "-p", app], {
+        maxBuffer: 2 * 1024 * 1024,
+      });
+    } catch (error) {
+      throw new Error(
+        `clean consumer without zod:\n${(error as { stdout?: string }).stdout ?? String(error)}`,
+        { cause: error },
+      );
+    }
     await execute(
       process.execPath,
       [
@@ -505,6 +766,17 @@ export async function checkSnapshot(sessionId: string) {
           'assert.equal(typeof slack.slackChannel, "function");',
           'const client = await import("eve/client");',
           'assert.equal(typeof client.Client, "function");',
+          'const { defineExtension } = await import("eve/extension");',
+          'const { defineTool } = await import("eve/tools");',
+          'const { defineDynamicSchedules } = await import("eve/schedules");',
+          'const { inMemoryScheduleProvider } = await import("eve/schedules/testing");',
+          'const ext = defineExtension({ config: { "~standard": { version: 1, vendor: "plain", validate: (v) => ({ value: { retries: (v && typeof v === "object" && "retries" in v ? v.retries : 2) } }) } } });',
+          "ext({});",
+          "assert.deepEqual(ext.config, { retries: 2 });",
+          'const tool = defineTool({ description: "ok", inputSchema: { "~standard": { version: 1, vendor: "plain", validate: (v) => ({ value: v }), jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) } } }, execute: async () => ({ ok: true }) });',
+          'assert.equal(tool.description, "ok");',
+          'const sched = defineDynamicSchedules({ provider: inMemoryScheduleProvider(), inputSchema: { "~standard": { version: 1, vendor: "plain", validate: (v) => ({ value: v }), jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) } } }, auth: () => null, run: async () => {} });',
+          'assert.equal(sched.provider.kind, "in-memory");',
         ].join("\n"),
       ],
       { cwd: app },
