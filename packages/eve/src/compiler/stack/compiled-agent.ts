@@ -28,7 +28,12 @@ import {
   staticModelLayer,
   type AgentLayers,
 } from "./compiled-stack.js";
-import { catalogLayerFor, standaloneCatalogLayerFor } from "./catalog.js";
+import {
+  catalogFloorLayerFor,
+  defaultCapabilityLayers,
+  defaultDirectoryLayers,
+  defaultRuntimeDiscoveryLayers,
+} from "./catalog.js";
 import { connectionLayerFor } from "./connections.js";
 import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
@@ -43,7 +48,6 @@ import {
 import { createSessionAgent } from "#definitions/session-agent.js";
 import {
   createSkillFileSync,
-  modelSkillRootForProvider,
   owningSandboxProviderFromBundle,
   skillLayer,
   skillsLayerFor,
@@ -222,7 +226,6 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
     (result) => resolveEveDynamicModel(result, bundle),
   );
   const sandboxProvider = owningSandboxProviderFromBundle(bundle);
-  const skillRoot = modelSkillRootForProvider(sandboxProvider);
   const agentApproval =
     bundle.graph?.nodesByNodeId !== undefined
       ? resolveAgentApproval(bundle)
@@ -276,22 +279,19 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
     ),
     harness,
     layers: {
-      catalog: catalogLayerFor({
+      capabilities: defaultCapabilityLayers(),
+      catalogFloor: catalogFloorLayerFor({
         ...(agentApproval !== undefined && { agentApproval }),
         channels,
-        skillRoot,
-        trackDynamicTools,
       }),
+      directory: defaultDirectoryLayers({ trackDynamicTools }),
+      discovery: defaultRuntimeDiscoveryLayers({ trackDynamicTools }),
       instructions: instructionsLayerFor(agent.instructions ?? []),
       parentModel: parentModelLayerFor(bundle),
       skills: skillsLayerFor({
         ...(bundle.nodeId !== undefined && { nodeId: bundle.nodeId }),
         sandboxProvider,
         skills: agent.skills ?? [],
-      }),
-      standaloneCatalog: standaloneCatalogLayerFor({
-        ...(agentApproval !== undefined && { agentApproval }),
-        channels,
       }),
       workspace: workspaceLayerFor({
         sandboxProvider,

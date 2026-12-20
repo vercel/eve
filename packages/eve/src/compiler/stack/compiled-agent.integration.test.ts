@@ -98,7 +98,7 @@ describe("a compiled agent's definitions", () => {
     expect(ids).toMatchInlineSnapshot(`
       [
         "eve.model.parent",
-        "eve.catalog",
+        "harness:eve.directory:0",
         "harness:eve:7",
         "harness:eve:6",
         "harness:eve:5",
@@ -107,6 +107,9 @@ describe("a compiled agent's definitions", () => {
         "harness:eve:2",
         "harness:eve:1",
         "harness:eve:0",
+        "harness:eve.capabilities:1",
+        "harness:eve.capabilities:0",
+        "eve.tools.runtime",
         "eve.builtins",
         "eve.approvals",
         "eve.workspace",
