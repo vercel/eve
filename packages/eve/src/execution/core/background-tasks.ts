@@ -203,8 +203,18 @@ export async function appendTaskContext(input: {
       const def = tools.get(record.name);
       for (const result of record.results) {
         if (result.status === "failed") {
+          let body = result.error;
+          if (input.projectOutput !== undefined) {
+            const projected = await input.projectOutput({
+              authoredProjection: false,
+              callId: result.calls?.[0]?.callId ?? record.id,
+              output: { type: "error-text", value: result.error },
+              toolName: record.name,
+            });
+            body = renderModelOutputText(projected);
+          }
           blocks.push({
-            body: result.error,
+            body,
             status: "failed",
             taskId: record.id,
             tool: record.name,
@@ -520,11 +530,7 @@ async function projectOutput(
   } else {
     base = defaultToolModelOutput(result.output);
   }
-  if (
-    projectHarnessOutput !== undefined &&
-    base.type !== "error-text" &&
-    !isAuthorizationPendingModelOutput(result.output)
-  ) {
+  if (projectHarnessOutput !== undefined && !isAuthorizationPendingModelOutput(result.output)) {
     base = await projectHarnessOutput({
       authoredProjection,
       callId,

@@ -17,6 +17,10 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import { executeCalls } from "#execution/tool-port/call-executor.js";
+import {
+  finalizeToolResultMessages,
+  toolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { isToolResultError } from "#harness/action-result-helpers.js";
 import {
@@ -338,7 +342,15 @@ async function executeHarnessCalls(
   const nextTags: Record<string, string> = { ...options.tags };
   const toolCalls: TypedToolCall<ToolSet>[] = [];
   for (const [index, entry] of requested.entries()) {
-    const resolved = catalog.resolve({ input: entry.input ?? {}, toolName: entry.tool });
+    const rawCall = { input: entry.input ?? {}, toolName: entry.tool };
+    const isAdvertisedRoute =
+      catalog.advertised.has(entry.tool) && catalog.routes?.has(entry.tool) === true;
+    const callableDefinition = isAdvertisedRoute ? undefined : catalog.callable.get(entry.tool);
+    const resolved =
+      catalog.resolve(rawCall) ??
+      (callableDefinition !== undefined
+        ? { call: rawCall, definition: callableDefinition }
+        : undefined);
     if (!resolved) {
       return failHarness(
         `Harness "next" requested tool "${entry.tool}", which is not in this step's catalog.`,
@@ -395,9 +407,14 @@ async function executeHarnessCalls(
     );
   const parts = [...settled, ...denied].map(({ part }) => part);
   const assistantMessage: ModelMessage = { content: [...toolCalls], role: "assistant" };
-  const responseMessages: ModelMessage[] = parts.length
+  const rawResponseMessages: ModelMessage[] = parts.length
     ? [assistantMessage, { content: parts, role: "tool" }]
     : [assistantMessage];
+  const responseMessages = await finalizeToolResultMessages(
+    rawResponseMessages,
+    toolOutputScope(runtime, store),
+    catalog,
+  );
 
   await options.saveNextState({ lastReason: "call", steps: options.nextSteps, tags: nextTags });
   const endsTurn = await callsEndTurn(
