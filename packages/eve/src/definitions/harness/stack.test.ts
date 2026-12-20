@@ -19,6 +19,7 @@ import {
 } from "#definitions/harness/context.js";
 import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
 import {
+  buildCoreStepCatalog,
   DefinitionFailedError,
   evaluateStepValues,
   harnessStepDraft,
@@ -28,9 +29,20 @@ import {
   section,
   SECTION_ORDER,
   stackOf,
+  stepCatalogFromTable,
   stepModel,
+  type HarnessLayer,
+  type LazyToolSource,
   type ToolTable,
 } from "#definitions/harness/stack.js";
+import { toInputSchema } from "#tools/schema.js";
+import {
+  buildDirectoryHarness,
+  announcementsFromDirectory,
+} from "#execution/catalog/directory-harness.js";
+import { defineRouteTool } from "#execution/catalog/route-tool.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
+import { harnessContext } from "#definitions/harness/context.js";
 import {
   catalogBundle,
   connectionRegistry,
@@ -1028,7 +1040,9 @@ describe("fromPublicTools and mergeProvidedTools", () => {
             visibility: "hidden",
           });
           return {
+            [CALL_TOOL_NAME]: all[CALL_TOOL_NAME]!,
             deferred_note: all.deferred_note!,
+            [SEARCH_TOOL_NAME]: all[SEARCH_TOOL_NAME]!,
             linear: all.linear!,
             read: all.read!,
           };
@@ -1215,5 +1229,287 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     });
     await expect(memoDraft.system()).rejects.toBe(boom);
     expect(innerCalls).toBe(1);
+  });
+
+  it("mounts user harness outermost ahead of eve.directory so user tools() can inspect or remove discovery tools", async () => {
+    const seenNames: string[] = [];
+    const stack = buildAgentStack({
+      connections: { dynamic: [] },
+      harness: defineHarness({
+        tools: async (_ctx, below) => {
+          const lower = await below();
+          seenNames.push(...Object.keys(lower));
+          const { [SEARCH_TOOL_NAME]: _s, [CALL_TOOL_NAME]: _c, ...rest } = lower;
+          return rest;
+        },
+      }),
+      hooks: [],
+      instructions: { dynamic: [] },
+      memory: [],
+      model: { layers: [] },
+      schedules: [],
+      skills: { dynamic: [] },
+      subagents: [],
+      tools: {
+        dynamic: [],
+        staticLayer: {
+          id: "static",
+          label: "static",
+          resolveTools: async (_run, below) => {
+            const base = await below();
+            return {
+              ...base,
+              entries: new Map([
+                ...base.entries,
+                ["hidden_tool", { definition: inlineTool("hidden_tool", { deferred: true }) }],
+              ]),
+            };
+          },
+        },
+      },
+    });
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-outer-dir");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-outer-dir",
+    } as never);
+    enterSessionProjection(container, undefined);
+    const draft = harnessStepDraft(stack, {
+      container,
+      mode: "read",
+      where: { history: [] },
+    });
+    const table = await contextStorage.run(container, () => draft.tools());
+    expect(seenNames).toContain(SEARCH_TOOL_NAME);
+    expect(seenNames).toContain(CALL_TOOL_NAME);
+    expect(table.entries.has(SEARCH_TOOL_NAME)).toBe(false);
+    expect(table.entries.has(CALL_TOOL_NAME)).toBe(false);
+  });
+
+  it("enforces table.agentApproval on buildCoreStepCatalog lazySource.get() lookups", () => {
+    const policy = () => "user-approval" as const;
+    const lazySource: LazyToolSource = {
+      describe: async () => undefined,
+      get: (name) => (name === "mcp__run" ? inlineTool("mcp__run") : undefined),
+      list: async () => [],
+      namespaces: [{ description: "MCP", kind: "mcp", name: "mcp" }],
+      resolve: async () => undefined,
+    };
+    const catalog = buildCoreStepCatalog(
+      {
+        agentApproval: policy,
+        connections: [],
+        entries: new Map(),
+        lazySource,
+        skills: new Map(),
+      },
+      false,
+    );
+    expect(catalog.get("mcp__run")?.approval).toBe(policy);
+  });
+
+  it("populates ctx.namespaces once below() resolves floor lazy sources without eagerly evaluating them", async () => {
+    let namespacesAfterBelow: readonly { readonly name: string }[] = [];
+    const lazySource: LazyToolSource = {
+      describe: async () => undefined,
+      list: async () => [],
+      namespaces: [{ description: "Linear", kind: "connection", name: "linear" }],
+      resolve: async () => undefined,
+    };
+    const userStack = stackOf([
+      {
+        harness: defineHarness({
+          tools: async (ctx, below) => {
+            const lower = await below();
+            namespacesAfterBelow = ctx.namespaces;
+            return lower;
+          },
+        }),
+        label: "user",
+      },
+    ]);
+    const lazyLayer: HarnessLayer = {
+      id: "floor-lazy",
+      label: "floor-lazy",
+      resolveTools: async (_run, below) => ({ ...(await below()), lazySource }),
+    };
+    const stack = {
+      ...userStack,
+      layers: [...userStack.layers, lazyLayer],
+    };
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-ns");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-ns",
+    } as never);
+    enterSessionProjection(container, undefined);
+    const draft = harnessStepDraft(stack, {
+      container,
+      mode: "read",
+      where: { history: [] },
+    });
+    await contextStorage.run(container, () => draft.tools());
+    expect(namespacesAfterBelow.map((n) => n.name)).toEqual(["linear"]);
+  });
+
+  it("includes route tools in buildToolDirectory entries, list(), and describe()", async () => {
+    const route = {
+      inputSchema: { properties: { name: { type: "string" } }, type: "object" } as const,
+      target: () => ({ issue: "none", path: "name" }),
+    };
+    const routeDef = defineRouteTool({
+      description: "Custom route dispatcher.",
+      inputSchema: route.inputSchema,
+      route,
+    });
+    const catalog = buildCoreStepCatalog(
+      {
+        connections: [],
+        entries: new Map([
+          [
+            "custom__call",
+            {
+              definition: {
+                description: routeDef.description,
+                inputSchema: toInputSchema(routeDef.inputSchema),
+                name: "custom__call",
+              },
+              route,
+              source: "custom",
+            },
+          ],
+        ]),
+        skills: new Map(),
+      },
+      false,
+    );
+    expect(catalog.directory.entries.map((e) => e.name)).toContain("custom__call");
+    expect((await catalog.directory.list()).map((e) => e.name)).toContain("custom__call");
+    expect((await catalog.directory.describe("custom__call"))?.description).toBe(
+      "Custom route dispatcher.",
+    );
+  });
+
+  it("preserves structured REPLY_TOOL_NAME in catalog.advertised when tools() filters it out", async () => {
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          provideTools: {
+            read: defineTool({
+              description: "Read.",
+              execute: async () => "ok",
+              inputSchema: {},
+            }),
+          },
+          tools: async (_ctx, below) => {
+            const lower = await below();
+            return { read: lower.read! };
+          },
+        }),
+        label: "filter-reply",
+      },
+    ]);
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-reply");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-reply",
+    } as never);
+    enterSessionProjection(container, undefined);
+    const draft = harnessStepDraft(stack, {
+      container,
+      mode: "read",
+      where: {
+        history: [],
+        step: {
+          endsTurn: false,
+          finalReplyOnly: false,
+          session: {
+            outputSchema: {
+              properties: { answer: { type: "string" } },
+              required: ["answer"],
+              type: "object",
+            },
+            rootSessionId: undefined,
+          },
+        },
+      },
+    });
+    const table = await contextStorage.run(container, () => draft.tools());
+    const catalog = stepCatalogFromTable(table, false);
+    expect(catalog.advertised.has(REPLY_TOOL_NAME)).toBe(true);
+    expect(catalog.excluded?.has(REPLY_TOOL_NAME)).not.toBe(true);
+  });
+
+  it("offers discovery for lazy-only sources and propagates custom searchToolName and callToolName", async () => {
+    const lazySource: LazyToolSource = {
+      describe: async () => undefined,
+      list: async () => [],
+      namespaces: [{ description: "Lazy MCP", kind: "mcp", name: "lazy_mcp" }],
+      resolve: async () => undefined,
+    };
+    const directoryHarness = buildDirectoryHarness({
+      callToolName: "my__invoke",
+      searchToolName: "my__find",
+    });
+    const baseStack = stackOf([{ harness: directoryHarness, label: "dir" }]);
+    const lazyLayer: HarnessLayer = {
+      id: "lazy-only",
+      label: "lazy-only",
+      resolveTools: async (_run, below) => ({ ...(await below()), lazySource }),
+    };
+    const stack = {
+      ...baseStack,
+      layers: [...baseStack.layers, lazyLayer],
+    };
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-custom-dir");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-custom-dir",
+    } as never);
+    enterSessionProjection(container, undefined);
+    const draft = harnessStepDraft(stack, {
+      container,
+      mode: "read",
+      where: { history: [] },
+    });
+    const table = await contextStorage.run(container, () => draft.tools());
+    const catalog = stepCatalogFromTable(table, false);
+    const baseTools = toPublicTools(table, false);
+    const shaped = await contextStorage.run(container, () =>
+      runRequestStage(
+        stack,
+        () => ({
+          ...harnessContext(container, { history: [], instructions: [], tools: baseTools }),
+          announce: () => {},
+          attempt: 1,
+          model: { id: "test-model" },
+          purpose: "turn",
+          step: 0,
+          toolDirectory: catalog.directory,
+        }),
+        async () => ({ instructions: [], messages: [], tools: baseTools }),
+      ),
+    );
+    expect(Object.keys(shaped.tools)).toEqual(["my__find", "my__invoke"]);
+    expect(shaped.tools.my__find?.description).toContain("my__invoke({ name, input })");
+    expect(shaped.tools.my__invoke?.description).toContain("from my__find");
+    const announcements = announcementsFromDirectory(
+      {
+        describe: async () => undefined,
+        entries: [{ description: "Hidden.", name: "ops__restart", visibility: "hidden" }],
+        has: () => true,
+        list: async () => [],
+        namespaces: [],
+      },
+      { callToolName: "my__invoke", searchToolName: "my__find", trackDynamicTools: false },
+    );
+    const resolved =
+      typeof announcements[0] === "function" ? announcements[0](shaped) : announcements[0];
+    expect(resolved?.render(undefined)).toContain("my__find");
+    expect(resolved?.render(undefined)).toContain("my__invoke({ name, input })");
   });
 });

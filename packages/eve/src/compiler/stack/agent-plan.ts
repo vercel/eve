@@ -229,7 +229,7 @@ export function assembleAgentPlanLayers(plan: AgentPlan): AssembledAgentPlan {
     naked && plan.harness !== undefined
       ? plan.harness
       : defineHarness({
-          use: [directory, ...(plan.harness !== undefined ? [plan.harness] : []), capabilities],
+          use: [...(plan.harness !== undefined ? [plan.harness] : []), directory, capabilities],
         });
   return { harness, postLayers, preLayers };
 }
@@ -240,8 +240,8 @@ export function buildAgentStack(plan: AgentPlan): HarnessStack {
     plan.harnessStack ??
     stackOf(
       [
-        { harness: directory, implicit: true, label: "eve.directory" },
         ...(plan.harness !== undefined ? [{ harness: plan.harness, label }] : []),
+        { harness: directory, implicit: true, label: "eve.directory" },
         {
           harness: defineHarness({ use: [capabilities, defaultCoreHarness] }),
           implicit: true,
