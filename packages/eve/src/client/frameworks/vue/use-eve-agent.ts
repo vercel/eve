@@ -137,6 +137,11 @@ export interface UseEveAgentOptions<
    * @default ""
    */
   readonly baseUrl?: string;
+  /**
+   * Custom fetch implementation for HTTP requests and streams. Defaults to
+   * `globalThis.fetch`. Ignored when `session` is supplied.
+   */
+  readonly fetch?: typeof fetch;
   /** Ordered prefix of the session stream used to rehydrate projected state. */
   readonly initialEvents?: readonly SessionStreamEvent[];
   /** Prior session cursor to resume from on mount. */
@@ -188,6 +193,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     credentials: options.credentials,
     headers: options.headers,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
+    fetch: options.fetch,
     initialEvents: options.initialEvents,
     initialSession: options.initialSession,
     optimistic: options.optimistic,

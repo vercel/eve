@@ -33,6 +33,7 @@ export class Client {
   readonly #auth: ClientAuth | undefined;
   readonly #headers: HeadersValue | undefined;
   readonly #baseUrl: string;
+  readonly #fetch: typeof fetch | undefined;
   readonly #redirect: ClientRedirectPolicy;
   readonly #credentials: ClientCredentialsPolicy | undefined;
   /** Explicit create/attach surface for ID-addressed sessions. */
@@ -42,11 +43,13 @@ export class Client {
     this.#baseUrl = options.baseUrl;
     this.#auth = options.auth;
     this.#headers = options.headers;
+    this.#fetch = options.fetch;
     this.#redirect = options.redirect ?? "error";
     this.#credentials = options.credentials;
     this.sessions = new ClientSessions({
       baseUrl: this.#baseUrl,
       credentials: this.#credentials,
+      fetch: this.#fetch,
       redirect: this.#redirect,
       resolveHeaders: (perRequest) => this.#resolveHeaders(perRequest),
     });
@@ -141,7 +144,8 @@ export class Client {
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {
     const url = createClientUrl(this.#baseUrl, path);
     const headers = await this.#resolveHeaders(headersInitToRecord(init.headers));
-    return await fetch(url, {
+    const fetchImpl: typeof fetch = this.#fetch ?? ((input, init) => globalThis.fetch(input, init));
+    return await fetchImpl(url, {
       ...init,
       headers,
       credentials: init.credentials ?? this.#credentials,
