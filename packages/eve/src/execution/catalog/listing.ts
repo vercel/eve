@@ -15,11 +15,13 @@ export interface ListedConnection {
 }
 
 export interface CatalogListingInput {
+  readonly callToolName?: string;
   readonly connections: readonly ListedConnection[];
   readonly deferredAgents: readonly string[];
   readonly deferredSkills: readonly string[];
   readonly deferredTools: readonly string[];
   readonly reachableNames: ReadonlySet<string>;
+  readonly searchToolName?: string;
 }
 
 interface Capped<T> {
@@ -38,12 +40,16 @@ export function catalogAnnouncementsFromInput(
   input: CatalogListingInput,
 ): Readonly<Record<string, Announcement>> {
   const current = listCatalogInput(input);
+  const names = {
+    callToolName: input.callToolName ?? CALL_TOOL_NAME,
+    searchToolName: input.searchToolName ?? SEARCH_TOOL_NAME,
+  };
   return {
     [ANNOUNCEMENT_KEY]: {
       initial: EMPTY_LISTING,
       value: JSON.stringify(current),
       render: (previous) =>
-        renderCatalogAnnouncement(parseListing(previous), current, input.reachableNames),
+        renderCatalogAnnouncement(parseListing(previous), current, input.reachableNames, names),
     },
   };
 }
@@ -99,36 +105,35 @@ function renderCatalogAnnouncement(
   previous: CatalogListing | undefined,
   current: CatalogListing,
   reachable: ReadonlySet<string>,
+  names: { readonly callToolName: string; readonly searchToolName: string },
 ): string {
   if (isEmpty(current)) {
-    return `The catalog changed. It is empty now: ${SEARCH_TOOL_NAME} finds nothing.`;
+    return `The catalog changed. It is empty now: ${names.searchToolName} finds nothing.`;
   }
-  if (previous === undefined || isEmpty(previous)) return renderListing(current);
+  if (previous === undefined || isEmpty(previous)) return renderListing(current, names);
   const gone = [
     ...previous.namespaces.items,
     ...previous.connections.items.map(({ name }) => name),
   ].filter((name) => !reachable.has(name));
   return [
     "The catalog changed.",
-    renderListing(current),
+    renderListing(current, names),
     ...(gone.length > 0 ? [`No longer available: ${gone.join(", ")}`] : []),
   ].join("\n");
 }
 
-function renderListing({
-  connections,
-  hasUnnamespacedEntries,
-  kinds,
-  namespaces,
-}: CatalogListing): string {
+function renderListing(
+  { connections, hasUnnamespacedEntries, kinds, namespaces }: CatalogListing,
+  names: { readonly callToolName: string; readonly searchToolName: string },
+): string {
   const subject =
     kinds.length === 0 ? "Your connections have more tools" : `You have more ${joinWords(kinds)}`;
   const call = !kinds.includes("skills")
-    ? `Call them with ${CALL_TOOL_NAME}({ name, input }).`
+    ? `Call them with ${names.callToolName}({ name, input }).`
     : kinds.length === 1 && connections.items.length === 0
       ? `Load them with ${SKILL_TOOL_NAME}({ name }).`
-      : `Call tools with ${CALL_TOOL_NAME}({ name, input }) and load skills with ${SKILL_TOOL_NAME}({ name }).`;
-  const search = ` Before saying you have no tool for a task, look for one with ${SEARCH_TOOL_NAME}, which searches your own catalog, not the web.`;
+      : `Call tools with ${names.callToolName}({ name, input }) and load skills with ${SKILL_TOOL_NAME}({ name }).`;
+  const search = ` Before saying you have no tool for a task, look for one with ${names.searchToolName}, which searches your own catalog, not the web.`;
   const lines = [`${subject} than are loaded here.${search} ${call}`];
   if (namespaces.items.length > 0) {
     const listed = [...namespaces.items, ...(namespaces.more ? ["and more"] : [])];
