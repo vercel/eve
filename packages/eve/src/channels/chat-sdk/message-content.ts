@@ -2,7 +2,7 @@ import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
 import type { Attachment, Message } from "chat";
 import { encodeChatSdkFileRef } from "#attachments/chat-sdk-file-ref.js";
-import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
+import { mergeUploadPolicy, type UploadPolicyInput } from "#channel/upload-policy.js";
 
 /**
  * Converts a Chat SDK `Message` into the input shape `chatSdkChannel().send`
@@ -21,7 +21,10 @@ import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
  * that URL. An attachment with neither also becomes a note, so a file the
  * platform gave no way to download is never dropped silently.
  */
-export function messageContentOf(message: Message): MessageContent {
+export function messageContentOf(
+  message: Message,
+  options?: { readonly uploadPolicy?: UploadPolicyInput },
+): MessageContent {
   const attachments = message.attachments ?? [];
   if (attachments.length === 0) {
     return message.text;
@@ -31,16 +34,18 @@ export function messageContentOf(message: Message): MessageContent {
   if (message.text) {
     parts.push({ text: message.text, type: "text" });
   }
+  const policy = mergeUploadPolicy(options?.uploadPolicy);
+  const maxBytes = policy === "disabled" ? 0 : policy.maxBytes;
   const adapter = message.threadId.split(":")[0]!;
   for (const attachment of attachments) {
-    parts.push(attachmentToPart(adapter, attachment));
+    parts.push(attachmentToPart(adapter, attachment, maxBytes));
   }
   return parts;
 }
 
-function attachmentToPart(adapter: string, attachment: Attachment): MessagePart {
+function attachmentToPart(adapter: string, attachment: Attachment, maxBytes: number): MessagePart {
   const mediaType = attachment.mimeType ?? "application/octet-stream";
-  if (attachment.size !== undefined && attachment.size > DEFAULT_UPLOAD_POLICY.maxBytes) {
+  if (attachment.size !== undefined && attachment.size > maxBytes) {
     return {
       text: `Attachment ${attachment.name ?? "file"} was not retrieved: it is over the upload limit.`,
       type: "text",
