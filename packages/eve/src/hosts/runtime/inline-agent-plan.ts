@@ -129,7 +129,6 @@ import {
   WEB_SEARCH_TOOL_DESCRIPTION,
 } from "#tools/provided/web-search.js";
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
-import { readToolBehavior } from "#tools/behavior.js";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
@@ -879,7 +878,7 @@ function createServerLoweringHooks(
             toolName,
             entry,
             resolvedNodeId,
-            Object.keys(def.subagents ?? {}).length > 0,
+            def.tool === "deferred",
           );
           const agentToolModels = readAgentToolModels(entry);
           if (selfAgentTool !== undefined || agentToolModels !== undefined) {

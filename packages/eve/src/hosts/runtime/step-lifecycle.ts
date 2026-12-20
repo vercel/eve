@@ -181,6 +181,11 @@ export function createRuntimeStepLifecycle(
     }
   };
 
+  const isRootNodeId = (nodeId: string | undefined): boolean =>
+    nodeId === undefined ||
+    nodeId === "__root__" ||
+    (!nodeId.startsWith("subagents/") && !nodeId.includes("/subagents/"));
+
   const openStepWith = async (
     {
       ctx,
@@ -198,8 +203,7 @@ export function createRuntimeStepLifecycle(
     const activeSessionId = ctx.get(SessionIdKey);
     const parentSession = ctx.get(ParentSessionKey);
     const sandboxOwnerSessionId =
-      parentSession !== undefined &&
-      (resources?.nodeId === undefined || resources.nodeId === "__root__")
+      parentSession !== undefined && isRootNodeId(resources?.nodeId)
         ? parentSession.rootSessionId
         : activeSessionId;
     if (activeSessionId !== undefined) activeStepSessions.add(activeSessionId);
@@ -249,7 +253,7 @@ export function createRuntimeStepLifecycle(
           ? (existingChannel.state as Record<string, unknown>)
           : undefined;
       if (existingState?.sandboxSessionId === undefined) {
-        ctx.set(ChannelKey, {
+        ctx.setVirtualContext(ChannelKey, {
           ...existingChannel,
           kind: existingChannel?.kind ?? "subagent",
           state: {
@@ -620,10 +624,7 @@ export function createRuntimeStepLifecycle(
   };
 
   const bindNode = (resources?: InlineNodeResources): StepLifecyclePort => {
-    if (
-      resources?.sandbox !== undefined &&
-      (resources.nodeId === undefined || resources.nodeId === "__root__")
-    ) {
+    if (resources?.sandbox !== undefined && isRootNodeId(resources.nodeId)) {
       rootNodeResources = resources;
     }
     return {

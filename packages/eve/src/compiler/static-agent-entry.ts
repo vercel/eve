@@ -7,6 +7,7 @@ import type { projectSelectedSources } from "#compiler/project-sources.js";
 import {
   createAgentModuleBinding,
   isAgentModuleCandidate,
+  canonicalSourceSlot,
   type CompiledModuleBinding,
   type ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
@@ -52,6 +53,7 @@ export interface StaticNodeSlotMap {
   readonly hooks: Readonly<Record<string, string>>;
   readonly instructions: readonly {
     readonly kind: "module" | "static";
+    readonly slot?: string;
     readonly sourceId: string;
   }[];
   readonly memory: Readonly<Record<string, string>>;
@@ -255,10 +257,19 @@ export function createStaticAgentEntrySource(input: {
     );
 
     if (slots.instructions.length > 0) {
-      const items = slots.instructions.map((entry) =>
-        entry.kind === "static" ? staticRef(entry.sourceId) : modDefault(entry.sourceId),
-      );
-      fields.push(`instructions: [${items.join(", ")}]`);
+      const hasSlots = slots.instructions.every((entry) => entry.slot !== undefined);
+      if (hasSlots) {
+        const entries = slots.instructions.map(
+          (entry) =>
+            `${JSON.stringify(entry.slot!)}: ${entry.kind === "static" ? staticRef(entry.sourceId) : modDefault(entry.sourceId)}`,
+        );
+        fields.push(`instructions: { ${entries.join(", ")} }`);
+      } else {
+        const items = slots.instructions.map((entry) =>
+          entry.kind === "static" ? staticRef(entry.sourceId) : modDefault(entry.sourceId),
+        );
+        fields.push(`instructions: [${items.join(", ")}]`);
+      }
     }
     const pushMapField = (
       field: string,
@@ -830,7 +841,11 @@ export async function collectStaticNodeSlots(input: {
     if (item.candidate.backing.kind === "resource") {
       if (item.kind === "instructions" && item.source.sourceKind === "markdown") {
         input.staticResources[staticKey(item.source.sourceId)] = item.source.definition;
-        instructions.push({ kind: "static", sourceId: item.source.sourceId });
+        instructions.push({
+          kind: "static",
+          slot: canonicalSourceSlot(item.source.logicalPath),
+          sourceId: item.source.sourceId,
+        });
       } else if (item.kind === "schedule" && item.source.sourceKind === "markdown") {
         input.staticResources[staticKey(item.source.sourceId)] = item.source.definition;
         schedules[slugOf(item.source.logicalPath)] = {
@@ -923,9 +938,17 @@ export async function collectStaticNodeSlots(input: {
             usage: { compile: true, runtimeEntry: false },
           };
         }
-        instructions.push({ kind: "static", sourceId: item.source.sourceId });
+        instructions.push({
+          kind: "static",
+          slot: canonicalSourceSlot(item.source.logicalPath),
+          sourceId: item.source.sourceId,
+        });
       } else {
-        instructions.push({ kind: "module", sourceId: item.source.sourceId });
+        instructions.push({
+          kind: "module",
+          slot: canonicalSourceSlot(item.source.logicalPath),
+          sourceId: item.source.sourceId,
+        });
       }
     } else if (item.kind === "tool") {
       tools[slug] = item.source.sourceId;
@@ -957,6 +980,17 @@ export async function collectStaticNodeSlots(input: {
     }
   }
 
+  const orderedTools: Record<string, string> = {};
+  for (const [slug] of frameworkDefaultTools) {
+    if (slug !== "agent" && slug in tools) orderedTools[slug] = tools[slug]!;
+  }
+  if ("agent" in tools && frameworkDefaultTools.some(([slug]) => slug === "agent")) {
+    orderedTools.agent = tools.agent!;
+  }
+  for (const [slug, sourceId] of Object.entries(tools)) {
+    if (!(slug in orderedTools)) orderedTools[slug] = sourceId;
+  }
+
   return {
     channels,
     configSourceId,
@@ -969,7 +1003,7 @@ export async function collectStaticNodeSlots(input: {
     sandboxSourceId,
     schedules,
     skills,
-    tools,
+    tools: orderedTools,
   };
 }
 
