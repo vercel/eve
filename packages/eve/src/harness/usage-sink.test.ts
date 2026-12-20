@@ -1,7 +1,28 @@
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
+import { ResponseSegment } from "#client/session-utils.js";
 import type { HostPorts } from "#context/core-host.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import {
+  defineDynamic as defineDynamicInstructions,
+  defineInstructions,
+} from "#definitions/authoring/instructions.js";
+import { defineDynamic } from "#definitions/authoring/model.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createCoreSession } from "#embed/core-session.js";
 import type { Publish } from "#harness/session-machine/commit.js";
+import { recordUsage } from "#harness/usage-sink.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { filterEventsByType } from "#testing/events.js";
+import { defineTool } from "#tools/definition.js";
 
 const STORAGE_GLOBAL_KEY = Symbol.for("eve.context-storage");
 
@@ -97,5 +118,145 @@ describe("usage-sink and core-host under fallback scope storage", () => {
       releaseFirst();
       expect(await first).toBe("shared-browser/1.0.0");
     });
+  });
+});
+
+describe("usage a session's code records", () => {
+  it("counts against the tool call that spent it, and ownerless from a dynamic value", async () => {
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options: LanguageModelV4CallOptions) =>
+          options.prompt.at(-1)?.role === "tool"
+            ? textStreamResult("Summarized.")
+            : toolCallStreamResult({ input: "{}", toolCallId: "call-1", toolName: "summarize" }),
+        modelId: "gpt-5.5",
+        provider: "openai",
+      }),
+    );
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      defaultTools: false,
+      experimental: {
+        compaction: async () => {
+          await recordUsage({ inputTokens: 6, outputTokens: 1 });
+          return undefined;
+        },
+      },
+      hooks: {
+        audit: defineHook({
+          events: {
+            async "call.progress"() {
+              await recordUsage({ inputTokens: 2, outputTokens: 1 });
+            },
+            async "call.settled"() {
+              await recordUsage({ inputTokens: 3, outputTokens: 1 });
+            },
+          },
+        }),
+      },
+      instructions: {
+        brief: defineDynamicInstructions(async () => {
+          await recordUsage({ inputTokens: 5, outputTokens: 1 });
+          return defineInstructions({ content: "Be brief." });
+        }),
+      },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: "usage-sink",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: {
+        summarize: defineTool({
+          description: "Summarize Alice's notes with a model of its own.",
+          execute: async function* () {
+            yield { summary: "One note." };
+            await recordUsage({ inputTokens: 40, outputTokens: 8 });
+            yield { summary: "Two notes." };
+          },
+          inputSchema: {},
+        }),
+      },
+    });
+    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    let events: SessionStreamEvent[];
+    try {
+      const handle = await runtime.createSession({
+        adapter: { kind: "http", state: {} },
+        auth: null,
+        continuationToken: `http:usage-sink-${Math.random()}`,
+        input: { message: "Summarize my notes." },
+      });
+      const reader = handle.events.getReader();
+      try {
+        const segment = new ResponseSegment();
+        const collected: SessionStreamEvent[] = [];
+        for (let next = await reader.read(); !next.done; next = await reader.read()) {
+          collected.push(next.value);
+          if (segment.observe(next.value)) break;
+        }
+        events = collected;
+      } finally {
+        reader.releaseLock();
+      }
+    } finally {
+      await runtime.dispose();
+    }
+
+    const auxiliary = filterEventsByType(events, "usage.recorded").filter(
+      (event) => event.data.kind === "auxiliary",
+    );
+    expect(auxiliary).toContainEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          owner: { callId: "call-1" },
+          usage: expect.objectContaining({ inputTokens: 40, outputTokens: 8 }),
+        }),
+      }),
+    );
+    expect(auxiliary).toContainEqual(
+      expect.objectContaining({
+        data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 5 }) },
+      }),
+    );
+    for (const inputTokens of [2, 3, 6]) {
+      expect(auxiliary).toContainEqual(
+        expect.objectContaining({
+          data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens }) },
+        }),
+      );
+    }
+
+    const coreEvents: unknown[] = [];
+    const coreSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          instructions: async (_ctx, below) => {
+            await recordUsage({ inputTokens: 4, outputTokens: 1 });
+            return await below();
+          },
+        }),
+        model,
+        modelContextWindowTokens: 200_000,
+        tools: {
+          summarize: defineTool({
+            description: "Summarize Alice's notes.",
+            execute: async () => ({ summary: "Done." }),
+            inputSchema: {},
+          }),
+        },
+      },
+      onEvent(publication) {
+        if (Array.isArray(publication)) coreEvents.push(...publication);
+      },
+    });
+    try {
+      await coreSession.send("Summarize my notes.");
+    } finally {
+      coreSession.close();
+    }
+    expect(coreEvents).toContainEqual(
+      expect.objectContaining({
+        data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 4 }) },
+        type: "usage.recorded",
+      }),
+    );
   });
 });

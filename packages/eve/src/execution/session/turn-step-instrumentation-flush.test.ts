@@ -2,18 +2,19 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
+import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { stampSessionIdentity } from "#execution/session/owner-boot.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineChannel, POST } from "#definitions/authoring/channel.js";
+import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { writeAgentReference } from "#runtime/sessions/session-agent-key.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { defineTool } from "#tools/definition.js";
 
 const INSTRUMENTATION_RUNTIME_KEY = Symbol.for("eve.instrumentation-runtime");
@@ -30,9 +31,15 @@ async function drainPendingTurns(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 15));
 }
 
-function createTurnStepInput(sessionId: string, message: string, channelKind = "channel:chat") {
+function createTurnStepInput(
+  agent: SessionAgent,
+  sessionId: string,
+  message: string,
+  channelKind = "channel:chat",
+) {
   const continuationToken = `${channelKind}:${sessionId}`;
   const initial = createInitialSessionValues({ continuationToken, sessionId });
+  const [refKey, refValue] = writeAgentReference(agent.reference);
   return {
     history: initial.history,
     input: {
@@ -52,8 +59,8 @@ function createTurnStepInput(sessionId: string, message: string, channelKind = "
     },
     serializedContext: stampSessionIdentity(
       {
+        [refKey]: refValue,
         "eve.auth": null,
-        "eve.bundle": { source: createBundledRuntimeCompiledArtifactsSource() },
         "eve.stateLayout": 1,
         "eve.channel": { kind: channelKind, state: {} },
         "eve.channelDelivery": {
@@ -175,38 +182,34 @@ describe("turnStepOn instrumentation flush", () => {
       },
     });
 
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          experimental: { workflow: { modelCallsPerStep: 4 } },
-          model: defineDynamic(() => ({
-            model: mockModel(({ toolResults }) => {
-              if (toolResults.length === 0) {
-                return {
-                  toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
-                  usage: { inputTokens: 10, outputTokens: 5 },
-                };
-              }
-              flushesBeforeSecondCall = flush.calls;
-              return {
-                text: "Done.",
-                usage: { inputTokens: 20, outputTokens: 8 },
-              };
-            }),
-            modelContextWindowTokens: 200_000,
-          })),
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      experimental: { workflow: { modelCallsPerStep: 4 } },
+      model: defineDynamic(() => ({
+        model: mockModel(({ toolResults }) => {
+          if (toolResults.length === 0) {
+            return {
+              toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
+              usage: { inputTokens: 10, outputTokens: 5 },
+            };
+          }
+          flushesBeforeSecondCall = flush.calls;
+          return {
+            text: "Done.",
+            usage: { inputTokens: 20, outputTokens: 8 },
+          };
         }),
-        name: "flush-overlap-multi-call",
-      },
-      channels: {
-        chat: channel,
-      },
-      tools: {
-        lookup,
-      },
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "flush-overlap-multi-call",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: { lookup },
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(
         createStepHost(async (attributes: Record<string, EveAttributeValue>) => {
           if ("$eve.input_tokens" in attributes) {
@@ -216,7 +219,9 @@ describe("turnStepOn instrumentation flush", () => {
         }),
       );
 
-      const step = trackSettlement(runStep(createTurnStepInput("sess-flush-multi", "Look it up.")));
+      const step = trackSettlement(
+        runStep(createTurnStepInput(agent, "sess-flush-multi", "Look it up.")),
+      );
 
       try {
         await awaitWhileUnsettled(
@@ -242,7 +247,9 @@ describe("turnStepOn instrumentation flush", () => {
         flush.gate.resolve();
         await step.promise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 
   it("flushes once and awaits completion when a batched step cancels", async () => {
@@ -266,39 +273,35 @@ describe("turnStepOn instrumentation flush", () => {
       },
     });
 
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          experimental: { workflow: { modelCallsPerStep: 4 } },
-          model: defineDynamic(() => ({
-            model: mockModel(() => {
-              modelCalls += 1;
-              if (modelCalls === 1) {
-                return {
-                  toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
-                  usage: { inputTokens: 12, outputTokens: 4 },
-                };
-              }
-              abortController.abort();
-              return {
-                text: "Cancelled before finishing.",
-                usage: { inputTokens: 99, outputTokens: 99 },
-              };
-            }),
-            modelContextWindowTokens: 200_000,
-          })),
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      experimental: { workflow: { modelCallsPerStep: 4 } },
+      model: defineDynamic(() => ({
+        model: mockModel(() => {
+          modelCalls += 1;
+          if (modelCalls === 1) {
+            return {
+              toolCalls: [{ id: "call-1", input: { id: "a" }, name: "lookup" }],
+              usage: { inputTokens: 12, outputTokens: 4 },
+            };
+          }
+          abortController.abort();
+          return {
+            text: "Cancelled before finishing.",
+            usage: { inputTokens: 99, outputTokens: 99 },
+          };
         }),
-        name: "flush-on-cancel",
-      },
-      channels: {
-        chat: channel,
-      },
-      tools: {
-        lookup,
-      },
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "flush-on-cancel",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      tools: { lookup },
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(
         createStepHost(async (attributes: Record<string, EveAttributeValue>) => {
           if ("$eve.input_tokens" in attributes) {
@@ -310,7 +313,7 @@ describe("turnStepOn instrumentation flush", () => {
 
       const step = trackSettlement(
         runStep({
-          ...createTurnStepInput("sess-flush-cancel", "Cancel mid-batch."),
+          ...createTurnStepInput(agent, "sess-flush-cancel", "Cancel mid-batch."),
           abortSignal: abortController.signal,
         }),
       );
@@ -332,7 +335,9 @@ describe("turnStepOn instrumentation flush", () => {
         flush.gate.resolve();
         await step.promise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 
   it("flushes once and awaits completion when a step fails", async () => {
@@ -347,24 +352,24 @@ describe("turnStepOn instrumentation flush", () => {
         "turn.started"() {},
       },
     });
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({
-            model: mockModel(() => ({ text: "unreachable" })),
-            modelContextWindowTokens: 200_000,
-          })),
-        }),
-        name: "flush-on-error",
-      },
-      channels: {
-        chat: channel,
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      model: defineDynamic(() => ({
+        model: mockModel(() => ({ text: "unreachable" })),
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "flush-on-error",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(createStepHost(async () => undefined));
-      const step = trackSettlement(runStep(createTurnStepInput("sess-flush-error", "Fail.")));
+      const step = trackSettlement(
+        runStep(createTurnStepInput(agent, "sess-flush-error", "Fail.")),
+      );
 
       try {
         await awaitWhileUnsettled(flush.started, step);
@@ -379,7 +384,9 @@ describe("turnStepOn instrumentation flush", () => {
         flush.gate.resolve();
         await step.promise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 
   it("flushes after step cleanup drains when runStep fails", async () => {
@@ -405,19 +412,16 @@ describe("turnStepOn instrumentation flush", () => {
         },
       },
     });
-    const app = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({
-            model: mockModel(() => ({ text: "Hello." })),
-            modelContextWindowTokens: 200_000,
-          })),
-        }),
-        name: "flush-after-cleanup-on-error",
-      },
-      channels: {
-        chat: channel,
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      channels: { chat: channel },
+      defaultTools: false,
+      model: defineDynamic(() => ({
+        model: mockModel(() => ({ text: "Hello." })),
+        modelContextWindowTokens: 200_000,
+      })),
+      name: "flush-after-cleanup-on-error",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
 
     let writes = 0;
@@ -428,11 +432,12 @@ describe("turnStepOn instrumentation flush", () => {
       },
     });
 
-    await app.run(async () => {
+    const release = holdSessionAgent(agent);
+    try {
       const runStep = turnStepOn(createStepHost(async () => undefined));
       const step = trackSettlement(
         runStep({
-          ...createTurnStepInput("sess-flush-cleanup-err", "Fail."),
+          ...createTurnStepInput(agent, "sess-flush-cleanup-err", "Fail."),
           sessionWritable: failingWritable,
         }),
       );
@@ -457,6 +462,8 @@ describe("turnStepOn instrumentation flush", () => {
         flush.gate.resolve();
         await step.promise.catch(() => undefined);
       }
-    });
+    } finally {
+      release();
+    }
   });
 });

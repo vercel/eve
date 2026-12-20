@@ -1,8 +1,11 @@
-// @linux-only: authored tool pipeline; compiled from memory, mock sandbox
 import { describe, expect, it } from "vitest";
 
-import { createTestRuntime } from "#testing/app-harness.js";
-import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import type { ContextContainer } from "#context/container.js";
+import type { SessionParent, SessionTurn } from "#context/keys.js";
+import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
+import type { ResolvedToolDefinition } from "#runtime/types.js";
+import { runWithActiveSessionContext } from "#testing/active-session-context.js";
+import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { mockTool } from "#testing/mocks/mock-tool.js";
 
 const WEATHER_INPUT_SCHEMA = {
@@ -15,6 +18,36 @@ const WEATHER_INPUT_SCHEMA = {
   required: ["city"],
   type: "object",
 };
+
+interface SessionRunInit {
+  readonly parent?: SessionParent;
+  readonly sandbox?: MockSandbox;
+  readonly sessionId?: string;
+  readonly turn?: SessionTurn;
+}
+
+const runSession = <T>(
+  init: SessionRunInit | undefined,
+  fn: (ctx: ContextContainer) => Promise<T> | T,
+): Promise<T> =>
+  runWithActiveSessionContext(
+    {
+      ...(init?.parent !== undefined && { parent: init.parent }),
+      ...(init?.sandbox !== undefined && { sandbox: init.sandbox.access }),
+      sessionId: init?.sessionId ?? "session_test",
+      turn: init?.turn ?? { id: "turn_test_001", sequence: 1 },
+    },
+    fn,
+  );
+
+async function executeTool(tool: ResolvedToolDefinition, input: unknown): Promise<unknown> {
+  if (tool.execute === undefined) throw new Error(`Tool "${tool.name}" is not executable.`);
+  const execute = createToolExecuteWithAuth({
+    execute: tool.execute as (toolInput: unknown, ctx: unknown) => unknown,
+    scope: tool.name,
+  });
+  return await execute(input, { messages: [], toolCallId: "call_test" });
+}
 
 describe("authored tool execution", () => {
   it("executes authored tools through the harness-owned pipeline", async () => {
@@ -29,10 +62,9 @@ describe("authored tool execution", () => {
         };
       },
     });
-    const runtime = await createTestRuntime({ tools: [weatherTool] });
 
-    const result = await runtime.runAsSession(undefined, async () => {
-      return await runtime.executeTool(weatherTool, { city: "Brooklyn" });
+    const result = await runSession(undefined, async () => {
+      return await executeTool(weatherTool, { city: "Brooklyn" });
     });
 
     expect(result).toEqual({
@@ -50,11 +82,10 @@ describe("authored tool execution", () => {
         throw new Error("weather upstream unavailable");
       },
     });
-    const runtime = await createTestRuntime({ tools: [weatherTool] });
 
     await expect(
-      runtime.runAsSession(undefined, async () => {
-        return await runtime.executeTool(weatherTool, { city: "Brooklyn" });
+      runSession(undefined, async () => {
+        return await executeTool(weatherTool, { city: "Brooklyn" });
       }),
     ).rejects.toThrow("weather upstream unavailable");
   });
@@ -67,14 +98,13 @@ describe("authored tool execution", () => {
         return ctx.session;
       },
     });
-    const runtime = await createTestRuntime({ tools: [sessionProbe] });
 
-    const result = await runtime.runAsSession(
+    const result = await runSession(
       {
         sessionId: "session_async_session",
         turn: { id: "turn_async_session_001", sequence: 1 },
       },
-      async () => runtime.executeTool(sessionProbe, {}),
+      async () => executeTool(sessionProbe, {}),
     );
 
     expect(result).toEqual({
@@ -97,9 +127,8 @@ describe("authored tool execution", () => {
         return ctx.session;
       },
     });
-    const runtime = await createTestRuntime({ tools: [sessionProbe] });
 
-    const result = await runtime.runAsSession(
+    const result = await runSession(
       {
         parent: {
           callId: "call_parent_001",
@@ -110,7 +139,7 @@ describe("authored tool execution", () => {
         sessionId: "session_child",
         turn: { id: "turn_child_001", sequence: 1 },
       },
-      async () => runtime.executeTool(sessionProbe, {}),
+      async () => executeTool(sessionProbe, {}),
     );
 
     expect(result).toEqual({
@@ -140,11 +169,10 @@ describe("authored tool execution", () => {
         return { content };
       },
     });
-    const runtime = await createTestRuntime({ tools: [sandboxTool] });
 
-    const result = (await runtime.runAsSession({ sandbox }, async () =>
-      runtime.executeTool(sandboxTool, {}),
-    )) as { content: string };
+    const result = (await runSession({ sandbox }, async () => executeTool(sandboxTool, {}))) as {
+      content: string;
+    };
 
     expect(result.content).toBe("sandbox-note");
     expect(sandbox.files.get("/workspace/note.txt")).toBe("sandbox-note");
@@ -174,11 +202,8 @@ describe("authored tool execution", () => {
         return { reportPath, stdout: result.stdout.trim() };
       },
     });
-    const runtime = await createTestRuntime({ tools: [resolveTool] });
 
-    const result = await runtime.runAsSession({ sandbox }, async () =>
-      runtime.executeTool(resolveTool, {}),
-    );
+    const result = await runSession({ sandbox }, async () => executeTool(resolveTool, {}));
 
     expect(result).toEqual({
       reportPath: "/workspace/reports/output.txt",

@@ -1,22 +1,17 @@
-// @linux-only: auto() model choice per turn
 import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { Experimental_DecisionMockModelV4, MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
-import { captureTurnEvents } from "#testing/events.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineTool } from "#tools/definition.js";
-
 import { defineDynamic } from "#definitions/authoring/model.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { defineTool } from "#tools/definition.js";
 
 import { auto } from "./auto.js";
 
@@ -48,13 +43,25 @@ function scriptedModel(name: string, modelId: string, log: string[]) {
 }
 
 async function until(log: readonly string[], entry: string, count: number): Promise<void> {
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 10_000;
   while (log.filter((value) => value === entry).length < count) {
     if (Date.now() > deadline) {
       throw new Error(`Timed out waiting for ${count}× "${entry}". Log: ${log.join(", ")}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => setTimeout(resolve, 15));
   }
+}
+
+async function nextUntil(
+  reader: ReadableStreamDefaultReader<SessionStreamEvent>,
+  matches: (event: SessionStreamEvent) => boolean,
+): Promise<SessionStreamEvent[]> {
+  const collected: SessionStreamEvent[] = [];
+  for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    collected.push(next.value);
+    if (matches(next.value)) return collected;
+  }
+  throw new Error("Session stream closed before expected event.");
 }
 
 async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisions: string[] }> {
@@ -79,27 +86,26 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
     },
     modelId: "decider",
   });
-  const runtime = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: auto({
-          model: decider,
-          options: {
-            large: {
-              description: "Difficult work",
-              model: scriptedModel("large", "gpt-5.5", log),
-              modelContextWindowTokens: 200_000,
-            },
-            small: {
-              description: "Routine work",
-              model: scriptedModel("small", "gpt-5.5-mini", log),
-              modelContextWindowTokens: 200_000,
-            },
-          },
-        }),
-      }),
-      name: "auto-routing",
-    },
+  const agent = await createAgent({
+    appRoot: "/virtual/eve-memory-app",
+    defaultTools: false,
+    model: auto({
+      model: decider,
+      options: {
+        large: {
+          description: "Difficult work",
+          model: scriptedModel("large", "gpt-5.5", log),
+          modelContextWindowTokens: 200_000,
+        },
+        small: {
+          description: "Routine work",
+          model: scriptedModel("small", "gpt-5.5-mini", log),
+          modelContextWindowTokens: 200_000,
+        },
+      },
+    }),
+    name: "auto-routing",
+    sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     tools: {
       lookup: defineTool({
         description: "Look something up.",
@@ -115,41 +121,44 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
     },
   });
   const continuationToken = "http:auto-routing";
-  await runtime.run(async () => {
-    const run = await startInProcessTestSession({
+  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+  try {
+    const handle = await runtime.createSession({
+      adapter: { kind: "http", state: {} },
+      auth: ALICE,
+      continuationToken,
       input: { message: "Alice needs a routine summary." },
-      kind: "initial",
-      ownerDeploymentId: "dpl_inline",
-      serializedContext: buildSerializedContext({
-        auth: ALICE,
-        channelKind: "http",
-        continuationToken,
-      }),
     });
-    const inbox = sessionInboxHookToken(continuationToken);
-    const events = captureTurnEvents(run);
+    const reader = handle.events.getReader();
     try {
       await until(log, "tool:lookup", 1);
-      await resumeRoutedHook(inbox, {
-        auth: ALICE,
-        delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-        kind: "send",
-        payload: { message: "Actually, make it a difficult one." },
+      await runtime.dispatchContinuation({
+        command: {
+          auth: ALICE,
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          kind: "send",
+          payload: { message: "Actually, make it a difficult one." },
+        },
+        continuationToken,
       });
       log.push("steered");
-      await events.nextUntil((event) => event.type === "turn.settled");
-      await resumeRoutedHook(inbox, {
-        auth: ALICE,
-        delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-        kind: "send",
-        payload: { message: "Bob needs a difficult investigation." },
+      await nextUntil(reader, (event) => event.type === "turn.settled");
+      await runtime.dispatchContinuation({
+        command: {
+          auth: ALICE,
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          kind: "send",
+          payload: { message: "Bob needs a difficult investigation." },
+        },
+        continuationToken,
       });
-      await events.nextUntil((event) => event.type === "turn.settled");
+      await nextUntil(reader, (event) => event.type === "turn.settled");
     } finally {
-      events.dispose();
-      await run.cancel().catch(() => {});
+      reader.releaseLock();
     }
-  });
+  } finally {
+    await runtime.dispose();
+  }
   return { decisions, log };
 }
 
@@ -173,7 +182,7 @@ describe("auto() as the agent's model", () => {
     expect(decisions[1]).toContain("Alice needs a routine summary.");
     expect(decisions[1]).toContain("Done by small.");
     expectCallsPerTurn(log);
-  }, 60_000);
+  });
 
   it("rebuilds the chosen model in a fresh process without deciding again", async () => {
     vi.stubEnv("EVE_DEFINITIONS_COLD", "1");
@@ -181,7 +190,7 @@ describe("auto() as the agent's model", () => {
 
     expect(decisions).toHaveLength(2);
     expectCallsPerTurn(log);
-  }, 60_000);
+  });
 
   it("uses the model a fresh process's evaluation chooses when it differs from the session's", async () => {
     vi.stubEnv("EVE_DEFINITIONS_COLD", "1");
@@ -189,17 +198,16 @@ describe("auto() as the agent's model", () => {
     let builds = 0;
     const small = scriptedModel("small", "gpt-5.5-mini", log);
     const large = scriptedModel("large", "gpt-5.5", log);
-    const runtime = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => {
-            builds += 1;
-            log.push("build");
-            return { model: builds === 1 ? small : large, modelContextWindowTokens: 200_000 };
-          }),
-        }),
-        name: "model-drift",
-      },
+    const agent = await createAgent({
+      appRoot: "/virtual/eve-memory-app",
+      defaultTools: false,
+      model: defineDynamic(() => {
+        builds += 1;
+        log.push("build");
+        return { model: builds === 1 ? small : large, modelContextWindowTokens: 200_000 };
+      }),
+      name: "model-drift",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
       tools: {
         lookup: defineTool({
           description: "Look something up.",
@@ -208,26 +216,21 @@ describe("auto() as the agent's model", () => {
         }),
       },
     });
-    await runtime.run(async () => {
-      const run = await startInProcessTestSession({
+    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    try {
+      await runtime.createSession({
+        adapter: { kind: "http", state: {} },
+        auth: ALICE,
+        continuationToken: "http:model-drift",
         input: { message: "Alice needs a routine summary." },
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        serializedContext: buildSerializedContext({
-          auth: ALICE,
-          channelKind: "http",
-          continuationToken: "http:model-drift",
-        }),
       });
-      try {
-        await until(log, "call:large", 1);
-      } finally {
-        await run.cancel().catch(() => {});
-      }
-    });
+      await until(log, "call:large", 1);
+    } finally {
+      await runtime.dispose();
+    }
 
     const calls = log.filter((entry) => entry === "build" || entry.startsWith("call:"));
     expect(calls.slice(0, 2)).toEqual(["build", "call:small"]);
     expect(calls.slice(2, 5)).toEqual(["build", "build", "call:large"]);
-  }, 60_000);
+  });
 });

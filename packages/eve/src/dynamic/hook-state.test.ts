@@ -1,28 +1,26 @@
-// @linux-only: hook state reaches model calls
 import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { context, propagation, trace } from "@opentelemetry/api";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { ResponseSegment } from "#client/session-utils.js";
+import { defineHook } from "#definitions/authoring/hook.js";
+import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
+import { defineState } from "#definitions/authoring/state.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
   shutdownInstrumentationProviders,
 } from "#instrumentation/providers.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
-import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineHook } from "#definitions/authoring/hook.js";
-import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { defineState } from "#definitions/authoring/state.js";
 import { otelIntegration } from "#instrumentation/tracing/eve/otel-declaration.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
 import { defineTool } from "#tools/definition.js";
 
 type Choice = "first" | "second";
@@ -61,30 +59,39 @@ function scriptedModel(name: Choice, served: Choice[]) {
   );
 }
 
+async function nextTurn(reader: ReadableStreamDefaultReader<SessionStreamEvent>) {
+  const segment = new ResponseSegment();
+  const events: SessionStreamEvent[] = [];
+  for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    events.push(next.value);
+    if (segment.observe(next.value)) return events;
+  }
+  throw new Error("Session stream closed before turn settled.");
+}
+
 async function runTwoTurns(): Promise<readonly Choice[]> {
   const served: Choice[] = [];
   const models = { first: scriptedModel("first", served), second: scriptedModel("second", served) };
-  const runtime = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamicModel(() => ({
-          model: models[choice.get()],
-          modelContextWindowTokens: 200_000,
-        })),
-      }),
-      name: "hook-state",
-    },
+  const agent = await createAgent({
+    appRoot: "/virtual/eve-memory-app",
+    defaultTools: false,
     hooks: {
       choose: defineHook({
         events: {
           "turn.started": async (_event, ctx) => {
-            await new Promise((resolve) => setTimeout(resolve, 50));
+            await new Promise((resolve) => setTimeout(resolve, 25));
             const asksForSecond = JSON.stringify(ctx.turn?.input).includes("second");
             choice.update(() => (asksForSecond ? "second" : "first"));
           },
         },
       }),
     },
+    model: defineDynamicModel(() => ({
+      model: models[choice.get()],
+      modelContextWindowTokens: 200_000,
+    })),
+    name: "hook-state",
+    sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     tools: {
       lookup: defineTool({
         description: "Look something up.",
@@ -94,33 +101,33 @@ async function runTwoTurns(): Promise<readonly Choice[]> {
     },
   });
   const continuationToken = "http:hook-state";
-
-  await runtime.run(async () => {
-    const run = await startInProcessTestSession({
-      kind: "initial",
-      ownerDeploymentId: "dpl_inline",
+  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+  try {
+    const handle = await runtime.createSession({
+      adapter: { kind: "http", state: {} },
+      auth: caller("pro"),
+      continuationToken,
       input: { message: "Use the first model." },
-      serializedContext: buildSerializedContext({
-        auth: caller("pro"),
-        channelKind: "http",
-        continuationToken,
-      }),
     });
-    const stream = captureTurnEvents(run);
+    const reader = handle.events.getReader();
     try {
-      await withTimeout(stream.nextTurn(), "first turn");
-      await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
-        auth: caller("team"),
-        delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-        kind: "send",
-        payload: { message: "Use the second model." },
+      await nextTurn(reader);
+      await runtime.dispatchContinuation({
+        command: {
+          auth: caller("team"),
+          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+          kind: "send",
+          payload: { message: "Use the second model." },
+        },
+        continuationToken,
       });
-      await withTimeout(stream.nextTurn(), "second turn");
+      await nextTurn(reader);
     } finally {
-      stream.dispose();
-      await run.cancel().catch(() => {});
+      reader.releaseLock();
     }
-  });
+  } finally {
+    await runtime.dispose();
+  }
   return served;
 }
 
@@ -136,7 +143,7 @@ describe("state a turn.started hook writes", () => {
 
   it("chooses the model for every call of that turn, starting with the first", async () => {
     expect(await runTwoTurns()).toEqual(["first", "first", "second", "second"]);
-  }, 60_000);
+  });
 
   it("reaches each call's telemetry runtime context, beside the turn's caller", async () => {
     const reported: { readonly choice: Choice; readonly plan: unknown }[] = [];
@@ -162,5 +169,5 @@ describe("state a turn.started hook writes", () => {
       { choice: "second", plan: "team" },
       { choice: "second", plan: "team" },
     ]);
-  }, 60_000);
+  });
 });
