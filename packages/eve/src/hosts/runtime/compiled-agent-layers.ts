@@ -219,6 +219,7 @@ async function lowerCompiledNode(
   );
   const disabledTools = filteredDisabled.length > 0 ? new Set(filteredDisabled) : undefined;
   const preLayers: HarnessLayer[] = [
+    ...(contents.layers?.catalog !== undefined ? [contents.layers.catalog] : []),
     contents.layers?.parentModel ?? parentModelLayerFor(bundle),
     ...(disabledTools !== undefined
       ? [
@@ -240,7 +241,6 @@ async function lowerCompiledNode(
   ];
 
   const coreInput: CoreAgentInput = {
-    ...(contents.layers?.catalog !== undefined && { catalogLayer: contents.layers.catalog }),
     ...(hasCompaction && {
       compaction: {
         ...(compactionModel !== undefined && { model: compactionModel }),

@@ -383,15 +383,15 @@ export function resolveToolValue(
     `tool:${record.description}`,
   );
   const handling = behavior.handling;
+  const wp = def.workflowProgram;
   const execute =
-    handling?.kind === "workflow-tool" || handling?.kind === "dispatch"
+    handling?.kind === "workflow-tool" || handling?.kind === "dispatch" || wp?.tools === true
       ? undefined
       : (expectFunction(
           record.execute,
           `Expected the tool export "${source.exportName ?? "default"}" from "${source.logicalPath}" to provide an execute function.`,
         ) as NonNullable<ResolvedToolDefinition["execute"]>);
   const agentToolModels = readAgentToolModels(record);
-  const wp = def.workflowProgram;
   const isWorkflowLike =
     handling?.kind === "workflow-tool" ||
     (handling?.kind === "dispatch" && isWorkflowToolDefinition(record));

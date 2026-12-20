@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createCoreAgent, type CoreAgentInput } from "#embed/core-agent.js";
 import { createCoreSession, type CoreSessionOptions } from "#embed/core-session.js";
 import { catalogLayer } from "#compiler/stack/catalog.js";
-import { codeModeContinuationDriver } from "#execution/code-mode/continuation-driver.js";
+import { codeModeTool } from "#execution/code-mode/harness.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
@@ -54,12 +54,15 @@ async function sendCatalogCoreTurn(
   },
   message: string,
 ): Promise<string | undefined> {
-  const core = createCoreAgent(options.agent);
+  const core = createCoreAgent({
+    ...options.agent,
+    preLayers: [catalogLayer, ...(options.agent.preLayers ?? [])],
+  });
   const runtime = createFencedActorRuntime({
     ...(core.actorName !== undefined && { actorName: core.actorName }),
     cacheScope: core.cacheScope,
     continuations: options.continuations,
-    harness: { ...core.harness, layers: [catalogLayer, ...core.harness.layers] },
+    harness: core.harness,
     resolveModel: core.resolveModel,
     ...(core.sessionUsageLimit !== undefined && { sessionUsageLimit: core.sessionUsageLimit }),
     storage: createMemoryStorage(),
@@ -601,19 +604,6 @@ describe("defineHarness stages end-to-end", () => {
       return textStreamResult("program blocked");
     });
 
-    const programDriver: ContinuationDriver = {
-      ...codeModeContinuationDriver,
-      start(args) {
-        return codeModeContinuationDriver.start?.({
-          ...args,
-          definition:
-            args.toolName === "run_program"
-              ? { ...args.definition!, workflowProgram: { maxSubagents: 100, tools: true } }
-              : args.definition,
-        });
-      },
-    };
-
     const reply = await sendCatalogCoreTurn(
       {
         agent: {
@@ -647,19 +637,9 @@ describe("defineHarness stages end-to-end", () => {
           model,
           modelContextWindowTokens: 200_000,
           tools: {
-            run_program: defineTool({
-              description: "Execute a JS workflow program.",
-              execute: async () => "unhandled",
-              inputSchema: {
-                additionalProperties: false,
-                properties: { js: { type: "string" } },
-                required: ["js"],
-                type: "object",
-              },
-            }),
+            run_program: codeModeTool(),
           },
         },
-        continuations: [programDriver],
       },
       "run program",
     );
