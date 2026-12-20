@@ -272,7 +272,14 @@ export async function runModelStep(
       return;
     }
     if (attempt !== undefined) {
-      await store.apply(retryRun({ attempt, error: modelCallErrorInfo(error), runId, usage }));
+      await store.apply(
+        retryRun({
+          attempt,
+          error: modelCallErrorInfo(error, runtime.hostPorts.provider.modelErrors),
+          runId,
+          usage,
+        }),
+      );
     }
   };
   const shapeRequest = hasStage(stack, "request");
@@ -317,6 +324,7 @@ export async function runModelStep(
       catalog: activeCatalog,
       profile: active.profile,
       selectedTools,
+      webSearchProvider: runtime.hostPorts.provider.webSearchProvider,
     });
     const native = prepareNativeRequest(nativeCompaction, active.profile, {
       messages:
@@ -445,6 +453,7 @@ export async function runModelStep(
         throwIfTurnAborted(runtime.config.abortSignal);
         generation.check();
       },
+      modelErrors: runtime.hostPorts.provider.modelErrors,
       renew: () => activeRenew,
     });
     const baseRequest: HarnessRequest = definedFields<HarnessRequest>({
@@ -737,6 +746,8 @@ export async function runModelStep(
     const { agentTag: activeAgentTag, headers: activeHeaders } = resolveAttemptAttribution(
       active,
       runtime.config.runtimeIdentity,
+      undefined,
+      runtime.hostPorts.provider.gateway,
     );
     const auth = runtime.ctx.get(AuthKey) ?? null;
     const session = store.session();
@@ -765,6 +776,7 @@ export async function runModelStep(
                 active.model,
                 active.profile,
                 runtime.instrumentation?.gatewayTraceContextHeaders,
+                runtime.hostPorts.provider.gateway,
               ),
               [
                 ...Object.keys(store.view().projection.view.calls),

@@ -10,7 +10,7 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { ContextReader } from "#context/key.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import { coreHost } from "#context/core-host.js";
+import { hostOf } from "#context/core-host.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";
 import {
   getAuthorizationResult,
@@ -264,7 +264,7 @@ async function weigh(input: {
   const policy =
     approval !== undefined && typeof approval !== "function" ? approval.response : undefined;
   if (policy === undefined) return { kind: "failed", reason: TEMPORARILY_UNAVAILABLE_REASON };
-  const authorization = coreHost().auth?.authorization;
+  const authorization = hostOf(input.ctx).auth?.authorization;
   try {
     const context = buildCallbackContext(input.ctx);
     const requestContext = {

@@ -1,4 +1,4 @@
-import { coreHost } from "#context/core-host.js";
+import { CoreHostKey, resolvedCoreHost, type WebSearchProviderPort } from "#context/core-host.js";
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import type { ToolSet } from "ai";
 
@@ -6,7 +6,6 @@ import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import { resolvedCoreHost } from "#context/core-host.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
@@ -95,7 +94,7 @@ async function normalizeToolExecuteOutput(
   options: ToolExecuteOptions,
 ): Promise<unknown> {
   if (isAuthorizationSignal(output)) return output;
-  const promotion = coreHost().host?.inspectTaskPromotion?.(output);
+  const promotion = options.ctx?.get(CoreHostKey)?.host.inspectTaskPromotion?.(output);
   if (promotion !== undefined) {
     try {
       const handoff = normalizeToolJsonOutput({
@@ -123,6 +122,7 @@ export async function buildToolSetWithProviderTools(input: {
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly profile: ModelProfile;
   readonly tools: HarnessToolMap;
+  readonly webSearchProvider?: WebSearchProviderPort;
 }): Promise<ToolSet> {
   const disabled = input.disabledProviderTools;
   const tools: ToolSet = { ...buildToolSet(input) };
@@ -133,7 +133,8 @@ export async function buildToolSetWithProviderTools(input: {
       handling?.kind === "provider-tool" &&
       !disabled?.has(definition.name)
     ) {
-      const { webSearchProvider } = resolvedCoreHost().provider;
+      const webSearchProvider =
+        input.webSearchProvider ?? resolvedCoreHost().provider.webSearchProvider;
       const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
       if (backend === null) {
         log.debug("model has no web search backend; leaving the tool out", {

@@ -1,5 +1,5 @@
 import type { AlsContext } from "#context/container.js";
-import { coreAttachments } from "#context/core-host.js";
+import { NOOP_ATTACHMENTS, type AttachmentStager } from "#context/core-host.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { runtimeResultCalls } from "#execution/tool-port/coordination.js";
@@ -162,7 +162,11 @@ export interface TurnInput {
 export async function prepareTurnInput(
   store: Pick<SessionStore, "position" | "session" | "view">,
   input: HarnessStepInput | undefined,
-  options: { readonly consumedMessage: boolean; readonly ctx: AlsContext },
+  options: {
+    readonly attachments?: AttachmentStager;
+    readonly consumedMessage: boolean;
+    readonly ctx: AlsContext;
+  },
 ): Promise<TurnInput> {
   const { consumedMessage, ctx } = options;
   if (input?.uploadPolicy !== undefined) {
@@ -176,7 +180,7 @@ export async function prepareTurnInput(
   const storedClientContext = getTurnClientContextState(session.state, turnId);
   const clientContext = readClientContext(input);
   const note = (text: string) => createFrameworkUserMessage("context.instruction", text);
-  const attachments = coreAttachments();
+  const attachments = options.attachments ?? NOOP_ATTACHMENTS;
   const ephemeral = (clientContext ?? storedClientContext?.messages)?.map(note) ?? [];
   const imported = await attachments.stageHistoryAttachments(
     createImportedHistoryMessages(input?.history ?? [], session.history),

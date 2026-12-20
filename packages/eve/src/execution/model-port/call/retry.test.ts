@@ -8,7 +8,10 @@ import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
 import type { HarnessCallContext, HarnessCallOverrides } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
-import { EmptyModelResponseError, toModelCallError } from "./errors.js";
+import { EmptyModelResponseError, toModelCallError as rawToModelCallError } from "./errors.js";
+import { eveModelErrorsPort } from "./gateway-errors.js";
+
+const toModelCallError = (error: unknown) => rawToModelCallError(error, eveModelErrorsPort);
 
 vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#shared/wait-with-signal.js")>()),

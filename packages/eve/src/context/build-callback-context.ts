@@ -1,4 +1,4 @@
-import { resolvedCoreHost } from "#context/core-host.js";
+import { hostOf, type SandboxLifecyclePort } from "#context/core-host.js";
 import type { SessionContext } from "#context/session-context.js";
 import type {
   RuntimeSandboxSession,
@@ -13,6 +13,7 @@ import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildCallbackContext(
   ctx: Pick<AlsContext, "get" | "require"> = loadContext(),
+  sandbox?: SandboxLifecyclePort,
 ): SessionContext {
   const session = ctx.require(SessionKey);
   const conversation = ctx.get(ConversationContextKey);
@@ -28,7 +29,7 @@ export function buildCallbackContext(
     },
     ...(conversation !== undefined && { conversation }),
 
-    getSandbox: sandboxOf(ctx),
+    getSandbox: sandboxOf(ctx, sandbox),
   };
 }
 
@@ -54,7 +55,10 @@ function wrapSandboxFallback(
   }) as RuntimeSandboxSession;
 }
 
-export function sandboxOf(ctx: Pick<ContextReader, "get">): SessionContext["getSandbox"] {
+export function sandboxOf(
+  ctx: Pick<ContextReader, "get">,
+  sandboxPort?: SandboxLifecyclePort,
+): SessionContext["getSandbox"] {
   return ((environment?: SandboxEnvironmentIdentity): Promise<RuntimeSandboxSession> => {
     const access = ctx.get(SandboxKey);
     if (access === undefined) {
@@ -77,7 +81,7 @@ export function sandboxOf(ctx: Pick<ContextReader, "get">): SessionContext["getS
         await access.delete(options);
       };
       const stop = async () => await access.stop();
-      const wrap = resolvedCoreHost().host.attachments.wrapSandboxLifecycle;
+      const wrap = (sandboxPort ?? hostOf(ctx).host?.sandbox)?.wrapSandboxLifecycle;
       return wrap !== undefined
         ? wrap(sandbox, deleteSandbox, stop)
         : wrapSandboxFallback(sandbox, deleteSandbox, stop);
