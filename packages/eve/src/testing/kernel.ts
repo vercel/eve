@@ -9,8 +9,8 @@ import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { stackOf, type HarnessLayer, type HarnessStack } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
-import { skillsHarness } from "#execution/skills/harness.js";
-import { subscriptionsHarness } from "#execution/subscriptions/harness.js";
+import { createSkillsHarness } from "#execution/skills/harness.js";
+import { createSubscriptionsHarness } from "#execution/subscriptions/harness.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { compactHistory } from "#execution/compaction/control.js";
@@ -132,7 +132,7 @@ function testHarness(
     ...stackOf([
       { harness: createRuntimeDirectoryHarness(), label: "eve.directory" },
       {
-        harness: defineHarness({ use: [skillsHarness, subscriptionsHarness] }),
+        harness: defineHarness({ use: [createSkillsHarness(), createSubscriptionsHarness()] }),
         label: "eve.capabilities",
       },
     ]).layers,

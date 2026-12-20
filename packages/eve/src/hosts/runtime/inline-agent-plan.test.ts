@@ -114,4 +114,22 @@ describe("inline-agent-plan convergence", () => {
       session.close();
     }
   });
+
+  it("throws a clear error when experimental.compaction is combined with an extends: false harness", () => {
+    const agent = defineAgent({
+      defaultTools: false,
+      experimental: {
+        compaction: () => undefined,
+      },
+      harness: defineHarness({
+        extends: false,
+        instructions: "Naked harness.",
+      }),
+      model: createScriptedModel(["ok"]).model,
+    });
+
+    expect(() => toServerCoreAgentInput(agent, "inline-conflict")).toThrow(
+      /experimental\.compaction.*extends: false/u,
+    );
+  });
 });

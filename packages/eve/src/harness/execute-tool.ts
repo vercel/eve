@@ -5,6 +5,7 @@ import type { AlsContext } from "#context/container.js";
 import type { ToolRegistration } from "#execution/core/tool-registration.js";
 import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
 import type { JsonValue } from "#shared/json.js";
+import type { SkillLoadProvenance } from "#shared/step-catalog.js";
 import type { PreparedToolBehavior } from "#tools/behavior.js";
 import type {
   InternalToolDefinition,
@@ -38,6 +39,7 @@ export interface HarnessToolDefinition {
   readonly promotesToTask?: boolean;
   readonly registration?: ToolRegistration;
   readonly rootOnly?: boolean;
+  readonly skillLoad?: (input: unknown) => SkillLoadProvenance | undefined;
   readonly source?: string;
   readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;
   readonly version?: string;

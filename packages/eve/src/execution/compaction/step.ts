@@ -49,7 +49,7 @@ import { activeTurnId } from "#harness/session-machine/view.js";
 import type { CredentialedModel } from "#context/core-host.js";
 import { createDirectModelCaller } from "#execution/model-port/call/direct-call.js";
 import { isDefinedModel } from "#models/definition.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import { estimateRatio, estimateScale, getInputTokenCount } from "#execution/compaction/engine.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
@@ -85,6 +85,7 @@ interface HistoryBeforeCallInput {
   readonly request: RequestPrefix;
   readonly snapshot?: CompactionStageSnapshot;
   readonly overflow?: true;
+  readonly turnSourceModel?: RuntimeModel;
 }
 
 export async function historyBeforeCall(
@@ -130,6 +131,7 @@ export async function historyBeforeCall(
       turnLiveModel: input.model,
       turnModel: async () => ({ model: input.model, renew: input.renew }),
       turnReference: input.reference,
+      turnSourceModel: input.turnSourceModel,
     }),
   );
 }
@@ -180,9 +182,10 @@ export async function decideHistory(
     readonly compaction: CompactionConfig;
     readonly messages: readonly HarnessModelMessage[];
     readonly overflow?: boolean;
-    readonly turnLiveModel?: LanguageModel;
+    readonly turnLiveModel?: RuntimeModel;
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
+    readonly turnSourceModel?: RuntimeModel;
     readonly promptMessages: readonly HarnessModelMessage[];
     readonly request?: RequestPrefix;
     readonly requested?: boolean;
@@ -202,6 +205,7 @@ export async function decideHistory(
     telemetryTurnId,
     turnLiveModel,
     turnReference,
+    turnSourceModel,
   } = input;
   const { config, ctx } = runtime;
   const before = validateHarnessModelMessages(input.messages);
@@ -265,6 +269,7 @@ export async function decideHistory(
         ...(turnLiveModel !== undefined && { turnLiveModel }),
         turnModel,
         turnReference,
+        ...(turnSourceModel !== undefined && { turnSourceModel }),
       });
     executors.set(request.model, executor);
     const { model, modelId, run } = await executor;
@@ -332,11 +337,15 @@ export async function decideHistory(
       0,
       estimateTokens(input.promptMessages, scale) - estimateTokens(input.messages, scale),
     );
+  const isSameTurnModel = (model: RuntimeModel | undefined): boolean =>
+    model === undefined ||
+    model === turnLiveModel ||
+    (turnSourceModel !== undefined && model === turnSourceModel);
   const allowsNative = (choice: Awaited<ReturnType<typeof compactionChoice>>): boolean =>
     choice === undefined ||
     (choice.reference.id === turnReference.id &&
       choice.reference.sourceField !== "compaction.model" &&
-      (choice.model === undefined || !isDefinedModel(choice.model)));
+      (isSameTurnModel(choice.model) || !isDefinedModel(choice.model)));
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
   const identity = once(async () => {
     if (betweenTurns !== true) {
@@ -347,8 +356,10 @@ export async function decideHistory(
     }
     const choice = await compactionChoice();
     const allowNative = allowsNative(choice);
-    if (choice?.model !== undefined && !isDefinedModel(choice.model)) {
-      return { allowNative, ...modelIdentity(choice.model) };
+    if (choice?.model !== undefined && !isSameTurnModel(choice.model)) {
+      return isDefinedModel(choice.model)
+        ? { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" }
+        : { allowNative, ...modelIdentity(choice.model) };
     }
     return allowNative
       ? { allowNative: true, ...(await turnIdentity()) }
@@ -359,7 +370,7 @@ export async function decideHistory(
     const draft = await stepDraft(stepSourceOf(runtime, store));
     return {
       instructions: partsOf(await draft.system()),
-      tools: toPublicTools(await draft.tools()),
+      tools: toPublicTools(await draft.tools(), store.session().rootSessionId !== undefined),
     };
   });
   const defaultThreshold = agentSettings(runtime).thresholdPercent;

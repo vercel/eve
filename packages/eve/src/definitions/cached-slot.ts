@@ -56,6 +56,7 @@ export type Slot = {
   readonly digest: string;
   readonly since: number;
   readonly live?: true;
+  readonly modelId?: string;
 };
 export type PendingIntent = {
   readonly reactionId: string;
@@ -327,9 +328,11 @@ type PreparedSlot<TRaw> =
   | { readonly kind: "skip" }
   | { readonly kind: "reuse"; readonly kept: Kept }
   | {
+      readonly ephemeral?: true;
       readonly kind: "evaluated";
       readonly memos: Readonly<Record<string, JsonValue>>;
       readonly mode: "evaluate" | "restore";
+      readonly modelId?: string;
       readonly previous: Slot | undefined;
       readonly raw: TRaw;
       readonly started: number;
@@ -342,7 +345,7 @@ type PreparedSlot<TRaw> =
       readonly previous: Slot | undefined;
     };
 
-type SlotRun = Pick<InternalLayerRun, "container" | "mode" | "where">;
+type SlotRun = Pick<InternalLayerRun, "container" | "mode" | "model" | "where">;
 
 const identityFinalize = (raw: Kept | null): Kept | null => raw;
 
@@ -422,7 +425,7 @@ export function prepareSlot<TRaw>(
 ): Promise<PreparedSlot<TRaw>> {
   let cache = stepPrepareMemo.get(run.where);
   if (cache === undefined) stepPrepareMemo.set(run.where, (cache = new Map()));
-  const key = `${run.mode}:${spec.id}`;
+  const key = `${run.mode}:${run.model?.id ?? ""}:${spec.id}`;
   const hit = cache.get(key);
   if (hit !== undefined) return hit as Promise<PreparedSlot<TRaw>>;
   const choosesModel = options?.choosesModel === true;
@@ -431,15 +434,23 @@ export function prepareSlot<TRaw>(
     const ctx = run.container as ContextContainer;
     const mode = run.mode === "read" ? "restore" : "evaluate";
     const previous = readSlot(ctx, spec.id);
+    const activeModelId = run.model?.id ?? effectiveModelId(ctx);
+    const modelSwitch =
+      mode === "restore" && run.model !== undefined && run.model.id !== effectiveModelId(ctx);
+    const modelMismatch =
+      modelSwitch && previous?.modelId !== undefined && previous.modelId !== run.model!.id;
     if (mode === "restore") {
       if (previous === undefined) return { kind: "skip" };
-      if (previous.live !== true) return { kept: { value: previous.value }, kind: "reuse" };
-      const live = readLive(ctx, spec.id, previous);
-      if (live !== undefined)
-        return { kept: { live: live.live, value: previous.value }, kind: "reuse" };
-      if (run.where.metadataOnly === true)
-        return { kept: { value: previous.value }, kind: "reuse" };
+      if (!modelMismatch) {
+        if (previous.live !== true) return { kept: { value: previous.value }, kind: "reuse" };
+        const live = readLive(ctx, spec.id, previous);
+        if (live !== undefined)
+          return { kept: { live: live.live, value: previous.value }, kind: "reuse" };
+        if (run.where.metadataOnly === true)
+          return { kept: { value: previous.value }, kind: "reuse" };
+      }
     }
+    const effectiveMode = modelMismatch ? "evaluate" : mode;
     const started = Date.now();
     const signal = run.where.signal ?? neverAborted;
     const history = run.where.history;
@@ -451,6 +462,7 @@ export function prepareSlot<TRaw>(
       scope: spec.id,
       sessionId: sessionIdOf(ctx),
     });
+    let readModelId: string | undefined;
     const evalCtx = Object.defineProperties(
       {
         ...stepFrameOf(run, ctx),
@@ -462,7 +474,7 @@ export function prepareSlot<TRaw>(
                 `"${spec.label}" called ctx.getSandbox() while choosing the model. Choose the model from the session, and read the sandbox in the definitions that use it.`,
               );
             }
-          : mode === "restore"
+          : mode === "restore" && !modelMismatch
             ? () => {
                 throw new Error(
                   `"${spec.label}" called ctx.getSandbox() while eve rebuilt it in a fresh process, before the step opened its sandbox. eve evaluates it again, with the sandbox, before the next model call.`,
@@ -481,10 +493,10 @@ export function prepareSlot<TRaw>(
               throw new Error(
                 `"${spec.label}" read ctx.model while choosing the model. The model field's function runs before the model is chosen.`,
               );
-            const id = effectiveModelId(ctx);
-            if (id === undefined)
+            if (activeModelId === undefined)
               throw new Error(`"${spec.label}" read ctx.model before the session chose one.`);
-            return { id };
+            readModelId = activeModelId;
+            return { id: activeModelId };
           },
         },
       },
@@ -492,9 +504,11 @@ export function prepareSlot<TRaw>(
     try {
       const raw = await fn(evalCtx, previous?.value);
       return {
+        ...(modelMismatch && { ephemeral: true as const }),
         kind: "evaluated",
         memos: memos.used(),
-        mode,
+        mode: effectiveMode,
+        ...(readModelId !== undefined && { modelId: readModelId }),
         previous,
         raw,
         started,
@@ -518,7 +532,7 @@ export function commitSlot<TRaw>(
 ): Promise<Kept | undefined> {
   let cache = stepSlotMemo.get(run.where);
   if (cache === undefined) stepSlotMemo.set(run.where, (cache = new Map()));
-  const key = `${run.mode}:${spec.id}`;
+  const key = `${run.mode}:${run.model?.id ?? ""}:${spec.id}`;
   const hit = cache.get(key);
   if (hit !== undefined) return hit;
   const pending = (async (): Promise<Kept | undefined> => {
@@ -537,12 +551,23 @@ export function commitSlot<TRaw>(
       mergeMemos(ctx, spec.id, prepared.memos);
       return handleSlotFailure(spec, prepared.mode, prepared.previous, error);
     }
+    if (prepared.ephemeral === true) {
+      mergeMemos(ctx, spec.id, prepared.memos);
+      const value =
+        result.digest !== undefined ? (result.value ?? null) : parseJsonValue(result.value ?? null);
+      return { value, ...(result.live !== undefined && { live: result.live }) };
+    }
     keepMemos(ctx, spec.id, prepared.memos);
     const value =
       result.digest !== undefined ? (result.value ?? null) : parseJsonValue(result.value ?? null);
     const digest = result.digest ?? digestOf(value);
     let changed = false;
-    if (value !== null || prepared.previous !== undefined || result.live !== undefined) {
+    if (
+      value !== null ||
+      prepared.previous !== undefined ||
+      result.live !== undefined ||
+      prepared.modelId !== undefined
+    ) {
       const unchanged = prepared.previous?.digest === digest;
       if (!unchanged && prepared.previous !== undefined && prepared.mode === "restore")
         log.warn(
@@ -551,7 +576,8 @@ export function commitSlot<TRaw>(
       const sameSlot =
         unchanged &&
         prepared.previous !== undefined &&
-        (prepared.previous.live === true) === (result.live !== undefined);
+        (prepared.previous.live === true) === (result.live !== undefined) &&
+        prepared.previous.modelId === prepared.modelId;
       const hadLive =
         result.live !== undefined &&
         prepared.previous !== undefined &&
@@ -565,6 +591,7 @@ export function commitSlot<TRaw>(
               : (readDefinitionsState(ctx).latest["*"] ?? 0),
             value,
             ...(result.live !== undefined && { live: true as const }),
+            ...(prepared.modelId !== undefined && { modelId: prepared.modelId }),
           };
       if (!sameSlot) writeSlot(ctx, spec.id, slot);
       if (result.live === undefined) clearLive(ctx, spec.id);

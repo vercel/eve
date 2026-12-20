@@ -298,8 +298,9 @@ export async function runModelStep(
     };
     draft = await stepDraft(stepSourceOf(runtime, store), call);
     const table = await draft.tools();
-    draftTools = toPublicTools(table);
-    catalog = stepCatalogFromTable(table, store.session().rootSessionId !== undefined);
+    const subagent = store.session().rootSessionId !== undefined;
+    draftTools = toPublicTools(table, subagent);
+    catalog = stepCatalogFromTable(table, subagent);
     lastAttemptTools = catalog.advertised.size;
     succeededCatalog = catalog;
     initialInstructions = partsOf(await draft.system());
@@ -493,6 +494,10 @@ export async function runModelStep(
                 request: preparedAttempt,
                 requestEnvelopeTokens: preparedAttempt.envelopeTokens,
                 snapshot: { instructions: initialInstructions, tools: draftTools },
+                ...(target.active === baseTarget &&
+                  resolved.sourceModel !== undefined && {
+                    turnSourceModel: resolved.sourceModel,
+                  }),
               });
             } catch (error) {
               failCompaction(error);
