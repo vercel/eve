@@ -7,7 +7,7 @@ import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
 import { createApprovalContext } from "#testing/core-session.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
+import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import {
   finishChunk,
@@ -109,7 +109,7 @@ function setup(
       },
     ]);
   }
-  const config: TestKernelConfig = {
+  const config: BareStepRunnerConfig = {
     agent: { model: { id: modelId } },
     capabilities: { requestInput: true },
     handleEvent: eachEvent(async (event) => void recorder.record(event)),
@@ -125,7 +125,7 @@ function setup(
   const ctx = recorder.enter(createApprovalContext());
   ctx.set(SandboxKey, mockSandbox().access);
   const runStep = (current: HarnessSession, input?: HarnessStepInput) =>
-    contextStorage.run(ctx, () => createTestKernel(config)(current, recorder.admit(input)));
+    contextStorage.run(ctx, () => createBareStepRunner(config)(current, recorder.admit(input)));
   const run = async (current: HarnessSession, input?: HarnessStepInput): Promise<StepResult> => {
     let result = await runStep(current, input);
     while (result.outcome.kind === "continue") result = await runStep(result.session);

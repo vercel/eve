@@ -8,7 +8,7 @@ import { createUserMessage } from "#harness/messages.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { setTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessSession } from "#harness/types.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { foldingHandler, withOpenTurn } from "#testing/session-machine.js";
 
@@ -49,7 +49,7 @@ describe("saved tool history", () => {
             user,
           ]
         : [calling, user];
-      const step = createTestKernel({
+      const step = createBareStepRunner({
         agent: { model: { id: "repair-test" } },
         handleEvent: foldingHandler(),
         resolveModel: async () => new MockLanguageModelV4({ doStream }),
@@ -124,7 +124,7 @@ describe("saved tool history", () => {
       input: { objective: "finance agents" },
       providerExecuted: true,
     };
-    const step = createTestKernel({
+    const step = createBareStepRunner({
       agent: { model: { id: "repair-test" } },
       handleEvent: foldingHandler(),
       resolveModel: async () => new MockLanguageModelV4({ doStream }),

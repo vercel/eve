@@ -8,7 +8,7 @@ import { createCoreSession, memory } from "#embed/core-session.js";
 import { createConnectionLazySource } from "#execution/catalog/step-catalog.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { repairDeferredToolCall } from "#execution/model-port/call/tools.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import type { HarnessSession } from "#harness/types.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
@@ -1069,7 +1069,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       use: [innerObserver],
     });
 
-    const kernel = createTestKernel({
+    const kernel = createBareStepRunner({
       agent: {
         harness: inspectHarness,
         model: { id: "primary-model" },
