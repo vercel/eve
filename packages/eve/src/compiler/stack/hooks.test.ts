@@ -1,21 +1,19 @@
-// @linux-only: hook ctx.continue(); in-process
 import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { Runtime } from "#channel/types.js";
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/approval-resume.js";
-import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents, type CapturedTurnStream } from "#testing/events.js";
-import { resumeRoutedHook } from "#execution/hosts.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
+import { ResponseSegment } from "#client/session-utils.js";
 import { defineHook, type HookContext, type HookDefinition } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
+import { createAgent } from "#embed/create-agent.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { textStreamResult } from "#testing/approval-resume.js";
 
 const ALICE = {
   attributes: {},
@@ -35,13 +33,37 @@ function lastUserText(prompt: LanguageModelV4Prompt): string {
 }
 
 async function until(log: readonly string[], entry: string, count: number): Promise<void> {
-  const deadline = Date.now() + 20_000;
+  const deadline = Date.now() + 10_000;
   while (log.filter((value) => value === entry).length < count) {
     if (Date.now() > deadline) {
       throw new Error(`Timed out waiting for ${count}× "${entry}". Log: ${log.join(", ")}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    await new Promise((resolve) => setTimeout(resolve, 15));
   }
+}
+
+function createEventStream(events: ReadableStream<SessionStreamEvent>) {
+  const reader = events.getReader();
+  const nextUntil = async (matches: (event: SessionStreamEvent) => boolean) => {
+    const collected: SessionStreamEvent[] = [];
+    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+      collected.push(next.value);
+      if (matches(next.value)) return collected;
+    }
+    throw new Error("Session stream closed before expected event.");
+  };
+  return {
+    dispose: () => {
+      try {
+        reader.releaseLock();
+      } catch {}
+    },
+    nextTurn: () => {
+      const segment = new ResponseSegment();
+      return nextUntil((event) => segment.observe(event));
+    },
+    nextUntil,
+  };
 }
 
 async function runSession(input: {
@@ -50,10 +72,9 @@ async function runSession(input: {
   readonly firstCall?: Promise<void>;
   readonly drive: (session: {
     readonly continuationToken: string;
-    readonly inbox: string;
     readonly log: string[];
     readonly runtime: Runtime;
-    readonly stream: CapturedTurnStream;
+    readonly stream: ReturnType<typeof createEventStream>;
   }) => Promise<void>;
 }): Promise<{ readonly log: string[]; readonly inputs: string[]; readonly prompts: string[] }> {
   const log: string[] = [];
@@ -82,41 +103,37 @@ async function runSession(input: {
       },
     },
   });
-  const runtime = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
-      }),
-      name: input.name,
-    },
+  const agent = await createAgent({
+    appRoot: "/virtual/eve-memory-app",
+    defaultTools: false,
     hooks: { observe, ...input.hooks },
+    model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
+    name: input.name,
+    sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
   });
   const continuationToken = `http:${input.name}`;
-  await runtime.run(async () => {
-    const run = await startInProcessTestSession({
-      kind: "initial",
-      ownerDeploymentId: "dpl_inline",
+  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+  try {
+    const handle = await runtime.createSession({
+      adapter: { kind: "http", state: {} },
+      auth: ALICE,
+      continuationToken,
       input: { message: "Alice asks for the report." },
-      serializedContext: buildSerializedContext({
-        auth: ALICE,
-        channelKind: "http",
-        continuationToken,
-      }),
     });
-    const stream = captureTurnEvents(run);
+    const stream = createEventStream(handle.events);
     try {
       await input.drive({
         continuationToken,
-        inbox: sessionInboxHookToken(continuationToken),
         log,
-        runtime: run.runtime,
+        runtime,
         stream,
       });
     } finally {
       stream.dispose();
-      await run.cancel().catch(() => {});
     }
-  });
+  } finally {
+    await runtime.dispose();
+  }
   return { inputs, log, prompts };
 }
 
@@ -167,7 +184,7 @@ describe("hook ctx.continue()", () => {
     expect(prompts[1]).toContain(note);
     expect(prompts[1]).toContain("The report needs a summary.");
     expect(prompts[2]?.split(note)).toHaveLength(3);
-  }, 90_000);
+  });
 
   it("reports why a * handler's continuation wasn't queued, and offers none to other events", async () => {
     const results: unknown[] = [];
@@ -194,7 +211,7 @@ describe("hook ctx.continue()", () => {
     expect(results).toEqual(["undefined", { queued: false, reason: "not-settled" }]);
     expect(inputs).toEqual(["Alice asks for the report."]);
     expect(log.filter((entry) => entry === "turn:completed")).toHaveLength(1);
-  }, 90_000);
+  });
 
   it("yields to a message that was waiting when the turn settled", async () => {
     let release!: () => void;
@@ -203,23 +220,29 @@ describe("hook ctx.continue()", () => {
     });
     let settled = 0;
     const { inputs, log } = await runSession({
-      drive: async ({ inbox, log }) => {
+      drive: async ({ continuationToken, log, runtime }) => {
         await until(log, 'admitted:{"channel":"http"}', 1);
-        await resumeRoutedHook(inbox, {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Bob asks for the appendix." },
-          turnPolicy: "queue",
+        await runtime.dispatchContinuation({
+          command: {
+            auth: ALICE,
+            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+            kind: "send",
+            payload: { message: "Bob asks for the appendix." },
+            turnPolicy: "queue",
+          },
+          continuationToken,
         });
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        await new Promise((resolve) => setTimeout(resolve, 50));
         release();
         await until(log, "turn:completed", 2);
-        await resumeRoutedHook(inbox, {
-          auth: ALICE,
-          delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-          kind: "send",
-          payload: { message: "Alice checks in." },
+        await runtime.dispatchContinuation({
+          command: {
+            auth: ALICE,
+            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
+            kind: "send",
+            payload: { message: "Alice checks in." },
+          },
+          continuationToken,
         });
         await until(log, "turn:completed", 3);
       },
@@ -243,7 +266,7 @@ describe("hook ctx.continue()", () => {
       "Alice checks in.",
     ]);
     expect(log).not.toContain('admitted:{"channel":"http","hook":"until-done"}');
-  }, 90_000);
+  });
 
   it("runs no continuation when a clear cancels the turn that asked for it", async () => {
     let release!: () => void;
@@ -252,9 +275,12 @@ describe("hook ctx.continue()", () => {
     });
     const results: unknown[] = [];
     const { inputs, log } = await runSession({
-      drive: async ({ inbox, log }) => {
+      drive: async ({ continuationToken, log, runtime }) => {
         await until(log, 'admitted:{"channel":"http"}', 1);
-        await resumeRoutedHook(inbox, { deliveryId: "clear-1", kind: "clear" });
+        await runtime.dispatchContinuation({
+          command: { deliveryId: "clear-1", kind: "clear" },
+          continuationToken,
+        });
         await until(log, "turn:cancelled", 1);
         release();
         await until(log, 'admitted:{"control":"clear"}', 1);
@@ -275,7 +301,7 @@ describe("hook ctx.continue()", () => {
     expect(results).toEqual([{ queued: false, reason: "not-completed" }]);
     expect(inputs).toEqual(["Alice asks for the report."]);
     expect(log.filter((entry) => entry.startsWith("turn:"))).toEqual(["turn:cancelled"]);
-  }, 90_000);
+  });
 
   it("merges continuations from several hooks into one next turn, for one principal", async () => {
     const settled: Record<string, number> = { audit: 0, goal: 0, lint: 0, review: 0 };
@@ -342,7 +368,7 @@ describe("hook ctx.continue()", () => {
       'admitted:{"channel":"http","hook":"review"}',
     ]);
     expect(prompts[1]?.split("not by a person")).toHaveLength(2);
-  }, 90_000);
+  });
 
   it.each(["turn.started", "delivery.admitted"] as const)(
     "lets the hook that cancelled a turn on %s redirect it, and no other hook",
@@ -388,7 +414,6 @@ describe("hook ctx.continue()", () => {
       ]);
       expect(inputs).toEqual(["Fix the code without editing test files."]);
     },
-    90_000,
   );
 });
 
@@ -428,7 +453,7 @@ describe("hook ctx.end()", () => {
       type: "session.ended",
     });
     expect(resolvedAfterEnd).toBeUndefined();
-  }, 90_000);
+  });
 
   it.each(["turn.started", "session.started"] as const)(
     "cancels the turn before calling the model and retires the session on %s",
@@ -458,15 +483,17 @@ describe("hook ctx.end()", () => {
         type: "session.ended",
       });
     },
-    90_000,
   );
 
   it("retires the session between turns on context.settled without cancelling a turn", async () => {
     let endedEvent: unknown;
     const { log } = await runSession({
-      drive: async ({ inbox, log, stream }) => {
+      drive: async ({ continuationToken, log, runtime, stream }) => {
         await until(log, "turn:completed", 1);
-        await resumeRoutedHook(inbox, { deliveryId: "clear-1", kind: "clear" });
+        await runtime.dispatchContinuation({
+          command: { deliveryId: "clear-1", kind: "clear" },
+          continuationToken,
+        });
         const events = await stream.nextUntil((event) => event.type === "session.ended");
         endedEvent = events.find((event) => event.type === "session.ended");
       },
@@ -487,5 +514,5 @@ describe("hook ctx.end()", () => {
       data: { cause: { hook: "after-clear" }, outcome: "completed" },
       type: "session.ended",
     });
-  }, 90_000);
+  });
 });
