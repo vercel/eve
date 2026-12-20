@@ -52,24 +52,20 @@ export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineBuiltinDurableTool<{
   ),
   onSteer: "cancel",
   run: async ({ options, question }, ctx): Promise<JsonValue> => {
-    try {
-      const a = await ctx.ask({
-        allowFreeform: true,
-        ...(options && {
-          options: options.map((o, i) => ({
-            id: `opt_${i}`,
-            label: o.label,
-            ...(o.description && { description: o.description }),
-          })),
-        }),
-        prompt: question,
-      });
-      const chosen = options?.find((_o, i) => `opt_${i}` === a.optionId);
-      return { answer: a.text ?? chosen?.label ?? a.optionId ?? "", status: "answered" };
-    } catch (e) {
-      if (String(e).includes("request input")) return { status: "unavailable" };
-      throw e;
-    }
+    const a = await ctx.ask({
+      allowFreeform: true,
+      ...(options && {
+        options: options.map((o, i) => ({
+          id: `opt_${i}`,
+          label: o.label,
+          ...(o.description && { description: o.description }),
+        })),
+      }),
+      prompt: question,
+    });
+    if (a.unavailable === true) return { status: "unavailable" };
+    const chosen = options?.find((_o, i) => `opt_${i}` === a.optionId);
+    return { answer: a.text ?? chosen?.label ?? a.optionId ?? "", status: "answered" };
   },
   toModelOutput: toInterruptibleModelOutput,
 });

@@ -47,6 +47,8 @@ import type {
   HarnessToolLookup,
   StepResult,
 } from "#harness/types.js";
+import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import { coreHost } from "#context/core-host.js";
@@ -307,15 +309,12 @@ async function runApproved(
     byBatch.set(batch, [...(byBatch.get(batch) ?? []), approval]);
   }
   const claimed = new Set<string>();
-  const groups: { approvals: ApprovedCall[]; parked: Batch; tools: HarnessToolLookup }[] = [];
-  for (const [parked, approvals] of byBatch) {
-    const tools = await toolsOf(runtime, store);
-    groups.push({
-      approvals: approvals.map((approval) => reportingOnce(store.view(), approval, claimed)),
-      parked,
-      tools: parked.owner === undefined ? tools : withOwnOutputs(tools),
-    });
-  }
+  const baseTools = await toolsOf(runtime, store);
+  const groups = [...byBatch].map(([parked, approvals]) => ({
+    approvals: approvals.map((approval) => reportingOnce(store.view(), approval, claimed)),
+    parked,
+    tools: parked.owner === undefined ? baseTools : withOwnOutputs(baseTools),
+  }));
   const calls = groups.flatMap(({ approvals }) => approvals);
   runtime.setFrameworkTools(
     new Set(
@@ -330,20 +329,6 @@ async function runApproved(
   runtime.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
   const ran = await Promise.allSettled(
     groups.map(async ({ approvals, parked, tools }) => {
-      const view = store.view().projection.view;
-      const call = view.calls[approvals[0]!.call.callId];
-      const runId = call === undefined ? undefined : callRun(view, call);
-      const run = runId === undefined ? undefined : view.runs[runId];
-      const attempt =
-        run?.attempt === undefined
-          ? undefined
-          : runtime.instrumentation?.prepareAttempt({
-              runId: run.runId,
-              attempt: run.attempt,
-              stepIndex: run.step,
-              turnId: runTurn(view, run.runId),
-              isFrameworkTool: runtime.isFrameworkTool,
-            });
       const result = await runApprovedCalls({
         abortSignal: runtime.config.abortSignal,
         allowTaskPromotion:
@@ -360,7 +345,7 @@ async function runApproved(
         messages: store.session().history,
         publish: store.publish,
         responderOf: (approval) => approval.responder,
-        telemetry: attempt?.telemetry,
+        telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
         signIns,
         tools,
         view: () => store.view(),
@@ -443,7 +428,22 @@ async function runApproved(
   return parkSession(runtime, store);
 }
 
-function withOwnOutputs(tools: HarnessToolLookup): HarnessToolLookup {
+export function attemptTelemetryOf(runtime: StepRuntime, store: SessionStore, callId: string) {
+  const view = store.view().projection.view;
+  const call = view.calls[callId];
+  const run = call === undefined ? undefined : view.runs[callRun(view, call) ?? ""];
+  return run?.attempt === undefined
+    ? undefined
+    : runtime.instrumentation?.prepareAttempt({
+        attempt: run.attempt,
+        isFrameworkTool: runtime.isFrameworkTool,
+        runId: run.runId,
+        stepIndex: run.step,
+        turnId: runTurn(view, run.runId),
+      }).telemetry;
+}
+
+export function withOwnOutputs(tools: HarnessToolLookup): HarnessToolLookup {
   return {
     get: (name) => {
       const def = tools.get(name);
@@ -478,7 +478,7 @@ function reportingOnce(view: SessionView, call: ApprovedCall, claimed: Set<strin
   return { ...call, signIns };
 }
 
-const stepTools = new WeakMap<StepRuntime, Promise<StepCatalog>>();
+const stepTools = /*#__PURE__*/ new WeakMap<StepRuntime, Promise<StepCatalog>>();
 
 function toolsOf(runtime: StepRuntime, store: SessionStore): Promise<StepCatalog> {
   let tools = stepTools.get(runtime);
@@ -650,15 +650,30 @@ export async function parkBatch(
     readonly workflowCalls?: readonly CoordinationToolCall[];
   },
 ): Promise<StepResult> {
+  const calls = batch.workflowCalls ?? [];
   const asks = batch.asks ?? [];
-  const continuations = batch.continuations ?? [];
-  const tasks = dispatchCalls(runtime, store, {
-    calls: batch.workflowCalls ?? [],
-    clearances: batch.clearances ?? {},
-    promoted: batch.promoted,
-    tools: step.tools,
-    turnId: step.event.turnId,
-  });
+  const signIn = resolveInlineAuthorizationInterrupt({ signIns: batch.signIns ?? [] });
+  const continuations = signIn === undefined ? (batch.continuations ?? []) : [];
+  const tasks =
+    signIn === undefined
+      ? dispatchCalls(runtime, store, {
+          calls,
+          clearances: batch.clearances ?? {},
+          ...(step.program !== undefined && { owner: step.program.callId }),
+          promoted: batch.promoted,
+          tools: step.tools,
+          turnId: step.event.turnId,
+        })
+      : batch.promoted !== undefined && batch.promoted.length > 0
+        ? dispatchCalls(runtime, store, {
+            calls: [],
+            clearances: {},
+            ...(step.program !== undefined && { owner: step.program.callId }),
+            promoted: batch.promoted,
+            tools: step.tools,
+            turnId: step.event.turnId,
+          })
+        : [];
   if (step.extendHistory !== undefined) {
     store.setSession(changeHistory(store.session(), { extend: step.extendHistory }));
   }
@@ -670,16 +685,48 @@ export async function parkBatch(
     messages: step.messages,
     tasks,
   };
-  if (asks.length > 0) {
-    await askStepApprovals(runtime, store, { ...parked, requests: asks, tools: step.tools });
-  } else {
-    await store.apply(suspendStep(store.view(), parked));
-  }
+  await (asks.length > 0
+    ? askStepApprovals(runtime, store, { ...parked, requests: asks, tools: step.tools })
+    : store.apply(suspendStep(store.view(), parked)));
   if (continuations.length > 0) {
     await store.apply(saveContinuations(store.view(), continuations));
   }
-  const signIn = resolveInlineAuthorizationInterrupt({ signIns: batch.signIns ?? [] });
-  if (signIn !== undefined) return stopForSignIn(runtime, store, signIn);
+  if (signIn !== undefined) {
+    const enrolled = new Set(signIn.calls.map((c) => c.call.callId));
+    const connections = signIn.challenges.map((c) => c.name);
+    const contIds = new Set((batch.continuations ?? []).map((c) => c.callId));
+    const toStopped = (callId: string, toolName: string, input: unknown) => {
+      const version = step.tools.get(toolName)?.version;
+      return {
+        call: {
+          callId,
+          input: isObject(input) ? (input as JsonObject) : {},
+          toolName,
+          ...(version !== undefined && { version }),
+        },
+        connections,
+      };
+    };
+    const contCalls = contIds.size
+      ? step.messages.flatMap((m) =>
+          m.role === "assistant" && Array.isArray(m.content)
+            ? m.content.flatMap((p) =>
+                p.type === "tool-call" && contIds.has(p.toolCallId) && !enrolled.has(p.toolCallId)
+                  ? [toStopped(p.toolCallId, p.toolName, p.input)]
+                  : [],
+              )
+            : [],
+        )
+      : [];
+    return stopForSignIn(runtime, store, {
+      ...signIn,
+      calls: [
+        ...signIn.calls,
+        ...contCalls,
+        ...calls.map(({ input, toolCallId, toolName }) => toStopped(toolCallId, toolName, input)),
+      ],
+    });
+  }
   return parkSession(runtime, store);
 }
 
