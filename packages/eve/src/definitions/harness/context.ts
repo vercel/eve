@@ -101,6 +101,7 @@ export function mergeProvidedTools(
   provided: ReadonlyMap<string, ToolEntry>,
   label: string,
 ): ToolTable {
+  if (provided.size === 0) return table;
   const entries = new Map(table.entries);
   const connections = new Set(table.connections.map((c) => c.connectionName));
   for (const [name, entry] of provided) {
@@ -111,7 +112,7 @@ export function mergeProvidedTools(
     }
     entries.set(name, entry);
   }
-  return { ...table, entries };
+  return { ...table, catalog: undefined, entries };
 }
 
 export function fromPublicTools(
@@ -175,7 +176,7 @@ export function fromPublicTools(
       `"${label}" offered a tool "${existing.name}" the layers below don't have. Declare new executable tools statically in provideTools.`,
     );
   }
-  return { ...table, connections, entries };
+  return { ...table, catalog: undefined, connections, entries };
 }
 
 const isStaticPrefix = (entry: Section): boolean =>
@@ -268,24 +269,37 @@ export function sectionsOf(
   });
 }
 
-const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
-const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
-const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
+const sym = Symbol.for;
+const BUILTIN_DURABLE_BODY = sym("eve:builtin-durable-body");
+const BUILTIN_DURABLE_ON_STEER = sym("eve:builtin-durable-on-steer");
+const BUILTIN_DURABLE_TOOL = sym("eve:builtin-durable-tool");
+const CORE_SUBAGENT_TOOL = sym("eve:core-subagent-tool");
+const FRAMEWORK_TOOL = sym("eve.framework-tool");
+const WORKFLOW_PROGRAM_OPTIONS = sym("eve.workflow-program-options");
 
 export function coreToolDefinition(
   name: string,
   def: Omit<ToolDefinition<any, any>, "execute"> & {
-    readonly execute?: ToolDefinition<any, any>["execute"];
+    readonly execute?: (...args: any[]) => unknown;
   },
 ): HarnessToolDefinition {
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
   const resolvedInputSchema = toInputSchema(def.inputSchema);
   const outputSchema = toOutputSchema(def.outputSchema);
-  const execute = def.execute;
-  const durableTool = Reflect.get(def, BUILTIN_DURABLE_TOOL);
-  const durableBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
-  const durableOnSteer = Reflect.get(def, BUILTIN_DURABLE_ON_STEER);
-  const continuationBuilder = Reflect.get(def, STACK_CONTINUATION_BUILDER);
+  const get = (key: symbol) => Reflect.get(def, key);
+  const workflowProgram =
+    (get(WORKFLOW_PROGRAM_OPTIONS) as HarnessToolDefinition["workflowProgram"]) ??
+    ("workflowProgram" in def
+      ? (def as { readonly workflowProgram?: HarnessToolDefinition["workflowProgram"] })
+          .workflowProgram
+      : undefined);
+  const execute = workflowProgram?.tools === true ? undefined : def.execute;
+  const durableTool = get(BUILTIN_DURABLE_TOOL);
+  const durableBody = get(BUILTIN_DURABLE_BODY);
+  const durableOnSteer = get(BUILTIN_DURABLE_ON_STEER);
+  const coreSubagentTool = get(CORE_SUBAGENT_TOOL);
+  const framework = get(FRAMEWORK_TOOL) === true;
+  const continuationBuilder = get(STACK_CONTINUATION_BUILDER);
   const deny = (what: string) => () => {
     throw new Error(`Tool "${name}" requested ${what} without a host.`);
   };
@@ -372,12 +386,15 @@ export function coreToolDefinition(
     ...(def.toModelOutput !== undefined && {
       toModelOutput: def.toModelOutput as HarnessToolDefinition["toModelOutput"],
     }),
+    ...(framework && { frameworkTool: true }),
     ...(durableTool === true && { [BUILTIN_DURABLE_TOOL]: true }),
     ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
     ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
+    ...(coreSubagentTool === true && { [CORE_SUBAGENT_TOOL]: true }),
     ...(typeof continuationBuilder === "function" && {
       [STACK_CONTINUATION_BUILDER]: continuationBuilder,
     }),
+    ...(workflowProgram !== undefined && { workflowProgram }),
     version: declarationVersionFor({ description: def.description, inputSchema, name }),
   };
 }

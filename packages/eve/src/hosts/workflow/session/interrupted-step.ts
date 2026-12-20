@@ -29,6 +29,7 @@ import {
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import { supersede } from "#harness/session-machine/cascade.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
+import { codeModeContinuationDriver } from "#execution/code-mode/continuation-driver.js";
 import { isProgramCall, programsOf } from "#execution/code-mode/programs.js";
 import { batchApprovalAsks } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
@@ -246,7 +247,12 @@ export async function recoverInterruptedStep(input: {
     });
   }
 
-  const stop = stopInterruptedSteps(view(), attempt, defaultContinuationDrivers());
+  const currentView = view();
+  const recoveryDrivers =
+    programsOf(currentView.turn).length > 0
+      ? [...defaultContinuationDrivers(), codeModeContinuationDriver]
+      : defaultContinuationDrivers();
+  const stop = stopInterruptedSteps(currentView, attempt, recoveryDrivers);
   const programs = programsOf(stop.turn).map(({ callId }) => callId);
   const programCall = (callId: string) =>
     programs.some((program) => isProgramCall(program, callId));

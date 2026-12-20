@@ -99,7 +99,6 @@ describe("a compiled agent's definitions", () => {
       [
         "eve.model.parent",
         "eve.catalog",
-        "harness:eve:8",
         "harness:eve:7",
         "harness:eve:6",
         "harness:eve:5",

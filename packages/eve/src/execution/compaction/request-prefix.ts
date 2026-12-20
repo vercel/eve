@@ -21,7 +21,6 @@ export async function requestPrefix(
     instructions: modelInstructions({ instructions: await stepSystem(step), profile }),
     tools: await prepareModelTools({
       catalog: await stepCatalog(step),
-      outputSchema: step.session.outputSchema,
       profile,
     }),
   };

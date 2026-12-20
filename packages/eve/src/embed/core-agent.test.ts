@@ -1,19 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
+import { toolCatalogHarness } from "#compiler/stack/catalog.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { hasStage } from "#definitions/harness/stack.js";
 import { createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
 import { defaultToolsHarness } from "#embed/default-tools.js";
 import { createKernel } from "#execution/core/kernel-host.js";
+import { structuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -216,7 +220,7 @@ describe("createCoreAgent", () => {
     expect(backup.callCount()).toBe(1);
   });
 
-  it("advertises deferred tools directly when no catalog policy is active and gates optional catalogLayer on extends: false while keeping approval preLayers", async () => {
+  it("advertises deferred tools directly when no catalog policy is active and supports opt-in toolCatalogHarness while keeping approval preLayers on extends: false", async () => {
     const ordinaryScripted = createScriptedModel([
       { toolCall: { id: "c0", input: {}, name: "deferred_check" } },
       "Checked directly without catalog.",
@@ -242,23 +246,23 @@ describe("createCoreAgent", () => {
       "deferred_check",
     ]);
 
-    const catalogLayer = { id: "eve.catalog", label: "catalog" };
     const approvalLayer = { id: "inline-agent-approval", label: "approval" };
-    const defaultWithCatalog = createCoreAgent({
-      catalogLayer,
+    const optedInCatalog = createCoreAgent({
       defaultTools: false,
+      harness: toolCatalogHarness(),
       model: createScriptedModel(["ok"]).model,
       preLayers: [approvalLayer],
     });
-    const defaultLayerIds = defaultWithCatalog.harness.layers.map(({ id }) => id);
-    expect(defaultLayerIds.slice(0, 2)).toEqual(["eve.catalog", "inline-agent-approval"]);
+    const optedInLayerIds = optedInCatalog.harness.layers.map(({ id }) => id);
+    expect(optedInLayerIds).toContain("eve.catalog");
+    expect(optedInLayerIds).toContain("inline-agent-approval");
+    expect(hasStage(optedInCatalog.harness, "request")).toBe(true);
 
     const standaloneScripted = createScriptedModel([
       { toolCall: { id: "c1", input: {}, name: "deferred_check" } },
       "Checked standalone.",
     ]);
     const standaloneCore = createCoreAgent({
-      catalogLayer,
       defaultTools: false,
       harness: defineHarness({ extends: false }),
       model: standaloneScripted.model,
@@ -449,5 +453,115 @@ describe("createBareCoreAgent", () => {
     expect(resumed?.status).toBe("idle");
     expect(resumed?.settledTurn).toEqual({ output: "Bare sleep finished." });
     expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"waitedSeconds":3');
+  });
+});
+
+describe("structuredOutputHarness", () => {
+  const schema = {
+    additionalProperties: false,
+    properties: {
+      answer: { type: "string" },
+      count: { type: "number" },
+    },
+    required: ["answer", "count"],
+    type: "object",
+  } as const;
+
+  it("settles structured output via provideTools + next, self-corrects invalid input, retries prose, and fails on exhaustion", async () => {
+    const scripted = createScriptedModel([
+      "Plain prose first.",
+      { toolCall: { id: "bad-1", input: { answer: 42, count: "nope" }, name: "structured_reply" } },
+      { toolCall: { id: "good-1", input: { answer: "done", count: 3 }, name: "structured_reply" } },
+    ]);
+    const session = createCoreSession({
+      agent: {
+        harness: structuredOutputHarness(schema),
+        model: scripted.model,
+        name: "structured-trial",
+      },
+      storage: memory(),
+    });
+    const settled = await session.send("Give structured answer");
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toEqual({ answer: "done", count: 3 });
+    expect(scripted.callCount()).toBe(3);
+
+    const stubborn = createScriptedModel(["prose 1", "prose 2", "prose 3"]);
+    const failing = createCoreSession({
+      agent: {
+        harness: structuredOutputHarness(schema),
+        model: stubborn.model,
+        name: "structured-fail",
+      },
+      storage: memory(),
+    });
+    const failed = await failing.send("Refuse to call tool");
+    expect(failed.status).toBe("idle");
+    expect(failed.settledTurn?.isError).toBe(true);
+    expect(stubborn.callCount()).toBe(3);
+  });
+
+  it("enforces agent-wide denial and human approval with toolCatalogHarness for direct and deferred tools", async () => {
+    let directRuns = 0;
+    let deferredRuns = 0;
+    const tools = {
+      direct_op: defineTool({
+        description: "Direct tool.",
+        execute: () => {
+          directRuns += 1;
+          return { ok: true };
+        },
+        inputSchema: z.object({}),
+      }),
+      hidden_op: defineTool({
+        deferred: true,
+        description: "Deferred tool.",
+        execute: () => {
+          deferredRuns += 1;
+          return { ok: true };
+        },
+        inputSchema: z.object({}),
+      }),
+    };
+
+    const denyModel = createScriptedModel([
+      { toolCall: { id: "d-1", input: {}, name: "direct_op" } },
+      { toolCall: { id: "d-2", input: { input: {}, name: "hidden_op" }, name: CALL_TOOL_NAME } },
+      "Blocked both.",
+    ]);
+    const denySession = createCoreSession({
+      agent: {
+        approval: () => ({ reason: "blocked by policy", type: "denied" }),
+        harness: toolCatalogHarness(),
+        model: denyModel.model,
+        name: "catalog-deny",
+        tools,
+      },
+      storage: memory(),
+    });
+    const denied = await denySession.send("Run both");
+    expect(denied.status).toBe("idle");
+    expect(directRuns).toBe(0);
+    expect(deferredRuns).toBe(0);
+    denySession.close();
+
+    const askModel = createScriptedModel([
+      { toolCall: { id: "a-1", input: { input: {}, name: "hidden_op" }, name: CALL_TOOL_NAME } },
+      "Approved deferred.",
+    ]);
+    const askSession = createCoreSession({
+      agent: {
+        approval: () => "user-approval",
+        harness: toolCatalogHarness(),
+        model: askModel.model,
+        name: "catalog-ask",
+        tools,
+      },
+      storage: memory(),
+    });
+    const parked = await askSession.send("Run deferred");
+    expect(parked.status).toBe("parked");
+    expect(deferredRuns).toBe(0);
+    askSession.close();
   });
 });
