@@ -158,6 +158,9 @@ export interface OtelDeclaration extends InstrumentationProvider {
 /** One declared destination. A process may have as many as it has files. */
 export interface OtelIntegration extends InstrumentationProvider {
   readonly [OTEL_INTEGRATION]: true;
+  readonly envTraceFallback?: {
+    readonly exportPolicy?: SpanExportPolicy | readonly SpanExportPolicy[];
+  };
   readonly metricReaders: readonly MetricReader[];
   readonly runtimeContext?: (input: InstrumentationModelStartedInput) => JsonObject | undefined;
   readonly spanProcessors: readonly SpanProcessorSetting[];
@@ -244,14 +247,12 @@ function buildEnvOtlpTraceExporter(
 function createOtelIntegration(options: OtelIntegrationOptions): OtelIntegration {
   assertNoRemovedContentOptions(options);
   const declared = options.spanProcessors ?? [];
-  const exporter =
-    options.traceExporter ?? (declared.length === 0 ? buildEnvOtlpTraceExporter() : undefined);
   const spanProcessors =
-    exporter === undefined
+    options.traceExporter === undefined
       ? declared
       : [
           ...declared,
-          batchSpanProcessor(exporter, {
+          batchSpanProcessor(options.traceExporter, {
             diagnostic: (message, details) =>
               log.warn(message, {
                 ...details,
@@ -259,11 +260,20 @@ function createOtelIntegration(options: OtelIntegrationOptions): OtelIntegration
               }),
           }),
         ];
+  const metricReaders = options.metricReaders ?? [];
+  const eligibleForEnvTraceFallback =
+    options.traceExporter === undefined &&
+    declared.length === 0 &&
+    metricReaders.length === 0 &&
+    options.runtimeContext === undefined;
 
   return {
     [OTEL_INTEGRATION]: true,
     [PROVIDER]: true,
-    metricReaders: options.metricReaders ?? [],
+    ...(eligibleForEnvTraceFallback && {
+      envTraceFallback: { exportPolicy: options.exportPolicy },
+    }),
+    metricReaders,
     runtimeContext: options.runtimeContext,
     spanProcessors: spanProcessors.map((processor) =>
       contentFilteringProcessor(processor, options.exportPolicy),
@@ -329,6 +339,9 @@ export function collectOtelPipeline(values: readonly unknown[]): CollectedOtel {
   const runtimeContextResolvers: RuntimeContextResolver[] = [];
   let declaration: OtelDeclaration | undefined;
   let declared = false;
+  let envTraceFallback:
+    | { readonly exportPolicy?: SpanExportPolicy | readonly SpanExportPolicy[] }
+    | undefined;
 
   for (const value of values) {
     if (isOtelIntegration(value)) {
@@ -337,6 +350,9 @@ export function collectOtelPipeline(values: readonly unknown[]): CollectedOtel {
       metricReaders.push(...value.metricReaders);
       if (value.runtimeContext !== undefined) {
         runtimeContextResolvers.push(value.runtimeContext);
+      }
+      if (envTraceFallback === undefined && value.envTraceFallback !== undefined) {
+        envTraceFallback = value.envTraceFallback;
       }
       continue;
     }
@@ -348,6 +364,24 @@ export function collectOtelPipeline(values: readonly unknown[]): CollectedOtel {
     }
     declared = true;
     declaration = value;
+  }
+
+  if (spanProcessors.length === 0 && envTraceFallback !== undefined) {
+    const exporter = buildEnvOtlpTraceExporter();
+    if (exporter !== undefined) {
+      spanProcessors.push(
+        contentFilteringProcessor(
+          batchSpanProcessor(exporter, {
+            diagnostic: (message, details) =>
+              log.warn(message, {
+                ...details,
+                error: details.error === undefined ? undefined : formatError(details.error),
+              }),
+          }),
+          envTraceFallback.exportPolicy,
+        ),
+      );
+    }
   }
 
   const options = declaration?.options ?? {};

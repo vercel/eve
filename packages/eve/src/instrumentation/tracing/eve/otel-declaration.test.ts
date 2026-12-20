@@ -204,7 +204,7 @@ describe("collectOtelPipeline", () => {
   });
 });
 
-describe("otelIntegration env OTLP fallback", () => {
+describe("collectOtelPipeline env OTLP fallback", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -212,20 +212,37 @@ describe("otelIntegration env OTLP fallback", () => {
   it("constructs no processor when no exporter, processor, or OTEL_EXPORTER_OTLP_* env is set", () => {
     vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "");
     vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "");
-    expect(otelIntegration().spanProcessors).toHaveLength(0);
+    expect(collectOtelPipeline([otelIntegration()]).configuration.spanProcessors).toHaveLength(0);
   });
 
-  it("builds a batching OTLP exporter from OTEL_EXPORTER_OTLP_ENDPOINT and headers", () => {
+  it("builds one batching OTLP exporter from OTEL_EXPORTER_OTLP_ENDPOINT when no destination exports traces", () => {
     vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example.com/");
     vi.stubEnv("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=abc%20123");
     vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json");
-    const integration = otelIntegration();
-    expect(integration.spanProcessors).toHaveLength(1);
+    const collected = collectOtelPipeline([otelIntegration(), otelIntegration()]);
+    expect(collected.configuration.spanProcessors).toHaveLength(1);
   });
 
-  it("does not add an env exporter when explicit spanProcessors are supplied", () => {
+  it("does not add an env exporter when another destination already exports traces", () => {
     vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otel.example.com/v1/traces");
-    const integration = otelIntegration({ spanProcessors: [processor()] });
-    expect(integration.spanProcessors).toHaveLength(1);
+    const collected = collectOtelPipeline([
+      otelIntegration({ spanProcessors: [processor()] }),
+      otelIntegration({ runtimeContext: () => ({ env: "prod" }) }),
+      otelIntegration(),
+    ]);
+    expect(collected.configuration.spanProcessors).toHaveLength(1);
+  });
+
+  it("does not silently start exporting traces for runtimeContext-only or metrics-only destinations", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otel.example.com/v1/traces");
+    const reader = { forceFlush: async () => undefined, shutdown: async () => undefined };
+    expect(
+      collectOtelPipeline([otelIntegration({ runtimeContext: () => ({ team: "eng" }) })])
+        .configuration.spanProcessors,
+    ).toHaveLength(0);
+    expect(
+      collectOtelPipeline([otelIntegration({ metricReaders: [reader] })]).configuration
+        .spanProcessors,
+    ).toHaveLength(0);
   });
 });

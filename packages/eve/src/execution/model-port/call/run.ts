@@ -784,7 +784,7 @@ export async function runModelStep(
                   profile: effectiveProfile,
                   promptCache: disablePromptCaching ? ("none" as const) : undefined,
                   providerOptions: effectiveProviderOptions,
-                  reasoning: reasoningFor(active.reference),
+                  reasoning: effectiveReasoning,
                   session,
                   suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
                 }),

@@ -58,8 +58,7 @@ function withGatewayAnthropicThinking(
   providerOptions: Record<string, JsonObject> | undefined,
 ): Record<string, JsonObject> | undefined {
   if (
-    !profile.gateway ||
-    profile.provider !== "anthropic" ||
+    profile.anthropicAdaptiveThinking !== true ||
     reasoning === undefined ||
     reasoning === "none" ||
     reasoning === "provider-default"
