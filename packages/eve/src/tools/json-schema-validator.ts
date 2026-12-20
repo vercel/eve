@@ -332,6 +332,10 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
       push(out, path, `Value exceeds maximum validation depth (${String(MAX_DEPTH)}).`);
       return;
     }
+    if (isNum(value) && !Number.isFinite(value)) {
+      push(out, path, "Expected finite number.");
+      return;
+    }
     const seen = new Set<object>();
     let current: unknown = rawSchema;
     while (current !== undefined) {

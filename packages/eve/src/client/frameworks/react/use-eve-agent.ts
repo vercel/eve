@@ -205,10 +205,10 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       credentials: options.credentials,
       headers: options.headers,
       baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
-      fetch: (input, init) =>
-        fetchRef.current !== undefined
-          ? fetchRef.current(input, init)
-          : globalThis.fetch(input, init),
+      fetch: (input, init) => {
+        const fetchImpl = fetchRef.current ?? globalThis.fetch;
+        return fetchImpl(input, init);
+      },
       initialEvents: options.initialEvents,
       initialSession: options.initialSession,
       optimistic: options.optimistic,

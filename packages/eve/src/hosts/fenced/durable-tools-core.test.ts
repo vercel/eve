@@ -1408,4 +1408,50 @@ describe("durable tools on createCoreSession (unit)", () => {
     expect(DEFAULT_SLEEP.toModelOutput?.({ interrupted: true })).toEqual(expected);
     expect(toInterruptibleModelOutput({ interrupted: true })).toEqual(expected);
   });
+
+  it("propagates batch persistence failures instead of settling the parent durable tool", async () => {
+    let failOnce = true;
+    const { createMemoryStorage } = await import("#hosts/fenced/storage.js");
+    const raw = createMemoryStorage();
+    const faultStorage = {
+      ...raw,
+      async cas(key: string, expectedVersion: string | null, value: string) {
+        if (failOnce && key.startsWith("session:") && value.includes("pendingBatch")) {
+          failOnce = false;
+          throw new Error("transient checkpoint failure");
+        }
+        return await raw.cas(key, expectedVersion, value);
+      },
+    };
+
+    const batchTool = defineDurableTool({
+      description: "Batch tool with transient checkpoint fault.",
+      inputSchema: z.object({}),
+      run: async (_input, ctx) => {
+        const [res] = await ctx.callTools("b1", [
+          { id: "leaf-1", input: {}, kind: "call", name: "leaf_ok" },
+        ]);
+        return { ok: res?.ok === true };
+      },
+    });
+    const session = coreTestSession({
+      agent: {
+        name: "batch-persist-fault",
+        tools: {
+          batch_fault: batchTool,
+          leaf_ok: defineTool({
+            description: "Leaf ok.",
+            execute: async () => "ok-value",
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      steps: [{ toolCall: { id: "c-batch-fault", input: {}, name: "batch_fault" } }, "Recovered."],
+      storage: faultStorage,
+    });
+
+    await expect(session.send("Run batch.")).rejects.toThrow("transient checkpoint failure");
+    const recovered = await session.wake();
+    expect(recovered?.settledTurn?.output).toBe("Recovered.");
+  });
 });

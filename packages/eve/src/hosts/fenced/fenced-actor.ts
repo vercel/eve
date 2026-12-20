@@ -45,6 +45,7 @@ import {
   DEFAULT_LEASE_MS,
   DEFAULT_MAX_STEPS_PER_TURN,
   isSessionEnded,
+  NO_CANCEL,
   observeMailboxForSlice,
   planActorSlice,
   registerDeliveryWaiter,
@@ -239,7 +240,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     });
   };
   const { claimed, forget } = createLocalSessionRegistry<LocalSession>(() => ({
-    cancelling: false,
+    cancelling: NO_CANCEL,
     claims: 0,
     controls: [],
     driving: 0,
@@ -826,7 +827,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         const settleInterrupts =
           slice.cancelled === true ||
           (settledTurn !== undefined &&
-            local.cancelling === undefined &&
+            local.cancelling.kind === "none" &&
             (interruptWaiters.get(sessionId)?.size ?? 0) > 0);
         const sliceReport =
           released || settleInterrupts

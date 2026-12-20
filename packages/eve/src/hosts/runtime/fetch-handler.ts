@@ -529,6 +529,24 @@ export function createFetchHandler(
     request.signal.addEventListener("abort", onRequestAbort, { once: true });
     if (request.signal.aborted) abort.abort(request.signal.reason);
 
+    let expectedSeq = effectiveStartIndex;
+    let maxConsumedSeq = effectiveStartIndex - 1;
+    const advanceConsumedSeq = (seq: number) => {
+      if (seq > maxConsumedSeq) maxConsumedSeq = seq;
+    };
+    const emitSeqLine = (
+      controller: ReadableStreamDefaultController<Uint8Array>,
+      seq: number,
+      bytes: Uint8Array,
+      liveProgress: boolean,
+    ) => {
+      if (!liveProgress) advanceConsumedSeq(seq);
+      if (seq > expectedSeq) {
+        controller.enqueue(utf8.encode(`${JSON.stringify({ $eve: "position", next: seq })}\n`));
+      }
+      if (!liveProgress) expectedSeq = seq + 1;
+      controller.enqueue(bytes);
+    };
     const iterable: AsyncIterable<TailLine | { readonly line: StoredLine; readonly seq: number }> =
       bufferedTail !== undefined
         ? {
@@ -537,7 +555,9 @@ export function createFetchHandler(
                 if (abort.signal.aborted) return;
                 if (entry.seq >= effectiveStartIndex) yield entry;
               }
-              if (!follow || abort.signal.aborted) return;
+              if (abort.signal.aborted) return;
+              advanceConsumedSeq(tailCount - 1);
+              if (!follow) return;
               yield* backend.streamLines(targetSessionId, {
                 follow: true,
                 signal: abort.signal,
@@ -551,8 +571,6 @@ export function createFetchHandler(
             startIndex: effectiveStartIndex,
           });
     const iterator = iterable[Symbol.asyncIterator]();
-    let expectedSeq = effectiveStartIndex;
-    let maxConsumedSeq = effectiveStartIndex - 1;
     const flushTrailingPosition = (controller: ReadableStreamDefaultController<Uint8Array>) => {
       if (maxConsumedSeq + 1 > expectedSeq) {
         expectedSeq = maxConsumedSeq + 1;
@@ -638,28 +656,21 @@ export function createFetchHandler(
             const entry = next.value;
             let emitted = false;
             if ("bytes" in entry) {
-              if (entry.seq > expectedSeq) {
-                controller.enqueue(
-                  utf8.encode(`${JSON.stringify({ $eve: "position", next: entry.seq })}\n`),
-                );
-              }
-              expectedSeq = entry.seq + 1;
-              controller.enqueue(entry.bytes);
+              emitSeqLine(controller, entry.seq, entry.bytes, false);
               emitted = true;
             } else {
+              const liveProgress = isLiveProgress(entry.line);
               const transformed = transformLine(entry.line);
-              if (!isLiveProgress(entry.line) && entry.seq > maxConsumedSeq) {
-                maxConsumedSeq = entry.seq;
-              }
               if (transformed !== null) {
-                if (entry.seq > expectedSeq) {
-                  controller.enqueue(
-                    utf8.encode(`${JSON.stringify({ $eve: "position", next: entry.seq })}\n`),
-                  );
-                }
-                if (!isLiveProgress(entry.line)) expectedSeq = entry.seq + 1;
-                controller.enqueue(utf8.encode(`${JSON.stringify(transformed)}\n`));
+                emitSeqLine(
+                  controller,
+                  entry.seq,
+                  utf8.encode(`${JSON.stringify(transformed)}\n`),
+                  liveProgress,
+                );
                 emitted = true;
+              } else if (!liveProgress) {
+                advanceConsumedSeq(entry.seq);
               }
             }
             if (stopAfterDeliveryId !== undefined && "line" in entry) {

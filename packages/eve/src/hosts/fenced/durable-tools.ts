@@ -32,6 +32,7 @@ import {
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { StepCoordinates } from "#harness/session-machine/view.js";
+import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import type { StepResult } from "#harness/types.js";
 import {
   answerOf,
@@ -541,6 +542,18 @@ export function createBuiltinDurableDriver(
         return next;
       };
 
+      const persistDuringBody = async (waiting?: ContinuationWait): Promise<void> => {
+        if (waiting !== undefined) return await persist(waiting);
+        try {
+          await persist();
+        } catch (error: unknown) {
+          if (error instanceof DurableJournalLimitError) throw error;
+          closed = true;
+          fault(error);
+          return await parkForever();
+        }
+      };
+
       const batchApi = batching?.createCallTools({
         callId,
         catalog: activeCatalog,
@@ -562,7 +575,7 @@ export function createBuiltinDurableDriver(
           parkStep = step;
           return suspend();
         },
-        persist,
+        persist: persistDuringBody,
         runtime,
         state,
         stop: parkForever,
@@ -590,7 +603,7 @@ export function createBuiltinDurableDriver(
           if (answer !== undefined) {
             answers[index] = answerOf(answer);
             await settleAsks(store, [answer]);
-            await persist();
+            await persistDuringBody();
             return answers[index];
           }
           const row = store.view().projection.view.interactions[interactionId];
@@ -716,10 +729,14 @@ export function createBuiltinDurableDriver(
             );
             return cont();
           } catch (error) {
+            throwIfSessionStreamDead(error);
             return await finishError(error);
           }
         }
-        if (!ok && outcome.error instanceof HitlHandlersRequiredError) throw outcome.error;
+        if (!ok) {
+          throwIfSessionStreamDead(outcome.error);
+          if (outcome.error instanceof HitlHandlersRequiredError) throw outcome.error;
+        }
         return await finishError(outcome.error);
       } finally {
         closed = true;

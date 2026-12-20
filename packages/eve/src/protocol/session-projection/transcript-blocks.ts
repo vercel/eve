@@ -153,10 +153,13 @@ interface PartLocation {
 
 interface CallLocation {
   readonly groupBlockId: string;
-  readonly requested?: boolean;
   readonly turnId: string;
   readonly stepIndex: number;
   readonly runId?: string;
+}
+
+function isCallRequested(index: ReducerIndex, turnId: string, callId: string): boolean {
+  return index.requestedCallKeys.has(`${turnId}\0${callId}`);
 }
 
 interface BlockLocation {
@@ -169,6 +172,7 @@ interface ReducerIndex {
   readonly ignoredRuns: ReadonlySet<string>;
   readonly parts: Readonly<Record<string, PartLocation>>;
   readonly calls: Readonly<Record<string, CallLocation>>;
+  readonly requestedCallKeys: ReadonlySet<string>;
   readonly toolGroups: Readonly<Record<string, string>>;
   readonly approvals: Readonly<Record<string, BlockLocation>>;
   readonly contexts: Readonly<Record<string, BlockLocation>>;
@@ -181,6 +185,7 @@ const EMPTY_INDEX: ReducerIndex = {
   contexts: {},
   ignoredRuns: new Set(),
   parts: {},
+  requestedCallKeys: new Set(),
   runs: {},
   toolGroups: {},
 };
@@ -195,7 +200,6 @@ function attachIndex(state: TranscriptBlockState, index: ReducerIndex): Transcri
 function rebuildIndex(state: TranscriptBlockState): ReducerIndex {
   const runs: Record<string, RunLocation> = { ...state.runs };
   const parts: Record<string, PartLocation> = {};
-  const requestedSet = new Set(state.requestedCalls ?? []);
   const calls: Record<string, CallLocation> = {};
   const toolGroups: Record<string, string> = {};
   const approvals: Record<string, BlockLocation> = {};
@@ -204,9 +208,6 @@ function rebuildIndex(state: TranscriptBlockState): ReducerIndex {
     switch (block.kind) {
       case "text":
       case "reasoning":
-        if (block.runId !== undefined && runs[block.runId] === undefined) {
-          runs[block.runId] = { stepIndex: block.stepIndex, turnId: block.turnId };
-        }
         parts[block.partId] = {
           blockId: block.id,
           completed: !block.streaming,
@@ -217,14 +218,10 @@ function rebuildIndex(state: TranscriptBlockState): ReducerIndex {
         };
         break;
       case "tool-group":
-        if (block.runId !== undefined && runs[block.runId] === undefined) {
-          runs[block.runId] = { stepIndex: block.stepIndex, turnId: block.turnId };
-        }
         toolGroups[toolGroupKey(block.turnId, block.stepIndex, block.runId)] = block.id;
         for (const call of block.calls) {
           calls[call.callId] = {
             groupBlockId: block.id,
-            ...(requestedSet.has(`${block.turnId}\0${call.callId}`) && { requested: true }),
             ...(block.runId !== undefined && { runId: block.runId }),
             stepIndex: block.stepIndex,
             turnId: block.turnId,
@@ -248,6 +245,7 @@ function rebuildIndex(state: TranscriptBlockState): ReducerIndex {
     contexts,
     ignoredRuns: new Set(state.ignoredRuns ?? []),
     parts,
+    requestedCallKeys: new Set(state.requestedCalls ?? []),
     runs,
     toolGroups,
   };
@@ -403,31 +401,45 @@ function appendCallToGroup(
   stepIndex: number,
   runId: string | undefined,
   call: TranscriptToolCall,
-  requested = false,
 ): TranscriptBlockState {
   const key = toolGroupKey(turnId, stepIndex, runId);
   const existingGroupId = index.toolGroups[key];
   const loc: CallLocation = {
     groupBlockId: existingGroupId ?? `tools:${key}`,
-    ...(requested && { requested: true }),
     ...(runId !== undefined && { runId }),
     stepIndex,
     turnId,
   };
   if (existingGroupId !== undefined) {
+    const prevLoc = index.calls[call.callId];
+    const prevPos =
+      prevLoc === undefined
+        ? -1
+        : state.blocks.findIndex((block) => block.id === prevLoc.groupBlockId);
+    const groupPos = state.blocks.findIndex((block) => block.id === existingGroupId);
+    const nextCallsIndex =
+      prevLoc !== undefined && prevPos > groupPos
+        ? index.calls
+        : {
+            ...index.calls,
+            [call.callId]: loc,
+          };
     const nextIndex: ReducerIndex = {
       ...index,
-      calls: {
-        ...index.calls,
-        [call.callId]: loc,
-      },
+      calls: nextCallsIndex,
     };
     return updateBlock(
       state,
       existingGroupId,
       turnId,
-      (block) =>
-        block.kind === "tool-group" ? { ...block, calls: [...block.calls, call] } : block,
+      (block) => {
+        if (block.kind !== "tool-group") return block;
+        const existingPos = block.calls.findIndex((entry) => entry.callId === call.callId);
+        if (existingPos < 0) return { ...block, calls: [...block.calls, call] };
+        const nextCalls = [...block.calls];
+        nextCalls[existingPos] = call;
+        return { ...block, calls: nextCalls };
+      },
       nextIndex,
     );
   }
@@ -627,14 +639,30 @@ export function reduceTranscriptBlocks(
         );
         if (!mapped.changed) return state;
         const droppedGroupKey = toolGroupKey(run.turnId, run.stepIndex, runId);
+        const droppedReqKeys = new Set<string>();
+        for (const [callId, loc] of Object.entries(index.calls)) {
+          if (loc.runId === runId) droppedReqKeys.add(`${loc.turnId}\0${callId}`);
+        }
+        const nextRequestedCalls =
+          state.requestedCalls === undefined || droppedReqKeys.size === 0
+            ? state.requestedCalls
+            : state.requestedCalls.filter((key) => !droppedReqKeys.has(key));
+        const nextRequestedCallKeys =
+          droppedReqKeys.size === 0 ? index.requestedCallKeys : new Set(nextRequestedCalls ?? []);
         const nextIndex: ReducerIndex = {
           ...index,
           calls: omitMatching(index.calls, (loc) => loc.runId === runId),
           parts: omitMatching(index.parts, (loc) => loc.runId === runId),
+          requestedCallKeys: nextRequestedCallKeys,
           toolGroups: omitMatching(index.toolGroups, (_id, key) => key === droppedGroupKey),
         };
         return attachIndex(
-          { ...state, blocks: mapped.blocks, blocksByTurn: mapped.blocksByTurn },
+          {
+            ...state,
+            blocks: mapped.blocks,
+            blocksByTurn: mapped.blocksByTurn,
+            ...(nextRequestedCalls !== undefined && { requestedCalls: nextRequestedCalls }),
+          },
           nextIndex,
         );
       }
@@ -652,7 +680,7 @@ export function reduceTranscriptBlocks(
         if (block.kind === "tool-group" && block.runId === runId) {
           const kept = block.calls.filter((call) => {
             const isPreviewOnly =
-              index.calls[call.callId]?.requested !== true &&
+              !isCallRequested(index, block.turnId, call.callId) &&
               call.status === "running" &&
               call.input === undefined &&
               call.error === undefined &&
@@ -875,7 +903,7 @@ export function reduceTranscriptBlocks(
         existing !== undefined &&
         (inputTurnId === undefined || existing.turnId === inputTurnId)
       ) {
-        if (existing.requested === true || delta.length === 0) return state;
+        if (isCallRequested(index, existing.turnId, callId) || delta.length === 0) return state;
         return updateToolCallById(
           state,
           existing,
@@ -929,16 +957,19 @@ export function reduceTranscriptBlocks(
       if (turnId === undefined || stepIndex === undefined) return state;
       const label = capability.label ?? displayTitle(capability.name);
       const reqKey = `${turnId}\0${callId}`;
-      const nextRequestedCalls = state.requestedCalls?.includes(reqKey)
+      const alreadyRequested = index.requestedCallKeys.has(reqKey);
+      const nextRequestedCalls = alreadyRequested
         ? state.requestedCalls
         : [...(state.requestedCalls ?? []), reqKey];
+      const nextRequestedCallKeys = alreadyRequested
+        ? index.requestedCallKeys
+        : new Set([...index.requestedCallKeys, reqKey]);
       const nextState = { ...state, requestedCalls: nextRequestedCalls };
+      const nextIndexWithRequested: ReducerIndex = alreadyRequested
+        ? index
+        : { ...index, requestedCallKeys: nextRequestedCallKeys };
       const existing = index.calls[callId];
       if (existing !== undefined && existing.turnId === turnId) {
-        const nextIndex = {
-          ...index,
-          calls: { ...index.calls, [callId]: { ...existing, requested: true } },
-        };
         return updateToolCallById(
           nextState,
           existing,
@@ -953,7 +984,7 @@ export function reduceTranscriptBlocks(
             name: capability.name,
             ...(parentCallId !== undefined && { parentCallId }),
           }),
-          nextIndex,
+          nextIndexWithRequested,
         );
       }
       const call: TranscriptToolCall = {
@@ -967,7 +998,7 @@ export function reduceTranscriptBlocks(
         ...(parentCallId !== undefined && { parentCallId }),
         status: inputError !== undefined ? "error" : "running",
       };
-      return appendCallToGroup(nextState, index, turnId, stepIndex, runId, call, true);
+      return appendCallToGroup(nextState, nextIndexWithRequested, turnId, stepIndex, runId, call);
     }
 
     case "call.started": {

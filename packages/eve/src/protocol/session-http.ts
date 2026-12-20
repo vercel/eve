@@ -1,4 +1,4 @@
-import type { JsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 export const EVE_DELIVERY_ID_HEADER = "x-eve-delivery-id";
 export const EVE_SESSION_ID_HEADER = "x-eve-session-id";
@@ -77,10 +77,13 @@ export function parseTurnMetadataValue(
   | { readonly ok: true; readonly value: JsonObject | undefined }
   | { readonly ok: false; readonly error: string } {
   if (raw === undefined) return { ok: true, value: undefined };
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  let parsed: JsonObject;
+  try {
+    parsed = parseJsonObject(raw);
+  } catch {
     return { ok: false, error: "Expected 'metadata' to be a plain JSON object." };
   }
-  const serialized = JSON.stringify(raw);
+  const serialized = JSON.stringify(parsed);
   if (
     serialized === undefined ||
     new TextEncoder().encode(serialized).byteLength > MAX_TURN_METADATA_BYTES
@@ -90,5 +93,5 @@ export function parseTurnMetadataValue(
       error: `'metadata' must be a JSON object of at most ${MAX_TURN_METADATA_BYTES} UTF-8 bytes.`,
     };
   }
-  return { ok: true, value: JSON.parse(serialized) as JsonObject };
+  return { ok: true, value: parsed };
 }

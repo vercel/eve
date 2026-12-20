@@ -32,8 +32,9 @@ async function lowerCompiledNode(
   const config = bundle.resolvedAgent.config;
   const label = config?.name ?? bundle.turnAgent.id;
 
-  if (bundle.subagentRegistry.dynamicResolvers.length) {
-    const names = bundle.subagentRegistry.dynamicResolvers.map((r) => `"${r.name}"`).join(", ");
+  const enabledDynamic = bundle.subagentRegistry.dynamicResolvers.filter((r) => r.tool !== false);
+  if (enabledDynamic.length) {
+    const names = enabledDynamic.map((r) => `"${r.name}"`).join(", ");
     throw new Error(
       `Compiled agent "${label}" uses dynamic subagents (${names}), which is not supported by createRuntime().`,
     );

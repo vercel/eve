@@ -8,6 +8,7 @@ import {
   describeModelCallError as rawDescribeModelCallError,
   EmptyModelResponseError,
   extractModelCallErrorDetails as rawExtractModelCallErrorDetails,
+  extractRetryAfterMs,
   extractUnsupportedProviderToolTypes,
   extractUpstreamRejectionMessage as rawExtractUpstreamRejectionMessage,
   isImageRejectionError,
@@ -1442,5 +1443,38 @@ describe("isImageRejectionError", () => {
       maxOutputTokensLimit: 8192,
       status: 400,
     });
+  });
+
+  it("prefers retry-after-ms over retry-after regardless of header order", () => {
+    const err = new APICallError({
+      message: "Too many requests",
+      requestBodyValues: {},
+      responseHeaders: {
+        "retry-after": "1",
+        "retry-after-ms": "20",
+      },
+      statusCode: 429,
+      url: "https://api.openai.com/v1/responses",
+    });
+    expect(extractRetryAfterMs(err)).toBe(20);
+  });
+
+  it("classifies 500 + isRetryable + invalid_request_error stream frames as terminal", () => {
+    const err = new APICallError({
+      isRetryable: true,
+      message: "Invalid schema for function 'x'.",
+      requestBodyValues: {},
+      responseBody: JSON.stringify({
+        error: {
+          code: "invalid_value",
+          message: "Invalid schema for function 'x'.",
+          type: "invalid_request_error",
+        },
+        type: "error",
+      }),
+      statusCode: 500,
+      url: "https://api.openai.com/v1/responses",
+    });
+    expect(classifyModelCallError(err)).toBe("terminal");
   });
 });

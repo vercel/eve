@@ -49,7 +49,16 @@ jobs:
         run: |
           pnpm --filter eve exec vitest run --config vitest.unit.config.ts \
             src/hosts/fenced/fenced-actor.dst.test.ts \
+            src/hosts/fenced/fenced-lifecycle-bfs.dst.test.ts \
             src/hosts/fenced/core-subagents.dst.test.ts \
+            src/hosts/fenced/subagent-tree-conservation.dst.test.ts \
+            src/hosts/fenced/redaction-safety-fuzz.dst.test.ts \
             src/hosts/local/local-actor.dst.test.ts \
+            src/hosts/runtime/transcript-sse-fuzz.dst.test.ts \
+            src/hosts/runtime/boundary-schema-fuzz.dst.test.ts \
+            src/hosts/world/world-actor.dst.test.ts \
+            src/hosts/world/world-actor-part2.dst.test.ts \
+            src/hosts/world/world-actor-part3.dst.test.ts \
+            src/hosts/world/world-actor-part4.dst.test.ts \
             src/definitions/harness/harness-adversarial.dst.test.ts \
             src/execution/core-host.dst.test.ts

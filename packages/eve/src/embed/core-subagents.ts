@@ -502,26 +502,36 @@ async function unchargedSubagentUsage(
   for (const [childSessionId, entry] of ledger?.byChild ?? []) {
     if (childSessionId.startsWith(prefix)) merge(childSessionId, entry.observed, entry.charged);
   }
+  const visited = new Set<string>([sessionId]);
+  const records = new Map<string, SessionRecord>();
+  const queue: string[] = [sessionId];
   for (const { ownerId, tasks } of await listTaskGroups(storage, sessionId)) {
     for (const [id, task] of Object.entries(tasks)) {
       const childSessionId = task.childSessionId ?? childIdOf(ownerId, id);
-      const childTotal = positiveUsageOf(await readRecordDirect(storage, childSessionId));
-      merge(childSessionId, childTotal, task.chargedUsage);
+      const childRec = await readRecordDirect(storage, childSessionId);
+      merge(childSessionId, positiveUsageOf(childRec), task.chargedUsage);
+      if (childRec !== undefined && task.collected !== true && !visited.has(childSessionId)) {
+        visited.add(childSessionId);
+        records.set(childSessionId, childRec);
+        queue.push(childSessionId);
+      }
     }
   }
-  const visited = new Set<string>([sessionId]);
-  const queue: string[] = [sessionId];
   while (queue.length > 0) {
     const owner = queue.shift()!;
-    const ownerRecord = await readRecordDirect(storage, owner);
+    const ownerRecord = records.get(owner) ?? (await readRecordDirect(storage, owner));
     if (ownerRecord?.state === undefined) continue;
     const ownerView = storedProjection(ownerRecord.state).view;
     for (const child of Object.values(ownerView.children)) {
       if (visited.has(child.sessionId)) continue;
-      if (child.deliveries?.some((d) => ownerView.calls[d.callId]?.status !== "settled") !== true)
-        continue;
+      const hasOpenCall =
+        child.deliveries?.some((d) => ownerView.calls[d.callId]?.status !== "settled") === true ||
+        ("callId" in child.owner && ownerView.calls[child.owner.callId]?.status !== "settled");
+      if (!hasOpenCall) continue;
       visited.add(child.sessionId);
-      const childRec = await readRecordDirect(storage, child.sessionId);
+      const childRec =
+        records.get(child.sessionId) ?? (await readRecordDirect(storage, child.sessionId));
+      if (childRec !== undefined) records.set(child.sessionId, childRec);
       merge(child.sessionId, positiveUsageOf(childRec), undefined);
       queue.push(child.sessionId);
     }
