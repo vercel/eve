@@ -2,11 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineOpenAPIConnection } from "#definitions/authoring/connections/openapi.js";
-import {
-  beforeModelCall,
-  evaluationError,
-  definitionSession,
-} from "#testing/definition-session.js";
+import { beforeModelCall, evaluationError, definitionSession } from "./stack.fixtures.js";
 import { ParentSessionKey } from "#context/keys.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";

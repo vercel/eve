@@ -12,7 +12,7 @@ import {
   type HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import {
   INJECTED,
   type ResponsesBody,
@@ -103,7 +103,7 @@ function withHarness(
       }),
     },
   });
-  const kernel = createTestKernel({
+  const kernel = createBareStepRunner({
     agent: { model: modelReference },
     ...(compactOnly && { compactOnly: true as const }),
     handleEvent: foldingHandler(),
@@ -122,12 +122,12 @@ function runCoreHarness(options: {
   readonly compactOnly?: boolean;
   readonly input?: string;
   readonly modelReferenceOverrides?: Partial<ReturnType<typeof createCoreAgent>["modelReference"]>;
-  readonly resolveModel: NonNullable<Parameters<typeof createTestKernel>[0]["resolveModel"]>;
+  readonly resolveModel: NonNullable<Parameters<typeof createBareStepRunner>[0]["resolveModel"]>;
   readonly session?: ReturnType<typeof fresh>;
   readonly sessionId: string;
 }) {
   const { harness, tools, modelReference } = createCoreAgent(options.agent);
-  const kernel = createTestKernel({
+  const kernel = createBareStepRunner({
     agent: { model: { ...modelReference, ...options.modelReferenceOverrides } },
     ...(options.compactOnly === true && { compactOnly: true as const }),
     handleEvent: foldingHandler(),
@@ -701,7 +701,7 @@ describe("unified model stage with purpose: compaction", () => {
       ),
     });
 
-    const compactKernel = createTestKernel({
+    const compactKernel = createBareStepRunner({
       agent: { model: { id: "openai/gpt-5" }, thresholdPercent: 0.5 },
       compactOnly: true,
       handleEvent: foldingHandler(),
@@ -724,7 +724,7 @@ describe("unified model stage with purpose: compaction", () => {
 
     bodies.length = 0;
     tokenCalls = 0;
-    const turnKernel = createTestKernel({
+    const turnKernel = createBareStepRunner({
       agent: { model: { id: "openai/gpt-5" }, thresholdPercent: 0.5 },
       handleEvent: foldingHandler(),
       harness,
@@ -810,7 +810,7 @@ describe("unified model stage with purpose: compaction", () => {
       layers: [...baseHarness.layers.filter((l) => l.id !== "core.model"), dynamicLayer],
     };
 
-    const compactKernel = createTestKernel({
+    const compactKernel = createBareStepRunner({
       agent: { model: { id: "openai/gpt-5" }, thresholdPercent: 0.5 },
       compactOnly: true,
       handleEvent: foldingHandler(),

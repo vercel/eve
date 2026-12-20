@@ -7,7 +7,7 @@ import {
   dynamicTools,
   evaluationError,
   definitionSession,
-} from "#testing/definition-session.js";
+} from "./stack.fixtures.js";
 import { HistoryStateKey } from "#context/keys.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { defineAgent } from "#definitions/authoring/agent.js";

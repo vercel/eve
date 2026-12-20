@@ -1,10 +1,11 @@
+import "#runtime/register-eve-host.js";
 import { createOpenAI } from "@ai-sdk/openai";
 import { jsonSchema, type LanguageModel } from "ai";
 
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { HarnessSession, StepFn } from "#harness/types.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { foldingHandler } from "#testing/session-machine.js";
 import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 
@@ -189,7 +190,7 @@ export function kernelFor(
           providers.push(ctx.model.provider);
           return await strategy(ctx, below);
         };
-  return createTestKernel({
+  return createBareStepRunner({
     ...(options.compactOnly && { compactOnly: true }),
     agent: {
       ...(wrapped && { compactionStrategy: wrapped }),

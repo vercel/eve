@@ -1,42 +1,17 @@
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
-import { jsonSchema, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
+import { defineTool } from "#embed/bare-core-agent.js";
+import { defaultRecoveryHarness } from "#execution/model-port/default-policies.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
-import type { HarnessEmitFn, HarnessSession } from "#harness/types.js";
-import type { SessionEvent } from "#protocol/session-event.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
+import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import { createBareCoreTestSession } from "#testing/bare-core-session.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
-import { eachEvent } from "#testing/session-machine.js";
-import type { ToolExecuteOptions } from "#tools/definition.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 const FAILURE_EVENT_TYPES = ["step.failed", "turn.failed", "session.failed"] as const;
-
-const createSession = (): HarnessSession => ({
-  compaction: {},
-  continuationToken: "http:integration-session",
-  history: [],
-  sessionId: "integration-session",
-});
-
-function createEventCollector(): { emit: HarnessEmitFn; events: SessionEvent[] } {
-  const events: SessionEvent[] = [];
-  return { emit: eachEvent(async (event) => void events.push(event)), events };
-}
-
-const createConfig = (
-  model: LanguageModel,
-  emit: HarnessEmitFn,
-  overrides?: Partial<TestKernelConfig>,
-): TestKernelConfig => ({
-  agent: { model: { id: "integration-model" } },
-  handleEvent: emit,
-  resolveModel: vi.fn().mockResolvedValue(model),
-  tools: new Map(),
-  ...overrides,
-});
 
 const createHangingStreamModel = (onStreamStarted: () => void) =>
   new MockLanguageModelV4({
@@ -54,42 +29,74 @@ const createHangingStreamModel = (onStreamStarted: () => void) =>
     }),
   });
 
+async function runProbe(options: {
+  readonly abortSignal?: AbortSignal;
+  readonly harness?: Harness;
+  readonly message?: string;
+  readonly model?: string | MockLanguageModelV4;
+  readonly resolveModel?: Parameters<typeof createBareCoreTestSession>[0]["resolveModel"];
+  readonly tools?: Parameters<typeof createBareCoreTestSession>[0]["tools"];
+}) {
+  const session = createBareCoreTestSession({
+    ...(options.harness !== undefined && { harness: options.harness }),
+    model:
+      options.model ??
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("All done."),
+        modelId: "integration-model",
+        provider: "eve-integration-mock",
+      }),
+    ...(options.resolveModel !== undefined && { resolveModel: options.resolveModel }),
+    ...(options.tools !== undefined && { tools: options.tools }),
+  });
+  const result = await session.send(options.message ?? "Hi", {
+    ...(options.abortSignal !== undefined && { abortSignal: options.abortSignal }),
+  });
+  const events = await session.events();
+  return { events, result };
+}
+
 describe("tool loop cancellation (real AI SDK)", () => {
   it("aborting mid-stream settles with the canonical cancellation and no failure events", async () => {
-    const abortController = new AbortController();
+    const abort = new AbortController();
     const cancellation = new TurnCancelledError();
-    const model = createHangingStreamModel(() => abortController.abort(cancellation));
-    const { emit, events } = createEventCollector();
-    const runStep = createTestKernel(
-      createConfig(model, emit, { abortSignal: abortController.signal }),
-    );
+    const { events, result } = await runProbe({
+      abortSignal: abort.signal,
+      message: "Do a lot of work",
+      model: createHangingStreamModel(() => abort.abort(cancellation)),
+    });
 
-    await expect(runStep(createSession(), { message: "Do a lot of work" })).rejects.toBe(
-      cancellation,
-    );
+    expect(result.cancelled).toBe(true);
     const eventTypes = events.map((event) => event.type);
     for (const failureType of FAILURE_EVENT_TYPES) expect(eventTypes).not.toContain(failureType);
   });
 
   it("neither fails nor retries the model call a cancellation cuts short", async () => {
-    const abortController = new AbortController();
-    const model = new MockLanguageModelV4({
-      modelId: "integration-model",
-      provider: "eve-integration-mock",
-      doStream: async () => {
-        abortController.abort();
-        throw abortController.signal.reason;
-      },
+    const abort = new AbortController();
+    let attempts = 0;
+    const { events, result } = await runProbe({
+      abortSignal: abort.signal,
+      harness: defineHarness({
+        extends: false,
+        use: [defaultRecoveryHarness],
+        call: async (_ctx, below) => {
+          attempts++;
+          return await below();
+        },
+      }),
+      message: "Summarize Alice's notes.",
+      model: new MockLanguageModelV4({
+        modelId: "integration-model",
+        provider: "eve-integration-mock",
+        doStream: async () => {
+          abort.abort();
+          throw abort.signal.reason;
+        },
+      }),
     });
-    const { emit, events } = createEventCollector();
-    const runStep = createTestKernel(
-      createConfig(model, emit, { abortSignal: abortController.signal }),
-    );
 
-    await expect(
-      runStep(createSession(), { message: "Summarize Alice's notes." }),
-    ).rejects.toBeInstanceOf(TurnCancelledError);
-
+    expect(result.cancelled).toBe(true);
+    expect(attempts).toBe(1);
     expect(events.filter((event) => event.type === "model.started")).toHaveLength(1);
     expect(
       events.filter(
@@ -103,15 +110,15 @@ describe("tool loop cancellation (real AI SDK)", () => {
   it("propagates a model resolver cancellation raised before the signal aborts", async () => {
     const logs = captureLogRecords();
     const cancellation = new TurnCancelledError();
-    const { emit, events } = createEventCollector();
-    const runStep = createTestKernel(
-      createConfig(new MockLanguageModelV4(), emit, {
-        abortSignal: new AbortController().signal,
-        resolveModel: vi.fn().mockRejectedValue(cancellation),
-      }),
-    );
+    const { events, result } = await runProbe({
+      abortSignal: new AbortController().signal,
+      model: "integration-model",
+      resolveModel: async () => {
+        throw cancellation;
+      },
+    });
 
-    await expect(runStep(createSession(), { message: "Hi" })).rejects.toBe(cancellation);
+    expect(result.cancelled).toBe(true);
     expect(events.map((event) => event.type)).not.toContain("session.ended");
     expect(logs.records).not.toContainEqual(
       expect.objectContaining({ message: "model selection failed terminally" }),
@@ -119,15 +126,13 @@ describe("tool loop cancellation (real AI SDK)", () => {
   });
 
   it("fails the session when the model resolver throws an ordinary error", async () => {
-    const { emit, events } = createEventCollector();
-    const runStep = createTestKernel(
-      createConfig(new MockLanguageModelV4(), emit, {
-        abortSignal: new AbortController().signal,
-        resolveModel: vi.fn().mockRejectedValue(new Error("No provider for integration-model.")),
-      }),
-    );
-
-    await runStep(createSession(), { message: "Hi" });
+    const { events } = await runProbe({
+      abortSignal: new AbortController().signal,
+      model: "integration-model",
+      resolveModel: async () => {
+        throw new Error("No provider for integration-model.");
+      },
+    });
 
     expect(events).toContainEqual(
       expect.objectContaining({
@@ -142,7 +147,7 @@ describe("tool loop cancellation (real AI SDK)", () => {
 
   it("forwards a live signal to executing tools and discards the straggler result", async () => {
     const logs = captureLogRecords();
-    const abortController = new AbortController();
+    const abort = new AbortController();
     const cancellation = new TurnCancelledError();
     let toolSignal: AbortSignal | undefined;
     let toolSignalAborted = false;
@@ -150,45 +155,37 @@ describe("tool loop cancellation (real AI SDK)", () => {
     const doStream = vi.fn(async () =>
       toolCallStreamResult({ input: "{}", toolCallId: "call-wait-1", toolName: "wait_for_cancel" }),
     );
-    const model = new MockLanguageModelV4({
-      modelId: "integration-model",
-      provider: "eve-integration-mock",
-      doStream,
-    });
-    const tools: TestKernelConfig["tools"] = new Map([
-      [
-        "wait_for_cancel",
-        {
+    const { events, result } = await runProbe({
+      abortSignal: abort.signal,
+      message: "wait for cancel",
+      model: new MockLanguageModelV4({
+        doStream,
+        modelId: "integration-model",
+        provider: "eve-integration-mock",
+      }),
+      tools: {
+        wait_for_cancel: defineTool({
           description: "Waits until the turn is cancelled.",
-          execute: (_input: unknown, options?: ToolExecuteOptions) => {
-            toolSignal = options?.abortSignal;
+          execute: (_input, ctx) => {
+            toolSignal = ctx.abortSignal;
             return new Promise((_resolve, reject) => {
-              options?.abortSignal?.addEventListener(
+              ctx.abortSignal?.addEventListener(
                 "abort",
                 () => {
                   toolSignalAborted = true;
-                  reject(options.abortSignal?.reason);
+                  reject(ctx.abortSignal?.reason);
                 },
                 { once: true },
               );
-              abortController.abort(cancellation);
+              abort.abort(cancellation);
             });
           },
-          inputSchema: jsonSchema({ type: "object" }),
-          name: "wait_for_cancel",
-        },
-      ],
-    ]);
+          inputSchema: defineJsonSchema({ type: "object" }),
+        }),
+      },
+    });
 
-    const { emit, events } = createEventCollector();
-    const runStep = createTestKernel(
-      createConfig(model, emit, { abortSignal: abortController.signal, tools }),
-    );
-
-    await expect(runStep(createSession(), { message: "wait for cancel" })).rejects.toBe(
-      cancellation,
-    );
-
+    expect(result.cancelled).toBe(true);
     expect(doStream).toHaveBeenCalledTimes(1);
     expect(toolSignal).toBeInstanceOf(AbortSignal);
     expect(toolSignalAborted).toBe(true);
@@ -200,25 +197,10 @@ describe("tool loop cancellation (real AI SDK)", () => {
   });
 
   it("leaves behavior unchanged when the signal never aborts", async () => {
-    const buildModel = () =>
-      new MockLanguageModelV4({
-        modelId: "integration-model",
-        provider: "eve-integration-mock",
-        doStream: async () => textStreamResult("All done."),
-      });
+    const inert = await runProbe({ abortSignal: new AbortController().signal });
+    const bare = await runProbe({});
 
-    const inert = createEventCollector();
-    const inertResult = await createTestKernel(
-      createConfig(buildModel(), inert.emit, { abortSignal: new AbortController().signal }),
-    )(createSession(), { message: "Hi" });
-
-    const bare = createEventCollector();
-    const bareResult = await createTestKernel(createConfig(buildModel(), bare.emit))(
-      createSession(),
-      { message: "Hi" },
-    );
-
-    expect(inertResult.outcome).toEqual(bareResult.outcome);
+    expect(inert.result.status).toBe(bare.result.status);
     expect(inert.events.map((event) => event.type)).toEqual(bare.events.map((event) => event.type));
   });
 });

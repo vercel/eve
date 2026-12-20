@@ -1,7 +1,22 @@
-import { AuthKey, type SessionAuthContext } from "#context/keys.js";
-import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
-import { beforeModelCall, definitionSession } from "#testing/definition-session.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import {
+  AgentIdentityKey,
+  AuthKey,
+  SessionIdKey,
+  SessionKey,
+  type SessionAuthContext,
+} from "#context/keys.js";
+import {
+  buildAgentStack,
+  parentModelLayerFor,
+  staticModelLayer,
+} from "#compiler/stack/compiled-stack.js";
+import { readDynamicSubagentSelections, subagentLayerFor } from "#compiler/stack/subagents.js";
+import { staticToolsLayer } from "#compiler/stack/tools.js";
+import { evaluateStepValues } from "#definitions/harness/stack.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { createModelMetadata } from "#internal/model-catalog.js";
 import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -162,12 +177,70 @@ describe("self-modification local agent on a parent's provider model", () => {
         source: { logicalPath: "agent.ts", sourceId: "agent.ts", sourceKind: "module" as const },
       };
       const agent = defineSelfModificationAgent({ config: { local: { enabled: true } } });
-      const { ctx } = definitionSession({
-        model: parent,
-        subagents: [{ evaluate: dynamicEvaluate(agent), name: "self-modification" }],
-      });
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, "self-mod-session");
+      ctx.set(SessionKey, {
+        auth: { current: localDeveloper, initiator: localDeveloper },
+        sessionId: "self-mod-session",
+      } as never);
       ctx.set(AuthKey, localDeveloper);
-      await beforeModelCall(ctx);
+      ctx.setVirtualContext(AgentIdentityKey, {
+        defaultModelId: parent.id,
+        id: "agent",
+        nodeId: "root",
+      });
+      enterSessionProjection(ctx, undefined);
+      const harness = buildAgentStack({
+        channels: [],
+        connections: { dynamic: [], hasAny: false },
+        hooks: [],
+        instructions: { dynamic: [], static: [] },
+        memory: [],
+        model: {
+          layers: [staticModelLayer({ turnAgent: { model: parent } })].filter(
+            (layer): layer is NonNullable<typeof layer> => layer !== undefined,
+          ),
+          parent: parentModelLayerFor(),
+        },
+        nodeId: "root",
+        schedules: [],
+        skills: { dynamic: [], static: [] },
+        subagents: [
+          subagentLayerFor(
+            {
+              evaluate: dynamicEvaluate(agent),
+              kind: "subagent",
+              logicalPath: "subagents/self-modification/agent.ts",
+              name: "self-modification",
+              nodeId: "subagents/self-modification",
+              sourceId: "subagents/self-modification/agent.ts",
+              sourceKind: "module",
+            },
+            {
+              modelMetadata: async () =>
+                createModelMetadata({
+                  catalog: { models: [], providerAliases: {} },
+                  fetchedAt: "2026-01-01T00:00:00.000Z",
+                }),
+              nodeId: "root",
+              parentModel: parent,
+              staticToolNames: new Set(),
+            },
+          ),
+        ],
+        tools: { dynamic: [], staticLayer: staticToolsLayer },
+      });
+      await contextStorage.run(ctx, () =>
+        evaluateStepValues(
+          {
+            config: { harness },
+            ctx,
+            finalReplyOnly: false,
+            session: { rootSessionId: "self-mod-session" },
+          },
+          { conversation: [] },
+        ),
+      );
 
       expect(readDynamicSubagentSelections(ctx)["subagents/self-modification"]).toMatchObject({
         agentConfig: { model: { ...parent, sourceNodeId: "root" } },
