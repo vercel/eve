@@ -446,7 +446,7 @@ export async function dispatchSlackEvent(input: {
       eventType: input.envelope.event.type,
     });
   } finally {
-    await background.settle();
+    await background.settle(Number.POSITIVE_INFINITY);
     background.close();
   }
 }
