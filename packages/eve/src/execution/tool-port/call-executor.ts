@@ -13,7 +13,7 @@ import type {
   TypedToolResult,
 } from "ai";
 
-import type { SkillLoadResultPart } from "#shared/step-catalog.js";
+import type { SkillLoadResultPart, StepCatalog } from "#shared/step-catalog.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
   type AuthorizationSignal,
@@ -66,6 +66,7 @@ import { projectToolLabel } from "#execution/tool-port/action-presentation.js";
 import { displayTitle } from "#protocol/session-projection/display-name.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import type { JsonObject } from "#shared/json.js";
+import type { ToolDirectory } from "#shared/harness-definition.js";
 
 export interface CallResult {
   readonly part: SkillLoadResultPart;
@@ -147,6 +148,7 @@ interface RunnableToolCallInput {
   readonly beforeExecute?: () => void;
   readonly view?: () => Pick<SessionView, "projection">;
   readonly responder?: SessionAuthContext;
+  readonly toolDirectory?: ToolDirectory;
   readonly beforeResult?: (result: {
     readonly failure: Error | string | undefined;
     readonly invoked: boolean;
@@ -179,6 +181,7 @@ export async function executeToolCall(
     readonly beforeExecute?: () => void;
     readonly view?: () => Pick<SessionView, "projection">;
     readonly responder?: SessionAuthContext;
+    readonly toolDirectory?: ToolDirectory;
     readonly beforeResult?: (result: {
       readonly failure: Error | string | undefined;
       readonly invoked: boolean;
@@ -337,6 +340,7 @@ export async function runClearedToolCall(
       ctx: input.ctx,
       messages: [...input.messages],
       toolCallId: callId,
+      ...(input.toolDirectory !== undefined && { toolDirectory: input.toolDirectory }),
     };
     try {
       await telemetry.execute(async () => {
@@ -847,6 +851,9 @@ export async function executeCalls(
             definition,
             searchable,
             trackExecution,
+            ...("directory" in options.tools && {
+              toolDirectory: (options.tools as StepCatalog).directory,
+            }),
             ...(call.responder !== undefined && { responder: call.responder }),
             ...(call.beforeResult !== undefined && { beforeResult: call.beforeResult }),
           },
@@ -941,13 +948,9 @@ export async function executeCalls(
     if (pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
     throw budgetError;
   }
-  const completed = finished.flatMap((entry) =>
-    entry.status === "fulfilled" ? [entry.value] : [],
-  );
-  const promoted = completed.flatMap(({ outcome }) =>
-    outcome.promoted === undefined ? [] : [outcome.promoted],
-  );
-  const rejected = finished.find((entry) => entry.status === "rejected");
+  const completed = finished.flatMap((e) => (e.status === "fulfilled" ? [e.value] : []));
+  const promoted = completed.flatMap(({ outcome }) => (outcome.promoted ? [outcome.promoted] : []));
+  const rejected = finished.find((e) => e.status === "rejected");
   const aborted = options.abortSignal?.aborted === true;
   if (aborted && pendingExecutions.size > 0) await drainCancelledCalls(pendingExecutions);
   if (rejected?.status === "rejected" && (options.mode === "evaluate" || !aborted)) {
@@ -966,14 +969,14 @@ export async function executeCalls(
   const signIns: ToolSignIn[] = [];
   const toolResults: TypedToolResult<ToolSet>[] = [];
   const workflow: WorkflowCall[] = [];
-  for (const { ask, callId, outcome } of completed) {
-    if (ask !== undefined) asks.push(ask);
-    if (outcome.clearance !== undefined) clearances[callId] = outcome.clearance;
-    if (outcome.continuation !== undefined) continuations.push(outcome.continuation);
-    (outcome.denied === true ? denied : settled).push(...outcome.settled);
-    if (outcome.signIn !== undefined) signIns.push(outcome.signIn);
-    toolResults.push(...outcome.toolResults);
-    if (outcome.workflow !== undefined) workflow.push(outcome.workflow);
+  for (const { ask, callId, outcome: o } of completed) {
+    if (ask) asks.push(ask);
+    if (o.clearance) clearances[callId] = o.clearance;
+    if (o.continuation) continuations.push(o.continuation);
+    (o.denied ? denied : settled).push(...o.settled);
+    if (o.signIn) signIns.push(o.signIn);
+    toolResults.push(...o.toolResults);
+    if (o.workflow) workflow.push(o.workflow);
   }
   return {
     asks,

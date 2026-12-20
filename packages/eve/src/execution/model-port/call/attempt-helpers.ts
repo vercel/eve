@@ -12,7 +12,6 @@ import {
   stepDraft,
   type CallAttemptMeta,
   type CallAttemptRequest,
-  type ToolTable,
 } from "#definitions/harness/stack.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
@@ -304,7 +303,6 @@ export interface ResolvedTurnTarget {
   readonly activeDraftTools: Readonly<Record<string, HarnessTool>>;
   readonly activeInitialInstructions: readonly InstructionBlock[];
   readonly activeSnapshot: NonNullable<ReturnType<typeof modelSnapshotOf>>;
-  readonly activeTable: ToolTable | undefined;
 }
 
 export async function resolveModelSwitchTarget(
@@ -313,7 +311,6 @@ export async function resolveModelSwitchTarget(
   baseTarget: AttemptModelTarget,
   catalog: StepCatalog,
   draftTools: Readonly<Record<string, HarnessTool>>,
-  draftTable: ToolTable | undefined,
   initialInstructions: readonly InstructionBlock[],
   nextModel: CallAttemptRequest["model"],
   current: CallAttemptRequest,
@@ -338,13 +335,11 @@ export async function resolveModelSwitchTarget(
   )!;
   let activeDraftTools = draftTools;
   let activeCatalog = catalog;
-  let activeTable = draftTable;
   let activeInitialInstructions = initialInstructions;
   if (active.model !== baseTarget.model) {
     const destStep = stepSourceOf(runtime, store);
     const destDraft = await stepDraft(destStep, undefined, activeSnapshot);
     const destTable = await destDraft.tools();
-    activeTable = destTable;
     activeDraftTools = toPublicTools(destTable);
     activeCatalog = stepCatalogFromTable(destTable, destStep.session.rootSessionId !== undefined);
     activeInitialInstructions = partsOf(await destDraft.system());
@@ -382,7 +377,6 @@ export async function resolveModelSwitchTarget(
       activeDraftTools,
       activeInitialInstructions,
       activeSnapshot,
-      activeTable,
     },
   };
 }

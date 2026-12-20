@@ -192,20 +192,21 @@ export async function runNextStage(
     );
   };
 
+  const failHarness = (msg: string, code = "HARNESS_FAILED") =>
+    failTurn(runtime, store, new Error(msg), code);
+
   if ("fail" in action) {
-    const message = typeof action.fail === "string" ? action.fail : action.fail.message;
-    const code =
-      typeof action.fail === "string" ? "HARNESS_FAILED" : (action.fail.code ?? "HARNESS_FAILED");
-    return failTurn(runtime, store, new Error(message), code);
+    const f = action.fail;
+    return failHarness(
+      typeof f === "string" ? f : f.message,
+      typeof f === "string" ? "HARNESS_FAILED" : (f.code ?? "HARNESS_FAILED"),
+    );
   }
 
   if ("wait" in action) {
     if (workingTasks.length === 0) {
-      return failTurn(
-        runtime,
-        store,
-        new Error('Harness "next" returned `{ wait: "tasks" }` with no running background tasks.'),
-        "HARNESS_FAILED",
+      return failHarness(
+        'Harness "next" returned `{ wait: "tasks" }` with no running background tasks.',
       );
     }
     commitNextInput(store, input);
@@ -227,17 +228,24 @@ export async function runNextStage(
     commitNextInput(store, input);
     const structuredOutput = typeof action.settle === "string" ? undefined : action.settle.value;
     const text = typeof action.settle === "string" ? action.settle : action.settle.text;
-    if (structuredOutput !== undefined && turnId !== undefined) {
-      const partId = `harness_result_${turnId}_${store.position().sequence}`;
-      await store.publish(
-        completeParts([{ kind: "result", partId, phase: "reply", value: structuredOutput }], {
-          turnId,
-        }),
-      );
+    const emitReply = async (
+      part: Parameters<typeof completeParts>[0][number],
+      content: string,
+    ) => {
+      await store.publish(completeParts([part], { turnId: turnId! }));
       store.setSession(
-        changeHistory(store.session(), {
-          append: [{ content: JSON.stringify(structuredOutput), role: "assistant" }],
-        }),
+        changeHistory(store.session(), { append: [{ content, role: "assistant" }] }),
+      );
+    };
+    if (structuredOutput !== undefined && turnId !== undefined) {
+      await emitReply(
+        {
+          kind: "result",
+          partId: `harness_result_${turnId}_${store.position().sequence}`,
+          phase: "reply",
+          value: structuredOutput,
+        },
+        JSON.stringify(structuredOutput),
       );
       return await input.settle({
         result: input.modelResult,
@@ -245,15 +253,15 @@ export async function runNextStage(
         structuredOutput,
       });
     }
-    if (text !== undefined && text.length > 0 && !input.modelTextEmitted && turnId !== undefined) {
-      const partId = `harness_reply_${turnId}_${store.position().sequence}`;
-      await store.publish(
-        completeParts([{ kind: "text", partId, phase: "reply", value: text }], { turnId }),
-      );
-      store.setSession(
-        changeHistory(store.session(), {
-          append: [{ content: text, role: "assistant" }],
-        }),
+    if (text && !input.modelTextEmitted && turnId !== undefined) {
+      await emitReply(
+        {
+          kind: "text",
+          partId: `harness_reply_${turnId}_${store.position().sequence}`,
+          phase: "reply",
+          value: text,
+        },
+        text,
       );
     }
     return await input.settle({ result: input.modelResult, stepOutput: text ?? null });
@@ -263,12 +271,8 @@ export async function runNextStage(
     "call" in action || ("model" in action && (action.model !== true || incremented.size > 0));
   const nextSteps = countsAsHarnessStep ? currentState.steps + 1 : currentState.steps;
   if (countsAsHarnessStep && nextSteps > MAX_HARNESS_NEXT_STEPS) {
-    return failTurn(
-      runtime,
-      store,
-      new Error(
-        `Harness "next" exceeded the maximum of ${MAX_HARNESS_NEXT_STEPS} loop steps in one turn.`,
-      ),
+    return failHarness(
+      `Harness "next" exceeded the maximum of ${MAX_HARNESS_NEXT_STEPS} loop steps in one turn.`,
       "HARNESS_LOOP_LIMIT",
     );
   }
@@ -348,13 +352,9 @@ async function executeHarnessCalls(
     readonly tags: Readonly<Record<string, string>>;
   },
 ): Promise<StepResult> {
+  const failHarness = (msg: string) => failTurn(runtime, store, new Error(msg), "HARNESS_FAILED");
   if (requested.length === 0) {
-    return failTurn(
-      runtime,
-      store,
-      new Error('Harness "next" returned `{ call: [] }` with no tool calls.'),
-      "HARNESS_FAILED",
-    );
+    return failHarness('Harness "next" returned `{ call: [] }` with no tool calls.');
   }
 
   const overBudget = await enforceBudget(runtime, store, store.session().history);
@@ -374,25 +374,15 @@ async function executeHarnessCalls(
   for (const [index, entry] of requested.entries()) {
     const resolved = catalog.resolve({ input: entry.input ?? {}, toolName: entry.tool });
     if (resolved === undefined) {
-      return failTurn(
-        runtime,
-        store,
-        new Error(
-          `Harness "next" requested tool "${entry.tool}", which is not in this step's catalog.`,
-        ),
-        "HARNESS_FAILED",
+      return failHarness(
+        `Harness "next" requested tool "${entry.tool}", which is not in this step's catalog.`,
       );
     }
     const callId = `harness_${turnId}_${options.nextSteps}_${index}`;
     const checked = await checkToolCallInput(resolved.definition, resolved.call.input, callId);
     if (checked.kind !== "valid") {
-      return failTurn(
-        runtime,
-        store,
-        new Error(
-          `Harness "next" called tool "${entry.tool}" with invalid input: ${checked.kind === "invalid" ? checked.message : toErrorMessage(checked.error)}`,
-        ),
-        "HARNESS_FAILED",
+      return failHarness(
+        `Harness "next" called tool "${entry.tool}" with invalid input: ${checked.kind === "invalid" ? checked.message : toErrorMessage(checked.error)}`,
       );
     }
     if (entry.tag !== undefined) nextTags[callId] = entry.tag;
@@ -530,46 +520,32 @@ const ACTION_KEYS = ["model", "call", "settle", "fail", "wait"] as const;
 function validateAction(action: unknown): HarnessAction {
   if (!isObject(action)) {
     throw new InvalidHarnessActionError(
-      'Harness "next" must return an action object (`model`, `call`, `settle`, `fail`, or `wait`).',
+      'Harness "next" must return an action object (model, call, settle, fail, or wait).',
     );
   }
-  const keys = ACTION_KEYS.filter((key) => key in action);
+  const keys = ACTION_KEYS.filter((k) => k in action);
   if (keys.length !== 1) {
     throw new InvalidHarnessActionError(
-      `Harness "next" must return an action with exactly one key (model, call, settle, fail, or wait); got ${keys.join(", ") || "none"}.`,
+      `Harness "next" must return an action with one key; got ${keys.join(", ") || "none"}.`,
     );
   }
   const [key] = keys as [(typeof ACTION_KEYS)[number]];
-  if (!validActionValue(key, action[key])) {
+  const v = action[key];
+  const optStr = (f: unknown) => f === undefined || typeof f === "string";
+  const ok =
+    key === "model"
+      ? v === true ||
+        (isObject(v) && (optStr(v.message) || (isObject(v.message) && "role" in v.message)))
+      : key === "call"
+        ? Array.isArray(v) &&
+          v.every((e) => isObject(e) && typeof e.tool === "string" && optStr(e.tag))
+        : key === "settle"
+          ? typeof v === "string" || (isObject(v) && optStr(v.text))
+          : key === "fail"
+            ? typeof v === "string" ||
+              (isObject(v) && typeof v.message === "string" && optStr(v.code))
+            : v === "tasks";
+  if (!ok)
     throw new InvalidHarnessActionError(`Harness "next" returned an invalid \`${key}\` action.`);
-  }
   return action as HarnessAction;
-}
-
-function validActionValue(key: (typeof ACTION_KEYS)[number], value: unknown): boolean {
-  const optionalString = (field: unknown) => field === undefined || typeof field === "string";
-  switch (key) {
-    case "model":
-      return (
-        value === true ||
-        (isObject(value) &&
-          (optionalString(value.message) || (isObject(value.message) && "role" in value.message)))
-      );
-    case "call":
-      return (
-        Array.isArray(value) &&
-        value.every(
-          (entry) => isObject(entry) && typeof entry.tool === "string" && optionalString(entry.tag),
-        )
-      );
-    case "settle":
-      return typeof value === "string" || (isObject(value) && optionalString(value.text));
-    case "fail":
-      return (
-        typeof value === "string" ||
-        (isObject(value) && typeof value.message === "string" && optionalString(value.code))
-      );
-    case "wait":
-      return value === "tasks";
-  }
 }

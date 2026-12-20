@@ -140,36 +140,29 @@ export function effectiveStepProviderOptions(
   ) as Record<string, JsonObject> | undefined;
 }
 
-const OPENAI_CACHE_OPTION_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
-  "promptCacheKey",
-  "promptCacheOptions",
-  "promptCacheRetention",
-]);
-const VERTEX_CACHE_OPTION_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
-  "cacheControl",
-  "cache_control",
-  "cachedContent",
-]);
-const PROMPT_CACHE_OPTION_KEYS: ReadonlyMap<string, ReadonlySet<string>> = /*#__PURE__*/ new Map([
-  ["anthropic", /*#__PURE__*/ new Set(["cacheControl", "cache_control"])],
-  ["azure", OPENAI_CACHE_OPTION_KEYS],
-  ["bedrock", /*#__PURE__*/ new Set(["cachePoint"])],
-  ["gateway", /*#__PURE__*/ new Set(["cacheAnchorMessageIndex", "cacheTtl", "cache_ttl"])],
-  ["google", /*#__PURE__*/ new Set(["cachedContent"])],
-  ["googleVertex", VERTEX_CACHE_OPTION_KEYS],
-  ["openai", OPENAI_CACHE_OPTION_KEYS],
-  ["vertex", VERTEX_CACHE_OPTION_KEYS],
-]);
+const OPENAI_CACHE_KEYS = ["promptCacheKey", "promptCacheOptions", "promptCacheRetention"];
+const VERTEX_CACHE_KEYS = ["cacheControl", "cache_control", "cachedContent"];
+const PROMPT_CACHE_OPTION_KEYS: Readonly<Record<string, readonly string[]>> = {
+  anthropic: ["cacheControl", "cache_control"],
+  azure: OPENAI_CACHE_KEYS,
+  bedrock: ["cachePoint"],
+  gateway: ["cacheAnchorMessageIndex", "cacheTtl", "cache_ttl"],
+  google: ["cachedContent"],
+  googleVertex: VERTEX_CACHE_KEYS,
+  openai: OPENAI_CACHE_KEYS,
+  vertex: VERTEX_CACHE_KEYS,
+};
 
 export function omitPromptCaching(
   providerOptions: Readonly<Record<string, unknown>> | undefined,
 ): Record<string, unknown> | undefined {
   if (providerOptions === undefined) return undefined;
-
   let changed = false;
   const result: Record<string, unknown> = {};
   for (const [namespace, value] of Object.entries(providerOptions)) {
-    const keys = PROMPT_CACHE_OPTION_KEYS.get(namespace);
+    const keys = Object.hasOwn(PROMPT_CACHE_OPTION_KEYS, namespace)
+      ? PROMPT_CACHE_OPTION_KEYS[namespace]
+      : undefined;
     if (keys === undefined || !isObject(value)) {
       result[namespace] = value;
       continue;
@@ -177,7 +170,7 @@ export function omitPromptCaching(
     const entries = Object.entries(value);
     const kept = entries.filter(
       ([key, entry]) =>
-        !keys.has(key) && !(namespace === "gateway" && key === "caching" && entry === "auto"),
+        !keys.includes(key) && !(namespace === "gateway" && key === "caching" && entry === "auto"),
     );
     if (kept.length === entries.length) {
       result[namespace] = value;
@@ -186,8 +179,7 @@ export function omitPromptCaching(
     changed = true;
     if (kept.length > 0) result[namespace] = Object.fromEntries(kept);
   }
-  if (!changed) return providerOptions;
-  return Object.keys(result).length === 0 ? undefined : result;
+  return !changed ? providerOptions : Object.keys(result).length === 0 ? undefined : result;
 }
 
 function withAnthropicCache<T extends { readonly providerOptions?: unknown }>(

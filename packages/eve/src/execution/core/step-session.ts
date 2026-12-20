@@ -299,6 +299,29 @@ export async function failTurnForEffect(
   return failTurn(runtime, store, new Error(failure.reason), "HOOK_FAILED");
 }
 
+async function applyFailure(
+  runtime: StepRuntime,
+  store: SessionStore,
+  error: unknown,
+  code: string,
+  logMsg: string,
+  message: string,
+  terminal?: true,
+): Promise<void> {
+  runtime.instrumentation?.recordError(error);
+  const errorId = createErrorId();
+  log.error(logMsg, {
+    ...(!terminal && { code }),
+    error,
+    errorId,
+    sessionId: store.session().sessionId,
+    turnId: activeTurnId(store.position()),
+  });
+  await store.apply(
+    fail(store.view(), { code, details: { errorId }, message, ...(terminal && { terminal }) }),
+  );
+}
+
 export async function failTurn(
   runtime: StepRuntime,
   store: SessionStore,
@@ -307,19 +330,10 @@ export async function failTurn(
   message = toErrorMessage(error),
 ): Promise<StepResult> {
   throwIfTurnAborted(runtime.config.abortSignal);
-  runtime.instrumentation?.recordError(error);
-  const errorId = createErrorId();
-  log.error("turn failed", {
-    code,
-    error,
-    errorId,
-    sessionId: store.session().sessionId,
-    turnId: activeTurnId(store.position()),
-  });
   if (store.session().outputSchema !== undefined) {
     store.setSession({ ...store.session(), outputSchema: undefined });
   }
-  await store.apply(fail(store.view(), { code, details: { errorId }, message }));
+  await applyFailure(runtime, store, error, code, "turn failed", message);
   return {
     outcome: { kind: "settled", turn: { isError: true, output: message } },
     session: store.session(),
@@ -343,28 +357,23 @@ export async function failModelSelection(
 ): Promise<StepResult> {
   throwIfTurnAborted(runtime.config.abortSignal);
   if (isTurnCancellation(error)) throw error;
-  runtime.instrumentation?.recordError(error);
-  if (runtime.emit === undefined) throw error;
-
-  const errorId = createErrorId();
+  if (runtime.emit === undefined) {
+    runtime.instrumentation?.recordError(error);
+    throw error;
+  }
   const message = toErrorMessage(error);
-  log.error("model selection failed terminally", {
+  await applyFailure(
+    runtime,
+    store,
     error,
-    errorId,
-    sessionId: store.session().sessionId,
-    turnId: activeTurnId(store.position()),
-  });
-  await store.apply(
-    fail(store.view(), {
-      code: "MODEL_SELECTION_FAILED",
-      details: { errorId },
-      message,
-      terminal: true,
-    }),
+    "MODEL_SELECTION_FAILED",
+    "model selection failed terminally",
+    message,
+    true,
   );
   return {
     outcome: runtime.hasDelegatedCaller
-      ? { kind: "ended", isError: true, output: message }
+      ? { isError: true, kind: "ended", output: message }
       : { kind: "ended", output: "" },
     session: store.session(),
   };
