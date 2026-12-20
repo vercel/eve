@@ -3,6 +3,10 @@ import { coreAttachments } from "#context/core-host.js";
 import { UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { runtimeResultCalls } from "#execution/tool-port/coordination.js";
+import {
+  projectAndFinalizeToolOutput,
+  toolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn } from "#execution/step/after-model.js";
 import {
@@ -85,12 +89,18 @@ export async function settleRuntimeWork(
     ),
   ]);
   const results = await runtimeResultCalls(ready, catalog, ctx, rawResultCalls);
-  const staged = await coreAttachments().stageToolResultMedia(
-    [{ role: "tool", content: results.map(({ part }) => part) }],
-    ctx,
-  );
-  const parts = staged.flatMap((message) =>
-    message.role === "tool" ? message.content.filter((part) => part.type === "tool-result") : [],
+  const projectionScope = toolOutputScope(runtime, store);
+  const parts = await Promise.all(
+    results.map(async ({ part, result }) => {
+      if (rawResultCalls.has(part.toolCallId) || result.isError === true) return part;
+      const output = await projectAndFinalizeToolOutput(projectionScope, {
+        callId: part.toolCallId,
+        definition: catalog.get(part.toolName),
+        output: part.output,
+        toolName: part.toolName,
+      });
+      return output === part.output ? part : { ...part, output };
+    }),
   );
   const usage = input?.delegatedUsage ?? {};
   const settledIds = new Set(results.map(({ part }) => part.toolCallId));

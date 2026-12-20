@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
+import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
 import { hydrateSandboxAttachments, stageToolResultMedia } from "#execution/attachments/staging.js";
 import { coalesceDeliverPayloads } from "#execution/deliver-payloads.js";
 import { registerDefinitionSource } from "#internal/authored-definition/source-identity.js";
@@ -558,6 +559,7 @@ describe("core tool contracts over coreTestSession", () => {
     const session = coreTestSession({
       agent: {
         defaultTools: false,
+        harness: sandboxAttachmentsHarness,
         tools: {
           read_file: readFile,
           "render-stripes": defineTool({
