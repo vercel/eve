@@ -118,6 +118,7 @@ import {
   controlDeliveryFor,
   fail,
   interruptStartedCalls,
+  receive,
 } from "#harness/session-machine/transitions.js";
 import { activeTurnId, isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
@@ -735,7 +736,28 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             effectiveInput = undefined;
           }
         }
-        if (stop === "cancel") cancelled = true;
+        if (stop === "cancel") {
+          cancelled = true;
+          if (
+            isBetweenTurns(currentProjection(ctx)) &&
+            effectiveInput !== undefined &&
+            (effectiveInput.message !== undefined || effectiveInput.context !== undefined)
+          ) {
+            session = await applyTransition(
+              session,
+              receive(sessionView(currentProjection(ctx), session.state), {
+                ...(effectiveInput.deliveries !== undefined &&
+                  effectiveInput.deliveries.length > 0 && {
+                    deliveries: effectiveInput.deliveries.map((d) => ({
+                      deliveryId: d.deliveryId,
+                      parts: [],
+                    })),
+                  }),
+              }),
+              publish,
+            );
+          }
+        }
         if (stop !== undefined) return await stopWith(stop, session);
         if (recovery.exhausted) return await stopWith(TURN_INTERRUPTED, session);
         recordAppliedSession(ctx, session);

@@ -5,6 +5,7 @@ import {
   collectSliceAbortSignal,
   DEFAULT_MAX_STEPS_PER_SLICE,
   finishSliceOutcome,
+  NO_CANCEL,
   resolveCompletedSliceMeta,
   type ActorDriveState,
   type ActorSlicePlan,
@@ -100,7 +101,6 @@ export function createActorSliceDriver(
       }
     },
     async complete(plan: ActorSlicePlan, slice: CoreStepResult, shouldHandover?: () => boolean) {
-      if (plan.stop === "cancel" || slice.cancelled === true) local.cancelling = false;
       const { after, afterTurnId, latestTurnId, turnSteps } = resolveCompletedSliceMeta(
         drive,
         plan,
@@ -126,6 +126,15 @@ export function createActorSliceDriver(
         cancelled: slice.cancelled,
         forceRelease: handover,
       });
+      if (
+        plan.stop === "cancel" ||
+        slice.cancelled === true ||
+        (afterTurnId === undefined &&
+          (plan.turnId !== undefined || slice.outcome.kind === "settled")) ||
+        (local.cancelling.kind === "turn" && local.cancelling.turnId !== afterTurnId)
+      ) {
+        local.cancelling = NO_CANCEL;
+      }
       const turn = finishSliceOutcome(
         drive,
         afterTurnId,

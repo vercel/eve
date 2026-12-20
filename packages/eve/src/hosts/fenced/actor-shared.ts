@@ -16,7 +16,6 @@ import type { ActorDeliverResult } from "./fenced-actor.js";
 import {
   activeTurnOf,
   canAdmitDuringActiveTurn,
-  cancelMatchesTurn,
   deliveryIdOf,
   deriveSessionStatus,
   hasActiveCancel,
@@ -55,13 +54,38 @@ export interface ActorControlRequest<TResult extends ActorDeliverResult = ActorD
   readonly signal?: AbortSignal;
 }
 
+export type CancelIntent =
+  | { readonly kind: "none" }
+  | { readonly kind: "any" }
+  | { readonly kind: "turn"; readonly turnId: string };
+
+export const NO_CANCEL: CancelIntent = { kind: "none" };
+export const CANCEL_ANY: CancelIntent = { kind: "any" };
+
+export function cancelIntentOf(cancel: boolean | string | undefined): CancelIntent {
+  if (cancel === true) return CANCEL_ANY;
+  if (typeof cancel === "string" && cancel.length > 0) return { kind: "turn", turnId: cancel };
+  return NO_CANCEL;
+}
+
+export function cancelIntentMatchesTurn(intent: CancelIntent, turnId: string | undefined): boolean {
+  switch (intent.kind) {
+    case "none":
+      return false;
+    case "any":
+      return true;
+    case "turn":
+      return turnId !== undefined && intent.turnId === turnId;
+  }
+}
+
 export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeliverResult> {
   activeTurnAuth?: PrincipalAuth | null;
   activeTurnId?: string;
   claims: number;
   driving: number;
   fence?: number;
-  cancelling: boolean | string;
+  cancelling: CancelIntent;
   slice?: AbortController;
   steering?: AbortController;
   readonly controls: ActorControlRequest<TResult>[];
@@ -284,11 +308,9 @@ export function observeMailboxForSlice(
 ): void {
   const { fence, knownInputs, local } = state;
   if (local.fence !== fence || local.slice === undefined) return;
-  if (
-    latest.cancelRequested !== undefined &&
-    cancelMatchesTurn(latest.cancelRequested, local.activeTurnId)
-  ) {
-    local.cancelling = latest.cancelRequested;
+  const latestCancel = cancelIntentOf(latest.cancelRequested);
+  if (cancelIntentMatchesTurn(latestCancel, local.activeTurnId)) {
+    local.cancelling = latestCancel;
     local.slice.abort();
   } else if (
     latest.pendingInputs.some(
@@ -323,32 +345,44 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
   const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
   if (
     (control !== undefined && control !== "compact") ||
-    (typeof local.cancelling === "string" && local.cancelling !== turnId)
+    (local.cancelling.kind === "turn" && local.cancelling.turnId !== turnId)
   ) {
-    local.cancelling = false;
+    local.cancelling = NO_CANCEL;
   }
-  const stop: CoreStop | undefined =
-    control !== undefined
-      ? undefined
-      : cancelMatchesTurn(local.cancelling, turnId) ||
-          cancelMatchesTurn(record.cancelRequested, turnId)
-        ? "cancel"
-        : overrideStop !== undefined
-          ? overrideStop
-          : turnId !== undefined && record.hasRunnableWork === true && steps >= maxStepsPerTurn
-            ? {
-                code: "TURN_STEP_LIMIT",
-                message: `The turn ran ${steps} steps without settling.`,
-              }
-            : undefined;
-  state.taken =
-    control === undefined && stop === undefined
-      ? turnId === undefined
-        ? record.pendingInputs[0]
-        : record.pendingInputs.find((entry) =>
-            canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
-          )
-      : undefined;
+  let stop: CoreStop | undefined;
+  if (control === undefined) {
+    if (
+      cancelIntentMatchesTurn(local.cancelling, turnId) ||
+      cancelIntentMatchesTurn(cancelIntentOf(record.cancelRequested), turnId)
+    ) {
+      stop = "cancel";
+    } else if (overrideStop !== undefined) {
+      stop = overrideStop;
+    } else if (
+      turnId !== undefined &&
+      record.hasRunnableWork === true &&
+      steps >= maxStepsPerTurn
+    ) {
+      stop = {
+        code: "TURN_STEP_LIMIT",
+        message: `The turn ran ${steps} steps without settling.`,
+      };
+    }
+  }
+  let taken: PendingDelivery | undefined;
+  if (control === undefined) {
+    if (stop === undefined) {
+      taken =
+        turnId === undefined
+          ? record.pendingInputs[0]
+          : record.pendingInputs.find((entry) =>
+              canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
+            );
+    } else if (stop === "cancel" && turnId === undefined) {
+      taken = record.pendingInputs[0];
+    }
+  }
+  state.taken = taken;
   if (turnId === undefined) {
     local.activeTurnAuth = state.taken?.auth;
   } else if (record.auth !== undefined) {
@@ -677,7 +711,7 @@ export function createActorControls<
         if (turnId === null || turnId === "") return undefined;
         if (local.driving > 0) {
           if (turnId !== undefined && local.activeTurnId !== turnId) return undefined;
-          local.cancelling = turnId ?? true;
+          local.cancelling = cancelIntentOf(turnId ?? true);
           local.slice?.abort();
           options?.onMatch?.();
           return undefined;
@@ -689,7 +723,7 @@ export function createActorControls<
             options?.onMatch?.();
           return buildActorReport(claim.record, false, now());
         }
-        local.cancelling = turnId ?? true;
+        local.cancelling = cancelIntentOf(turnId ?? true);
         options?.onMatch?.();
         return await drive(sessionId, claim, local);
       }),
@@ -698,7 +732,7 @@ export function createActorControls<
       const finish = (
         settleControl: (control: ActorControlRequest<ActorDeliverResult>) => void,
       ) => {
-        local.cancelling = false;
+        local.cancelling = NO_CANCEL;
         for (const pending of local.controls.splice(0)) settleControl(pending);
         local.driving -= 1;
         forget(sessionId, local);
@@ -728,7 +762,7 @@ export function createActorControls<
         if (local.driving > 0) {
           const pending = enqueue();
           if (control !== "compact") {
-            local.cancelling = true;
+            local.cancelling = CANCEL_ANY;
             local.slice?.abort();
           }
           return await pending;

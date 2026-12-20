@@ -64,6 +64,10 @@ const groups = [
 ];
 
 const sessionConsumer = `
+import { createAgent, type AgentConfig } from "eve/experimental/agent";
+import { createAgent as createBrowserAgent } from "eve/experimental/agent/browser";
+import { indexedDb, kv, vercel, type SessionStorage } from "eve/experimental/agent/storage";
+import type { DeliveryResult } from "eve/sessions";
 import { Client, SessionStore } from "eve/client";
 import type { SessionStoreSnapshot } from "eve/client";
 import { emptySessionView, foldEvents, calls } from "eve/events";
@@ -90,6 +94,32 @@ import {
 import { start, getRun, resumeHook, type WorkflowRun } from "eve/workflow/api";
 import { eveChannel, eveVercelOidc, type EveAuthFn } from "eve/channels/eve";
 import { vercelOidc } from "eve/channels/auth";
+const inline = { model: "example/model", tools: {} } satisfies AgentConfig;
+// @ts-expect-error Filesystem agents must still declare their tools on disk.
+defineAgent(inline);
+// @ts-expect-error An embedded agent must have a real definition or loader.
+createAgent(42);
+// @ts-expect-error A resolver must return an agent, not an arbitrary value.
+createAgent(async () => false);
+// @ts-expect-error Browser agents cannot install server hooks.
+createBrowserAgent({ model: "example/model", hooks: [] });
+// @ts-expect-error Channel registration requires a server.
+createBrowserAgent(inline, { channels: {} });
+createBrowserAgent(inline, { storage: indexedDb("demo") });
+declare const adapter: SessionStorage;
+createAgent(inline, { storage: kv(adapter) });
+// @ts-expect-error Empty encryption settings must not silently allow plaintext.
+kv(adapter, { encryption: {} });
+// @ts-expect-error Inline execution has no filesystem build settings.
+createAgent({ model: "example/model", build: {} });
+const embedded = createAgent(async (sessionId) => ({ ...inline, instructions: sessionId }), { storage: vercel() });
+async function runEmbedded() {
+  const result: DeliveryResult<{ ok: boolean }> = await embedded.run("hello", {
+    outputSchema: z.object({ ok: z.boolean() }), sessionId: "s", deliveryId: "d",
+  });
+  const reply: string | undefined = result.reply;
+  await embedded.close();
+}
 const stubAuth: EveAuthFn = eveVercelOidc({
   subjects: [{ subject: "owner:acme:project:eval-runner:environment:production", allowToolStubs: true }],
 });
@@ -292,6 +322,84 @@ describe("packed public declarations", () => {
         );
       }
       if (group.name === "core") {
+        await writeFile(
+          join(app, "cross-entrypoint.ts"),
+          `
+import { createAgent, createFetchHandler } from "eve/experimental/agent";
+import { memory } from "eve/experimental/agent/storage";
+import { defineHarness } from "eve/experimental/harness";
+import { createTranscriptBlockState, reduceTranscriptBlocks, turns } from "eve/events";
+import { webSearch } from "eve/tools/web_search";
+
+const harness = defineHarness({
+  next: () => ({ cancel: "policy-stop" }),
+  request: async (ctx, below) => {
+    const meta = ctx.turn?.metadata;
+    void meta;
+    const req = await below();
+    return {
+      ...req,
+      headers: req.headers === undefined ? undefined : { ...req.headers, "x-check": "1" },
+    };
+  },
+});
+
+const agent = createAgent(
+  {
+    harness,
+    instructions: "Cross-entrypoint consumer check.",
+    model: "openai/gpt-5.4",
+    tools: { search: webSearch({ provider: "exa" }) },
+  },
+  { storage: memory() },
+);
+
+export const handler = createFetchHandler(agent, {
+  authorize: () => ({ id: "alice" }),
+  beforeSend: (input) => ({ metadata: { ...input.metadata, seen: true } }),
+  canAccessSession: () => true,
+  onSessionCreated: async () => undefined,
+  transformChildEvent: (line) => line,
+});
+
+export async function checkSnapshot(sessionId: string) {
+  const snap = await agent.session(sessionId).snapshot();
+  const allTurns = turns(snap.view);
+  const blocks = snap.events.reduce(reduceTranscriptBlocks, createTranscriptBlockState());
+  return { allTurns, blocks };
+}
+`,
+        );
+        await writeFile(
+          join(app, "tsconfig.exact.json"),
+          JSON.stringify({
+            compilerOptions: {
+              exactOptionalPropertyTypes: true,
+              lib: ["ES2024", "DOM", "DOM.Iterable"],
+              module: "NodeNext",
+              moduleResolution: "NodeNext",
+              noEmit: true,
+              skipDefaultLibCheck: true,
+              skipLibCheck: true,
+              strict: true,
+              target: "ES2024",
+              types: ["node"],
+            },
+            include: ["cross-entrypoint.ts"],
+          }),
+        );
+        try {
+          await execute(
+            process.execPath,
+            [join(root, "node_modules/typescript/bin/tsc"), "-p", join(app, "tsconfig.exact.json")],
+            { cwd: app, maxBuffer: 2 * 1024 * 1024 },
+          );
+        } catch (error) {
+          throw new Error(
+            `cross-entrypoint exactOptionalPropertyTypes:\n${(error as { stdout?: string }).stdout ?? String(error)}`,
+            { cause: error },
+          );
+        }
         await execute(
           process.execPath,
           [

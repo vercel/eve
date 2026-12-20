@@ -390,6 +390,13 @@ function classifyReason(
     };
   }
   if (
+    gw?.gatewayTerminal ||
+    (upstreamType !== undefined && TERMINAL_TYPE_RE.test(upstreamType)) ||
+    summary?.id === "model-capability-unsupported"
+  ) {
+    return out("terminal", "request_rejected");
+  }
+  if (
     hasTag("transient") ||
     signals.chain.some(
       (l) =>
@@ -407,13 +414,7 @@ function classifyReason(
   if (status === 402 || isAmbiguousGatewayBadRequest(signals, status)) {
     return out("recoverable", "request_rejected");
   }
-  if (
-    gw?.gatewayTerminal ||
-    (upstreamType !== undefined && TERMINAL_TYPE_RE.test(upstreamType)) ||
-    (status !== undefined && status >= 400 && status < 500) ||
-    summary?.id === "model-capability-unsupported" ||
-    unsupportedTools.length > 0
-  ) {
+  if ((status !== undefined && status >= 400 && status < 500) || unsupportedTools.length > 0) {
     return out("terminal", "request_rejected");
   }
   return out("recoverable", "unknown");
@@ -442,18 +443,22 @@ export function extractRetryAfterMs(error: unknown): number | undefined {
   }
   for (const c of walkCauseChain(error)) {
     if (!isObject(c) || !isObject(c.responseHeaders)) continue;
+    let fallbackMs: number | undefined;
     for (const [k, raw] of Object.entries(c.responseHeaders)) {
       if (typeof raw !== "string") continue;
       const key = k.toLowerCase();
       const val = raw.trim();
       const num = Number(val);
       if (key === "retry-after-ms" && Number.isFinite(num) && num > 0) return num;
-      if (key === "retry-after") {
-        if (Number.isFinite(num) && num > 0) return Math.ceil(num * 1_000);
-        const ts = Date.parse(val);
-        if (Number.isFinite(ts) && ts > Date.now()) return ts - Date.now();
+      if (key === "retry-after" && fallbackMs === undefined) {
+        if (Number.isFinite(num) && num > 0) fallbackMs = Math.ceil(num * 1_000);
+        else {
+          const ts = Date.parse(val);
+          if (Number.isFinite(ts) && ts > Date.now()) fallbackMs = ts - Date.now();
+        }
       }
     }
+    if (fallbackMs !== undefined) return fallbackMs;
   }
   return undefined;
 }

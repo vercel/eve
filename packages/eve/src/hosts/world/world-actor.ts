@@ -32,6 +32,7 @@ import {
   DEFAULT_MAX_STEPS_PER_TURN,
   isSessionEnded,
   observeMailboxForSlice,
+  NO_CANCEL,
   planActorSlice,
   registerDeliveryWaiter,
   rejectFailedWaiters,
@@ -327,7 +328,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     forget,
     get: getLocal,
   } = createLocalSessionRegistry<LocalSession>(() => ({
-    cancelling: false,
+    cancelling: NO_CANCEL,
     claims: 0,
     controls: [],
     driving: 0,

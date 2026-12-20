@@ -7,10 +7,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
 import { storage } from "#hosts/runtime/fenced-strategy.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import type { EveRuntime, SessionStrategy } from "#hosts/runtime/types.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { defineChannel, GET, POST } from "#public/channels/index.js";
@@ -193,20 +193,19 @@ function createChatChannel(
 }
 
 function makeAgent(responses: Parameters<typeof createScriptedModel>[0]) {
-  return defineAgent({
+  return {
     model: createScriptedModel(responses).model,
     modelContextWindowTokens: 128_000,
-    name: "channel-cold-agent",
     tools: {
+      sleep: DEFAULT_SLEEP,
       deploy: defineTool({
         approval: () => "user-approval",
         description: "Deploy after user approval.",
         execute: async ({ target }) => ({ deployed: target }),
         inputSchema: z.object({ target: z.string() }),
       }),
-      sleep: DEFAULT_SLEEP,
     },
-  });
+  } satisfies RuntimeAgentDefinition;
 }
 
 function spawnWorker(
@@ -214,10 +213,9 @@ function spawnWorker(
   agent: ReturnType<typeof makeAgent>,
   channel: ReturnType<typeof createChatChannel>["channel"],
 ) {
-  const runtime: EveRuntime = createRuntime({
-    agent,
+  const runtime: EveRuntime = createAgent(agent, {
     channels: { chat: channel },
-    sessions: sessions(),
+    storage: sessions(),
   });
   const handler = createChannelHandler(runtime, "chat");
   const tasks: Promise<unknown>[] = [];
@@ -578,15 +576,14 @@ describe.each(["storage", "vercel"] as const)(
         ],
         state: {},
       });
-      const runtime = createRuntime({
-        agent: defineAgent({
+      const runtime = createAgent(
+        {
           instructions: "Reply briefly.",
           model: createScriptedModel(["Reply 1.", "Reply 2."]).model,
           modelContextWindowTokens: 128_000,
-        }),
-        channels: { a: channelA, b: channelB },
-        sessions: sessions(),
-      });
+        },
+        { channels: { a: channelA, b: channelB }, storage: sessions() },
+      );
       const handlerA = createChannelHandler(runtime, "a");
       const handlerB = createChannelHandler(runtime, "b");
       try {
@@ -667,15 +664,14 @@ describe.each(["storage", "vercel"] as const)(
         ],
         state: { blob: "", marker: "initial" },
       });
-      const runtime = createRuntime({
-        agent: defineAgent({
+      const runtime = createAgent(
+        {
           instructions: "Reply briefly.",
           model: createScriptedModel(["First.", "Second."]).model,
           modelContextWindowTokens: 128_000,
-        }),
-        channels: { bloat: channel },
-        sessions: sessions(),
-      });
+        },
+        { channels: { bloat: channel }, storage: sessions() },
+      );
       const handler = createChannelHandler(runtime, "bloat");
       try {
         const first = await handler(

@@ -2,7 +2,7 @@ import type { ChannelAdapter } from "#channel/adapter.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { ContextKey } from "#context/key.js";
 import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { deserializeRuntimeAdapter } from "#runtime/channels/registry.js";
+import { deserializeRuntimeAdapter } from "#runtime/channels/deserialize-adapter.js";
 import {
   type CompiledBundle,
   compiledBundleOf,

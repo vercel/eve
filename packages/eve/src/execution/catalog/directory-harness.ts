@@ -420,10 +420,14 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
       const state = offeringsFor(Object.values(lower), ctx.namespaces, availableSourcesFor(lower));
       generatedSearchDescriptions.add(state.nextSearchDescription);
       if (lower[searchToolName] !== undefined) {
-        lower[searchToolName] = {
+        const updatedSearch: HarnessTool = {
           ...lower[searchToolName],
           description: state.nextSearchDescription,
         };
+        if (sources.length > 0 || customSourceSearchTools.has(lower[searchToolName])) {
+          customSourceSearchTools.add(updatedSearch);
+        }
+        lower[searchToolName] = updatedSearch;
       }
       if (includeCallTool && lower[callToolName] !== undefined) {
         lower[callToolName] = {

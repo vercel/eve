@@ -352,8 +352,7 @@ export function interruptStartedCalls(
     (row) =>
       "callId" in row.owner &&
       row.taskId === undefined &&
-      (row.status === "running" ||
-      row.startedAt !== undefined || row.status === "settled") &&
+      (row.status === "running" || row.status === "settled") &&
       !work.has(row.callId),
   );
   const childRunning = ownedCalls.filter((row) => row.status === "running");
@@ -374,6 +373,7 @@ export function interruptStartedCalls(
       output: row.output,
       started:
         row.status === "running" ||
+        row.startedAt !== undefined ||
         row.clearedBy !== undefined ||
         row.outcome === "completed" ||
         row.outcome === "failed",

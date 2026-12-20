@@ -97,12 +97,45 @@ function toContentView(value: readonly Part[]): ToolModelOutput {
 const outcomeOf = (output: Out | ToolModelOutput): HarnessToolResultOutcome =>
   output.type === "execution-denied" ? "denied" : output.type.startsWith("error-") ? "error" : "ok";
 
-function capOversizedText(value: string, toolName: string): string | undefined {
+function mayExceedJsonByteLimit(value: unknown, limit: number): boolean {
+  let estimate = 0;
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === "string") {
+      estimate += current.length * 6 + 3;
+    } else if (current === null || typeof current !== "object") {
+      estimate += 26;
+    } else if (
+      "toJSON" in current &&
+      typeof (current as { toJSON?: unknown }).toJSON === "function"
+    ) {
+      return true;
+    } else if (Array.isArray(current)) {
+      estimate += 3;
+      for (let i = current.length - 1; i >= 0; i -= 1) stack.push(current[i]);
+    } else {
+      estimate += 3;
+      for (const [k, v] of Object.entries(current)) {
+        estimate += k.length * 6 + 5;
+        stack.push(v);
+      }
+    }
+    if (estimate > limit) return true;
+  }
+  return false;
+}
+
+function capOversizedText(
+  value: string,
+  toolName: string,
+  label: "tool error output" | "tool output",
+): string | undefined {
   if (value.length * 4 <= MAX_INLINE_HISTORY_RESULT_BYTES) return undefined;
   const bytes = utf8ByteLength(value);
   if (bytes <= MAX_INLINE_HISTORY_RESULT_BYTES) return undefined;
-  log.warn("tool error output exceeds inline history limit", { bytes, toolName });
-  const suffix = `\n[truncated: tool error output (${bytes} bytes) exceeded the inline history limit]`;
+  log.warn(`${label} exceeds inline history limit`, { bytes, toolName });
+  const suffix = `\n[truncated: ${label} (${bytes} bytes) exceeded the inline history limit]`;
   const maxBytes = MAX_INLINE_HISTORY_RESULT_BYTES - utf8ByteLength(suffix);
   let lo = 0;
   let hi = Math.min(value.length, Math.max(0, maxBytes));
@@ -122,17 +155,52 @@ function capOversizedText(value: string, toolName: string): string | undefined {
   return `${value.slice(0, lo)}${suffix}`;
 }
 
-function capInlineErrorOutput(output: Out, toolName: string): Out {
-  if (output.type === "error-text" || output.type === "error-json") {
-    const text = output.type === "error-text" ? output.value : (JSON.stringify(output.value) ?? "");
-    const capped = capOversizedText(text, toolName);
-    return capped === undefined ? output : { type: "error-text", value: capped };
+function capInlineOutput(output: Out, toolName: string): Out {
+  switch (output.type) {
+    case "error-text": {
+      const capped = capOversizedText(output.value, toolName, "tool error output");
+      return capped === undefined ? output : { type: "error-text", value: capped };
+    }
+    case "error-json": {
+      if (!mayExceedJsonByteLimit(output.value, MAX_INLINE_HISTORY_RESULT_BYTES)) return output;
+      const text = JSON.stringify(output.value) ?? "";
+      const capped = capOversizedText(text, toolName, "tool error output");
+      return capped === undefined ? output : { type: "error-text", value: capped };
+    }
+    case "text": {
+      const capped = capOversizedText(output.value, toolName, "tool output");
+      return capped === undefined ? output : { type: "text", value: capped };
+    }
+    case "json": {
+      if (!mayExceedJsonByteLimit(output.value, MAX_INLINE_HISTORY_RESULT_BYTES)) return output;
+      const text = JSON.stringify(output.value) ?? "";
+      const capped = capOversizedText(text, toolName, "tool output");
+      return capped === undefined ? output : { type: "text", value: capped };
+    }
+    case "execution-denied": {
+      if (output.reason === undefined) return output;
+      const capped = capOversizedText(output.reason, toolName, "tool error output");
+      return capped === undefined ? output : { reason: capped, type: "execution-denied" };
+    }
+    case "content": {
+      let changed = false;
+      const next = output.value.map((part): Part => {
+        if (part.type === "text" && typeof part.text === "string") {
+          const capped = capOversizedText(part.text, toolName, "tool output");
+          if (capped !== undefined) {
+            changed = true;
+            return { ...part, text: capped };
+          }
+        }
+        return part;
+      });
+      return changed ? { ...output, value: next } : output;
+    }
+    default: {
+      const _exhaustive: never = output;
+      return _exhaustive;
+    }
   }
-  if (output.type === "execution-denied" && output.reason !== undefined) {
-    const capped = capOversizedText(output.reason, toolName);
-    return capped === undefined ? output : { reason: capped, type: "execution-denied" };
-  }
-  return output;
 }
 
 export const projectModelOutput = (
@@ -245,7 +313,7 @@ export async function projectAndFinalizeToolOutput(
       }
     }
   }
-  current = capInlineErrorOutput(current, toolName);
+  current = capInlineOutput(current, toolName);
   if (current.type !== "content" || !current.value.some(inlineDataOf)) return current;
   const [stagedMsg] = await scope.attachments.stageToolResultMedia(
     [

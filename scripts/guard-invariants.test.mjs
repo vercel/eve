@@ -35,6 +35,7 @@ import {
   checkRule94,
   checkRule95,
   checkRule96WorkflowQuarantine,
+  checkRule97NoFunctionToStringCacheKey,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
   WORKFLOW_QUARANTINE_FILES,
@@ -1082,4 +1083,27 @@ test("rule 96 permits allowlisted quarantine files and dynamic-only imports in t
     violations,
   );
   assert.deepEqual(violations, []);
+});
+
+test("rule 97 bans prepare.toString() cache keys in sandbox and hosts", () => {
+  const violations = [];
+  checkRule97NoFunctionToStringCacheKey(
+    makeFile(
+      "packages/eve/src/hosts/runtime/inline-sandbox.ts",
+      `export const key = (p: { prepare?: () => void }) => p.prepare?.toString() ?? "";`,
+    ),
+    violations,
+  );
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].rule, 97);
+
+  const clean = [];
+  checkRule97NoFunctionToStringCacheKey(
+    makeFile(
+      "packages/eve/src/hosts/runtime/inline-sandbox.ts",
+      `export const key = (rev: string) => \`inline:\${rev}\`;`,
+    ),
+    clean,
+  );
+  assert.deepEqual(clean, []);
 });

@@ -29,6 +29,12 @@ import {
   EVE_STREAM_FORMAT_HEADER,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
+  parseFollowParam,
+  parseIncludeTailIndexParam,
+  parseStartIndexValue,
+  parseTurnMetadataValue,
+  SESSION_STREAM_HEARTBEAT_MS,
+  SESSION_STREAM_LEASE_MS,
 } from "#protocol/session-http.js";
 import type { ClientContextValue } from "#eve-channel/types.js";
 import {
@@ -52,8 +58,6 @@ import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";
 import { type ParsedCreateBody, validateMessageFreeCreate } from "#eve-channel/create-request.js";
 
-const SESSION_STREAM_HEARTBEAT_MS = 10_000;
-const SESSION_STREAM_LEASE_MS = 60_000;
 const SESSION_VERSION_CHECK_TIMEOUT_MS = 5_000;
 
 export function rejectUnknownFields(
@@ -101,21 +105,11 @@ export async function deriveOperationContinuationToken(input: {
 }
 
 function parseMetadataField(raw: unknown): JsonObject | undefined | Response {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    return Response.json(
-      { error: "Expected 'metadata' to be a plain JSON object.", ok: false },
-      { status: 400 },
-    );
+  const parsed = parseTurnMetadataValue(raw);
+  if (!parsed.ok) {
+    return Response.json({ error: parsed.error, ok: false }, { status: 400 });
   }
-  const serialized = JSON.stringify(raw);
-  if (serialized === undefined || new TextEncoder().encode(serialized).byteLength > 65_536) {
-    return Response.json(
-      { error: "'metadata' must be a JSON object of at most 65536 UTF-8 bytes.", ok: false },
-      { status: 400 },
-    );
-  }
-  return JSON.parse(serialized) as JsonObject;
+  return parsed.value;
 }
 
 export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBody | Response {
@@ -909,20 +903,18 @@ function parseClientContextField(value: unknown): ClientContextValue | Response 
 }
 
 export function parseIncludeTailIndex(request: Request): boolean {
-  const raw = new URL(request.url).searchParams.get("includeTailIndex");
-  return raw === "1" || raw === "true";
+  return parseIncludeTailIndexParam(new URL(request.url));
 }
 
 function parseFollow(request: Request): boolean {
-  const raw = new URL(request.url).searchParams.get("follow");
-  return raw !== "0" && raw !== "false";
+  return parseFollowParam(new URL(request.url));
 }
 
 export function parseStartIndex(request: Request): number | undefined | Response {
   const raw = new URL(request.url).searchParams.get("startIndex");
   if (raw === null) return undefined;
-  const parsed = Number(raw);
-  if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(parsed)) {
+  const parsed = parseStartIndexValue(raw);
+  if (parsed === null || parsed === undefined) {
     return Response.json(
       { error: "Expected startIndex to be an integer.", ok: false },
       { status: 400 },

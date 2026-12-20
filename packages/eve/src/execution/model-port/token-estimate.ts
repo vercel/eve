@@ -147,20 +147,34 @@ function isToolMessage(value: unknown): boolean {
   return message.role === "tool" && Array.isArray(message.content);
 }
 
+const DENSE_TEXT_CHUNK_CHARS = 65_536;
+
 function denseTextTokens(text: string): number {
   const spans =
     /[A-Za-z0-9+/_=-]{20,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
   let bonus = 0;
-  for (const [span] of text.matchAll(spans)) {
-    const bytes = utf8ByteLength(span);
-    let tokens: number;
-    if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
-    else if (span.length >= 20 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
-      tokens = span.length / 1.35;
-    } else if (/^[{}[\],":\\]/.test(span)) tokens = Math.ceil(span.length / 2);
-    else if (bytes !== span.length) tokens = bytes / 2.7;
-    else continue;
-    bonus += Math.max(0, tokens - bytes / 4);
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(text.length, offset + DENSE_TEXT_CHUNK_CHARS);
+    if (
+      end < text.length &&
+      text.charCodeAt(end - 1) >= 0xd800 &&
+      text.charCodeAt(end - 1) <= 0xdbff
+    ) {
+      end += 1;
+    }
+    const chunk = offset === 0 && end === text.length ? text : text.slice(offset, end);
+    for (const [span] of chunk.matchAll(spans)) {
+      const bytes = utf8ByteLength(span);
+      let tokens: number;
+      if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
+      else if (span.length >= 20 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
+        tokens = span.length / 1.35;
+      } else if (/^[{}[\],":\\]/.test(span)) tokens = Math.ceil(span.length / 2);
+      else if (bytes !== span.length) tokens = bytes / 2.7;
+      else continue;
+      bonus += Math.max(0, tokens - bytes / 4);
+    }
+    offset = end;
   }
   return bonus >= 32 ? bonus : 0;
 }
