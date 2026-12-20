@@ -11,7 +11,9 @@ export { defaultToolsHarness } from "#embed/default-tools.js";
 export {
   createCoreSession,
   memory,
+  type CoreSessionDeliverInput,
   type CoreSessionDeliverOptions,
+  type CoreSessionExternalUsageProvider,
   type CoreSessionHandle,
   type CoreSessionOptions,
   type CoreSessionReader,
@@ -20,6 +22,7 @@ export {
 export {
   createCoreSubagentDriver,
   subagentsHarness,
+  type ChildUsageAttribution,
   type CoreSubagentDriverOptions,
   type SubagentsHarnessOptions,
 } from "#embed/core-subagents.js";
@@ -30,7 +33,9 @@ export {
 } from "#hosts/fenced/durable-tools.js";
 export {
   createFencedActorRuntime,
+  type ActorDeliverOptions,
   type ActorDeliverResult,
+  type ActorInterruptOptions,
   type FencedActorConfig,
   type FencedActorRuntime,
 } from "#hosts/fenced/fenced-actor.js";
