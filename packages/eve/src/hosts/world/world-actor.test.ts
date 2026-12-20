@@ -187,10 +187,13 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const events: string[] = [];
     for await (const event of runtime.stream("s-ext-budget", { follow: false })) {
       events.push(
-        event.type === "delivery.settled" ? `${event.type}:${event.data.outcome}` : event.type,
+        event.type === "turn.settled" || event.type === "session.ended"
+          ? `${event.type}:${event.data.outcome}`
+          : event.type,
       );
     }
-    expect(events).toContain("delivery.settled:failed");
+    expect(events).toContain("turn.settled:failed");
+    expect(events).toContain("session.ended:failed");
   });
 
   it("blocks unkeyed WorldActor runtimes from streaming or queueing into keyed sessions", async () => {
@@ -377,10 +380,13 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const events: string[] = [];
     for await (const event of runtime.stream("s-bg-budget", { follow: false })) {
       events.push(
-        event.type === "delivery.settled" ? `${event.type}:${event.data.outcome}` : event.type,
+        event.type === "turn.settled" || event.type === "session.ended"
+          ? `${event.type}:${event.data.outcome}`
+          : event.type,
       );
     }
-    expect(events).toContain("delivery.settled:failed");
+    expect(events).toContain("turn.settled:failed");
+    expect(events).toContain("session.ended:failed");
   });
 
   it("fails closed in lines() when a differently keyed reader races run creation before first checkpoint", async () => {

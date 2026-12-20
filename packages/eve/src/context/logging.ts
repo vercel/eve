@@ -112,9 +112,27 @@ export function setLogRecordSubscriber(
   logRecordSubscriber = subscriber;
 }
 
+function isFormattedErrorObject(
+  value: unknown,
+): value is { readonly errorId: string; readonly message: string; readonly name?: string } {
+  return isObject(value) && typeof value.errorId === "string" && typeof value.message === "string";
+}
+
+function redactErrorObject(value: {
+  readonly errorId: string;
+  readonly name?: unknown;
+}): JsonObject {
+  return {
+    errorId: value.errorId,
+    message: "[redacted]",
+    ...(isNonEmptyString(value.name) && { name: value.name }),
+  };
+}
+
 function write(level: LogLevel, namespace: string, message: string, fields?: LogFields): void {
   if (LEVEL_SEVERITY[level] < resolveThreshold()) return;
-  const rendered = fields === undefined ? undefined : renderLogFields(fields);
+  const redactErrors = resolvedCoreHost().telemetry.redactsErrorContent?.() === true;
+  const rendered = fields === undefined ? undefined : renderLogFields(fields, { redactErrors });
   if (logRecordSubscriber !== undefined) {
     try {
       logRecordSubscriber({
@@ -132,11 +150,24 @@ function write(level: LogLevel, namespace: string, message: string, fields?: Log
   else sink(line, rendered);
 }
 
-export function renderLogFields(fields: LogFields): JsonObject {
+export function renderLogFields(
+  fields: LogFields,
+  options?: { readonly redactErrors?: boolean },
+): JsonObject {
+  const redactErrors = options?.redactErrors === true;
   const out: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(fields)) {
-    if (value !== undefined)
-      out[key] = value instanceof Error ? formatError(value) : (value as JsonValue);
+    if (value === undefined) continue;
+    if (value instanceof Error) {
+      const formatted = formatError(value);
+      out[key] = redactErrors
+        ? redactErrorObject({ errorId: String(formatted.errorId), name: formatted.name })
+        : formatted;
+    } else if (redactErrors && isFormattedErrorObject(value)) {
+      out[key] = redactErrorObject(value);
+    } else {
+      out[key] = value as JsonValue;
+    }
   }
   return out;
 }

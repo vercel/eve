@@ -214,11 +214,25 @@ export function extractMaxOutputTokensRejection(
 export class EmptyModelResponseError extends Error {
   readonly finishReason?: string;
   readonly reasoningTail?: string;
-  constructor(options?: { cause?: unknown; finishReason?: string; reasoningTail?: string }) {
-    super("The model did not return a response. Please try again.", options);
+  readonly truncatedToolNames?: readonly string[];
+  constructor(options?: {
+    cause?: unknown;
+    finishReason?: string;
+    reasoningTail?: string;
+    truncatedToolNames?: readonly string[];
+  }) {
+    const truncated = options?.truncatedToolNames?.length
+      ? ` while streaming ${options.truncatedToolNames.join(", ")}`
+      : "";
+    const message =
+      options?.finishReason === "length"
+        ? `The model hit the output length limit${truncated} before producing a complete response. Please try again with a smaller or split request.`
+        : "The model did not return a response. Please try again.";
+    super(message, options);
     this.name = "EmptyModelResponseError";
     this.finishReason = options?.finishReason;
     this.reasoningTail = options?.reasoningTail;
+    this.truncatedToolNames = options?.truncatedToolNames;
   }
 }
 

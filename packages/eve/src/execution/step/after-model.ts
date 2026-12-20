@@ -88,16 +88,23 @@ export async function handleStepResult(
     input.catalog,
   );
 
-  store.setSession({
-    ...store.session(),
-    compaction: withPromptMeasurement(store.session().compaction, {
-      promptMessages,
-      inputTokens: result.usage?.inputTokens,
-      modelId: input.modelId,
-      promptMessageCount: input.durableModelPromptMessageCount,
-      requestEnvelopeTokens: input.requestEnvelopeTokens,
-    }),
-  });
+  const hasProviderWebSearch =
+    (result.toolCalls ?? []).some(
+      (call) => call.providerExecuted === true && call.toolName === "web_search",
+    ) || [...providerExecutedOutcomes.values()].includes("web_search");
+
+  if (!hasProviderWebSearch) {
+    store.setSession({
+      ...store.session(),
+      compaction: withPromptMeasurement(store.session().compaction, {
+        promptMessages,
+        inputTokens: result.usage?.inputTokens,
+        modelId: input.modelId,
+        promptMessageCount: input.durableModelPromptMessageCount,
+        requestEnvelopeTokens: input.requestEnvelopeTokens,
+      }),
+    });
+  }
 
   const {
     approvalRequests = [],

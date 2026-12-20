@@ -68,6 +68,52 @@ describe("span error content policy", () => {
     }
   });
 
+  it("redacts console and subscriber error text and detail when output recording is disabled", () => {
+    vi.spyOn(context, "active").mockReturnValue(withErrorContent(ROOT_CONTEXT, false));
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const cause = Object.assign(new Error("SENSITIVE_CAUSE"), {
+      responseBody: "SENSITIVE_BODY",
+    });
+    const error = new TypeError("SENSITIVE_EXAMPLE_TEXT", { cause });
+
+    const errorId = logError(createLogger("test"), "tool execution failed", error, {
+      toolName: "secret_tool",
+    });
+    createLogger("test").error("raw error failed", { error });
+
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(2);
+    for (const [, payload] of consoleErrorSpy.mock.calls) {
+      const rendered = JSON.stringify(payload);
+      expect(rendered).not.toContain("SENSITIVE_EXAMPLE_TEXT");
+      expect(rendered).not.toContain("SENSITIVE_CAUSE");
+      expect(rendered).not.toContain("SENSITIVE_BODY");
+      expect(payload).toMatchObject({
+        error: {
+          errorId: expect.any(String),
+          message: "[redacted]",
+          name: "TypeError",
+        },
+      });
+      expect((payload as { error: Record<string, unknown> }).error.detail).toBeUndefined();
+    }
+    expect(
+      (consoleErrorSpy.mock.calls[0]?.[1] as { error: { errorId: string } }).error.errorId,
+    ).toBe(errorId);
+
+    const records: LogRecord[] = [];
+    setLogRecordSubscriber((record) => records.push(record));
+    try {
+      logError(createLogger("test"), "subscriber failed", error);
+      expect(records).toHaveLength(1);
+      expect(JSON.stringify(records[0])).not.toContain("SENSITIVE_EXAMPLE_TEXT");
+      expect(records[0]?.fields).toMatchObject({
+        error: { message: "[redacted]", name: "TypeError" },
+      });
+    } finally {
+      setLogRecordSubscriber(undefined);
+    }
+  });
+
   it.each([undefined, false])("does not mark a log-only event as a failure (%s)", (allowed) => {
     const span = mockSpan();
     vi.spyOn(trace, "getActiveSpan").mockReturnValue(span);
