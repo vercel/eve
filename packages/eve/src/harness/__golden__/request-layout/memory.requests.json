@@ -64,12 +64,7 @@
           {
             "text": "Summary of our conversation so far:\n\nAlice asked about QA; it passed.",
             "type": "text"
-          }
-        ],
-        "role": "user"
-      },
-      {
-        "content": [
+          },
           {
             "text": "<recalled_memory slot=\"team\">\nAlice prefers short answers.\n</recalled_memory>",
             "type": "text"
