@@ -413,8 +413,8 @@ export async function resolveAcceptedDeploymentId(
   if (config.kind === "development") {
     return undefined;
   }
-  const { getWorld } = await import("#hosts/workflow/world.js");
-  return validateDeploymentId(await (await getWorld()).getDeploymentId());
+  const { workflowRuns } = await import("#hosts/runtime/workflow-host.js");
+  return validateDeploymentId(await workflowRuns.getWorldDeploymentId());
 }
 
 function validateDeploymentId(deploymentId: string): string {

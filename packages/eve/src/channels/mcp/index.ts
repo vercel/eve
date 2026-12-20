@@ -17,7 +17,7 @@ import type {
   AgentInvocation,
   AgentInvocationMutationResult,
 } from "#execution/invocation/agent-invocation.js";
-import { WorkflowAgentInvocationExecution } from "#hosts/workflow/invocation/workflow-execution.js";
+import { workflowRuns, type AgentInvocationExecution } from "#hosts/runtime/workflow-host.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   createPublishedTools,
@@ -311,7 +311,7 @@ async function handleMcpRequest(
   }
   const description =
     typeof agentInfo.agent.description === "string" ? agentInfo.agent.description : undefined;
-  const execution = new WorkflowAgentInvocationExecution({
+  const execution = await workflowRuns.createAgentInvocationExecution({
     createSession,
     from: args.from,
     request,
@@ -369,7 +369,7 @@ const MCP_SERVER_INSTRUCTIONS = [
 ].join(" ");
 
 function createInvocationTools(
-  execution: WorkflowAgentInvocationExecution,
+  execution: AgentInvocationExecution,
   agentDescription: string | undefined,
   publicAccess: boolean,
 ): readonly McpServerTool[] {
