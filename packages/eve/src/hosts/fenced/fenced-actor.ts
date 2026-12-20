@@ -7,6 +7,7 @@ import {
   type ContinuationDriver,
 } from "#execution/core/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
+import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
@@ -95,6 +96,7 @@ const log = /*#__PURE__*/ createLogger("execution.fenced-actor");
 export interface FencedActorConfig {
   readonly storage: SessionStorage;
   readonly harness: HarnessStack;
+  readonly hitl?: HitlExecutionHandlers;
   readonly actorName?: string;
   readonly agentIdentity?: AgentIdentity;
   readonly cacheScope?: string;

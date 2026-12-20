@@ -33,7 +33,8 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
-import { enforceBudget, humanInputContext } from "#execution/hitl/intake.js";
+import { enforceBudget } from "#execution/core/budget.js";
+import { resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
   modelIdentity,
@@ -191,7 +192,9 @@ export async function runModelStep(
     if (unreadable !== undefined) log.warn(unreadable, { sessionId: store.session().sessionId });
   };
   const stack = runtime.config.harness;
-  const { approvalMemory } = humanInputContext(store);
+  const approvalMemory = resolveHitlHandlers(runtime.config)?.humanInputContext(
+    store,
+  ).approvalMemory;
   const recordUsage = modelUsageRecorder(
     {
       position: () => store.position(),

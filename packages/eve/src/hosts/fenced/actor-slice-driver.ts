@@ -66,6 +66,7 @@ export function createActorSliceDriver(
           }),
           externalUsage: config.externalUsage,
           harness: config.harness,
+          ...(config.hitl !== undefined && { hitl: config.hitl }),
           hostPorts: config.hostPorts,
           input: fromPendingDelivery(drive.taken),
           maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,

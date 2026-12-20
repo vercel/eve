@@ -1,5 +1,5 @@
 import type { CredentialedModel, ModelCredentialsPort } from "#context/core-host.js";
-import { stopForSignIn } from "#execution/hitl/intake.js";
+import { HitlHandlersRequiredError, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import {
   failModelSelection,
   failTurn,
@@ -73,5 +73,9 @@ export async function handleModelCredentialError(
     return await fail(cause);
   }
   await beforePark?.();
-  return await stopForSignIn(runtime, store, signIn);
+  const hitl = resolveHitlHandlers(runtime.config);
+  if (hitl === undefined) {
+    throw new HitlHandlersRequiredError("model authorization sign-in");
+  }
+  return await hitl.stopForSignIn(runtime, store, signIn);
 }

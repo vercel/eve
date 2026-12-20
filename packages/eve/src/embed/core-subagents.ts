@@ -37,6 +37,7 @@ import {
   standingAnswer,
   withdrawAsks,
 } from "#hosts/fenced/asks.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import {
   createFencedActorRuntime,
   type ActorDeliverResult,
@@ -653,6 +654,7 @@ export function createCoreActorRuntime(
     ...core,
     continuations,
     externalUsage: subagents !== undefined ? (sid) => unchargedTaskUsage(storage, sid) : undefined,
+    hitl: core.harness.hitl ?? defaultHitlHandlers,
     hostPorts,
     resolveModel: composeModelResolver(core.resolveModel, resolveModel),
     rootSessionIdOf,
@@ -805,6 +807,8 @@ export function createSubagentDriver(
         return runnable;
       });
     },
+
+    hitl: defaultHitlHandlers,
 
     kind: CORE_SUBAGENT_CONTINUATION_KIND,
 
