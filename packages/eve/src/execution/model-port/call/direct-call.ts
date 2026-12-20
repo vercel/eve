@@ -28,6 +28,7 @@ import {
   EMPTY_TOOL_DIRECTORY,
   type HarnessRequest,
   type HarnessTool,
+  type HarnessToolChoice,
   type InstructionBlock,
 } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
@@ -59,6 +60,8 @@ import {
 } from "./usage.js";
 
 export interface DirectModelRequest {
+  readonly chunkTimeoutMs?: number;
+  readonly firstChunkTimeoutMs?: number;
   readonly instructions?: readonly InstructionBlock[];
   readonly maxOutputTokens?: number | null;
   readonly messages: readonly ModelMessage[];
@@ -66,6 +69,7 @@ export interface DirectModelRequest {
   readonly providerOptions?: Readonly<Record<string, JsonObject>>;
   readonly publicTools?: Readonly<Record<string, HarnessTool>>;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly toolChoice?: HarnessToolChoice;
   readonly tools?: ToolSet;
 }
 
@@ -261,7 +265,12 @@ export async function createDirectModelCaller(
           turnId: input.telemetryTurnId,
         });
         const stream = streamModelAttempt(
-          definedFields({ reasoning }),
+          definedFields({
+            chunkTimeoutMs: shaped.chunkTimeoutMs,
+            firstChunkTimeoutMs: shaped.firstChunkTimeoutMs,
+            reasoning,
+            toolChoice: shaped.toolChoice,
+          }),
           definedFields({
             abortSignal: config.abortSignal,
             headers: mergeRequestHeaders(headers, shaped.headers),
@@ -323,11 +332,14 @@ export async function createDirectModelCaller(
         model: snapshotOf(baseTarget),
         purpose: "compaction",
         request: definedFields<HarnessRequest>({
+          chunkTimeoutMs: prompt.chunkTimeoutMs,
+          firstChunkTimeoutMs: prompt.firstChunkTimeoutMs,
           instructions: initialInstructions,
           maxOutputTokens: initialMaxOutputTokens,
           messages: initialMessages,
           providerOptions,
           reasoning: initialReasoning,
+          toolChoice: prompt.toolChoice,
           tools: initialTools,
         }),
         sessionId: session.sessionId,

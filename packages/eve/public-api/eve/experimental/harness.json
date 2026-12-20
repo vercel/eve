@@ -37,6 +37,7 @@
   "HarnessTaskEntry",
   "HarnessTasksSnapshot",
   "HarnessTool",
+  "HarnessToolChoice",
   "HarnessToolResultContext",
   "HarnessToolResultOutcome",
   "HarnessToolsContext",

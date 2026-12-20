@@ -41,6 +41,7 @@ export interface HarnessToolDefinition {
   readonly rootOnly?: boolean;
   readonly skillLoad?: (input: unknown) => SkillLoadProvenance | undefined;
   readonly source?: string;
+  readonly textBefore?: "reply";
   readonly toModelOutput?: (output: unknown, ctx: ToolModelOutputContext) => unknown;
   readonly version?: string;
   readonly workflowId?: string;

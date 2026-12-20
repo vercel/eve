@@ -161,3 +161,49 @@ it("waits for eager onToolCall publications to finish writing before resolving",
   holdStream.resolve();
   await emission;
 });
+
+it("classifies text streamed before a tool with textBefore: 'reply' as phase 'reply'", async () => {
+  const events: SessionEvent[] = [];
+  async function* stream(): AsyncGenerator<TextStreamPart<ToolSet>> {
+    yield { id: "t1", text: "Here is your answer.", type: "text-delta" };
+    yield { input: {}, toolCallId: "call-reply", toolName: "hand_off", type: "tool-call" };
+    yield { id: "t2", text: "Checking details...", type: "text-delta" };
+    yield { input: {}, toolCallId: "call-normal", toolName: "lookup", type: "tool-call" };
+  }
+
+  await emitStreamContent(
+    eachEvent(async (event) => {
+      events.push(event);
+    }),
+    { runId: "run_0", sequence: 0, sessionStarted: true, stepIndex: 0, turnId: "turn_0" },
+    stream(),
+    {
+      excludedActionToolNames: new Set(),
+      sessionCall: () => undefined,
+      tools: new Map([
+        [
+          "hand_off",
+          {
+            description: "Hand off.",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "hand_off",
+            textBefore: "reply",
+          },
+        ],
+        [
+          "lookup",
+          {
+            description: "Lookup.",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "lookup",
+          },
+        ],
+      ]),
+    },
+  );
+
+  const completed = events.filter((event) => event.type === "content.completed");
+  expect(completed).toHaveLength(2);
+  expect(completed[0]?.data).toMatchObject({ phase: "reply", value: "Here is your answer." });
+  expect(completed[1]?.data).toMatchObject({ phase: "narration", value: "Checking details..." });
+});

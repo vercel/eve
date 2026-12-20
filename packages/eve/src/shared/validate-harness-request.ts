@@ -162,6 +162,25 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
       mustBe(label, "promptCache.ttl", '"5m" or "1h"');
     }
   }
+  const tc = value.toolChoice;
+  if (tc !== undefined) {
+    if (typeof tc === "string") {
+      if (tc !== "auto" && tc !== "none" && tc !== "required") {
+        mustBe(label, "toolChoice", '"auto", "none", "required", or { tool: string }');
+      }
+    } else if (!isObject(tc) || typeof tc.tool !== "string" || tc.tool.length === 0) {
+      mustBe(label, "toolChoice", '"auto", "none", "required", or { tool: string }');
+    }
+  }
+  for (const field of ["firstChunkTimeoutMs", "chunkTimeoutMs"] as const) {
+    const timeout = value[field];
+    if (
+      timeout !== undefined &&
+      (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0)
+    ) {
+      mustBe(label, field, "a positive finite number");
+    }
+  }
   const validated: unknown =
     Array.isArray(value.instructions) &&
     value.instructions.length === instructions.length &&

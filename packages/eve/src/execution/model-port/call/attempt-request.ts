@@ -83,6 +83,9 @@ export async function shapeAttemptRequest(
   let providerOptions = prepared.providerOptions;
   let reasoning = override.reasoning;
   let maxOutputTokens = override.maxOutputTokens;
+  let toolChoice = override.toolChoice;
+  let firstChunkTimeoutMs = override.firstChunkTimeoutMs;
+  let chunkTimeoutMs = override.chunkTimeoutMs;
   let pendingRequest: RequestMessages | undefined;
   let requestShaped = false;
   let shapedRequest: HarnessRequest | undefined;
@@ -101,12 +104,15 @@ export async function shapeAttemptRequest(
       }
     }
     const baseRequest = definedFields<HarnessRequest>({
+      chunkTimeoutMs: override.chunkTimeoutMs,
+      firstChunkTimeoutMs: override.firstChunkTimeoutMs,
       instructions: override.instructions,
       maxOutputTokens: override.maxOutputTokens,
       messages: override.messages,
       promptCache: override.promptCache,
       providerOptions,
       reasoning: override.reasoning,
+      toolChoice: override.toolChoice,
       tools: bottomTools,
     });
     const [shaped, renderer] = await runShapedRequest(
@@ -143,6 +149,9 @@ export async function shapeAttemptRequest(
       reasoning = shaped.reasoning;
       maxOutputTokens = shaped.maxOutputTokens;
       requestHeaders = shaped.headers;
+      toolChoice = shaped.toolChoice;
+      firstChunkTimeoutMs = shaped.firstChunkTimeoutMs;
+      chunkTimeoutMs = shaped.chunkTimeoutMs;
     }
   }
   messages ??= await materializeAttempt(
@@ -291,5 +300,8 @@ export async function shapeAttemptRequest(
     disablePromptCaching,
     requestHeaders,
     toolMessages,
+    toolChoice,
+    firstChunkTimeoutMs,
+    chunkTimeoutMs,
   ] as const;
 }

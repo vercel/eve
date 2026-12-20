@@ -432,6 +432,7 @@ function liveTool(
       entry.outputSchema === undefined
         ? undefined
         : toOutputSchema(entry.outputSchema as ToolSchemaSource),
+    ...(entry.textBefore !== undefined && { textBefore: entry.textBefore }),
     toModelOutput: entry.toModelOutput as HarnessToolDefinition["toModelOutput"],
   };
   const workflowProgram = readWorkflowProgramOptions(entry);

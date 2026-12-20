@@ -75,6 +75,7 @@ export {
   type HarnessTaskEntry,
   type HarnessTasksSnapshot,
   type HarnessTool,
+  type HarnessToolChoice,
   type HarnessToolResultContext,
   type HarnessToolResultOutcome,
   type HarnessToolsContext,

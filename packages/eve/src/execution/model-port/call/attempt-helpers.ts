@@ -46,6 +46,7 @@ import type {
   HarnessPromptCacheIntent,
   HarnessRequest,
   HarnessTool,
+  HarnessToolChoice,
   InstructionBlock,
   RenderAttachment,
   ToolDirectory,
@@ -106,15 +107,30 @@ export function stripWebSearchInclude(
   return { ...providerOptions, openai: next };
 }
 
+export function toAiSdkToolChoice(
+  toolChoice: HarnessToolChoice | undefined,
+): Parameters<typeof streamText<ToolSet>>[0]["toolChoice"] {
+  if (toolChoice === undefined || typeof toolChoice === "string") return toolChoice;
+  return { toolName: toolChoice.tool, type: "tool" };
+}
+
 export function streamModelAttempt(
-  override: Pick<CallAttemptRequest, "reasoning">,
+  override: Pick<
+    CallAttemptRequest,
+    "chunkTimeoutMs" | "firstChunkTimeoutMs" | "reasoning" | "toolChoice"
+  >,
   options: Parameters<typeof streamText<ToolSet>>[0],
 ): ReturnType<typeof streamText<ToolSet>> {
+  const toolChoice = toAiSdkToolChoice(override.toolChoice);
   return streamText({
     ...options,
+    ...(toolChoice !== undefined && { toolChoice }),
     maxRetries: 0,
     reasoning: override.reasoning ?? options.reasoning,
-    timeout: { chunkMs: MODEL_OUTPUT_TIMEOUT_MS, firstChunkMs: MODEL_OUTPUT_TIMEOUT_MS },
+    timeout: {
+      chunkMs: override.chunkTimeoutMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+      firstChunkMs: override.firstChunkTimeoutMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+    },
   });
 }
 

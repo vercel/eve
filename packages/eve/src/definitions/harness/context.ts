@@ -472,6 +472,9 @@ export function coreToolDefinition(
   const reg = registrationOf(def);
   const workflowProgram =
     programOf(reg) ??
+    (Reflect.get(def, Symbol.for("eve.workflow-program-options")) as
+      | HarnessToolDefinition["workflowProgram"]
+      | undefined) ??
     (def as { readonly workflowProgram?: HarnessToolDefinition["workflowProgram"] })
       .workflowProgram;
   const execute = workflowProgram?.tools === true ? undefined : def.execute;
@@ -497,6 +500,7 @@ export function coreToolDefinition(
     "label",
     "promotesToTask",
     "skillLoad",
+    "textBefore",
     "toModelOutput",
   ] as const) {
     const v = (def as Record<string, unknown>)[k];

@@ -163,6 +163,7 @@ function createRegisteredHarnessToolDefinition(input: {
     approval: def.approval,
     outputSchema: def.outputSchema,
     rootOnly: input.rootOnly,
+    ...(def.textBefore !== undefined && { textBefore: def.textBefore }),
     toModelOutput: def.toModelOutput,
     ...programFields(def.workflowProgram),
   };

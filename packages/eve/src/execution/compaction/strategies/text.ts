@@ -3,7 +3,11 @@ import type { ModelMessage } from "ai";
 import { createLogger } from "#context/logging.js";
 import { ContentFilteredModelResponseError } from "#execution/model-port/call/errors.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
-import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
+import type {
+  AgentReasoningDefinition,
+  PublicAgentStaticModelDefinition,
+} from "#shared/agent-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
@@ -53,6 +57,14 @@ export interface TextCompactionOptions {
   readonly instructions?: string;
   readonly threshold?: number;
   readonly placement?: CheckpointPlacement;
+  /** Provider-specific options forwarded to the compaction summary model call. */
+  readonly providerOptions?: Readonly<Record<string, JsonObject>>;
+  /** Reasoning configuration forwarded to the compaction summary model call. */
+  readonly reasoning?: AgentReasoningDefinition;
+  /** Maximum output tokens for the compaction summary model call. */
+  readonly maxOutputTokens?: number | null;
+  /** Optional validator invoked on the generated summary text; return `false` or throw to reject it. */
+  readonly validateSummary?: (text: string) => boolean | void | Promise<boolean | void>;
 }
 
 export function textCompactionStrategy(
@@ -105,10 +117,23 @@ export function textCompactionStrategy(
               ? prompt.system
               : `${prompt.system}\n\n${options.instructions}`,
           messages: fromAiSdkMessages(prompt.messages),
+          ...(options.maxOutputTokens !== undefined && {
+            maxOutputTokens: options.maxOutputTokens,
+          }),
           ...(options.model !== undefined && { model: options.model }),
+          ...(options.providerOptions !== undefined && {
+            providerOptions: options.providerOptions,
+          }),
+          ...(options.reasoning !== undefined && { reasoning: options.reasoning }),
         });
         if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
+        if (options.validateSummary !== undefined) {
+          const valid = await options.validateSummary(text);
+          if (valid === false) {
+            throw new Error("The compaction summary was rejected by validateSummary.");
+          }
+        }
         return text;
       },
       forced,

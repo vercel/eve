@@ -734,21 +734,13 @@ export function createFetchHandler(
 
   const canReadSessionHistory = async (
     request: Request,
-    url: URL,
     caller: AuthorizedCaller | undefined,
     targetSessionId: string,
   ): Promise<boolean> => {
     if (options.public === true || caller === undefined) {
       return true;
     }
-    const streamUrl = new URL(url);
-    const prefix = routePrefixOf(url, options.basePath);
-    streamUrl.pathname = `${prefix}${EVE_ROUTE_PREFIX}/session/${encodeURIComponent(targetSessionId)}/stream`;
-    const readRequest = new Request(streamUrl, {
-      headers: request.headers,
-      method: "GET",
-    });
-    return (await authorizeRequest(readRequest, targetSessionId)).ok;
+    return (await authorizeSessionAccess(request, caller, targetSessionId)) === undefined;
   };
 
   const postTurnResponse = async (
@@ -762,7 +754,7 @@ export function createFetchHandler(
     const wantsStream =
       acceptsNdjsonStream(request) &&
       blobs.length === 0 &&
-      (await canReadSessionHistory(request, url, caller, responseSessionId));
+      (await canReadSessionHistory(request, caller, responseSessionId));
     const hasExplicitStartIndex =
       request.headers.has(EVE_STREAM_START_INDEX_HEADER) || url.searchParams.has("startIndex");
     const streamStartIndex =

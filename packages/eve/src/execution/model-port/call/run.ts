@@ -674,6 +674,9 @@ export async function runModelStep(
       disablePromptCaching,
       requestHeaders,
       toolMessages,
+      effectiveToolChoice,
+      effectiveFirstChunkTimeoutMs,
+      effectiveChunkTimeoutMs,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -731,7 +734,12 @@ export async function runModelStep(
       () => modelCallId,
       () =>
         streamModelAttempt(
-          { reasoning: effectiveReasoning },
+          definedFields({
+            chunkTimeoutMs: effectiveChunkTimeoutMs,
+            firstChunkTimeoutMs: effectiveFirstChunkTimeoutMs,
+            reasoning: effectiveReasoning,
+            toolChoice: effectiveToolChoice,
+          }),
           definedFields<Parameters<typeof streamModelAttempt>[1]>({
             abortSignal: generation.signal,
             headers: mergeRequestHeaders(headers, requestHeaders),

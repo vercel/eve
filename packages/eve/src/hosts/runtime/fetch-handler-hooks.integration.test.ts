@@ -159,4 +159,45 @@ describe("createFetchHandler hooks and metadata passthrough", () => {
       await runtime.close();
     }
   });
+
+  it("preserves original Request identity in canAccessSession during inline NDJSON POST streaming", async () => {
+    const authByRequest = new WeakMap<Request, { readonly id: string }>();
+    const seenRequests: Request[] = [];
+    const runtime = createAgent(
+      {
+        instructions: "Test agent.",
+        model: createScriptedModel(["Inline reply."]).model as never,
+      },
+      { storage: memory() },
+    );
+    const handler = createFetchHandler(runtime, {
+      authorize: (req) => authByRequest.get(req) ?? null,
+      canAccessSession: (_sessionId, _caller, req) => {
+        seenRequests.push(req);
+        return authByRequest.has(req);
+      },
+    });
+    try {
+      const req = new Request("http://localhost/eve/v1/session?startIndex=0", {
+        body: JSON.stringify({ message: "hello" }),
+        headers: {
+          accept: "application/x-ndjson, application/json",
+          "content-type": "application/json",
+        },
+        method: "POST",
+      });
+      authByRequest.set(req, { id: "alice" });
+
+      const res = await handler(req);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toContain("application/x-ndjson");
+      expect(seenRequests.length).toBeGreaterThan(0);
+      for (const seen of seenRequests) {
+        expect(seen).toBe(req);
+      }
+      await res.text();
+    } finally {
+      await runtime.close();
+    }
+  });
 });
