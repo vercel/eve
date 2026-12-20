@@ -287,7 +287,11 @@ export async function prepareAndMaterializeShapedAttempt(
   return [
     compiled.profile,
     compiled.disableProviderCaching,
-    modelInstructions({ instructions, profile: compiled.profile }),
+    modelInstructions({
+      disableCache: compiled.disableProviderCaching,
+      instructions,
+      profile: compiled.profile,
+    }),
     await materializeAttempt(
       native.messages,
       compiled.profile,

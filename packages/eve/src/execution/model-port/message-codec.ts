@@ -40,12 +40,79 @@ type RawMessageEnvelope = ModelMessage & {
   readonly summary?: true;
 };
 
+type UserModelMessageWire = Extract<ModelMessage, { readonly role: "user" }> & {
+  readonly kind?: HistoryMessageKind;
+  readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly summary?: true;
+};
+
 export function fromAiSdkMessages(messages: readonly ModelMessage[]): EveModelMessage[] {
   return messages.map(fromAiSdkMessage);
 }
 
-export function toAiSdkMessages(messages: readonly EveModelMessage[]): ModelMessage[] {
-  return messages.map(toAiSdkMessage);
+export function toAiSdkMessages(
+  messages: readonly EveModelMessage[],
+  options?: { readonly foldCompactionSummary?: boolean },
+): ModelMessage[] {
+  const encoded = messages.map(toAiSdkMessage);
+  return options?.foldCompactionSummary === true ? foldCompactionSummaryMessages(encoded) : encoded;
+}
+
+function userContentParts(
+  content: UserModelMessageWire["content"],
+): Exclude<UserModelMessageWire["content"], string> {
+  if (typeof content !== "string") return [...content];
+  return content.length > 0 ? [{ text: content, type: "text" }] : [];
+}
+
+function mergeRecord<T extends Readonly<Record<string, unknown>>>(
+  first: T | undefined,
+  second: T | undefined,
+): T | undefined {
+  if (first === undefined) return second ? ({ ...second } as T) : undefined;
+  if (second === undefined) return { ...first } as T;
+  return { ...first, ...second } as T;
+}
+
+export function foldCompactionSummaryMessages(messages: readonly ModelMessage[]): ModelMessage[] {
+  const out: ModelMessage[] = [];
+  for (let index = 0; index < messages.length;) {
+    const current = messages[index]!;
+    if (current.role !== "user" || (current as RawMessageEnvelope).kind !== "context.compaction") {
+      out.push(current);
+      index += 1;
+      continue;
+    }
+    let folded = current as UserModelMessageWire;
+    let nextIndex = index + 1;
+    while (nextIndex < messages.length && messages[nextIndex]!.role === "user") {
+      const next = messages[nextIndex]! as UserModelMessageWire;
+      const parts = [...userContentParts(folded.content), ...userContentParts(next.content)];
+      const metadata = mergeRecord(folded.metadata, next.metadata);
+      const providerOptions = mergeRecord(folded.providerOptions, next.providerOptions);
+      const {
+        kind: _kind,
+        metadata: _meta,
+        providerOptions: _opts,
+        summary: _summary,
+        ...rest
+      } = next;
+      folded = {
+        ...rest,
+        content: parts.length > 0 ? parts : next.content,
+        ...(next.kind !== undefined && { kind: next.kind }),
+        ...(metadata !== undefined && { metadata }),
+        ...(providerOptions !== undefined && { providerOptions }),
+        ...(next.summary === true && { summary: true as const }),
+        role: "user",
+      };
+      nextIndex += 1;
+      if (next.kind !== "context.compaction") break;
+    }
+    out.push(folded);
+    index = nextIndex;
+  }
+  return out;
 }
 
 function copySafeRecord(
