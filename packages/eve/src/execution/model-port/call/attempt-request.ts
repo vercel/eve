@@ -30,6 +30,7 @@ import type { StepCatalog } from "#shared/step-catalog.js";
 import { toModelSchema } from "#tools/schema.js";
 
 import {
+  captureAttachmentRenderer,
   materializeAttempt,
   prepareAndMaterializeShapedAttempt,
   prepareNativeRequest,
@@ -100,6 +101,7 @@ export async function shapeAttemptRequest(
   let pendingRequest: RequestMessages | undefined;
   let requestShaped = false;
   let shapedRequest: HarnessRequest | undefined;
+  const renderer = captureAttachmentRenderer();
   const pendingAnnouncements: HarnessAnnouncementInput[] = [];
 
   if (shapeRequest) {
@@ -138,6 +140,7 @@ export async function shapeAttemptRequest(
         announce: (announcement) => {
           pendingAnnouncements.push(announcement);
         },
+        attachments: renderer.attachments,
         attempt: attempt + 1,
         model: activeSnapshot,
         purpose: "turn",
@@ -149,15 +152,20 @@ export async function shapeAttemptRequest(
     shapedRequest = shaped;
     if (shaped !== baseRequest || shaped.promptCache !== undefined) {
       requestShaped = true;
-      const preparedShaped = await prepareAndMaterializeShapedAttempt(runtime, active, {
-        instructions: shaped.instructions,
-        messages:
-          shaped.messages === initialMessages
-            ? request.nonSystemMessages
-            : toAiSdkMessages(shaped.messages),
-        promptCache: shaped.promptCache,
-        providerOptions: shaped.providerOptions,
-      });
+      const preparedShaped = await prepareAndMaterializeShapedAttempt(
+        runtime,
+        active,
+        {
+          instructions: shaped.instructions,
+          messages:
+            shaped.messages === initialMessages
+              ? request.nonSystemMessages
+              : toAiSdkMessages(shaped.messages),
+          promptCache: shaped.promptCache,
+          providerOptions: shaped.providerOptions,
+        },
+        renderer.get(),
+      );
       effectiveProfile = preparedShaped.profile;
       disablePromptCaching = preparedShaped.disablePromptCaching;
       instructions = preparedShaped.instructions;
@@ -173,6 +181,7 @@ export async function shapeAttemptRequest(
     effectiveProfile,
     runtime.ctx,
     runtime.hostPorts.host.attachments,
+    renderer.get(),
   );
 
   const removed = new Set(

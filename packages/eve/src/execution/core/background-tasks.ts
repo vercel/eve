@@ -31,6 +31,7 @@ import {
   resolveToolCallInputObject,
   type CoordinationToolCall,
 } from "#execution/tool-port/coordination.js";
+import { isAuthorizationPendingModelOutput } from "#harness/authorization.js";
 import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
@@ -40,7 +41,12 @@ import {
 } from "#execution/core/workflow-tool-runs.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import { storedProjection, type RuntimeWait } from "#harness/session-machine/view.js";
-import type { BackgroundTasksPort, HarnessSession, HarnessToolLookup } from "#harness/types.js";
+import type {
+  BackgroundTaskOutputProjector,
+  BackgroundTasksPort,
+  HarnessSession,
+  HarnessToolLookup,
+} from "#harness/types.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
@@ -52,7 +58,11 @@ import type {
 } from "#shared/runtime-action-types.js";
 import { sha256Hex } from "#shared/sha256.js";
 import { snapshotValue } from "#shared/value-delta.js";
-import type { ToolModelOutputContext } from "#tools/model-output.js";
+import {
+  defaultToolModelOutput,
+  type ToolModelOutput,
+  type ToolModelOutputContext,
+} from "#tools/model-output.js";
 import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 export {
@@ -143,6 +153,7 @@ export async function appendTaskContext(input: {
   readonly messages: readonly HarnessModelMessage[];
   readonly observeOutput?: TaskOutputObserver;
   readonly outputContext: ToolModelOutputContextFactory;
+  readonly projectOutput?: BackgroundTaskOutputProjector;
   readonly session: HarnessSession;
   readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
 }): Promise<{
@@ -173,6 +184,7 @@ export async function appendTaskContext(input: {
               def,
               input.outputContext,
               input.observeOutput,
+              input.projectOutput,
             ),
             status: "completed",
             taskId: record.id,
@@ -466,20 +478,44 @@ async function projectOutput(
   definition: HarnessToolDefinition | undefined,
   outputContext: ToolModelOutputContextFactory,
   observeOutput: TaskOutputObserver | undefined,
+  projectHarnessOutput?: BackgroundTaskOutputProjector,
 ): Promise<string> {
-  if (definition?.toModelOutput === undefined) return renderModelOutputText(result.output);
+  const authoredProjection = definition?.toModelOutput !== undefined;
+  if (!authoredProjection && projectHarnessOutput === undefined) {
+    return renderModelOutputText(result.output);
+  }
   const callId = result.calls?.[0]?.callId ?? taskId;
-  const project = async () =>
-    renderModelOutputText(
-      await definition.toModelOutput!(snapshotValue(result.output), outputContext(tool, callId)),
-    );
-  const recover = () => renderModelOutputText(result.output);
-  if (observeOutput !== undefined) {
-    return await observeOutput(tool, result.calls ?? [], project, recover);
+  let base: ToolModelOutput;
+  if (authoredProjection) {
+    const project = async () =>
+      (await definition.toModelOutput!(
+        snapshotValue(result.output),
+        outputContext(tool, callId),
+      )) as ToolModelOutput;
+    const recover = () => defaultToolModelOutput(result.output);
+    if (observeOutput !== undefined) {
+      base = await observeOutput(tool, result.calls ?? [], project, recover);
+    } else {
+      try {
+        base = await project();
+      } catch {
+        base = recover();
+      }
+    }
+  } else {
+    base = defaultToolModelOutput(result.output);
   }
-  try {
-    return await project();
-  } catch {
-    return recover();
+  if (
+    projectHarnessOutput !== undefined &&
+    base.type !== "error-text" &&
+    !isAuthorizationPendingModelOutput(result.output)
+  ) {
+    base = await projectHarnessOutput({
+      authoredProjection,
+      callId,
+      output: base,
+      toolName: tool,
+    });
   }
+  return renderModelOutputText(base);
 }

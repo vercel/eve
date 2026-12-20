@@ -40,6 +40,7 @@ import { withGatewayTraceContext } from "./model.js";
 import { modelInstructions, publicToolsFromToolSet } from "./request.js";
 import {
   type AttemptModelTarget,
+  captureAttachmentRenderer,
   modelAttempts,
   prepareAndMaterializeShapedAttempt,
   refreshSwitchedRequest,
@@ -178,6 +179,7 @@ export async function createDirectModelCaller(
           active.profile,
         )!;
         const { model: _overrideModel, ...baseOverride } = override;
+        const renderer = captureAttachmentRenderer();
         const shaped = await runRequestStage(
           config.harness,
           () => ({
@@ -191,6 +193,7 @@ export async function createDirectModelCaller(
               view: store.view().projection.view,
             }),
             announce: () => {},
+            attachments: renderer.attachments,
             attempt: attemptNumber + 1,
             model: activeSnapshot,
             purpose: "compaction",
@@ -224,15 +227,20 @@ export async function createDirectModelCaller(
           }) as Record<string, JsonObject> | undefined,
           droppedWebSearch,
         );
-        const prepared = await prepareAndMaterializeShapedAttempt(runtime, active, {
-          instructions: shaped.instructions,
-          messages:
-            shaped.messages === initialMessages
-              ? initialAiMessages
-              : toAiSdkMessages(shaped.messages),
-          promptCache: disableCache ? { mode: "off" } : shaped.promptCache,
-          providerOptions: resolvedOpts,
-        });
+        const prepared = await prepareAndMaterializeShapedAttempt(
+          runtime,
+          active,
+          {
+            instructions: shaped.instructions,
+            messages:
+              shaped.messages === initialMessages
+                ? initialAiMessages
+                : toAiSdkMessages(shaped.messages),
+            promptCache: disableCache ? { mode: "off" } : shaped.promptCache,
+            providerOptions: resolvedOpts,
+          },
+          renderer.get(),
+        );
         if (effectiveTools !== undefined) {
           const uncached = stripToolCacheBreakpoints(effectiveTools);
           effectiveTools =

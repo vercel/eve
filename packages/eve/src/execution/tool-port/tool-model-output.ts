@@ -73,6 +73,7 @@ const UNSUPPORTED_FILE_DATA_TAGS = /*#__PURE__*/ new Set(["reference", "text"]);
 export { normalizeToolJsonOutput } from "#shared/tool-output-serialization.js";
 
 export function normalizeToolModelOutput(input: {
+  readonly allowSandboxUrls?: boolean;
   readonly output: unknown;
   readonly toolCallId?: string;
   readonly toolName: string;
@@ -80,7 +81,7 @@ export function normalizeToolModelOutput(input: {
   return withToolOutputSerializationError(
     { boundary: "toModelOutput", toolCallId: input.toolCallId, toolName: input.toolName },
     () => {
-      const { output } = input;
+      const { allowSandboxUrls, output } = input;
       if (!isObject(output)) throw invalidInput("object", output);
       if (output.type === "text" || output.type === "error-text") {
         return { type: output.type, value: expectString(output.value, "value") };
@@ -104,7 +105,7 @@ export function normalizeToolModelOutput(input: {
         }
         const parts: ToolModelOutputValuePart[] = [];
         for (let i = 0; i < output.value.length; i += 1) {
-          parts.push(normalizeContentPart(output.value[i], i, input.toolName));
+          parts.push(normalizeContentPart(output.value[i], i, input.toolName, allowSandboxUrls));
         }
         return { type: "content", value: parts };
       }
@@ -117,12 +118,13 @@ function normalizeContentPart(
   part: unknown,
   index: number,
   toolName: string,
+  allowSandboxUrls?: boolean,
 ): ToolModelOutputValuePart {
   const path = `value[${index}]`;
   if (!isObject(part)) throw invalidInput("object", part, path);
   if (part.type === "text") return { type: "text", text: expectString(part.text, `${path}.text`) };
   if (part.type === "file") {
-    const data = normalizeFileData(part.data, `${path}.data`);
+    const data = normalizeFileData(part.data, `${path}.data`, allowSandboxUrls);
     const mediaType = expectString(part.mediaType, `${path}.mediaType`);
     if (mediaType.length < 1) {
       throw new TypeError(
@@ -150,6 +152,7 @@ function normalizeContentPart(
 function normalizeFileData(
   data: unknown,
   path: string,
+  allowSandboxUrls?: boolean,
 ): Extract<ToolModelOutputValuePart, { readonly type: "file" }>["data"] {
   const isBin = (v: unknown) => v instanceof Uint8Array || v instanceof ArrayBuffer;
   const tagged =
@@ -171,7 +174,7 @@ function normalizeFileData(
   if (data.type === "url") {
     const raw = expectString(data.url, `${path}.url`);
     const url = URL.canParse(raw) ? new URL(raw) : undefined;
-    if (url?.protocol !== "https:") {
+    if (url?.protocol !== "https:" && !(allowSandboxUrls && url?.protocol === "eve-sandbox:")) {
       throw new TypeError(
         `Expected file content part url to be an https: URL, received ${url === undefined ? "a value that is not a URL" : `a ${url.protocol} URL`}.`,
       );
