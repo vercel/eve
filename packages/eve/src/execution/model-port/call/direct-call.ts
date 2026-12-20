@@ -110,9 +110,9 @@ export async function createDirectModelCaller(
             which === undefined && defaultChoice?.model !== undefined
               ? defaultChoice.model
               : await config.resolveModel(reference!),
-            runtime.hostPorts.modelCredentials,
+            runtime.hostPorts.auth?.modelCredentials,
           );
-  const nativeCompaction = runtime.hostPorts.nativeCompaction;
+  const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   const profile = resolveBaseModelProfile(
     model,
     undefined,
@@ -313,7 +313,7 @@ export async function createDirectModelCaller(
             next,
             baseTarget,
             config.resolveModel,
-            runtime.hostPorts.modelCredentials,
+            runtime.hostPorts.auth?.modelCredentials,
             nativeCompaction,
           );
           return {

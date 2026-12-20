@@ -406,6 +406,12 @@
       "import": "./dist/src/public/internal/index.js",
       "default": "./dist/src/public/internal/index.js"
     },
+    "./internal/core/bare": {
+      "eve-source": "./src/embed/bare-entry.ts",
+      "types": "./dist/src/embed/bare-entry.d.ts",
+      "import": "./dist/src/embed/bare-entry.js",
+      "default": "./dist/src/embed/bare-entry.js"
+    },
     "./internal/mount-state": {
       "eve-source": "./src/public/internal/mount-state.ts",
       "types": "./dist/src/public/internal/mount-state.d.ts",

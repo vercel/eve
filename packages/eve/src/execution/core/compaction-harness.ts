@@ -15,7 +15,7 @@ export const defaultCompactionHarness: Harness = /*#__PURE__*/ defineHarness({
     const threshold = defaultCompactionThresholdOf(ctx);
     const options = threshold === undefined ? undefined : { threshold };
     const strategy =
-      coreHost().nativeCompaction?.defaultStrategy?.(options) ?? textCompaction(options);
+      coreHost().provider?.nativeCompaction?.defaultStrategy?.(options) ?? textCompaction(options);
     return adaptCompactionStrategy(strategy)(ctx, below);
   },
 });

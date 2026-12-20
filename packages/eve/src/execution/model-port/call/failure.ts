@@ -41,7 +41,7 @@ export async function reportModelCallFailure(
   const errorId = createErrorId();
   const coordinates = { errorId, sessionId, turnId };
   const streamWriteDetails =
-    coreHost().modelErrors?.extractWorkflowStreamWriteDetails?.(error) ?? null;
+    coreHost().provider?.modelErrors?.extractWorkflowStreamWriteDetails?.(error) ?? null;
   if (streamWriteDetails !== null) {
     log.error("workflow stream write failed — parking session for retry by the user", {
       ...streamWriteDetails,

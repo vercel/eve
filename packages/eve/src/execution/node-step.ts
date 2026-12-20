@@ -1,4 +1,4 @@
-import { codeModeDurableProperties } from "#execution/code-mode/harness.js";
+import { programFields } from "#execution/code-mode/harness.js";
 import {
   isFrameworkTool,
   isInteractionOnly,
@@ -164,9 +164,7 @@ function createRegisteredHarnessToolDefinition(input: {
     outputSchema: def.outputSchema,
     rootOnly: input.rootOnly,
     toModelOutput: def.toModelOutput,
-    ...(def.workflowProgram !== undefined && { workflowProgram: def.workflowProgram }),
-    ...(def.workflowProgram?.tools === true &&
-      codeModeDurableProperties(def.workflowProgram.maxSubagents)),
+    ...programFields(def.workflowProgram),
   };
   return definition;
 }

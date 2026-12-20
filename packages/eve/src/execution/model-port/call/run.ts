@@ -172,7 +172,7 @@ export async function runModelStep(
   const requested = await requestRun(runtime, store, prompt);
   if (requested !== undefined) return requested;
 
-  const nativeCompaction = runtime.hostPorts.nativeCompaction;
+  const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   const profile = resolveBaseModelProfile(
     model,
     reference.promptCache,
@@ -563,7 +563,7 @@ export async function runModelStep(
     const credentialError = credentialErrorIn(error);
     if (credentialError !== undefined) {
       if (generation.interrupted) return await steered();
-      const creds = runtime.hostPorts.modelCredentials;
+      const creds = runtime.hostPorts.auth?.modelCredentials;
       if (creds === undefined) throw error;
       return await handleModelCredentialError(runtime, store, creds, credentialError, async () => {
         generation.end();

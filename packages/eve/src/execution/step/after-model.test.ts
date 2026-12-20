@@ -115,7 +115,7 @@ describe("handleStepResult missing outputSchema retries", () => {
     ctx.set(SessionIdKey, initial.sessionId);
     const core = createCoreAgent({ model: "openai/gpt-5.4" });
     enterSessionProjection(ctx, initial.state);
-    const host = { attachments: NOOP_ATTACHMENTS };
+    const host = { host: { attachments: NOOP_ATTACHMENTS } };
     const runtime: StepRuntime = {
       config: {
         ctx,

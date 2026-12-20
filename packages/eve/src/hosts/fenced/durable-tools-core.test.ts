@@ -790,7 +790,7 @@ describe("durable tools on createCoreSession (unit)", () => {
           parent_batch: parentBatch,
         },
       },
-      hostPorts: { authorization },
+      hostPorts: { auth: { authorization } },
       steps: [
         { toolCall: { id: "c-mix", input: {}, name: "parent_batch" } },
         (options) => JSON.stringify(toolResultValue(options, "c-mix") ?? null),
