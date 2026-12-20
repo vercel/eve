@@ -283,22 +283,23 @@ export function observeMailboxForSlice(
   state: Pick<ActorDriveState<SessionRecord, any, any>, "fence" | "knownInputs" | "local">,
   latest: Pick<SessionRecord, "auth" | "cancelRequested" | "pendingInputs" | "state">,
 ): void {
-  if (state.local.fence !== state.fence || state.local.slice === undefined) return;
+  const { fence, knownInputs, local } = state;
+  if (local.fence !== fence || local.slice === undefined) return;
   if (
     latest.cancelRequested !== undefined &&
-    cancelMatchesTurn(latest.cancelRequested, state.local.activeTurnId)
+    cancelMatchesTurn(latest.cancelRequested, local.activeTurnId)
   ) {
-    state.local.cancelling = latest.cancelRequested;
-    state.local.slice.abort();
+    local.cancelling = latest.cancelRequested;
+    local.slice.abort();
   } else if (
     latest.pendingInputs.some(
       (input) =>
         hasTurnPayload(input) &&
-        !state.knownInputs.has(deliveryIdOf(input)) &&
-        canAdmitDuringActiveTurn(latest.state, input, state.local.activeTurnAuth, latest.auth),
+        !knownInputs.has(deliveryIdOf(input)) &&
+        canAdmitDuringActiveTurn(latest.state, input, local.activeTurnAuth, latest.auth),
     )
   ) {
-    state.local.steering?.abort();
+    local.steering?.abort();
   }
 }
 
@@ -429,7 +430,23 @@ export function shouldRetainActorLease(
 }
 
 export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommit): SessionRecord {
-  const { snapshot, taken, runnable } = commit;
+  const {
+    cancelled,
+    facts,
+    firstSeq,
+    forceRelease,
+    hasControls,
+    historyChunkIds,
+    holdLeaseForChannel,
+    leaseMs,
+    now,
+    ownerId,
+    runnable,
+    snapshot,
+    taken,
+    turnSteps,
+    wakeAt,
+  } = commit;
   const { session } = snapshot;
   const context = splitSessionContext(snapshot.serializedContext);
   const projection = storedProjection(session.state);
@@ -461,17 +478,17 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   }
   const cancelRequested: true | string | undefined =
     !ended &&
-    commit.cancelled !== true &&
+    cancelled !== true &&
     latest.cancelRequested !== undefined &&
     (latest.cancelRequested === true
       ? runnable || activeTurn !== undefined
       : activeTurn === latest.cancelRequested)
       ? latest.cancelRequested
       : undefined;
-  const channel = projectChannelBinding(latest.channel, taken, commit.facts ?? [], commit.firstSeq);
+  const channel = projectChannelBinding(latest.channel, taken, facts ?? [], firstSeq);
   const hasRunnableWork = !ended && runnable ? true : undefined;
   const holdForChannel =
-    commit.holdLeaseForChannel === true && channel !== undefined && channel.retired !== true;
+    holdLeaseForChannel === true && channel !== undefined && channel.retired !== true;
   const leased =
     holdForChannel ||
     shouldRetainActorLease(
@@ -483,7 +500,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
         reactions: context.reactions,
         state: session.state,
       },
-      { forceRelease: commit.forceRelease, hasControls: commit.hasControls },
+      { forceRelease, hasControls },
     );
   return {
     ...context,
@@ -494,20 +511,20 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
     deliveredIds,
     fence: latest.fence,
     hasRunnableWork,
-    historyChunkIds: commit.historyChunkIds,
-    leaseExpiresAt: leased ? commit.now + commit.leaseMs : undefined,
+    historyChunkIds,
+    leaseExpiresAt: leased ? now + leaseMs : undefined,
     linesClosed: ended ? true : latest.linesClosed,
     outputSchema: activeTurn === undefined ? undefined : session.outputSchema,
     activeUploadPolicy: snapshot.activeUploadPolicy,
-    ownerId: leased ? commit.ownerId : undefined,
+    ownerId: leased ? ownerId : undefined,
     pendingInputs,
     rootSessionId: latest.rootSessionId,
     schemaVersion: latest.schemaVersion,
     sessionId: session.sessionId,
     state: session.state,
-    turnSteps: commit.turnSteps?.turnId === activeTurn ? commit.turnSteps : undefined,
-    updatedAt: commit.now,
-    wakeAt: ended ? undefined : commit.wakeAt,
+    turnSteps: turnSteps?.turnId === activeTurn ? turnSteps : undefined,
+    updatedAt: now,
+    wakeAt: ended ? undefined : wakeAt,
   };
 }
 
@@ -570,6 +587,17 @@ export function settleActiveWaiters(
   const projection = storedProjection(record.state);
   const active = activeTurnIdOf(projection);
   const working = exit.kind === "continue" || record.pendingInputs.length > 0;
+  const resolveAll = (id: string, pending: boolean, settled?: ActorOutcome) => {
+    const matching = takeWaiters(local, id, state.fence);
+    if (matching.length === 0) return;
+    const result = buildActorReport(record, pending, nowMs, {
+      ...settled,
+      deliveryId: id,
+      exit,
+      ...(handover && { handover: true as const }),
+    });
+    for (const waiter of matching) waiter.resolve(result);
+  };
   for (const id of state.takenIds) {
     if (!local.waiters.has(id)) continue;
     const turnId = projection.view.deliveries[id]?.turnId ?? state.turnOf.get(id);
@@ -577,25 +605,14 @@ export function settleActiveWaiters(
     const settled =
       turnId === undefined || turnId === active ? undefined : state.settledOf.get(turnId);
     if (!final && (pending || (settled === undefined && working))) continue;
-    const result = buildActorReport(record, pending, nowMs, {
-      ...settled,
-      deliveryId: id,
-      exit,
-      ...(handover && { handover: true as const }),
-    });
-    for (const waiter of takeWaiters(local, id, state.fence)) waiter.resolve(result);
+    resolveAll(id, pending, settled);
   }
   if (final) {
     for (const id of local.waiters.keys()) {
-      const matching = takeWaiters(local, id, state.fence);
-      if (matching.length === 0) continue;
-      const pending = record.pendingInputs.some((item) => deliveryIdOf(item) === id);
-      const result = buildActorReport(record, pending, nowMs, {
-        deliveryId: id,
-        exit,
-        ...(handover && { handover: true as const }),
-      });
-      for (const waiter of matching) waiter.resolve(result);
+      resolveAll(
+        id,
+        record.pendingInputs.some((item) => deliveryIdOf(item) === id),
+      );
     }
   }
 }

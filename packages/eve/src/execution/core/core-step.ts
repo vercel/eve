@@ -152,32 +152,28 @@ const log = /*#__PURE__*/ createLogger("execution.core-step");
 
 const EMPTY_HOST_PORTS: HostPorts = {};
 
-const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = new Set([
-  "message",
+const RESPONDER_STEER_DISALLOWED_FIELDS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "context",
+  "deliveries",
+  "frameworkMessageKind",
   "history",
+  inputTextKey,
+  "message",
   "outputSchema",
   "preserveAuthAttributes",
   "turnPolicy",
   "uploadPolicy",
-  "frameworkMessageKind",
 ]);
 
 export function stripResponderSteerInput(input: HarnessStepInput): HarnessStepInput {
-  const withoutClientContext = omitClientContext(input) as HarnessStepInput &
-    Record<string, unknown>;
-  const { [inputTextKey]: _inputText, ...withoutInputText } = withoutClientContext;
-  const { deliveries, ...rest } = withoutInputText as HarnessStepInput;
   const stripped: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(rest)) {
+  for (const [key, value] of Object.entries(omitClientContext(input))) {
     if (!RESPONDER_STEER_DISALLOWED_FIELDS.has(key)) stripped[key] = value;
   }
-  return {
-    ...stripped,
-    ...(deliveries !== undefined && {
-      deliveries: deliveries.map(({ deliveryId }) => ({ deliveryId, parts: [] })),
-    }),
-  } as HarnessStepInput;
+  if (input.deliveries !== undefined) {
+    stripped.deliveries = input.deliveries.map(({ deliveryId }) => ({ deliveryId, parts: [] }));
+  }
+  return stripped as HarnessStepInput;
 }
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
@@ -357,14 +353,12 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     const kernelConfig: KernelConfig = {
       abortSignal: effectiveAbortSignal,
-      ...(hostPorts.backgroundTasks !== undefined && {
-        backgroundTasks: hostPorts.backgroundTasks,
-      }),
+      backgroundTasks: hostPorts.backgroundTasks,
       capabilities,
       checkpoint: runCheckpoint,
       continuations,
       ctx,
-      ...(defaultSettings !== undefined && { defaultSettings }),
+      defaultSettings,
       eagerToolExecution: eagerToolExecution === true,
       externalUsage,
       handleEvent: publish,
@@ -459,11 +453,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         hasMessagePayload: hasMsg,
         hasOpenApproval: !between && open.some((r) => r.request.kind === "approval"),
       });
-      if (effectiveInput?.initiator !== undefined && !hadInit) {
-        ctx.set(InitiatorAuthKey, effectiveInput.initiator);
-      } else if (pre.setInitiator !== undefined && !hadInit) {
-        ctx.set(InitiatorAuthKey, pre.setInitiator);
-      }
+      const initAuth =
+        effectiveInput?.initiator !== undefined ? effectiveInput.initiator : pre.setInitiator;
+      if (!hadInit && initAuth !== undefined) ctx.set(InitiatorAuthKey, initAuth);
       const preAuth = pre.turnAuth === undefined ? prevAuth : pre.turnAuth;
       const post = resolvePostDeliverPrincipal({
         ...base,
@@ -548,10 +540,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       }
 
       const signInCompletions = lifecycleScope?.signInCompletions ?? authStep?.signInCompletions;
-      if (incomingAuthCallbacks !== undefined && incomingAuthCallbacks.length > 0) {
-        const matchedAttemptIds = new Set(
-          (signInCompletions?.challenges ?? []).map((challenge) => challenge.attemptId),
-        );
+      if (incomingAuthCallbacks?.length) {
+        const matchedAttemptIds = new Set(signInCompletions?.challenges.map((c) => c.attemptId));
         const unmatched = incomingAuthCallbacks.filter(
           (cb) => !matchedAttemptIds.has(cb.attemptId),
         );
@@ -570,7 +560,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
       const runBody = async (): Promise<void> => {
         const cancelContinuations = async (from: HarnessSession): Promise<HarnessSession> => {
-          if (!input.continuations?.length) return from;
           const pending = sessionView(currentProjection(ctx), from.state).turn.continuations ?? [];
           if (pending.length === 0) return from;
           return (
@@ -578,8 +567,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
               ...activeKernelConfig,
               control: async (runtime, store) => {
                 for (const { callId, kind } of [...pending].reverse()) {
-                  await input
-                    .continuations!.find((d) => d.kind === kind)
+                  await runtime.config.continuations
+                    ?.find((d) => d.kind === kind)
                     ?.cancel(runtime, store, callId);
                 }
                 return { outcome: { kind: "idle" }, session: store.session() };
@@ -592,6 +581,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             ? await settleInterruptedCalls(ctx, session, publish, continuations)
             : { exhausted: false, session };
         session = recovery.session;
+        const setSlice = (outcome: StepOutcome, next: HarnessSession, stepsRun = 0) => {
+          slice = { outcome, session: saveSessionProjection(next, ctx), stepsRun };
+        };
         const endNow = async (
           from: HarnessSession,
           cause: { readonly hook: string } | { readonly policy: string } | undefined,
@@ -615,19 +607,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                 ),
                 publish,
               );
-          slice = {
-            outcome: { kind: "ended", output: undefined },
-            session: saveSessionProjection(ended, ctx),
-            stepsRun,
-          };
+          setSlice({ kind: "ended", output: undefined }, ended, stepsRun);
         };
         if (control !== undefined) {
           if (isEnded()) {
-            slice = {
-              outcome: { kind: "ended", output: undefined },
-              session: saveSessionProjection(session, ctx),
-              stepsRun: 0,
-            };
+            setSlice({ kind: "ended", output: undefined }, session);
             return;
           }
           if (typeof control === "object") {
@@ -659,21 +643,18 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                     const compacted = await compactHistory(runtime, store);
                     if (compacted.outcome.kind !== "idle") return compacted;
                     const wait = waitOf(runtime, store);
-                    return wait.kind === "runnable"
-                      ? { outcome: { kind: "continue" }, session: compacted.session }
-                      : wait.kind === "waiting"
-                        ? {
-                            outcome: { kind: "waiting", wakeAt: wait.wakeAt },
-                            session: compacted.session,
-                          }
-                        : compacted;
+                    return wait.kind === "idle"
+                      ? compacted
+                      : {
+                          outcome:
+                            wait.kind === "runnable"
+                              ? { kind: "continue" }
+                              : { kind: "waiting", wakeAt: wait.wakeAt },
+                          session: compacted.session,
+                        };
                   },
           })(current);
-          slice = {
-            outcome: controlled.outcome,
-            session: saveSessionProjection(controlled.session, ctx),
-            stepsRun: 0,
-          };
+          setSlice(controlled.outcome, controlled.session);
           return;
         }
         const stopWith = async (stop: CoreStop, from: HarnessSession) => {
@@ -774,7 +755,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           await endNow(slice.session, { hook: endRequest.hook }, slice.stepsRun);
         }
       };
-      let idleWakeAt: number | undefined;
       try {
         await runBody();
         authStep?.cleanup?.();
@@ -783,16 +763,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
         if (lifecycleScope !== undefined) {
           slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
-          idleWakeAt = lifecycleScope.idleWakeAt?.();
+          computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
         }
       } catch (error) {
         await lifecycleScope?.rollback(error);
         throw error;
       } finally {
         await lifecycleScope?.dispose();
-      }
-      if (idleWakeAt !== undefined) {
-        computedIdleWakeAt = idleWakeAt;
       }
     });
 
@@ -828,7 +805,7 @@ async function reactTo(
   }
 }
 
-const CORE_SKIP_CONTEXT_KEYS: ReadonlySet<string> = new Set([
+const CORE_SKIP_CONTEXT_KEYS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   SESSION_AGENT_CONTEXT_KEY_NAME,
   BUNDLE_CONTEXT_KEY_NAME,
   UploadPolicyKey.name,
