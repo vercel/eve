@@ -705,7 +705,7 @@ describe("runNextStage actions", () => {
     expect(dynamicRuns).toBe(1);
 
     let seenTools:
-      | Readonly<Record<string, { readonly description: string; readonly deferred: boolean }>>
+      | Readonly<Record<string, { readonly description: string; readonly visibility: string }>>
       | undefined;
     const customSetup = setupHarnessTurn(
       defineHarness({
@@ -745,7 +745,10 @@ describe("runNextStage actions", () => {
       }),
     );
     expect(dynamicRuns).toBe(2);
-    expect(seenTools?.billing).toMatchObject({ deferred: true, description: "Check billing." });
+    expect(seenTools?.billing).toMatchObject({
+      description: "Check billing.",
+      visibility: "hidden",
+    });
   });
 
   it("fails with OUTPUT_SCHEMA_NOT_FULFILLED when length continuations are exhausted on an outputSchema turn", async () => {

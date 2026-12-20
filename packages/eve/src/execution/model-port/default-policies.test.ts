@@ -76,8 +76,16 @@ function makeCompactionCallCtx(
 
 const DEFAULT_STACK = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
 const MENU_TOOLS: Readonly<Record<string, HarnessTool>> = {
-  lookup: { deferred: false, description: "Look up a record.", name: "lookup" },
-  web_search: { deferred: false, description: "Search the web.", name: "web_search" },
+  lookup: {
+    description: "Look up a record.",
+    name: "lookup",
+    visibility: "direct",
+  },
+  web_search: {
+    description: "Search the web.",
+    name: "web_search",
+    visibility: "direct",
+  },
 };
 
 const inContext = <T>(ctx: ContextContainer, fn: () => Promise<T>) => contextStorage.run(ctx, fn);

@@ -18,7 +18,6 @@ import {
   type CallAttemptRequest,
   type CallRequestTransition,
   type HarnessStepDraft,
-  type ToolTable,
 } from "#definitions/harness/stack.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
@@ -210,7 +209,6 @@ export async function runModelStep(
   };
   let requestEnvelopeTokens = 0;
   let draft: HarnessStepDraft | undefined;
-  let draftTable: ToolTable | undefined;
   let initialInstructions: readonly InstructionBlock[] = [];
   let draftTools: Readonly<Record<string, HarnessTool>> = {};
   let initialMessages: readonly EveModelMessage[] | undefined;
@@ -285,9 +283,9 @@ export async function runModelStep(
       record: prompt.messages,
     };
     draft = await stepDraft(stepSourceOf(runtime, store), call);
-    draftTable = await draft.tools();
-    draftTools = toPublicTools(draftTable);
-    catalog = stepCatalogFromTable(draftTable, store.session().rootSessionId !== undefined);
+    const table = await draft.tools();
+    draftTools = toPublicTools(table);
+    catalog = stepCatalogFromTable(table, store.session().rootSessionId !== undefined);
     initialInstructions = partsOf(await draft.system());
     const messages = await stepMessages(draft, {
       call,
@@ -405,30 +403,43 @@ export async function runModelStep(
   const envelopeOf = (tokens: number) =>
     Math.max(0, tokens - (estimateTokens(request.history) - estimateTokens(prompt.messages)));
 
+  const reasoningFor = (ref: typeof reference) =>
+    runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
+    ref.reasoning ??
+    agentSettings(runtime).reasoning;
+  const throwStoredFailure = (error?: unknown) => {
+    if (compactionFailure !== undefined) throw new CompactionStageError(compactionFailure.error);
+    if (retryBlocked !== undefined) {
+      throw error instanceof EagerRetryBlockedError
+        ? error
+        : new EagerRetryBlockedError(retryBlocked.error);
+    }
+  };
+  const syncRewrittenMessages = (
+    history: readonly HarnessModelMessage[],
+    nonSystemMessages: typeof request.nonSystemMessages,
+  ) => {
+    const prevMessages = initialMessages ?? [];
+    request = { ...request, history, nonSystemMessages };
+    initialMessages = fromAiSdkMessages(nonSystemMessages);
+    draft = undefined;
+    refreshCallStage?.({
+      next: { instructions: initialInstructions, messages: initialMessages },
+      prev: { instructions: initialInstructions, messages: prevMessages },
+    });
+  };
+
   let result: HarnessStepResult | undefined;
   try {
     await prepareMessages();
     initialMessages = fromAiSdkMessages(request.nonSystemMessages);
-    const baseReasoning =
-      runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
-      reference.reasoning ??
-      agentSettings(runtime).reasoning;
+    const baseReasoning = reasoningFor(reference);
     const attempts = modelAttempts<HarnessStepResult, ResolvedTurnTarget>(runAttempt, {
       abortSignal: runtime.config.abortSignal,
-      beforeAttempt: () => {
-        if (compactionFailure !== undefined)
-          throw new CompactionStageError(compactionFailure.error);
-        if (retryBlocked !== undefined) throw new EagerRetryBlockedError(retryBlocked.error);
-      },
+      beforeAttempt: () => throwStoredFailure(),
       beforeRetry: prepareRetry,
       checkFailure: (error) => {
-        if (compactionFailure !== undefined)
-          throw new CompactionStageError(compactionFailure.error);
-        if (retryBlocked !== undefined) {
-          throw error instanceof EagerRetryBlockedError
-            ? error
-            : new EagerRetryBlockedError(retryBlocked.error);
-        }
+        throwStoredFailure(error);
         throwIfTurnAborted(runtime.config.abortSignal);
         generation.check();
       },
@@ -469,7 +480,6 @@ export async function runModelStep(
         rewriteHistory: (transform) => {
           const previous = prompt.messages;
           const rewritten = rewriteTurnHistory(previous, transform);
-          const prevMessages = initialMessages ?? [];
           const replaced = new Map(rewritten.map((message, index) => [previous[index], message]));
           turnMessages = turnMessages.map((msg) => replaced.get(msg) ?? msg);
           store.setSession(
@@ -480,17 +490,7 @@ export async function runModelStep(
             ),
           );
           projectedMessages = projectPrompt(prompt);
-          request = {
-            ...request,
-            history: prompt.messages,
-            nonSystemMessages: projectedMessages,
-          };
-          initialMessages = fromAiSdkMessages(request.nonSystemMessages);
-          draft = undefined;
-          refreshCallStage?.({
-            next: { instructions: initialInstructions, messages: initialMessages },
-            prev: { instructions: initialInstructions, messages: prevMessages },
-          });
+          syncRewrittenMessages(prompt.messages, projectedMessages);
         },
         sessionId: store.session().sessionId,
         turnId: store.position().turnId,
@@ -535,7 +535,6 @@ export async function runModelStep(
             baseTarget,
             catalog,
             draftTools,
-            draftTable,
             initialInstructions,
             nextModel,
             current,
@@ -656,7 +655,6 @@ export async function runModelStep(
 
     const initialCatalog = resolvedTarget?.activeCatalog ?? catalog;
     const activeDraftTools = resolvedTarget?.activeDraftTools ?? draftTools;
-    const activeToolTable = resolvedTarget?.activeTable ?? draftTable;
     const activeInitialInstructions =
       resolvedTarget?.activeInitialInstructions ?? initialInstructions;
     const activeSnapshot =
@@ -694,7 +692,6 @@ export async function runModelStep(
       active,
       initialCatalog,
       activeDraftTools,
-      activeToolTable,
       activeInitialInstructions,
       activeSnapshot,
       override,
@@ -794,10 +791,7 @@ export async function runModelStep(
                 session,
                 suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
               }),
-            reasoning:
-              runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
-              active.reference.reasoning ??
-              agentSettings(runtime).reasoning,
+            reasoning: reasoningFor(active.reference),
             ...(attemptCatalog.deferred.size > 0 && {
               repairToolCall: repairDeferredToolCall(attemptCatalog),
             }),
@@ -826,22 +820,11 @@ export async function runModelStep(
         retryBlocked = { error };
       },
       (note) => {
-        const prevMessages = initialMessages ?? [];
         const nextHistory = [...request.history, note];
         prompt.messages = nextHistory;
         projectedMessages = projectPrompt(prompt);
-        request = {
-          ...request,
-          history: nextHistory,
-          nonSystemMessages: [...request.nonSystemMessages, note],
-        };
-        draft = undefined;
         store.setSession(changeHistory(store.session(), { extend: nextHistory }));
-        initialMessages = fromAiSdkMessages(request.nonSystemMessages);
-        refreshCallStage?.({
-          next: { instructions: initialInstructions, messages: initialMessages },
-          prev: { instructions: initialInstructions, messages: prevMessages },
-        });
+        syncRewrittenMessages(nextHistory, [...request.nonSystemMessages, note]);
       },
     );
     succeededModel = active;

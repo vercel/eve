@@ -65,11 +65,7 @@ export function harnessObserverContext(
         : (frame.turn?.input ?? [])
             .flatMap((p) => (p.kind === "text" ? [p.text ?? ""] : []))
             .join("\n");
-  return {
-    ...frame,
-    history,
-    input,
-  };
+  return { ...frame, history, input };
 }
 
 export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
@@ -81,19 +77,37 @@ export function harnessContext(container: ContextReader, where: HarnessWhere): H
   };
 }
 
+export function toPublicTool(name: string, { definition, source }: ToolEntry): HarnessTool {
+  const src = source ?? definition.source;
+  return {
+    description: definition.description,
+    name,
+    ...(src !== undefined && { source: src }),
+    visibility: definition.deferred === true ? "hidden" : "direct",
+  };
+}
+
 export function toPublicTools(table: ToolTable): Record<string, HarnessTool> {
   const tools: Record<string, HarnessTool> = {};
-  for (const [name, { definition }] of table.entries) {
-    tools[name] = {
-      deferred: definition.deferred === true,
-      description: definition.description,
+  for (const [name, entry] of table.entries) tools[name] = toPublicTool(name, entry);
+  for (const { connectionName: name, description = "" } of table.connections) {
+    tools[name] ??= {
+      description,
       name,
+      source: `connection:${name}`,
+      visibility: "hidden",
     };
   }
-  for (const { connectionName: name, description = "" } of table.connections) {
-    tools[name] ??= { deferred: true, description, name };
-  }
   return tools;
+}
+
+function resolveToolHidden(t: HarnessTool, label: string, name: string): boolean {
+  if (t.visibility !== "direct" && t.visibility !== "hidden") {
+    throw new Error(
+      `"${label}" set invalid visibility "${String(t.visibility)}" on tool "${name}".`,
+    );
+  }
+  return t.visibility === "hidden";
 }
 
 export function mergeProvidedTools(
@@ -103,9 +117,9 @@ export function mergeProvidedTools(
 ): ToolTable {
   if (provided.size === 0) return table;
   const entries = new Map(table.entries);
-  const connections = new Set(table.connections.map((c) => c.connectionName));
+  const conns = new Set(table.connections.map((c) => c.connectionName));
   for (const [name, entry] of provided) {
-    if (entries.has(name) || connections.has(name)) {
+    if (entries.has(name) || conns.has(name)) {
       throw new Error(
         `"${label}" provided tool "${name}" that collides with a tool from the layers below.`,
       );
@@ -115,10 +129,13 @@ export function mergeProvidedTools(
   return { ...table, catalog: undefined, entries };
 }
 
+const PROVIDE_TOOLS_HINT = "Declare executable tools statically in provideTools.";
+
 export function fromPublicTools(
   table: ToolTable,
   tools: Readonly<Record<string, HarnessTool>>,
   label: string,
+  resolvedLazy?: ReadonlyMap<string, ToolEntry>,
 ): ToolTable {
   const entries = new Map<string, ToolEntry>();
   const connections: ResolvedConnectionDefinition[] = [];
@@ -135,23 +152,24 @@ export function fromPublicTools(
       typeof (tool as { readonly execute?: unknown }).execute === "function"
     ) {
       throw new Error(
-        `"${label}" returned a defineTool() entry for "${name}" from dynamic tools(). Declare executable tools statically in provideTools, and use tools() only to filter, reorder, defer, or re-describe existing tools.`,
+        `"${label}" returned a defineTool() entry for "${name}" from dynamic tools(). ${PROVIDE_TOOLS_HINT}`,
       );
     }
     const existing = tool as HarnessTool;
-    const entry = table.entries.get(name);
+    const entry = table.entries.get(name) ?? resolvedLazy?.get(name);
     if (entry !== undefined && existing.name === name) {
+      const prev = entry.definition.deferred === true;
+      const next = resolveToolHidden(existing, label, name);
       const descChanged = existing.description !== entry.definition.description;
-      const defChanged = existing.deferred !== (entry.definition.deferred === true);
       entries.set(
         name,
-        !descChanged && !defChanged
+        !descChanged && next === prev
           ? entry
           : {
               ...entry,
               definition: {
                 ...entry.definition,
-                deferred: existing.deferred,
+                deferred: next,
                 description: existing.description,
                 ...(descChanged && {
                   version: overrideDeclarationVersion(entry.definition.version, {
@@ -165,6 +183,7 @@ export function fromPublicTools(
     }
     const conn = byConn.get(name);
     if (conn !== undefined && existing.name === name) {
+      byConn.delete(name);
       connections.push(
         existing.description === (conn.description ?? "")
           ? conn
@@ -173,44 +192,48 @@ export function fromPublicTools(
       continue;
     }
     throw new Error(
-      `"${label}" offered a tool "${existing.name}" the layers below don't have. Declare new executable tools statically in provideTools.`,
+      `"${label}" offered a tool "${existing.name}" the layers below don't have. ${PROVIDE_TOOLS_HINT}`,
     );
   }
-  return { ...table, catalog: undefined, connections, entries };
+  const omitted = new Set<string>(byConn.keys());
+  for (const name of table.entries.keys()) {
+    if (!entries.has(name)) omitted.add(name);
+  }
+  if (resolvedLazy !== undefined) {
+    for (const name of resolvedLazy.keys()) {
+      if (!entries.has(name)) omitted.add(name);
+    }
+  }
+  const lazySource =
+    omitted.size > 0 && table.lazySource?.narrow
+      ? table.lazySource.narrow(omitted)
+      : table.lazySource;
+  return { ...table, catalog: undefined, connections, entries, lazySource };
 }
 
-const isStaticPrefix = (entry: Section): boolean =>
-  entry.part === "base" && entry.cacheControl !== true && entry.staticPrefix === true;
-
-function sortSections(sections: readonly Section[]): readonly Section[] {
-  const sorted = sections
-    .map((entry, index) => ({ index, entry }))
-    .sort((a, b) => a.entry.order - b.entry.order || a.index - b.index)
-    .map(({ entry }) => entry);
-  return [...sorted.filter((e) => e.part === "base"), ...sorted.filter((e) => e.part === "own")];
-}
+const isStaticPrefix = (e: Section): boolean =>
+  e.part === "base" && e.cacheControl !== true && e.staticPrefix === true;
 
 function composeFrameworkSections(sections: readonly Section[]): readonly Section[] {
-  const ordered = sortSections(sections).filter((e) => e.text !== "");
+  const ordered = [...sections]
+    .filter((e) => e.text !== "")
+    .sort((a, b) => (a.part === "own" ? 1 : 0) - (b.part === "own" ? 1 : 0) || a.order - b.order);
   const out: Section[] = [];
-  let i = 0;
-  while (i < ordered.length) {
-    const current = ordered[i]!;
-    if (!isStaticPrefix(current)) {
-      out.push(current);
+  for (let i = 0; i < ordered.length;) {
+    const cur = ordered[i]!;
+    if (!isStaticPrefix(cur)) {
+      out.push(cur);
       i += 1;
       continue;
     }
     let end = i + 1;
-    while (end < ordered.length && isStaticPrefix(ordered[end]!)) {
-      end += 1;
-    }
+    while (end < ordered.length && isStaticPrefix(ordered[end]!)) end += 1;
     out.push(
       end === i + 1
-        ? current
+        ? cur
         : {
-            key: current.key,
-            order: current.order,
+            key: cur.key,
+            order: cur.order,
             part: "base",
             staticPrefix: true,
             text: ordered
@@ -237,45 +260,33 @@ export function sectionsOf(
   const blocks = normalizeInstructionsInput(parts, label);
   const ordered = composeFrameworkSections(below);
   const byText = new Map<string, Section[]>();
-  for (const e of ordered)
-    (byText.get(e.text) ?? (byText.set(e.text, []), byText.get(e.text)!)).push(e);
-  return blocks.map(({ cacheControl, text }, index) => {
+  for (const e of ordered) {
+    const bucket = byText.get(e.text);
+    if (bucket) bucket.push(e);
+    else byText.set(e.text, [e]);
+  }
+  return blocks.map(({ cacheControl, text }, order) => {
     const reused = byText.get(text)?.shift();
+    const cc = cacheControl === true ? { cacheControl: true as const } : undefined;
     if (reused !== undefined) {
-      const { cacheControl: _prev, staticPrefix: _static, ...rest } = reused;
-      return {
-        ...rest,
-        order: index,
-        ...(cacheControl === true && { cacheControl: true as const }),
-      };
+      const { cacheControl: _, staticPrefix: _s, ...rest } = reused;
+      return { ...rest, ...cc, order };
     }
-    const slot = ordered[index];
-    if (slot !== undefined && slot.part === "own" && !blocks.some((b) => b.text === slot.text)) {
-      return {
-        ...(cacheControl === true && { cacheControl: true as const }),
-        key: slot.key,
-        order: index,
-        part: "own" as const,
-        text,
-      };
-    }
-    return {
-      ...(cacheControl === true && { cacheControl: true as const }),
-      key: label,
-      order: index,
-      part: "base" as const,
-      text,
-    };
+    const slot = ordered[order];
+    const own = slot?.part === "own" && !blocks.some((b) => b.text === slot.text);
+    return { ...cc, key: own ? slot.key : label, order, part: own ? "own" : "base", text };
   });
 }
 
 const sym = Symbol.for;
-const BUILTIN_DURABLE_BODY = sym("eve:builtin-durable-body");
-const BUILTIN_DURABLE_ON_STEER = sym("eve:builtin-durable-on-steer");
-const BUILTIN_DURABLE_TOOL = sym("eve:builtin-durable-tool");
-const CORE_SUBAGENT_TOOL = sym("eve:core-subagent-tool");
-const FRAMEWORK_TOOL = sym("eve.framework-tool");
-const WORKFLOW_PROGRAM_OPTIONS = sym("eve.workflow-program-options");
+const BUILTIN_DURABLE_BODY = /*#__PURE__*/ sym("eve:builtin-durable-body");
+const BUILTIN_DURABLE_ON_STEER = /*#__PURE__*/ sym("eve:builtin-durable-on-steer");
+const BUILTIN_DURABLE_TOOL = /*#__PURE__*/ sym("eve:builtin-durable-tool");
+const CATALOG_BOUND_TOOL = /*#__PURE__*/ sym("eve:catalog-bound-tool");
+const CORE_SUBAGENT_TOOL = /*#__PURE__*/ sym("eve:core-subagent-tool");
+const FRAMEWORK_TOOL = /*#__PURE__*/ sym("eve.framework-tool");
+const TOOL_WHEN = /*#__PURE__*/ sym("eve:tool-when");
+const WORKFLOW_PROGRAM_OPTIONS = /*#__PURE__*/ sym("eve.workflow-program-options");
 
 export function coreToolDefinition(
   name: string,
@@ -284,7 +295,6 @@ export function coreToolDefinition(
   },
 ): HarnessToolDefinition {
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
-  const resolvedInputSchema = toInputSchema(def.inputSchema);
   const outputSchema = toOutputSchema(def.outputSchema);
   const get = (key: symbol) => Reflect.get(def, key);
   const workflowProgram =
@@ -294,107 +304,112 @@ export function coreToolDefinition(
           .workflowProgram
       : undefined);
   const execute = workflowProgram?.tools === true ? undefined : def.execute;
-  const durableTool = get(BUILTIN_DURABLE_TOOL);
-  const durableBody = get(BUILTIN_DURABLE_BODY);
-  const durableOnSteer = get(BUILTIN_DURABLE_ON_STEER);
-  const coreSubagentTool = get(CORE_SUBAGENT_TOOL);
-  const framework = get(FRAMEWORK_TOOL) === true;
-  const continuationBuilder = get(STACK_CONTINUATION_BUILDER);
-  const deny = (what: string) => () => {
-    throw new Error(`Tool "${name}" requested ${what} without a host.`);
+  const fail = (msg: string) => () => {
+    throw new Error(`Tool "${name}" ${msg}`);
   };
-  return {
-    ...(def.approval !== undefined && { approval: def.approval }),
-    ...(def.availableInSubagents !== undefined && {
-      availableInSubagents: def.availableInSubagents,
-    }),
-    ...(def.deferred !== undefined && { deferred: def.deferred }),
+  const deny = (what: string) => fail(`requested ${what} without a host.`);
+  const out: Record<PropertyKey, unknown> & {
+    -readonly [K in keyof HarnessToolDefinition]?: HarnessToolDefinition[K];
+  } = {
     description: def.description,
-    ...(def.endsTurn !== undefined && { endsTurn: def.endsTurn }),
-    ...(execute !== undefined && {
-      execute: (toolInput, options) => {
-        const base = buildBaseToolContext({ options, toolName: name });
-        const store = contextStorage.getStore();
-        let settled = false;
-        const emitData =
-          store === undefined
-            ? deny("custom data emission")
-            : (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
-                if (settled) {
-                  throw new Error(
-                    `Tool "${name}" called ctx.emitData() after its execution settled. Await the work that calls it before returning.`,
-                  );
-                }
-                if (emitOptions?.scope === "turn" && base.session.turn?.id === undefined) {
-                  throw new Error(
-                    `Tool "${name}" called ctx.emitData() with { scope: "turn" } while no turn is active. Omit scope or pass { scope: "session" }.`,
-                  );
-                }
-                const turnId = emitOptions?.scope === "session" ? undefined : base.session.turn?.id;
-                const data = validateCustomDataPayload(kind, value, emitOptions);
-                const pending = store.get(PendingDataPublicationsKey) ?? [];
-                pending.push({
-                  data,
-                  ...(turnId !== undefined && { scope: { turnId } }),
-                });
-                store.setVirtualContext(PendingDataPublicationsKey, pending);
-              };
-        const toolAuth = coreHost().authorization?.createToolAuth?.({
-          ...(options.approval !== undefined && { responder: options.approval.responder }),
-          scope: name,
-        });
-        const invoke = () =>
-          execute(toolInput, {
-            ...base,
-            ...(toolAuth?.approval !== undefined && { approval: toolAuth.approval }),
-            channel: { kind: "unknown", metadata: {} },
-            emitData,
-            getToken: toolAuth?.getToken ?? (async () => deny("OAuth token")()),
-            messages: options.messages,
-            requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
-            to: deny("channel messaging"),
-          } as ToolContext);
-        const result = toolAuth?.run !== undefined ? toolAuth.run(invoke) : invoke();
-        if (
-          result !== null &&
-          typeof result === "object" &&
-          Symbol.asyncIterator in result &&
-          typeof (result as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
-        ) {
-          const iterable = result as AsyncIterable<unknown>;
-          return (async function* () {
-            try {
-              yield* iterable;
-            } finally {
-              settled = true;
-            }
-          })();
-        }
-        if (!(result instanceof Promise)) {
-          settled = true;
-          return result;
-        }
+    inputSchema: toInputSchema(def.inputSchema),
+    name,
+    version: declarationVersionFor({ description: def.description, inputSchema, name }),
+  };
+  for (const k of [
+    "approval",
+    "availableInSubagents",
+    "deferred",
+    "endsTurn",
+    "label",
+    "toModelOutput",
+  ] as const) {
+    if (def[k] !== undefined) (out as Record<PropertyKey, unknown>)[k] = def[k];
+  }
+  if (outputSchema !== undefined) out.outputSchema = outputSchema;
+  if (get(FRAMEWORK_TOOL) === true) out.frameworkTool = true;
+  if (workflowProgram !== undefined) out.workflowProgram = workflowProgram;
+  for (const key of [BUILTIN_DURABLE_TOOL, CATALOG_BOUND_TOOL, CORE_SUBAGENT_TOOL] as const) {
+    if (get(key) === true) out[key] = true;
+  }
+  for (const [key, type] of [
+    [BUILTIN_DURABLE_BODY, "function"],
+    [BUILTIN_DURABLE_ON_STEER, "string"],
+    [STACK_CONTINUATION_BUILDER, "function"],
+    [TOOL_WHEN, "function"],
+  ] as const) {
+    const val = get(key);
+    if (typeof val === type) out[key] = val;
+  }
+  if (execute !== undefined) {
+    out.execute = (
+      toolInput: unknown,
+      options: Parameters<NonNullable<HarnessToolDefinition["execute"]>>[1],
+    ) => {
+      const base = buildBaseToolContext({ options, toolName: name });
+      const store = contextStorage.getStore();
+      let settled = false;
+      const emitData =
+        store === undefined
+          ? deny("custom data emission")
+          : (kind: string, value: JsonValue, emitOptions?: EmitDataOptions) => {
+              if (settled) {
+                fail(
+                  "called ctx.emitData() after its execution settled. Await the work that calls it before returning.",
+                )();
+              }
+              if (emitOptions?.scope === "turn" && base.session.turn?.id === undefined) {
+                fail(
+                  'called ctx.emitData() with { scope: "turn" } while no turn is active. Omit scope or pass { scope: "session" }.',
+                )();
+              }
+              const turnId = emitOptions?.scope === "session" ? undefined : base.session.turn?.id;
+              const data = validateCustomDataPayload(kind, value, emitOptions);
+              const pending = store.get(PendingDataPublicationsKey) ?? [];
+              pending.push({
+                data,
+                ...(turnId !== undefined && { scope: { turnId } }),
+              });
+              store.setVirtualContext(PendingDataPublicationsKey, pending);
+            };
+      const toolAuth = coreHost().authorization?.createToolAuth?.({
+        ...(options.approval !== undefined && { responder: options.approval.responder }),
+        scope: name,
+      });
+      const invoke = () =>
+        execute(toolInput, {
+          ...base,
+          ...(toolAuth?.approval !== undefined && { approval: toolAuth.approval }),
+          channel: { kind: "unknown", metadata: {} },
+          emitData,
+          getToken: toolAuth?.getToken ?? (async () => deny("OAuth token")()),
+          messages: options.messages,
+          requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
+          to: deny("channel messaging"),
+        } as ToolContext);
+      const result = toolAuth?.run !== undefined ? toolAuth.run(invoke) : invoke();
+      if (
+        result !== null &&
+        typeof result === "object" &&
+        typeof (result as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
+      ) {
+        const iterable = result as AsyncIterable<unknown>;
+        return (async function* () {
+          try {
+            yield* iterable;
+          } finally {
+            settled = true;
+          }
+        })();
+      }
+      if (result instanceof Promise) {
         return result.finally(() => {
           settled = true;
         });
-      },
-    }),
-    inputSchema: resolvedInputSchema,
-    ...(def.label !== undefined && { label: def.label as HarnessToolDefinition["label"] }),
-    name,
-    ...(outputSchema !== undefined && { outputSchema }),
-    ...(def.toModelOutput !== undefined && {
-      toModelOutput: def.toModelOutput as HarnessToolDefinition["toModelOutput"],
-    }),
-    ...(framework && { frameworkTool: true }),
-    ...(durableTool === true && { [BUILTIN_DURABLE_TOOL]: true }),
-    ...(typeof durableBody === "function" && { [BUILTIN_DURABLE_BODY]: durableBody }),
-    ...(typeof durableOnSteer === "string" && { [BUILTIN_DURABLE_ON_STEER]: durableOnSteer }),
-    ...(coreSubagentTool === true && { [CORE_SUBAGENT_TOOL]: true }),
-    ...(typeof continuationBuilder === "function" && {
-      [STACK_CONTINUATION_BUILDER]: continuationBuilder,
-    }),
-    ...(workflowProgram !== undefined && { workflowProgram }),
-    version: declarationVersionFor({ description: def.description, inputSchema, name }),
-  };
+      }
+      settled = true;
+      return result;
+    };
+  }
+  return out as HarnessToolDefinition;
 }

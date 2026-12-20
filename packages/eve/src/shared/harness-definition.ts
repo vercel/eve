@@ -46,11 +46,53 @@ export const HARNESS_STAGE = {
 
 export type HarnessStage = keyof typeof HARNESS_STAGE;
 
+export type ToolVisibility = "direct" | "hidden";
+
 export interface HarnessTool {
   readonly name: string;
   readonly description: string;
-  readonly deferred: boolean;
+  readonly visibility: ToolVisibility;
+  readonly source?: string;
 }
+
+export interface ToolDirectoryEntry {
+  readonly name: string;
+  readonly description: string;
+  readonly visibility: ToolVisibility;
+  readonly source?: string;
+  readonly inputSchema?: JsonObject;
+  readonly outputSchema?: JsonObject;
+}
+
+export interface ToolDirectoryNamespace {
+  readonly name: string;
+  readonly description: string;
+  readonly kind: string;
+}
+
+export interface ToolDirectoryFilter {
+  readonly visibility?: ToolVisibility;
+  readonly namespace?: string;
+  readonly query?: string;
+}
+
+export interface ToolDirectory {
+  readonly entries: readonly ToolDirectoryEntry[];
+  readonly namespaces: readonly ToolDirectoryNamespace[];
+  has(name: string): boolean;
+  list(filter?: ToolDirectoryFilter): Promise<readonly ToolDirectoryEntry[]>;
+  describe(name: string): Promise<ToolDirectoryEntry | undefined>;
+}
+
+const EMPTY_ARRAY: readonly never[] = /*#__PURE__*/ Object.freeze([]);
+
+export const EMPTY_TOOL_DIRECTORY: ToolDirectory = /*#__PURE__*/ Object.freeze({
+  describe: async () => undefined,
+  entries: EMPTY_ARRAY,
+  has: () => false,
+  list: async () => EMPTY_ARRAY,
+  namespaces: EMPTY_ARRAY,
+});
 
 export interface HarnessModelPromptCache {
   readonly anthropic?: { readonly ttl?: AnthropicPromptCacheTtl };
@@ -91,9 +133,12 @@ export interface HarnessModelContext extends HarnessObserverContext {
 
 export interface HarnessToolsContext extends HarnessObserverContext {
   readonly model: HarnessModelSnapshot | undefined;
+  readonly namespaces: readonly ToolDirectoryNamespace[];
+  resolveLazy(name: string): Promise<HarnessTool | undefined>;
 }
 
-export interface HarnessInstructionsContext extends HarnessToolsContext {
+export interface HarnessInstructionsContext extends HarnessObserverContext {
+  readonly model: HarnessModelSnapshot | undefined;
   readonly tools: Readonly<Record<string, HarnessTool>>;
 }
 
@@ -201,6 +246,7 @@ export interface HarnessRequestContext extends HarnessContext {
   readonly purpose: "turn" | "compaction";
   readonly step: number;
   readonly attempt: number;
+  readonly toolDirectory: ToolDirectory;
   announce(announcement: HarnessAnnouncementInput): void;
 }
 
@@ -348,41 +394,41 @@ export function isHarness(value: unknown): value is Harness {
   return typeof value === "object" && value !== null && HARNESS in value;
 }
 
+function typeOf(value: unknown): string {
+  return value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+}
+
 function check(definition: HarnessDefinition): HarnessDefinition {
   if (typeof definition !== "object" || definition === null) {
     throw new Error("defineHarness() takes a layer object, a harness, or an array of them.");
   }
   for (const [key, value] of Object.entries(definition)) {
-    if (key === "use" || key === "extends") continue;
+    if (key === "use" || key === "extends" || value === undefined) continue;
     if (!STAGES.has(key)) {
       throw new Error(
         `A harness layer has no "${key}" stage. Stages: ${STAGE_LIST}; layer options: use, extends.`,
       );
     }
-    if (key === "instructions" && value !== undefined) {
+    if (key === "instructions") {
       if (typeof value === "function") continue;
       if (typeof value === "string" || Array.isArray(value)) {
         normalizeInstructionsInput(value as InstructionsInput, 'Harness layer "instructions"');
         continue;
       }
       throw new Error(
-        `Harness layer "instructions" must be of type function, string, or array; got ${value === null ? "null" : typeof value}.`,
+        `Harness layer "instructions" must be of type function, string, or array; got ${typeOf(value)}.`,
       );
     }
     const types = STAGE_TYPES[key] ?? ["function"];
-    if (
-      value !== undefined &&
-      (value === null || Array.isArray(value) || !types.includes(typeof value))
-    ) {
+    if (value === null || Array.isArray(value) || !types.includes(typeof value)) {
       throw new Error(
-        `Harness layer "${key}" must be of type ${types.join(" or ")}; got ${value === null ? "null" : Array.isArray(value) ? "array" : typeof value}.`,
+        `Harness layer "${key}" must be of type ${types.join(" or ")}; got ${typeOf(value)}.`,
       );
     }
   }
   if (definition.provideTools !== undefined) {
     for (const [name, tool] of Object.entries(definition.provideTools)) {
-      if (tool === undefined) continue;
-      if (!isBrandedTool(tool)) {
+      if (tool !== undefined && !isBrandedTool(tool)) {
         throw new Error(`Harness layer "provideTools.${name}" must be a defineTool() definition.`);
       }
     }
@@ -392,10 +438,11 @@ function check(definition: HarnessDefinition): HarnessDefinition {
       'Harness layer "extends" only accepts false, which drops eve\'s defaults below the layer. Omit it to keep them.',
     );
   }
-  if (definition.use !== undefined) {
-    if (!Array.isArray(definition.use) || definition.use.some((item) => !isHarness(item))) {
-      throw new Error('Harness layer "use" must be an array of defineHarness() values.');
-    }
+  if (
+    definition.use !== undefined &&
+    (!Array.isArray(definition.use) || definition.use.some((item) => !isHarness(item)))
+  ) {
+    throw new Error('Harness layer "use" must be an array of defineHarness() values.');
   }
   return Object.freeze({ ...definition });
 }

@@ -90,7 +90,11 @@ describe("default retry call layer", () => {
       }),
     );
     const tools = {
-      web_search: { deferred: false, description: "Search the web.", name: "web_search" },
+      web_search: {
+        description: "Search the web.",
+        name: "web_search",
+        visibility: "direct" as const,
+      },
     };
     const ctx = { ...session, request: { ...session.request, tools } };
     const menus: HarnessCallOverrides["tools"][] = [];
