@@ -229,6 +229,61 @@ describe("registry-client", () => {
     expect(writeFileMock).not.toHaveBeenCalled();
   });
 
+  it("delegates bare shadcn registryDependencies and built-in @shadcn items to the pinned shadcn CLI", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              name: "card-widget",
+              type: "registry:item",
+              registryDependencies: ["utils"],
+              files: [
+                {
+                  path: "card-widget.tsx",
+                  type: "registry:file",
+                  target: "components/card-widget.tsx",
+                  content: "export {};",
+                },
+              ],
+            }),
+          ),
+      ),
+    );
+
+    await addRegistryItems(["https://example.com/r/card-widget.json"], { cwd: "/repo" });
+    expect(execFileMock).toHaveBeenCalledWith(
+      "pnpm",
+      ["dlx", "shadcn@4.24.1", "add", "--yes", "https://example.com/r/card-widget.json"],
+      expect.objectContaining({ cwd: "/repo" }),
+      expect.any(Function),
+    );
+
+    execFileMock.mockClear();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              name: "button",
+              type: "registry:ui",
+              files: [{ path: "ui/button.tsx", type: "registry:ui", content: "export {};" }],
+            }),
+          ),
+      ),
+    );
+
+    await addRegistryItems(["@shadcn/button"], { cwd: "/repo" });
+    expect(execFileMock).toHaveBeenCalledWith(
+      "pnpm",
+      ["dlx", "shadcn@4.24.1", "add", "--yes", "@shadcn/button"],
+      expect.objectContaining({ cwd: "/repo" }),
+      expect.any(Function),
+    );
+  });
+
   it("rejects shadcn CLI fallback for in-memory-only namespaces absent from components.json", async () => {
     vi.stubGlobal(
       "fetch",

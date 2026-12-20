@@ -93,6 +93,7 @@ const CLI_SAFE_ITEM_PATTERN = /^[^\s"'`$;&|<>%!^()\\\0\r\n]+$/u;
 const WINDOWS_CMD_META_CHARS = /[()%!^"<>&|;,= ]/gu;
 const WINDOWS_FORBIDDEN_ARG_CHARS = /[\r\n\0]/u;
 const SHADCN_CLI_PACKAGE = "shadcn@4.24.1";
+const BUILTIN_SHADCN_SOURCE = "https://ui.shadcn.com/r/styles/new-york-v4/{name}.json";
 const MAX_REGISTRY_RESPONSE_BYTES = 16 * 1024 * 1024;
 const REGISTRY_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 5;
@@ -250,6 +251,15 @@ function resolveConfiguredSource(
   return { url: url.toString(), headers };
 }
 
+function lookupRegistrySource(
+  namespace: string,
+  config: RegistryConfig | undefined,
+): RegistrySource | undefined {
+  return (
+    config?.registries?.[namespace] ?? (namespace === "@shadcn" ? BUILTIN_SHADCN_SOURCE : undefined)
+  );
+}
+
 function resolveItemRequest(
   specifier: string,
   config: RegistryConfig | undefined,
@@ -267,7 +277,7 @@ function resolveItemRequest(
     }
     const namespace = specifier.slice(0, slashIndex);
     const name = specifier.slice(slashIndex + 1);
-    const source = config?.registries?.[namespace];
+    const source = lookupRegistrySource(namespace, config);
     if (source === undefined) {
       throw new Error(`Registry "${namespace}" is not configured.`);
     }
@@ -285,7 +295,7 @@ function resolveCatalogRequest(
     return { url: parseHttpUrl(registry).toString(), headers: {} };
   }
   if (registry.startsWith("@")) {
-    const source = config?.registries?.[registry];
+    const source = lookupRegistrySource(registry, config);
     if (source === undefined) {
       throw new Error(`Registry "${registry}" is not configured.`);
     }
@@ -632,15 +642,21 @@ function findExistingEnvFile(cwd: string): string | undefined {
   return undefined;
 }
 
+function isDirectRegistrySpecifier(specifier: string): boolean {
+  return /^https?:\/\//u.test(specifier) || specifier.startsWith("@");
+}
+
 async function resolveDependencyTree(
   rootSpecifiers: readonly string[],
   config: RegistryConfig | undefined,
 ): Promise<{
   readonly items: ParsedRegistryItem[];
+  readonly requiresShadcnCli: boolean;
   readonly specifiers: readonly string[];
 }> {
   const visited = new Set<string>();
   const collected: ParsedRegistryItem[] = [];
+  let requiresShadcnCli = false;
 
   async function visit(specifier: string, depth: number): Promise<void> {
     if (visited.has(specifier)) return;
@@ -656,7 +672,16 @@ async function resolveDependencyTree(
     const request = resolveItemRequest(specifier, config, process.env);
     const raw = await fetchJson(request, specifier);
     const item = asParsedRegistryItem(raw, specifier);
+    if (itemRequiresShadcnCli(item)) {
+      requiresShadcnCli = true;
+      collected.push(item);
+      return;
+    }
     for (const dep of item.registryDependencies ?? []) {
+      if (!isDirectRegistrySpecifier(dep)) {
+        requiresShadcnCli = true;
+        continue;
+      }
       await visit(dep, depth + 1);
     }
     collected.push(item);
@@ -665,7 +690,7 @@ async function resolveDependencyTree(
   for (const specifier of rootSpecifiers) {
     await visit(specifier, 0);
   }
-  return { items: collected, specifiers: [...visited] };
+  return { items: collected, requiresShadcnCli, specifiers: [...visited] };
 }
 
 async function readComponentsJsonRegistries(cwd: string): Promise<ReadonlySet<string>> {
@@ -761,10 +786,14 @@ export async function addRegistryItems(
 ): Promise<void> {
   if (items.length === 0) return;
   const cwd = resolve(options.cwd ?? process.cwd());
-  const { items: resolvedItems, specifiers } = await resolveDependencyTree(items, options.config);
+  const {
+    items: resolvedItems,
+    requiresShadcnCli,
+    specifiers,
+  } = await resolveDependencyTree(items, options.config);
   const packageManager = await detectPackageManager(cwd);
 
-  if (resolvedItems.some(itemRequiresShadcnCli)) {
+  if (requiresShadcnCli) {
     const persistedNamespaces = await readComponentsJsonRegistries(cwd);
     const missingNamespaces = new Set<string>();
     for (const specifier of specifiers) {
@@ -772,7 +801,7 @@ export async function addRegistryItems(
       const slashIndex = specifier.indexOf("/");
       if (slashIndex === -1) continue;
       const namespace = specifier.slice(0, slashIndex);
-      if (!persistedNamespaces.has(namespace)) {
+      if (namespace !== "@shadcn" && !persistedNamespaces.has(namespace)) {
         missingNamespaces.add(namespace);
       }
     }
