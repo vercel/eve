@@ -1,31 +1,33 @@
-import { jsonSchema, simulateReadableStream } from "ai";
+import { jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
+import { createApprovalContext } from "#testing/approval-resume.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
+import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import {
-  createApprovalContext,
+  finishChunk,
+  streamChunks,
   textStreamResult,
   toolCallsStreamResult,
-  usage,
-} from "#testing/approval-resume.js";
-import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
+} from "#testing/scripted-model.js";
 import { eachEvent } from "#testing/session-machine.js";
+import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
 
-function local(name: string, extra: Partial<HarnessToolDefinition> = {}): HarnessToolDefinition {
-  return {
-    description: name,
-    execute: vi.fn(async () => `${name} done`),
-    inputSchema: jsonSchema({ type: "object" }),
-    name,
-    ...extra,
-  };
-}
+const local = (
+  name: string,
+  extra: Partial<HarnessToolDefinition> = {},
+): HarnessToolDefinition => ({
+  description: name,
+  execute: vi.fn(async () => `${name} done`),
+  inputSchema: jsonSchema({ type: "object" }),
+  name,
+  ...extra,
+});
 
 const noReply = local("no_reply", { endsTurn: true });
 const workflow = (extra: Partial<HarnessToolDefinition> = {}): HarnessToolDefinition => ({
@@ -35,11 +37,6 @@ const workflow = (extra: Partial<HarnessToolDefinition> = {}): HarnessToolDefini
   ...extra,
 });
 
-type StreamPart =
-  Awaited<ReturnType<MockLanguageModelV4["doStream"]>>["stream"] extends ReadableStream<infer Part>
-    ? Part
-    : never;
-
 const searchCall = {
   input: "{}",
   providerExecuted: true,
@@ -47,60 +44,44 @@ const searchCall = {
   toolName: "web_search",
 };
 
-function searchResultThenText(text: string) {
-  return {
-    stream: simulateReadableStream({
-      chunks: [
-        { type: "stream-start", warnings: [] },
-        {
-          result: { results: [] },
-          toolCallId: searchCall.toolCallId,
-          toolName: searchCall.toolName,
-          type: "tool-result",
-        },
-        { id: "answer", type: "text-start" },
-        { delta: text, id: "answer", type: "text-delta" },
-        { id: "answer", type: "text-end" },
-        { finishReason: { raw: undefined, unified: "stop" }, type: "finish", usage },
-      ] satisfies StreamPart[],
-    }),
-  };
-}
+const searchResultChunk = {
+  result: { results: [] },
+  toolCallId: searchCall.toolCallId,
+  toolName: searchCall.toolName,
+  type: "tool-result" as const,
+};
+
+const searchResultThenText = (text: string) =>
+  streamChunks([
+    { type: "stream-start", warnings: [] },
+    searchResultChunk,
+    { id: "answer", type: "text-start" },
+    { delta: text, id: "answer", type: "text-delta" },
+    { id: "answer", type: "text-end" },
+    finishChunk("stop"),
+  ]);
 
 function setup(
   tools: readonly HarnessToolDefinition[],
   options: { readonly answeredAnthropicSearch?: true; readonly search?: true } = {},
 ) {
   const calls = [
-    ...tools.map((tool) => ({
-      input: "{}",
-      toolCallId: `call-${tool.name}`,
-      toolName: tool.name,
-    })),
+    ...tools.map((tool) => ({ input: "{}", toolCallId: `call-${tool.name}`, toolName: tool.name })),
     ...(options.search ? [searchCall] : []),
   ];
   let searched = options.search !== true;
   const firstStep = () =>
     options.answeredAnthropicSearch
-      ? {
-          stream: simulateReadableStream({
-            chunks: [
-              { type: "stream-start", warnings: [] },
-              { ...searchCall, type: "tool-call" },
-              {
-                result: { results: [] },
-                toolCallId: searchCall.toolCallId,
-                toolName: searchCall.toolName,
-                type: "tool-result",
-              },
-              { id: "note", type: "text-start" },
-              { delta: "Checked.", id: "note", type: "text-delta" },
-              { id: "note", type: "text-end" },
-              ...calls.map((call) => ({ ...call, type: "tool-call" as const })),
-              { finishReason: { raw: undefined, unified: "tool-calls" }, type: "finish", usage },
-            ] satisfies StreamPart[],
-          }),
-        }
+      ? streamChunks([
+          { type: "stream-start", warnings: [] },
+          { ...searchCall, type: "tool-call" },
+          searchResultChunk,
+          { id: "note", type: "text-start" },
+          { delta: "Checked.", id: "note", type: "text-delta" },
+          { id: "note", type: "text-end" },
+          ...calls.map((call) => ({ ...call, type: "tool-call" as const })),
+          finishChunk("tool-calls"),
+        ])
       : toolCallsStreamResult(calls);
   const modelId = options.answeredAnthropicSearch ? "anthropic/claude-opus-5.5" : "ends-turn-model";
   const model = new MockLanguageModelV4({
@@ -131,9 +112,7 @@ function setup(
   const config: TestKernelConfig = {
     agent: { model: { id: modelId } },
     capabilities: { requestInput: true },
-    handleEvent: eachEvent(async (event) => {
-      recorder.record(event);
-    }),
+    handleEvent: eachEvent(async (event) => void recorder.record(event)),
     resolveModel: async () => model,
     tools: new Map(toolEntries),
   };
@@ -165,7 +144,6 @@ describe("an endsTurn call beside provider-tool siblings", () => {
   it("ends the turn when a parked workflow call that ends it settles beside an answered Anthropic provider tool", async () => {
     const fixture = setup([workflow({ endsTurn: true })], { answeredAnthropicSearch: true });
     const parked = await fixture.run(fixture.session, { message: "Check and deploy." });
-
     const result = await fixture.run(parked.session, deployed);
 
     expect(fixture.model.doStreamCalls).toHaveLength(1);
@@ -175,15 +153,15 @@ describe("an endsTurn call beside provider-tool siblings", () => {
   it("lets the model read a message that arrives with the parked results while a provider result is still to come", async () => {
     const fixture = setup([noReply, workflow()], { search: true });
     const parked = await fixture.run(fixture.session, { message: "Check the count." });
-
     const result = await fixture.run(parked.session, {
       ...deployed,
       message: "Alice asks for the total too.",
     });
 
-    const lastPrompt = JSON.stringify(fixture.model.doStreamCalls.at(-1)?.prompt);
     expect(fixture.model.doStreamCalls).toHaveLength(3);
-    expect(lastPrompt).toContain("Alice asks for the total too.");
+    expect(JSON.stringify(fixture.model.doStreamCalls.at(-1)?.prompt)).toContain(
+      "Alice asks for the total too.",
+    );
     expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Nothing was posted." } });
   });
 });
