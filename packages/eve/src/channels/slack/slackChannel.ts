@@ -8,7 +8,7 @@ import {
   slackContinuationToken,
 } from "#channels/slack/api.js";
 import {
-  defaultEvents,
+  createDefaultSlackEvents,
   defaultInteractionEvents,
   defaultReceived,
 } from "#channels/slack/defaults.js";
@@ -17,7 +17,11 @@ import {
   resolveSlackTransportOptions,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
-import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
+import {
+  composeInteractionCards,
+  composeSlackRenderers,
+  composeSlackStatus,
+} from "#channels/slack/renderers.js";
 import { renderDefaultSlackTaskCard, withTaskCards } from "#channels/slack/task-card.js";
 import { stopStatusKeepalive } from "#channels/slack/thread-status.js";
 import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
@@ -103,11 +107,15 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     maxBytes: maxBytesOf(uploadPolicy),
   });
   const onAnswers = config.onAnswers ?? defaultOnAnswers;
-  const interactionCard = composeInteractionCards(config.renderers ?? []);
-  const rendering = composeSlackRenderers(config.renderers ?? [], {
+  const renderers = config.renderers ?? [];
+  const interactionCard = composeInteractionCards(renderers);
+  const status = renderers.some((renderer) => renderer.status !== undefined)
+    ? composeSlackStatus(renderers)
+    : undefined;
+  const rendering = composeSlackRenderers(renderers, {
     events: {
-      ...defaultEvents,
-      ...defaultInteractionEvents(config.approvalChannel, interactionCard),
+      ...createDefaultSlackEvents(status),
+      ...defaultInteractionEvents(config.approvalChannel, interactionCard, status),
     },
     received: defaultReceived,
     taskCard: renderDefaultSlackTaskCard,
@@ -147,6 +155,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       },
     },
     rendering.taskCard,
+    status,
   );
 
   const handledEvents = new Set<string>();

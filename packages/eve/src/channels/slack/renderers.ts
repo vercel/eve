@@ -6,6 +6,7 @@ import { removedEventKeyMessage } from "#definitions/authoring/removed-event-key
 import type { ChannelEventContext, ChannelEventOf } from "#definitions/authoring/channel.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackMessage } from "#channels/slack/inbound.js";
+import type { SlackSessionStatus } from "#channels/slack/session-status.js";
 import type {
   SlackApprovalChannel,
   SlackAuthorizationEventContext,
@@ -117,6 +118,52 @@ export interface SlackInteractionCardParts {
   readonly details?: SlackCardMessage;
 }
 
+/** Lifecycle phase of a turn when eve resolves its Slack status. */
+export type SlackStatusPhase = "working" | "paused" | "settled";
+
+/** Turn snapshot handed to a renderer's `status` hook when eve resolves Slack status. */
+export interface SlackStatusContext {
+  /** Turn being rendered. */
+  readonly turnId: string;
+  /**
+   * Lifecycle phase of the turn: `"working"` while active, `"paused"` while waiting on input,
+   * and `"settled"` once finished.
+   */
+  readonly phase: SlackStatusPhase;
+  /** Session snapshot, for the `eve/events` selectors (`calls`, `tasks`, `deliveries`, etc.). */
+  readonly view: SessionView;
+  /** Whether this session serves a Slack code channel. */
+  readonly codeChannel: boolean;
+  /**
+   * Whether the turn is currently quiet, such as a deferred delivery or message edit before its
+   * first visible tool call settles.
+   */
+  readonly quiet: boolean;
+  /** Who reads the conversation, matching `TaskCard.audience`. */
+  readonly audience: ChannelAudience;
+}
+
+/**
+ * Slack status produced by a renderer's `status` hook, separating the thread typing indicator
+ * (`assistant.threads.setStatus`) from the Agent Session lifecycle status
+ * (`agents.sessions.setStatus`).
+ */
+export interface SlackStatus {
+  /**
+   * Thread typing text written via `assistant.threads.setStatus`, or `null` to show no typing
+   * text (clearing any typing text previously shown in this turn). Ignored in code channels,
+   * which have no thread typing surface.
+   */
+  readonly text: string | null;
+  /**
+   * Agent Session lifecycle status written via `agents.sessions.setStatus`, or `null` to leave
+   * Agent Session status unset. eve never sends `"suspended"` or `"active"` when `"processing"`
+   * was never sent in this turn, and always clears an opened session to `"active"` when the turn
+   * settles.
+   */
+  readonly session: SlackSessionStatus | null;
+}
+
 /**
  * One link in a Slack channel's rendering chain. Every part is optional and
  * wraps the renderers after it, ending with eve's default renderer.
@@ -162,6 +209,17 @@ export interface SlackRenderer {
     card: SlackInteractionCard,
     next: (card: SlackInteractionCard) => SlackInteractionCardParts,
   ) => SlackInteractionCardParts;
+  /**
+   * Returns the Slack status to show for a turn: its thread typing text (`text`) and Agent
+   * Session lifecycle status (`session`), either of which may be `null`. Pure and synchronous:
+   * eve evaluates the chain as the turn progresses, diffs writes, and owns queueing, keepalives,
+   * rate-limit backoff, unsupported fallback, and cleanup. Call `next(status)` to compose with
+   * inner renderers and eve's default.
+   */
+  readonly status?: (
+    status: SlackStatusContext,
+    next: (status: SlackStatusContext) => SlackStatus,
+  ) => SlackStatus;
 }
 
 /** Types a Slack renderer. */
@@ -302,6 +360,20 @@ export function composeInteractionCards(
     const run = (index: number, value: SlackInteractionCard): SlackInteractionCardParts =>
       index === hooks.length ? last(value) : hooks[index]!(value, (next) => run(index + 1, next));
     return run(0, card);
+  };
+}
+
+export type SlackStatusChain = (
+  status: SlackStatusContext,
+  last: (status: SlackStatusContext) => SlackStatus,
+) => SlackStatus;
+
+export function composeSlackStatus(renderers: readonly SlackRenderer[]): SlackStatusChain {
+  const hooks = renderers.flatMap((renderer) => renderer.status ?? []);
+  return (status, last) => {
+    const run = (index: number, value: SlackStatusContext): SlackStatus =>
+      index === hooks.length ? last(value) : hooks[index]!(value, (next) => run(index + 1, next));
+    return run(0, status);
   };
 }
 

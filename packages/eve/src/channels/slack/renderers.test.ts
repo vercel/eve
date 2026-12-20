@@ -4,8 +4,10 @@ import type { ChannelEventOf } from "#definitions/authoring/channel.js";
 import {
   composeInteractionCards,
   composeSlackRenderers,
+  composeSlackStatus,
   defineSlackRenderer,
   type SlackInteractionCard,
+  type SlackStatusContext,
 } from "#channels/slack/renderers.js";
 
 function context() {
@@ -154,5 +156,43 @@ describe("composeSlackRenderers", () => {
 
     expect(seen).toEqual(["outer", "inner:direct-message"]);
     expect(parts.controls.text).toBe("direct-message");
+  });
+
+  it("runs status hooks first-outermost and lets each renderer transform context or status", () => {
+    const seen: string[] = [];
+    const chain = composeSlackStatus([
+      defineSlackRenderer({
+        status(ctx, next) {
+          seen.push(`outer:${ctx.phase}`);
+          const inner = next({ ...ctx, quiet: false });
+          return { ...inner, text: inner.text === null ? null : `custom:${inner.text}` };
+        },
+      }),
+      defineSlackRenderer({}),
+      defineSlackRenderer({
+        status(ctx, next) {
+          seen.push(`inner:${String(ctx.quiet)}`);
+          const base = next(ctx);
+          return { ...base, session: null };
+        },
+      }),
+    ]);
+
+    const result = chain(
+      {
+        audience: "private",
+        codeChannel: false,
+        phase: "working",
+        quiet: true,
+        turnId: "t1",
+      } as SlackStatusContext,
+      (ctx) => ({
+        session: ctx.quiet ? null : "processing",
+        text: ctx.quiet ? null : "Thinking...",
+      }),
+    );
+
+    expect(seen).toEqual(["outer:working", "inner:false"]);
+    expect(result).toEqual({ session: null, text: "custom:Thinking..." });
   });
 });
