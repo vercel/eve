@@ -4,7 +4,7 @@ import {
   gatherSpeechTwilioResponse as gatherSpeechPrimitiveResponse,
   sayTwilioResponse as sayPrimitiveResponse,
   twilioResponse,
-} from "#compiled/@chat-adapter/twilio/voice.js";
+} from "@chat-adapter/twilio/voice";
 
 /** Options for rendering a Twilio `<Gather input="speech">` TwiML response. */
 export interface TwilioGatherTwimlOptions {

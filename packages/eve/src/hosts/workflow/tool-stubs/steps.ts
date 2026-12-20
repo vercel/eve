@@ -1,5 +1,5 @@
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
-import { getWritable } from "#compiled/@workflow/core/index.js";
+import { getWritable } from "@workflow/core";
 import {
   readInProcessMatchedStubRules,
   readInProcessStubFailure,

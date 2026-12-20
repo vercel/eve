@@ -1,6 +1,6 @@
 // @linux-only: in-process HTTP and custom-channel cancellation, steering, reset, and queued-identity evals
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { TurnPolicy } from "#channel/types.js";
 import { defineChannel, POST } from "#channels/index.js";

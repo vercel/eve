@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import type { CancelTurnResponse } from "./cancel-turn.js";
 
 export const CancelTurnResponseSchema: z.ZodType<CancelTurnResponse> = z.discriminatedUnion(

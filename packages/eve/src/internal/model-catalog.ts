@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const THINKING_SUFFIX = "-thinking";
 const MODEL_METADATA_KIND = "eve-model-metadata";

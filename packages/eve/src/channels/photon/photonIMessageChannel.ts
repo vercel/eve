@@ -27,9 +27,9 @@ import type {
   StateAdapter,
   Thread,
   WebhookOptions,
-} from "#compiled/chat/index.js";
-import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
-import { createiMessageAdapter } from "#compiled/@photon-ai/chat-adapter-imessage/index.js";
+} from "chat";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import { createiMessageAdapter } from "@photon-ai/chat-adapter-imessage";
 import {
   addPhotonAttachmentDownloads,
   addPhotonAttachmentRehydration,

@@ -1,10 +1,10 @@
-import { experimental_lock } from "#compiled/@workflow/core/index.js";
+import { experimental_lock } from "@workflow/core";
 import {
   LockConcurrencyTooHighError as SdkLockConcurrencyTooHighError,
   LockFailedError as SdkLockFailedError,
   LockLostError as SdkLockLostError,
   LockWaitlistFullError as SdkLockWaitlistFullError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { sanitizeWorkflowLockOptions } from "#shared/workflow-lock.js";
 
@@ -101,7 +101,10 @@ export async function lock(key: string, options?: LockOptions): Promise<LockSlot
   if (typeof workflowGlobal[WORKFLOW_LOCK_SYMBOL] !== "function") {
     return (await experimental_lock(key)) as LockSlot;
   }
-  return (await experimental_lock(key, sanitizeWorkflowLockOptions(options))) as LockSlot;
+  return (await experimental_lock(
+    key,
+    sanitizeWorkflowLockOptions(options) as Parameters<typeof experimental_lock>[1],
+  )) as LockSlot;
 }
 
 /** Error thrown by {@link lock} when the key's waitlist is full. */

@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { sleep as workflowSleep } from "#compiled/@workflow/core/index.js";
+import { sleep as workflowSleep } from "@workflow/core";
 import { sleep } from "#tools/provided/sleep.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   sleep: vi.fn(),
 }));
 

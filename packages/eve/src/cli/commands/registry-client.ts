@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import { parse as parseJsonc } from "#compiled/jsonc-parser/index.js";
+import { parse as parseJsonc } from "jsonc-parser";
 import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
 
 const execFileAsync = promisify(execFile);

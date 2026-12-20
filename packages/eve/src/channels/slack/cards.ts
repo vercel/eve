@@ -1,4 +1,4 @@
-import * as chat from "#compiled/chat/index.js";
+import * as chat from "chat";
 declare const _Actions: ActionsComponent;
 interface ActionsComponent {
   (

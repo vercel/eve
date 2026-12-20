@@ -1,7 +1,7 @@
 import { turns } from "#public/events/index.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { SessionStore } from "#client/session-store.js";
 import {

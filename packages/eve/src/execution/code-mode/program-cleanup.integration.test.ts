@@ -1,6 +1,6 @@
 // @linux-only: in-memory workflow tool cancellation
 import { expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createSession } from "#hosts/local/dev-session.js";
@@ -48,7 +48,7 @@ it("cancels and drains an unfinished inline tool before continuing a cancelled w
       }),
     },
   });
-  const restore = installWorkflowSandboxLoader(() => import("#compiled/run/index.js"));
+  const restore = installWorkflowSandboxLoader(() => import("run"));
   const session = await createSession(agent);
   try {
     const turn = await session.send("Run the workflow.");

@@ -5,7 +5,7 @@ import {
   type RegistryConfig,
   type RegistrySearchItem,
 } from "./registry-client.js";
-import semver from "#compiled/semver/index.js";
+import semver from "semver";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   headlessAsker,

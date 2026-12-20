@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { conforming } from "#protocol/session-events/common.js";
 import type { Answer } from "#protocol/session-events/families/response.js";
 

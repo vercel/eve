@@ -1,4 +1,4 @@
-import { callSlackApi as callSlackApiPrimitive } from "#compiled/@chat-adapter/slack/api.js";
+import { callSlackApi as callSlackApiPrimitive } from "@chat-adapter/slack/api";
 
 /** Fetch implementation used for Slack traffic. */
 export type SlackFetch = typeof globalThis.fetch;

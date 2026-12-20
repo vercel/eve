@@ -1,4 +1,4 @@
-import { InvalidArgumentError } from "#compiled/commander/index.js";
+import { InvalidArgumentError } from "commander";
 
 export function parseSetupAnswer(
   value: string,

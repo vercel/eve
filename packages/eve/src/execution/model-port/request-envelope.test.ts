@@ -1,7 +1,7 @@
 import { jsonSchema, type ModelMessage, type ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 
 const history: ModelMessage[] = [{ role: "user", content: "Continue." }];

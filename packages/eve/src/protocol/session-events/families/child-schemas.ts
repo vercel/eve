@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { conforming, envelopeOf, id } from "../common.js";
 import type { ChildOpenedData, ChildSentData } from "./child.js";

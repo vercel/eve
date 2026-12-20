@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createChannelRoute as createNextChannelRoute } from "#framework/adapters/next/runtime.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";

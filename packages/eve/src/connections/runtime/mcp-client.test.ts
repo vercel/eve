@@ -25,7 +25,7 @@ const { createMCPClient } = vi.hoisted(() => ({
   createMCPClient: vi.fn(),
 }));
 
-vi.mock("#compiled/@ai-sdk/mcp/index.js", () => ({
+vi.mock("@ai-sdk/mcp", () => ({
   createMCPClient,
 }));
 
@@ -590,12 +590,10 @@ describe("McpConnectionClient authorization recovery", () => {
     expect(mcpClient.reusable).toBe(false);
   });
 
-  it("matches the parse-error message the vendored @ai-sdk/mcp bundle throws", async () => {
+  it("matches the parse-error message the @ai-sdk/mcp package throws", async () => {
     const { readFile } = await import("node:fs/promises");
-    const bundlePath = new URL(
-      "../../../.generated/compiled/@ai-sdk/mcp/index.js",
-      import.meta.url,
-    );
+    const { createRequire } = await import("node:module");
+    const bundlePath = createRequire(import.meta.url).resolve("@ai-sdk/mcp");
     const bundle = await readFile(bundlePath, "utf8");
 
     expect(bundle).toContain(MCP_RESPONSE_PARSE_ERROR_MESSAGE);

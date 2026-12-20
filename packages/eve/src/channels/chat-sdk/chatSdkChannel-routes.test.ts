@@ -18,8 +18,8 @@ import type {
   StreamOptions,
   ThreadInfo,
   WebhookOptions,
-} from "#compiled/chat/index.js";
-import { Message, parseMarkdown } from "#compiled/chat/index.js";
+} from "chat";
+import { Message, parseMarkdown } from "chat";
 import { captureLogRecords } from "#testing/log-records.js";
 import {
   callChannelEvent,

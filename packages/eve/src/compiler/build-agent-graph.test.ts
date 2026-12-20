@@ -21,7 +21,7 @@ import { createScheduleCollectionClient } from "#schedules/runtime/collection-cl
 import { ContextContainer } from "#context/container.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import {
   EVE_NAMESPACE_NAMES,

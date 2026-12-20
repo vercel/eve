@@ -11,7 +11,7 @@ import { connectionSubscriptionId } from "#runtime/subscriptions/keys.js";
 import type {
   Experimental_MCPEventDefinition as EventDefinition,
   Experimental_MCPEvents as MCPEvents,
-} from "#compiled/@ai-sdk/mcp/index.js";
+} from "@ai-sdk/mcp";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -142,7 +142,7 @@ export class ConnectionEventActions {
       },
       protocolVersionDiscovery: this.connection.protocolVersionDiscovery,
     };
-    const { createMCPClient } = await import("#compiled/@ai-sdk/mcp/index.js");
+    const { createMCPClient } = await import("@ai-sdk/mcp");
     client = await createMCPClient(config);
     try {
       return await run(client.experimental_events);

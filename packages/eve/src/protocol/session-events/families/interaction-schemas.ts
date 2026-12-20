@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { cause, conforming, envelopeOf, id, jsonValue, known } from "../common.js";
 import type {

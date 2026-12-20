@@ -6,8 +6,8 @@ import {
   uploadSlackFiles,
   type SlackFileUpload,
   type SlackMessageOptions,
-} from "#compiled/@chat-adapter/slack/api.js";
-import { isCardElement } from "#compiled/chat/index.js";
+} from "@chat-adapter/slack/api";
+import { isCardElement } from "chat";
 import type { CardElement, FileUpload } from "#channels/slack/cards.js";
 
 import { createLogger, logError } from "#context/logging.js";

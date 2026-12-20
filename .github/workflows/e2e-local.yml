@@ -130,18 +130,16 @@ jobs:
             {./apps/fixtures/*}...
             {./e2e/fixtures/*}...
 
-      - name: Restore compiled eve assets
+      - name: Restore synced eve extensions
         if: needs.changes.outputs.relevant == 'true'
         uses: actions/cache/restore@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
-            packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
@@ -300,17 +298,15 @@ jobs:
             {./apps/fixtures/*}...
             {./e2e/fixtures/*}...
 
-      - name: Restore compiled eve assets
+      - name: Restore synced eve extensions
         uses: actions/cache/restore@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
-            packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         env:

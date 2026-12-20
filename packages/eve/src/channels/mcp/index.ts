@@ -2,7 +2,7 @@ import { readOAuthResourceOptions } from "#channel/auth/definitions.js";
 import { interactionJsonSchema } from "#protocol/interaction-json.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
 import { parseJsonObject } from "#shared/json.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import {
   defineChannel,
   DELETE,

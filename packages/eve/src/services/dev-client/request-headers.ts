@@ -1,7 +1,7 @@
-import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const VercelOidcClaimsSchema = z.object({
   owner_id: z.string().min(1),

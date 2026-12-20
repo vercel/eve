@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { ContextContainer } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";

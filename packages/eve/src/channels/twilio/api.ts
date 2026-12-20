@@ -6,7 +6,7 @@ import {
   fetchTwilioMedia,
   resolveTwilioCredential,
   TwilioApiError,
-} from "#compiled/@chat-adapter/twilio/api.js";
+} from "@chat-adapter/twilio/api";
 
 import type { FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#attachments/errors.js";

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
-import type { StateAdapter } from "#compiled/chat/index.js";
+import { createMemoryState } from "@chat-adapter/state-memory";
+import type { StateAdapter } from "chat";
 import type { SessionSendOptions } from "#channel/session.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { chatSdkChannel } from "#channels/chat-sdk/index.js";

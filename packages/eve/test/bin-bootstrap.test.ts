@@ -3,38 +3,28 @@ import { describe, expect, it, vi } from "vitest";
 import { ensureBuiltCli, runEveCli } from "../bin/eve.js";
 
 const bootstrapOptions = {
+  buildRuntimeScriptPath: "/workspace/packages/eve/scripts/build-runtime.mjs",
   cliEntrypointPath: "/workspace/packages/eve/dist/src/cli/run.js",
   packageRoot: "/workspace/packages/eve",
   postBuildScriptPaths: [
-    "/workspace/packages/eve/scripts/copy-compiled-assets.mjs",
+    "/workspace/packages/eve/scripts/copy-runtime-assets.mjs",
     "/workspace/packages/eve/scripts/copy-docs.mjs",
     "/workspace/packages/eve/scripts/stamp-version-tokens.mjs",
   ],
-  tscCliPath: "/workspace/node_modules/typescript/bin/tsc",
 };
 const workspaceBuildInputPaths = new Set([
   ...bootstrapOptions.postBuildScriptPaths,
+  bootstrapOptions.buildRuntimeScriptPath,
   `${bootstrapOptions.packageRoot}/bin`,
   `${bootstrapOptions.packageRoot}/src`,
-  `${bootstrapOptions.packageRoot}/scripts/vendor-compiled.mjs`,
-  `${bootstrapOptions.packageRoot}/tsconfig.json`,
+  `${bootstrapOptions.packageRoot}/vendor.policy.mjs`,
 ]);
 const workspaceBuildCommands = [
   [
     process.execPath,
-    [`${bootstrapOptions.packageRoot}/scripts/vendor-compiled.mjs`],
+    [bootstrapOptions.buildRuntimeScriptPath],
     { cwd: bootstrapOptions.packageRoot },
   ],
-  [
-    process.execPath,
-    [bootstrapOptions.tscCliPath, "-p", "tsconfig.json"],
-    { cwd: bootstrapOptions.packageRoot },
-  ],
-  ...bootstrapOptions.postBuildScriptPaths.map((scriptPath) => [
-    process.execPath,
-    [scriptPath],
-    { cwd: bootstrapOptions.packageRoot },
-  ]),
 ];
 
 describe("eve CLI bootstrap", () => {
@@ -226,9 +216,9 @@ describe("eve CLI bootstrap", () => {
     expect(runCli).toHaveBeenCalledWith(["info"]);
   });
 
-  it("does not attempt a workspace build without the vendor script", async () => {
+  it("does not attempt a workspace build without vendor.policy.mjs", async () => {
     const availablePaths = new Set(workspaceBuildInputPaths);
-    availablePaths.delete(`${bootstrapOptions.packageRoot}/scripts/vendor-compiled.mjs`);
+    availablePaths.delete(`${bootstrapOptions.packageRoot}/vendor.policy.mjs`);
     const exists = vi.fn(async (path: string) => availablePaths.has(path));
     const runCommand = vi.fn(async () => {});
 

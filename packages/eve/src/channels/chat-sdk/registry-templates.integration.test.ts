@@ -19,9 +19,9 @@ import {
 } from "#testing/mocks/mock-channel-calls.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import type { ChatSdkChannelState } from "#channels/chat-sdk/index.js";
-import type { Adapter } from "#compiled/chat/index.js";
-import { Chat, Message, parseMarkdown } from "#compiled/chat/index.js";
-import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
+import type { Adapter } from "chat";
+import { Chat, Message, parseMarkdown } from "chat";
+import { createMemoryState } from "@chat-adapter/state-memory";
 
 vi.mock("eve/channels/chat-sdk", () => import("#channels/chat-sdk/index.js"));
 

@@ -1,4 +1,4 @@
-import { InvalidArgumentError, Option, type Command } from "#compiled/commander/index.js";
+import { InvalidArgumentError, Option, type Command } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { agentCommand } from "#cli/agent-command.js";
 import { eveCliBanner } from "#cli/banner.js";

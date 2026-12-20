@@ -3,7 +3,7 @@ import { wrapLanguageModel } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const STORAGE_GLOBAL_KEY = Symbol.for("eve.context-storage");
 

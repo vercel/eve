@@ -1,4 +1,4 @@
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import type { SessionHandoverPayload } from "#execution/session-inbox/inbox.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
@@ -219,7 +219,7 @@ export async function recordSessionOwnerStep(input: { readonly sessionId: string
 }
 
 async function recordSessionOwner(sessionId: string): Promise<void> {
-  const { setAttributes } = await import("#compiled/@workflow/core/index.js");
+  const { setAttributes } = await import("@workflow/core");
   await setAttributes(
     {
       [EVE_SESSION_ATTRIBUTE]: sessionId,

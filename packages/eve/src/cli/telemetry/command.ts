@@ -1,4 +1,4 @@
-import type { Command } from "#compiled/commander/index.js";
+import type { Command } from "commander";
 import { flushEveCliTelemetry } from "#cli/telemetry/flush.js";
 import { readEveTelemetryPreference, setEveTelemetryEnabled } from "#cli/telemetry/preference.js";
 

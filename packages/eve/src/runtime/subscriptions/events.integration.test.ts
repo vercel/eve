@@ -61,7 +61,7 @@ const { createClient, loadBundle, handlers, retired, workflowRunId, ownerHooks }
     retired: new Set<string>(),
   }),
 );
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
+vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getWorkflowMetadata: () => ({ workflowRunId: workflowRunId.current }),
   getWritable: () => new WritableStream(),
@@ -72,7 +72,7 @@ vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => {
     ...actual,
     resumeHook: async (token: string, message: unknown) => {
       if (!ownerHooks.routed) return actual.resumeHook(token, message as never);
-      const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+      const { HookNotFoundError } = await import("@workflow/errors");
       const bindingId = token.replace(/^eve:subscription:/, "");
       const handler = handlers.get(bindingId);
       if (handler === undefined || bindingId === token) throw new HookNotFoundError(token);
@@ -87,7 +87,7 @@ vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => {
     },
   };
 });
-vi.mock("#compiled/@ai-sdk/mcp/index.js", () => ({ createMCPClient: createClient }));
+vi.mock("@ai-sdk/mcp", () => ({ createMCPClient: createClient }));
 vi.mock("#hosts/workflow/subscriptions/owner.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("#hosts/workflow/subscriptions/owner.js")>();
   return {
@@ -259,9 +259,7 @@ it.each([3_600_000, null])(
     tracing.enable();
     onTestFinished(() => tracing.close());
     const traceparents: string[] = [];
-    const { createMCPClient } = await vi.importActual<
-      typeof import("#compiled/@ai-sdk/mcp/index.js")
-    >("#compiled/@ai-sdk/mcp/index.js");
+    const { createMCPClient } = await vi.importActual<typeof import("@ai-sdk/mcp")>("@ai-sdk/mcp");
     createClient.mockImplementation(createMCPClient);
     const methods: string[] = [];
     const transportFetch: typeof fetch = async (_url, init) => {

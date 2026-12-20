@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
-import {
-  fromJsonSchema,
-  type StandardSchemaIssue,
-} from "#compiled/@modelcontextprotocol/server/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
+import { fromJsonSchema } from "@modelcontextprotocol/server";
+import { z } from "zod";
+
+type StandardSchemaIssue = StandardSchemaV1.Issue;
 import {
   createMcpStreamableHttpServer,
   defineMcpTool,

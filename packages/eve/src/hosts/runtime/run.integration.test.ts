@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { APICallError } from "@ai-sdk/provider";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";

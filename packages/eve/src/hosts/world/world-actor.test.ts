@@ -1,7 +1,7 @@
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { positiveUsageOf } from "#embed/core-subagents.js";
@@ -284,7 +284,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
           {
             toolCall: {
               id: "sub-1",
-              input: { prompt: "Try admin tool"},
+              input: { prompt: "Try admin tool" },
               name: "worker",
             },
           },
@@ -331,7 +331,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             return {
               toolCall: {
                 id: "bg-1",
-                input: { background: true, prompt: "Spend tokens"},
+                input: { background: true, prompt: "Spend tokens" },
                 name: "spender",
               },
             };
@@ -1330,7 +1330,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
           {
             toolCall: {
               id: "bg-1",
-              input: { background: true, prompt: "Run child"},
+              input: { background: true, prompt: "Run child" },
               name: "worker",
             },
           },

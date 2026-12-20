@@ -9,7 +9,7 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 import { scheduleCollectionTools, scheduleScopesTools } from "#schedules/tools/collection.js";
 import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import {
   resolveApprovalPolicy,
   type ApprovalConfiguration,

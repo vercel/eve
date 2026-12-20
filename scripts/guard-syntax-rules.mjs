@@ -273,14 +273,14 @@ function checkRule27(file, violations) {
 // ---------- Rule 28: scaffold layer dependency whitelist ----------
 
 const SCAFFOLD_PREFIX = "packages/eve/src/setup/scaffold/";
-const SCAFFOLD_ALLOWED_IMPORTS = new Set(["#compiled/@eve/catalog/index.js"]);
+const SCAFFOLD_ALLOWED_IMPORTS = new Set(["@eve/catalog"]);
 
 export function checkRule28(file, violations) {
   if (!file.posix.startsWith(SCAFFOLD_PREFIX) || isTestFile(file.posix)) return;
   checkImports(file, violations, 28, (imp) => {
     const spec = imp.specifier;
     if (!spec.startsWith("node:") && !spec.startsWith(".") && !SCAFFOLD_ALLOWED_IMPORTS.has(spec)) {
-      return `import from "${spec}" not allowed in the packages/eve/src/setup/scaffold source layer. Scaffold modules allow only node:* builtins, relative files, and #compiled/@eve/catalog/index.js. Keep runtime, compiler, terminal UI, and provider SDK dependencies in their owning package.`;
+      return `import from "${spec}" not allowed in the packages/eve/src/setup/scaffold source layer. Scaffold modules allow only node:* builtins, relative files, and @eve/catalog. Keep runtime, compiler, terminal UI, and provider SDK dependencies in their owning package.`;
     }
   });
 }
@@ -288,7 +288,7 @@ export function checkRule28(file, violations) {
 // ---------- Rule 33: namespaced Workflow runtime boundary ----------
 
 const RAW_WORKFLOW_RUNTIME_SPECIFIER_RE =
-  /^(?:#compiled\/@workflow\/core\/runtime(?:\.js|\/.+\.js)|@workflow\/core\/runtime(?:\/.+)?|workflow\/(?:api|runtime))$/;
+  /^(?:@workflow\/core\/runtime(?:\/.+)?|workflow\/(?:api|runtime))$/;
 const WORKFLOW_RUNTIME_FACADES = new Set([
   "packages/eve/src/hosts/workflow/runtime/quickjs-assets.ts",
   "packages/eve/src/hosts/workflow/runtime/runtime.ts",
@@ -425,7 +425,7 @@ function checkRule37(file, violations) {
         !hasOnlyAllowedNamedImports(imp.statement, HARNESS_RUNTIME_IMPORTS)
       )
         return `imports unsupported instrumentation runtime bindings. Harness code may use only the SessionInstrumentation, InstrumentationStepScope, and InstrumentationAttempt types.`;
-      if (spec.startsWith("#compiled/@opentelemetry/"))
+      if (spec.startsWith("@opentelemetry/"))
         return `imports OpenTelemetry directly. OTel implementation belongs behind the bound instrumentation facade.`;
     }
     if (
@@ -522,10 +522,7 @@ const EVE_PUBLIC_ENTRY_SPECIFIERS = new Set(
     })
     .filter((spec) => spec !== undefined),
 );
-const PROVIDED_TOOL_EXTRA_IMPORTS = new Set([
-  "#compiled/@workflow/core/index.js",
-  "#tools/schema.js",
-]);
+const PROVIDED_TOOL_EXTRA_IMPORTS = new Set(["@workflow/core", "#tools/schema.js"]);
 const PROVIDED_TASK_TOOL_FILES = new Set([
   "packages/eve/src/tools/provided/task-cancel.ts",
   "packages/eve/src/tools/provided/task-wait.ts",
@@ -861,10 +858,10 @@ export function checkRule51(file, inlineFactTypes, state) {
 // ---------- Rule 52: tracing library boundary ----------
 
 const ALLOWED_AGENT_RUNS_IMPORTS = new Set([
-  "#compiled/@vercel/agent-runs/index.js",
-  "#compiled/@vercel/agent-runs/delegation.js",
-  "#compiled/@vercel/agent-runs/otel.js",
-  "#compiled/@vercel/agent-runs/ai-sdk.js",
+  "@vercel/agent-runs",
+  "@vercel/agent-runs/delegation",
+  "@vercel/agent-runs/otel",
+  "@vercel/agent-runs/ai-sdk",
 ]);
 
 function checkRule52(file, violations) {
@@ -884,13 +881,10 @@ function checkRule52(file, violations) {
     checkImports(file, violations, 52, (imp, resolved) => {
       const spec = imp.specifier;
       const privateImport =
-        (spec.startsWith("#compiled/@vercel/agent-runs/") &&
-          !ALLOWED_AGENT_RUNS_IMPORTS.has(spec)) ||
-        spec === "@vercel/agent-runs" ||
-        spec.startsWith("@vercel/agent-runs/") ||
+        (spec.startsWith("@vercel/agent-runs/") && !ALLOWED_AGENT_RUNS_IMPORTS.has(spec)) ||
         (spec.startsWith(".") && resolved.startsWith("packages/tracing/"));
       return privateImport
-        ? "Import the tracing library from #compiled/@vercel/agent-runs/{index,delegation,otel,ai-sdk}.js, not the workspace package or its private modules."
+        ? "Import the tracing library from @vercel/agent-runs (or /delegation, /otel, /ai-sdk), not its private modules."
         : undefined;
     });
   }
@@ -907,9 +901,9 @@ const CONTRACT_DIR = "packages/eve/src/protocol/session-events/";
 const FOLD_DIR = "packages/eve/src/protocol/session-projection/";
 const CONTRACT_SPECIFIER_RE = /^(?:#protocol\/session-(?:events|projection)\/|\.\.?\/)/;
 const SCHEMA_FILE_RE =
-  /^packages\/eve\/src\/protocol\/session-events\/(?:common|schemas|families\/[^/]+)\.ts$/;
+  /^packages\/eve\/src\/protocol\/session-events\/(?:common|schemas|families\/[^/]+-schemas)\.ts$/;
 const SCHEMA_SPECIFIER_RE =
-  /session-events\/(?:common|schemas|families\/[^/]+)\.js$|^\.\.?\/(?:common|schemas)\.js$|^\.\/families\//;
+  /session-events\/(?:common|schemas|families\/[^/]+-schemas)\.js$|^\.\.?\/(?:common|schemas)\.js$|^\.\/families\/[^/]+-schemas\.js$/;
 const READER_FILE_RE =
   /^packages\/eve\/src\/(?:protocol\/session-events\/(?:catalog|envelope|facts|guards|index)\.ts$|protocol\/session-projection\/|public\/events\/|client\/)/;
 
@@ -937,7 +931,7 @@ export function checkRule53(file, violations) {
     if (
       inContract &&
       !CONTRACT_SPECIFIER_RE.test(spec) &&
-      !(spec === "#compiled/zod/index.js" && SCHEMA_FILE_RE.test(file.posix))
+      !(spec === "zod" && SCHEMA_FILE_RE.test(file.posix))
     ) {
       push(
         violations,
@@ -1100,7 +1094,7 @@ export function checkRule60(file, violations) {
 // ---------- Rule 61: the kernel doesn't reach the Workflow runtime ----------
 
 const WORKFLOW_RUNTIME_SPECIFIER_RE =
-  /^(?:#compiled\/@workflow\/|#internal\/workflow(?:-bundle)?\/|#hosts\/workflow\/(?:runtime\.js|runtime\/runtime\.js|host\/)|@workflow\/|workflow(?:\/|$)|#hosts\/workflow\/runtime\/emit-attributes\.js$)/;
+  /^(?:#internal\/workflow(?:-bundle)?\/|#hosts\/workflow\/(?:runtime\.js|runtime\/runtime\.js|host\/)|@workflow\/|workflow(?:\/|$)|#hosts\/workflow\/runtime\/emit-attributes\.js$)/;
 
 function checkRule61(file, violations) {
   if (!file.posix.startsWith("packages/eve/src/harness/") || file.posix.endsWith(".test.ts"))
@@ -1336,10 +1330,10 @@ const EXTENDED_LEAF_EXEMPTIONS = [
     target.startsWith("#framework/adapters/vercel/"),
 ];
 const CONTEXT_CORE_VALUE_PREFIXES =
-  /^#(?:context|shared|protocol|approval|kernel|harness|definitions|execution\/core|compiled)\//;
+  /^#(?:context|shared|protocol|approval|kernel|harness|definitions|execution\/core)\//;
 const EXECUTION_CORE_FORBIDDEN_VALUE_RE =
   /^#(?:hosts\/workflow|internal|cli|setup|channels|sandbox|execution\/session)\//;
-const CLIENT_ALLOWED_HASH_RE = /^#(?:client|protocol|shared|compiled|backcompat)\//;
+const CLIENT_ALLOWED_HASH_RE = /^#(?:client|protocol|shared|backcompat)\//;
 
 export function checkDomainImports(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || isTestFile(file.posix)) return;
@@ -1359,9 +1353,7 @@ export function checkDomainImports(file, violations) {
     } else if (
       from.startsWith("shared/") &&
       (target.startsWith("#public/") ||
-        (!imp.isTypeOnly &&
-          target.startsWith("#") &&
-          !/^#(?:shared|protocol|compiled)\//.test(target)))
+        (!imp.isTypeOnly && target.startsWith("#") && !/^#(?:shared|protocol)\//.test(target)))
     ) {
       rule = 76;
     } else if (
@@ -1452,7 +1444,7 @@ export function checkDomainImports(file, violations) {
 // ---------- Rule 80: Workflow is a host, not a runtime dependency ----------
 
 const WORKFLOW_HOST = "hosts/workflow/";
-const RAW_WORKFLOW_IMPORT = /^(?:#compiled\/(?:@workflow\/|workflow)|@workflow\/|workflow(?:\/|$))/;
+const RAW_WORKFLOW_IMPORT = /^(?:@workflow\/|workflow(?:\/|$))/;
 // The current in-process adapter and session program share select step bodies. List their exact
 // callers rather than opening Workflow internals to the surrounding runtime directories.
 export const WORKFLOW_ENTRY_CALLERS = new Map(
@@ -1542,7 +1534,10 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/host/host-routes.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/host/vercel-build-output-config.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/routes/runtime-stack.ts": ["runtime.js"],
-    "internal/workflow-build/builder-support.ts": ["runtime/quickjs-assets.js", "runtime/workflow-registry.js"],
+    "internal/workflow-build/builder-support.ts": [
+      "runtime/quickjs-assets.js",
+      "runtime/workflow-registry.js",
+    ],
     "internal/workflow-build/builder.ts": ["runtime/queue-namespace.js"],
     "internal/workflow-build/workflow-builders.ts": ["runtime/stable-workflow-names.js"],
     "internal/workflow-build/workflow-transformer.ts": ["runtime/workflow-registry.js"],

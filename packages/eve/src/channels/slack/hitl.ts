@@ -6,7 +6,7 @@ import {
   truncatePlainText,
   truncateSectionText,
 } from "#channels/slack/limits.js";
-import { escapeSlackText, unescapeSlackText } from "#compiled/@chat-adapter/slack/format.js";
+import { escapeSlackText, unescapeSlackText } from "@chat-adapter/slack/format";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { SlackInteractionCardParts } from "#channels/slack/renderers.js";
 import { type Answer, parseAnswer, type ValidatedAnswer } from "#shared/input.js";

@@ -1,4 +1,4 @@
-import { fromJsonSchema } from "#compiled/@modelcontextprotocol/server/index.js";
+import { fromJsonSchema } from "@modelcontextprotocol/server";
 
 import type { AgentToolDescription } from "#channel/agent-description.js";
 import type { InvokeToolFn, InvokeToolResult } from "#channel/invoke-tool.js";

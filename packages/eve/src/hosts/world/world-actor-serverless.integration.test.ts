@@ -2,8 +2,8 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { QueueOptions, World } from "#compiled/@workflow/world/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { QueueOptions, World } from "@workflow/world";
+import { z } from "zod";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { WorldActorRuntime } from "#hosts/world/world-actor.js";

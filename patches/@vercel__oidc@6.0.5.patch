@@ -1,0 +1,13 @@
+diff --git a/dist/index.js b/dist/index.js
+index d5af111..8755899 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -36,7 +36,7 @@ var import_get_vercel_oidc_token_sync = require("./get-vercel-oidc-token-sync");
+ var import_get_context = require("./get-context");
+ var import_auth_errors = require("./auth-errors");
+ var import_exchange_vercel_oidc_token = require("./exchange-vercel-oidc-token");
+-var import_token_util = require("./token-util");
++var import_token_util = { getVercelToken: async (...args) => (await import("./token-util.js")).getVercelToken(...args) };
+ var import_create_vercel_app_token_provider = require("./create-vercel-app-token-provider");
+ var import_oidc_token_file = require("./oidc-token-file");
+ // Annotate the CommonJS export names for ESM import in node:

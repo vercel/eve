@@ -1,5 +1,5 @@
-import { cardToSlackBlocks, type SlackCardChild } from "#compiled/@chat-adapter/slack/blocks.js";
-import { cardChildToFallbackText } from "#compiled/chat/index.js";
+import { cardToSlackBlocks, type SlackCardChild } from "@chat-adapter/slack/blocks";
+import { cardChildToFallbackText } from "chat";
 import type { CardChild, CardElement } from "#channels/slack/cards.js";
 
 /** A Slack Block Kit block emitted by {@link cardToBlocks}. */

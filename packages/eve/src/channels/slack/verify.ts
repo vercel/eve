@@ -1,4 +1,4 @@
-import { verifySlackRequest as verifySlackWebhookRequest } from "#compiled/@chat-adapter/slack/webhook.js";
+import { verifySlackRequest as verifySlackWebhookRequest } from "@chat-adapter/slack/webhook";
 import { readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 
 /** Caller-supplied inbound Slack webhook verifier. */

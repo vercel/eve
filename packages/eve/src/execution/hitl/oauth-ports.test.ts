@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import { defineModel } from "#models/definition.js";

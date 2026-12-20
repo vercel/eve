@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { Message } from "#compiled/chat/index.js";
+import { Message } from "chat";
 import { linqQuotedMessage, rehydrateLinqAttachment } from "#channels/linq/inboundContent.js";
 
 afterEach(() => vi.restoreAllMocks());

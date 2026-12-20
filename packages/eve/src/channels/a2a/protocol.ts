@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import type { JsonValue } from "#shared/json.js";
 
 export const A2A_PROTOCOL_VERSION = "1.0";

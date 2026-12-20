@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { z as z3 } from "zod/v3";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { defineDynamic } from "#dynamic/definition.js";
 import { defineTool, disableTool } from "#tools/definition.js";

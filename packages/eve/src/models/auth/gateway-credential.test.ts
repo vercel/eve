@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   readCli: vi.fn(),
   refreshCli: vi.fn(),
 }));
-vi.mock("#compiled/@vercel/oidc/index.js", () => ({ getVercelOidcToken: mocks.oidc }));
+vi.mock("@vercel/oidc", () => ({ getVercelOidcToken: mocks.oidc }));
 vi.mock("./store.js", () => ({
   readModelSecret: mocks.readSecret,
   readVercelSession: mocks.readSession,

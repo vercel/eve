@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";

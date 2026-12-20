@@ -20,7 +20,7 @@ import { evaluateApproval, type ApprovalMemory } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { session as publicSession } from "#protocol/session-projection/public-view.js";
 import { once } from "#tools/approval/policies.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import type { DynamicContext } from "#dynamic/definition.js";
 import {
   enterSessionProjection,

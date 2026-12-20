@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { conforming, envelopeOf, errorInfo, id, known } from "../common.js";
 import type { TaskEndedData, TaskOutcome, TaskStartedData } from "./task.js";

@@ -124,9 +124,7 @@ export async function startInProcessDev(
   if (options.isClosed?.() === true) {
     throw new Error("In-process development server was closed during startup.");
   }
-  const restoreWorkflowSandbox = installWorkflowSandboxLoader(
-    () => import("#compiled/run/index.js"),
-  );
+  const restoreWorkflowSandbox = installWorkflowSandboxLoader(() => import("run"));
   await loadDevelopmentEnvironmentFiles(options.appRoot);
   const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const restoreEnv = patchEnv({
@@ -623,7 +621,7 @@ export function createInProcessDevelopmentServer(
               { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
               { declared },
             ] = await Promise.all([
-              import("#compiled/@vercel/queue/index.js"),
+              import("@vercel/queue"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#schedules/internal/consumer-route.js"),
               import("#runtime/types.js"),

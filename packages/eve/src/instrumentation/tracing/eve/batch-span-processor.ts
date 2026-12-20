@@ -1,4 +1,4 @@
-import { TraceFlags, context, createContextKey } from "#compiled/@opentelemetry/api/index.js";
+import { TraceFlags, context, createContextKey } from "@opentelemetry/api";
 import type { SpanExporter, SpanProcessor } from "./otel-configuration.js";
 
 const SUPPRESS_TRACING_KEY = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");

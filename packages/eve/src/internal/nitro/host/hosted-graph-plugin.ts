@@ -90,10 +90,7 @@ const PRUNED_LOCAL_SANDBOX_SOURCE = [
 const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/u;
 const EVE_PACKAGE_SPECIFIER_RE = new RegExp(`^${EVE_PACKAGE_NAME}(?:/[^?#]*)?$`, "u");
 const OPENTELEMETRY_API_PACKAGE = "@opentelemetry/api";
-const COMPILED_OPENTELEMETRY_API_RE = new RegExp(
-  String.raw`^(?:#compiled[/\\]|.*[/\\]compiled[/\\])@opentelemetry[/\\]api[/\\]index\.js` +
-    QUERY_SUFFIX,
-);
+const OPENTELEMETRY_API_SPECIFIER_RE = exactRegex(OPENTELEMETRY_API_PACKAGE);
 
 interface PeerOpentelemetryApi {
   readonly entryPath: string;
@@ -197,7 +194,7 @@ export function createHostedGraphPlugin(input: {
   );
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
-    ...(peerOpentelemetryApi !== undefined ? [COMPILED_OPENTELEMETRY_API_RE] : []),
+    ...(peerOpentelemetryApi !== undefined ? [OPENTELEMETRY_API_SPECIFIER_RE] : []),
     DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
     OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
     ROLLDOWN_RE,
@@ -230,7 +227,12 @@ export function createHostedGraphPlugin(input: {
           );
         }
         if (untracedExternals.has(source)) return { external: true, id: source };
-        if (peerOpentelemetryApi !== undefined && COMPILED_OPENTELEMETRY_API_RE.test(source)) {
+        if (
+          peerOpentelemetryApi !== undefined &&
+          source === OPENTELEMETRY_API_PACKAGE &&
+          importer !== undefined &&
+          isPathInsideOrEqual(stripQuery(importer), evePackageRoot)
+        ) {
           const resolved = await this.resolve?.(
             OPENTELEMETRY_API_PACKAGE,
             peerOpentelemetryApi.resolveFrom,

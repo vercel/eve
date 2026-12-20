@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const EnvironmentSetSchema = z.union([
   z.object({

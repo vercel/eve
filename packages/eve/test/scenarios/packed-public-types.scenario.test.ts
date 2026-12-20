@@ -278,7 +278,10 @@ describe("packed public declarations", () => {
           dependencies: { eve: `file:${tarball}`, ...dependencies },
         }),
       );
-      await writeFile(join(app, "pnpm-workspace.yaml"), "autoInstallPeers: false\n");
+      await writeFile(
+        join(app, "pnpm-workspace.yaml"),
+        "autoInstallPeers: false\nvirtualStoreType: project\n",
+      );
       await runPnpmCommand({
         args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
         cwd: app,
@@ -436,4 +439,75 @@ export async function checkSnapshot(sessionId: string) {
     },
     180_000,
   );
+
+  it("typechecks and loads core, browser client, Slack, and OTel in a clean consumer with no zod, @opentelemetry/api, or chat installed", async () => {
+    const app = await temporary("eve-packed-clean-consumer-");
+    const tarball = process.env.EVE_SCENARIO_EVE_TARBALL_PATH;
+    if (!tarball) throw new Error("Scenario setup did not pack eve.");
+    const dependencies = Object.fromEntries(
+      ["ai", "@types/node", "@types/json-schema"].map((name) => [name, version(name)]),
+    );
+    await writeFile(
+      join(app, "package.json"),
+      JSON.stringify({
+        private: true,
+        type: "module",
+        dependencies: { eve: `file:${tarball}`, ...dependencies },
+      }),
+    );
+    await writeFile(
+      join(app, "pnpm-workspace.yaml"),
+      "autoInstallPeers: false\nvirtualStoreType: project\n",
+    );
+    await runPnpmCommand({
+      args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
+      cwd: app,
+    });
+    await writeFile(
+      join(app, "consumer.ts"),
+      [
+        'import type * as Eve from "eve";',
+        'import type * as Client from "eve/client";',
+        'import type * as ClientErrors from "eve/client/errors";',
+        'import type * as Events from "eve/events";',
+        'import type * as Slack from "eve/channels/slack";',
+        'import type * as Otel from "eve/instrumentation/otel";',
+        "export type Verified = [typeof Eve, typeof Client, typeof ClientErrors, typeof Events, typeof Slack, typeof Otel];",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(app, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          skipLibCheck: false,
+          skipDefaultLibCheck: true,
+          noEmit: true,
+          types: ["node"],
+          target: "ES2024",
+          module: "NodeNext",
+          lib: ["ES2024", "DOM", "DOM.Iterable"],
+        },
+        include: ["consumer.ts"],
+      }),
+    );
+    await execute(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "-p", app], {
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    await execute(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          'import assert from "node:assert/strict";',
+          'const slack = await import("eve/channels/slack");',
+          'assert.equal(typeof slack.slackChannel, "function");',
+          'const client = await import("eve/client");',
+          'assert.equal(typeof client.Client, "function");',
+        ].join("\n"),
+      ],
+      { cwd: app },
+    );
+  }, 180_000);
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { buildDirectoryHarness, catalogFloorLayer } from "#compiler/stack/catalog.js";
 import { memory } from "#embed/core-session.js";

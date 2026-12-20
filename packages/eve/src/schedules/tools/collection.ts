@@ -1,5 +1,5 @@
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
 import {
   resolveApprovalPolicy,

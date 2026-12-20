@@ -1,7 +1,7 @@
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
 import { known } from "#protocol/session-events/common.js";

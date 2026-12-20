@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const LINQ_PARTNER_API_URL = "https://api.linqapp.com/api/partner/v3/phone_numbers";
 

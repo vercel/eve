@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { JsonValue } from "#shared/json.js";
 import { tokenUsageWithCostSchema, type TokenUsage } from "#shared/token-usage.js";

@@ -111,7 +111,7 @@ const world = vi.hoisted(() => {
   };
 });
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   createHook: world.createHook,
   sleep: world.sleep,
 }));

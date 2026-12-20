@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { cause, conforming, envelopeOf, errorInfo, id, known } from "../common.js";
 import type { SessionEndedData, SessionOutcome, SessionStartedData } from "./session.js";

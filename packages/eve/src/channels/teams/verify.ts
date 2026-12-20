@@ -1,4 +1,4 @@
-import { importJWK, jwtVerify } from "#compiled/jose/index.js";
+import { importJWK, jwtVerify } from "jose";
 
 import { createLogger } from "#context/logging.js";
 import { readVerifiedWebhookBody } from "#channel/webhook-verify.js";

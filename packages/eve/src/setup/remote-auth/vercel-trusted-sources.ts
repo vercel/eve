@@ -2,7 +2,7 @@ import { captureVercel } from "#setup/primitives/index.js";
 import type { Prompter } from "#setup/prompter.js";
 import { normalizeVercelApiResult } from "#setup/vercel-api-failure.js";
 import type { VerifiedVercelTarget } from "#setup/vercel-deployment.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import {
   parseTrustedSources,

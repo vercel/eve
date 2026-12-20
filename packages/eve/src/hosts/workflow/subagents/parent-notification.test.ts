@@ -16,7 +16,7 @@ import {
 } from "#hosts/workflow/subagents/parent-notification.js";
 import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { requestPublicDestination } from "#execution/public-destination.js";
 
@@ -24,7 +24,7 @@ vi.mock("../../../runtime/sessions/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: vi.fn(),
 }));
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   resumeHook: vi.fn(),
 }));
 

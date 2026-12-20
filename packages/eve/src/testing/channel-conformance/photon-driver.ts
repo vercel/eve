@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 
 import { photonIMessageChannel } from "#channels/photon/index.js";
-import { iMessageAdapter } from "#compiled/@photon-ai/chat-adapter-imessage/index.js";
+import { iMessageAdapter } from "@photon-ai/chat-adapter-imessage";
 import {
   type ChannelDriver,
   type PlatformCall,

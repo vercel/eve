@@ -2,7 +2,7 @@ import { DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { postgres } from "#hosts/runtime/node-strategies.js";

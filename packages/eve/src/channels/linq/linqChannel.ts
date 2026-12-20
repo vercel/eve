@@ -9,7 +9,7 @@ import {
   type ChatSdkInstrumentationMetadata,
   type ChatSdkReceiveTarget,
 } from "#channels/chat-sdk/index.js";
-import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
+import { createMemoryState } from "@chat-adapter/state-memory";
 import type { Channel } from "#definitions/authoring/channel.js";
 import {
   dispatchIMessageTapbacks,
@@ -26,7 +26,7 @@ import {
   type LinqAdapterConfig,
   type LinqCredentialProvider,
   type LinqCredentials,
-} from "#compiled/@linqapp/chat-sdk-adapter/index.js";
+} from "@linqapp/chat-sdk-adapter";
 import type {
   Adapter,
   AdapterPostableMessage,
@@ -36,7 +36,7 @@ import type {
   StateAdapter,
   StreamChunk,
   Thread,
-} from "#compiled/chat/index.js";
+} from "chat";
 import { formatReplyContext } from "#channels/chat-sdk/reply-context.js";
 import {
   linqInboundContent,

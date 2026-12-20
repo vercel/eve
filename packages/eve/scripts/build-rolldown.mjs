@@ -1,14 +1,23 @@
+import { readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { isBuiltin } from "node:module";
-import { join, parse, relative } from "node:path";
+import { dirname, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildWithRolldown } from "./rolldown.mjs";
-import vendoredZod from "./vendor-compiled/zod.mjs";
+import { buildWithRolldown, loadRolldownParseAst } from "./rolldown.mjs";
+import { parsePackageName, runPass2VendorBuild, specifierToFacadeId } from "./build-vendor.mjs";
+import vendorPolicy from "../vendor.policy.mjs";
 import { createAuthoredAssetImportPlugin } from "../src/internal/authored-asset-import-plugin.ts";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const SRC_ROOT = "src";
+const SRC_ABS_DIR = resolve(PACKAGE_ROOT, SRC_ROOT);
+const DIST_DIR = resolve(PACKAGE_ROOT, "dist");
+const OUTPUT_DIR = "dist/src";
+const DIST_SRC_ABS_DIR = resolve(PACKAGE_ROOT, OUTPUT_DIR);
+const DIST_VENDOR_ABS_DIR = resolve(PACKAGE_ROOT, "dist", "vendor");
+const PACKAGE_JSON = JSON.parse(readFileSync(join(PACKAGE_ROOT, "package.json"), "utf8"));
 
 const ROLLDOWN_RUNTIME_HELPER_NAMES = [
   "__commonJS",
@@ -95,9 +104,6 @@ function createWorkflowMetadataTransformPlugin() {
   };
 }
 
-const SRC_ROOT = "src";
-const OUTPUT_DIR = "dist/src";
-
 const EXCLUDED_FILE_PATTERNS = [
   /\.test\.ts$/,
   /\.integration\.test\.ts$/,
@@ -109,94 +115,163 @@ const EXCLUDED_FILE_PATTERNS = [
 
 const EXCLUDED_DIRECTORIES = new Set(["testing"]);
 
-const EXTERNAL_PACKAGES = new Set([
-  "@nuxt/kit",
-  "@sveltejs/kit",
-  "ai",
-  "braintrust",
-  "just-bash",
-  "next",
-  "nitro",
-  "react",
-  "rolldown",
-  "solid-js",
-  "svelte",
-  "vite",
-  "vue",
-]);
+const DIRECT_EXTERNAL_PACKAGES = new Set([...vendorPolicy.dependencies, ...vendorPolicy.peers]);
+const VENDORED_PACKAGES = new Set(vendorPolicy.vendored);
 
-function isExternalPackageSpecifier(source) {
-  if (source === "eve" || source.startsWith("eve/")) {
-    return true;
+function isBareSpecifier(source) {
+  return (
+    source.length > 0 &&
+    !source.startsWith(".") &&
+    !source.startsWith("/") &&
+    !source.startsWith("#") &&
+    !source.startsWith("\0") &&
+    !source.includes(":") &&
+    !isBuiltin(source)
+  );
+}
+
+function isPass1External(source) {
+  if (source === "eve" || source.startsWith("eve/")) return true;
+  if (source.startsWith("#")) return true;
+  if (isBuiltin(source)) return true;
+  if (isBareSpecifier(source)) {
+    const pkg = parsePackageName(source);
+    if (DIRECT_EXTERNAL_PACKAGES.has(pkg)) return true;
   }
-
-  if (source.startsWith("#")) {
-    return true;
-  }
-
-  if (isBuiltin(source)) {
-    return true;
-  }
-
-  for (const packageName of EXTERNAL_PACKAGES) {
-    if (source === packageName || source.startsWith(`${packageName}/`)) {
-      return true;
-    }
-  }
-
   return false;
 }
 
-const VENDORED_ZOD_IMPORTS = new Map(
-  Object.entries(vendoredZod.sharedSpecifiers).map(([specifier, outputPath]) => [
-    specifier,
-    `#compiled/zod/${outputPath}.js`,
-  ]),
-);
-
-function createVendoredZodPlugin() {
-  return {
-    name: "eve:vendored-zod",
-    resolveId(source, importer) {
-      if (source !== "zod" && !source.startsWith("zod/")) return null;
-      const id = VENDORED_ZOD_IMPORTS.get(source);
-      if (id === undefined) {
-        throw new Error(
-          `${importer ?? "eve"} imports "${source}", which eve's vendored Zod does not export. ` +
-            `Add it to sharedSpecifiers in scripts/vendor-compiled/zod.mjs.`,
-        );
-      }
-      return { id, external: true };
-    },
-  };
+function getOrCreateUsage(collectedFacades, specifier) {
+  let usage = collectedFacades.get(specifier);
+  if (usage === undefined) {
+    usage = { hasDefault: false, named: new Set(), sideEffect: false, wildcard: false };
+    collectedFacades.set(specifier, usage);
+  }
+  return usage;
 }
 
-function createVendoredConnectPlugin() {
-  return {
-    name: "eve:vendored-connect",
-    resolveId(source, importer) {
-      if (source !== "@vercel/connect" && !source.startsWith("@vercel/connect/")) return null;
-      if (source !== "@vercel/connect") {
-        throw new Error(
-          `${importer ?? "eve"} imports "${source}", but eve vendors only the root ` +
-            `"@vercel/connect" entry. See scripts/vendor-compiled/@vercel/connect.mjs.`,
-        );
-      }
-      return { id: "#compiled/@vercel/connect/index.js", external: true };
-    },
-  };
+function walkDynamicImports(node, onSource) {
+  if (node === null || node === undefined || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkDynamicImports(item, onSource);
+    return;
+  }
+  if (
+    node.type === "ImportExpression" &&
+    node.source?.type === "Literal" &&
+    typeof node.source.value === "string"
+  ) {
+    onSource(node.source.value);
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
+    walkDynamicImports(value, onSource);
+  }
 }
 
-function createVendoredTelemetryPlugin() {
-  const packages = new Set([
-    "@opentelemetry/api",
-    "@opentelemetry/otlp-transformer",
-    "@vercel/otel",
-  ]);
+function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier, parseAst) {
   return {
-    name: "eve:vendored-telemetry",
-    resolveId(source) {
-      return packages.has(source) ? { id: `#compiled/${source}/index.js`, external: true } : null;
+    name: "eve:pass1-vendor-collector",
+    resolveId(source, importer) {
+      if (importer === undefined) return null;
+      if (!isBareSpecifier(source)) return null;
+      if (source === "eve" || source.startsWith("eve/")) return null;
+      const pkg = parsePackageName(source);
+      if (DIRECT_EXTERNAL_PACKAGES.has(pkg)) return null;
+      if (!VENDORED_PACKAGES.has(pkg)) {
+        throw new Error(
+          `${importer ?? "eve"} imports "${source}" (package "${pkg}"), which is not listed in vendor.policy.mjs (dependencies, peers, or vendored).`,
+        );
+      }
+      if (typeof importer !== "string") {
+        throw new Error(`Cannot rewrite bare vendor import "${source}" without an importer path.`);
+      }
+      const cleanImporter = importer.split(/[?#]/u, 1)[0];
+      const relFromSrc = relative(SRC_ABS_DIR, cleanImporter);
+      if (relFromSrc.startsWith("..")) {
+        throw new Error(
+          `Unexpected importer "${importer}" outside src/ importing vendored "${source}".`,
+        );
+      }
+      const emittedFilePath = join(
+        DIST_SRC_ABS_DIR,
+        relFromSrc.replace(/\.(?:[cm]?ts|tsx)$/u, ".js"),
+      );
+      const facadeId = specifierToFacadeId(source, vendorPolicy.extraEntries);
+      const existingSpec = facadeIdToSpecifier.get(facadeId);
+      if (existingSpec !== undefined && existingSpec !== source) {
+        throw new Error(
+          `Facade ID collision "${facadeId}" between "${existingSpec}" and "${source}".`,
+        );
+      }
+      facadeIdToSpecifier.set(facadeId, source);
+      getOrCreateUsage(collectedFacades, source);
+      const targetPath = join(DIST_VENDOR_ABS_DIR, `${facadeId}.js`);
+      const relativeTarget = relative(dirname(emittedFilePath), targetPath).replaceAll("\\", "/");
+      return { id: relativeTarget, external: true };
+    },
+    generateBundle(_outputOptions, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type !== "chunk") continue;
+        const chunkPath = join(DIST_SRC_ABS_DIR, output.fileName);
+        const chunkDir = dirname(chunkPath);
+        const ast = parseAst(output.code, { lang: "js", sourceType: "module" }, output.fileName);
+
+        const resolveVendorSpecifier = (rawSource) => {
+          if (typeof rawSource !== "string" || !rawSource.startsWith(".")) return undefined;
+          const resolved = resolve(chunkDir, rawSource);
+          const relToVendor = relative(DIST_VENDOR_ABS_DIR, resolved).replaceAll("\\", "/");
+          if (relToVendor.startsWith("..") || !relToVendor.endsWith(".js")) return undefined;
+          const facadeId = relToVendor.slice(0, -".js".length);
+          return facadeIdToSpecifier.get(facadeId);
+        };
+
+        for (const stmt of ast.body ?? []) {
+          if (stmt.type === "ImportDeclaration") {
+            const spec = resolveVendorSpecifier(stmt.source?.value);
+            if (spec === undefined) continue;
+            const usage = getOrCreateUsage(collectedFacades, spec);
+            const specifiers = stmt.specifiers ?? [];
+            if (specifiers.length === 0) {
+              usage.sideEffect = true;
+            }
+            for (const item of specifiers) {
+              if (item.type === "ImportNamespaceSpecifier") {
+                usage.wildcard = true;
+              } else if (item.type === "ImportDefaultSpecifier") {
+                usage.hasDefault = true;
+              } else if (item.type === "ImportSpecifier") {
+                const importedName = item.imported?.name ?? item.imported?.value;
+                if (importedName === "default") usage.hasDefault = true;
+                else if (typeof importedName === "string") usage.named.add(importedName);
+              }
+            }
+          } else if (stmt.type === "ExportAllDeclaration") {
+            const spec = resolveVendorSpecifier(stmt.source?.value);
+            if (spec === undefined) continue;
+            getOrCreateUsage(collectedFacades, spec).wildcard = true;
+          } else if (stmt.type === "ExportNamedDeclaration" && stmt.source != null) {
+            const spec = resolveVendorSpecifier(stmt.source?.value);
+            if (spec === undefined) continue;
+            const usage = getOrCreateUsage(collectedFacades, spec);
+            for (const item of stmt.specifiers ?? []) {
+              if (item.type === "ExportNamespaceSpecifier") {
+                usage.wildcard = true;
+              } else if (item.type === "ExportSpecifier") {
+                const localName = item.local?.name ?? item.local?.value;
+                if (localName === "default") usage.hasDefault = true;
+                else if (typeof localName === "string") usage.named.add(localName);
+              }
+            }
+          }
+        }
+
+        walkDynamicImports(ast.body ?? [], (rawSource) => {
+          const spec = resolveVendorSpecifier(rawSource);
+          if (spec === undefined) return;
+          getOrCreateUsage(collectedFacades, spec).wildcard = true;
+        });
+      }
     },
   };
 }
@@ -246,15 +321,17 @@ const input = Object.fromEntries(
   }),
 );
 
+const { parseAst } = await loadRolldownParseAst();
+const collectedFacades = new Map();
+const facadeIdToSpecifier = new Map();
+
 await buildWithRolldown({
   input,
-  external: isExternalPackageSpecifier,
+  external: isPass1External,
   platform: "node",
   plugins: [
     createAuthoredAssetImportPlugin({ packageRoot: PACKAGE_ROOT }),
-    createVendoredZodPlugin(),
-    createVendoredConnectPlugin(),
-    createVendoredTelemetryPlugin(),
+    createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier, parseAst),
     createStripUnusedRolldownRuntimeImportPlugin(),
     createDynamicToolTransformPlugin(),
     createWorkflowMetadataTransformPlugin(),
@@ -286,58 +363,10 @@ await buildWithRolldown({
   onLog: onVendoredDependencyLog,
 });
 
-function isFrameworkBindingBuildExternal(source) {
-  if (source.startsWith("#compiled/")) {
-    return true;
-  }
-
-  if (source.startsWith("#")) {
-    return false;
-  }
-
-  if (isBuiltin(source)) {
-    return true;
-  }
-
-  for (const packageName of EXTERNAL_PACKAGES) {
-    if (source === packageName || source.startsWith(`${packageName}/`)) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
-for (const binding of ["vue", "svelte", "solid"]) {
-  const bindingSourceFiles = await collectSourceFiles(join(SRC_ROOT, "public", binding));
-
-  if (bindingSourceFiles.length === 0) {
-    continue;
-  }
-
-  await buildWithRolldown({
-    input: Object.fromEntries(
-      bindingSourceFiles.map((sourcePath) => {
-        const parsed = parse(sourcePath);
-        return [join(parsed.dir, parsed.name).replaceAll("\\", "/"), sourcePath];
-      }),
-    ),
-    external: isFrameworkBindingBuildExternal,
-    platform: "node",
-    resolve: {
-      conditionNames: ["eve-source"],
-      mainFields: ["module", "main"],
-    },
-    treeshake: true,
-    output: {
-      chunkFileNames: "src/chunks/[name]-[hash].js",
-      comments: false,
-      dir: "dist",
-      entryFileNames: "[name].js",
-      format: "esm",
-      minify: false,
-      sourcemap: false,
-    },
-    onLog: onVendoredDependencyLog,
-  });
-}
+await runPass2VendorBuild({
+  collectedFacades,
+  distDir: DIST_DIR,
+  packageJson: PACKAGE_JSON,
+  packageRoot: PACKAGE_ROOT,
+  policy: vendorPolicy,
+});

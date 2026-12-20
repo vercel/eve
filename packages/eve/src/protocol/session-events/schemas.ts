@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { FactType, ProgressType } from "./catalog.js";
 import { callProgressSchemas, callSchemas } from "./families/call-schemas.js";

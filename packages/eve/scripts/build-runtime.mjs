@@ -3,9 +3,8 @@ import { cp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { copyCompiledAssets } from "./copy-compiled-assets.mjs";
 import { copyRuntimeAssets } from "./copy-runtime-assets.mjs";
-import { hasBuildPrerequisites } from "./sync-extensions.mjs";
+import { hasBuildPrerequisites, syncExtensions } from "./sync-extensions.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const monorepoRoot = fileURLToPath(new URL("../../..", import.meta.url));
@@ -29,14 +28,13 @@ async function run(args) {
 }
 
 if (!(await hasBuildPrerequisites())) {
-  await run(["./scripts/vendor-compiled.mjs"]);
+  await syncExtensions();
 }
 
 await rm(new URL("../dist", import.meta.url), { recursive: true, force: true });
 
 const results = await Promise.allSettled([
   run(["--conditions=eve-source", "./scripts/build-rolldown.mjs"]),
-  copyCompiledAssets(),
   copyRawDocs(),
 ]);
 

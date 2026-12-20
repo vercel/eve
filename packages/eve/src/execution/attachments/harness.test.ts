@@ -1,6 +1,6 @@
 import type { ModelMessage, ToolResultPart } from "ai";
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";

@@ -4,7 +4,7 @@ import path from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createWorld } from "#compiled/@workflow/world-local/index.js";
+import { createWorld } from "@workflow/world-local";
 import { createChannelAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";

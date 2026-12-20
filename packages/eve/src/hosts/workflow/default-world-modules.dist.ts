@@ -6,13 +6,13 @@ interface WorldFactoryModule {
 }
 
 export async function loadDefaultVercelWorld(): Promise<WorldPort> {
-  const mod = await import("#compiled/@workflow/world-vercel/index.js");
+  const mod = await import("#hosts/workflow/vendor-world-vercel.js");
   return mod.createWorld() as WorldPort;
 }
 
 export async function loadDefaultLocalWorld(dataDir: string): Promise<WorldPort> {
   const mod = requireEveInternal<WorldFactoryModule>(
-    ["compiled", "@workflow", "world-local", "index.js"].join("/"),
+    ["hosts", "workflow", "vendor-world-local.js"].join("/"),
     import.meta.url,
     "vercel()",
   );

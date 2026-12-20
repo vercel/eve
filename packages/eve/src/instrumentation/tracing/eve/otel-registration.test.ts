@@ -6,7 +6,7 @@ import { registerOtelPipeline } from "./otel-registration.js";
 
 const { registerOTel } = vi.hoisted(() => ({ registerOTel: vi.fn() }));
 
-vi.mock("#compiled/@vercel/otel/index.js", () => ({ registerOTel }));
+vi.mock("@vercel/otel", () => ({ registerOTel }));
 
 describe("OTel registration", () => {
   beforeEach(() => {

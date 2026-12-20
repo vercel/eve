@@ -1,6 +1,6 @@
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { Approval } from "#approval/definition.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";

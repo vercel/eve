@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 /** Provider-reported token usage and optional model token cost totals. */
 export interface TokenUsage {

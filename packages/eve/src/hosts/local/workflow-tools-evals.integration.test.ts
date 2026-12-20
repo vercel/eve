@@ -1,6 +1,6 @@
 // @linux-only: in-process defineWorkflowTool and workflow-shim behavioral evals
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
 import { isInModelCallScope } from "#context/model-call-scope.js";

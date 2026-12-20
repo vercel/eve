@@ -1,6 +1,6 @@
 import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { createCoreAgent } from "#embed/core-agent.js";

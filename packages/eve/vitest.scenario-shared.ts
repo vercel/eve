@@ -3,10 +3,6 @@ import type { TestUserConfig } from "vitest/config";
 
 export const SCENARIO_ALIASES: AliasOptions = [
   {
-    find: /^#compiled\/(.+)\.js$/,
-    replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
-  },
-  {
     find: /^#(.+)\.js$/,
     replacement: new URL("./src/$1.ts", import.meta.url).pathname,
   },

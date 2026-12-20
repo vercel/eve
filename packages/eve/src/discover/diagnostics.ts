@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const discoverDiagnosticSeveritySchema = z.union([z.literal("error"), z.literal("warning")]);
 

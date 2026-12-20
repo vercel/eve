@@ -57,7 +57,9 @@ describe("createWorkflowWorldPluginSource", () => {
       defaultWorld: "local",
     });
 
-    expect(source).toContain("/compiled/@workflow/world-local/index.js");
+    expect(source).toMatch(
+      /(?:\/@workflow\/world-local\/dist\/index\.js|\/dist\/vendor\/workflow-world-local\.js)/,
+    );
     expect(source).toContain("resolveLocalWorkflowWorldDataDirectory(process.cwd())");
     expect(source).toContain("applyLocalWorkflowWorldDeliveryTimeoutDefaults");
     expect(source).toContain("recoverActiveRuns: true");
@@ -82,7 +84,9 @@ describe("createWorkflowWorldPluginSource", () => {
       defaultWorld: "vercel",
     });
 
-    expect(source).toContain("/compiled/@workflow/world-vercel/index.js");
+    expect(source).toMatch(
+      /(?:\/@workflow\/world-vercel\/dist\/index\.js|\/dist\/vendor\/workflow-world-vercel\.js)/,
+    );
     expect(source).toMatch(/headers: \{ "User-Agent": "eve\/.+" \}/);
     expect(source).not.toContain("authenticateLocalWorkflowDeliveries");
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeGreaterThan(-1);

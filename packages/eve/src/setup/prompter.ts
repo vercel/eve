@@ -1,4 +1,4 @@
-import { isCancel, Prompt, settings, type State, TextPrompt } from "#compiled/@clack/core/index.js";
+import { isCancel, Prompt, settings, type State, TextPrompt } from "@clack/core";
 import {
   cornerFor,
   formatPromptCancellation,
@@ -13,7 +13,7 @@ import {
   type PromptState,
 } from "#setup/cli/index.js";
 import { createRailLog, type RailSpinner } from "#setup/cli/index.js";
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import {
   initialQuitGuardState,

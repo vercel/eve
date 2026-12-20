@@ -1,4 +1,4 @@
-import { type Command, Option } from "#compiled/commander/index.js";
+import { type Command, Option } from "commander";
 import { registerBuildCommand, type BuildHost } from "#cli/commands/build.js";
 import { areSchedulesDisabled } from "#schedules/internal/disabled.js";
 import { isCodingAgentLaunch } from "#cli/agent-detection.js";
