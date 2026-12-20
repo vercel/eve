@@ -187,11 +187,14 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const events: string[] = [];
     for await (const event of runtime.stream("s-ext-budget", { follow: false })) {
       events.push(
-        event.type === "turn.settled" || event.type === "session.ended"
+        event.type === "delivery.settled" ||
+          event.type === "turn.settled" ||
+          event.type === "session.ended"
           ? `${event.type}:${event.data.outcome}`
           : event.type,
       );
     }
+    expect(events).toContain("delivery.settled:failed");
     expect(events).toContain("turn.settled:failed");
     expect(events).toContain("session.ended:failed");
   });
@@ -380,11 +383,14 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const events: string[] = [];
     for await (const event of runtime.stream("s-bg-budget", { follow: false })) {
       events.push(
-        event.type === "turn.settled" || event.type === "session.ended"
+        event.type === "delivery.settled" ||
+          event.type === "turn.settled" ||
+          event.type === "session.ended"
           ? `${event.type}:${event.data.outcome}`
           : event.type,
       );
     }
+    expect(events).toContain("delivery.settled:failed");
     expect(events).toContain("turn.settled:failed");
     expect(events).toContain("session.ended:failed");
   });

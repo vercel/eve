@@ -13,6 +13,7 @@ import type { DeliverPayload } from "#channel/types.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
 import { createBackgroundWork } from "#channel/background-work.js";
+import { markTurnFailureFollowedBySessionEnd } from "#channel/reply.js";
 import type {
   FetchFileContext,
   FetchFileResult,
@@ -243,6 +244,16 @@ export function createAdapterEventDispatcher(input: {
           },
         );
       };
+      const failedSessionLines = new Set<number>();
+      for (const item of items) {
+        if (
+          !item.progress &&
+          item.event.type === "session.ended" &&
+          item.event.data.outcome === "failed"
+        ) {
+          failedSessionLines.add(item.position.line);
+        }
+      }
       for (const { event, position, progress, view } of items) {
         if (line !== undefined && line.position.line !== position.line) await flushLine();
         if (input.beforeEvent !== undefined && (await input.beforeEvent(event))) continue;
@@ -252,6 +263,9 @@ export function createAdapterEventDispatcher(input: {
             line.facts.push(event);
             line.view = view;
           }
+        }
+        if (event.type === "turn.settled" && failedSessionLines.has(position.line)) {
+          markTurnFailureFollowedBySessionEnd(event.data);
         }
         await input.invoke(event, {
           position,
