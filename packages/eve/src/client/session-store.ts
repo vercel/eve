@@ -55,7 +55,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   readonly #autoPrewarm: boolean;
   readonly #followChildStreams: NonNullable<SessionStoreInit["followAgents"]>;
   readonly #followWhile: NonNullable<SessionStoreInit["followWhile"]>;
-  readonly #operationId: string | undefined;
+  #operationId: string | undefined;
   #externalSession: boolean;
   readonly #subscribers = new Set<() => void>();
   readonly #turnWaiters = new Set<() => void>();
@@ -301,7 +301,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       activeTurn(this.#conversationClient.view)?.turnId ??
       (await this.#submittedTurn(lifetime.signal));
     throwIfAborted(lifetime.signal);
-    return this.#control((session, signal) => session.cancel({ signal, turnId: turnId ?? null }));
+    return this.#control((session) => session.cancel({ turnId: turnId ?? null }));
   }
 
   async #submittedTurn(signal: AbortSignal): Promise<string | undefined> {
@@ -338,17 +338,17 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   }
 
   compact(): Promise<Delivery> {
-    return this.#control((session, signal) => session.compact({ signal }));
+    return this.#control((session) => session.compact());
   }
   clear(): Promise<Delivery> {
-    return this.#control((session, signal) => session.clear({ signal }));
+    return this.#control((session) => session.clear());
   }
   end(): Promise<Delivery> {
-    return this.#control((session, signal) => session.end({ signal }));
+    return this.#control((session) => session.end());
   }
 
   async #control(
-    dispatch: (session: SessionStoreTransport, signal: AbortSignal) => Promise<Delivery>,
+    dispatch: (session: SessionStoreTransport) => Promise<Delivery>,
   ): Promise<Delivery> {
     const lifetime = this.#controller;
     if (this.#session === undefined && this.#creation !== undefined) {
@@ -364,7 +364,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     this.#ensureStream();
     this.#publish();
     try {
-      const receipt = await dispatch(session, lifetime.signal);
+      const receipt = await dispatch(session);
       throwIfAborted(lifetime.signal);
       this.#acceptReceipt(receipt.deliveryId);
       return receipt;
@@ -410,6 +410,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   }
 
   newSession(): void {
+    this.#operationId = undefined;
     this.#stop();
     this.#clearSessionState(!this.#externalSession);
     if (this.#attached) this.#followAgents();
@@ -465,6 +466,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     const signal = input?.signal ?? lifetime.signal;
     const promise = (async (): Promise<Delivery | undefined> => {
       const activate = (session: SessionStoreTransport) => {
+        this.#operationId = undefined;
         this.#session = session;
         this.#clearError();
         this.#callbacks.onSessionChange?.(this.#sessionState);

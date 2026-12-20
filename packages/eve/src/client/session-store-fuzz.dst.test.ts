@@ -466,149 +466,157 @@ async function flushMicrotasks(rounds = 8): Promise<void> {
 }
 
 const SEEDS = Number.parseInt(process.env.DST_SEEDS ?? "40", 10);
+const BATCH_SIZE = 100;
+const SEED_BATCHES: ReadonlyArray<readonly [number, number]> = Array.from(
+  { length: Math.ceil(SEEDS / BATCH_SIZE) },
+  (_, index) => [index * BATCH_SIZE + 1, Math.min((index + 1) * BATCH_SIZE, SEEDS)] as const,
+);
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 describe("SessionStore adversarial DST fuzzer", () => {
-  it(`preserves oracle equivalence, monotonic cursors, and zero leaks across ${SEEDS} seeds`, async () => {
-    for (let seed = 1; seed <= SEEDS; seed += 1) {
-      const rng = mulberry32(seed * 7919 + 17);
-      const server = new AdversarialSessionServer(rng);
-      const client = new Client({ baseUrl: "https://eve.test", fetch: server.createFetch() });
-      const session = client.sessions.attach(server.sessionId);
-      const store = new SessionStore({
-        followWhile: () => true,
-        session,
-      });
+  it.each(SEED_BATCHES)(
+    "preserves oracle equivalence, monotonic cursors, and zero leaks across seeds %i..%i",
+    async (startSeed, endSeed) => {
+      for (let seed = startSeed; seed <= endSeed; seed += 1) {
+        const rng = mulberry32(seed * 7919 + 17);
+        const server = new AdversarialSessionServer(rng);
+        const client = new Client({ baseUrl: "https://eve.test", fetch: server.createFetch() });
+        const session = client.sessions.attach(server.sessionId);
+        const store = new SessionStore({
+          followWhile: () => true,
+          session,
+        });
 
-      let releaseObserve: (() => void) | undefined = store.observe();
-      let attached = false;
-      let maxStreamIndex = 0;
-      const inFlightOps: Promise<unknown>[] = [];
+        let releaseObserve: (() => void) | undefined = store.observe();
+        let attached = false;
+        let maxStreamIndex = 0;
+        const inFlightOps: Promise<unknown>[] = [];
 
-      const checkMonotonicCursor = () => {
-        const index = store.snapshot.session?.streamIndex ?? 0;
-        expect(index, `seed=${seed} cursor must be monotonic`).toBeGreaterThanOrEqual(
-          maxStreamIndex,
-        );
-        maxStreamIndex = index;
-      };
-
-      const steps = rng.int(12, 24);
-      for (let step = 0; step < steps; step += 1) {
-        const roll = rng.next();
-        if (roll < 0.25) {
-          inFlightOps.push(
-            store
-              .send({
-                message: `msg_${seed}_${step}`,
-                reconnect: { baseDelayMs: 1, maxAttempts: 8, maxDelayMs: 5 },
-              })
-              .catch(() => undefined),
+        const checkMonotonicCursor = () => {
+          const index = store.snapshot.session?.streamIndex ?? 0;
+          expect(index, `seed=${seed} cursor must be monotonic`).toBeGreaterThanOrEqual(
+            maxStreamIndex,
           );
-        } else if (roll < 0.35 && server.openInteractionId !== undefined) {
-          const open = openInteractions(store.snapshot.view).find(
-            (item) => item.interactionId === server.openInteractionId,
-          );
-          if (open !== undefined) {
+          maxStreamIndex = index;
+        };
+
+        const steps = rng.int(12, 24);
+        for (let step = 0; step < steps; step += 1) {
+          const roll = rng.next();
+          if (roll < 0.25) {
             inFlightOps.push(
               store
                 .send({
-                  answers: [{ interactionId: open.interactionId, text: "yes" }],
+                  message: `msg_${seed}_${step}`,
+                  reconnect: { baseDelayMs: 1, maxAttempts: 8, maxDelayMs: 5 },
                 })
                 .catch(() => undefined),
             );
-          }
-        } else if (roll < 0.45) {
-          const op = rng.pick(["cancel", "compact", "clear"] as const);
-          inFlightOps.push(store[op]().catch(() => undefined));
-        } else if (roll < 0.58) {
-          if (releaseObserve !== undefined) {
-            releaseObserve();
-            releaseObserve = undefined;
+          } else if (roll < 0.35 && server.openInteractionId !== undefined) {
+            const open = openInteractions(store.snapshot.view).find(
+              (item) => item.interactionId === server.openInteractionId,
+            );
+            if (open !== undefined) {
+              inFlightOps.push(
+                store
+                  .send({
+                    answers: [{ interactionId: open.interactionId, text: "yes" }],
+                  })
+                  .catch(() => undefined),
+              );
+            }
+          } else if (roll < 0.45) {
+            const op = rng.pick(["cancel", "compact", "clear"] as const);
+            inFlightOps.push(store[op]().catch(() => undefined));
+          } else if (roll < 0.58) {
+            if (releaseObserve !== undefined) {
+              releaseObserve();
+              releaseObserve = undefined;
+            } else {
+              releaseObserve = store.observe();
+            }
+          } else if (roll < 0.68) {
+            if (attached) {
+              detachSessionStore(store);
+              attached = false;
+            } else {
+              attachSessionStore(store);
+              attached = true;
+            }
+          } else if (roll < 0.85) {
+            server.advanceServer();
           } else {
-            releaseObserve = store.observe();
+            server.dropAllStreams();
           }
-        } else if (roll < 0.68) {
+
+          await flushMicrotasks(4);
+          checkMonotonicCursor();
+        }
+
+        if (releaseObserve === undefined) {
+          releaseObserve = store.observe();
+        }
+        server.flushAllToIdle();
+        await flushMicrotasks(6);
+        await Promise.allSettled(inFlightOps);
+        server.flushAllToIdle();
+        await flushMicrotasks(6);
+
+        if (store.snapshot.session?.streamIndex !== server.nextLineIndex) {
           if (attached) {
             detachSessionStore(store);
             attached = false;
-          } else {
-            attachSessionStore(store);
-            attached = true;
           }
-        } else if (roll < 0.85) {
-          server.advanceServer();
-        } else {
-          server.dropAllStreams();
+          releaseObserve();
+          releaseObserve = store.observe();
+          await store.resume().catch(() => undefined);
         }
 
-        await flushMicrotasks(4);
+        await vi.waitFor(
+          () => {
+            expect(store.snapshot.session?.streamIndex).toBe(server.nextLineIndex);
+            expect(store.snapshot.status).toBe("idle");
+          },
+          { interval: 5, timeout: 1_000 },
+        );
         checkMonotonicCursor();
-      }
 
-      if (releaseObserve === undefined) {
-        releaseObserve = store.observe();
-      }
-      server.flushAllToIdle();
-      await flushMicrotasks(6);
-      await Promise.allSettled(inFlightOps);
-      server.flushAllToIdle();
-      await flushMicrotasks(6);
-
-      if (store.snapshot.session?.streamIndex !== server.nextLineIndex) {
-        if (attached) {
-          detachSessionStore(store);
-          attached = false;
+        const fresh = new Conversation();
+        for (const event of server.authoritativeEvents) {
+          fresh.observe(event);
         }
+        fresh.advancePosition(server.nextLineIndex);
+
+        const oracleView = snapshotOf(fresh.view, fresh.previews);
+        expect(store.snapshot.view, `seed=${seed}`).toEqual(oracleView);
+
+        const storeBlocks = reduceTranscriptBlockEvents(
+          store.snapshot.events as readonly TranscriptSessionEvent[],
+          createTranscriptBlockState(),
+        );
+        const oracleBlocks = reduceTranscriptBlockEvents(
+          server.authoritativeEvents as readonly TranscriptSessionEvent[],
+          createTranscriptBlockState(),
+        );
+        expect(storeBlocks, `seed=${seed}`).toEqual(oracleBlocks);
+
+        for (const message of store.snapshot.messages) {
+          const meta = message as { readonly optimistic?: boolean; readonly status?: string };
+          expect(
+            meta.optimistic === true && meta.status === "submitted",
+            `seed=${seed} stuck optimistic message`,
+          ).toBe(false);
+        }
+
+        if (attached) detachSessionStore(store);
         releaseObserve();
-        releaseObserve = store.observe();
-        await store.resume().catch(() => undefined);
+        await flushMicrotasks(6);
+        expect(server.openStreamCount, `seed=${seed} leaked open streams`).toBe(0);
+        expect(server.activeUnabortedSignals, `seed=${seed} leaked abort signals`).toBe(0);
       }
-
-      await vi.waitFor(
-        () => {
-          expect(store.snapshot.session?.streamIndex).toBe(server.nextLineIndex);
-          expect(store.snapshot.status).toBe("idle");
-        },
-        { interval: 5, timeout: 1_000 },
-      );
-      checkMonotonicCursor();
-
-      const fresh = new Conversation();
-      for (const event of server.authoritativeEvents) {
-        fresh.observe(event);
-      }
-      fresh.advancePosition(server.nextLineIndex);
-
-      const oracleView = snapshotOf(fresh.view, fresh.previews);
-      expect(store.snapshot.view, `seed=${seed}`).toEqual(oracleView);
-
-      const storeBlocks = reduceTranscriptBlockEvents(
-        store.snapshot.events as readonly TranscriptSessionEvent[],
-        createTranscriptBlockState(),
-      );
-      const oracleBlocks = reduceTranscriptBlockEvents(
-        server.authoritativeEvents as readonly TranscriptSessionEvent[],
-        createTranscriptBlockState(),
-      );
-      expect(storeBlocks, `seed=${seed}`).toEqual(oracleBlocks);
-
-      for (const message of store.snapshot.messages) {
-        const meta = message as { readonly optimistic?: boolean; readonly status?: string };
-        expect(
-          meta.optimistic === true && meta.status === "submitted",
-          `seed=${seed} stuck optimistic message`,
-        ).toBe(false);
-      }
-
-      if (attached) detachSessionStore(store);
-      releaseObserve();
-      await flushMicrotasks(6);
-      expect(server.openStreamCount, `seed=${seed} leaked open streams`).toBe(0);
-      expect(server.activeUnabortedSignals, `seed=${seed} leaked abort signals`).toBe(0);
-    }
-  });
+    },
+  );
 });

@@ -90,7 +90,7 @@ export interface SessionStoreInit {
   readonly baseUrl?: string;
   /** Custom fetch implementation for store-owned HTTP requests. Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof fetch;
-  /** Stable operation identifier for idempotent session creation on authenticated requests. */
+  /** Stable operation identifier for idempotent creation of the store's initial session on authenticated requests. Cleared after creation or `newSession()`. */
   readonly operationId?: string;
   /**
    * Ordered prefix of this session's stream. Preserve reader metadata, including `meta.next`

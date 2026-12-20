@@ -1932,19 +1932,15 @@ describe("SessionStore with a follow predicate", () => {
     expect(current.snapshot.status).toBe("idle");
   });
 
-  it("aborts in-flight control commands via lifetime.signal when detached", async () => {
-    const signals: AbortSignal[] = [];
+  it("lets in-flight control POSTs reach the server when detached while rejecting stale local bookkeeping", async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const postDeferred = Promise.withResolvers<Response>();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
       const url =
         typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
-      if ((init?.method ?? "GET") === "POST" && url.includes("/compact")) {
-        const signal = init?.signal;
-        if (signal !== undefined && signal !== null) signals.push(signal);
-        return await new Promise<Response>((_resolve, reject) => {
-          signal?.addEventListener("abort", () =>
-            reject(new DOMException("Aborted", "AbortError")),
-          );
-        });
+      if ((init?.method ?? "GET") === "POST" && url.includes("/end")) {
+        signals.push(init?.signal);
+        return await postDeferred.promise;
       }
       return new Response(new ReadableStream(), {
         headers: {
@@ -1961,13 +1957,17 @@ describe("SessionStore with a follow predicate", () => {
     });
     const release = current.observe();
 
-    const compactPromise = current.compact();
+    const endPromise = current.end();
     await vi.waitFor(() => expect(signals).toHaveLength(1));
-    expect(signals[0]!.aborted).toBe(false);
 
     release();
-    await expect(compactPromise).rejects.toThrow();
-    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[0]?.aborted ?? false).toBe(false);
+
+    postDeferred.resolve(
+      Response.json({ deliveryId: "d_end", ok: true, sessionId: "session_ctrl" }, { status: 202 }),
+    );
+    await expect(endPromise).rejects.toThrow();
+    expect(current.snapshot.status).toBe("idle");
   });
 
   it("advances snapshot.session.streamIndex over root stream $eve position markers", async () => {
@@ -2121,6 +2121,10 @@ describe("SessionStore with a follow predicate", () => {
     await sendStore.send({ message: "hi" });
     expect(JSON.parse(calls[0]!.body!)).toEqual({ message: "hi", operationId: "op-send" });
     expect(calls[0]!.redirect).toBe("follow");
+
+    sendStore.newSession();
+    await sendStore.send({ message: "second session" });
+    expect(JSON.parse(calls[1]!.body!)).toEqual({ message: "second session" });
   });
 
   it("forwards metadata through createHandleSessionTransport.sendTurn", async () => {
