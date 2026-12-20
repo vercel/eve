@@ -229,24 +229,14 @@ function withAnthropicCache<T extends { readonly providerOptions?: unknown }>(
   };
 }
 
-export function stripToolCacheBreakpoints(tools: ToolSet): ToolSet {
-  let changed = false;
-  const out: Record<string, ToolSet[string]> = {};
-  for (const [name, tool] of Object.entries(tools)) {
-    const rec = tool as Record<string, unknown>;
-    const po = isObject(rec.providerOptions)
-      ? omitPromptCaching(rec.providerOptions)
-      : rec.providerOptions;
-    if (po === rec.providerOptions) {
-      out[name] = tool;
-    } else {
-      changed = true;
-      const { providerOptions: _, ...rest } = rec;
-      out[name] = (po ? { ...rest, providerOptions: po } : rest) as ToolSet[string];
-    }
-  }
-  return changed ? (out as ToolSet) : tools;
-}
+export const stripToolCacheBreakpoints = (tools: ToolSet): ToolSet =>
+  Object.fromEntries(
+    Object.entries(tools).map(([k, t]) => {
+      const { providerOptions: p, ...r } = t as Record<string, unknown>;
+      const po = isObject(p) ? omitPromptCaching(p) : p;
+      return [k, po === p ? t : po ? { ...r, providerOptions: po } : r];
+    }),
+  ) as ToolSet;
 
 export function applyLastToolCacheBreakpoint(tools: ToolSet, cache: AnthropicCache): ToolSet {
   const entries = Object.entries(tools);

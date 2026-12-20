@@ -3,22 +3,34 @@ import { APICallError, StreamProviderError, TypeValidationError } from "ai";
 import { describe, expect, it } from "vitest";
 
 import {
-  classifyModelCallError,
+  classifyModelCallError as rawClassifyModelCallError,
   ContentFilteredModelResponseError,
-  describeModelCallError,
+  describeModelCallError as rawDescribeModelCallError,
   EmptyModelResponseError,
-  extractModelCallErrorDetails,
+  extractModelCallErrorDetails as rawExtractModelCallErrorDetails,
   extractUnsupportedProviderToolTypes,
+  extractUpstreamRejectionMessage as rawExtractUpstreamRejectionMessage,
   isImageRejectionError,
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   normalizeModelStreamError,
-  toModelCallError,
-  extractUpstreamRejectionMessage,
+  toModelCallError as rawToModelCallError,
 } from "#execution/model-port/call/errors.js";
-import { modelCallErrorInfo } from "#execution/model-port/call/failure.js";
+import { modelCallErrorInfo as rawModelCallErrorInfo } from "#execution/model-port/call/failure.js";
+import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
+
+const classifyModelCallError = (error: unknown) =>
+  rawClassifyModelCallError(error, eveModelErrorsPort);
+const describeModelCallError = (error: unknown) =>
+  rawDescribeModelCallError(error, eveModelErrorsPort);
+const extractModelCallErrorDetails = (error: unknown) =>
+  rawExtractModelCallErrorDetails(error, eveModelErrorsPort);
+const extractUpstreamRejectionMessage = (error: unknown) =>
+  rawExtractUpstreamRejectionMessage(error, eveModelErrorsPort);
+const toModelCallError = (error: unknown) => rawToModelCallError(error, eveModelErrorsPort);
+const modelCallErrorInfo = (error: unknown) => rawModelCallErrorInfo(error, eveModelErrorsPort);
 
 const cyberPolicyBody = {
   code: "cyber_policy",
