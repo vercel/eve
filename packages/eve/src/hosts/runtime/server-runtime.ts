@@ -1,12 +1,10 @@
 import { mergeCoreHost } from "#context/core-host.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
-import { createRuntimeWithInit } from "./create-runtime.js";
+import type { InlineScheduleEntry, RuntimeAgentDefinition } from "./blueprint.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
-import {
-  createRuntimeStepLifecycle,
-  toCompiledCoreAgentInput,
-  toServerCoreAgentInput,
-} from "#hosts/runtime/inline-agent-layers-loader.js";
+import { createRuntimeChannelTo } from "./channel-route.js";
+import { createRuntimeWithInit } from "./create-runtime.js";
+import { toServerCoreAgentInput } from "./inline-agent-plan.js";
 import {
   getRuntimeBackend,
   registerRuntimeBackend,
@@ -14,7 +12,26 @@ import {
   type RuntimeBackend,
 } from "./internal.js";
 import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
-import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
+import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
+import type {
+  AgentOptions,
+  AgentResolver,
+  EveRuntime,
+  RuntimeAgentInput,
+  RuntimeChannelInput,
+} from "./types.js";
+
+function extractStaticConfig(
+  input: RuntimeAgentInput | AgentResolver,
+): RuntimeAgentDefinition | undefined {
+  if (typeof input === "function") return undefined;
+  try {
+    const unwrapped = unwrapAgent(input);
+    return "model" in unwrapped ? unwrapped : unwrapped.config;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Creates an embedded eve agent backed by the chosen persistence strategy (`memory()`,
@@ -28,36 +45,64 @@ export function createAgent(
   options: AgentOptions = {},
 ): EveRuntime {
   let backend!: RuntimeBackend;
-  const lifecycle = createRuntimeStepLifecycle({
-    callbackBaseUrl: options.callbackBaseUrl,
-    deliverAuthorizationCallback: async (sessionId, callback) => {
-      await backend.deliverAuthorizationCallback?.(sessionId, callback);
-    },
-  });
+  let runtime!: EveRuntime;
+  const staticConfig = extractStaticConfig(input);
+  const mergedChannels: Record<string, RuntimeChannelInput> | undefined =
+    staticConfig?.channels !== undefined || options.channels !== undefined
+      ? { ...staticConfig?.channels, ...options.channels }
+      : undefined;
+  const schedules: Readonly<Record<string, InlineScheduleEntry>> | undefined =
+    staticConfig?.schedules;
   const channels =
-    options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
+    mergedChannels !== undefined && Object.keys(mergedChannels).length > 0
+      ? createRuntimeChannelRegistry(mergedChannels)
+      : undefined;
   let aliasListener: ((sessionId: string, tokens: readonly string[]) => void) | undefined;
   const channelHost =
     channels !== undefined
       ? createActorChannelHost(channels, (sid, tokens) => aliasListener?.(sid, tokens))
       : undefined;
+  const lifecycle = createRuntimeStepLifecycle({
+    callbackBaseUrl: options.callbackBaseUrl,
+    createChannelTo: () =>
+      channels !== undefined && runtime !== undefined && backend !== undefined
+        ? createRuntimeChannelTo(runtime, backend)
+        : undefined,
+    deliverAuthorizationCallback: async (sessionId, callback) => {
+      await backend.deliverAuthorizationCallback?.(sessionId, callback);
+    },
+  });
   const base = createRuntimeWithInit(input, options, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
     hostPorts: mergeCoreHost(createEveCoreHost(), {
       host: { stepLifecycle: lifecycle.port },
     }),
+    ...(schedules !== undefined && { schedules }),
     toCoreAgent: (agent, name) => {
       const resolved = unwrapAgent(agent);
       if (!("model" in resolved)) {
-        return toCompiledCoreAgentInput(resolved.graph, lifecycle, {
-          ...(resolved.compiledTaskSubagents === true && { compiledTaskSubagents: true }),
-          ...(resolved.createChannelRuntime !== undefined && {
-            createChannelRuntime: resolved.createChannelRuntime,
-          }),
-          resolveModel: resolved.resolveModel,
-          ...(resolved.sessionAgent !== undefined && { sessionAgent: resolved.sessionAgent }),
-        });
+        if (resolved.toCoreAgent !== undefined) {
+          return resolved.toCoreAgent(lifecycle);
+        }
+        if (resolved.config === undefined) {
+          throw new Error(`Loaded agent "${resolved.id}" is missing its AgentConfig.`);
+        }
+        return toServerCoreAgentInput(
+          resolved.config,
+          resolved.name ?? name,
+          lifecycle,
+          undefined,
+          {
+            ...(resolved.compiledTaskSubagents === true && { compiledTaskSubagents: true }),
+            ...(resolved.createChannelRuntime !== undefined && {
+              createChannelRuntime: resolved.createChannelRuntime,
+            }),
+            ...(resolved.resolveModel !== undefined && { resolveModel: resolved.resolveModel }),
+            ...(resolved.sessionAgent !== undefined && { sessionAgent: resolved.sessionAgent }),
+          },
+        );
+>>>>>>> f052c7a6e7 (feat(agent): unify browser and server AgentConfig lowering and decouple runtime consumers from CompiledBundle)
       }
       return toServerCoreAgentInput(resolved, name, lifecycle);
     },
@@ -77,7 +122,7 @@ export function createAgent(
       aliasListener = listener;
     },
   };
-  const runtime: EveRuntime = {
+  runtime = {
     ...base,
     async close() {
       try {

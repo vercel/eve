@@ -202,17 +202,26 @@ export async function startInProcessDev(
   });
 
   const readAgentInfo = async (): Promise<AgentInfoResult | undefined> => {
-    const compiled = watched.agent.compiled;
-    if (compiled === undefined) return undefined;
+    const agent = watched.agent;
+    const compiled = agent.compiled;
     try {
-      const { createAgentInfoPayload } = await import("#internal/nitro/routes/info.js");
-      return await createAgentInfoPayload({
+      const { createAgentInfoPayload, createConfigAgentInfoPayload } =
+        await import("#internal/nitro/routes/info.js");
+      if (compiled !== undefined) {
+        return await createAgentInfoPayload({
+          appRoot: options.appRoot,
+          inProcess: {
+            getAgent: () => watched.agent,
+            runtime: undefined as never,
+          },
+          kind: "development",
+        });
+      }
+      return await createConfigAgentInfoPayload({
+        agent,
+        agentRoot,
         appRoot: options.appRoot,
-        inProcess: {
-          getAgent: () => watched.agent,
-          runtime: undefined as never,
-        },
-        kind: "development",
+        mode: "development",
       });
     } catch {
       return undefined;
@@ -600,12 +609,22 @@ export function createInProcessDevelopmentServer(
             let pollerTimer: ReturnType<typeof setTimeout> | undefined;
             const pollOnce = async () => {
               try {
-                const bundle = dev.watched.agent.compiled;
-                if (!closedPoller && bundle !== undefined) {
-                  const scheduleCollections = declared(bundle.resolvedAgent, "schedules").map(
-                    (c) => ({ providerKind: c.definition.provider.kind }),
-                  );
-                  const agentName = bundle.resolvedAgent.config?.name;
+                const currentAgent = dev.watched.agent;
+                const bundle = currentAgent.compiled;
+                if (!closedPoller) {
+                  const agentName =
+                    bundle?.resolvedAgent.config?.name ?? currentAgent.name ?? currentAgent.id;
+                  const scheduleCollections =
+                    bundle !== undefined
+                      ? declared(bundle.resolvedAgent, "schedules").map((c) => ({
+                          providerKind: c.definition.provider.kind,
+                        }))
+                      : (await import("#schedules/tools/layers.js"))
+                          .resolveInlineScheduleCollections(
+                            currentAgent.config?.schedules,
+                            agentName,
+                          )
+                          .map((c) => ({ providerKind: c.definition.provider.kind }));
                   if (
                     agentName !== undefined &&
                     hasVercelScheduleCollections({ scheduleCollections })

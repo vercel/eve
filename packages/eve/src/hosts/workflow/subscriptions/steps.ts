@@ -221,6 +221,9 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
   "use step";
   const { event } = input;
   const { compiledArtifactsSource } = event.origin;
+  if (compiledArtifactsSource === undefined) {
+    throw new Error("Workflow subscription step requires compiledArtifactsSource.");
+  }
   const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
   try {
     if ("channelName" in input) {

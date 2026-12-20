@@ -15,7 +15,7 @@ import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from 
 
 export type RuntimeInitExtras = Pick<
   StrategyInit,
-  "channelHost" | "channels" | "hostPorts" | "toCoreAgent"
+  "channelHost" | "channels" | "hostPorts" | "schedules" | "toCoreAgent"
 >;
 
 export function createRuntimeWithInit(
@@ -51,6 +51,7 @@ export function createRuntimeWithInit(
     hostPorts,
     now: () => Date.now(),
     ...(options.resolveModel !== undefined && { resolveModel: options.resolveModel }),
+    ...(extras.schedules !== undefined && { schedules: extras.schedules }),
     ...(extras.toCoreAgent !== undefined && { toCoreAgent: extras.toCoreAgent }),
   });
   const runtime: EveRuntime = {

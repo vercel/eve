@@ -53,6 +53,7 @@ import type { RuntimeBackend } from "./internal.js";
 import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
+  entries(): readonly (readonly [string, CompiledChannel<any, any, any>])[];
   require(key: string, sessionId?: string): CompiledChannel<any, any, any>;
 }
 
@@ -131,6 +132,9 @@ export function createRuntimeChannelRegistry(
     );
   }
   return {
+    entries() {
+      return [...compiled.entries()];
+    },
     require(key, sessionId) {
       const channel = compiled.get(key);
       if (channel === undefined) {

@@ -23,7 +23,7 @@ function toolOutputsFrom(options: LanguageModelV4CallOptions): string[] {
   );
 }
 
-describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)", () => {
+describe("createAgent (thin ergonomic wrapper over AgentConfig)", () => {
   it("runs tools, workflow tools, inline extensions, and JustBashSandbox with zero config boilerplate", async () => {
     const outputs: string[] = [];
     const model = markMockModel(
@@ -223,7 +223,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       name: "ext-subagents-agent",
       sandbox: JustBashSandbox.environment(),
     });
-    const names = [...agent.compiled!.graph.root.subagentRegistry.subagentsByName.keys()].sort();
+    const names = [...(agent.roster({}).remote?.subagentsByName.keys() ?? [])].sort();
     expect(names).toEqual(["ops__ext", "ops__rev"]);
   });
 });

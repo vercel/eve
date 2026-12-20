@@ -25,16 +25,21 @@ export async function handleConnectionEventRequest(
     let stage = "load";
     let identifiers: Record<string, string> = {};
     try {
-      const inProcessBundle =
+      const inProcessAgent =
         input.artifactsConfig.kind === "development"
-          ? input.artifactsConfig.inProcess?.getAgent().compiled
+          ? input.artifactsConfig.inProcess?.getAgent()
           : undefined;
+      const inProcessBundle = inProcessAgent?.compiled;
       const bundle =
         inProcessBundle ??
-        (await getCompiledRuntimeAgentBundle({
-          compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
-        }));
-      const events = bundle.resolvedAgent.connections.find(
+        (inProcessAgent !== undefined
+          ? undefined
+          : await getCompiledRuntimeAgentBundle({
+              compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
+            }));
+      const connections =
+        bundle?.resolvedAgent.connections ?? inProcessAgent?.connections?.() ?? [];
+      const events = connections.find(
         (connection) => connection.connectionName === input.connectionName,
       )?.experimental_events;
       if (events === undefined) return new Response(null, { status: 404 });
@@ -70,6 +75,11 @@ export async function handleConnectionEventRequest(
         owners = installedDurableHost()?.subscriptions;
       }
       if (owners === undefined) throw new Error("This host keeps no subscriptions.");
+      const deliveryTarget =
+        bundle?.compiledArtifactsSource ??
+        (inProcessAgent !== undefined
+          ? undefined
+          : resolveNitroCompiledArtifactsSource(input.artifactsConfig));
       const delivered = await owners.deliver(
         origin.bindingId,
         { kind: "connection", name: input.connectionName },
@@ -78,8 +88,7 @@ export async function handleConnectionEventRequest(
           data: parseJsonValue(delivery),
           requestTraceContext,
         },
-        bundle.compiledArtifactsSource ??
-          resolveNitroCompiledArtifactsSource(input.artifactsConfig),
+        deliveryTarget,
       );
       return new Response(null, { status: delivered ? 202 : 410 });
     } catch (error) {

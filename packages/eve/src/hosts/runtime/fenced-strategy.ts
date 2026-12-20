@@ -419,6 +419,7 @@ export function createStorageStrategy(
       return {
         blobs: blobBackend,
         ...(init.channels !== undefined && { channels: init.channels }),
+        ...(init.schedules !== undefined && { schedules: init.schedules }),
         async close() {
           await inflight.allSettled();
           cache.clear();

@@ -1,7 +1,14 @@
+import { activeAlsContext } from "#context/container.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
 import { approvalsLayer } from "#embed/core-agent.js";
+import {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  readSubscriptionAccessFromContext,
+} from "#execution/subscriptions/harness.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 import type { RuntimeModelReference } from "#models/bootstrap.js";
 import {
@@ -29,17 +36,57 @@ import {
   DynamicModelSelectionError,
   givenModel,
   type HarnessLayer,
+  type HarnessStack,
   type InternalLayerRun,
   type ModelChoice,
 } from "#definitions/harness/stack.js";
-export {
-  assembleAgentPlanLayers,
-  buildAgentStack,
+import {
+  assembleAgentPlanLayers as assembleBaseAgentPlanLayers,
+  buildAgentStack as buildBaseAgentStack,
   type AgentPlan,
   type AssembledAgentPlan,
   type ResolveHarnessModel,
 } from "./agent-plan.js";
+import { connectionsLayer } from "./connections.js";
+export type { AgentPlan, AssembledAgentPlan, ResolveHarnessModel };
 export type { DefaultRuntimeHarnessOptions } from "./default-runtime-harness.js";
+
+export function withServerPlanDefaults(plan: AgentPlan): AgentPlan {
+  const subscriptionConfig = {
+    ...(plan.agentApproval !== undefined && { agentApproval: plan.agentApproval }),
+    ...(plan.channels !== undefined && {
+      channels: plan.channels as readonly ResolvedChannelDefinition[],
+    }),
+  };
+  const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>
+    readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
+  return {
+    ...plan,
+    capabilityHarnesses: [
+      createSubscriptionsHarness({ access: readSubscriptions }),
+      ...(plan.capabilityHarnesses ?? []),
+    ],
+    connections:
+      plan.connections.hasAny && plan.connections.layer === undefined
+        ? { ...plan.connections, layer: connectionsLayer }
+        : plan.connections,
+    searchSources: [
+      createSubscriptionsSearchSource({ access: readSubscriptions }),
+      ...(plan.searchSources ?? []),
+    ],
+  };
+}
+
+export function assembleAgentPlanLayers(
+  plan: AgentPlan,
+  options?: { readonly skipTaskTools?: boolean },
+): AssembledAgentPlan {
+  return assembleBaseAgentPlanLayers(withServerPlanDefaults(plan), options);
+}
+
+export function buildAgentStack(plan: AgentPlan): HarnessStack {
+  return buildBaseAgentStack(withServerPlanDefaults(plan));
+}
 
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,

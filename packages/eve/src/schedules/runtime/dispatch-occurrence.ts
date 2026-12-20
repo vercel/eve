@@ -9,12 +9,27 @@ import type {
 } from "#schedules/subscription.js";
 import type { ScheduleCollectionPayload } from "#schedules/runtime/payload.js";
 import type { ScheduleProviderContext } from "#schedules/provider-types.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { AgentNodeBundle } from "#compiler/resolve/graph.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 
-type ScheduleDispatchBundle = Pick<AgentNodeBundle, "compiledArtifactsSource" | "graph">;
+export type ScheduleDispatchBundle = Pick<AgentNodeBundle, "compiledArtifactsSource" | "graph">;
+
+export interface ScheduleDispatchTarget {
+  readonly channels: readonly ResolvedChannelDefinition[];
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+}
+
+function channelsOfDispatchTarget(input: {
+  readonly bundle?: ScheduleDispatchBundle;
+  readonly target?: ScheduleDispatchTarget;
+}): readonly ResolvedChannelDefinition[] {
+  return input.target?.channels ?? input.bundle?.graph.root.channels ?? [];
+}
 
 export async function dispatchScheduledOccurrence(input: {
-  readonly bundle: ScheduleDispatchBundle;
+  readonly bundle?: ScheduleDispatchBundle;
+  readonly target?: ScheduleDispatchTarget;
   readonly runtime: Runtime;
   readonly collection: string;
   readonly definition: DynamicSchedulesDefinition<any, any, any>;
@@ -28,11 +43,19 @@ export async function dispatchScheduledOccurrence(input: {
     displayName: scheduleDisplayName(input.occurrence.name),
   };
   const { provider } = input.definition;
+  const channels = channelsOfDispatchTarget(input);
+  const resolvedTarget: ScheduleDispatchTarget = input.target ?? {
+    channels,
+    ...(input.bundle?.compiledArtifactsSource !== undefined && {
+      compiledArtifactsSource: input.bundle.compiledArtifactsSource,
+    }),
+  };
   const providerContext = () =>
     createScheduleProviderContext({
       abortSignal: new AbortController().signal,
       application: input.payload.eve.application,
-      bundle: () => input.bundle,
+      ...(input.bundle !== undefined && { bundle: () => input.bundle! }),
+      target: () => resolvedTarget,
       collection: input.collection,
       runtime: () => input.runtime,
       definition: input.definition,
@@ -42,7 +65,7 @@ export async function dispatchScheduledOccurrence(input: {
     });
   const result = await new ScheduleDispatcher({
     runtime: input.runtime,
-    channels: input.bundle.graph.root.channels,
+    channels,
   }).triggerCollection({
     collectionId: input.collection,
     definition: input.definition,
@@ -74,7 +97,8 @@ export async function dispatchScheduledOccurrence(input: {
 export function createScheduleProviderContext(input: {
   readonly abortSignal: AbortSignal;
   readonly application: string;
-  readonly bundle: () => ScheduleDispatchBundle;
+  readonly bundle?: () => ScheduleDispatchBundle;
+  readonly target?: () => ScheduleDispatchTarget;
   readonly collection: string;
   readonly definition: DynamicSchedulesDefinition<any, any, any>;
   readonly runtime: () => Runtime;
@@ -92,7 +116,8 @@ export function createScheduleProviderContext(input: {
       key: input.application,
       deliver: async ({ payload, occurrence }) => {
         await dispatchScheduledOccurrence({
-          bundle: input.bundle(),
+          ...(input.bundle !== undefined && { bundle: input.bundle() }),
+          ...(input.target !== undefined && { target: input.target() }),
           collection: input.collection,
           runtime: input.runtime(),
           definition: input.definition,

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
-import { isAbsolute, join, posix as pathPosix, relative } from "node:path";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix as pathPosix, relative } from "node:path";
 
 import {
   deriveResourceRootEntries,
@@ -10,7 +10,18 @@ import {
 import { normalizeLogicalPath } from "#discover/filesystem.js";
 import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#compiler/types.js";
-import { normalizeSkillPackage, writeSkillPackageDirectory } from "#sandbox/skill-package.js";
+import { normalizeSkillPackage, type MaterializableSkillPackage } from "#sandbox/skill-package.js";
+
+async function writeSkillPackageDirectory(input: {
+  readonly rootPath: string;
+  readonly skill: MaterializableSkillPackage;
+}): Promise<void> {
+  for (const file of input.skill.files) {
+    const filePath = join(input.rootPath, "skills", input.skill.name, file.relativePath);
+    await mkdir(dirname(filePath), { recursive: true });
+    await writeFile(filePath, file.content);
+  }
+}
 
 const RESOURCES_DIR = "workspace-resources";
 const isOutside = (root: string, target: string) => {

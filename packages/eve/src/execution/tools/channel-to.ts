@@ -24,20 +24,19 @@ export function createToolChannelTo(input: {
     return {
       async send(message, options) {
         const agent = await input.loadAgent();
-        const { compiled } = agent;
-        if (compiled === undefined) {
+        const channels = agent.channels?.() ?? agent.compiled?.graph.root.channels;
+        if (channels === undefined) {
           throw new Error(
             "ctx.to() reaches the channels of an agent compiled from files; an agent this process holds has none.",
           );
         }
         const runtime = activeSessionRuntime({
-          compiledArtifactsSource: compiled.compiledArtifactsSource,
+          ...(agent.compiled !== undefined && {
+            compiledArtifactsSource: agent.compiled.compiledArtifactsSource,
+          }),
           createRuntime: input.createRuntime,
         });
-        const to = createCrossChannelToFn(
-          runtime,
-          toCrossChannelTargets(compiled.graph.root.channels),
-        );
+        const to = createCrossChannelToFn(runtime, toCrossChannelTargets(channels));
         return await contextStorage.run(new ContextContainer(), () =>
           to(channel, target).send(message, options),
         );

@@ -16,7 +16,8 @@ import {
   type OpenedSubscription,
   type SubscriptionBinding,
 } from "#execution/subscriptions/state.js";
-import { requireCompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { resolveSubscriptionTarget } from "#execution/subscriptions/runtime-target.js";
 import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import {
   SCOPE_RESOLUTION,
@@ -195,8 +196,8 @@ export async function subscribeToChannel(
     });
     if (grant !== undefined) subscriptionInput = await checked(grant.input);
   }
-  const bundle = requireCompiledBundle(sessionCtx);
-  const { agentId } = bundle.compiledArtifactsSource;
+  const target = resolveSubscriptionTarget(sessionCtx);
+  const { agentId } = target;
   const key = channelEventKey(event, subscriptionInput, agentId);
   const group = definition[SCOPE_RESOLUTION]?.group(subscriptionInput, "subscribe");
   const binding: SubscriptionBinding = {
@@ -215,7 +216,7 @@ export async function subscribeToChannel(
     auth: structuredClone(auth),
     traceSeed: sessionCtx.get(SessionTraceSeedKey),
   };
-  const opened = await host.start(binding, bundle, signal);
+  const opened = await host.start(binding, target, signal);
   return opened === undefined ? pending(binding) : active(binding, opened);
 }
 

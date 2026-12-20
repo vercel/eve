@@ -225,19 +225,41 @@ export function createFencedTestRuntime(
         compiledArtifactsSource: config.compiledArtifactsSource,
         nodeId: config.nodeId,
       }));
-    const graph = graphFromCompiled(agent);
-    const key = `${graph.id}:${process.env.VERCEL_DEPLOYMENT_ID ?? ""}`;
+    const graph = agent.config !== undefined ? undefined : graphFromCompiled(agent);
+    const key = `${graph?.id ?? agent.id}:${process.env.VERCEL_DEPLOYMENT_ID ?? ""}`;
     if (cached?.key === key) return cached;
     const prev = cached;
     if (prev && inflight.size > 0) await Promise.allSettled(inflight);
-    const loaded = registerLoadedAgent({
-      compiledTaskSubagents: true,
-      graph,
-      id: agent.id,
-      name: agent.name,
-      resolveModel: (ref) => resolveRuntimeModelReference(ref, { graph, nodeId: agent.nodeId }),
-    });
-    const ch = (agent.compiled?.resolvedAgent.channels ?? []).filter(
+    const loaded =
+      agent.config !== undefined
+        ? registerLoadedAgent({
+            compiledTaskSubagents: true,
+            config: agent.config,
+            id: agent.id,
+            name: agent.name,
+            resolveModel: agent.resolveModel ?? ((ref) => resolveRuntimeModelReference(ref)),
+          })
+        : registerLoadedAgent({
+            id: agent.id,
+            name: agent.name,
+            toCoreAgent: async (lifecycle) => {
+              const compiled = agent.compiled;
+              if (compiled === undefined) {
+                throw new Error(`Session agent "${agent.id}" is missing its AgentConfig.`);
+              }
+              const { compiledBundleToCoreAgentInput } =
+                await import("#compiler/stack/compiled-bundle-input.js");
+              return await compiledBundleToCoreAgentInput(compiled, lifecycle as never, {
+                compiledTaskSubagents: true,
+                resolveModel: (ref) =>
+                  resolveRuntimeModelReference(ref, {
+                    graph: compiled.graph,
+                    nodeId: agent.nodeId,
+                  }),
+              });
+            },
+          });
+    const ch = (agent.channels?.() ?? agent.compiled?.resolvedAgent.channels ?? []).filter(
       (e): e is typeof e & { readonly definition: NonNullable<typeof e.definition> } =>
         e.definition !== undefined,
     );

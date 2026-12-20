@@ -17,6 +17,9 @@ import type {
   AgentWorkflowVmDefinition,
   SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
+import type { KernelConfig } from "#harness/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
 export interface SessionAgentSettings {
@@ -73,6 +76,9 @@ export interface SessionAgent {
   roster(dynamicSelections: DynamicSubagentSelections): AgentRoster;
   sandbox(): Promise<AgentSandbox | undefined>;
   connections(): readonly ResolvedConnectionDefinition[] | undefined;
+  readonly channels?: () => readonly ResolvedChannelDefinition[];
+  readonly config?: RuntimeAgentDefinition;
+  readonly resolveModel?: KernelConfig["resolveModel"];
   readonly compiled?: AgentNodeBundle;
 }
 

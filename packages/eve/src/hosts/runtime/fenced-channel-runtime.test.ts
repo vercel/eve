@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { z } from "#compiled/zod/index.js";
 import { githubChannel } from "#channels/github/index.js";
-import { buildAgentGraph } from "#compiler/build-agent-graph.js";
+import { createAgentNodeBundle } from "#compiler/resolve/graph.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, SessionIdKey, ToolStubsKey } from "#context/keys.js";
@@ -21,7 +21,6 @@ import { createInProcessSubscriptionOwners } from "#hosts/runtime/in-process-sub
 import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { createAgentNodeBundle } from "#compiler/resolve/graph.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { offeredSubscriptions, subscribeToChannel } from "#execution/subscriptions/tools.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
@@ -513,38 +512,32 @@ describe("security and lifecycle bounds", () => {
       }),
     );
 
-    const graph = await buildAgentGraph({
-      root: {
-        defaultTools: false,
-        experimental: {
-          harness: defineHarness({
-            async selectTools(ctx, below) {
-              const lower = await below();
-              if (ctx.session.auth.current?.principalId === "u-admin") return lower;
-              const { secret_worker: _hidden, ...rest } = lower;
-              return rest;
-            },
-          }),
-        },
-        instructions: "Help the caller.",
-        model: parentModel,
-        modelContextWindowTokens: 128_000,
-        name: "filtered-parent",
-        subagents: {
-          secret_worker: {
-            kind: "local",
-            spec: {
-              defaultTools: false,
-              description: "Admin-only worker.",
-              instructions: "Reply ok.",
-              model: workerModel,
-              modelContextWindowTokens: 128_000,
-            },
+    const agent = await createAgent({
+      defaultTools: false,
+      experimental: {
+        harness: defineHarness({
+          async selectTools(ctx, below) {
+            const lower = await below();
+            if (ctx.session.auth.current?.principalId === "u-admin") return lower;
+            const { secret_worker: _hidden, ...rest } = lower;
+            return rest;
           },
+        }),
+      },
+      instructions: "Help the caller.",
+      model: parentModel,
+      modelContextWindowTokens: 128_000,
+      name: "filtered-parent",
+      subagents: {
+        secret_worker: {
+          defaultTools: false,
+          description: "Admin-only worker.",
+          instructions: "Reply ok.",
+          model: workerModel,
+          modelContextWindowTokens: 128_000,
         },
       },
     });
-    const agent = fromCompiledBundle(createAgentNodeBundle(graph));
     const guestSession = await createEmbeddedSession(agent, {
       identity: {
         attributes: {},

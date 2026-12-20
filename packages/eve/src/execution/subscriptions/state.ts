@@ -88,7 +88,7 @@ export interface SubscriptionOccurrence {
 
 export interface SubscriptionEventOrigin {
   readonly deploymentId: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
 }
 
 export interface SubscriptionEvent extends SubscriptionOccurrence {

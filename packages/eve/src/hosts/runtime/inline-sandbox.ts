@@ -54,7 +54,7 @@ export function normalizeInlineSandbox(
     const bound = getBoundSandboxEnvironment(sandbox);
     if (!bound) {
       throw new Error(
-        `Agent "${agentName}" passed a SandboxSelector to defineAgent({ sandbox }) without an environment. Pass the SandboxEnvironment directly (for example JustBashSandbox.environment()) or { environment, select }.`,
+        `Agent "${agentName}" passed a defineSandbox() selector without an environment. Pass a SandboxEnvironment directly (for example JustBashSandbox.environment()) or { environment, select }.`,
       );
     }
     environment = bound;
@@ -89,7 +89,9 @@ export function normalizeInlineSandbox(
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
   const prepare = () => {
     preparedPromise ??= (async () => {
-      await mkdir(isolatedAppRoot, { mode: 0o700, recursive: true });
+      if (provider.providerName !== "just-bash" || provider.prepare !== undefined) {
+        await mkdir(isolatedAppRoot, { mode: 0o700, recursive: true });
+      }
       const artifact = await provider.implementation.prepare({
         files: createSandboxProviderFiles(resolve(projectRoot, "sandbox")),
         isEmpty: provider.prepare === undefined,

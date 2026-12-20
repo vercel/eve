@@ -215,12 +215,12 @@ export default defineRemoteAgent({
       const url = "https://reviewer.example";
       vi.stubEnv("EVE_LOAD_AGENT_REVIEWER_URL", url);
       const agent = await loadAgent(app.agentRoot);
-      expect(
-        agent.compiled?.subagentRegistry.subagentsByName.get("reviewer")?.definition,
-      ).toMatchObject({
-        kind: "remote",
-        url,
-      });
+      const reviewerEntry = agent.config?.subagents?.reviewer;
+      expect(reviewerEntry).toBeDefined();
+      const rawUrl = (reviewerEntry as { readonly url?: string | (() => Promise<string> | string) })
+        .url;
+      const resolvedUrl = typeof rawUrl === "function" ? await rawUrl() : rawUrl;
+      expect(resolvedUrl).toBe(url);
     } finally {
       vi.unstubAllEnvs();
     }

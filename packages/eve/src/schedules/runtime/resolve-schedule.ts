@@ -1,3 +1,5 @@
+import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
+import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
 import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 import { createScheduleRegistrations } from "#schedules/runtime/register.js";
@@ -16,6 +18,55 @@ class ResolveScheduleError extends Error {
     this.name = "ResolveScheduleError";
     if (input.taskName !== undefined) this.taskName = input.taskName;
   }
+}
+
+export function resolveSchedulesFromConfig(
+  schedules: Readonly<Record<string, unknown>> | undefined,
+  agentName = "agent",
+): ResolvedScheduleDefinition[] {
+  if (schedules === undefined) return [];
+  const resolved: ResolvedScheduleDefinition[] = [];
+  for (const [name, entry] of Object.entries(schedules)) {
+    if (entry === null || typeof entry !== "object" || isScheduleCollectionDefinition(entry)) {
+      continue;
+    }
+    const def = entry as ScheduleDefinition;
+    if (typeof def.cron !== "string") continue;
+    resolved.push({
+      cron: def.cron,
+      exportName: "default",
+      hasRun: typeof def.run === "function",
+      logicalPath: `schedules/${name}.ts`,
+      ...(typeof def.content === "string" && { markdown: def.content }),
+      name,
+      ...(typeof def.run === "function" && { run: def.run }),
+      sourceId: `inline:${agentName}:schedule:${name}`,
+      sourceKind: "module",
+      ...(def.timezone !== undefined && { timezone: def.timezone }),
+    });
+  }
+  return resolved;
+}
+
+export function resolveScheduleByTaskNameFromConfig(
+  taskName: string,
+  schedules: Readonly<Record<string, unknown>> | undefined,
+  agentName = "agent",
+): ResolvedScheduleDefinition {
+  const resolved = resolveSchedulesFromConfig(schedules, agentName);
+  const byName = new Map(resolved.map((schedule) => [schedule.name, schedule]));
+  const direct = byName.get(taskName);
+  if (direct !== undefined) return direct;
+  const bySourceId = new Map(resolved.map((schedule) => [schedule.sourceId, schedule]));
+  for (const registration of createScheduleRegistrations(resolved)) {
+    if (registration.taskName === taskName) {
+      const schedule = bySourceId.get(registration.sourceId);
+      if (schedule !== undefined) return schedule;
+    }
+  }
+  throw new ResolveScheduleError(`No authored schedule is registered for "${taskName}".`, {
+    taskName,
+  });
 }
 
 export function resolveSchedules(input: {

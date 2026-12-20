@@ -2,42 +2,66 @@ import "#hosts/register-eve-host.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { LanguageModel } from "ai";
-
-import { combineApproval } from "#approval/agent.js";
-import type { Approval } from "#approval/definition.js";
-import { assembleAgentPlanLayers, type AgentPlan } from "#compiler/stack/agent-plan.js";
-import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
-import { dynamicModelSlotLayer } from "#compiler/stack/compiled-stack.js";
-import { connectionLayer } from "#compiler/stack/connections.js";
-import { hookLayer } from "#compiler/stack/hooks.js";
 import {
-  dynamicInstructionsLayer,
-  type StaticInstructionEntry,
-} from "#execution/instructions/layer.js";
-import { skillLayer } from "#execution/skills/layer.js";
+  isCompiledChannel,
+  setChannelInstrumentationKind,
+  type CompiledChannel,
+} from "#channel/compiled-channel.js";
+import { HTTP_ADAPTER_KIND } from "#channel/http.js";
+import { isHttpRouteDefinition, isWebSocketRouteDefinition } from "#channel/routes.js";
+import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
+import { resolveConnectionValue } from "#compiler/resolve/resources.js";
+import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
+import { compactionModelLayer, dynamicModelSlotLayer } from "#compiler/stack/compiled-stack.js";
+import { connectionLayer, connectionsLayer } from "#compiler/stack/connections.js";
+import { hookLayer } from "#compiler/stack/hooks.js";
+import { toolLayerFor } from "#compiler/stack/tools.js";
+import type {
+  MemoryDefinition,
+  ResolvedChannelDefinition,
+  ResolvedConnectionDefinition,
+  ResolvedDynamicDefinition,
+  ResolvedHookDefinition,
+  ResolvedMemoryDefinition,
+} from "#compiler/types.js";
+import { activeAlsContext } from "#context/container.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
-import { assertHookForm } from "#definitions/authoring/hook.js";
+import {
+  defineChannel,
+  isDisabledRouteSentinel,
+  type ChannelDefinition,
+} from "#definitions/authoring/channel.js";
+import { assertHookForm, type HookDefinition } from "#definitions/authoring/hook.js";
 import {
   defineInstructions,
   type InstructionsDefinition,
 } from "#definitions/authoring/instructions.js";
 import { authoredEvaluate } from "#definitions/cached-slot.js";
-import type { HarnessLayer, ModelChoice } from "#definitions/harness/stack.js";
+import {
+  stackOf,
+  type HarnessLayer,
+  type ModelChoice,
+  type ToolEntry,
+} from "#definitions/harness/stack.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
+import type { CoreAgentInput } from "#embed/core-agent.js";
+import { liveRegistrationFields } from "#execution/core/tool-registration.js";
 import {
-  bindCoreAgentStepLifecycle,
-  type CoreAgentInput,
-  type CoreSubagentDefinition,
-} from "#embed/core-agent.js";
-import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
+  dynamicInstructionsLayer,
+  type StaticInstructionEntry,
+} from "#execution/instructions/layer.js";
+import { skillLayer } from "#execution/skills/layer.js";
+import { subagentLayerFor } from "#execution/subagents/layer.js";
+import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import {
-  isWebSearchToolDefinition,
-  resolveWebSearchActivityLabel,
-  WEB_SEARCH_TOOL_DESCRIPTION,
-} from "#tools/provided/web-search.js";
-import type { ToolEntry } from "#definitions/harness/stack.js";
-import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  readSubscriptionAccessFromContext,
+} from "#execution/subscriptions/harness.js";
+import { createPreparedRuntimeSubagentTool } from "#subagents/registry.js";
+import { withStackResumableContinuation } from "#hosts/fenced/durable-tools.js";
+import { createLocalWorkflowToolSpec } from "#hosts/local/workflow-shim.js";
 import { isDefinedModel } from "#models/definition.js";
 import {
   isRuntimeLanguageModel,
@@ -45,35 +69,52 @@ import {
   resolveRuntimeModelSelection,
   toAiSdkLanguageModel,
 } from "#models/resolve-model.js";
-import { resolveConnectionValue } from "#compiler/resolve/resources.js";
-import type {
-  MemoryDefinition,
-  ResolvedConnectionDefinition,
-  ResolvedDynamicDefinition,
-  ResolvedHookDefinition,
-  ResolvedMemoryDefinition,
-} from "#compiler/types.js";
 import { normalizeSkillPackage, writeSkillPackagesToSandbox } from "#sandbox/skill-package.js";
+import { resolveInlineScheduleCollections, scheduleToolsLayers } from "#schedules/tools/layers.js";
 import {
   isDynamicModelDefinition,
   type PublicAgentDynamicModelResult,
   type PublicAgentModelSelectionDefinition,
   type RuntimeModelReference,
 } from "#shared/agent-definition.js";
+import { isObject } from "#shared/guards.js";
 import { definedFields } from "#shared/objects.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
 import type { NamedSkillDefinition, SkillPackageDefinition } from "#shared/skill-definition.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
 import type { ToolDefinition } from "#tools/definition.js";
+import {
+  isWebSearchToolDefinition,
+  resolveWebSearchActivityLabel,
+  WEB_SEARCH_TOOL_DESCRIPTION,
+} from "#tools/provided/web-search.js";
+import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import {
+  isWorkflowToolDefinition,
+  readWorkflowToolEntryPoints,
+} from "#tools/workflow-definition.js";
 
-import type {
-  InlineInstructionsDefinition,
-  InlineMemoryDefinition,
-  InlineSkillsDefinition,
-  RuntimeAgentDefinition as AgentDefinition,
+import { compiledSubagentTaskToolsHarness } from "./compiled-task-subagents.js";
+import { markCompiledTaskSubagentAgent } from "./internal.js";
+import {
+  lowerAgentConfigNode,
+  type InlineExtensionEntry,
+  type InlineExtensionSpec,
+  type InlineHooksDefinition,
+  type InlineInstructionsDefinition,
+  type InlineInstructionsEntry,
+  type InlineMemoryDefinition,
+  type InlineSkillsDefinition,
+  type InlineSubagentEntry,
+  type LowerAgentNodeHooks,
+  type RuntimeAgentDefinition as AgentDefinition,
 } from "./blueprint.js";
 import { DEFAULT_SANDBOX_TOOLS, normalizeInlineSandbox } from "./inline-sandbox.js";
 import type { RuntimeStepLifecycle } from "./step-lifecycle.js";
+import type { RuntimeChannelInput } from "./types.js";
+
+const MOUNTED_EXTENSION = Symbol.for("eve.mounted-extension");
 
 const EMPTY_MODEL_METADATA = {
   fetchedAt: null,
@@ -85,7 +126,7 @@ const EMPTY_MODEL_METADATA = {
 
 let inlineCatalogLoader: ReturnType<typeof createCompiledRuntimeModelCatalogLoader> | undefined;
 
-const loadInlineModelMetadata = async () => {
+export const loadInlineModelMetadata = async () => {
   try {
     inlineCatalogLoader ??= createCompiledRuntimeModelCatalogLoader(process.cwd());
     return await inlineCatalogLoader.loadModelMetadata();
@@ -101,6 +142,183 @@ const inlineMeta = (agentName: string, kind: string, slug: string, logicalPath: 
   sourceId: `inline:${agentName}:${kind}:${slug}`,
   sourceKind: "module" as const,
 });
+
+function isInlineExtensionSpec(entry: InlineExtensionEntry): entry is InlineExtensionSpec {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    Reflect.get(entry, MOUNTED_EXTENSION) !== true &&
+    !("schema" in entry && "config" in entry)
+  );
+}
+
+function instructionListOf(
+  instructions: InlineInstructionsDefinition | undefined,
+): readonly InlineInstructionsEntry[] {
+  if (instructions === undefined) return [];
+  if (Array.isArray(instructions)) return instructions;
+  if (
+    typeof instructions === "object" &&
+    instructions !== null &&
+    !("content" in instructions) &&
+    !isDynamicSentinel(instructions)
+  ) {
+    return Object.values(instructions);
+  }
+  return [instructions as InlineInstructionsEntry];
+}
+
+function hookListOf(
+  hooks: InlineHooksDefinition | undefined,
+): readonly (readonly [string, HookDefinition<any>])[] {
+  if (hooks === undefined) return [];
+  if (Array.isArray(hooks)) return hooks.map((hook, i) => [`hook-${i}`, hook] as const);
+  return Object.entries(hooks);
+}
+
+function skillEntriesOf(
+  skills: InlineSkillsDefinition | undefined,
+  prefix = "",
+): readonly (readonly [string, unknown])[] {
+  if (skills === undefined) return [];
+  const raw: readonly (readonly [string, unknown])[] = Array.isArray(skills)
+    ? skills.map((entry, i) => {
+        if (isDynamicSentinel(entry)) return [`skill_${i}`, entry] as const;
+        const n = (entry as NamedSkillDefinition).name;
+        return [typeof n === "string" && n.length > 0 ? n : `skill-${i + 1}`, entry] as const;
+      })
+    : Object.entries(skills);
+  return prefix === ""
+    ? raw
+    : raw.map(([name, entry]) =>
+        isDynamicSentinel(entry)
+          ? ([`${prefix}${name}`, entry] as const)
+          : ([`${prefix}${name}`, entry] as const),
+      );
+}
+
+export function flattenAgentConfigExtensions(def: AgentDefinition): AgentDefinition {
+  if (def.extensions === undefined || Object.keys(def.extensions).length === 0) return def;
+  const instructions: InlineInstructionsEntry[] = [...instructionListOf(def.instructions)];
+  const tools: Record<string, NonNullable<AgentDefinition["tools"]>[string]> = { ...def.tools };
+  const dynamicToolNamespaces = new Map<string, string>();
+  const skills: Record<string, unknown> = Object.fromEntries(skillEntriesOf(def.skills));
+  const hooks: Record<string, HookDefinition<any>> = Object.fromEntries(hookListOf(def.hooks));
+  const connections: Record<string, NonNullable<AgentDefinition["connections"]>[string]> = {
+    ...def.connections,
+  };
+  const channels: Record<string, RuntimeChannelInput> = { ...def.channels };
+  const schedules: Record<string, NonNullable<AgentDefinition["schedules"]>[string]> = {
+    ...def.schedules,
+  };
+  const subagents: Record<string, InlineSubagentEntry> = { ...def.subagents };
+
+  for (const [namespace, entry] of Object.entries(def.extensions)) {
+    if (!isInlineExtensionSpec(entry)) continue;
+    const prefix = `${namespace}__`;
+    instructions.push(...instructionListOf(entry.instructions));
+    for (const [toolName, toolDef] of Object.entries(entry.tools ?? {})) {
+      const namespaced = `${prefix}${toolName}`;
+      if (isDynamicSentinel(toolDef)) dynamicToolNamespaces.set(namespaced, namespace);
+      tools[namespaced] = toolDef;
+    }
+    for (const [skillName, skillDef] of skillEntriesOf(entry.skills, prefix)) {
+      skills[skillName] = skillDef;
+    }
+    for (const [hookSlug, hookDef] of hookListOf(entry.hooks)) {
+      hooks[`${prefix}${hookSlug}`] = hookDef;
+    }
+    for (const [connName, connDef] of Object.entries(entry.connections ?? {})) {
+      connections[`${prefix}${connName}`] = connDef;
+    }
+    for (const [chName, chDef] of Object.entries(entry.channels ?? {})) {
+      channels[chName] ??= chDef;
+    }
+    for (const [schedName, schedDef] of Object.entries(entry.schedules ?? {})) {
+      schedules[`${prefix}${schedName}`] = schedDef;
+    }
+    for (const [subName, subDef] of Object.entries(entry.subagents ?? {})) {
+      subagents[`${prefix}${subName}`] = subDef;
+    }
+  }
+
+  return {
+    ...def,
+    ...(Object.keys(channels).length > 0 && { channels }),
+    ...(Object.keys(connections).length > 0 && { connections }),
+    ...(Object.keys(hooks).length > 0 && { hooks }),
+    ...(instructions.length > 0 && { instructions }),
+    ...(Object.keys(schedules).length > 0 && { schedules }),
+    ...(Object.keys(skills).length > 0 && { skills: skills as InlineSkillsDefinition }),
+    ...(Object.keys(subagents).length > 0 && { subagents }),
+    ...(Object.keys(tools).length > 0 && { tools }),
+  };
+}
+
+export function resolveChannelsFromConfig(
+  channels: Readonly<Record<string, RuntimeChannelInput>> | undefined,
+  agentName = "agent",
+): readonly ResolvedChannelDefinition[] {
+  if (channels === undefined) return [];
+  const out: ResolvedChannelDefinition[] = [];
+  for (const [channelName, input] of Object.entries(channels)) {
+    const compiled: CompiledChannel<any, any, any> = isCompiledChannel(input)
+      ? input
+      : (defineChannel(input as ChannelDefinition<any, any, any, any>) as CompiledChannel<
+          any,
+          any,
+          any
+        >);
+    const channelKind = `channel:${channelName}`;
+    setChannelInstrumentationKind(compiled, channelKind);
+    const adapter =
+      compiled.adapter && compiled.adapter.kind !== HTTP_ADAPTER_KIND
+        ? Object.assign(Object.create(Object.getPrototypeOf(compiled.adapter)), compiled.adapter, {
+            kind: channelKind,
+          })
+        : compiled.adapter;
+    const base = {
+      ...inlineMeta(agentName, "channel", channelName, `channels/${channelName}.ts`),
+      adapter,
+      adapterKind: adapter?.kind ?? channelKind,
+      definition: compiled,
+      name: channelName,
+      ...(compiled.receive !== undefined && { receive: compiled.receive }),
+      ...(compiled.turnPolicy !== undefined && { turnPolicy: compiled.turnPolicy }),
+    };
+    const routes = compiled.routes ?? [];
+    if (routes.length === 0) {
+      out.push({
+        ...base,
+        fetch: async () => new Response(null, { status: 404 }),
+        method: "POST",
+        urlPath: "/",
+      });
+      continue;
+    }
+    for (const route of routes) {
+      if (isDisabledRouteSentinel(route)) continue;
+      const httpRoute =
+        route.method !== "WEBSOCKET" && isHttpRouteDefinition(route) ? route : undefined;
+      const wsRoute =
+        route.method === "WEBSOCKET" && isWebSocketRouteDefinition(route) ? route : undefined;
+      const cors = compiled.cors;
+      out.push({
+        ...base,
+        ...(cors !== undefined && { cors }),
+        fetch: async (req: Request, ctx: any) =>
+          httpRoute
+            ? httpRoute.handler(req, ctx)
+            : Response.json({ error: "No matching route handler.", ok: false }, { status: 404 }),
+        ...(httpRoute !== undefined && { handler: httpRoute.handler }),
+        method: route.method,
+        urlPath: route.path,
+        ...(wsRoute !== undefined && { websocket: wsRoute.handler }),
+      });
+    }
+  }
+  return out;
+}
 
 function normalizeInlineMemory(
   memory: InlineMemoryDefinition | undefined,
@@ -135,13 +353,7 @@ function normalizeInlineSkills(
   sandboxProvider: string | undefined,
 ) {
   if (!skills) return { dynamic: [] as HarnessLayer[], static: [] as NamedSkillDefinition[] };
-  const entries: readonly [string, unknown][] = Array.isArray(skills)
-    ? skills.map((entry, i) => {
-        if (isDynamicSentinel(entry)) return [`skill_${i}`, entry];
-        const n = (entry as NamedSkillDefinition).name;
-        return [typeof n === "string" && n.length > 0 ? n : `skill-${i + 1}`, entry];
-      })
-    : Object.entries(skills);
+  const entries = skillEntriesOf(skills);
   const staticSkills: NamedSkillDefinition[] = [];
   const dynamic: HarnessLayer[] = [];
 
@@ -188,8 +400,7 @@ function normalizeInlineInstructions(
   const staticSystem: string[] = [];
   const staticUser: StaticInstructionEntry[] = [];
   const dynamic: HarnessLayer[] = [];
-  if (instructions === undefined) return { dynamic, staticSystem, staticUser };
-  const entries = Array.isArray(instructions) ? instructions : [instructions];
+  const entries = instructionListOf(instructions);
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
@@ -265,6 +476,7 @@ async function resolveDynamicChoice(
     const reference = definedFields<RuntimeModelReference>({
       contextWindowTokens: sel?.modelContextWindowTokens ?? defaults.contextWindowTokens,
       experimentalCacheAwareWaits: waits,
+      gatewayAgentTag: sel?.modelOptions?.gatewayAgentTag,
       id: String(raw.modelId || "custom-model"),
       promptCache: sel?.modelOptions?.promptCache,
       providerOptions: sel?.modelOptions?.providerOptions,
@@ -282,6 +494,34 @@ function buildInlineModelLayers(def: AgentDefinition, agentName: string): readon
     reasoning: def.reasoning,
   };
   const layers: HarnessLayer[] = [];
+  if (def.compaction?.model !== undefined) {
+    const compactionTarget = def.compaction.model;
+    if (typeof compactionTarget === "string") {
+      const layer = compactionModelLayer({ id: compactionTarget });
+      if (layer !== undefined) layers.push(layer);
+    } else if (isDefinedModel(compactionTarget)) {
+      layers.push({
+        id: "eve.model.compaction",
+        label: `${agentName}#compaction.model`,
+        resolveModel: async (run, below) =>
+          run.where.model?.purpose === "compaction"
+            ? (await resolveSelectionChoice(compactionTarget, {})).choice
+            : await below(),
+      });
+    } else if (isRuntimeLanguageModel(compactionTarget)) {
+      layers.push({
+        id: "eve.model.compaction",
+        label: `${agentName}#compaction.model`,
+        resolveModel: (run, below) =>
+          run.where.model?.purpose === "compaction"
+            ? {
+                model: toAiSdkLanguageModel(compactionTarget),
+                reference: { id: String(compactionTarget.modelId || "compaction-model") },
+              }
+            : below(),
+      });
+    }
+  }
   if (isDefinedModel(def.model)) {
     const definedSelection = definedFields<PublicAgentModelSelectionDefinition<any>>({
       model: def.model,
@@ -292,7 +532,10 @@ function buildInlineModelLayers(def: AgentDefinition, agentName: string): readon
     layers.push({
       id: "eve.model.defined",
       label: `${agentName}#model`,
-      resolveModel: async () => (await resolveSelectionChoice(definedSelection, defaults)).choice,
+      resolveModel: async (run, below) =>
+        run.where.model?.purpose === "compaction"
+          ? await below()
+          : (await resolveSelectionChoice(definedSelection, defaults)).choice,
     });
   }
   if (isDynamicModelDefinition(def.model)) {
@@ -307,251 +550,388 @@ function buildInlineModelLayers(def: AgentDefinition, agentName: string): readon
   return layers;
 }
 
-type InheritedUsage = NonNullable<CoreAgentInput["limits"]>["sessionUsage"];
-
-function lowerInlineNode(
-  agent: DefinedAgent<any> | AgentDefinition,
-  name: string,
-  lifecycle: RuntimeStepLifecycle | undefined,
-  inherited?: {
-    readonly approval?: Approval;
-    readonly description?: string;
-    readonly hasStableIdentity: boolean;
-    readonly nodeId: string;
-    readonly runtimeInstanceId: string;
-    readonly sessionUsage?: InheritedUsage;
-  },
-): CoreAgentInput | CoreSubagentDefinition {
-  if (!isDefinedAgent(agent) && typeof (agent as { model?: unknown })?.model === "undefined") {
-    throw new Error(
-      `Expected an agent created with defineAgent({...}) or loadAgent(dir) for "${name}".`,
-    );
-  }
-  const def = agent as AgentDefinition;
-  const effectiveApproval = combineApproval(inherited?.approval, def.approval);
-  const effectiveSessionUsage =
-    def.limits?.sessionUsage !== undefined ? def.limits.sessionUsage : inherited?.sessionUsage;
-  const resolvedNodeId = inherited?.nodeId ?? `inline:${name}`;
-  const runtimeInstanceId = inherited?.runtimeInstanceId ?? crypto.randomUUID();
-  const hasStableIdentity = inherited?.hasStableIdentity ?? name !== "agent";
-  const safeAgent = name.replace(/[^a-zA-Z0-9._-]+/g, "_") || "agent";
-  const isolatedSandboxAppRoot =
-    def.sandbox === undefined
-      ? undefined
-      : join(tmpdir(), `eve-inline-sandbox-${safeAgent}-${crypto.randomUUID()}`);
-  const sandboxInfo =
-    def.sandbox === undefined
-      ? undefined
-      : normalizeInlineSandbox(def.sandbox, name, resolvedNodeId, isolatedSandboxAppRoot!);
-
-  const rawTools: Record<string, unknown> =
-    sandboxInfo && def.defaultTools !== false
-      ? { ...DEFAULT_SANDBOX_TOOLS, ...def.tools }
-      : { ...def.tools };
-  const tools: Record<string, ToolDefinition<any, any>> = {};
-  const webSearchEntries: [string, ToolEntry["definition"]][] = [];
-  for (const [toolName, entry] of Object.entries(rawTools)) {
-    if (isWebSearchToolDefinition(entry)) {
-      webSearchEntries.push([
+function lowerServerWorkflowTool(
+  toolName: string,
+  entry: unknown,
+): ToolDefinition<any, any> | undefined {
+  if (!isObject(entry) || !isWorkflowToolDefinition(entry)) return undefined;
+  const ep = readWorkflowToolEntryPoints(entry)[0];
+  const fn = ep ? Reflect.get(entry, ep) : undefined;
+  if (!ep || typeof fn !== "function") return undefined;
+  const approval = Reflect.get(entry, "approval") as ToolDefinition["approval"] | undefined;
+  const deferred = Reflect.get(entry, "deferred");
+  const description = Reflect.get(entry, "description");
+  const inputSchema = Reflect.get(entry, "inputSchema") as ToolDefinition["inputSchema"];
+  const label = Reflect.get(entry, "label") as ToolDefinition["label"] | undefined;
+  const outputSchema = Reflect.get(entry, "outputSchema") as
+    | ToolDefinition["outputSchema"]
+    | undefined;
+  const toModelOutput = Reflect.get(entry, "toModelOutput") as
+    | ToolDefinition["toModelOutput"]
+    | undefined;
+  return {
+    ...(approval !== undefined && { approval }),
+    ...(deferred === true && { deferred: true }),
+    description: typeof description === "string" ? description : `Workflow tool ${toolName}.`,
+    inputSchema,
+    ...(label !== undefined && { label }),
+    ...(outputSchema !== undefined && { outputSchema }),
+    ...(toModelOutput !== undefined && { toModelOutput }),
+    ...liveRegistrationFields({
+      build: withStackResumableContinuation,
+      kind: "durable",
+      onSteer: ep === "execute" ? "cancel" : "keep",
+      spec: createLocalWorkflowToolSpec(
+        fn as (...args: readonly unknown[]) => unknown,
+        ep,
         toolName,
-        {
-          behavior: {
-            availability: [],
-            handling: {
-              ...(entry.fallback !== undefined && { fallback: entry.fallback }),
-              kind: "provider-tool",
-              provider: entry.provider,
+      ),
+    }),
+  } as ToolDefinition<any, any>;
+}
+
+function createServerLoweringHooks(
+  lifecycle: RuntimeStepLifecycle | undefined,
+  resolveModelOverride?: CoreAgentInput["resolveModel"],
+): LowerAgentNodeHooks {
+  return {
+    prepareNode({
+      def: rawDef,
+      effectiveApproval,
+      hasStableIdentity,
+      name,
+      nodeId: resolvedNodeId,
+      runtimeInstanceId,
+    }) {
+      const def = flattenAgentConfigExtensions(rawDef);
+      const safeAgent = name.replace(/[^a-zA-Z0-9._-]+/g, "_") || "agent";
+      const isolatedSandboxAppRoot =
+        def.sandbox === undefined
+          ? undefined
+          : join(tmpdir(), `eve-inline-sandbox-${safeAgent}-${crypto.randomUUID()}`);
+      const sandboxInfo =
+        def.sandbox === undefined
+          ? undefined
+          : normalizeInlineSandbox(def.sandbox, name, resolvedNodeId, isolatedSandboxAppRoot!);
+
+      const rawTools: Record<string, unknown> =
+        sandboxInfo && def.defaultTools !== false
+          ? { ...DEFAULT_SANDBOX_TOOLS, ...def.tools }
+          : { ...def.tools };
+      const staticTools: Record<string, ToolDefinition<any, any>> = {};
+      const dynamicTools: HarnessLayer[] = [];
+      const webSearchEntries: [string, ToolEntry["definition"]][] = [];
+
+      for (const [toolName, entry] of Object.entries(rawTools)) {
+        if (entry === undefined) continue;
+        if (isDynamicSentinel(entry)) {
+          dynamicTools.push(
+            toolLayerFor({
+              ...inlineMeta(name, "tool", toolName, `tools/${toolName}.ts`),
+              evaluate: dynamicEvaluate(entry) as ResolvedDynamicDefinition<"tool">["evaluate"],
+              kind: "tool",
+              slug: toolName,
+            }),
+          );
+        } else if (isWebSearchToolDefinition(entry)) {
+          webSearchEntries.push([
+            toolName,
+            {
+              behavior: {
+                availability: [],
+                handling: {
+                  ...(entry.fallback !== undefined && { fallback: entry.fallback }),
+                  kind: "provider-tool",
+                  provider: entry.provider,
+                },
+              },
+              description: WEB_SEARCH_TOOL_DESCRIPTION,
+              frameworkTool: true,
+              inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+              label: { start: resolveWebSearchActivityLabel },
+              name: toolName,
             },
+          ]);
+        } else {
+          const workflowLowered = lowerServerWorkflowTool(toolName, entry);
+          if (workflowLowered !== undefined) {
+            staticTools[toolName] = workflowLowered;
+          } else {
+            const portable = lowerPortableTool(toolName, entry);
+            staticTools[toolName] = portable ?? (entry as ToolDefinition<any, any>);
+          }
+        }
+      }
+
+      const webSearchLayer: HarnessLayer | undefined =
+        webSearchEntries.length === 0
+          ? undefined
+          : {
+              id: `inline:${name}:web-search`,
+              label: `${name}#web-search`,
+              resolveTools: async (_run, below) => {
+                const lower = await below();
+                const entries = new Map(lower.entries);
+                for (const [toolName, definition] of webSearchEntries) {
+                  entries.set(toolName, { definition, source: "tool" });
+                }
+                return { ...lower, entries };
+              },
+            };
+
+      const agentId = def.id ?? `inline:${name}:${runtimeInstanceId}`;
+      const resolvedMemory = normalizeInlineMemory(def.memory, name, hasStableIdentity);
+      const sandboxProvider = sandboxInfo?.environment.provider;
+      const skillsInfo = normalizeInlineSkills(def.skills, name, sandboxProvider);
+      const {
+        dynamic: dynamicInstructions,
+        staticSystem,
+        staticUser,
+      } = normalizeInlineInstructions(def.instructions, name);
+      const modelLayers = buildInlineModelLayers(def, name);
+
+      const staticConnections: ResolvedConnectionDefinition[] = [];
+      const dynamicConnections: HarnessLayer[] = [];
+      for (const [connectionName, entry] of Object.entries(def.connections ?? {})) {
+        const resolved = resolveConnectionValue(
+          {
+            ...inlineMeta(name, "connection", connectionName, `connections/${connectionName}.ts`),
+            connectionName,
           },
-          description: WEB_SEARCH_TOOL_DESCRIPTION,
-          frameworkTool: true,
-          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-          label: { start: resolveWebSearchActivityLabel },
-          name: toolName,
+          entry,
+          { kind: "application" },
+        );
+        if (resolved.kind === "dynamic")
+          dynamicConnections.push(connectionLayer(resolved.definition));
+        else staticConnections.push(resolved.definition);
+      }
+      const hasConnections = staticConnections.length > 0 || dynamicConnections.length > 0;
+
+      const resolvedChannels = resolveChannelsFromConfig(def.channels, name);
+      const scheduleCollections = resolveInlineScheduleCollections(def.schedules, name);
+      const scheduleLayers = scheduleToolsLayers(
+        scheduleCollections.filter((c) => c.offersTools === true),
+        {
+          staticToolNames: new Set(Object.keys(staticTools)),
         },
-      ]);
-    } else if (entry !== undefined) {
-      tools[toolName] = lowerPortableTool(toolName, entry) ?? (entry as ToolDefinition<any, any>);
-    }
-  }
-  const webSearchLayer: HarnessLayer | undefined =
-    webSearchEntries.length === 0
-      ? undefined
-      : {
-          id: `inline:${name}:web-search`,
-          label: `${name}#web-search`,
-          resolveTools: async (_run, below) => {
-            const lower = await below();
-            const entries = new Map(lower.entries);
-            for (const [toolName, definition] of webSearchEntries) {
-              entries.set(toolName, { definition, source: "tool" });
-            }
-            return { ...lower, entries };
-          },
-        };
+      );
 
-  const agentId = `inline:${name}:${runtimeInstanceId}`;
-  const resolvedMemory = normalizeInlineMemory(def.memory, name, hasStableIdentity);
-  const sandboxProvider = sandboxInfo?.environment.provider;
-  const skillsInfo = normalizeInlineSkills(def.skills, name, sandboxProvider);
-  const {
-    dynamic: dynamicInstructions,
-    staticSystem,
-    staticUser,
-  } = normalizeInlineInstructions(def.instructions, name);
-  const modelLayers = buildInlineModelLayers(def, name);
+      const localSubagents: Record<string, AgentDefinition> = {};
+      const dynamicSubagents: HarnessLayer[] = [];
+      for (const [subName, subEntry] of Object.entries(def.subagents ?? {})) {
+        const childNodeId = configSubagentNodeId(resolvedNodeId, subName);
+        if (isDynamicSentinel(subEntry)) {
+          dynamicSubagents.push(
+            subagentLayerFor(
+              {
+                evaluate: dynamicEvaluate(subEntry),
+                kind: "subagent",
+                logicalPath: `${childNodeId}.ts`,
+                name: subName,
+                nodeId: childNodeId,
+                sourceId: `inline:${name}:subagent:${subName}`,
+                sourceKind: "module",
+              },
+              {
+                modelMetadata: loadInlineModelMetadata,
+                nodeId: resolvedNodeId,
+                staticToolNames: new Set(Object.keys(staticTools)),
+              },
+            ),
+          );
+        } else if (isRemoteAgentDefinition(subEntry)) {
+          if (def.tool !== false && subEntry.tool !== false) {
+            const source = `subagent:${childNodeId}`;
+            const prepared = createPreparedRuntimeSubagentTool({
+              ...(subEntry.auth !== undefined && { auth: subEntry.auth }),
+              description: subEntry.description ?? `Remote agent ${subName}.`,
+              exportName: "default",
+              ...(subEntry.forwardPrincipal !== undefined && {
+                forwardPrincipal: subEntry.forwardPrincipal,
+              }),
+              ...(subEntry.headers !== undefined && { headers: subEntry.headers }),
+              kind: "remote",
+              logicalPath: `${childNodeId}.ts`,
+              name: subName,
+              nodeId: childNodeId,
+              path: subEntry.path ?? "/api/eve",
+              ...(typeof subEntry.url === "function" && { resolveUrl: subEntry.url }),
+              sourceId: `inline:${name}:subagent:${subName}`,
+              sourceKind: "module",
+              ...(subEntry.tool !== undefined && { tool: subEntry.tool }),
+              url: typeof subEntry.url === "string" ? subEntry.url : "",
+            });
+            const definition = createPreparedWorkflowToolHarnessDefinition(prepared);
+            const staticEntries = new Map<string, ToolEntry>([
+              [definition.name, { definition, source }],
+            ]);
+            dynamicSubagents.push({
+              id: source,
+              label: `${childNodeId}.ts`,
+              resolveTools: async (_run, below) => {
+                const lower = await below();
+                const entries = new Map(lower.entries);
+                if (!entries.has(definition.name)) {
+                  entries.set(definition.name, { definition, source });
+                }
+                return { ...lower, catalog: undefined, entries };
+              },
+              staticTools: staticEntries,
+            });
+          }
+        } else {
+          localSubagents[subName] = subEntry;
+        }
+      }
 
-  const staticConnections: ResolvedConnectionDefinition[] = [];
-  const dynamicConnectionLayers: HarnessLayer[] = [];
-  for (const [connectionName, entry] of Object.entries(def.connections ?? {})) {
-    const resolved = resolveConnectionValue(
-      {
-        ...inlineMeta(name, "connection", connectionName, `connections/${connectionName}.ts`),
-        connectionName,
-      },
-      entry,
-      { kind: "application" },
-    );
-    if (resolved.kind === "dynamic")
-      dynamicConnectionLayers.push(connectionLayer(resolved.definition));
-    else staticConnections.push(resolved.definition);
-  }
-  const hasConnections = staticConnections.length > 0 || dynamicConnectionLayers.length > 0;
-
-  if (def.harness !== undefined && def.experimental?.harness !== undefined) {
-    throw new Error(
-      `Agent "${name}" cannot set both "harness" and "experimental.harness". Pass only one.`,
-    );
-  }
-  const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
-    definedFields<AgentPlan>({
-      agentApproval: effectiveApproval,
-      connections: { dynamic: dynamicConnectionLayers, hasAny: hasConnections },
-      harness: def.harness ?? def.experimental?.harness,
-      hooks: (def.hooks ?? []).map((hook, i) => {
-        assertHookForm(hook, `defineAgent().hooks[${i}]`);
+      const hookLayers = hookListOf(def.hooks).map(([slug, hook]) => {
+        assertHookForm(hook, `defineAgent().hooks[${slug}]`);
         const resolved: ResolvedHookDefinition = {
-          ...inlineMeta(name, "hook", String(i), `hooks/hook-${i}.ts`),
+          ...inlineMeta(name, "hook", slug, `hooks/${slug}.ts`),
           events: hook.events as ResolvedHookDefinition["events"],
-          slug: `hook-${i}`,
+          slug,
         };
         return hookLayer(resolved, { name: agentId, nodeId: resolvedNodeId });
-      }),
-      id: name,
-      instructions: definedFields({
-        dynamic: dynamicInstructions,
-        static: staticUser.length ? staticUser : undefined,
-      }),
-      memory: [
-        ...resolvedMemory.map((e) => memoryLayer(e, { nodeId: resolvedNodeId })),
-        ...resolvedMemory
-          .filter((e) => e.offersTools === true)
-          .map((e) => memoryToolsLayer(e, { nodeId: resolvedNodeId })),
-      ],
-      model: { layers: modelLayers },
-      nodeId: resolvedNodeId,
-      sandboxProvider,
-      schedules: [],
-      skills: skillsInfo.static.length
-        ? {
-            dynamic: skillsInfo.dynamic,
-            static: skillsInfo.static,
-            syncStaticToSandbox: skillsInfo.syncStaticToSandbox,
-          }
-        : { dynamic: skillsInfo.dynamic },
-      subagents: [],
-      tools: { dynamic: [] },
-    }),
-    def.subagents !== undefined &&
-      Object.values(def.subagents).some((s) => s.tool !== false) &&
-      def.tool !== false
-      ? { skipTaskTools: true }
-      : undefined,
-  );
+      });
 
-  const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];
-  if (def.subagents && def.tool !== false) {
-    for (const [subName, subDef] of Object.entries(def.subagents) as [string, AgentDefinition][]) {
-      if (subDef.tool === false) continue;
-      const deferred = (subDef as { readonly tool?: unknown }).tool === "deferred";
-      const loweredSubagent = lowerInlineNode(subDef, subName, lifecycle, {
-        approval: effectiveApproval,
-        description: subDef.description ?? `Subagent ${subName}.`,
-        hasStableIdentity,
-        nodeId: `${resolvedNodeId}/subagent:${subName}`,
-        runtimeInstanceId,
-        sessionUsage: effectiveSessionUsage,
-      }) as CoreSubagentDefinition;
-      subagentEntries.push([
-        subName,
-        deferred ? Object.assign(loweredSubagent, { deferred: true as const }) : loweredSubagent,
-      ]);
-    }
-  }
+      const subscriptionConfig = {
+        ...(effectiveApproval !== undefined && { agentApproval: effectiveApproval }),
+        ...(resolvedChannels.length > 0 && { channels: resolvedChannels }),
+      };
+      const readSubscriptions = (
+        overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2],
+      ) => readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
 
-  const limits = definedFields({
-    sessionTimeoutMs: def.limits?.sessionTimeoutMs,
-    sessionUsage: effectiveSessionUsage,
-  });
-  const stepLifecycle =
-    lifecycle && (hasConnections || sandboxInfo)
-      ? lifecycle.bindNode(
-          definedFields({
-            agentId,
-            agentName: name,
-            connections: hasConnections ? () => staticConnections : undefined,
-            nodeId: resolvedNodeId,
-            sandbox: sandboxInfo
-              ? async () => {
-                  const manifest = await sandboxInfo.prepare();
-                  return {
-                    registry: sandboxInfo.registry,
-                    template: {
-                      appRoot: isolatedSandboxAppRoot!,
-                      preparedArtifacts: () => manifest,
-                    },
-                  };
-                }
-              : undefined,
-          }),
-        )
-      : undefined;
+      const stepLifecycle =
+        lifecycle &&
+        (hasConnections ||
+          sandboxInfo ||
+          resolvedChannels.length > 0 ||
+          scheduleCollections.length > 0)
+          ? lifecycle.bindNode(
+              definedFields({
+                agentId,
+                agentName: def.name ?? name,
+                channels: resolvedChannels.length > 0 ? resolvedChannels : undefined,
+                connections: hasConnections ? () => staticConnections : undefined,
+                nodeId: resolvedNodeId,
+                sandbox: sandboxInfo
+                  ? async () => {
+                      let manifest: Awaited<ReturnType<typeof sandboxInfo.prepare>> | null = null;
+                      return {
+                        registry: sandboxInfo.registry,
+                        template: {
+                          appRoot: isolatedSandboxAppRoot!,
+                          prepareSandboxes: async () => {
+                            manifest = await sandboxInfo.prepare();
+                          },
+                          preparedArtifacts: () => manifest,
+                        },
+                      };
+                    }
+                  : undefined,
+                scheduleCollections:
+                  scheduleCollections.length > 0 ? scheduleCollections : undefined,
+              }),
+            )
+          : undefined;
 
-  const coreInput = definedFields<CoreAgentInput>({
-    approval: effectiveApproval,
-    compaction:
-      def.compaction?.threshold !== undefined ? { threshold: def.compaction.threshold } : undefined,
-    defaultTools: def.defaultTools,
-    harness,
-    id: agentId,
-    instructions: staticSystem.length ? staticSystem : undefined,
-    limits: Object.keys(limits).length ? limits : undefined,
-    model: modelLayers.length ? undefined : (def.model as string | LanguageModel),
-    modelContextWindowTokens: def.modelContextWindowTokens,
-    modelOptions: def.modelOptions,
-    name,
-    nodeId: resolvedNodeId,
-    postLayers: [...(webSearchLayer !== undefined ? [webSearchLayer] : []), ...postLayers],
-    preLayers: preLayers.length ? preLayers : undefined,
-    reasoning: def.reasoning,
-    resolveModel: async (ref) =>
-      ref.liveModelId !== undefined || ref.credentialed === true
-        ? await resolveRuntimeModelReference(ref)
-        : ref.id,
-    subagents: subagentEntries.length ? Object.fromEntries(subagentEntries) : undefined,
-    tools: Object.keys(tools).length ? tools : undefined,
-  });
+      return definedFields({
+        agentId,
+        capabilityHarnesses: [createSubscriptionsHarness({ access: readSubscriptions })],
+        channels: resolvedChannels.length > 0 ? resolvedChannels : undefined,
+        connectionsLayer: hasConnections ? connectionsLayer : undefined,
+        disabledTools: def.disabledTools,
+        dynamicConnections,
+        dynamicInstructions,
+        dynamicSkills: skillsInfo.dynamic,
+        dynamicSubagents,
+        dynamicTools,
+        hasConnections,
+        hooks: hookLayers,
+        memory: [
+          ...resolvedMemory.map((e) => memoryLayer(e, { nodeId: resolvedNodeId })),
+          ...resolvedMemory
+            .filter((e) => e.offersTools === true)
+            .map((e) => memoryToolsLayer(e, { nodeId: resolvedNodeId })),
+        ],
+        modelLayers,
+        postLayers: webSearchLayer !== undefined ? [webSearchLayer] : undefined,
+        resolveModel:
+          resolveModelOverride ??
+          (async (ref) =>
+            ref.liveModelId !== undefined || ref.credentialed === true
+              ? await resolveRuntimeModelReference(ref)
+              : ref.id),
+        sandboxProvider,
+        schedules: scheduleLayers,
+        searchSources: [createSubscriptionsSearchSource({ access: readSubscriptions })],
+        staticInstructionsSystem: staticSystem,
+        staticInstructionsUser: staticUser,
+        staticSkills: skillsInfo.static,
+        staticTools,
+        stepLifecycle,
+        subagents: Object.keys(localSubagents).length > 0 ? localSubagents : undefined,
+        syncStaticSkillsToSandbox: skillsInfo.syncStaticToSandbox,
+        workspaceSpec: def.workspaceSpec,
+      });
+    },
+  };
+}
 
-  return bindCoreAgentStepLifecycle(
-    inherited?.description === undefined
-      ? coreInput
-      : ({ ...coreInput, description: inherited.description } as CoreSubagentDefinition),
-    stepLifecycle,
-  );
+export function configSubagentNodeId(parentNodeId: string | undefined, subName: string): string {
+  const normalizedParent =
+    parentNodeId === undefined ||
+    parentNodeId === ROOT_RUNTIME_AGENT_NODE_ID ||
+    parentNodeId.startsWith("inline:")
+      ? undefined
+      : parentNodeId;
+  return normalizedParent !== undefined
+    ? `${normalizedParent}/subagents/${subName}`
+    : `subagents/${subName}`;
 }
 
 export const toServerCoreAgentInput = (
   agent: DefinedAgent<any> | AgentDefinition,
   name = "agent",
   lifecycle?: RuntimeStepLifecycle,
-): CoreAgentInput => lowerInlineNode(agent, name, lifecycle);
+  nodeId?: string,
+  options?: {
+    readonly compiledTaskSubagents?: boolean;
+    readonly resolveModel?: CoreAgentInput["resolveModel"];
+  },
+): CoreAgentInput => {
+  if (!isDefinedAgent(agent) && typeof (agent as { model?: unknown })?.model === "undefined") {
+    throw new Error(
+      `Expected an agent created with defineAgent({...}) or loadAgent(dir) for "${name}".`,
+    );
+  }
+  const def = agent as AgentDefinition;
+  const baseHooks = createServerLoweringHooks(lifecycle, options?.resolveModel);
+  const hooks: LowerAgentNodeHooks =
+    options?.compiledTaskSubagents === true
+      ? {
+          ...baseHooks,
+          onLowered: (bound) => markCompiledTaskSubagentAgent(bound),
+          wrapSubagents: (subagents) =>
+            stackOf([
+              {
+                harness: compiledSubagentTaskToolsHarness(subagents),
+                label: "eve.compiled-subagents",
+              },
+            ]).layers,
+        }
+      : baseHooks;
+  return lowerAgentConfigNode(
+    def,
+    def.name ?? name,
+    hooks,
+    nodeId !== undefined
+      ? {
+          hasStableIdentity: def.name !== undefined || name !== "agent",
+          nodeId,
+          runtimeInstanceId: crypto.randomUUID(),
+        }
+      : undefined,
+  );
+};

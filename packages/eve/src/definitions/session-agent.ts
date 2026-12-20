@@ -20,6 +20,9 @@ export interface SessionAgentInput {
   readonly roster: SessionAgent["roster"];
   readonly sandbox: SessionAgent["sandbox"];
   readonly connections: SessionAgent["connections"];
+  readonly channels?: SessionAgent["channels"];
+  readonly config?: SessionAgent["config"];
+  readonly resolveModel?: SessionAgent["resolveModel"];
   readonly compiled?: AgentNodeBundle;
 }
 
@@ -29,9 +32,12 @@ export function createSessionAgent(input: SessionAgentInput): SessionAgent {
   let harness: Promise<HarnessStack> | undefined;
   return {
     adapters: input.adapters,
+    ...(input.channels !== undefined && { channels: input.channels }),
     ...(input.compiled !== undefined && { compiled: input.compiled }),
+    ...(input.config !== undefined && { config: input.config }),
     connections: input.connections,
     delegates: input.delegates,
+    ...(input.resolveModel !== undefined && { resolveModel: input.resolveModel }),
     harness: () => {
       if (harness === undefined) {
         const building = input.harness();

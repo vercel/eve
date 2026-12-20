@@ -24,7 +24,8 @@ import {
   recordChannelDeliveryFailure,
   withChannelDeliverySpan,
 } from "#instrumentation/tracing/eve/channel-delivery-span.js";
-import { snapshotValue } from "#shared/value-delta.js";
+import { getAdapterKind, seedChannelState } from "#channel/deserialize-adapter.js";
+export { getAdapterKind, seedChannelState };
 
 const log = createLogger("channel.adapter");
 
@@ -143,17 +144,6 @@ export function defaultDeliverResult(
   }
 
   return undefined;
-}
-
-export function getAdapterKind(adapter: ChannelAdapter): string {
-  return adapter.kind;
-}
-
-export function seedChannelState(
-  seed: Record<string, unknown> | undefined,
-  state: Record<string, unknown> | undefined,
-): Record<string, unknown> {
-  return { ...structuredClone(seed), ...snapshotValue(state) };
 }
 
 export async function callAdapterEventHandler(

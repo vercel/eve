@@ -1,5 +1,6 @@
 import "#hosts/register-eve-host.js";
 
+import type { CrossChannelToFn } from "#channel/cross-channel-receive.js";
 import { McpToolCatalogAgentScopeKey } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ContextContainer } from "#context/container.js";
 import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.js";
@@ -14,6 +15,7 @@ import {
   SandboxTerminalCleanupKey,
   SessionIdKey,
   SessionKey,
+  ToolChannelKey,
   ToolStubsKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
@@ -24,6 +26,9 @@ import {
   restoreStack,
   runEffects,
 } from "#definitions/cached-slot.js";
+import { channelOf } from "#definitions/frame.js";
+import { SubscriptionRuntimeTargetKey } from "#execution/subscriptions/runtime-target.js";
+import { ScheduleDispatchTargetKey } from "#schedules/runtime/collection-client.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import {
@@ -52,7 +57,11 @@ import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#connect
 import { owningSandboxDefinition } from "#sandbox/registry.js";
 import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import type { AgentSandbox } from "#execution/session/session-agent.js";
-import type { ResolvedConnectionDefinition } from "#compiler/types.js";
+import type {
+  ResolvedChannelDefinition,
+  ResolvedConnectionDefinition,
+  ResolvedScheduleCollection,
+} from "#compiler/types.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import {
@@ -79,6 +88,7 @@ interface TrackedSandboxSession {
 
 export interface RuntimeStepLifecycleOptions {
   readonly callbackBaseUrl?: string;
+  readonly createChannelTo?: () => CrossChannelToFn | undefined;
   readonly deliverAuthorizationCallback?: (
     sessionId: string,
     callback: AuthorizationCallbackInput,
@@ -89,10 +99,12 @@ export interface InlineNodeResources {
   readonly agentId?: string;
   readonly agentName?: string;
   readonly catalogScopeId?: string;
+  readonly channels?: readonly ResolvedChannelDefinition[];
   readonly connections?: () => readonly ResolvedConnectionDefinition[] | undefined;
   readonly defaultModelId?: string;
   readonly nodeId?: string;
   readonly sandbox?: () => Promise<AgentSandbox | undefined>;
+  readonly scheduleCollections?: readonly ResolvedScheduleCollection[];
 }
 
 export interface RuntimeStepLifecycle {
@@ -308,8 +320,34 @@ export function createRuntimeStepLifecycle(
         nodeId: resources.nodeId,
       });
     }
-    const connectionRegistry = createStepConnectionRegistry(ctx, resources?.connections?.());
+    const resolvedConnections = resources?.connections?.();
+    const connectionRegistry = createStepConnectionRegistry(ctx, resolvedConnections);
     if (connectionRegistry) ctx.setVirtualContext(ConnectionRegistryKey, connectionRegistry);
+    if (
+      (resources?.channels !== undefined && resources.channels.length > 0) ||
+      (resolvedConnections !== undefined && resolvedConnections.length > 0)
+    ) {
+      ctx.setVirtualContext(SubscriptionRuntimeTargetKey, {
+        ...(resources?.agentId !== undefined && { agentId: resources.agentId }),
+        channels: resources?.channels ?? [],
+        connections: resolvedConnections ?? [],
+      });
+    }
+    if (
+      (resources?.channels !== undefined && resources.channels.length > 0) ||
+      (resources?.scheduleCollections !== undefined && resources.scheduleCollections.length > 0)
+    ) {
+      ctx.setVirtualContext(ScheduleDispatchTargetKey, {
+        channels: resources?.channels ?? [],
+      });
+    }
+    const channelTo = options.createChannelTo?.();
+    if (channelTo !== undefined && ctx.get(ToolChannelKey) === undefined) {
+      ctx.setVirtualContext(ToolChannelKey, {
+        channel: channelOf(ctx),
+        to: channelTo,
+      });
+    }
     if (resources?.agentId !== undefined) {
       const existing = ctx.get(AgentIdentityKey);
       if (

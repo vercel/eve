@@ -51,7 +51,8 @@ import {
   TaskOutputObserverKey,
   SteeredByKey,
 } from "#context/keys.js";
-import { ChannelKey, requireCompiledBundle } from "#execution/session/runtime-context-keys.js";
+import { ChannelKey, compiledBundleOf } from "#execution/session/runtime-context-keys.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
@@ -308,11 +309,13 @@ async function runSessionStepBody(
   enterSessionProjectionAt(ctx, foldOrphanedLines(checkpointProjection, orphaned));
   const adapter = ctx.require(ChannelKey);
   const agent = sessionAgent(ctx);
-  const bundle = requireCompiledBundle(ctx);
-  assertDynamicSubagentConfigSelected(
-    bundle.turnAgent.configResolver,
-    input.serializedContext["eve.dynamicSubagentAgentConfig"],
-  );
+  const bundle = compiledBundleOf(ctx);
+  if (bundle !== undefined) {
+    assertDynamicSubagentConfigSelected(
+      bundle.turnAgent.configResolver,
+      input.serializedContext["eve.dynamicSubagentAgentConfig"],
+    );
+  }
 
   if (host.callbackBaseUrl !== undefined) ctx.set(CallbackBaseUrlKey, host.callbackBaseUrl);
 
@@ -425,7 +428,6 @@ async function runSessionStepBody(
       ? hookCancellation.signal
       : AbortSignal.any([input.abortSignal, hookCancellation.signal]);
   try {
-    const effectiveNode = { ...bundle.graph.root, turnAgent: bundle.turnAgent };
     const sessionUsageLimit = agent.settings.limits?.sessionUsage;
     let compacted = false;
     const emitTurnEvent = createTurnEventHandler({
@@ -719,13 +721,20 @@ async function runSessionStepBody(
 
     const modelCallsPerStep = agent.settings.modelCallsPerStep ?? 1;
     const capabilities = turnCapabilities(ctx.get(CapabilitiesKey), readSessionSchedule(ctx));
-    const nodeTools = createNodeHarnessTools({ node: effectiveNode });
-    const resolveModel = createRuntimeModelResolver({
-      graph: bundle.graph,
-      nodeId: bundle.nodeId,
-    });
+    const resolveModel =
+      agent.resolveModel ??
+      (bundle !== undefined
+        ? createRuntimeModelResolver({ graph: bundle.graph, nodeId: bundle.nodeId })
+        : (ref) => resolveRuntimeModelReference(ref));
     const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);
-    const harness = withCompiledStaticTools(await agent.harness(), nodeTools);
+    const baseHarness = await agent.harness();
+    const harness =
+      bundle !== undefined
+        ? withCompiledStaticTools(
+            baseHarness,
+            createNodeHarnessTools({ node: { ...bundle.graph.root, turnAgent: bundle.turnAgent } }),
+          )
+        : baseHarness;
 
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,
