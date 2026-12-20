@@ -21,6 +21,7 @@ import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type {
   AgentReasoningDefinition,
   PublicAgentStaticModelDefinition,
+  RuntimeModel,
   RuntimeModelReference,
 } from "#shared/agent-definition.js";
 import {
@@ -83,14 +84,15 @@ export async function createDirectModelCaller(
     readonly model?: PublicAgentStaticModelDefinition;
     readonly runId: string;
     readonly telemetryTurnId?: string;
-    readonly turnLiveModel?: LanguageModel;
+    readonly turnLiveModel?: RuntimeModel;
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
+    readonly turnSourceModel?: RuntimeModel;
   },
 ) {
   const { config } = runtime;
   const session = store.session();
-  const { defaultChoice, model: which, turnLiveModel, turnReference } = input;
+  const { defaultChoice, model: which, turnLiveModel, turnReference, turnSourceModel } = input;
   const reference =
     typeof which === "string"
       ? defaultChoice?.reference.id === which
@@ -104,7 +106,9 @@ export async function createDirectModelCaller(
     (reference === turnReference ||
       (reference?.id === turnReference.id &&
         reference.sourceField !== "compaction.model" &&
-        (defaultChoice?.model === undefined || defaultChoice.model === turnLiveModel)));
+        (defaultChoice?.model === undefined ||
+          defaultChoice.model === turnLiveModel ||
+          (turnSourceModel !== undefined && defaultChoice.model === turnSourceModel))));
   const { model, renew, scoped } =
     which !== undefined && typeof which !== "string"
       ? { model: which as LanguageModel, renew: undefined, scoped: undefined }

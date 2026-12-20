@@ -58,6 +58,7 @@ export interface Route {
   readonly inputSchema: JsonObject;
   readonly prewarmTargetField?: string;
   target(input: unknown, ctx: RouteContext): RouteTarget | RouteMiss;
+  repair?(toolName: string, input: JsonObject): JsonObject | undefined;
   explain?(
     entry: HarnessToolDefinition,
     issues: readonly RouteIssue[],

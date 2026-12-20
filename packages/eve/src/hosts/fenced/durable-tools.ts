@@ -330,6 +330,25 @@ export function createBuiltinDurableDriver(
         : (catalog ?? (await resolveCatalog(runtime, store)))?.resolve({ input, toolName })
             ?.definition;
 
+  const settleFrameworkError = async (
+    runtime: StepRuntime,
+    store: SessionStore,
+    callId: string,
+    toolName: string | undefined,
+    message: string,
+  ): Promise<void> => {
+    const base = errorText(message);
+    const projected =
+      runtime.config.harness && runtime.hostPorts
+        ? await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
+            authoredProjection: false,
+            callId,
+            output: base,
+            toolName: toolName ?? "",
+          })
+        : base;
+    await settleContinuationCall(runtime, store, callId, toolName, projected);
+  };
   const settleValue = async (
     runtime: StepRuntime,
     store: SessionStore,
@@ -342,17 +361,19 @@ export function createBuiltinDurableDriver(
     const p = def
       ? await toolCallModelOutput(runtime.ctx, def, output, callId)
       : { type: "json" as const, value: output };
-    const settledOutput = isError
+    const rawOutput = isError
       ? p.type === "text"
         ? errorText(p.value)
         : ({ type: "error-json", value: output } as const)
-      : toolName === undefined || !runtime.config?.harness || !runtime.hostPorts
-        ? p
+      : p;
+    const settledOutput =
+      toolName === undefined || !runtime.config?.harness || !runtime.hostPorts
+        ? rawOutput
         : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
             authoredProjection: def?.toModelOutput !== undefined,
             callId,
             definition: def,
-            output: p,
+            output: rawOutput,
             toolName,
           });
     await settleContinuationCall(
@@ -410,13 +431,7 @@ export function createBuiltinDurableDriver(
         return;
       }
       if (!interruptible) {
-        return await settleContinuationCall(
-          runtime,
-          store,
-          callId,
-          toolName,
-          errorText(DURABLE_CALL_CANCELLED),
-        );
+        return await settleFrameworkError(runtime, store, callId, toolName, DURABLE_CALL_CANCELLED);
       }
       await settleValue(runtime, store, callId, toolName, definition, { interrupted: true }, false);
     },
@@ -435,12 +450,12 @@ export function createBuiltinDurableDriver(
       const withdraw = () => withdrawAsks(store, asksAbout(store, callId), "asker-ended");
       const finishError = async (error: unknown): Promise<StepResult> => {
         await withdraw();
-        await settleContinuationCall(
+        await settleFrameworkError(
           runtime,
           store,
           callId,
           state.toolName,
-          errorText(typeof error === "string" ? error : toErrorMessage(error)),
+          typeof error === "string" ? error : toErrorMessage(error),
         );
         return cont();
       };

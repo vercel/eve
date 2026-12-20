@@ -158,12 +158,15 @@ export function createEagerInlineCalls(input: {
       const promise = (async (): Promise<EagerCallResolution> => {
         try {
           if (isGateClosed()) return { kind: "aborted" };
+          const toolDirectory =
+            "directory" in input.tools ? (input.tools as StepCatalog).directory : undefined;
           const decision = await raceAbort(
             decideApproval(definition, {
               abortSignal: gateSignal,
               approvalMemory: input.approvalMemory,
               callId: toolCall.toolCallId,
               input: toolCall.input,
+              toolDirectory,
             }),
             gateSignal,
           );
