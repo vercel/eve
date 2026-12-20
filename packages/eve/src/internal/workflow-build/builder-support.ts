@@ -420,7 +420,8 @@ async function prepareQuickJSFlowAssets(input: {
 
   const { readQuickJSFlowAssets, createQuickJSFlowBaseline } =
     await import("#hosts/workflow/runtime/quickjs-assets.js");
-  const files = await readQuickJSFlowAssets();
+  const appRoot = dirname(input.outfile);
+  const files = await readQuickJSFlowAssets(appRoot);
   await mkdir(assetsDir, { recursive: true });
   await Promise.all(
     Object.entries(files).map(([name, bytes]) => writeFile(join(assetsDir, name), bytes)),
@@ -430,7 +431,7 @@ async function prepareQuickJSFlowAssets(input: {
     return { assetsDir };
   }
 
-  const prebuilt = await createQuickJSFlowBaseline(input.code);
+  const prebuilt = await createQuickJSFlowBaseline(input.code, appRoot);
   if (prebuilt === undefined) {
     return { assetsDir };
   }

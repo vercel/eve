@@ -167,10 +167,12 @@ export interface PhotonIMessageChannel extends ChatSdkChannel {
 /**
  * Creates an eve channel for Photon-powered iMessage.
  *
+ * @deprecated Use `@eve/channel-photon` instead. `eve/channels/photon` will be removed in eve 2.0.
+ *
  * @example
  * ```ts
  * import { connectPhotonCredentials } from "@vercel/connect/eve";
- * import { photonIMessageChannel } from "eve/channels/photon";
+ * import { photonIMessageChannel } from "@eve/channel-photon";
  *
  * export default photonIMessageChannel({
  *   credentials: connectPhotonCredentials("photon/my-agent"),
@@ -238,7 +240,11 @@ async function sendPhotonEmojiTapback(
   await target.react(emoji);
 }
 
-/** Default Photon auth projection for inbound Chat SDK message authors. */
+/**
+ * Default Photon auth projection for inbound Chat SDK message authors.
+ *
+ * @deprecated Use `@eve/channel-photon` instead. `eve/channels/photon` will be removed in eve 2.0.
+ */
 export function defaultPhotonAuth(message: Pick<Message, "author">): SessionAuthContext {
   const attributes: Record<string, string> = {};
   if (message.author.userName !== undefined) attributes.user_name = message.author.userName;

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { dirname, join, parse, relative, resolve } from "node:path";
@@ -130,9 +130,30 @@ function isBareSpecifier(source) {
   );
 }
 
+const DIST_HASH_IMPORT_OVERRIDES = new Map([
+  ["#hosts/workflow/default-world-modules.js", "hosts/workflow/default-world-modules.dist.js"],
+  [
+    "#framework/adapters/next/with-eve-loader.js",
+    "framework/adapters/next/with-eve-loader.dist.js",
+  ],
+]);
+
+function resolveInternalHashTarget(source) {
+  const override = DIST_HASH_IMPORT_OVERRIDES.get(source);
+  if (override !== undefined) return override;
+  if (!source.startsWith("#") || !source.endsWith(".js")) return undefined;
+  const subpath = source.slice(1, -".js".length);
+  for (const ext of [".ts", ".tsx", ".js", ".mjs"]) {
+    if (existsSync(join(SRC_ABS_DIR, `${subpath}${ext}`))) {
+      return `${subpath}.js`;
+    }
+  }
+  return undefined;
+}
+
 function isPass1External(source) {
   if (source === "eve" || source.startsWith("eve/")) return true;
-  if (source.startsWith("#")) return true;
+  if (source.startsWith("#")) return resolveInternalHashTarget(source) === undefined;
   if (isBuiltin(source)) return true;
   if (isBareSpecifier(source)) {
     const pkg = parsePackageName(source);
@@ -174,6 +195,29 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
     name: "eve:pass1-vendor-collector",
     resolveId(source, importer) {
       if (importer === undefined) return null;
+      if (source.startsWith("#") && typeof importer === "string") {
+        const targetSubpath = resolveInternalHashTarget(source);
+        if (targetSubpath !== undefined) {
+          const cleanImporter = importer.split(/[?#]/u, 1)[0];
+          const relFromSrc = relative(SRC_ABS_DIR, cleanImporter);
+          if (!relFromSrc.startsWith("..")) {
+            const emittedFilePath = join(
+              DIST_SRC_ABS_DIR,
+              relFromSrc.replace(/\.(?:[cm]?ts|tsx)$/u, ".js"),
+            );
+            const targetPath = join(DIST_SRC_ABS_DIR, targetSubpath);
+            const relativeTarget = relative(dirname(emittedFilePath), targetPath).replaceAll(
+              "\\",
+              "/",
+            );
+            return {
+              id: relativeTarget.startsWith(".") ? relativeTarget : `./${relativeTarget}`,
+              external: true,
+            };
+          }
+        }
+        return null;
+      }
       if (!isBareSpecifier(source)) return null;
       if (source === "eve" || source.startsWith("eve/")) return null;
       const pkg = parsePackageName(source);

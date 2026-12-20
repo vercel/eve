@@ -336,9 +336,17 @@ async function isDirectExecution() {
 if (await isDirectExecution()) {
   try {
     await runEveCli();
-    await Promise.all([flushWritable(process.stdout), flushWritable(process.stderr)]);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(message);
+    let cause = error instanceof Error ? error.cause : undefined;
+    while (cause instanceof Error) {
+      console.error(`  Caused by: ${cause.message}`);
+      cause = cause.cause;
+    }
     process.exitCode = 1;
+  } finally {
+    await Promise.all([flushWritable(process.stdout), flushWritable(process.stderr)]);
+    process.exit(process.exitCode ?? 0);
   }
 }

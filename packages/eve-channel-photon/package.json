@@ -1,0 +1,61 @@
+{
+  "name": "@eve/channel-photon",
+  "version": "0.1.0",
+  "description": "Photon iMessage channel companion package for eve agents",
+  "keywords": [
+    "eve",
+    "eve-channel",
+    "imessage",
+    "photon"
+  ],
+  "homepage": "https://eve.dev/docs",
+  "bugs": {
+    "url": "https://github.com/vercel/eve/issues"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/vercel/eve.git",
+    "directory": "packages/eve-channel-photon"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "NOTICE"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node ../../scripts/copy-package-license.mjs .",
+    "test:unit": "vitest run --config vitest.unit.config.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@chat-adapter/state-memory": "4.47.0",
+    "@photon-ai/chat-adapter-imessage": "3.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "chat": "4.47.0",
+    "eve": "workspace:*",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "peerDependencies": {
+    "chat": "^4.46.0",
+    "eve": ">=1.0.0"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -59,7 +59,7 @@ The [portable bundle example](https://github.com/vercel/eve/tree/main/examples/p
 - `compile-metadata.json`, which records `bundleFormatVersion`.
 - The discovery and diagnostics files, and `sandbox-prepared-artifacts.json` when sandboxes were prepared.
 
-A path outside the app root, such as an extension installed in a hoisted `node_modules`, is written relative to its package, never as an absolute path. `compilePortableBundle` fails with an explicit error if the entry would still contain a host path, or if an extension imports an eve-internal module such as `eve/extensions/self-modification/local`.
+A path outside the app root, such as an extension installed in a hoisted `node_modules`, is written relative to its package, never as an absolute path. `compilePortableBundle` fails with an explicit error if the entry would still contain a host path, or if an extension imports an eve-internal module such as `eve/extensions/self-modification/local`. For `BUNDLE_FORMAT_VERSION = 1` compatibility across 1.x releases, framework contract imports (`zod` and `@opentelemetry/api`) emitted from `eve` internals resolve through the frozen `eve/internal/compiled/*` compatibility shims.
 
 ## Check the format version
 

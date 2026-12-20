@@ -283,6 +283,7 @@ export class WorkflowBundleBuilder {
       plugins: [
         createWorkflowVirtualEntryPlugin(virtualEntrySource),
         createWorkflowDriverAliasPlugin(this.config.workingDir),
+        createEvePackageImportsPlugin(this.config.workingDir),
         createWorkflowTransformPlugin({
           extensionMounts: isAppLayer ? this.#extensionMounts : undefined,
           manifest,
@@ -301,7 +302,6 @@ export class WorkflowBundleBuilder {
           extensions: WORKFLOW_SOURCE_EXTENSIONS,
           packageRoot: this.authoredPackageRoot,
         }),
-        createEvePackageImportsPlugin(this.config.workingDir),
         createWorkflowNodeBuiltinGuardPlugin(),
         options.graphPlugin,
       ],

@@ -341,13 +341,11 @@
  * may only shrink (as offenders are removed) — they may never grow.
  * Rules 67 and 68 have no baseline.
  */
-import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { glob, readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { load as loadYaml } from "js-yaml";
 import { API } from "typescript/sync";
@@ -357,7 +355,6 @@ import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-
 import { createSourceFileCache } from "./guard-ast.mjs";
 import { runSyntaxRules } from "./guard-syntax-rules.mjs";
 
-const execFileAsync = promisify(execFile);
 const WORKER_URL = new URL("./guard-worker.mjs", import.meta.url);
 
 /** @param {"public-exports" | "comment-policy"} task */

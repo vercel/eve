@@ -100,10 +100,13 @@ integration or scenario runs.
 4. **Code is liability.** Reuse shared abstractions and contain accidental
    complexity.
 5. **Wrap third-party dependencies.** Never expose third-party APIs as eve
-   public APIs. Avoid new runtime `dependencies`—vendor code or generated
-   artifacts and list source packages in `devDependencies`. Keep `eve` runtime
-   dependencies to `nitro` and `rolldown`; pass `rolldown` to Nitro
-   via `deps.paths` so Nitro never resolves/installs packages on demand.
+   public APIs. Keep `eve` runtime `dependencies` to `nitro`, `rolldown`, `zod`,
+   and `@opentelemetry/api`; pass `rolldown` to Nitro via `deps.paths` so Nitro
+   never resolves/installs packages on demand. List internal vendored packages
+   in `devDependencies` and govern them through `packages/eve/vendor.policy.mjs`
+   (built into `dist/vendor/` with generated `THIRD_PARTY_NOTICES.txt` and SBOM).
+   Never grow optional `peerDependencies` on `eve`—ship heavy opt-in runtimes
+   and channels as companion `@eve/*` packages that peer on `eve`.
 6. **Semantic versioning on stable APIs.** Break stable public APIs only in a
    major release; prefer additive changes or ship a replacement beside a
    `@deprecated` API. See the
@@ -195,7 +198,7 @@ pnpm --filter eve exec vitest run --config vitest.unit.config.ts <path> [-t "<na
 # or vitest.integration.config.ts | vitest.scenario.config.ts | vitest.build.config.ts --project <name> | vitest.public-types.config.ts
 ```
 
-Run `pnpm build:compiled` first if you changed `#compiled/*`. Never commit
+Run `pnpm sync:extensions` first if you changed built-in extension sources. Never commit
 fixture trees under `packages/eve/test/fixtures/`—define scenario apps inline
 as `ScenarioAppDescriptor` objects.
 

@@ -1,0 +1,13 @@
+diff --git a/dist/init.js b/dist/init.js
+index 66ce758..d3acaad 100644
+--- a/dist/init.js
++++ b/dist/init.js
+@@ -45,7 +45,7 @@ export async function getPackageInfo() {
+     // Bundled context - package.json not accessible
+     packageInfo.cached = {
+         name: PACKAGE_NAME,
+-        version: 'bundled',
++        version: '5.7.2',
+     };
+     return packageInfo.cached;
+ }

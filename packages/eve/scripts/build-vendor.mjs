@@ -309,27 +309,6 @@ function createPolicyReplacePlugin(policy, packageRoot) {
   };
 }
 
-function createWorldLocalVersionPlugin(packageRoot) {
-  let resolvedVersion;
-  return {
-    name: "eve:workflow-world-local-version",
-    transform(source, id) {
-      if (!id.replaceAll("\\", "/").endsWith("/@workflow/world-local/dist/init.js")) {
-        return null;
-      }
-      const needle = "version: 'bundled',";
-      if (!source.includes(needle)) {
-        throw new Error("Failed to find the bundled @workflow/world-local version fallback.");
-      }
-      resolvedVersion ??= resolvePackageVersion("@workflow/world-local", packageRoot);
-      return {
-        code: source.replace(needle, `version: ${JSON.stringify(resolvedVersion)},`),
-        map: null,
-      };
-    },
-  };
-}
-
 function createExternalContractPlugin(externalPackages, packageRoot, parseAst) {
   const interopSources = new Map();
   return {
@@ -695,7 +674,6 @@ export async function runPass2VendorBuild({
         createNeutralCrossReferencePlugin(neutralSpecifiers, extraEntries),
         createPolicyReplacePlugin(policy, packageRoot),
         createExternalContractPlugin(externalPackages, packageRoot, parseAst),
-        createWorldLocalVersionPlugin(packageRoot),
         {
           name: "eve:vendor-node-audit",
           generateBundle(_outputOptions, bundle) {

@@ -116,6 +116,7 @@ patchedDependencies:
   "@modelcontextprotocol/server@2.4.0": patches/@modelcontextprotocol__server@2.4.0.patch
   "@vercel/oidc@6.0.5": patches/@vercel__oidc@6.0.5.patch
   "@workflow/core@5.13.1": patches/@workflow__core@5.13.1.patch
+  "@workflow/world-local@5.7.2": patches/@workflow__world-local@5.7.2.patch
 
 minimumReleaseAge: 2880 # 2 days
 
