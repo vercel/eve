@@ -63,7 +63,7 @@ describe("AppHarness", () => {
 
     expect(outputs[0]).toContain("hello tenant-a");
     expect(outputs[1]).toContain("hello tenant-b");
-    expect(runtimeA.session.bundleCache.size).toBeGreaterThan(0);
-    expect(runtimeB.session.bundleCache.size).toBeGreaterThan(0);
+    expect(runtimeA.session.agentCache.size).toBeGreaterThan(0);
+    expect(runtimeB.session.agentCache.size).toBeGreaterThan(0);
   });
 });

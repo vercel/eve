@@ -49,7 +49,7 @@ export function buildRunContext(input: {
   if (conversationId !== undefined) ctx.set(ConversationIdKey, conversationId);
 
   ctx.set(SessionAgentKey, agent);
-  const defaultModelId = agent.compiled?.turnAgent?.model?.id;
+  const defaultModelId = typeof agent.config?.model === "string" ? agent.config.model : undefined;
   ctx.setVirtualContext(AgentIdentityKey, {
     ...(defaultModelId !== undefined && { defaultModelId }),
     id: agent.id,

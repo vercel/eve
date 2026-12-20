@@ -1,15 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { prewarmAppSandboxes, type SandboxPreparedArtifactStore } from "#sandbox/prewarm.js";
 import { defineSandboxProvider, type SandboxPrepareContext } from "#sandbox/provider.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import {
-  ROOT_RUNTIME_AGENT_NODE_ID,
-  type ResolvedAgentGraphBundle,
-} from "#compiler/resolve/graph.js";
-import type { ResolvedSandboxDefinition } from "#compiler/types.js";
-import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { createMinimalHostMetadata } from "#testing/compile-from-memory.js";
 
 const mocks = vi.hoisted(() => ({
   materializeWorkspaceDirectory: vi.fn(async (_path: string) => ({ skills: [], workspace: [] })),
@@ -18,6 +16,64 @@ const mocks = vi.hoisted(() => ({
 vi.mock("#execution/workspace/seed-files.js", () => ({
   materializeWorkspaceDirectory: mocks.materializeWorkspaceDirectory,
 }));
+
+function createConfig(
+  input: {
+    readonly providerName?: string;
+    readonly withChild?: boolean;
+    readonly workspaceResourceRoot?: {
+      readonly contentHash?: string;
+      readonly logicalPath: string;
+      readonly rootEntries: readonly string[];
+    };
+  } = {},
+) {
+  const provider = defineSandboxProvider({
+    name: input.providerName ?? "test",
+    environment: () => ({
+      async onSessionEnd() {},
+      async prepare() {
+        return null;
+      },
+      async resume() {
+        throw new Error("Unexpected resume call.");
+      },
+      async start() {
+        throw new Error("Unexpected start call.");
+      },
+    }),
+  });
+  const environment = provider.environment();
+  const sandbox = { environment, select: defineSandbox(() => environment.open()) };
+  const agentConfig: RuntimeAgentDefinition = {
+    model: "openai/gpt-5.4",
+    name: "test-agent",
+    sandbox,
+    ...(input.withChild === true && {
+      subagents: {
+        child: {
+          description: "Child",
+          model: "openai/gpt-5.4",
+          name: "child",
+          sandbox,
+        },
+      },
+    }),
+  };
+  const hostMetadata = createMinimalHostMetadata({
+    agentConfig,
+    agentName: "test-agent",
+    appRoot: process.cwd(),
+  });
+  if (input.workspaceResourceRoot !== undefined) {
+    (
+      hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID] as {
+        workspaceResourceRoot: typeof input.workspaceResourceRoot;
+      }
+    ).workspaceResourceRoot = input.workspaceResourceRoot;
+  }
+  return { agentConfig, hostMetadata };
+}
 
 describe("prewarmAppSandboxes", () => {
   afterEach(() => {
@@ -37,23 +93,24 @@ describe("prewarmAppSandboxes", () => {
       logicalPath: "empty-resource-root",
       rootEntries: [],
     };
+    const cfg = createConfig({ workspaceResourceRoot });
 
     await prewarmAppSandboxes({
+      ...cfg,
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(firstSnapshotRoot, {
         sandboxAppRoot: appRoot,
       }),
       dispatch: recordPrewarmInputs(firstInputs),
-      loadAgentGraph: async () => createGraph({ workspaceResourceRoot }),
       preparedArtifactStore: createMemoryArtifactStore(),
     });
     await prewarmAppSandboxes({
+      ...cfg,
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(secondSnapshotRoot, {
         sandboxAppRoot: appRoot,
       }),
       dispatch: recordPrewarmInputs(secondInputs),
-      loadAgentGraph: async () => createGraph({ workspaceResourceRoot }),
       preparedArtifactStore: createMemoryArtifactStore(),
     });
 
@@ -66,10 +123,7 @@ describe("prewarmAppSandboxes", () => {
   });
 
   it("waits for other providers to finish before reporting a preparation failure", async () => {
-    const graph = createGraph();
-    const child = { ...graph.root, nodeId: "child" };
-    const nodesByNodeId = new Map(graph.nodesByNodeId);
-    nodesByNodeId.set("child", child);
+    const cfg = createConfig({ withChild: true });
     let finish!: () => void;
     const slow = new Promise<void>((resolve) => {
       finish = resolve;
@@ -77,8 +131,8 @@ describe("prewarmAppSandboxes", () => {
     let calls = 0;
     let settled = false;
     const preparation = prewarmAppSandboxes({
+      ...cfg,
       appRoot: process.cwd(),
-      loadAgentGraph: async () => ({ ...graph, nodesByNodeId }),
       dispatch: async () => {
         if (++calls === 1) throw new Error("first provider failed");
         await slow;
@@ -104,12 +158,12 @@ describe("prewarmAppSandboxes", () => {
 
     await expect(
       prewarmAppSandboxes({
+        ...createConfig({ providerName: "docker" }),
         appRoot,
         compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
         dispatch: async () => {
           throw cause;
         },
-        loadAgentGraph: async () => createGraph({ providerName: "docker" }),
         log,
       }),
     ).rejects.toMatchObject({
@@ -131,6 +185,81 @@ describe("prewarmAppSandboxes", () => {
     expect(messages[1]).toContain("Original");
     expect(messages[1]).toContain(cause.message);
   });
+
+  it("matches compiled nested subagent node IDs (::) in hostMetadata.nodes", async () => {
+    const appRoot = process.cwd();
+    const innerEnv = defineSandboxProvider({
+      name: "inner-provider",
+      environment: () => ({
+        async onSessionEnd() {},
+        async prepare() {
+          return null;
+        },
+        async resume() {
+          throw new Error("Unexpected resume call.");
+        },
+        async start() {
+          throw new Error("Unexpected start call.");
+        },
+      }),
+    }).environment();
+    const { agentConfig, hostMetadata } = createConfig({});
+    const nestedNodeId = "subagents/outer::subagents/inner";
+    const nestedConfig: RuntimeAgentDefinition = {
+      ...agentConfig,
+      subagents: {
+        outer: {
+          description: "Outer subagent.",
+          model: "openai/gpt-5.4",
+          subagents: {
+            inner: {
+              description: "Inner subagent.",
+              model: "openai/gpt-5.4",
+              sandbox: { environment: innerEnv, select: defineSandbox(() => innerEnv.open()) },
+            },
+          },
+        },
+      },
+    };
+    const rootNode = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
+    const nestedMetadata = {
+      ...hostMetadata,
+      nodes: {
+        ...hostMetadata.nodes,
+        [nestedNodeId]: {
+          ...rootNode,
+          agentRoot: `${appRoot}/agent/subagents/outer/subagents/inner`,
+          workspaceResourceRoot: {
+            contentHash: "nested-hash",
+            logicalPath: "nested-resource-root",
+            rootEntries: ["data"],
+          },
+        },
+      },
+    };
+
+    const writtenNodeIds: string[] = [];
+    await prewarmAppSandboxes({
+      agentConfig: nestedConfig,
+      appRoot,
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
+      dispatch: async () => ({ ready: true }),
+      hostMetadata: nestedMetadata,
+      preparedArtifactStore: {
+        async write({ entries }) {
+          writtenNodeIds.push(...entries.map((e) => e.nodeId));
+        },
+      },
+    });
+
+    expect(writtenNodeIds).toEqual([
+      ROOT_COMPILED_AGENT_NODE_ID,
+      "subagents/outer/subagents/inner",
+    ]);
+    expect(mocks.materializeWorkspaceDirectory).toHaveBeenCalledWith(
+      expect.stringContaining("nested-resource-root"),
+    );
+  });
 });
 
 function createMemoryArtifactStore(): SandboxPreparedArtifactStore {
@@ -141,60 +270,5 @@ function recordPrewarmInputs(inputs: SandboxPrepareContext[]) {
   return async ({ context }: { context: SandboxPrepareContext }) => {
     inputs.push(context);
     return null;
-  };
-}
-
-function createGraph(
-  input: {
-    readonly providerName?: string;
-    readonly workspaceResourceRoot?: {
-      readonly contentHash?: string;
-      readonly logicalPath: string;
-      readonly rootEntries: readonly string[];
-    };
-  } = {},
-): ResolvedAgentGraphBundle {
-  const provider = defineSandboxProvider({
-    name: input.providerName ?? "test",
-    environment: () => ({
-      async onSessionEnd() {},
-      async prepare() {
-        return null;
-      },
-      async resume() {
-        throw new Error("Unexpected resume call.");
-      },
-      async start() {
-        throw new Error("Unexpected start call.");
-      },
-    }),
-  });
-  const environment = provider.environment();
-  const definition: ResolvedSandboxDefinition = {
-    environment,
-    kind: "independent",
-    logicalPath: "agent/sandbox/sandbox.ts",
-    selector: defineSandbox(() => environment.open()),
-    revisionHash: "sandbox-source-hash",
-    sourceId: "agent/sandbox/sandbox",
-    sourceKind: "module",
-  };
-  const root = {
-    agent: { metadata: { agentRoot: process.cwd(), appRoot: process.cwd() } },
-    nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
-    sandboxRegistry: {
-      sandbox: {
-        definition,
-        workspaceResourceRoot: input.workspaceResourceRoot ?? {
-          logicalPath: "",
-          rootEntries: [],
-        },
-      },
-    },
-  };
-
-  return {
-    nodesByNodeId: new Map([[ROOT_RUNTIME_AGENT_NODE_ID, root as never]]),
-    root: root as never,
   };
 }

@@ -69,7 +69,7 @@ const channelKeyOf = (name?: string, kind?: string) =>
   name && name !== "http" ? name : kind?.startsWith("channel:") ? kind.slice(8) : undefined;
 
 const channelsOf = (agent: SessionAgent) =>
-  (agent.channels?.() ?? agent.compiled?.resolvedAgent.channels ?? []).filter(
+  (agent.channels?.() ?? []).filter(
     (e): e is typeof e & { readonly definition: NonNullable<typeof e.definition> } =>
       e.definition !== undefined,
   );
@@ -81,39 +81,19 @@ function loadedAgentOf(
     readonly sessionAgent?: () => SessionAgent;
   },
 ) {
-  if (agent.config !== undefined) {
-    return registerLoadedAgent({
-      compiledTaskSubagents: true,
-      config: agent.config,
-      ...(options?.createChannelRuntime !== undefined && {
-        createChannelRuntime: options.createChannelRuntime,
-      }),
-      id: agent.id,
-      name: agent.name,
-      resolveModel: agent.resolveModel ?? ((ref) => resolveRuntimeModelReference(ref)),
-      ...(options?.sessionAgent !== undefined && { sessionAgent: options.sessionAgent }),
-    });
-  }
-  const compiled = agent.compiled;
-  if (compiled === undefined) {
+  if (agent.config === undefined) {
     throw new Error(`Session agent "${agent.id}" is missing its AgentConfig.`);
   }
   return registerLoadedAgent({
+    compiledTaskSubagents: true,
+    config: agent.config,
+    ...(options?.createChannelRuntime !== undefined && {
+      createChannelRuntime: options.createChannelRuntime,
+    }),
     id: agent.id,
     name: agent.name,
-    toCoreAgent: async (lifecycle) => {
-      const { compiledBundleToCoreAgentInput } =
-        await import("#compiler/stack/compiled-bundle-input.js");
-      return await compiledBundleToCoreAgentInput(compiled, lifecycle as never, {
-        compiledTaskSubagents: true,
-        ...(options?.createChannelRuntime !== undefined && {
-          createChannelRuntime: options.createChannelRuntime,
-        }),
-        resolveModel: (ref) =>
-          resolveRuntimeModelReference(ref, { graph: compiled.graph, nodeId: agent.nodeId }),
-        ...(options?.sessionAgent !== undefined && { sessionAgent: options.sessionAgent }),
-      });
-    },
+    resolveModel: agent.resolveModel ?? ((ref) => resolveRuntimeModelReference(ref)),
+    ...(options?.sessionAgent !== undefined && { sessionAgent: options.sessionAgent }),
   });
 }
 
@@ -687,9 +667,7 @@ export function createFencedChannelRuntime(
   embeddedOwners.set(runtime, {
     openSession(auth, disposeOnEnd) {
       const sid = `session_${createUlid()}`;
-      const retention =
-        getAgent().settings.retention ??
-        getAgent().compiled?.resolvedAgent.config?.experimental?.workflow?.retention;
+      const retention = getAgent().settings.retention;
       const meta = { channelKind: "http", ended: false, retention };
       sessions.set(sid, meta);
       const createdAt = new Date();

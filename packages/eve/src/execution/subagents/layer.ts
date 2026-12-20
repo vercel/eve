@@ -6,11 +6,8 @@ import type { DurableDynamicSubagentSelection } from "#execution/agent-sessions/
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import {
-  compiledBundleOf,
-  requireCompiledBundle,
-  type CompiledBundle,
-} from "#execution/session/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { ModelMetadata } from "#compiler/model-catalog.js";
 import { normalizeDynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config.js";
 import {
   normalizeDynamicRemoteAgent,
@@ -36,7 +33,7 @@ import { bindingOf } from "#definitions/remote.js";
 type Selection = Exclude<DurableDynamicSubagentSelection, null>;
 
 export interface SubagentNodeInfo {
-  readonly modelMetadata: CompiledBundle["modelMetadata"];
+  readonly modelMetadata: () => Promise<ModelMetadata>;
   readonly nodeId?: string;
   readonly parentModel?: RuntimeModelReference;
   readonly staticToolNames?: ReadonlySet<string>;
@@ -140,9 +137,16 @@ async function selectionOf(
     const selection: Selection = { kind: "remote", prepared, remoteAgent };
     return credentials === undefined ? { selection } : { credentials, selection };
   }
+  const fallbackModelMetadata: () => Promise<ModelMetadata> = async () => ({
+    fetchedAt: null,
+    kind: "eve-model-metadata",
+    models: [],
+    providerAliases: {},
+    version: 1,
+  });
   const configured = await normalizeDynamicSubagentAgentConfig({
     modelMetadata:
-      node !== undefined ? node.modelMetadata : requireCompiledBundle(ctx).modelMetadata,
+      node?.modelMetadata ?? ctx.get(SessionAgentKey)?.modelMetadata ?? fallbackModelMetadata,
     name: resolver.name,
     ...(node?.parentModel !== undefined && { parentModel: node.parentModel }),
     ...(node?.nodeId !== undefined && { parentNodeId: node.nodeId }),
@@ -177,7 +181,8 @@ function assertToolNameAvailable(
   const hasStaticTool =
     node !== undefined
       ? node.staticToolNames?.has(resolver.name) === true
-      : compiledBundleOf(ctx)?.toolRegistry.toolsByName.has(resolver.name) === true;
+      : ctx.get(SessionAgentKey)?.config?.tools !== undefined &&
+        Object.hasOwn(ctx.get(SessionAgentKey)!.config!.tools!, resolver.name);
   if (!hasStaticTool) return;
   throw new Error(
     `Dynamic subagent "${resolver.name}" from "${resolver.logicalPath}" collides with the tool "${resolver.name}". Set the subagent's tool to false when that tool wraps it.`,

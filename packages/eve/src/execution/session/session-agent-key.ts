@@ -1,14 +1,11 @@
-import { ContextKey, type ContextReader } from "#context/key.js";
+import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import type { AgentNodeBundle } from "#compiler/resolve/graph-types.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type {
   BundleReference,
   SessionAgent,
   SessionAgentReference,
 } from "#execution/session/session-agent.js";
-
-export type CompiledBundle = AgentNodeBundle;
 
 interface SerializedBundleReference {
   readonly nodeId?: string;
@@ -16,20 +13,6 @@ interface SerializedBundleReference {
 }
 
 export const SessionAgentKey = new ContextKey<SessionAgent>(SESSION_AGENT_CONTEXT_KEY_NAME);
-
-export function compiledBundleOf(ctx: Pick<ContextReader, "get">): CompiledBundle | undefined {
-  return ctx.get(SessionAgentKey)?.compiled;
-}
-
-export function requireCompiledBundle(ctx: Pick<ContextReader, "get">): CompiledBundle {
-  const bundle = compiledBundleOf(ctx);
-  if (bundle === undefined) {
-    throw new Error(
-      "This needs an agent compiled from files: the session's context has no compiled agent.",
-    );
-  }
-  return bundle;
-}
 
 export function writeAgentReference(reference: SessionAgentReference): readonly [string, unknown] {
   switch (reference.kind) {

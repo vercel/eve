@@ -3,8 +3,8 @@ import { APICallError, jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
-import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
+import { defineDynamic } from "#dynamic/definition.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
@@ -961,35 +961,26 @@ async function dynamicModelStack(input: {
   }[];
   readonly model: PublicAgentDynamicModelDefinition;
 }): Promise<HarnessStack> {
-  const sourceId = "agent.ts";
-  return buildAgentStack(
-    await agentContentsOf({
-      graph: { nodesByNodeId: new Map() },
-      modelMetadata: async () => ({}),
-      nodeId: "root",
-      resolvedAgent: {
-        config: {},
-        definitions: (input.definitions ?? []).map((definition) => {
-          const path = `${definition.kind === "tool" ? "tools" : "instructions"}/${definition.slug}.ts`;
-          return { ...definition, logicalPath: path, sourceId: path };
-        }),
-        instructions: [],
-        skills: [],
-      },
-      subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-      toolRegistry: { toolsByName: new Map() },
-      turnAgent: {
-        compactionModel: input.compactionModel,
-        dynamicModel: {
-          definition: input.model,
-          exportName: "default",
-          logicalPath: sourceId,
-          sourceId,
-        },
-        id: "agent",
-      },
-    } as never),
+  const instructions = Object.fromEntries(
+    (input.definitions ?? [])
+      .filter((d) => d.kind === "instructions")
+      .map((d) => [d.slug, defineDynamic(d.evaluate as never)]),
   );
+  const tools = Object.fromEntries(
+    (input.definitions ?? [])
+      .filter((d) => d.kind === "tool")
+      .map((d) => [d.slug, defineDynamic(d.evaluate as never)]),
+  );
+  return await sessionAgentFromConfig({
+    ...(input.compactionModel !== undefined && {
+      compaction: { model: input.compactionModel.id },
+    }),
+    id: "agent",
+    ...(Object.keys(instructions).length > 0 && { instructions: instructions as never }),
+    model: input.model,
+    name: "agent",
+    ...(Object.keys(tools).length > 0 && { tools: tools as never }),
+  }).harness();
 }
 
 describe("between-turn compaction with dynamic models", () => {

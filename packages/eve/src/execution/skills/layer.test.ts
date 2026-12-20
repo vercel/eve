@@ -13,8 +13,8 @@ import {
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
 import {
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
@@ -546,39 +546,27 @@ describe("dynamic skill files after a change", () => {
     expect(next.removed).toEqual([]);
   });
 
-  it("advertises $EVE_SKILLS_DIR for HostSandbox agents and their inheriting subagents, and $HOME/.agents/skills otherwise", () => {
+  it("advertises $EVE_SKILLS_DIR for HostSandbox agents, and $HOME/.agents/skills otherwise", () => {
     const hostEnv = HostSandbox.environment();
     const defaultEnv = DefaultSandbox.environment();
-    const containerWith = (bundle: object) => {
+    const containerWith = (sandboxConfig: typeof hostEnv | typeof defaultEnv) => {
       const ctx = new ContextContainer();
-      ctx.set(SessionAgentKey, fromCompiledBundle(bundle as never));
+      ctx.set(
+        SessionAgentKey,
+        sessionAgentFromConfig({
+          id: "test-agent",
+          model: "openai/gpt-5.4",
+          name: "test-agent",
+          sandbox: sandboxConfig,
+        }),
+      );
       return ctx;
     };
 
-    const hostRoot = containerWith({
-      graph: { root: { sandboxRegistry: { sandbox: null } } },
-      resolvedAgent: { sandbox: { environment: hostEnv, kind: "independent" } },
-    });
-    const defaultRoot = containerWith({
-      graph: {},
-      resolvedAgent: { sandbox: { environment: defaultEnv, kind: "independent" } },
-    });
-    const hostSubagent = containerWith({
-      graph: {
-        root: {
-          sandboxRegistry: {
-            sandbox: {
-              definition: { kind: "parent" },
-              inheritance: { definition: { environment: hostEnv, kind: "independent" } },
-            },
-          },
-        },
-      },
-      resolvedAgent: { sandbox: { kind: "parent" } },
-    });
+    const hostRoot = containerWith(hostEnv);
+    const defaultRoot = containerWith(defaultEnv);
 
     expect(modelSkillRootOf(hostRoot)).toBe("$EVE_SKILLS_DIR");
-    expect(modelSkillRootOf(hostSubagent)).toBe("$EVE_SKILLS_DIR");
     expect(modelSkillRootOf(defaultRoot)).toBe("$HOME/.agents/skills");
   });
 });

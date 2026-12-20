@@ -12,7 +12,7 @@ import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
-import { installCompiledArtifactsOverride } from "#compiler/resolve/compiled-artifacts-override.js";
+import { installCompiledArtifactsOverride } from "#execution/session/runtime-artifacts-source.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
@@ -86,7 +86,7 @@ function schedule(taskName: string, cron: string): ScheduleRegistration {
 function makeTarget(
   world?: string,
   channels?: readonly unknown[],
-): Pick<Parameters<typeof createHostRouteTable>[0], "channelRoutes" | "graph"> {
+): Pick<Parameters<typeof createHostRouteTable>[0], "agentConfig" | "channelRoutes"> {
   const channelRoutes: ChannelRoutePlan = {
     effective: [
       channel("GET", "/stream", {}),
@@ -101,20 +101,22 @@ function makeTarget(
     shadowed: [],
   };
   return {
-    channelRoutes,
-    graph: {
-      root: {
-        agent: {
-          config: {
-            name: "probe-agent",
-            ...(world !== undefined && { experimental: { workflow: { world } } }),
-          },
-          connections: [{ connectionName: "issues", experimental_events: {} }],
-          definitions: [],
-        },
-        ...(channels !== undefined && { channels }),
+    agentConfig: {
+      ...(channels !== undefined && {
+        channels: Object.fromEntries(
+          channels.map((entry, idx) => [
+            (entry as { readonly name?: string })?.name ?? `ch-${idx}`,
+            (entry as { readonly definition?: unknown })?.definition ?? entry,
+          ]),
+        ),
+      }),
+      connections: {
+        issues: { connectionName: "issues", experimental_events: {} } as never,
       },
+      ...(world !== undefined && { experimental: { workflow: { world } } }),
+      name: "probe-agent",
     } as never,
+    channelRoutes,
   };
 }
 

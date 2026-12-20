@@ -24,15 +24,15 @@ export function createToolChannelTo(input: {
     return {
       async send(message, options) {
         const agent = await input.loadAgent();
-        const channels = agent.channels?.() ?? agent.compiled?.graph.root.channels;
+        const channels = agent.channels?.();
         if (channels === undefined) {
           throw new Error(
             "ctx.to() reaches the channels of an agent compiled from files; an agent this process holds has none.",
           );
         }
         const runtime = activeSessionRuntime({
-          ...(agent.compiled !== undefined && {
-            compiledArtifactsSource: agent.compiled.compiledArtifactsSource,
+          ...(agent.source !== undefined && {
+            compiledArtifactsSource: agent.source,
           }),
           createRuntime: input.createRuntime,
         });

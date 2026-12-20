@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { writeSandboxPreparedArtifactsManifest } from "#sandbox/prepared-artifacts.js";
 import { prewarmAppSandboxes } from "./prewarm.js";
 import { ensureDevelopmentSandboxesPrepared } from "./development-lazy-prewarm.js";

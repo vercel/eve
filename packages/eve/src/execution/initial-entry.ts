@@ -9,7 +9,10 @@ import { buildRunContext } from "#execution/runtime-context.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { initializeSessionInstrumentation } from "#instrumentation/runtime.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import {
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import {
   assertDynamicSubagentConfigSelected,
@@ -67,23 +70,17 @@ export async function prepareInitialEntry(
   }
   const agent =
     config.agent ??
-    (await (
-      await import("#execution/session/compiled-session-agent.js")
-    ).loadCompiledSessionAgent({
+    (await resolveSessionAgentFromSource({
       compiledArtifactsSource: config.compiledArtifactsSource,
       nodeId: config.nodeId,
     }));
-  assertDynamicSubagentConfigSelected(
-    agent.compiled?.turnAgent.configResolver,
-    config.dynamicSubagentAgentConfig,
-  );
-  const graph = agent.compiled?.graph;
+  assertDynamicSubagentConfigSelected(agent.configResolver, config.dynamicSubagentAgentConfig);
   if (
-    graph !== undefined &&
+    agent.config !== undefined &&
     input.toolStubs !== undefined &&
     input.toolStubs.rootSessionId === undefined
   ) {
-    validateToolStubTargets(input.toolStubs.rules, graph);
+    validateToolStubTargets(input.toolStubs.rules, agent.config);
   }
   const ctx = buildRunContext({
     agent,

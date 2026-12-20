@@ -1,6 +1,6 @@
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import {
   SCOPE_RESOLUTION,
   type ChannelSubscriptionsDefinition,

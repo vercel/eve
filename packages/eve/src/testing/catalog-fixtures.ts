@@ -21,9 +21,9 @@ import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#compiler/resolve/graph.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { type CompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
+import { defineDynamic } from "#dynamic/definition.js";
 import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   type ConnectionClient,
@@ -106,7 +106,7 @@ export interface CatalogSkillSource {
   readonly name: string;
 }
 
-export function catalogBundle(
+export function catalogAgent(
   input: {
     readonly approval?: ApprovalPolicy;
     readonly channels?: readonly unknown[];
@@ -114,38 +114,29 @@ export function catalogBundle(
     readonly dynamicSubagents?: readonly string[];
     readonly skills?: readonly CatalogSkillSource[];
   } = {},
-): CompiledBundle {
-  return {
-    adapterRegistry: undefined as never,
-    compiledArtifactsSource: undefined as never,
-    graph: {
-      nodesByNodeId: new Map([
-        [ROOT_RUNTIME_AGENT_NODE_ID, { agent: { config: { approval: input.approval } } }],
-      ]),
-    } as never,
-    modelMetadata: undefined as never,
-    nodeId: undefined,
-    resolvedAgent: {
-      channels: input.channels ?? [],
-      config: { approval: input.approval, name: "test-agent" },
-      connections: input.connections ?? [],
-      definitions: [],
-      instructions: [],
-      skills: (input.skills ?? []).map((skill) => ({
-        deferred: skill.deferred,
+) {
+  const skills = Object.fromEntries(
+    (input.skills ?? []).map((skill) => [
+      skill.name,
+      {
+        ...(skill.deferred !== undefined && { deferred: skill.deferred }),
         description: skill.description ?? `${skill.name} skill`,
         content: skill.markdown ?? `# ${skill.name}`,
         name: skill.name,
-      })),
-    } as never,
-    subagentRegistry: {
-      dynamicResolvers: (input.dynamicSubagents ?? []).map((name) => ({ name })),
-      preparedTools: [],
-      subagentsByName: new Map(),
-    } as never,
-    toolRegistry: { toolsByName: new Map() } as never,
-    turnAgent: { tools: [] } as never,
-  };
+      },
+    ]),
+  );
+  const subagents = Object.fromEntries(
+    (input.dynamicSubagents ?? []).map((name) => [name, defineDynamic(async () => null)]),
+  );
+  return sessionAgentFromConfig({
+    ...(input.approval !== undefined && { approval: input.approval }),
+    id: "test-agent",
+    model: "openai/gpt-5.4",
+    name: "test-agent",
+    ...(Object.keys(skills).length > 0 && { skills }),
+    ...(Object.keys(subagents).length > 0 && { subagents }),
+  });
 }
 
 export type ConnectionListing = "listed" | "sign-in" | Error;
@@ -306,15 +297,13 @@ export async function catalogContext(
   ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle(
-      catalogBundle({
-        approval: input.approval,
-        channels: input.channels,
-        connections: input.connections?.map((connection) => connection.definition),
-        dynamicSubagents: input.dynamicSubagents,
-        skills: input.skills,
-      }),
-    ),
+    catalogAgent({
+      approval: input.approval,
+      channels: input.channels,
+      connections: input.connections?.map((connection) => connection.definition),
+      dynamicSubagents: input.dynamicSubagents,
+      skills: input.skills,
+    }),
   );
   if (input.connections !== undefined) {
     ctx.set(ConnectionRegistryKey, connectionRegistry(input.connections));

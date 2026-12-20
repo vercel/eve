@@ -49,7 +49,6 @@ export const PACKAGING_SCENARIO_FILES = [
   "test/scenarios/cli.scenario.test.ts",
   "test/scenarios/eve-init.scenario.test.ts",
   "test/scenarios/file-memory-provider.scenario.test.ts",
-  "test/scenarios/mounted-extension-installed.scenario.test.ts",
   "test/scenarios/packed-host-build.scenario.test.ts",
 ];
 
@@ -71,7 +70,6 @@ export const PRODUCTION_BUILD_SCENARIO_FILES = [
   "test/scenarios/app-external-dependencies.scenario.test.ts",
   "test/scenarios/app-runtime-dependencies.scenario.test.ts",
   "test/scenarios/bin-build-output.scenario.test.ts",
-  "test/scenarios/compile-agent.scenario.test.ts",
   "test/scenarios/nitro-bundle-report.scenario.test.ts",
   "test/scenarios/production-build-isolation.scenario.test.ts",
 ];

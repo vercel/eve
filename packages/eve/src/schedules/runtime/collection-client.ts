@@ -111,14 +111,10 @@ function resolveScheduleDispatchTarget(ctx: Pick<ContextReader, "get">): Schedul
   const direct = ctx.get(ScheduleDispatchTargetKey);
   if (direct !== undefined) return direct;
   const agent = ctx.get(SessionAgentKey);
-  const compiled = agent?.compiled;
-  if (compiled !== undefined) {
-    return {
-      channels: compiled.graph.root.channels,
-      compiledArtifactsSource: compiled.compiledArtifactsSource,
-    };
-  }
-  return { channels: agent?.channels?.() ?? [] };
+  return {
+    channels: agent?.channels?.() ?? [],
+    ...(agent?.source !== undefined && { compiledArtifactsSource: agent.source }),
+  };
 }
 
 export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(

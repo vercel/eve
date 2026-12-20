@@ -579,7 +579,7 @@ export function resolveRemoteAgentForAction(input: {
 }
 
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle?: import("#compiler/resolve/graph.js").AgentNodeBundle;
+  readonly subagentRegistries?: readonly RuntimeSubagentRegistry[];
   readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;
@@ -591,13 +591,8 @@ export async function resolveRemoteAgentStreamHeaders(input: {
   }
 
   const registries =
-    input.bundle !== undefined
-      ? [...new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()])].map(
-          (node) => node.subagentRegistry,
-        )
-      : input.subagentRegistry !== undefined
-        ? [input.subagentRegistry]
-        : [];
+    input.subagentRegistries ??
+    (input.subagentRegistry !== undefined ? [input.subagentRegistry] : []);
   for (const subagentRegistry of registries) {
     const { dynamicNodeIds, dynamicResolvers } = subagentRegistry;
     if (dynamicNodeIds.has(input.resolverId)) {

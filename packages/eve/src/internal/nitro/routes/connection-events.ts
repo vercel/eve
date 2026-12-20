@@ -1,15 +1,17 @@
-import { traceConnectionEventRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
+import { createLogger, logError } from "#context/logging.js";
+import { installedDurableHost, installedSubscriptionOwners } from "#execution/hosts.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
+import { connectionEventDestination } from "#execution/subscriptions/path.js";
 import {
   connectionEventAttributes,
   connectionEventError,
   connectionEventTraceContext,
 } from "#instrumentation/tracing/eve/connection-events.js";
-import { createLogger, logError } from "#context/logging.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
-import { connectionEventDestination } from "#execution/subscriptions/path.js";
-import { installedDurableHost, installedSubscriptionOwners } from "#execution/hosts.js";
+import { traceConnectionEventRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
+import {
+  type NitroArtifactsConfig,
+  resolveNitroCompiledArtifactsSource,
+} from "#internal/nitro/routes/runtime-artifacts.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue } from "#shared/json.js";
 
@@ -29,17 +31,12 @@ export async function handleConnectionEventRequest(
         input.artifactsConfig.kind === "development"
           ? input.artifactsConfig.inProcess?.getAgent()
           : undefined;
-      const inProcessBundle = inProcessAgent?.compiled;
-      const bundle =
-        inProcessBundle ??
-        (inProcessAgent !== undefined
-          ? undefined
-          : await getCompiledRuntimeAgentBundle({
-              compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
-            }));
-      const connections =
-        bundle?.resolvedAgent.connections ?? inProcessAgent?.connections?.() ?? [];
-      const events = connections.find(
+      const source =
+        inProcessAgent?.source ?? resolveNitroCompiledArtifactsSource(input.artifactsConfig);
+      const agent =
+        inProcessAgent ??
+        (await resolveSessionAgentFromSource({ compiledArtifactsSource: source }));
+      const events = (agent.connections() ?? []).find(
         (connection) => connection.connectionName === input.connectionName,
       )?.experimental_events;
       if (events === undefined) return new Response(null, { status: 404 });
@@ -75,11 +72,6 @@ export async function handleConnectionEventRequest(
         owners = installedDurableHost()?.subscriptions;
       }
       if (owners === undefined) throw new Error("This host keeps no subscriptions.");
-      const deliveryTarget =
-        bundle?.compiledArtifactsSource ??
-        (inProcessAgent !== undefined
-          ? undefined
-          : resolveNitroCompiledArtifactsSource(input.artifactsConfig));
       const delivered = await owners.deliver(
         origin.bindingId,
         { kind: "connection", name: input.connectionName },
@@ -88,7 +80,7 @@ export async function handleConnectionEventRequest(
           data: parseJsonValue(delivery),
           requestTraceContext,
         },
-        deliveryTarget,
+        source,
       );
       return new Response(null, { status: delivered ? 202 : 410 });
     } catch (error) {

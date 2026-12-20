@@ -1,13 +1,12 @@
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { RuntimeRegistry, RuntimeRegistryError } from "#internal/runtime-registry.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import type {
-  ResolvedDynamicSubagentResolver,
-  RuntimeRegisteredSubagent,
-  RuntimeSubagentRegistry,
-} from "#compiler/resolve/graph-types.js";
 import type { PreparedRuntimeDelegationTool } from "#execution/session/prepared-runtime-tool.js";
-import type { ResolvedRuntimeDelegationNode } from "#compiler/types.js";
+import type {
+  ResolvedDynamicSubagentDefinition,
+  ResolvedRuntimeDelegationNode,
+} from "#compiler/types.js";
+import type { AgentToolExposure } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { serializeInputSchema } from "#tools/schema.js";
 import {
@@ -16,10 +15,25 @@ import {
   SUBAGENT_TOOL_INPUT_SCHEMA,
 } from "#tools/framework/agent-contract.js";
 
-export type {
-  ResolvedDynamicSubagentResolver,
-  RuntimeSubagentRegistry,
-} from "#compiler/resolve/graph-types.js";
+export interface RuntimeRegisteredSubagent {
+  readonly definition: ResolvedRuntimeDelegationNode;
+  readonly prepared?: PreparedRuntimeDelegationTool;
+}
+
+export interface ResolvedDynamicSubagentResolver extends ResolvedDynamicSubagentDefinition {
+  readonly kind: "subagent";
+  readonly name: string;
+  readonly nodeId: string;
+  readonly tool?: AgentToolExposure;
+}
+
+export interface RuntimeSubagentRegistry {
+  readonly dynamicNodeIds: ReadonlySet<string>;
+  readonly dynamicResolvers: readonly ResolvedDynamicSubagentResolver[];
+  readonly preparedTools: readonly PreparedRuntimeDelegationTool[];
+  readonly subagentsByName: ReadonlyMap<string, RuntimeRegisteredSubagent>;
+  readonly subagentsByNodeId: ReadonlyMap<string, RuntimeRegisteredSubagent>;
+}
 
 const SUBAGENT_TOOL_INPUT_JSON_SCHEMA = serializeInputSchema(SUBAGENT_TOOL_INPUT_SCHEMA);
 

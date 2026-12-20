@@ -1,25 +1,20 @@
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { checkEventInput, readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import { channelEventKey } from "#execution/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
-import {
-  toSubscriptionRuntimeTarget,
-  type SubscriptionRuntimeTarget,
-} from "#execution/subscriptions/runtime-target.js";
+import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";
 import type { SubscriptionOccurrence } from "#execution/subscriptions/state.js";
 import { SCOPE_RESOLUTION } from "#shared/channel-subscriptions.js";
 import { parseJsonObject } from "#shared/json.js";
 
 export async function resolveChannelScopes(
   owners: Pick<SubscriptionOwners, "emit">,
-  targetOrBundle: SubscriptionRuntimeTarget | CompiledBundle,
+  target: SubscriptionRuntimeTarget,
   channelName: string,
   occurrence: SubscriptionOccurrence,
   source?: RuntimeCompiledArtifactsSource,
 ): Promise<boolean> {
   const { resolveEvent, id } = occurrence;
-  const target = toSubscriptionRuntimeTarget(targetOrBundle);
   const catalog = target.channels.find((channel) => channel.name === channelName)?.definition
     ?.catalog;
   if (!catalog || !resolveEvent) return false;

@@ -1325,7 +1325,7 @@ const EXTENDED_LEAF_EXEMPTIONS = [
   (from, target) =>
     from === "services/dev-client/credential-gate.ts" && target === "#setup/vercel-deployment.js",
   (from, target) =>
-    (from === "compiler/stack/compiled-agent.ts" || from === "execution/session/turn-step.ts") &&
+    (from === "compiler/stack/compiled-stack.ts" || from === "execution/session/turn-step.ts") &&
     target === "#memory/definition.js",
   (from, target) =>
     (from === "internal/authored-definition/memory.ts" || from === "compiler/types.ts") &&

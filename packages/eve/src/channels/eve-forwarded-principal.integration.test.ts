@@ -19,8 +19,7 @@ import { buildSessionAttributes } from "#execution/eve-workflow-attributes.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { isConnectionAuthorizationFailedError } from "#public/connections/errors.js";
 import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
-import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
 import { eveChannel, type EveChannelConfig } from "#channels/eve.js";
 import { attachRouteSessionCreator } from "#channel/route-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
@@ -53,21 +52,11 @@ const FORWARDED_INITIATOR: SessionAuthContext = {
   subject: "U999",
 };
 
-function createEmptySkillBundle(): CompiledBundle {
-  return {
-    adapterRegistry: undefined as never,
-    compiledArtifactsSource: { kind: "bundled" },
-    graph: undefined as never,
-    modelMetadata: undefined as never,
-    nodeId: undefined,
-    resolvedAgent: { skills: [] } as never,
-    subagentRegistry: undefined as never,
-    toolRegistry: undefined as never,
-    turnAgent: undefined as never,
-  };
-}
-
-const EMPTY_SKILL_AGENT = fromCompiledBundle(createEmptySkillBundle());
+const EMPTY_SKILL_AGENT = sessionAgentFromConfig({
+  id: "empty-skill-agent",
+  model: "openai/gpt-5.4",
+  name: "empty-skill-agent",
+});
 
 function createEveCreateHandler(input: EveChannelConfig) {
   const channel = eveChannel(input);

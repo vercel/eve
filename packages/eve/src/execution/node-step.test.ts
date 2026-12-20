@@ -1,14 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeTurnAgent } from "#models/bootstrap.js";
-import {
-  ROOT_RUNTIME_AGENT_NODE_ID,
-  type ResolvedRuntimeAgentNode,
-} from "#compiler/resolve/graph.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import type { RuntimeToolRegistry } from "#tools/registry.js";
 import { createRuntimeToolRegistry } from "#tools/registry.js";
 import { createPreparedRuntimeSubagentTool } from "#subagents/registry.js";
-import { createNodeHarnessTools } from "#execution/node-step.js";
-import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
+import { createNodeHarnessTools, type NodeHarnessToolsInput } from "#execution/node-step.js";
 import {
   AGENT_TOOL_DESCRIPTION,
   AGENT_TOOL_NAME,
@@ -53,22 +49,10 @@ function createTestTurnAgent(overrides?: Partial<StaticRuntimeTurnAgent>): Runti
 
 function createTestNode(
   turnAgent?: RuntimeTurnAgent,
-  overrides: Partial<ResolvedRuntimeAgentNode> = {},
-): ResolvedRuntimeAgentNode {
-  const agent = {} as ResolvedRuntimeAgentNode["agent"];
-
+  overrides: Partial<NodeHarnessToolsInput> = {},
+): NodeHarnessToolsInput {
   return {
-    agent,
-    channels: [],
     nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
-    sandboxRegistry: createStubSandboxRegistry(),
-    subagentRegistry: {
-      dynamicNodeIds: new Set(),
-      dynamicResolvers: [],
-      preparedTools: [],
-      subagentsByName: new Map(),
-      subagentsByNodeId: new Map(),
-    },
     toolRegistry: createEmptyToolRegistry(),
     turnAgent: turnAgent ?? createTestTurnAgent(),
     ...overrides,
@@ -81,7 +65,7 @@ async function createNodeWithSourceOwnedTools(input: {
     | { readonly kind: "application" }
     | { readonly feature: string; readonly kind: "framework" };
   readonly turnTools?: StaticRuntimeTurnAgent["tools"];
-}): Promise<ResolvedRuntimeAgentNode> {
+}): Promise<NodeHarnessToolsInput> {
   const toolRegistry = await createRuntimeToolRegistry(
     {
       tools: input.names.map((name) => {
@@ -106,22 +90,12 @@ async function createNodeWithSourceOwnedTools(input: {
     },
     { nodeId: ROOT_RUNTIME_AGENT_NODE_ID },
   );
-  const node = createTestNode(
+  return createTestNode(
     createTestTurnAgent({
       tools: [...toolRegistry.preparedTools, ...(input.turnTools ?? [])],
     }),
     { toolRegistry },
   );
-  return {
-    ...node,
-    agent: {
-      ...node.agent,
-      config: {
-        model: { id: "test-model" },
-        name: "test",
-      },
-    },
-  };
 }
 
 describe("createNodeHarnessTools", () => {

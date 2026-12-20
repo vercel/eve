@@ -12,7 +12,7 @@ import { defineParentSandbox, defineSandbox } from "#definitions/authoring/sandb
 import { defineSandboxProvider, type SandboxSessionContext } from "#sandbox/provider.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
 import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-error.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { loadSandboxPreparedArtifact } from "#sandbox/prepared-artifacts.js";
 import type { SandboxState } from "#sandbox/state.js";

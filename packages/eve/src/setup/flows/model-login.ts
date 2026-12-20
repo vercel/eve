@@ -54,14 +54,16 @@ async function readLoginModel(agentRoot: string): Promise<LoginModel> {
   if (selection !== undefined)
     return { selection, external: parseModelHelper(selection) !== undefined };
   const inspection = await inspectApplication(agentRoot);
-  const config = inspection.compiledState?.graph.root.agent.config;
-  const model = config?.model;
+  const cfg = inspection.compiledState?.agentConfig;
+  const model = cfg?.model;
+  if (model === undefined || typeof model === "function") {
+    return { selection: undefined, external: false };
+  }
+  const { classifyModelRouting } = await import("#services/inspect-application.js");
+  const routing = classifyModelRouting(model as never, cfg?.modelOptions?.providerOptions);
   return {
-    selection:
-      config?.modelRouting?.kind === "gateway" && model?.source === undefined
-        ? model?.id
-        : undefined,
-    external: config?.modelRouting?.kind === "external",
+    selection: routing.kind === "gateway" && typeof model === "string" ? model : undefined,
+    external: routing.kind === "external",
   };
 }
 

@@ -14,11 +14,10 @@ import {
   type RuntimeModel,
   type RuntimeModelResolutionScope,
 } from "#models/resolve-model.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import type { ResolvedRuntimeAgentNode } from "#compiler/resolve/graph.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { PreparedRuntimeTool } from "#execution/session/prepared-runtime-tool.js";
 import { workflowIdForHandling } from "#subagents/workflow-reference.js";
-import { findRegisteredRuntimeTool } from "#tools/registry.js";
+import { findRegisteredRuntimeTool, type RuntimeToolRegistry } from "#tools/registry.js";
 import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import {
@@ -72,8 +71,14 @@ export function createRuntimeModelResolver(
   return (modelReference) => resolveRuntimeModelReference(modelReference, scope);
 }
 
+export interface NodeHarnessToolsInput {
+  readonly nodeId: string;
+  readonly toolRegistry: RuntimeToolRegistry;
+  readonly turnAgent: { readonly tools: readonly PreparedRuntimeTool[] };
+}
+
 export function createNodeHarnessTools(input: {
-  readonly node: ResolvedRuntimeAgentNode;
+  readonly node: NodeHarnessToolsInput;
 }): HarnessToolMap {
   const tools = new Map<string, HarnessToolDefinition>();
 
@@ -92,7 +97,7 @@ export function createNodeHarnessTools(input: {
 }
 
 function resolveHarnessToolDefinition(input: {
-  readonly node: ResolvedRuntimeAgentNode;
+  readonly node: NodeHarnessToolsInput;
   readonly tool: PreparedRuntimeTool;
 }): HarnessToolDefinition | null {
   const registeredTool = findRegisteredRuntimeTool(input.node.toolRegistry, input.tool.name);

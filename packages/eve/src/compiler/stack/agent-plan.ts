@@ -12,7 +12,7 @@ import {
 import { approvalsLayer } from "#embed/core-agent.js";
 import type { SearchableSource } from "#execution/catalog/directory-harness.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
-import type { CompiledBundle } from "#execution/session/session-agent-key.js";
+import type { RuntimeTurnAgent } from "#models/bootstrap.js";
 import {
   defineHarness,
   HARNESS_STAGE,
@@ -51,7 +51,7 @@ export interface AgentPlan {
   readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
   readonly searchSources?: readonly SearchableSource[];
-  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
+  readonly workspaceSpec?: RuntimeTurnAgent["workspaceSpec"];
   readonly harness?: HarnessMount;
   readonly harnessStack?: HarnessStack;
   readonly resolveHarnessModel?: ResolveHarnessModel;

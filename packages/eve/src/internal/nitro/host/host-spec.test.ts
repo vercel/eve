@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
+import { resolveRuntimeCompilerArtifactPaths as resolveCompilerArtifactPaths } from "#execution/session/runtime-artifacts-source.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { defineChannel, WS } from "#definitions/authoring/channel.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
@@ -81,7 +81,7 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
         ? attachWorkflowProgramOptions(definition, { maxSubagents: 4 })
         : definition;
   }
-  const { graph, hostMetadata } = await compileFromMemory({
+  const { agentConfig, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot: APP_ROOT,
     agent: {
@@ -97,11 +97,11 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
     ...(schedules !== undefined && { schedules }),
     ...(Object.keys(tools).length > 0 && { tools }),
   });
-  return { graph, hostMetadata };
+  return { agentConfig, hostMetadata };
 }
 
 type CompiledAgentFixture = {
-  readonly graph: ResolvedAgentGraphBundle;
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly hostMetadata: HostBuildMetadata;
 };
 
@@ -109,11 +109,18 @@ function withSubagent(
   root: CompiledAgentFixture,
   child: CompiledAgentFixture,
 ): CompiledAgentFixture {
-  const nodesByNodeId = new Map(root.graph.nodesByNodeId);
-  nodesByNodeId.set("root:subagents/researcher", child.graph.root);
   const childMeta = child.hostMetadata.nodes.__root__!;
   return {
-    graph: { nodesByNodeId, root: root.graph.root },
+    agentConfig: {
+      ...root.agentConfig,
+      subagents: {
+        ...root.agentConfig.subagents,
+        researcher: {
+          ...child.agentConfig,
+          description: child.agentConfig.description ?? "Researches questions.",
+        },
+      },
+    },
     hostMetadata: {
       ...root.hostMetadata,
       externalDependencies: [
@@ -149,7 +156,7 @@ function spec(
   const host: PreparedApplicationHost = {
     appRoot: APP_ROOT,
     compileResult: {
-      graph: compiled.graph,
+      agentConfig: compiled.agentConfig,
       hostMetadata: compiled.hostMetadata,
       paths: resolveCompilerArtifactPaths(APP_ROOT),
     } as PreparedApplicationHost["compileResult"],

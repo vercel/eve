@@ -11,8 +11,8 @@ import { waitForHook, startSessionOwner } from "#testing/workflow-test-helpers.j
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 
 vi.mock("#sandbox/prepared-artifacts.js", () => ({

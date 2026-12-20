@@ -6,10 +6,7 @@ import {
 
 export { ChannelKey } from "#execution/session/channel-key.js";
 export {
-  type CompiledBundle,
-  compiledBundleOf,
   readAgentReference,
-  requireCompiledBundle,
   SessionAgentKey,
   writeAgentReference,
 } from "#execution/session/session-agent-key.js";
@@ -17,9 +14,9 @@ export {
 export async function resolveSessionAgent(reference: SessionAgentReference): Promise<SessionAgent> {
   switch (reference.kind) {
     case "bundle": {
-      const { loadCompiledSessionAgent } =
-        await import("#execution/session/compiled-session-agent.js");
-      return await loadCompiledSessionAgent({
+      const { resolveSessionAgentFromSource } =
+        await import("#execution/session/runtime-artifacts-source.js");
+      return await resolveSessionAgentFromSource({
         compiledArtifactsSource: reference.source,
         nodeId: reference.nodeId,
       });

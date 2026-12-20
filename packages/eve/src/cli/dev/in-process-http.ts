@@ -16,6 +16,7 @@ import {
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
 } from "#internal/http/dev-client-address.js";
+import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
@@ -189,10 +190,10 @@ export async function startInProcessHttpServer(
     }
 
     const resolveAppRoot = (): string => {
-      const compiled = getAgent().compiled;
+      const agent = getAgent();
       if (options.appRoot !== undefined) return options.appRoot;
-      if (compiled?.agentGraph !== undefined) return compiled.agentGraph.appRoot;
-      const source = compiled?.compiledArtifactsSource;
+      if (agent.appRoot !== undefined) return agent.appRoot;
+      const source = agent.source;
       return source?.kind === "disk" || source?.kind === "memory"
         ? (source.sandboxAppRoot ?? source.appRoot)
         : process.cwd();
@@ -211,55 +212,48 @@ export async function startInProcessHttpServer(
     let buildingState: Promise<MountedRouterState> | undefined;
 
     const buildRouterState = async (currentAgent: SessionAgent): Promise<MountedRouterState> => {
-      const compiled = currentAgent.compiled;
-      const artifactsConfig = resolveArtifactsConfig();
-      let routeTable: ReturnType<typeof createHostRouteTable>;
-      if (compiled !== undefined) {
-        const source = compiled.compiledArtifactsSource;
-        const hostMetadata =
-          compiled.hostMetadata ??
-          (await (
-            await import("#compiler/resolve/bundled-artifacts.js")
-          ).loadHostMetadata({ compiledArtifactsSource: source }));
-        const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
-        routeTable = createHostRouteTable({
-          channelRoutes: rootNodeMeta.channelRoutes,
-          graph: compiled.graph,
-          mode: "development",
-          scheduleRegistrations: [],
-          vercel: false,
-        });
-      } else {
-        const { resolveInProcessHttpChannels } = await import("#compiler/default-channels.js");
-        const channels = await resolveInProcessHttpChannels(currentAgent);
-        const connections = currentAgent.connections?.() ?? [];
-        const { createCompiledChannelRoutePlan } = await import("#compiler/channel-route-plan.js");
-        const channelRoutes = createCompiledChannelRoutePlan({
-          channels: channels.map((channel) => ({
-            ...(channel.adapterKind !== undefined && { adapterKind: channel.adapterKind }),
-            ...(channel.cors !== undefined && { cors: channel.cors }),
+      if (currentAgent.config === undefined) {
+        throw new Error("In-process HTTP server requires an AgentConfig.");
+      }
+      const source = currentAgent.source;
+      const hostMetadata =
+        currentAgent.hostMetadata ??
+        (source !== undefined
+          ? await (
+              await import("#execution/session/runtime-artifacts-source.js")
+            ).loadHostMetadata({ compiledArtifactsSource: source })
+          : undefined);
+      const rootNodeMeta = hostMetadata?.nodes[ROOT_COMPILED_AGENT_NODE_ID];
+      const channelRoutes =
+        rootNodeMeta?.channelRoutes ??
+        createCompiledChannelRoutePlan({
+          channels: (
+            await (
+              await import("#compiler/default-channels.js")
+            ).resolveInProcessHttpChannels(currentAgent)
+          ).map((ch) => ({
+            ...(ch.adapter?.kind !== undefined && { adapterKind: ch.adapter.kind }),
+            ...(ch.cors !== undefined && { cors: ch.cors }),
+            exportName: ch.exportName ?? "default",
             kind: "channel" as const,
-            logicalPath: channel.logicalPath,
-            method: channel.method,
-            name: channel.name,
-            sourceId: channel.sourceId,
-            sourceKind: channel.sourceKind,
-            urlPath: channel.urlPath,
+            ...(ch.manifest !== undefined && { manifest: ch.manifest }),
+            logicalPath: ch.logicalPath,
+            method: ch.method,
+            name: ch.name,
+            sourceId: ch.sourceId,
+            sourceKind: "module" as const,
+            urlPath: ch.urlPath,
           })),
           nodeId: ROOT_COMPILED_AGENT_NODE_ID,
         });
-        routeTable = createHostRouteTable({
-          agent: {
-            channels,
-            connections,
-            name: currentAgent.name ?? currentAgent.id,
-          },
-          channelRoutes,
-          mode: "development",
-          scheduleRegistrations: [],
-          vercel: false,
-        });
-      }
+      const artifactsConfig = resolveArtifactsConfig();
+      const routeTable = createHostRouteTable({
+        agentConfig: currentAgent.config,
+        channelRoutes,
+        mode: "development",
+        scheduleRegistrations: [],
+        vercel: false,
+      });
 
       const httpApp = new H3();
       const wsApp = new H3();

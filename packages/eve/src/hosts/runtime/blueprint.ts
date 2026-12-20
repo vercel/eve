@@ -157,6 +157,8 @@ export type InlineAgentFields = {
     readonly workflow?: {
       readonly modelCallsPerStep?: number;
       readonly retention?: AgentWorkflowRetentionDefinition;
+      readonly vm?: import("#shared/agent-definition.js").AgentWorkflowVmDefinition;
+      readonly world?: import("#shared/agent-definition.js").AgentWorkflowWorldDefinition;
     };
   };
   readonly harness?: HarnessMount;

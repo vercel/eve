@@ -17,7 +17,7 @@ import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger } from "#context/logging.js";
 import { defaultNamespace, type MemoryScope, type MemoryTurnContext } from "#memory/index.js";
 import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
-import { compiledBundleOf, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { runtimeNodeId } from "#execution/session/session-agent.js";
 import type { ResolvedMemoryDefinition } from "#compiler/types.js";
 import { trackPrincipalScope } from "#context/principal-scope.js";
@@ -499,7 +499,9 @@ async function captureBeforeCompaction(
               container.get(SessionAgentKey)?.settings.compaction?.model?.id ??
               effectiveModelId(container) ??
               options?.defaultModelId ??
-              compiledBundleOf(container)?.turnAgent.model?.id ??
+              (typeof container.get(SessionAgentKey)?.config?.model === "string"
+                ? (container.get(SessionAgentKey)?.config?.model as string)
+                : undefined) ??
               "unknown",
             usageInputTokens: started.usageInputTokens,
           },
@@ -651,10 +653,7 @@ async function resolveTrackedMemoryScope(
   const fallbackAppRoot =
     typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : "";
   const namespaceContext = {
-    appRoot:
-      options?.appRoot ??
-      compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata?.appRoot ??
-      fallbackAppRoot,
+    appRoot: options?.appRoot ?? ctx.ctx.get(SessionAgentKey)?.appRoot ?? fallbackAppRoot,
     node: options?.nodeId ?? runtimeNodeId(ctx.ctx.get(SessionAgentKey) ?? {}),
     slot: memory.slot,
   };

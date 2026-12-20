@@ -45,8 +45,8 @@ import type { EveRuntime } from "#hosts/runtime/types.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
-import type { AgentGraph } from "#compiler/resolve/graph-types.js";
-import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
+import { holdSessionAgent } from "#execution/session/session-agent.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import { readClientContext } from "#shared/client-context.js";
@@ -99,9 +99,6 @@ interface Cached {
   readonly key: string;
 }
 
-const graphIds = new WeakMap<object, string>();
-let graphSeq = 0;
-
 const principalOf = (auth?: SessionAuthContext | null): Principal | undefined =>
   auth == null ? undefined : { id: auth.principalId, type: auth.principalType ?? "user" };
 
@@ -113,27 +110,6 @@ const sourceOf = (
 
 const channelKeyOf = (name?: string, kind?: string) =>
   name && name !== "http" ? name : kind?.startsWith("channel:") ? kind.slice(8) : undefined;
-
-function graphFromCompiled(agent: SessionAgent): AgentGraph {
-  const c = agent.compiled;
-  if (!c) throw new Error(`Session agent "${agent.id}" is missing its compiled AgentGraph.`);
-  if (c.agentGraph) return c.agentGraph;
-  let id = graphIds.get(c.graph);
-  if (!id) graphIds.set(c.graph, (id = `bundle:${agent.id}:${String(++graphSeq)}`));
-  return definedFields({
-    adapterRegistry: c.adapterRegistry,
-    appRoot: c.appRoot ?? process.cwd(),
-    compiledArtifactsSource: c.compiledArtifactsSource,
-    extensionMounts: c.extensionMounts,
-    hostMetadata: c.hostMetadata,
-    id,
-    modelMetadata: c.modelMetadata,
-    nodesByNodeId: c.graph.nodesByNodeId,
-    prepareSandboxes: c.prepareSandboxes,
-    root: c.graph.root,
-    sandboxPreparedArtifacts: c.sandboxPreparedArtifacts,
-  });
-}
 
 export function createFencedTestRuntime(
   config: SessionRuntimeConfig,
@@ -219,47 +195,25 @@ export function createFencedTestRuntime(
   const ensureAgent = async (): Promise<Cached> => {
     const agent =
       config.agent ??
-      (await (
-        await import("#execution/session/compiled-session-agent.js")
-      ).loadCompiledSessionAgent({
+      (await resolveSessionAgentFromSource({
         compiledArtifactsSource: config.compiledArtifactsSource,
         nodeId: config.nodeId,
       }));
-    const graph = agent.config !== undefined ? undefined : graphFromCompiled(agent);
-    const key = `${graph?.id ?? agent.id}:${process.env.VERCEL_DEPLOYMENT_ID ?? ""}`;
+    const key = `${agent.id}:${process.env.VERCEL_DEPLOYMENT_ID ?? ""}`;
     if (cached?.key === key) return cached;
     const prev = cached;
     if (prev && inflight.size > 0) await Promise.allSettled(inflight);
-    const loaded =
-      agent.config !== undefined
-        ? registerLoadedAgent({
-            compiledTaskSubagents: true,
-            config: agent.config,
-            id: agent.id,
-            name: agent.name,
-            resolveModel: agent.resolveModel ?? ((ref) => resolveRuntimeModelReference(ref)),
-          })
-        : registerLoadedAgent({
-            id: agent.id,
-            name: agent.name,
-            toCoreAgent: async (lifecycle) => {
-              const compiled = agent.compiled;
-              if (compiled === undefined) {
-                throw new Error(`Session agent "${agent.id}" is missing its AgentConfig.`);
-              }
-              const { compiledBundleToCoreAgentInput } =
-                await import("#compiler/stack/compiled-bundle-input.js");
-              return await compiledBundleToCoreAgentInput(compiled, lifecycle as never, {
-                compiledTaskSubagents: true,
-                resolveModel: (ref) =>
-                  resolveRuntimeModelReference(ref, {
-                    graph: compiled.graph,
-                    nodeId: agent.nodeId,
-                  }),
-              });
-            },
-          });
-    const ch = (agent.channels?.() ?? agent.compiled?.resolvedAgent.channels ?? []).filter(
+    if (agent.config === undefined) {
+      throw new Error(`Session agent "${agent.id}" is missing its AgentConfig.`);
+    }
+    const loaded = registerLoadedAgent({
+      compiledTaskSubagents: true,
+      config: agent.config,
+      id: agent.id,
+      name: agent.name,
+      resolveModel: agent.resolveModel ?? ((ref) => resolveRuntimeModelReference(ref)),
+    });
+    const ch = (agent.channels?.() ?? []).filter(
       (e): e is typeof e & { readonly definition: NonNullable<typeof e.definition> } =>
         e.definition !== undefined,
     );

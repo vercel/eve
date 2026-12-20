@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import type { SubscriptionKeyIndex } from "./key-index.js";
-import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";
 import type { SubscriptionBinding, SubscriptionOutcome } from "#execution/subscriptions/state.js";
 
 const { hooks, runs, started, resumed, lookedUp, resumeTargets, deploymentLookups } = vi.hoisted(
@@ -82,9 +82,11 @@ const binding: SubscriptionBinding = {
   auth: null,
 };
 const token = subscriptionHookToken(binding.id);
-const bundle = {
+const bundle: SubscriptionRuntimeTarget = {
+  channels: [],
   compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/subscriptions" },
-} as CompiledBundle;
+  connections: [],
+};
 const opened = { key: "vercel/eve#7", expiresAt: null };
 
 function holdRun(runId: string) {

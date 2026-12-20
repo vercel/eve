@@ -6,12 +6,9 @@ import {
   resolveCurrentWorkflowDeploymentId,
   startWorkflowOnCurrentDeployment,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { type CompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
-import {
-  isCompiledBundleTarget,
-  type SubscriptionRuntimeTarget,
-} from "#execution/subscriptions/runtime-target.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";
 import { indexedActiveKeys } from "#hosts/workflow/subscriptions/key-index.js";
 import { findOwnerHook, resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import {
@@ -33,17 +30,11 @@ import {
 
 export async function bindingContext(
   binding: Pick<SubscriptionBinding, "auth" | "sessionId" | "traceSeed">,
-  target: SubscriptionRuntimeTarget | CompiledBundle,
+  target: SubscriptionRuntimeTarget,
 ): Promise<Record<string, unknown>> {
   const ctx = new ContextContainer({ localDevRequest: undefined });
-  if (isCompiledBundleTarget(target)) {
-    const { compiledSessionAgent } = await import("#execution/session/compiled-session-agent.js");
-    ctx.set(SessionAgentKey, await compiledSessionAgent(target));
-  } else if (target.sessionAgent !== undefined) {
+  if (target.sessionAgent !== undefined) {
     ctx.set(SessionAgentKey, target.sessionAgent);
-  } else if (target.bundle !== undefined) {
-    const { compiledSessionAgent } = await import("#execution/session/compiled-session-agent.js");
-    ctx.set(SessionAgentKey, await compiledSessionAgent(target.bundle));
   }
   ctx.set(AuthKey, binding.auth);
   if (binding.traceSeed !== undefined) ctx.set(SessionTraceSeedKey, binding.traceSeed);
@@ -53,7 +44,7 @@ export async function bindingContext(
 
 export async function startSubscriptionOwner(
   binding: SubscriptionBinding,
-  target: SubscriptionRuntimeTarget | CompiledBundle,
+  target: SubscriptionRuntimeTarget,
   signal?: AbortSignal,
 ): Promise<OpenedSubscription | undefined> {
   const run = await startWorkflowOnCurrentDeployment(subscriptionWorkflowReference, [
