@@ -25,7 +25,7 @@ import { toolOutput } from "#tools/model-output-builders.js";
 import { withSessionUsage } from "#testing/session-usage.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
+import type { PreparedRuntimeDelegationTool } from "#execution/session/prepared-runtime-tool.js";
 
 const CHILD_CONTINUATION_TOKEN = "subagent:private-token";
 

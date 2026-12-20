@@ -10,7 +10,7 @@ import {
 } from "#compiler/agent-entry.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { extensionOverridePaths, type HostBuildMetadata } from "#shared/host-metadata.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 import {
   createAuthoredModuleBuildOptions,
   evaluatedBundleSourcemap,

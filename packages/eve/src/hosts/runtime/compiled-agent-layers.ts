@@ -1,6 +1,6 @@
 import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
 import { agentPlanOf } from "#compiler/stack/compiled-agent.js";
-import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
+import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
 import { staticToolsLayerFor } from "#compiler/stack/tools.js";
 import type { Runtime } from "#channel/types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
@@ -8,8 +8,8 @@ import { SessionCallbackKey, ToolChannelKey } from "#context/keys.js";
 import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
 import { channelOf } from "#definitions/frame.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 import {
@@ -30,8 +30,8 @@ import {
   defineResumableTool,
   withStackResumableContinuation,
 } from "#hosts/fenced/durable-tools.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import { createAgentNodeBundle, type AgentGraph } from "#runtime/graph.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
+import { createAgentNodeBundle, type AgentGraph } from "#compiler/resolve/graph.js";
 import { isObject } from "#shared/guards.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { definedFields } from "#shared/objects.js";

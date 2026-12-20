@@ -34,7 +34,7 @@ import { createInProcessToolStubs } from "#testing/in-process-tool-stubs.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import { always } from "#tools/approval/policies.js";
 

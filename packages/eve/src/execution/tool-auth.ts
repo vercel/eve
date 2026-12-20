@@ -19,7 +19,7 @@ import type {
 import {
   createAuthorizationContext,
   createPrewarmTokenResolver,
-} from "#runtime/authorization-context.js";
+} from "#connections/authorization-context.js";
 
 const TOOL_PREWARM = Symbol.for("eve.tool-prewarm");
 

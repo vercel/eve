@@ -15,7 +15,7 @@ import {
 } from "#schedules/runtime/collection-client.js";
 import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
 const bundle = { compiledArtifactsSource: {}, graph: { root: { channels: [] } } } as never;
 const ctx = new ContextContainer();

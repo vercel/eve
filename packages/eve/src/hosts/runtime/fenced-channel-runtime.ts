@@ -30,12 +30,12 @@ import {
   openInteractions,
 } from "#protocol/session-projection/public-view.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import {
   holdSessionAgent,
   resolveHeldSessionAgent,
   type SessionAgent,
-} from "#runtime/sessions/session-agent.js";
+} from "#execution/session/session-agent.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import { readClientContext } from "#shared/client-context.js";
 import type { Delivery } from "#shared/delivery.js";

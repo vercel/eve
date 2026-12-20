@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TurnDeliveryIdsKey } from "#context/keys.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
 import {
   clearTurnSteeredBy,
   isTurnSteered,

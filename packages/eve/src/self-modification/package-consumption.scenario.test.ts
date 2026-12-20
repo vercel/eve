@@ -188,7 +188,7 @@ assert.ok(node.agent.tools.some(({ name, owner }) => name === "search_registry" 
 import { join } from "node:path";
 import { buildAgentGraphFromSource } from "./node_modules/eve/dist/src/compiler/build-agent-graph.js";
 import { discoverAgent } from "./node_modules/eve/dist/src/discover/discover-agent.js";
-import { declared } from "./node_modules/eve/dist/src/runtime/types.js";
+import { declared } from "./node_modules/eve/dist/src/compiler/types.js";
 
 const appRoot = process.cwd();
 const discovered = await discoverAgent({ appRoot, agentRoot: join(appRoot, "agent") });

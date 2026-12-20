@@ -26,7 +26,7 @@ import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import { defineTool } from "#public/tools/index.js";
-import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createMemoryRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 
 const MODEL_GLOBAL = "__eveLoadAgentParityModel";

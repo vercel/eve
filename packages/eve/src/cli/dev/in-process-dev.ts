@@ -32,7 +32,7 @@ import type {
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
-import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import { readDevelopmentEnvironmentValues } from "#shared/development-env-files.js";
 import { isErrnoCode } from "#shared/guards.js";
 import type { SessionHandle } from "#shared/session.js";
@@ -120,7 +120,7 @@ export async function startInProcessDev(
   ] = await Promise.all([
     import("#shared/workflow-sandbox.js"),
     import("#embed/watch-agent.js"),
-    import("#runtime/local-dev-capability.js"),
+    import("#services/dev-client/local-dev-capability.js"),
     import("#compiler/development-extensions.js"),
   ]);
   if (options.isClosed?.() === true) {
@@ -449,7 +449,7 @@ export function createInProcessDevelopmentServer(
             { holdSessionAgent },
           ] = await Promise.all([
             import("#execution/hosts.js"),
-            import("#runtime/sessions/session-agent.js"),
+            import("#execution/session/session-agent.js"),
           ]);
           assertOpen();
 
@@ -578,7 +578,7 @@ export function createInProcessDevelopmentServer(
               import("#compiled/@vercel/queue/index.js"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#schedules/internal/consumer-route.js"),
-              import("#runtime/types.js"),
+              import("#compiler/types.js"),
             ]);
             assertOpen();
             const endpoint = new URL(queueBaseUrl);

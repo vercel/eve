@@ -8,8 +8,8 @@ import {
   type ExternalResource,
   type ExternalResourcesSnapshot,
 } from "#internal/external-resources-snapshot.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import type { ResolvedAgent } from "#runtime/types.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
+import type { ResolvedAgent } from "#compiler/types.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 const CONNECT_MANIFEST_FILENAME = "vercel-connect-manifest.json";

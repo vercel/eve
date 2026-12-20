@@ -4,7 +4,7 @@ import type {
   RuntimeActionResultHookPayload,
   SubagentInteractionHookPayload,
 } from "#channel/types.js";
-import { readDynamicSubagentSelections } from "#compiler/stack/subagents.js";
+import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
 import { activeAlsContext } from "#context/container.js";
 import { AuthKey, CapabilitiesKey, InitiatorAuthKey } from "#context/keys.js";
 import { dynamicEntriesOf } from "#definitions/cached-slot.js";
@@ -34,9 +34,9 @@ import { createEveCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import type { Answer } from "#protocol/session-events/families/response.js";
 import { openInteractions } from "#protocol/session-projection/selectors.js";
-import type { RuntimeSubagentRegistry } from "#runtime/graph-types.js";
-import type { RemoteAgentCredentials } from "#runtime/subagents/dynamic-remote-agent-config.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { RuntimeSubagentRegistry } from "#compiler/resolve/graph-types.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
+import type { RemoteAgentCredentials } from "#subagents/dynamic-remote-agent-config.js";
 import { isObject } from "#shared/guards.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 

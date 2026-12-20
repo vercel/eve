@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RuntimeTurnAgent } from "#runtime/agent/bootstrap.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID, type ResolvedRuntimeAgentNode } from "#runtime/graph.js";
-import type { RuntimeToolRegistry } from "#runtime/tools/registry.js";
-import { createRuntimeToolRegistry } from "#runtime/tools/registry.js";
-import { createPreparedRuntimeSubagentTool } from "#runtime/subagents/registry.js";
+import type { RuntimeTurnAgent } from "#models/bootstrap.js";
+import {
+  ROOT_RUNTIME_AGENT_NODE_ID,
+  type ResolvedRuntimeAgentNode,
+} from "#compiler/resolve/graph.js";
+import type { RuntimeToolRegistry } from "#tools/registry.js";
+import { createRuntimeToolRegistry } from "#tools/registry.js";
+import { createPreparedRuntimeSubagentTool } from "#subagents/registry.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
 import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
 import {
@@ -20,7 +23,7 @@ vi.mock("ai", async (importOriginal) => ({
   tool: vi.fn((definition: unknown) => definition),
 }));
 
-vi.mock("../runtime/agent/resolve-model.js", () => ({
+vi.mock("#models/resolve-model.js", () => ({
   resolveRuntimeModelReference: vi.fn().mockResolvedValue({}),
 }));
 

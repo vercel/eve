@@ -1,6 +1,6 @@
 import type { Runtime } from "#channel/types.js";
 import { createFencedTestRuntime } from "#testing/fenced-test-runtime.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
 
 export interface ConformanceHost {

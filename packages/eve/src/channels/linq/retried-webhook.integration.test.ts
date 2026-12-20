@@ -10,8 +10,8 @@ import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 
 const SIGNING_KEY = Buffer.from("linq-retry-signing-key");
 const BASE_URL = "https://linq-retry.invalid/api/partner";

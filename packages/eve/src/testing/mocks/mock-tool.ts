@@ -1,7 +1,7 @@
 import type { SessionContext } from "#context/session-context.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { JsonObject } from "#shared/json.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { toInputSchema } from "#tools/schema.js";
 
 interface MockToolInput {

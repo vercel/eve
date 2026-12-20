@@ -35,17 +35,17 @@ import { formatTraceparent, writeAgentDispatchTracestate } from "#protocol/trace
 import { formatSubagentInput, type SubagentParentContext } from "#subagents/invocation.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
-import type { RuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
+import type { RuntimeSubagentRegistry } from "#subagents/registry.js";
 import type {
   DynamicRemoteAgentConfig,
   RemoteAgentCredentials,
-} from "#runtime/subagents/dynamic-remote-agent-config.js";
+} from "#subagents/dynamic-remote-agent-config.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 import type { Answer } from "#shared/input.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   writeForwardedAudienceBaggage,
@@ -569,7 +569,7 @@ export function resolveRemoteAgentForAction(input: {
 }
 
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle?: import("#runtime/graph.js").AgentNodeBundle;
+  readonly bundle?: import("#compiler/resolve/graph.js").AgentNodeBundle;
   readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;

@@ -2,7 +2,7 @@ import {
   ensureSandboxAccess,
   sandboxIdleTimeoutMs,
   type EnsuredSandboxAccess,
-} from "#runtime/sandbox/ensure.js";
+} from "#sandbox/ensure.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
@@ -15,12 +15,12 @@ import {
   type SessionAuth,
   type SessionAuthContext,
 } from "#context/keys.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   runtimeNodeId,
   type AgentSandbox,
   type SessionAgent,
-} from "#runtime/sessions/session-agent.js";
+} from "#execution/session/session-agent.js";
 import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 import type { SessionPrewarmer } from "#execution/session/step-scope/prewarm.js";
 import { createLogger, logError } from "#context/logging.js";

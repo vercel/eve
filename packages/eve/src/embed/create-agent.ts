@@ -20,7 +20,7 @@ import type {
   NoConfigExtensionHandle,
 } from "#definitions/authoring/extension.js";
 import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export type {
   AgentInstructionSpec as CreateAgentInstructionEntry,

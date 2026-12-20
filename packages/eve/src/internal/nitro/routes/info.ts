@@ -15,7 +15,7 @@ import {
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { ModelRouting } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";

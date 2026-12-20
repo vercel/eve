@@ -16,8 +16,8 @@ import {
 import { approvalsLayer } from "#embed/core-agent.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import { readSubscriptionAccessFromContext } from "#execution/subscriptions/harness.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { CompiledBundle } from "#execution/session/session-agent-key.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import {
   defineHarness,
   HARNESS_STAGE,
@@ -27,20 +27,23 @@ import {
   type HarnessMount,
 } from "#shared/harness-definition.js";
 import type { CatalogChannel } from "#shared/step-catalog.js";
-import { catalogFloorLayerFor } from "./catalog.js";
+import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import { connectionsLayer } from "./connections.js";
 import {
   createRuntimeCapabilityHarness,
   createRuntimeDirectoryHarness,
   createRuntimeDirectoryPruneHarness,
 } from "./default-runtime-harness.js";
-import { instructionsLayerFor, type StaticInstructionEntry } from "./instructions.js";
+import {
+  instructionsLayerFor,
+  type StaticInstructionEntry,
+} from "#execution/instructions/layer.js";
 import {
   readSkillsForPlan,
   skillsLayerFor,
   type SkillsLayerOptions,
   type StaticSkillEntry,
-} from "./skills.js";
+} from "#execution/skills/layer.js";
 
 export type ResolveHarnessModel = Parameters<typeof stackOf>[1];
 

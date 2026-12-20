@@ -3,9 +3,9 @@ import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
   type RuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
-import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+} from "#compiler/resolve/compiled-artifacts-source.js";
+import { readBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export interface DevelopmentNitroArtifactsConfig {
   readonly appRoot: string;

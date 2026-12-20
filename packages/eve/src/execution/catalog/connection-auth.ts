@@ -12,7 +12,7 @@ import {
   createAuthorizationExecution,
   type ScopedAuthorization,
 } from "#connections/runtime/scoped-authorization.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   supportsInteractiveAuthorization,
   type ConnectionClient,

@@ -54,7 +54,7 @@ import {
   toolMap,
 } from "#testing/catalog-fixtures.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { withPublished } from "#testing/session-machine.js";
 import {

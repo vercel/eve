@@ -30,7 +30,7 @@ import {
 } from "#schedules/runtime/load-collection.js";
 import { parseSchedulePayload } from "#schedules/runtime/payload.js";
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 
 export async function handleScheduleCollectionConsumer(
   config: NitroArtifactsConfig,

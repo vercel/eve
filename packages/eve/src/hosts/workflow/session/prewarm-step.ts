@@ -1,6 +1,6 @@
 import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import {
   readDurableSession,
   replaceDurableSessionSnapshot,

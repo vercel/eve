@@ -91,12 +91,12 @@ import {
 import { isInProcessCompile, runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import { workspaceSubagentName } from "#definitions/authoring/workspace-agent.js";
-import { bindLiveRuntimeModelsToOwner } from "#runtime/agent/resolve-model.js";
-import { createRuntimeAdapterRegistry } from "#runtime/channels/registry.js";
+import { bindLiveRuntimeModelsToOwner } from "#models/resolve-model.js";
+import { createRuntimeAdapterRegistry } from "#channel/registry.js";
 import {
   createMemoryRuntimeCompiledArtifactsSource,
   type RuntimeMemoryCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
+} from "#compiler/resolve/compiled-artifacts-source.js";
 import {
   assembleRuntimeAgentNode,
   attachInheritedSandboxWorkspaceResources,
@@ -105,7 +105,7 @@ import {
   type AgentGraph,
   type ResolvedAgentGraphBundle,
   type ResolvedRuntimeAgentNode,
-} from "#runtime/graph.js";
+} from "#compiler/resolve/graph.js";
 import {
   ResolveAgentError,
   resolveDynamicSourceFromValue,
@@ -114,12 +114,12 @@ import {
   setBundledNodeDescriptor,
   type StaticAgentConfigFacts,
   type StaticNodeResource,
-} from "#runtime/resolve-resources.js";
+} from "#compiler/resolve/resources.js";
 import type {
   ResolvedAgentDefinition,
   ResolvedRuntimeDelegationNode,
   ResolvedRuntimeSubagentNode,
-} from "#runtime/types.js";
+} from "#compiler/types.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { toErrorMessage } from "#shared/errors.js";
 import {
@@ -238,7 +238,7 @@ export function createPrewarmedAgentGraph(input: {
     modelMetadata: async () => input.modelMetadata,
     nodesByNodeId: input.resolvedGraph.nodesByNodeId,
     prepareSandboxes: () => {
-      prewarmPromise ??= import("#runtime/sandbox/prewarm.js")
+      prewarmPromise ??= import("#sandbox/prewarm.js")
         .then(({ prewarmAppSandboxes }) =>
           prewarmAppSandboxes({
             appRoot: input.appRoot,

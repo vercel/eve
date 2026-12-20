@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 
 import { McpToolCatalogAgentScopeKey } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { ContextContainer } from "#context/container.js";
@@ -48,11 +48,11 @@ import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/typ
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#runtime/auth-ports.js";
-import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { AgentSandbox } from "#runtime/sessions/session-agent.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#connections/auth-ports.js";
+import { owningSandboxDefinition } from "#sandbox/registry.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import type { AgentSandbox } from "#execution/session/session-agent.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import {

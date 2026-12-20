@@ -1,5 +1,5 @@
 import { mergeCoreHost } from "#context/core-host.js";
-import { createEveCoreHost } from "#runtime/register-eve-host.js";
+import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
 import {

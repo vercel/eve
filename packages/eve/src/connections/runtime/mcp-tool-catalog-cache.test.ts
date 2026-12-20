@@ -12,12 +12,12 @@ import { defineMcpClientConnection } from "#definitions/authoring/connections/mc
 import { EMPTY_STACK } from "#definitions/harness/stack.js";
 import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
 import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { createConnectionInstanceId } from "#connections/runtime/instance-identity.js";
@@ -27,9 +27,9 @@ import {
   McpToolCatalogKey,
 } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   defineInteractiveAuthorization,
   type ConnectionCallbackContext,

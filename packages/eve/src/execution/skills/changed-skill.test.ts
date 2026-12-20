@@ -9,8 +9,8 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineSkill } from "#public/skills/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { setRuntimeSessionCompiledArtifacts } from "#runtime/sessions/runtime-session.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { setRuntimeSessionCompiledArtifacts } from "#execution/session/runtime-session.js";
 import type { AgentSourceOwner } from "#shared/agent-source.js";
 import { createTestRuntime, type TestRuntime } from "#testing/app-harness.js";
 import {

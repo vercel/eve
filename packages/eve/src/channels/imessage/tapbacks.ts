@@ -16,7 +16,7 @@ import type {
 import { isChannel } from "#channel/instrumentation.js";
 import { fetchMessageBestEffort } from "#channels/chat-sdk/fetch-message.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 /** The six standard iMessage tapbacks. */
 export const IMESSAGE_TAPBACKS = [

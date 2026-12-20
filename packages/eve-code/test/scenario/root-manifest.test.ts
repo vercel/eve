@@ -12,7 +12,7 @@ import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
-import { declared } from "../../../eve/dist/src/runtime/types.js";
+import { declared } from "../../../eve/dist/src/compiler/types.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 

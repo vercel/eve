@@ -17,7 +17,7 @@ import {
 } from "#testing/session-inbox-workflow.js";
 import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { getRun, start } from "#hosts/workflow/runtime/runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";

@@ -79,7 +79,7 @@ export async function writeCompiledArtifactsFiles(input: {
       agentEntryImportPath: agentEntryPath,
       channelsEntryImportPath: channelsEntryPath,
       dataPath,
-      installModulePath: resolvePackageSourceFilePath("src/runtime/loaders/bundled-artifacts.ts"),
+      installModulePath: resolvePackageSourceFilePath("src/compiler/resolve/bundled-artifacts.ts"),
     }),
   );
   await writeFile(

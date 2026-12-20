@@ -44,9 +44,9 @@ import { createAgent } from "#hosts/runtime/server-runtime.js";
 import type { EveRuntime } from "#hosts/runtime/types.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
-import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
-import type { AgentGraph } from "#runtime/graph-types.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { resolveRuntimeModelReference } from "#models/resolve-model.js";
+import type { AgentGraph } from "#compiler/resolve/graph-types.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import { readClientContext } from "#shared/client-context.js";
@@ -220,7 +220,7 @@ export function createFencedTestRuntime(
     const agent =
       config.agent ??
       (await (
-        await import("#runtime/sessions/compiled-session-agent.js")
+        await import("#execution/session/compiled-session-agent.js")
       ).loadCompiledSessionAgent({
         compiledArtifactsSource: config.compiledArtifactsSource,
         nodeId: config.nodeId,

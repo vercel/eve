@@ -2,11 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import type { SubscriptionKeyIndex } from "./key-index.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import type {
-  SubscriptionBinding,
-  SubscriptionOutcome,
-} from "../../../runtime/subscriptions/state.js";
+import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import type { SubscriptionBinding, SubscriptionOutcome } from "#execution/subscriptions/state.js";
 
 const { hooks, runs, started, resumed, lookedUp, resumeTargets, deploymentLookups } = vi.hoisted(
   () => ({
@@ -67,7 +64,7 @@ const {
   startSubscriptionOwner,
 } = await import("./owner.js");
 const { subscriptionHookToken, subscriptionKeyHookToken } =
-  await import("../../../runtime/subscriptions/state.js");
+  await import("#execution/subscriptions/state.js");
 const { setSubscriptionKeyIndex } = await import("./key-index.js");
 
 const binding: SubscriptionBinding = {

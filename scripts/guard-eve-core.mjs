@@ -174,6 +174,7 @@ const optionalBuiltinsFound = new Set();
 const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
+  "approval/resolve-approval.ts",
   "execution/compaction/anthropic.ts",
   "execution/compaction/native-record.ts",
   "execution/compaction/openai.ts",

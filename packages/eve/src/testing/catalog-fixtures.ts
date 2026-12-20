@@ -21,10 +21,10 @@ import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#compiler/resolve/graph.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { type CompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   type ConnectionClient,
   type ConnectionToolMetadata,

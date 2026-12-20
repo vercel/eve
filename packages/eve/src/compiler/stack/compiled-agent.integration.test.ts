@@ -10,7 +10,7 @@ import { ContextContainer } from "#context/container.js";
 import { AuthKey, SandboxKey, SandboxTerminalCleanupKey, SessionIdKey } from "#context/keys.js";
 import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { defineMemory } from "#public/memory/index.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";

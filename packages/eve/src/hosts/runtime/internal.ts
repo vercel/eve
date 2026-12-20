@@ -9,7 +9,7 @@ import type {
   SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
-import type { AgentGraph } from "#runtime/graph-types.js";
+import type { AgentGraph } from "#compiler/resolve/graph-types.js";
 import type { Principal, StoredLine } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -65,7 +65,7 @@ export interface LoadedAgentInternals {
   readonly id: string;
   readonly name?: string;
   readonly resolveModel: KernelConfig["resolveModel"];
-  readonly sessionAgent?: () => import("#runtime/sessions/session-agent.js").SessionAgent;
+  readonly sessionAgent?: () => import("#execution/session/session-agent.js").SessionAgent;
 }
 
 export interface StrategyInit {
