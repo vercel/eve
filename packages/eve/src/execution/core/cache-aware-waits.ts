@@ -1,3 +1,4 @@
+import { effectiveStepProviderOptions } from "#execution/model-port/prompt-cache.js";
 import type { AnthropicPromptCacheTtl } from "#shared/agent-definition.js";
 import {
   defineHarness,
@@ -38,25 +39,47 @@ export function promptCacheAnnouncement(
   };
 }
 
-function createCacheAwareWaitsHarness(experimentalOnly: boolean): Harness {
+function createCacheRequestHarness(experimentalOnly: boolean, shapeGateway: boolean): Harness {
   return defineHarness({
     request: async (ctx, below) => {
       const req = await below();
-      if (ctx.purpose === "turn") {
-        ctx.announce((request) =>
-          promptCacheAnnouncement(
-            !experimentalOnly || ctx.model.promptCache?.experimentalCacheAwareWaits === true
-              ? cacheAwareWaitTtl(ctx.model, request.providerOptions)
-              : undefined,
-          ),
-        );
+      if (ctx.purpose !== "turn") return req;
+      ctx.announce((request) =>
+        promptCacheAnnouncement(
+          !experimentalOnly || ctx.model.promptCache?.experimentalCacheAwareWaits === true
+            ? cacheAwareWaitTtl(ctx.model, request.providerOptions)
+            : undefined,
+        ),
+      );
+      if (!shapeGateway || ctx.model.promptCache?.gateway !== true) return req;
+      const cache = ctx.model.promptCache;
+      const providerOptions = effectiveStepProviderOptions(
+        {
+          anthropicCache:
+            cache.anthropic?.ttl !== undefined ? { ttl: cache.anthropic.ttl } : undefined,
+          gateway: true,
+          provider: cache.anthropic !== undefined ? "anthropic" : "",
+        },
+        req.providerOptions,
+      );
+      if (providerOptions === req.providerOptions) return req;
+      if (providerOptions === undefined) {
+        const { providerOptions: _dropped, ...rest } = req;
+        return rest;
       }
-      return req;
+      return { ...req, providerOptions };
     },
   });
 }
 
-export const cacheAwareWaitsHarness: Harness = /*#__PURE__*/ createCacheAwareWaitsHarness(false);
+export const cacheAwareWaitsHarness: Harness = /*#__PURE__*/ createCacheRequestHarness(
+  false,
+  false,
+);
 
-export const experimentalCacheAwareWaitsHarness: Harness =
-  /*#__PURE__*/ createCacheAwareWaitsHarness(true);
+export const promptCacheHarness: Harness = /*#__PURE__*/ createCacheRequestHarness(false, true);
+
+export const defaultPromptCacheHarness: Harness = /*#__PURE__*/ createCacheRequestHarness(
+  true,
+  true,
+);

@@ -80,6 +80,12 @@ describe("adversarial defineHarness DST", () => {
             next: () => ({ model: { message: "keep looping" } }),
           }),
           ...(scenario === "compact-empty" && {
+            ...(naked && {
+              call: async (ctx, below) => {
+                if (ctx.purpose === "turn") await ctx.compact();
+                return await below();
+              },
+            }),
             compact: async () => [],
           }),
           instructions: async (_ctx, below) => [...(await below()), `seed=${seedIndex}`],
