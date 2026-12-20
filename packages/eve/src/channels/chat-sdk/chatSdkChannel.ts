@@ -445,7 +445,7 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
   async function showPrompt(channel: EventChannel, request: Interaction) {
     if (!channel.thread) return false;
     const posted = await channel.thread.post(renderInteractions([request], inputActionPrefix));
-    if (!posted.id) return;
+    if (!posted.id) return false;
     channel.state.pendingInputCards = {
       ...channel.state.pendingInputCards,
       [posted.id]: { requests: [request], resolved: {} },
