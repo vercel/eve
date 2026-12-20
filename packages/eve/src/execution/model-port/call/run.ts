@@ -814,6 +814,7 @@ export async function runModelStep(
         store.setSession(changeHistory(store.session(), { extend: nextHistory }));
         syncRewrittenMessages(nextHistory, [...request.nonSystemMessages, note]);
       },
+      target.snapshot,
     );
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;

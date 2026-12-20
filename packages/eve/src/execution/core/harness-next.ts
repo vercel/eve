@@ -16,7 +16,12 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
-import { executeCalls } from "#execution/tool-port/call-executor.js";
+import {
+  executeCalls,
+  raceAbort,
+  type ExecutableCall,
+} from "#execution/tool-port/call-executor.js";
+import { scheduleBatchIfConfigured } from "#execution/tool-port/tool-scheduling.js";
 import {
   finalizeToolResultMessages,
   toolOutputScope,
@@ -372,6 +377,15 @@ async function executeHarnessCalls(
     } as TypedToolCall<ToolSet>);
   }
 
+  const executableCalls: readonly ExecutableCall[] = toolCalls.map(
+    ({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName }),
+  );
+  const schedulePromise = scheduleBatchIfConfigured(runtime.config.harness, store, executableCalls);
+  const schedule =
+    options.abortSignal === undefined
+      ? await schedulePromise
+      : await raceAbort(schedulePromise, options.abortSignal);
+
   await store.publish(
     requestCalls(
       toolCalls.map((c) => ({
@@ -387,24 +401,21 @@ async function executeHarnessCalls(
   );
 
   const { asks, clearances, continuations, denied, promoted, settled, signIns, workflow } =
-    await executeCalls(
-      toolCalls.map(({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName })),
-      {
-        abortSignal: options.abortSignal,
-        approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store)
-          .approvalMemory,
-        beforeToolStart: async () => {
-          await runtime.config.checkpoint?.(store.session());
-        },
-        continuations: runtime.config.continuations,
-        ctx: runtime.ctx,
-        event: { sequence: event.sequence, stepIndex: event.stepIndex, turnId },
-        messages: store.session().history,
-        mode: "evaluate",
-        publish: store.publish,
-        tools: catalog,
+    await executeCalls(executableCalls, {
+      abortSignal: options.abortSignal,
+      approvalMemory: resolveHitlHandlers(runtime.config)?.humanInputContext(store).approvalMemory,
+      beforeToolStart: async () => {
+        await runtime.config.checkpoint?.(store.session());
       },
-    );
+      continuations: runtime.config.continuations,
+      ctx: runtime.ctx,
+      event: { sequence: event.sequence, stepIndex: event.stepIndex, turnId },
+      messages: store.session().history,
+      mode: "evaluate",
+      publish: store.publish,
+      ...(schedule !== undefined && { schedule }),
+      tools: catalog,
+    });
   const parts = [...settled, ...denied].map(({ part }) => part);
   const assistantMessage: ModelMessage = { content: [...toolCalls], role: "assistant" };
   const rawResponseMessages: ModelMessage[] = parts.length

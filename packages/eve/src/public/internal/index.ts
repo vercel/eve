@@ -41,12 +41,18 @@ export {
   type AttachmentView,
   type HarnessProjectToolOutputContext,
   type HarnessToolOutputOutcome,
+  type HarnessToolScheduleContext,
   type InternalHarnessDefinition,
   type InternalHarnessRequestContext,
+  type LengthCallAdmissionResult,
   type RenderAttachment,
   type RequestAttachments,
+  type ScheduledToolCallInput,
+  type ToolCallScheduleDirective,
+  type ToolCallScheduleResult,
   type ToolOutputFileStorageControl,
 } from "#shared/harness-definition.js";
+export { codeModeHarness, type CodeModeHarnessOptions } from "#execution/code-mode/harness.js";
 export { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
 export {
   backgroundTasksHarness,

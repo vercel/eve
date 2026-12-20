@@ -40,6 +40,9 @@ export type CompletedBatchEntry = {
   readonly compacted?: true;
   readonly fingerprint?: string;
   readonly outcomes?: readonly DurableToolOutcome[];
+  readonly scheduleError?: string;
+  readonly scheduleErrorCode?: string;
+  readonly scheduleErrorName?: string;
   readonly unvalidatedIndices?: readonly number[];
   readonly validated?: true;
 };
