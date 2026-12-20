@@ -4,6 +4,7 @@ import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import { registerCodeWorkflow } from "#hosts/local/code-workflows.js";
+import { normalizeLegacyZodInputSchema } from "#internal/authored-definition/schema-backed.js";
 import {
   createToolExecuteWithAuth,
   createToolPrewarmWithAuth,
@@ -285,7 +286,9 @@ function compiledWorkflow(source: ToolSource, name: string, entry: object): Comp
   }
   if (entryPoint === "serve") {
     assertNoOwnTaskIdInput(
-      serializeInputSchema(Reflect.get(entry, "inputSchema") as ToolSchemaSource),
+      serializeInputSchema(
+        normalizeLegacyZodInputSchema(Reflect.get(entry, "inputSchema") as ToolSchemaSource),
+      ),
       `The defineDynamic() in "${source.logicalPath}" returned workflow tool "${name}" whose`,
     );
   }
@@ -343,7 +346,9 @@ function liveTool(
     description: entry.description,
     endsTurn: entry.endsTurn,
     frameworkTool: isFrameworkTool(entry) || undefined,
-    inputSchema: toInputSchema(entry.inputSchema as ToolSchemaSource),
+    inputSchema: toInputSchema(
+      normalizeLegacyZodInputSchema(entry.inputSchema as ToolSchemaSource),
+    ),
     label: definition.label as HarnessToolDefinition["label"],
     name,
     outputSchema:
