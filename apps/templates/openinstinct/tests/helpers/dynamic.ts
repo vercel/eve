@@ -1,6 +1,10 @@
 import type { DynamicContext, DynamicSentinel } from "eve";
 import { emptySessionView } from "eve/events";
-import type { DynamicToolResult, ToolDefinition } from "eve/tools";
+import type {
+  DynamicToolEntry,
+  DynamicToolResult,
+  ToolDefinition,
+} from "eve/tools";
 
 type DynamicAuth = DynamicContext["session"]["auth"];
 
@@ -65,6 +69,17 @@ export async function evaluateDynamic<TResult, TContext>(
   return evaluate(ctx);
 }
 
+function isToolMap(
+  value: DynamicToolResult
+): value is Readonly<Record<string, DynamicToolEntry>> {
+  return (
+    value !== null &&
+    value !== undefined &&
+    !("inputSchema" in value) &&
+    !("kind" in value && typeof value.kind === "string")
+  );
+}
+
 /**
  * Picks one tool from a resolved dynamic tool map. Eve types resolved entries
  * as `DynamicToolEntry`, so this checks the authored definition is executable.
@@ -73,11 +88,7 @@ export function dynamicTool(
   resolved: DynamicToolResult,
   name: string
 ): ToolDefinition {
-  if (
-    !resolved ||
-    "inputSchema" in resolved ||
-    ("kind" in resolved && resolved.kind === "eve:web-search-tool")
-  ) {
+  if (!isToolMap(resolved)) {
     throw new Error(`Expected a dynamic tool map containing ${name}.`);
   }
   const entry = resolved[name];

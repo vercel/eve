@@ -1,3 +1,4 @@
+import { readStepToolProvenance } from "#execution/tool-port/step-provenance.js";
 import {
   IMPORTED_CALL_ID_PREFIX,
   IMPORTED_MESSAGE_METADATA_KEY,
@@ -227,7 +228,22 @@ export function createWebFetchPolicyEvaluator(
   readonly redirectFrom?: URL;
   readonly url: URL;
 }) => Promise<void> {
-  const classified = ctx.messages.map(classifySingleMessage);
+  const provenance = readStepToolProvenance(ctx.messages);
+  const sourceMessages: readonly HistoryMessage[] =
+    provenance !== undefined
+      ? [
+          ...(provenance.unfoldedMessages as readonly HistoryMessage[]),
+          ...(provenance.providerToolResults.length > 0
+            ? [
+                {
+                  content: [...provenance.providerToolResults],
+                  role: "tool" as const,
+                } as HistoryMessage,
+              ]
+            : []),
+        ]
+      : ctx.messages;
+  const classified = sourceMessages.map(classifySingleMessage);
   const publicMessages = classified.map((record) => record.entry);
   const seenCache = new Map<string, SeenUrlIndex>();
 

@@ -322,8 +322,15 @@ describe("dynamic web_search and guarded Exa web_fetch (createAgent)", () => {
   it.each([false, true])(
     "admits URLs returned by provider-executed web_search in the same model response (eager=%s)",
     async (eagerToolExecution) => {
-      const customFetch = vi.fn(async ({ urls }: { readonly urls: readonly string[] }) =>
-        urls.map((url) => ({ content: `Fetched ${url}`, url })),
+      const observedToolCtxRoles: string[][] = [];
+      const customFetch = vi.fn(
+        async (
+          { urls }: { readonly urls: readonly string[] },
+          ctx: { readonly messages: readonly { readonly role: string }[] },
+        ) => {
+          observedToolCtxRoles.push(ctx.messages.map((m) => m.role));
+          return urls.map((url) => ({ content: `Fetched ${url}`, url }));
+        },
       );
       let callCount = 0;
       const model = new MockLanguageModelV4({
@@ -400,6 +407,7 @@ describe("dynamic web_search and guarded Exa web_fetch (createAgent)", () => {
 
       const turn = await session.send("Search for eve docs and read the top result.");
       expect(customFetch).toHaveBeenCalledTimes(1);
+      expect(observedToolCtxRoles[0]).not.toContain("tool");
       expect(String(turn.settledTurn?.output)).toContain(
         "Fetched https://search-result.example/guide",
       );

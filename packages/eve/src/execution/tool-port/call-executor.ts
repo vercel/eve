@@ -1,4 +1,8 @@
 import { CoreHostKey, type ExecutionHostPort } from "#context/core-host.js";
+import {
+  attachStepToolProvenance,
+  StepToolProvenanceKey,
+} from "#execution/tool-port/step-provenance.js";
 import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
@@ -342,13 +346,21 @@ export async function runClearedToolCall(
     throwIfTurnAborted(input.abortSignal);
     await telemetry.started();
     let executionMs = 0;
+    const stepMessages = [...input.messages];
+    const provenance = input.ctx.get(StepToolProvenanceKey);
+    if (provenance !== undefined) {
+      attachStepToolProvenance(stepMessages, {
+        providerToolResults: [...provenance.providerToolResults],
+        unfoldedMessages: provenance.unfoldedMessages,
+      });
+    }
     const executeOptions = definedFields({
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
       approval: input.responder !== undefined ? { responder: input.responder } : undefined,
       ctx: input.ctx,
       excludedTools: input.excludedTools,
-      messages: [...input.messages],
+      messages: stepMessages,
       toolCallId: callId,
       toolDirectory: input.toolDirectory,
     });

@@ -40,6 +40,10 @@ import {
 } from "#harness/session-stream-write-error.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
+import {
+  StepToolProvenanceKey,
+  type StepProviderToolResultPart,
+} from "#execution/tool-port/step-provenance.js";
 import type { HarnessModelSnapshot } from "#shared/harness-definition.js";
 import type { JsonValue } from "#shared/json.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
@@ -77,11 +81,24 @@ export async function executeAttemptStream(
   onRetryBlocked: (error: unknown) => void,
   onInterruptedNote: (note: HarnessModelMessage) => void,
   modelSnapshot?: HarnessModelSnapshot,
+  unfoldedMessages: readonly ModelMessage[] = messages,
 ): Promise<HarnessStepResult> {
   const beforeToolStart = async () => {
     await runtime.config.checkpoint?.(store.session());
   };
   const hasScheduleHook = hasToolScheduleHook(runtime.config.harness);
+  const previousProvenance = runtime.ctx.get(StepToolProvenanceKey);
+  const providerToolResults: StepProviderToolResultPart[] = [];
+  const seenProviderResultIds = new Set<string>();
+  const appendProviderToolResult = (part: StepProviderToolResultPart): void => {
+    if (seenProviderResultIds.has(part.toolCallId)) return;
+    seenProviderResultIds.add(part.toolCallId);
+    providerToolResults.push(part);
+  };
+  runtime.ctx.setVirtualContext(StepToolProvenanceKey, {
+    providerToolResults,
+    unfoldedMessages,
+  });
   try {
     const streamResult = createStream();
     let attemptAbandoned = false;
@@ -89,18 +106,6 @@ export async function executeAttemptStream(
       if (attemptAbandoned) return;
       onAcceptedOutput();
       await store.publish(publication, published);
-    };
-    const stepToolMessages: ModelMessage[] = [...messages];
-    const seenProviderResultIds = new Set<string>();
-    const appendProviderToolResult = (
-      part: Extract<
-        Extract<ModelMessage, { role: "tool" }>["content"][number],
-        { type: "tool-result" }
-      >,
-    ): void => {
-      if (seenProviderResultIds.has(part.toolCallId)) return;
-      seenProviderResultIds.add(part.toolCallId);
-      stepToolMessages.push({ content: [part], role: "tool" });
     };
     const eager =
       runtime.config.eagerToolExecution === true && hasNativeAsyncContext
@@ -110,7 +115,7 @@ export async function executeAttemptStream(
             beforeExecute: () => generation.protectToolExecution(),
             beforeToolStart,
             ctx: runtime.ctx,
-            messages: stepToolMessages,
+            messages,
             modelCallId,
             ...(hasScheduleHook && {
               scheduleCall: (call) =>
@@ -234,7 +239,7 @@ export async function executeAttemptStream(
           event: { sequence, stepIndex, turnId },
           excludedCallIds,
           ...(excludedTools && { excludedTools: [...excludedTools] }),
-          messages: stepToolMessages,
+          messages,
           modelCallId: stepResult.callId,
           publish: store.publish,
           ...(schedule && { schedule }),
@@ -386,5 +391,11 @@ export async function executeAttemptStream(
     }
     if (isNoOutputGeneratedError(error)) throw new EmptyModelResponseError({ cause: error });
     throw error;
+  } finally {
+    if (previousProvenance !== undefined) {
+      runtime.ctx.setVirtualContext(StepToolProvenanceKey, previousProvenance);
+    } else {
+      runtime.ctx.delete(StepToolProvenanceKey);
+    }
   }
 }

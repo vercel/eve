@@ -725,7 +725,7 @@ export async function runModelStep(
       generation,
       approvalMemory,
       attemptCatalog,
-      toolMessages,
+      callMessages,
       excludedTools,
       attemptInstrumentation?.telemetry,
       () => modelCallId,
@@ -818,6 +818,7 @@ export async function runModelStep(
         syncRewrittenMessages(nextHistory, [...request.nonSystemMessages, note]);
       },
       target.snapshot,
+      toolMessages,
     );
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;
