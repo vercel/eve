@@ -68,6 +68,9 @@ export function checkResponders(
   const refused: { responseId?: string; reason: string }[] = [];
   const weigh: Record<string, PendingResponder> = {};
   const seen = new Set<string>();
+  const refuse = (reason: string, responseId?: string) => {
+    refused.push({ reason, responseId });
+  };
   for (const response of delivery?.answers ?? []) {
     const { responder: auth, responseId } = response;
     if (seen.has(responseId)) continue;
@@ -78,30 +81,26 @@ export function checkResponders(
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }
-    const decision = decisionOf(response);
-    if (decision === undefined) {
-      refused.push({ reason: INVALID_FEEDBACK, responseId });
+    if (decisionOf(response) === undefined) {
+      refuse(INVALID_FEEDBACK, responseId);
       continue;
     }
-    const gated = found.work.phase.approval.responseAuth === true;
-    if (!gated) {
+    if (found.work.phase.approval.responseAuth !== true) {
       const responder = auth !== undefined ? auth : currentResponder(ctx);
       const requester = found.batch.requester ?? null;
       if (requester !== null && responder === null) {
-        refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
-        continue;
+        refuse(UNAUTHENTICATED_FEEDBACK, responseId);
+      } else if (requester !== null && responder !== null && !sameResponder(requester, responder)) {
+        refuse(REQUESTER_ONLY_FEEDBACK, responseId);
+      } else if (responseId !== undefined) {
+        admit.push(responseId);
       }
-      if (requester !== null && responder !== null && !sameResponder(requester, responder)) {
-        refused.push({ reason: REQUESTER_ONLY_FEEDBACK, responseId });
-        continue;
-      }
-      if (responseId !== undefined) admit.push(responseId);
       continue;
     }
     if (responseId === undefined) continue;
     const responder = auth !== undefined ? auth : buildCallbackContext(ctx).session.auth.current;
     if (responder === null) {
-      refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
+      refuse(UNAUTHENTICATED_FEEDBACK, responseId);
       continue;
     }
     weigh[responseId] = { expiresAt: now + RESPONSE_TTL_MS, responder };

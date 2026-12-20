@@ -24,7 +24,6 @@ import type {
   TurnState,
   Work,
   WorkPhase,
-  WorkToolResultPart,
 } from "./state.js";
 
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
@@ -42,16 +41,7 @@ function withPhase(work: Work, phase: WorkPhase): Work {
   return { ...work, phase };
 }
 
-export function settledPhase(
-  result: WorkToolResultPart["output"],
-  skillLoad?: SkillLoadProvenance,
-): PhaseOf<"settled"> {
-  return settledPhaseOf(result, skillLoad);
-}
-
-export function readyPhase(clearing: Omit<PhaseOf<"ready">, "kind">): PhaseOf<"ready"> {
-  return readyPhaseOf(clearing);
-}
+export { readyPhaseOf as readyPhase, settledPhaseOf as settledPhase };
 
 export function isBatchComplete(batch: Batch): boolean {
   return isWorkBatchComplete(batch.work);
@@ -158,19 +148,33 @@ export function createBatch(input: {
   readonly requester?: Batch["requester"];
   readonly responseAuthRequiredRequestIds?: readonly string[];
 }): Batch {
+  const {
+    endsTurn,
+    event,
+    excludedTools,
+    messages,
+    owner,
+    requester,
+    requests,
+    responseAuthRequiredRequestIds,
+    tasks,
+  } = input;
   const work: Record<string, Work> = {};
-  for (const message of input.messages) {
+  for (const message of messages) {
     if (message.role !== "assistant" || typeof message.content === "string") continue;
     for (const part of message.content) {
       if (part.type === "tool-call" && part.providerExecuted !== true) {
         work[part.toolCallId] = {
-          call: { input: asJsonObject(part.input), toolName: part.toolName },
+          call: {
+            input: isObject(part.input) ? (part.input as JsonObject) : {},
+            toolName: part.toolName,
+          },
           phase: { kind: "pending" },
         };
       }
     }
   }
-  for (const message of input.messages) {
+  for (const message of messages) {
     if (
       (message.role !== "tool" && message.role !== "assistant") ||
       typeof message.content === "string"
@@ -184,22 +188,21 @@ export function createBatch(input: {
         "skillLoad" in part
           ? (part as { readonly skillLoad?: SkillLoadProvenance }).skillLoad
           : undefined;
-      work[part.toolCallId] = withPhase(existing, settledPhase(part.output, skillLoad));
+      work[part.toolCallId] = withPhase(existing, settledPhaseOf(part.output, skillLoad));
     }
   }
-  const responseAuth = new Set(input.responseAuthRequiredRequestIds ?? []);
-  for (const ask of input.requests ?? []) {
+  const responseAuth = new Set(responseAuthRequiredRequestIds);
+  for (const ask of requests ?? []) {
     const { callId, ...call } = ask.call;
-    const existing = work[callId];
     work[callId] = {
       call,
-      phase: reduceWorkPhase(existing?.phase ?? { kind: "pending" }, {
+      phase: reduceWorkPhase(work[callId]?.phase ?? { kind: "pending" }, {
         approval: approvalHold(ask, responseAuth.has(ask.interactionId)).approval,
         type: "request_approval",
       }),
     };
   }
-  for (const task of input.tasks ?? []) {
+  for (const task of tasks ?? []) {
     const existing = work[task.callId];
     work[task.callId] = {
       call: existing?.call ?? { input: task.input, toolName: task.toolName },
@@ -209,7 +212,7 @@ export function createBatch(input: {
       }),
     };
   }
-  const assistant = input.messages.flatMap((message): ModelMessage[] => {
+  const assistant = messages.flatMap((message): ModelMessage[] => {
     if (message.role !== "tool") return [message];
     const kept = message.content.filter(
       (part) => part.type !== "tool-result" || !Object.hasOwn(work, part.toolCallId),
@@ -218,11 +221,11 @@ export function createBatch(input: {
   });
   return {
     assistant,
-    ...(input.endsTurn === true && { endsTurn: true as const }),
-    ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
-    key: input.event,
-    ...(input.owner !== undefined && { owner: input.owner }),
-    ...(input.requester !== undefined && { requester: input.requester }),
+    ...(endsTurn === true && { endsTurn: true as const }),
+    ...(excludedTools !== undefined && { excludedTools }),
+    key: event,
+    ...(owner !== undefined && { owner }),
+    ...(requester !== undefined && { requester }),
     work,
   };
 }
@@ -331,8 +334,4 @@ function findCall(
     if (call !== undefined) return { call, index };
   }
   return undefined;
-}
-
-function asJsonObject(value: unknown): JsonObject {
-  return isObject(value) && !Array.isArray(value) ? (value as JsonObject) : {};
 }

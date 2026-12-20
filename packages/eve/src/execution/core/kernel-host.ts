@@ -1,7 +1,6 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
-import { clearTaskResults, workingTaskIds } from "#execution/core/background-tasks.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost } from "#context/core-host.js";
@@ -78,7 +77,7 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
   await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
   return {
     outcome: { kind: "idle" },
-    session: clearTaskResults(store.session()),
+    session: runtime.config.backgroundTasks?.clearResults(store.session()) ?? store.session(),
   };
 }
 
@@ -183,7 +182,7 @@ async function driveKernel(
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
       hasQueuedTurnInput: hasQueuedTurnInput(view),
       queuedMessagePresent: view.turn.queued?.message !== undefined,
-      workingTaskIds: workingTaskIds(session),
+      workingTaskIds: runtime.config.backgroundTasks?.workingTaskIds(session) ?? [],
     };
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
@@ -246,7 +245,7 @@ async function driveKernel(
     await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
     next = decideNext(snapshot(), step);
   }
-  const explicitTaskWake = consumeTaskWake(store);
+  const explicitTaskWake = consumeTaskWake(runtime, store);
   const callWake = store.view().turn.next?.lastReason === "call";
   const freshInput = turn.messages.length > 0 || intake.opensTurn;
   const nextReason: "tasks" | "call" | "input" | undefined = explicitTaskWake

@@ -1,4 +1,5 @@
-import { defaultCompaction } from "#execution/compaction/strategies/default.js";
+import { coreHost } from "#context/core-host.js";
+import { textCompaction } from "#execution/compaction/strategies/text.js";
 import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { defaultCompactionThresholdOf } from "#shared/compaction-strategy.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
@@ -6,8 +7,9 @@ import { defineHarness, type Harness } from "#shared/harness-definition.js";
 export const defaultCompactionHarness: Harness = /*#__PURE__*/ defineHarness({
   compact: (ctx, below) => {
     const threshold = defaultCompactionThresholdOf(ctx);
-    return adaptCompactionStrategy(
-      defaultCompaction(threshold === undefined ? undefined : { threshold }),
-    )(ctx, below);
+    const options = threshold === undefined ? undefined : { threshold };
+    const strategy =
+      coreHost().nativeCompaction?.defaultStrategy?.(options) ?? textCompaction(options);
+    return adaptCompactionStrategy(strategy)(ctx, below);
   },
 });

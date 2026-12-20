@@ -3,7 +3,7 @@ import type { StepResult, ToolSet } from "ai";
 import type { InlineCallResults, ToolSignIn } from "#execution/tool-port/call-executor.js";
 import type { Clearance } from "#harness/clearance.js";
 import type { ApprovalAsk } from "#harness/session-machine/view.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
+import type { PromotedTaskCall } from "#harness/types.js";
 
 export type HarnessStepResult = Pick<
   StepResult<ToolSet>,

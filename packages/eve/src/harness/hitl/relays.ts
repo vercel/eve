@@ -1,5 +1,4 @@
-import type { RelayRoute } from "#shared/session-types.js";
-import type { RemoteAgentBinding } from "#shared/session-types.js";
+import type { RelayRoute, RemoteAgentBinding } from "#shared/session-types.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import { isSessionInboxAddress } from "#shared/session-inbox-address.js";
@@ -25,9 +24,13 @@ export function parseRelay(value: unknown): Relay | undefined {
     runId,
     receipts,
   } = value;
-  if (inputSource !== undefined && !isNonEmptyString(inputSource)) return undefined;
-  if (childSessionInbox !== undefined && !isSessionInboxAddress(childSessionInbox))
+  if (
+    (inputSource !== undefined && !isNonEmptyString(inputSource)) ||
+    (childSessionInbox !== undefined && !isSessionInboxAddress(childSessionInbox)) ||
+    (runId !== undefined && !isNonEmptyString(runId))
+  ) {
     return undefined;
+  }
   const parsedRemote = remote === undefined ? undefined : parseRemoteAgentBinding(remote);
   if (remote !== undefined && parsedRemote === undefined) return undefined;
   const control =
@@ -35,7 +38,6 @@ export function parseRelay(value: unknown): Relay | undefined {
       ? workflowAsk.control
       : undefined;
   if (workflowAsk !== undefined && control === undefined) return undefined;
-  if (runId !== undefined && !isNonEmptyString(runId)) return undefined;
   const validReceipts =
     isObject(receipts) && Object.values(receipts).every((id) => typeof id === "string")
       ? (receipts as Record<string, string>)
@@ -57,14 +59,14 @@ function parseRemoteAgentBinding(
   if (!isObject(value)) return undefined;
   const { name, url, resolverId, forwardPrincipal, sessionId, dynamicBinding, earlierProtocol } =
     value;
-  if (!isNonEmptyString(name) || !isNonEmptyString(url) || !isNonEmptyString(sessionId)) {
-    return undefined;
-  }
-  if (resolverId !== undefined && !isNonEmptyString(resolverId)) return undefined;
-  if (forwardPrincipal !== undefined && typeof forwardPrincipal !== "boolean") return undefined;
   if (
-    earlierProtocol !== undefined &&
-    (typeof earlierProtocol !== "number" || !Number.isInteger(earlierProtocol))
+    !isNonEmptyString(name) ||
+    !isNonEmptyString(url) ||
+    !isNonEmptyString(sessionId) ||
+    (resolverId !== undefined && !isNonEmptyString(resolverId)) ||
+    (forwardPrincipal !== undefined && typeof forwardPrincipal !== "boolean") ||
+    (earlierProtocol !== undefined &&
+      (typeof earlierProtocol !== "number" || !Number.isInteger(earlierProtocol)))
   ) {
     return undefined;
   }

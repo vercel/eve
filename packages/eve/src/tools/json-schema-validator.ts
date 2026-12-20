@@ -517,30 +517,28 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
             visit(sub, value, path, out, depth + 1, evaluated, activeResource);
           }
         }
-        if (isArr(current.anyOf)) {
-          let ok = false;
-          const branchIssues: StandardSchemaV1.Issue[] = [];
-          for (const sub of current.anyOf) {
-            if (probe(sub, value, path, depth + 1, activeResource, evaluated, branchIssues)) {
-              ok = true;
-            }
-          }
-          if (!ok) {
-            if (branchIssues.length > 0) appendIssues(out, branchIssues);
-            else push(out, path, "No matching schema.");
-          }
-        }
-        if (isArr(current.oneOf)) {
+        const runBranches = (list: readonly unknown[], expected: "any" | "one"): void => {
           let count = 0;
           const branchIssues: StandardSchemaV1.Issue[] = [];
-          for (const sub of current.oneOf) {
+          for (const sub of list) {
             if (probe(sub, value, path, depth + 1, activeResource, evaluated, branchIssues)) {
               count += 1;
             }
           }
-          if (count === 0 && branchIssues.length > 0) appendIssues(out, branchIssues);
-          else if (count !== 1) push(out, path, "Must match exactly one schema.");
-        }
+          if (count === 0) {
+            if (branchIssues.length > 0) appendIssues(out, branchIssues);
+            else
+              push(
+                out,
+                path,
+                expected === "any" ? "No matching schema." : "Must match exactly one schema.",
+              );
+          } else if (expected === "one" && count !== 1) {
+            push(out, path, "Must match exactly one schema.");
+          }
+        };
+        if (isArr(current.anyOf)) runBranches(current.anyOf, "any");
+        if (isArr(current.oneOf)) runBranches(current.oneOf, "one");
         if (
           current.not !== undefined &&
           probe(current.not, value, path, depth + 1, activeResource)

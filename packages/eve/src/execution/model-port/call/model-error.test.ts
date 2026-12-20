@@ -159,6 +159,46 @@ describe("ModelCallError classification", () => {
     );
     expect(gatewayInternal.reason).toEqual({ kind: "request_rejected", status: 400 });
     expect(classifyModelCallError(gatewayInternal)).toBe("recoverable");
+
+    const gatewayInternalTyped = toModelCallError(
+      Object.assign(new Error("Gateway internal bad request"), {
+        statusCode: 400,
+        type: "internal_server_error",
+      }),
+    );
+    expect(classifyModelCallError(gatewayInternalTyped)).toBe("recoverable");
+
+    const gatewayWithTerminalUpstream = toModelCallError(
+      Object.assign(
+        new Error("Gateway bad request", {
+          cause: Object.assign(new Error("Invalid input"), {
+            data: { error: { type: "invalid_request_error" } },
+            name: "AI_APICallError",
+            statusCode: 400,
+          }),
+        }),
+        { name: "GatewayInternalServerError", statusCode: 400 },
+      ),
+    );
+    expect(classifyModelCallError(gatewayWithTerminalUpstream)).toBe("terminal");
+  });
+
+  it("classifies standalone network stream disconnects as retryable transient failures", () => {
+    const terminated = toModelCallError(new TypeError("terminated"));
+    expect(terminated.retryable).toBe(true);
+    expect(terminated.reason).toEqual({ kind: "transient" });
+    expect(classifyModelCallError(terminated)).toBe("retry");
+
+    for (const code of ["ECONNRESET", "ETIMEDOUT", "EPIPE", "UND_ERR_SOCKET"] as const) {
+      const err = toModelCallError(
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error(`network ${code}`), { code }),
+        }),
+      );
+      expect(err.retryable).toBe(true);
+      expect(err.reason).toEqual({ kind: "transient" });
+      expect(classifyModelCallError(err)).toBe("retry");
+    }
   });
 
   it("classifies AI_NoSuchProviderReferenceError as sanitized nonretryable request_rejected without leaking file IDs", () => {

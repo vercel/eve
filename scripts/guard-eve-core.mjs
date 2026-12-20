@@ -43,7 +43,6 @@ const ALLOWED_CORE_PREFIXES = [
   "definitions/memo-version.ts",
   "definitions/messages.ts",
   "definitions/turn.ts",
-  "execution/code-mode/agent-call-reference.ts",
   "execution/compaction/",
   "execution/core/",
   "execution/hitl/approved-calls.ts",
@@ -51,18 +50,13 @@ const ALLOWED_CORE_PREFIXES = [
   "execution/invocation/metadata.ts",
   "execution/model-port/",
   "execution/step/",
-  "execution/tasks/render.ts",
-  "execution/tasks/table-core.ts",
-  "execution/tasks/tool-entry-point.ts",
   "execution/tool-port/",
   "internal/runtime-model.ts",
-  "internal/user-agent.ts",
   "models/definition.ts",
   "tools/json-schema-refs.ts",
   "tools/json-schema-validator.ts",
   "tools/model-output.ts",
   "tools/schema.ts",
-  "tools/task-handoff.ts",
 ];
 
 const ALLOWED_CORE_TYPE_FILES = new Set([
@@ -179,15 +173,28 @@ const optionalBuiltinsFound = new Set();
 const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
+  "execution/compaction/anthropic.ts",
+  "execution/compaction/native-record.ts",
+  "execution/compaction/openai.ts",
+  "execution/compaction/strategies/default.ts",
+  "execution/compaction/strategies/native.ts",
   "execution/compaction/strategies/reference.ts",
+  "execution/core/background-tasks.ts",
+  "execution/core/running-work.ts",
+  "execution/core/workflow-tool-runs.ts",
   "execution/model-port/builtin-provider-tools.ts",
   "execution/model-port/call/credential.ts",
+  "execution/model-port/call/gateway-errors.ts",
+  "execution/model-port/model-profile.ts",
   "execution/model-port/provider-tool-schemas.ts",
   "execution/model-port/provider-tools.ts",
   "execution/model-port/semantic-errors/rules/gateway.ts",
+  "execution/model-port/semantic-errors/rules/model-provider.ts",
   "execution/model-port/semantic-errors/rules/sandbox.ts",
+  "execution/model-port/semantic-errors/rules/system.ts",
   "execution/model-port/semantic-errors/rules/workflow.ts",
   "harness/session-machine/host-transitions.ts",
+  "harness/workflow-stream-error.ts",
   "kernel/interrupted-batch.ts",
   "kernel/relay.ts",
   "protocol/session-events/checker.ts",
@@ -195,6 +202,7 @@ const EXCLUDED_CORE_FILES = new Set([
   "protocol/session-projection/fold-events.ts",
   "protocol/session-projection/ui-selectors.ts",
   "shared/action-types.ts",
+  "shared/attachments/sandbox-refs.ts",
   "shared/authorization-callback-url.ts",
   "shared/bundle-format.ts",
   "shared/json-bounds.ts",
@@ -451,7 +459,7 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-const MAX_MIN_BYTES = 480 * 1024;
+const MAX_MIN_BYTES = 460 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,

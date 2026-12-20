@@ -250,9 +250,71 @@ export interface SessionInstrumentation {
   ) => Promise<TResult>;
 }
 
+export interface BackgroundTaskOutputContextFactory {
+  (toolName: string, callId: string): import("#tools/model-output.js").ToolModelOutputContext;
+}
+
+export type BackgroundTaskOutputObserver = <T>(
+  tool: string,
+  calls: readonly { readonly callId: string; readonly turnId?: string }[],
+  project: () => T | Promise<T>,
+  recover?: (error: unknown) => T,
+) => Promise<T>;
+
+export type TaskPromotionCancel = () => Promise<void> | void;
+
+export interface PromotedTaskCall {
+  readonly callId: string;
+  readonly clearance: import("#harness/clearance.js").Clearance;
+  readonly handoff: JsonObject;
+  readonly input: unknown;
+  readonly onCancel?: TaskPromotionCancel;
+  readonly preview?: string;
+  readonly toolName: string;
+  readonly workflowId: string;
+}
+
+export interface BackgroundTaskDispatchInput {
+  readonly calls: readonly import("#execution/tool-port/coordination.js").CoordinationToolCall[];
+  readonly clearances: Readonly<Record<string, import("#harness/clearance.js").Clearance>>;
+  readonly owner?: string;
+  readonly promoted?: readonly PromotedTaskCall[];
+  readonly tools: HarnessToolLookup;
+  readonly turnId: string;
+}
+
+export interface BackgroundTasksPort {
+  readonly appendContext: (input: {
+    readonly messages: readonly HarnessModelMessage[];
+    readonly observeOutput?: BackgroundTaskOutputObserver;
+    readonly outputContext: BackgroundTaskOutputContextFactory;
+    readonly session: HarnessSession;
+    readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
+  }) => Promise<{
+    readonly messages: readonly HarnessModelMessage[];
+    readonly session: HarnessSession;
+  }>;
+  readonly clearResults: <T extends { readonly state?: SessionStateMap }>(session: T) => T;
+  readonly dispatch: (
+    session: HarnessSession,
+    dispatch: BackgroundTaskDispatchInput,
+  ) => {
+    readonly requests: readonly import("#shared/runtime-action-types.js").RuntimeWorkflowTaskRequest[];
+    readonly session: HarnessSession;
+  };
+  readonly forgetFinishedRuns: (
+    session: HarnessSession,
+    results: readonly import("#shared/runtime-action-types.js").RuntimeActionResult[],
+    turnId: string,
+  ) => { readonly requestIds: readonly string[]; readonly session: HarnessSession };
+  readonly workingError: (workingTasks: readonly string[]) => string;
+  readonly workingTaskIds: (session: { readonly state?: SessionStateMap }) => readonly string[];
+}
+
 export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
+  readonly backgroundTasks?: BackgroundTasksPort;
   readonly capabilities?: SessionCapabilities;
   readonly checkpoint?: (session: HarnessSession) => Promise<void>;
   readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
