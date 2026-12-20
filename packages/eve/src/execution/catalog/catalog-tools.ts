@@ -13,7 +13,15 @@ import { callableByName, programEntry, unknownEntryMessage } from "./program-ent
 import { defineRouteTool } from "./route-tool.js";
 import { entrySignature } from "./signatures.js";
 
-export const CALL_TOOL_DESCRIPTION = `Call a tool that isn't in your tool list by its exact name from ${SEARCH_TOOL_NAME}, with \`input\` matching its signature.`;
+export function callToolDescription(
+  searchToolName = SEARCH_TOOL_NAME,
+  connections = false,
+): string {
+  const base = `Call a tool that isn't in your tool list by its exact name from ${searchToolName}, with \`input\` matching its signature.`;
+  return connections ? `${base} ${CONNECTIONS_CLAUSE}` : base;
+}
+
+export const CALL_TOOL_DESCRIPTION = /*#__PURE__*/ callToolDescription(SEARCH_TOOL_NAME, false);
 export const CONNECTIONS_CLAUSE =
   "Prefer connected services over web search or general knowledge when a request relates to them.";
 export const LISTED_SKILL_DESCRIPTION =
@@ -32,7 +40,10 @@ export function programInputIssue(
     : `${message}\nSignature: ${entrySignature(entry)}`;
 }
 
-export function dynamicCallRoute(callToolName: string = CALL_TOOL_NAME): Route {
+export function dynamicCallRoute(
+  searchToolName = SEARCH_TOOL_NAME,
+  callToolName = CALL_TOOL_NAME,
+): Route {
   return {
     explain: (entry, issues, { callable }) =>
       isConnectionTool(entry.name, callable.connections)
@@ -43,7 +54,7 @@ export function dynamicCallRoute(callToolName: string = CALL_TOOL_NAME): Route {
       properties: {
         name: {
           type: "string",
-          description: `The tool's exact name, as ${SEARCH_TOOL_NAME} returns it.`,
+          description: `The tool's exact name, as ${searchToolName} returns it.`,
         },
         input: {
           type: "object",
@@ -70,13 +81,12 @@ export function dynamicCallRoute(callToolName: string = CALL_TOOL_NAME): Route {
 
 export function defineCatalogCallTool(
   connections = false,
-  callToolName: string = CALL_TOOL_NAME,
+  searchToolName = SEARCH_TOOL_NAME,
+  callToolName = CALL_TOOL_NAME,
 ): DynamicToolEntry {
-  const route = dynamicCallRoute(callToolName);
+  const route = dynamicCallRoute(searchToolName, callToolName);
   return defineRouteTool({
-    description: connections
-      ? `${CALL_TOOL_DESCRIPTION} ${CONNECTIONS_CLAUSE}`
-      : CALL_TOOL_DESCRIPTION,
+    description: callToolDescription(searchToolName, connections),
     frameworkTool: true,
     inputSchema: route.inputSchema,
     route,

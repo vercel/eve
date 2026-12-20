@@ -5,7 +5,13 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { sessionHarness } from "#definitions/agent.js";
-import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
+import { harnessContext } from "#definitions/harness/context.js";
+import {
+  hasStage,
+  runRequestStage,
+  stepCatalog,
+  type HarnessStack,
+} from "#definitions/harness/stack.js";
 import {
   ensureSessionProjection,
   enterSessionProjection,
@@ -359,19 +365,58 @@ export async function nativeCatalog(input: {
   ensureSessionProjection(input.ctx, undefined);
   const baseHarness =
     input.harness ?? definitionHarnessOf(input.ctx) ?? (await sessionHarness(input.ctx));
-  return await contextStorage.run(input.ctx, () =>
-    stepCatalog({
-      config: {
-        harness: withCompiledStaticTools(baseHarness, input.agentTools),
-      },
+  const harness = withCompiledStaticTools(baseHarness, input.agentTools);
+  return await contextStorage.run(input.ctx, async () => {
+    const view =
+      input.tasks !== undefined
+        ? ({ projection: { view: { session: { startedAt: 0 }, tasks: input.tasks } } } as never)
+        : undefined;
+    let catalog = await stepCatalog({
+      config: { harness },
       ctx: input.ctx,
       endsTurn: input.endsTurn,
       finalReplyOnly: false,
       session: input.session,
-      ...(input.tasks !== undefined && {
-        view: () =>
-          ({ projection: { view: { session: { startedAt: 0 }, tasks: input.tasks } } }) as never,
+      ...(view !== undefined && { view: () => view }),
+    });
+    if (!hasStage(harness, "request")) return catalog;
+    const baseTools = Object.fromEntries(
+      [...catalog.advertised].map(([name, def]) => [
+        name,
+        {
+          description: def.description,
+          name,
+          ...(def.source !== undefined && { source: def.source }),
+          visibility: "direct" as const,
+        },
+      ]),
+    );
+    const shaped = await runRequestStage(
+      harness,
+      () => ({
+        ...harnessContext(input.ctx, { history: [], instructions: [], tools: baseTools }),
+        announce: () => {},
+        attempt: 1,
+        model: { id: "catalog-test" },
+        purpose: "turn",
+        step: 0,
+        toolDirectory: catalog.directory,
       }),
-    }),
-  );
+      async () => ({ instructions: [], messages: [], tools: baseTools }),
+    );
+    const removed = new Set(
+      [...catalog.advertised.keys()].filter((name) => !Object.hasOwn(shaped.tools, name)),
+    );
+    if (removed.size > 0) catalog = catalog.narrow(removed);
+    for (const [name, tool] of Object.entries(shaped.tools)) {
+      const existing = catalog.advertised.get(name);
+      if (existing !== undefined && existing.description !== tool.description) {
+        (catalog.advertised as Map<string, HarnessToolDefinition>).set(name, {
+          ...existing,
+          description: tool.description,
+        });
+      }
+    }
+    return catalog;
+  });
 }
