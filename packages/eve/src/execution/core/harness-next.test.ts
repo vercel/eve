@@ -78,7 +78,6 @@ function setupHarnessTurn(
 
   const runtime: StepRuntime = {
     config: {
-      backgroundTasks: defaultBackgroundTasksPort,
       ctx,
       harness: core?.harness ?? EMPTY_STACK,
       resolveModel: async () => {
@@ -93,7 +92,7 @@ function setupHarnessTurn(
     endsTurn: false,
     finalReplyOnly: false,
     hasDelegatedCaller: false,
-    hostPorts: resolveCoreHost({}),
+    hostPorts: resolveCoreHost({ host: { backgroundTasks: defaultBackgroundTasksPort } }),
     instrumentation: undefined,
     isFrameworkTool: () => false,
     setFrameworkTools: () => {},

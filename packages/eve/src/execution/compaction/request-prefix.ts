@@ -15,7 +15,7 @@ export async function requestPrefix(
   const profile = resolveBaseModelProfile(
     model,
     undefined,
-    coreHost().nativeCompaction?.nativeFor(modelIdentity(model)),
+    coreHost().provider?.nativeCompaction?.nativeFor(modelIdentity(model)),
   );
   return {
     instructions: modelInstructions({ instructions: await stepSystem(step), profile }),

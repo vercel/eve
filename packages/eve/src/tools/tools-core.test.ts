@@ -546,10 +546,12 @@ describe("core tool contracts over coreTestSession", () => {
 
   it("delivers toModelOutput PNG media to the model and reopens the staged file via read_file after compaction", async () => {
     const { hostPorts } = withMockSandbox(undefined, {
-      attachments: {
-        ...NOOP_ATTACHMENTS,
-        hydrateSandboxAttachments,
-        stageToolResultMedia,
+      host: {
+        attachments: {
+          ...NOOP_ATTACHMENTS,
+          hydrateSandboxAttachments,
+          stageToolResultMedia,
+        },
       },
     });
 

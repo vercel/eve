@@ -5,9 +5,16 @@ import {
   findContinuation,
   replaceContinuation,
   settleContinuationCall,
-  STACK_CONTINUATION_BUILDER,
   type ContinuationDriver,
 } from "#execution/core/continuation-driver.js";
+import {
+  registrationOf,
+  registrations,
+  withRegistration,
+  type DurableCancelProjection,
+  type DurableCancelView,
+  type DurableRegistration,
+} from "#execution/core/tool-registration.js";
 import {
   parkSession,
   stepSourceOf,
@@ -37,14 +44,14 @@ import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import { EMPTY_TOOL_DIRECTORY, type ToolDirectory } from "#shared/harness-definition.js";
+import {
+  EMPTY_TOOL_DIRECTORY,
+  type ToolDirectory,
+  type ToolVisibility,
+} from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import type { ToolSchemaSource } from "#tools/schema.js";
-
-export const BUILTIN_DURABLE_BODY = Symbol.for("eve:builtin-durable-body");
-export const BUILTIN_DURABLE_ON_STEER = Symbol.for("eve:builtin-durable-on-steer");
-export const BUILTIN_DURABLE_TOOL = Symbol.for("eve:builtin-durable-tool");
 
 const errorText = (value: string): ToolResultPart["output"] => ({ type: "error-text", value });
 const continueResult = (store: SessionStore): StepResult => ({
@@ -91,15 +98,13 @@ export interface BuiltinDurableQuestion {
 export type DurableToolQuestion = BuiltinDurableQuestion;
 export type DurableToolAskOutcome = AskAnswer & { readonly unavailable?: true };
 
-export type DurableToolRequest =
-  | {
-      readonly id: string;
-      readonly kind: "call";
-      readonly name: string;
-      readonly input: JsonValue;
-      readonly outputSchema?: JsonObject;
-    }
-  | { readonly id: string; readonly kind: "search"; readonly input: JsonValue };
+export interface DurableToolRequest {
+  readonly id: string;
+  readonly kind: "call";
+  readonly name: string;
+  readonly input: JsonValue;
+  readonly outputSchema?: JsonObject;
+}
 
 export type DurableToolOutcome =
   | { readonly ok: true; readonly value: JsonValue }
@@ -126,6 +131,14 @@ export interface DurableToolCallBatchOptions {
   readonly timeoutMs?: number;
 }
 
+export interface DurableCursor {
+  read<T extends JsonValue = JsonValue>(): T | undefined;
+  save(
+    value: JsonValue,
+    options?: { readonly compactBatchesBefore?: readonly string[] },
+  ): Promise<void>;
+}
+
 export interface CoreDurableToolContext {
   readonly callId: string;
   readonly signal: AbortSignal;
@@ -140,6 +153,8 @@ export interface CoreDurableToolContext {
 export type BuiltinDurableContext = CoreDurableToolContext;
 
 export interface DurableToolBatchContext {
+  readonly toolDirectory: ToolDirectory;
+  readonly cursor: DurableCursor;
   callTools(
     batchId: string,
     requests: readonly DurableToolRequest[],
@@ -151,7 +166,7 @@ export interface DurableToolBatchContext {
     input: JsonValue,
     options?: DurableToolCallBatchOptions & { readonly outputSchema?: JsonObject },
   ): Promise<DurableToolOutcome>;
-  searchTools(id: string, input: JsonValue): Promise<DurableToolOutcome>;
+  fail(output: JsonValue, message?: string): never;
 }
 
 export interface DurableToolContext extends CoreDurableToolContext, DurableToolBatchContext {}
@@ -172,10 +187,12 @@ export interface DurableToolConfig<Input = unknown> {
   readonly approval?: ToolDefinition<Input, JsonValue>["approval"];
   readonly description: string;
   readonly inputSchema: ToolSchemaSource;
+  readonly onCancel?: (view: DurableCancelView) => DurableCancelProjection;
   readonly onSteer?: ContinuationSteerPolicy;
   readonly outputSchema?: ToolSchemaSource;
   readonly run: DurableToolBody<Input>;
   readonly toModelOutput?: ToolDefinition<Input, JsonValue>["toModelOutput"];
+  readonly visibility?: ToolVisibility;
 }
 
 export interface DurableBatchEnv {
@@ -206,7 +223,7 @@ export interface DurableBatchPlugin {
   ) => Promise<void>;
   readonly createCallTools: (
     env: DurableBatchEnv,
-  ) => DurableToolBatchContext & { readonly [key: symbol]: unknown };
+  ) => Omit<DurableToolBatchContext, "toolDirectory">;
   readonly errorOutput?: (error: unknown) => JsonValue | undefined;
   readonly formatCancel?: (input: {
     readonly body: DurableToolBody<any> | undefined;
@@ -215,7 +232,7 @@ export interface DurableBatchPlugin {
     readonly runtime: StepRuntime;
     readonly state: DurableContinuationRecord;
     readonly store: SessionStore;
-  }) => Promise<{ readonly isError?: boolean; readonly output: JsonValue } | undefined>;
+  }) => Promise<DurableCancelProjection | undefined>;
   readonly inspect?: ContinuationDriver["inspect"];
   readonly recoverInterrupted?: ContinuationDriver["recoverInterrupted"];
   readonly resumeBatch?: ContinuationDriver["resumeBatch"];
@@ -306,10 +323,8 @@ export function createBuiltinDurableDriver(
 
   const bodyOf = (name: string | undefined, def: HarnessToolDefinition | undefined) => {
     if (name !== undefined && Object.hasOwn(bodies, name)) return bodies[name];
-    const fn = def === undefined ? undefined : Reflect.get(def, BUILTIN_DURABLE_BODY);
-    return typeof fn === "function"
-      ? (fn as CoreDurableToolBody<any> | DurableToolBody<any>)
-      : undefined;
+    const reg = def === undefined ? undefined : registrationOf(def);
+    return reg?.kind === "durable" && reg.mode !== "external" ? reg.run : undefined;
   };
 
   const settleValue = async (
@@ -346,24 +361,14 @@ export function createBuiltinDurableDriver(
       const toolName = state?.toolName ?? work?.call.toolName;
       const input = state?.input ?? (work?.call.input as JsonValue | undefined) ?? null;
       const definition = await resolveDefinition(runtime, store, toolName, input);
+      const reg = definition === undefined ? undefined : registrationOf(definition);
       const interruptible =
-        current?.onSteer === "cancel" ||
-        (definition !== undefined &&
-          Reflect.get(definition, BUILTIN_DURABLE_ON_STEER) === "cancel");
+        current?.onSteer === "cancel" || (reg?.kind === "durable" && reg.onSteer === "cancel");
       await withdrawAsks(
         store,
         asksAbout(store, callId),
         interruptible ? SUPERSEDED_BY_MESSAGE : DURABLE_CALL_CANCELLED,
       );
-      if (!interruptible) {
-        return await settleContinuationCall(
-          runtime,
-          store,
-          callId,
-          toolName,
-          errorText(DURABLE_CALL_CANCELLED),
-        );
-      }
       const custom = state
         ? await batching?.formatCancel?.({
             body: bodyOf(toolName, definition),
@@ -374,15 +379,28 @@ export function createBuiltinDurableDriver(
             store,
           })
         : undefined;
-      await settleValue(
-        runtime,
-        store,
-        callId,
-        toolName,
-        definition,
-        custom?.output ?? { interrupted: true },
-        custom?.isError === true,
-      );
+      if (custom !== undefined) {
+        await settleValue(
+          runtime,
+          store,
+          callId,
+          toolName,
+          definition,
+          custom.output,
+          custom.isError === true,
+        );
+        return;
+      }
+      if (!interruptible) {
+        return await settleContinuationCall(
+          runtime,
+          store,
+          callId,
+          toolName,
+          errorText(DURABLE_CALL_CANCELLED),
+        );
+      }
+      await settleValue(runtime, store, callId, toolName, definition, { interrupted: true }, false);
     },
     inspect:
       batching?.inspect ??
@@ -403,13 +421,16 @@ export function createBuiltinDurableDriver(
       };
       const finishError = (error: unknown) => finish(errorText(toErrorMessage(error)));
 
-      const activeCatalog = await resolveCatalog(runtime, store);
+      const baseCatalog = await resolveCatalog(runtime, store);
+      const activeCatalog = state.excludedTools?.length
+        ? baseCatalog?.narrow(new Set(state.excludedTools))
+        : baseCatalog;
       const definition = await resolveDefinition(
         runtime,
         store,
         state.toolName,
         state.input,
-        activeCatalog,
+        baseCatalog,
       );
       const body = bodyOf(state.toolName, definition);
       if (body === undefined)
@@ -671,22 +692,23 @@ export function createBuiltinDurableDriver(
     },
     start(input) {
       const def = input.definition;
-      if (def === undefined || Reflect.get(def, BUILTIN_DURABLE_TOOL) !== true) return undefined;
-      const attachedBody = Reflect.get(def, BUILTIN_DURABLE_BODY);
+      const reg = def === undefined ? undefined : registrationOf(def);
+      if (reg?.kind !== "durable") return undefined;
+      const attachedBody = reg.mode === "external" ? undefined : reg.run;
       if (Object.hasOwn(bodies, input.toolName)) {
         if (attachedBody !== undefined && attachedBody !== bodies[input.toolName]) return undefined;
-      } else if (typeof attachedBody !== "function") {
+      } else if (attachedBody === undefined) {
         return undefined;
       }
       const mergedExcluded = [
         ...(input.excludedTools ?? []),
-        ...(def.workflowProgram?.exclude ?? []),
+        ...(def?.workflowProgram?.exclude ?? []),
       ];
       const excludedTools = mergedExcluded.length > 0 ? [...new Set(mergedExcluded)] : undefined;
       return {
         callId: input.callId,
         kind: BUILTIN_DURABLE_CONTINUATION_KIND,
-        onSteer: Reflect.get(def, BUILTIN_DURABLE_ON_STEER) === "cancel" ? "cancel" : "keep",
+        onSteer: reg.onSteer,
         state: {
           answers: {},
           completedSteps: {},
@@ -704,28 +726,6 @@ export function createBuiltinDurableDriver(
   return driver;
 }
 
-export function extractBuiltinDurableRegistrationsFromStack<TBody = CoreDurableToolBody<any>>(
-  stack: HarnessStack,
-): {
-  readonly bodies: Record<string, TBody>;
-  readonly definitions: Record<string, HarnessToolDefinition>;
-} {
-  const bodies: Record<string, TBody> = {};
-  const definitions: Record<string, HarnessToolDefinition> = {};
-  for (let i = stack.layers.length - 1; i >= 0; i -= 1) {
-    for (const [name, { definition }] of stack.layers[i]!.staticTools ?? []) {
-      const body = Reflect.get(definition, BUILTIN_DURABLE_BODY);
-      if (typeof body !== "function") continue;
-      if (Object.hasOwn(bodies, name) && bodies[name] !== body) {
-        throw new Error(`Duplicate durable tool "${name}" provided in harness stack.`);
-      }
-      bodies[name] = body as TBody;
-      definitions[name] = definition;
-    }
-  }
-  return { bodies, definitions };
-}
-
 export function withStackDurableContinuation(
   continuations: readonly ContinuationDriver[] | undefined,
   harness: HarnessStack,
@@ -734,7 +734,17 @@ export function withStackDurableContinuation(
   if (continuations?.some((driver) => driver.kind === BUILTIN_DURABLE_CONTINUATION_KIND) === true) {
     return continuations;
   }
-  const { bodies, definitions } = extractBuiltinDurableRegistrationsFromStack(harness);
+  const bodies: Record<string, CoreDurableToolBody<any>> = {};
+  const definitions: Record<string, HarnessToolDefinition> = {};
+  for (const { definition, name, registration } of registrations(harness)) {
+    if (registration.kind !== "durable" || registration.mode !== "lean") continue;
+    if (!Object.hasOwn(bodies, name)) {
+      bodies[name] = registration.run;
+      definitions[name] = definition;
+    } else if (bodies[name] !== registration.run) {
+      throw new Error(`Duplicate durable tool "${name}" provided in harness stack.`);
+    }
+  }
   if (Object.keys(bodies).length === 0) return continuations;
   return [...(continuations ?? []), createBuiltinDurableDriver(bodies, { definitions, now })];
 }
@@ -749,13 +759,20 @@ export function defineBuiltinDurableTool<Input = unknown>(config: {
   readonly toModelOutput?: ToolDefinition<Input, JsonValue>["toModelOutput"];
 }): ToolDefinition<Input, JsonValue> {
   const { onSteer, run, ...rest } = config;
-  const tool = { ...rest } as ToolDefinition<Input, JsonValue> & Record<symbol, unknown>;
-  tool[BUILTIN_DURABLE_TOOL] = true;
-  tool[TOOL_BRAND] = true;
-  if (onSteer !== undefined) tool[BUILTIN_DURABLE_ON_STEER] = onSteer;
-  if (run !== undefined) {
-    tool[BUILTIN_DURABLE_BODY] = run;
-    tool[STACK_CONTINUATION_BUILDER] = withStackDurableContinuation;
-  }
-  return tool;
+  const registration: DurableRegistration =
+    run === undefined
+      ? { kind: "durable", mode: "external", onSteer: onSteer ?? "keep" }
+      : {
+          build: withStackDurableContinuation,
+          kind: "durable",
+          mode: "lean",
+          onSteer: onSteer ?? "keep",
+          run,
+        };
+  const tool: object = {
+    ...rest,
+    [TOOL_BRAND]: true,
+    ...withRegistration(registration),
+  };
+  return tool as ToolDefinition<Input, JsonValue>;
 }

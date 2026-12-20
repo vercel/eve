@@ -94,7 +94,7 @@ async function applyEndingSignIns(
   transition: Transition,
   history?: readonly ModelMessage[],
 ): Promise<void> {
-  const authorization = coreHost().authorization;
+  const authorization = coreHost().auth?.authorization;
   if (authorization !== undefined) {
     await authorization.settleEndingSignIns(
       ctx,
@@ -107,7 +107,7 @@ async function applyEndingSignIns(
 }
 
 function stepSignInWaiter(ctx: StepRuntime["ctx"], sessionId: string) {
-  return coreHost().authorization?.stepSignInWaiter(ctx, sessionId);
+  return coreHost().auth?.authorization?.stepSignInWaiter(ctx, sessionId);
 }
 
 export type HumanInputIntake =
@@ -332,7 +332,7 @@ async function runApproved(
       const result = await runApprovedCalls({
         abortSignal: runtime.config.abortSignal,
         allowTaskPromotion:
-          parked.owner === undefined && runtime.config.backgroundTasks !== undefined,
+          parked.owner === undefined && runtime.hostPorts.host.backgroundTasks !== undefined,
         approvalMemory: approvalMemory(store.view()),
         approvals,
         beforeToolStart: async () => {
@@ -459,7 +459,7 @@ function dispatchCalls(
   store: SessionStore,
   input: BackgroundTaskDispatchInput,
 ): readonly RuntimeWorkflowTaskRequest[] {
-  const port = runtime.config.backgroundTasks;
+  const port = runtime.hostPorts.host.backgroundTasks;
   if (port === undefined) return [];
   const dispatched = port.dispatch(store.session(), input);
   store.setSession(dispatched.session);

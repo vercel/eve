@@ -1,5 +1,3 @@
-import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
-
 import { coreHost, resolvedCoreHost } from "#context/core-host.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -66,9 +64,15 @@ function extractErrorName(error: unknown): string | undefined {
 }
 
 function extractErrorMessage(error: unknown): string {
-  return isObject(error) && !(error instanceof Error) && typeof error.message === "string"
-    ? error.message
-    : getErrorMessage(error);
+  if (error == null) return "unknown error";
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.toString();
+  if (isObject(error) && typeof error.message === "string") return error.message;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
 }
 
 export function formatErrorHint(event: {
