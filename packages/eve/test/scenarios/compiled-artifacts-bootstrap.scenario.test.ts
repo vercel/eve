@@ -26,9 +26,9 @@ describe("writeCompiledArtifactsFiles", () => {
     delete (globalThis as Record<string, unknown>).__eveToolLoaded;
     delete (globalThis as Record<string, unknown>).__eveInstrumentationLoaded;
     delete (globalThis as Record<string, unknown>).__eveProviderSetups;
-    delete (globalThis as Record<symbol, unknown>)[
-      Symbol.for("eve.harness-instrumentation-providers")
-    ];
+    (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__?.delete(
+      "eve.harness-instrumentation-providers",
+    );
   });
 
   it("writes instrumentation into a dedicated Nitro plugin instead of inlining it", async () => {

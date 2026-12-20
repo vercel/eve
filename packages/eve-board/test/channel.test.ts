@@ -647,7 +647,9 @@ interface EventCompiledChannel {
 }
 
 function inEveContext<T>(run: () => Promise<T>): Promise<T> {
-  const storage = (globalThis as Record<symbol, any>)[Symbol.for("eve.context-storage")];
+  const storage = (globalThis as { __eve_globals__?: Map<string, any> }).__eve_globals__?.get(
+    "eve.context-storage",
+  );
   const context = {
     get: () => undefined,
     require: () => ({
