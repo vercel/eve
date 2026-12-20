@@ -1,26 +1,15 @@
-import type { SessionAuth } from "#context/session-context.js";
 import { turnCapabilities } from "#context/session-schedule.js";
-import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import type { RunHost } from "#execution/run-host.js";
+import type { WorkflowToolRunAskDecision } from "#execution/tools/workflow/messages.js";
 import type {
-  WorkflowToolRunAskDecision,
-  WorkflowToolRunRef,
-} from "#execution/tools/workflow/messages.js";
-import type { WorkflowToolRunInbox } from "#hosts/workflow/tools/owner.js";
+  WorkflowToolRunAsksPort,
+  WorkflowToolRunContext,
+} from "#execution/tools/workflow/run-context.js";
 import type { ToolContext, ToolQuestion, ToolAskOptions, ToolAnswer } from "#tools/definition.js";
 import { workflowToolContextErrorMessage } from "#shared/workflow-tool-context.js";
 
-const WORKFLOW_TOOL_RUN_CONTEXT = Symbol.for("eve.workflow-tool-run.context");
+export type { WorkflowToolRunContext };
 
-export interface WorkflowToolRunContext {
-  readonly agentContext: AgentSessionContext;
-  readonly asks: WorkflowToolRunAsks;
-  readonly auth: SessionAuth;
-  readonly control: string;
-  readonly from: WorkflowToolRunRef;
-  readonly host: RunHost;
-  readonly owner: WorkflowToolRunInbox;
-}
+const WORKFLOW_TOOL_RUN_CONTEXT = Symbol.for("eve.workflow-tool-run.context");
 
 type WorkflowToolRunContextCarrier = {
   readonly [WORKFLOW_TOOL_RUN_CONTEXT]?: WorkflowToolRunContext;
@@ -61,7 +50,7 @@ interface PendingAsk {
   withdraw: (() => Promise<void>) | undefined;
 }
 
-export class WorkflowToolRunAsks {
+export class WorkflowToolRunAsks implements WorkflowToolRunAsksPort {
   private opened = 0;
   private readonly pending = new Map<string, PendingAsk>();
   private readonly withdrawing = new Set<Promise<void>>();

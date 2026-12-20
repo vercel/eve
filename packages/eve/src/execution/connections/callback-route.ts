@@ -1,7 +1,7 @@
 import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
-import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
+import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
 
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import { buildAuthorizationCallbackPage } from "#connections/runtime/authorization-callback-page.js";
@@ -36,7 +36,9 @@ export async function handleConnectionCallbackRequest(
     payloads: [{ authorizationCallback: { attemptId, callback, connectionName: name } }],
   };
   try {
-    if (!(await deliverToHostedHook(token, payload))) await resumeRunnableHook(token, payload);
+    if (!(await deliverToHostedHook(token, payload))) {
+      await workflowCallbacks.resumeRunnableHook(token, payload);
+    }
   } catch {
     return callbackNotPending();
   }
