@@ -1118,14 +1118,16 @@ describe("runtime strategy conformance battery", () => {
     let restoreAsyncContext!: () => void;
 
     beforeAll(async () => {
-      const ctxSymbol = Symbol.for("eve.context-storage");
+      const { eveGlobalRegistry } = await import("#shared/eve-global.js");
+      const registry = eveGlobalRegistry();
+      const ctxKey = "eve.context-storage";
       const globalRecord = globalThis as Record<PropertyKey, unknown>;
-      const prevContextStorage = globalRecord[ctxSymbol];
+      const prevContextStorage = registry.get(ctxKey);
       const prevAls = Object.getOwnPropertyDescriptor(globalThis, "AsyncLocalStorage");
       const prevAsyncContext = Object.getOwnPropertyDescriptor(globalThis, "AsyncContext");
       const origGetBuiltinModule = process.getBuiltinModule;
 
-      delete globalRecord[ctxSymbol];
+      registry.delete(ctxKey);
       delete globalRecord.AsyncLocalStorage;
       delete globalRecord.AsyncContext;
       process.getBuiltinModule = ((id: string) =>
@@ -1140,8 +1142,8 @@ describe("runtime strategy conformance battery", () => {
         else Object.defineProperty(globalThis, "AsyncLocalStorage", prevAls);
         if (prevAsyncContext === undefined) delete globalRecord.AsyncContext;
         else Object.defineProperty(globalThis, "AsyncContext", prevAsyncContext);
-        if (prevContextStorage === undefined) delete globalRecord[ctxSymbol];
-        else globalRecord[ctxSymbol] = prevContextStorage;
+        if (prevContextStorage === undefined) registry.delete(ctxKey);
+        else registry.set(ctxKey, prevContextStorage);
         vi.resetModules();
       };
 

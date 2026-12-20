@@ -21,17 +21,18 @@ export function nodeCwd(): string | undefined {
 
 export function nodeBuiltin<const Id extends keyof OptionalNodeBuiltins>(
   id: Id,
-): OptionalNodeBuiltins[Id] | undefined {
+): OptionalNodeBuiltins[Id] | undefined;
+export function nodeBuiltin(id: keyof OptionalNodeBuiltins): unknown {
   if (typeof process === "undefined") {
     return undefined;
   }
   switch (id) {
     case "node:async_hooks":
-      return process.getBuiltinModule?.("node:async_hooks") as OptionalNodeBuiltins[Id] | undefined;
+      return process.getBuiltinModule?.("node:async_hooks");
     case "node:crypto":
-      return process.getBuiltinModule?.("node:crypto") as OptionalNodeBuiltins[Id] | undefined;
+      return process.getBuiltinModule?.("node:crypto");
     case "node:module":
-      return process.getBuiltinModule?.("node:module") as OptionalNodeBuiltins[Id] | undefined;
+      return process.getBuiltinModule?.("node:module");
     default:
       return undefined;
   }

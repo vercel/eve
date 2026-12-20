@@ -4,7 +4,7 @@ import type { JsonObject } from "#shared/json.js";
 
 export type { WorkflowProgramOptions } from "#execution/dynamic-workflow/schema.js";
 
-const WORKFLOW_PROGRAM_OPTIONS_SYMBOL = Symbol.for("eve.workflow-program-options");
+export const WORKFLOW_PROGRAM_OPTIONS_SYMBOL = Symbol.for("eve.workflow-program-options");
 
 type WorkflowProgramOptionsCarrier = {
   readonly [WORKFLOW_PROGRAM_OPTIONS_SYMBOL]?: WorkflowProgramOptions;
@@ -18,6 +18,12 @@ export function attachWorkflowProgramOptions<TDefinition extends object>(
   Object.defineProperty(definition, WORKFLOW_PROGRAM_OPTIONS_SYMBOL, {
     configurable: false,
     enumerable: true,
+    value: options,
+    writable: false,
+  });
+  Object.defineProperty(definition, "workflowProgram", {
+    configurable: false,
+    enumerable: false,
     value: options,
     writable: false,
   });

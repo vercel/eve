@@ -1619,16 +1619,20 @@ describe("fromPublicTools and mergeProvidedTools", () => {
           label: "dynamic-bottom",
           resolveModel: () =>
             isInReadOnlyState() ? undefined : { reference: { id: "openai/gpt-5.4-mini" } },
-          resolveSystem: () => [
-            {
-              label: "dynamic-bottom",
-              order: 100,
-              text: isInReadOnlyState() ? "read-only" : "writable",
-            },
-          ],
+          resolveSystem: () => {
+            const text = isInReadOnlyState() ? "read-only" : "writable";
+            return [
+              {
+                key: "dynamic-bottom",
+                order: 100,
+                part: "own" as const,
+                text,
+              },
+            ];
+          },
           resolveTools: () =>
             isInReadOnlyState()
-              ? { connections: [], entries: new Map() }
+              ? { connections: [], entries: new Map(), skills: new Map() }
               : {
                   connections: [],
                   entries: new Map([
@@ -1645,6 +1649,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
                       },
                     ],
                   ]),
+                  skills: new Map(),
                 },
         },
       ],
@@ -1670,14 +1675,17 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       );
       await runRequestStage(
         stack,
-        () => ({
-          history: [],
-          model: "openai/gpt-5.4-mini",
-          session: {} as never,
-          step: 0,
-          tools: [],
-          turn: {} as never,
-        }),
+        () =>
+          ({
+            attempt: 1,
+            history: [],
+            input: "",
+            instructions: [],
+            model: { id: "openai/gpt-5.4-mini" },
+            purpose: "turn",
+            step: 0,
+            tools: {},
+          }) as never,
         async () => ({
           instructions: [],
           messages: isInReadOnlyState() ? [] : [{ content: "ok", role: "user" }],

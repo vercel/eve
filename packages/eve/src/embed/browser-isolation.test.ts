@@ -5,7 +5,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { z } from "zod";
 
-const STORAGE_GLOBAL_KEY = Symbol.for("eve.context-storage");
+import { eveGlobalRegistry } from "#shared/eve-global.js";
+
+const STORAGE_GLOBAL_KEY = "eve.context-storage";
 
 const USAGE = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
@@ -49,12 +51,13 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
 
   beforeAll(async () => {
     const globalRecord = globalThis as Record<PropertyKey, unknown>;
-    const prevStorage = globalRecord[STORAGE_GLOBAL_KEY];
+    const registry = eveGlobalRegistry();
+    const prevStorage = registry.get(STORAGE_GLOBAL_KEY);
     const prevAls = Object.getOwnPropertyDescriptor(globalThis, "AsyncLocalStorage");
     const prevAsyncContext = Object.getOwnPropertyDescriptor(globalThis, "AsyncContext");
     const originalGetBuiltinModule = process.getBuiltinModule;
 
-    delete globalRecord[STORAGE_GLOBAL_KEY];
+    registry.delete(STORAGE_GLOBAL_KEY);
     delete globalRecord.AsyncLocalStorage;
     delete globalRecord.AsyncContext;
     process.getBuiltinModule = ((id: string) =>
@@ -69,8 +72,8 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
       else Object.defineProperty(globalThis, "AsyncLocalStorage", prevAls);
       if (prevAsyncContext === undefined) delete globalRecord.AsyncContext;
       else Object.defineProperty(globalThis, "AsyncContext", prevAsyncContext);
-      if (prevStorage === undefined) delete globalRecord[STORAGE_GLOBAL_KEY];
-      else globalRecord[STORAGE_GLOBAL_KEY] = prevStorage;
+      if (prevStorage === undefined) registry.delete(STORAGE_GLOBAL_KEY);
+      else registry.set(STORAGE_GLOBAL_KEY, prevStorage);
       vi.resetModules();
     };
 
