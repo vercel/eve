@@ -2,7 +2,7 @@ import type { ApprovalPolicy } from "#approval/definition.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
-import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
+import { approvalsLayer } from "#embed/core-agent.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import {
@@ -33,8 +33,6 @@ import {
   DynamicModelSelectionError,
   EMPTY_STACK,
   givenModel,
-  section,
-  SECTION_ORDER,
   type HarnessLayer,
   type HarnessStack,
   type InternalLayerRun,
@@ -67,21 +65,7 @@ export async function resolveEveDynamicModel(
   return { choice: live ?? { reference: selection.reference }, live };
 }
 
-export const approvalsLayer: HarnessLayer = {
-  id: "eve.approvals",
-  label: "pending approval notes",
-  resolveSystem: async (run, below) => {
-    const existing = await below();
-    const view = run.where.call === undefined ? undefined : run.where.step?.view?.();
-    const note = view === undefined ? undefined : pendingApprovalsNote(view);
-    return note === undefined
-      ? existing
-      : [
-          ...existing,
-          section("eve.approvals", note, { order: SECTION_ORDER.approvals, part: "own" }),
-        ];
-  },
-};
+export { approvalsLayer };
 
 const PARENT_MODEL_SLOT = {
   id: "eve.model.parent",

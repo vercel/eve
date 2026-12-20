@@ -2,6 +2,7 @@ import type { ModelMessage } from "ai";
 
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { contextStorage } from "#context/container.js";
+import { coreHost } from "#context/core-host.js";
 import type { ContextReader } from "#context/key.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
@@ -324,15 +325,22 @@ export function coreToolDefinition(
                 });
                 store.setVirtualContext(PendingDataPublicationsKey, pending);
               };
-        const result = execute(toolInput, {
-          ...base,
-          channel: { kind: "unknown", metadata: {} },
-          emitData,
-          getToken: async () => deny("OAuth token")(),
-          messages: options.messages,
-          requireAuth: deny("OAuth authorization"),
-          to: deny("channel messaging"),
-        } as ToolContext);
+        const toolAuth = coreHost().authorization?.createToolAuth?.({
+          ...(options.approval !== undefined && { responder: options.approval.responder }),
+          scope: name,
+        });
+        const invoke = () =>
+          execute(toolInput, {
+            ...base,
+            ...(toolAuth?.approval !== undefined && { approval: toolAuth.approval }),
+            channel: { kind: "unknown", metadata: {} },
+            emitData,
+            getToken: toolAuth?.getToken ?? (async () => deny("OAuth token")()),
+            messages: options.messages,
+            requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
+            to: deny("channel messaging"),
+          } as ToolContext);
+        const result = toolAuth?.run !== undefined ? toolAuth.run(invoke) : invoke();
         if (
           result !== null &&
           typeof result === "object" &&

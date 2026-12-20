@@ -3,7 +3,7 @@ import type { ApprovalPolicy } from "#approval/definition.js";
 import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#approval/steered-marker.js";
 import { builtinsLayerFor } from "#compiler/stack/builtins.js";
 import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
-import { approvalsLayer, parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
+import { parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
 import { staticToolsLayerFor } from "#compiler/stack/tools.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
@@ -155,7 +155,6 @@ async function lowerCompiledNode(
         ]
       : []),
     contents.layers?.builtins ?? builtinsLayerFor(),
-    approvalsLayer,
     ...(contents.layers?.workspace !== undefined ? [contents.layers.workspace] : []),
     ...(contents.layers?.skills !== undefined ? [contents.layers.skills] : []),
     ...[...contents.skills].reverse(),

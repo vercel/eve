@@ -1,3 +1,4 @@
+import type { FactOf } from "#protocol/session-events/facts.js";
 import type { ModelMessage } from "ai";
 
 import type { AuthorizationChallenge } from "#harness/authorization.js";
@@ -503,12 +504,19 @@ export function askInteractions(view: SessionView, asks: readonly InteractionOpe
   return unchanged(view, asks.map(interactionOpened));
 }
 
-export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]) {
+export function acceptAnswers(
+  view: SessionView,
+  answers: readonly ResponseRow[],
+  outcomeOf?: (answer: ResponseRow) => "accepted" | "declined",
+) {
   return unchanged(
     view,
-    answers.flatMap(({ interactionId, responseId, value }) => [
-      responseSettled(responseId, "applied"),
-      interactionSettled(interactionId, "accepted", { cause: { responseId }, response: value }),
+    answers.flatMap((answer) => [
+      responseSettled(answer.responseId, "applied"),
+      interactionSettled(answer.interactionId, outcomeOf?.(answer) ?? "accepted", {
+        cause: { responseId: answer.responseId },
+        response: answer.value,
+      }),
     ]),
   );
 }
@@ -521,6 +529,26 @@ export function refuseAnswers(view: SessionView, answers: readonly ResponseRow[]
       fact("delivery.settled", { deliveryId, outcome: "refused", reason }),
     ),
   ]);
+}
+
+export function settleMirroredInteractions(
+  view: SessionView,
+  settlements: readonly {
+    readonly interactionId: string;
+    readonly outcome: FactOf<"interaction.settled">["data"]["outcome"];
+    readonly reason?: string;
+  }[],
+) {
+  return unchanged(
+    view,
+    settlements.map((s) =>
+      fact("interaction.settled", {
+        interactionId: s.interactionId,
+        outcome: s.outcome,
+        ...(s.reason !== undefined && { reason: s.reason }),
+      }),
+    ),
+  );
 }
 
 export function withdrawInteractions(

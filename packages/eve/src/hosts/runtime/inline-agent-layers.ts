@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 
 import type { LanguageModel } from "ai";
 
-import { strictestApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
+import { combineApproval } from "#approval/agent.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.js";
 import { ContextKey } from "#context/key.js";
@@ -62,7 +62,6 @@ import {
   runEffects,
 } from "#definitions/cached-slot.js";
 import { catalogLayerFor } from "#compiler/stack/catalog.js";
-import { approvalsLayer } from "#compiler/stack/compiled-stack.js";
 import { connectionLayer, connectionsLayer } from "#compiler/stack/connections.js";
 import {
   DynamicModelSelectionError,
@@ -81,20 +80,14 @@ import {
   type CoreAgentInput,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
-import { matchAuthorizationCallbacks } from "#execution/authorization-callback-match.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
-import { PendingAuthorizationResultKey } from "#harness/authorization.js";
-import { readHitlState } from "#harness/hitl/index.js";
-import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
-import { signInInteractionId } from "#harness/interaction-facts.js";
 import { eventsOf } from "#harness/publication.js";
-import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { currentProjection } from "#harness/session-machine/current.js";
-import { matchSignIns } from "#harness/session-machine/host-transitions.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
+import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#runtime/auth-ports.js";
 import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
 import { isDefinedModel } from "#models/definition.js";
 import type { RuntimeModelReference } from "#shared/agent-definition.js";
@@ -318,44 +311,14 @@ export function createRuntimeStepLifecycle(
       stepInput?.authorizationCallbacks !== undefined &&
       stepInput.authorizationCallbacks.length > 0
     ) {
-      const { signIns } = readHitlState(hydratedSession.state);
-      if (signIns.length > 0) {
-        const { matches } = matchAuthorizationCallbacks(
-          signIns,
-          stepInput.authorizationCallbacks.map((cb) => ({ authorizationCallback: cb })),
-        );
-        if (matches.length > 0) {
-          ctx.set(
-            PendingAuthorizationResultKey,
-            matches.map((match) => match.result),
-          );
-          const transition = matchSignIns(
-            sessionView(currentProjection(ctx), hydratedSession.state),
-            { attemptIds: matches.map((match) => match.result.attemptId) },
-          );
-          hydratedSession = saveTransition(hydratedSession, transition);
-          signInCompletions = {
-            challenges: matches.map((match) => match.challenge),
-            declined: new Set(
-              matches.flatMap(({ result }) =>
-                result.callback.params.error === SIGN_IN_DECLINED ? [result.attemptId] : [],
-              ),
-            ),
-          };
-        }
-      }
-      const hasOtherContent =
-        stepInput.message !== undefined ||
-        (stepInput.answers !== undefined && stepInput.answers.length > 0) ||
-        (stepInput.runtimeActionResults !== undefined &&
-          stepInput.runtimeActionResults.length > 0) ||
-        stepInput.delegatedUsage !== undefined;
-      if (!hasOtherContent) {
-        stepInput = undefined;
-      } else {
-        const { authorizationCallbacks: _consumed, ...rest } = stepInput;
-        stepInput = rest;
-      }
+      const consumed = consumeAuthorizationCallbacks({
+        ctx,
+        input: stepInput,
+        session: hydratedSession,
+      });
+      hydratedSession = consumed.session;
+      signInCompletions = consumed.signInCompletions;
+      stepInput = consumed.stepInput;
     }
 
     const sessionCreated = sessionProvider.create(ctx, hydratedSession);
@@ -473,24 +436,12 @@ export function createRuntimeStepLifecycle(
       ctx.set(PersistedSandboxStateKey, captured);
     };
 
-    const dropClosedSignInResults = (): void => {
-      const results = ctx.get(PendingAuthorizationResultKey);
-      if (results === undefined) return;
-      const { interactions } = currentProjection(ctx).view;
-      const open = results.filter(
-        (result) => interactions[signInInteractionId(result)]?.status === "open",
-      );
-      if (open.length === results.length) return;
-      ctx.delete(PendingAuthorizationResultKey);
-      if (open.length > 0) ctx.set(PendingAuthorizationResultKey, open);
-    };
-
     return {
       async checkpoint() {
         await syncSandboxState();
       },
       async commit(nextSession) {
-        dropClosedSignInResults();
+        dropClosedSignInResults(ctx);
         let committed = nextSession;
         if (sandboxCreated !== undefined && sandboxProvider.commit !== undefined) {
           committed = await sandboxProvider.commit(sandboxCreated.value, committed);
@@ -1246,36 +1197,6 @@ function buildInlineConnections(
   };
 }
 
-function combineServerApproval(
-  inherited: ApprovalPolicy | undefined,
-  own: ApprovalPolicy | undefined,
-): ApprovalPolicy | undefined {
-  if (inherited === undefined) return own;
-  if (own === undefined) return inherited;
-  return strictestApproval([inherited, own]);
-}
-
-function inlineAgentApprovalLayer(approval: ApprovalPolicy): HarnessLayer {
-  return {
-    id: "inline-agent-approval",
-    label: "inline-agent-approval",
-    resolveTools: async (_run, below) => {
-      const lower = await below();
-      const raw = new Map(
-        Array.from(lower.entries, ([toolName, entry]) => [toolName, entry.definition] as const),
-      );
-      const wrapped = withAgentApprovalOnEntries(raw, approval);
-      const entries = new Map(
-        Array.from(lower.entries, ([toolName, entry]) => [
-          toolName,
-          { ...entry, definition: wrapped.get(toolName) ?? entry.definition },
-        ]),
-      );
-      return { ...lower, agentApproval: approval, entries };
-    },
-  };
-}
-
 type InheritedServerSessionUsage = NonNullable<CoreAgentInput["limits"]>["sessionUsage"];
 
 function toServerSubagentInput(
@@ -1323,7 +1244,7 @@ export function toServerCoreAgentInput(
     );
   }
   const def = agent as AgentDefinition;
-  const effectiveApproval = combineServerApproval(inheritedApproval, def.approval);
+  const effectiveApproval = combineApproval(inheritedApproval, def.approval);
   const effectiveSessionUsage =
     def.limits?.sessionUsage !== undefined ? def.limits.sessionUsage : inheritedSessionUsage;
   const resolvedNodeId = nodeId ?? `inline:${name}`;
@@ -1378,11 +1299,7 @@ export function toServerCoreAgentInput(
     ? catalogLayerFor({ trackDynamicTools: memoryLayers.length > 0 })
     : undefined;
 
-  const preLayers =
-    effectiveApproval === undefined ? [] : [inlineAgentApprovalLayer(effectiveApproval)];
-
   const postLayers: HarnessLayer[] = [
-    approvalsLayer,
     ...(workspaceLayer === undefined ? [] : [workspaceLayer]),
     ...skillLayers,
     ...(connectionInfo.hasConnections ? [connectionsLayer] : []),
@@ -1462,6 +1379,7 @@ export function toServerCoreAgentInput(
 
   return bindCoreAgentStepLifecycle(
     {
+      ...(effectiveApproval !== undefined && { approval: effectiveApproval }),
       ...(catalogLayer !== undefined && { catalogLayer }),
       ...(def.compaction?.threshold !== undefined && {
         compaction: { threshold: def.compaction.threshold },
@@ -1486,7 +1404,6 @@ export function toServerCoreAgentInput(
       name,
       nodeId: resolvedNodeId,
       ...(postLayers.length > 0 && { postLayers }),
-      ...(preLayers.length > 0 && { preLayers }),
       ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
       resolveModel: async (reference) => {
         if (reference.liveModelId !== undefined || reference.credentialed === true) {

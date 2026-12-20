@@ -168,8 +168,7 @@ describe("toCompiledCoreAgentInput", () => {
     );
     const lowered = await toCompiledCoreAgentInput(graph);
     const layerIds = (lowered.postLayers ?? []).map((layer) => layer.id);
-    expect(layerIds.indexOf("eve.builtins")).toBeGreaterThanOrEqual(0);
-    expect(layerIds.indexOf("eve.builtins")).toBeLessThan(layerIds.indexOf("eve.approvals"));
+    expect(layerIds[0]).toBe("eve.builtins");
 
     let seenTools: string[] = [];
     const scripted = createScriptedModel((options) => {

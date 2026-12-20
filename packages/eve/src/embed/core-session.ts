@@ -1,4 +1,4 @@
-import type { SessionCapabilities } from "#shared/session-types.js";
+import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
@@ -16,11 +16,27 @@ import {
 import { loadHistoryChunks } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { SessionPublication } from "#harness/types.js";
+import type {
+  AuthorizationCallbackInput,
+  HarnessStepInput,
+  SessionPublication,
+} from "#harness/types.js";
+import type { TurnPrincipalPolicy } from "#kernel/principal.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import { attachClientContext } from "#shared/client-context.js";
 
 export type CoreSessionStreamOptions = StoredEventStreamOptions;
+
+export interface CoreSessionDeliverOptions {
+  readonly abortSignal?: AbortSignal;
+  readonly auth?: SessionAuthContext | null;
+  readonly clientContext?: readonly string[];
+  readonly initiator?: SessionAuthContext | null;
+  readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly steeredBy?: readonly SessionAuthContext[];
+  readonly turnPolicy?: "steer" | "queue";
+}
 
 export interface CoreSessionReader {
   readonly id: string;
@@ -48,13 +64,14 @@ export interface CoreSessionHandle {
   readonly sessionId: string;
   readonly runtime: FencedActorRuntime;
   readonly storage: SessionStorage;
-  send(
-    message: string,
-    options?: { readonly abortSignal?: AbortSignal },
-  ): Promise<ActorDeliverResult>;
+  send(message: string, options?: CoreSessionDeliverOptions): Promise<ActorDeliverResult>;
   answer(
     interactionId: string,
     answer: { readonly optionId?: string; readonly text?: string },
+    options?: CoreSessionDeliverOptions,
+  ): Promise<ActorDeliverResult>;
+  completeAuthorization(
+    callbacks: readonly AuthorizationCallbackInput[],
     options?: { readonly abortSignal?: AbortSignal },
   ): Promise<ActorDeliverResult>;
   wake(options?: { readonly abortSignal?: AbortSignal }): Promise<ActorDeliverResult | undefined>;
@@ -121,6 +138,15 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
     };
   };
 
+  const withDeliverFields = (
+    base: HarnessStepInput,
+    options: CoreSessionDeliverOptions | undefined,
+  ): HarnessStepInput => {
+    if (options === undefined) return base;
+    const { abortSignal: _abortSignal, clientContext, ...fields } = options;
+    return attachClientContext({ ...base, ...fields }, clientContext);
+  };
+
   return {
     agent: readerOf,
     async answer(interactionId, answer, deliverOptions) {
@@ -132,21 +158,26 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
       const targetInteractionId = owner?.targetInteractionId ?? interactionId;
       return await (owner?.runtime ?? runtime).deliver(
         owner?.sessionId ?? sessionId,
-        {
-          answers: [
-            {
-              deliveryId,
-              interactionId: targetInteractionId,
-              ...(answer.optionId !== undefined && { optionId: answer.optionId }),
-              responseId,
-              ...(answer.text !== undefined && { text: answer.text }),
-            },
-          ],
-          deliveries: [{ deliveryId, parts: [] }],
-        },
+        withDeliverFields(
+          {
+            answers: [
+              {
+                deliveryId,
+                interactionId: targetInteractionId,
+                ...(answer.optionId !== undefined && { optionId: answer.optionId }),
+                responseId,
+                ...(answer.text !== undefined && { text: answer.text }),
+              },
+            ],
+            deliveries: [{ deliveryId, parts: [] }],
+          },
+          deliverOptions,
+        ),
         deliverOptions,
       );
     },
+    completeAuthorization: (authorizationCallbacks, deliverOptions) =>
+      runtime.deliver(sessionId, { authorizationCallbacks }, deliverOptions),
     async cancel() {
       const result = await runtime.cancel(sessionId);
       if (await runtime.stopTasks(sessionId)) return result;
@@ -178,7 +209,8 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
     pending: async () => (await runtime.pending(sessionId)).map((entry) => entry.row),
     runtime,
     scanDueAlarms: (at) => runtime.scanDueAlarms(at),
-    send: (message, deliverOptions) => runtime.deliver(sessionId, { message }, deliverOptions),
+    send: (message, deliverOptions) =>
+      runtime.deliver(sessionId, withDeliverFields({ message }, deliverOptions), deliverOptions),
     sessionId,
     storage,
     stream: (streamOptions) => streamStoredEvents(lines, sessionId, streamOptions),

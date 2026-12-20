@@ -12,29 +12,55 @@ import {
   isSteeredResponseContext,
   markSteeredApprovalPolicy,
 } from "#approval/steered-marker.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 
 function rank(status: ApprovalStatus): number {
   const normalized = normalizeApprovalStatus(status);
   const type = typeof normalized === "object" ? normalized.type : normalized;
-  if (type === "denied") return 3;
-  if (type === "user-approval") return 2;
-  if (type === "approved") return 1;
-  return 0;
+  return type === "denied" ? 3 : type === "user-approval" ? 2 : type === "approved" ? 1 : 0;
+}
+
+const composedPolicies = /*#__PURE__*/ new WeakMap<ApprovalPolicy, readonly ApprovalPolicy[]>();
+
+function flattenApprovalPolicies(policies: readonly ApprovalPolicy[]): readonly ApprovalPolicy[] {
+  const unique: ApprovalPolicy[] = [];
+  const seen = new Set<ApprovalPolicy>();
+  for (const policy of policies) {
+    for (const leaf of composedPolicies.get(policy) ?? [policy]) {
+      if (!seen.has(leaf)) {
+        seen.add(leaf);
+        unique.push(leaf);
+      }
+    }
+  }
+  return unique;
+}
+
+export function combineApproval(
+  inherited: ApprovalPolicy | undefined,
+  own: ApprovalPolicy | undefined,
+): ApprovalPolicy | undefined {
+  if (inherited === undefined) return own;
+  if (own === undefined || own === inherited) return inherited;
+  return strictestApproval([inherited, own]);
 }
 
 export function strictestApproval(policies: readonly ApprovalPolicy[]): ApprovalPolicy {
+  const flat = flattenApprovalPolicies(policies);
+  if (flat.length === 1) return flat[0]!;
   const combined: ApprovalPolicy = async (ctx) => {
     let strictest: ApprovalStatus = undefined;
-    for (const policy of policies) {
+    for (const policy of flat) {
       const status = await policy(ctx);
       if (rank(status) >= rank(strictest)) strictest = status;
       if (rank(strictest) === 3) break;
     }
     return strictest;
   };
-  return policies.some(isSteeredApprovalPolicy) ? markSteeredApprovalPolicy(combined) : combined;
+  const result = flat.some(isSteeredApprovalPolicy)
+    ? markSteeredApprovalPolicy(combined)
+    : combined;
+  composedPolicies.set(result, flat);
+  return result;
 }
 
 function withSteeredResponseGuard<TInput>(
@@ -84,14 +110,4 @@ export function withAgentApprovalOnEntries<
         : { ...entry, approval: withAgentApproval(agent, entry.approval) },
     ]),
   );
-}
-
-export function resolveAgentApproval(
-  bundle: Pick<CompiledBundle, "graph" | "nodeId" | "resolvedAgent">,
-): ApprovalPolicy | undefined {
-  const root = bundle.graph.nodesByNodeId.get(ROOT_RUNTIME_AGENT_NODE_ID)?.agent.config?.approval;
-  if (bundle.nodeId === undefined || bundle.nodeId === ROOT_RUNTIME_AGENT_NODE_ID) return root;
-  const own = bundle.resolvedAgent.config?.approval;
-  if (own === undefined) return root;
-  return root === undefined ? own : strictestApproval([root, own]);
 }
