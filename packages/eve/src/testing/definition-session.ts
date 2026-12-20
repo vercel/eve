@@ -22,6 +22,7 @@ import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {
   DynamicModelSelectionError,
   evaluateStepValues,
+  runCallStage,
   runRequestStage,
   stackOf,
   stepCatalogFromTable,
@@ -312,6 +313,21 @@ export async function announcedNext(
       }),
       async () => baseRequest,
     );
+    await runCallStage(
+      activeHarness,
+      {
+        ...harnessContext(ctx, { history: base.record, instructions: [], tools }),
+        compact: async () => false,
+        hasEmittedOutput: false,
+        model: { id: "test-model" },
+        purpose: "turn",
+        request: shaped,
+        rewriteHistory: async () => false,
+        sessionId: ctx.get(SessionIdKey) ?? "test-session",
+        turnId: "turn-1",
+      },
+      async () => undefined,
+    );
     const requestAnnouncements: Record<string, Announcement> = {};
     for (const entry of pending) {
       const resolved = typeof entry === "function" ? entry(shaped) : entry;
@@ -378,6 +394,9 @@ export async function dynamicTools(
     return await draft.tools();
   });
   return [...tools.entries.values()]
-    .filter(({ source }) => source !== undefined)
+    .filter(
+      ({ source }) =>
+        source !== undefined && (source.startsWith("tool:") || source.startsWith("subagent:")),
+    )
     .map(({ definition }) => definition);
 }

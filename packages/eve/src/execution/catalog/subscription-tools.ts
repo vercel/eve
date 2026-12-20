@@ -44,6 +44,27 @@ export function subscriptionSources(
   };
 }
 
+export const SUBSCRIBE_INPUT_SCHEMA = defineJsonSchema<SubscribeInput>({
+  type: "object",
+  additionalProperties: false,
+  required: ["source", "event", "input", "ttlMs"],
+  properties: {
+    source: {
+      type: "string",
+      description: `The channel or connection that emits the event, as ${SEARCH_TOOL_NAME} returns it.`,
+    },
+    event: {
+      type: "string",
+      description: `The event's exact name, as ${SEARCH_TOOL_NAME} returns it.`,
+    },
+    input: {
+      type: "object",
+      description: `The event's input, matching the signature ${SEARCH_TOOL_NAME} returns.`,
+    },
+    ttlMs: ttlSchema(),
+  },
+});
+
 export function subscriptionTools(
   callable: Pick<Callable, "agentApproval" | "channels" | "connections" | "registry" | "subagent">,
 ): ReadonlyMap<string, ToolEntry> {
@@ -71,26 +92,7 @@ export function subscriptionTools(
     agentApprovalIncluded: true,
     frameworkTool: true,
     rootOnly: true,
-    inputSchema: defineJsonSchema<SubscribeInput>({
-      type: "object",
-      additionalProperties: false,
-      required: ["source", "event", "input", "ttlMs"],
-      properties: {
-        source: {
-          type: "string",
-          description: `The channel or connection that emits the event, as ${SEARCH_TOOL_NAME} returns it.`,
-        },
-        event: {
-          type: "string",
-          description: `The event's exact name, as ${SEARCH_TOOL_NAME} returns it.`,
-        },
-        input: {
-          type: "object",
-          description: `The event's input, matching the signature ${SEARCH_TOOL_NAME} returns.`,
-        },
-        ttlMs: ttlSchema(),
-      },
-    }),
+    inputSchema: SUBSCRIBE_INPUT_SCHEMA,
     label: { start: () => "Subscribe" },
     execute: (input: SubscribeInput, options) => {
       if (channelNames.has(input.source))
@@ -112,13 +114,13 @@ export function subscriptionTools(
   );
 }
 
-function defaultSubscribePrompt(input: Record<string, unknown>): string {
+export function defaultSubscribePrompt(input: Record<string, unknown>): string {
   const ttl =
     typeof input.ttlMs === "number" ? `for ${formatDuration(input.ttlMs)}` : "until stopped";
   return `Subscribe to ${JSON.stringify(input.event)} events from ${JSON.stringify(input.source)} ${ttl}, with input ${JSON.stringify(input.input)}?`;
 }
 
-function connectionGate(
+export function connectionGate(
   callable: Pick<Callable, "agentApproval" | "connections" | "registry">,
 ): ConnectionSubscriptionGate {
   const { agentApproval } = callable;
@@ -176,7 +178,7 @@ function connectionGate(
   };
 }
 
-function subscribeDescription(): string {
+export function subscribeDescription(): string {
   return [
     "Subscribe to future events from a channel or an MCP connection for `ttlMs` milliseconds, or pass `null` to keep the subscription until stopped.",
     `Find the source, the event name and the event's \`input\` with ${SEARCH_TOOL_NAME} first, for example { query: "subscriptions__<source>__" } or words such as "check suite"; an event the source does not emit is rejected with the closest names.`,

@@ -62,7 +62,7 @@ import {
   readDefinitionsState,
   runEffects,
 } from "#definitions/cached-slot.js";
-import { catalogLayerFor } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor, defaultRuntimeDiscoveryLayers } from "#compiler/stack/catalog.js";
 import { connectionLayer, connectionsLayer } from "#compiler/stack/connections.js";
 import {
   DynamicModelSelectionError,
@@ -84,7 +84,8 @@ import {
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
-import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
+import { skillFilePath } from "#execution/skills/instructions.js";
+import { writeAuthoredSkills } from "#execution/skills/runtime-access.js";
 import { eventsOf } from "#harness/publication.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
@@ -810,23 +811,6 @@ function inlineStaticSkillsLayer(
   return {
     id: "eve.skills",
     label: "the agent's skills",
-    resolveSystem: async (run, below) => {
-      const existing = await below();
-      const lower = run.tools;
-      const listed = formatAvailableSkillsSection(
-        skills
-          .map((skill) => lower.skills.get(skill.name) ?? skill)
-          .filter((skill) => skill.deferred !== true)
-          .map(({ description, name }) => ({ description, name })),
-        { skillRoot },
-      );
-      return listed === null
-        ? existing
-        : [
-            ...existing,
-            section("eve.skills", listed, { order: SECTION_ORDER.skills, staticPrefix: true }),
-          ];
-    },
     resolveTools: async (run, below) => {
       const lower = await below();
       const access = run.container.get(SandboxKey);
@@ -856,7 +840,13 @@ function inlineStaticSkillsLayer(
           },
         ]),
       );
-      return { ...lower, skills: mergeSkills(lower.skills, added) };
+      const merged = mergeSkills(lower.skills, added);
+      writeAuthoredSkills(run.container, {
+        entries: merged,
+        ...(run.where.call?.record !== undefined && { record: run.where.call.record }),
+        skillRoot,
+      });
+      return { ...lower, skills: merged };
     },
   };
 }
@@ -1296,8 +1286,11 @@ export function toServerCoreAgentInput(
     memoryLayers.some((layer) => layer.id?.startsWith("tool:")) ||
     Object.values(tools).some((tool) => tool.deferred === true);
 
-  const catalogLayer = hasCatalogFeatures
-    ? catalogLayerFor({ trackDynamicTools: memoryLayers.length > 0 })
+  const preLayers = hasCatalogFeatures
+    ? [
+        ...defaultRuntimeDiscoveryLayers({ trackDynamicTools: memoryLayers.length > 0 }),
+        catalogFloorLayerFor(),
+      ]
     : undefined;
 
   const postLayers: HarnessLayer[] = [
@@ -1404,7 +1397,7 @@ export function toServerCoreAgentInput(
       name,
       nodeId: resolvedNodeId,
       ...(postLayers.length > 0 && { postLayers }),
-      ...(catalogLayer !== undefined && { preLayers: [catalogLayer] }),
+      ...(preLayers !== undefined && { preLayers }),
       ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
       resolveModel: async (reference) => {
         if (reference.liveModelId !== undefined || reference.credentialed === true) {

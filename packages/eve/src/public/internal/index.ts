@@ -23,6 +23,22 @@ export {
   type DirectorySearchResult,
   type SearchableSource,
 } from "#execution/catalog/directory-harness.js";
+export {
+  createSkillsHarness,
+  createSkillsSearchSource,
+  skillsHarness,
+  skillsSearchSource,
+  type SkillsHarnessOptions,
+  type SkillsSearchSourceOptions,
+} from "#execution/skills/harness.js";
+export {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  subscriptionsHarness,
+  subscriptionsSearchSource,
+  type SubscriptionsHarnessOptions,
+  type SubscriptionsSearchSourceOptions,
+} from "#execution/subscriptions/harness.js";
 export type {
   Route,
   RouteContext,

@@ -6,7 +6,8 @@ import {
   SandboxKey,
   type DurableDynamicSkillMetadata,
 } from "#context/keys.js";
-import { formatAvailableSkillsSection, skillFilePath } from "#execution/skills/instructions.js";
+import { skillFilePath } from "#execution/skills/instructions.js";
+import { writeAuthoredSkills } from "#execution/skills/runtime-access.js";
 import { announcementDigest } from "#harness/announcements.js";
 import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
 import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
@@ -31,12 +32,7 @@ import {
   slotsOf,
   slotValueOf,
 } from "#definitions/cached-slot.js";
-import {
-  section,
-  SECTION_ORDER,
-  type HarnessLayer,
-  type Section,
-} from "#definitions/harness/stack.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
 export function owningSandboxProviderFromBundle(
@@ -71,23 +67,6 @@ export function skillsLayerFor(options?: SkillsLayerOptions): HarnessLayer {
   return {
     id: "eve.skills",
     label: "the agent's skills",
-    resolveSystem: async (run, below) => {
-      const existing = await below();
-      const own =
-        options !== undefined
-          ? (options.skills ?? [])
-          : (compiledBundleOf(run.container)?.resolvedAgent.skills ?? []);
-      const skillRoot =
-        options !== undefined
-          ? modelSkillRootForProvider(options.sandboxProvider)
-          : modelSkillRootOf(run.container);
-      const lower = run.tools;
-      const listed = skillsSection(
-        own.map((skill) => lower.skills.get(skill.name) ?? skill),
-        skillRoot,
-      );
-      return listed === undefined ? existing : [...existing, listed];
-    },
     resolveTools: async (run, below) => {
       const lower = await below();
       const bundle = options === undefined ? compiledBundleOf(run.container) : undefined;
@@ -118,7 +97,13 @@ export function skillsLayerFor(options?: SkillsLayerOptions): HarnessLayer {
           },
         ]),
       );
-      return { ...lower, skills: mergeSkills(lower.skills, added) };
+      const skills = mergeSkills(lower.skills, added);
+      writeAuthoredSkills(run.container, {
+        entries: skills,
+        ...(run.where.call?.record !== undefined && { record: run.where.call.record }),
+        skillRoot,
+      });
+      return { ...lower, skills };
     },
   };
 }
@@ -134,25 +119,6 @@ function staticSkillScope(owner: AgentSourceOwner, nodeId: string | null): strin
     case "framework":
       return JSON.stringify([owner.kind, nodeId, owner.feature]);
   }
-}
-
-function skillsSection(
-  skills: readonly {
-    readonly name: string;
-    readonly description: string;
-    readonly deferred?: boolean;
-  }[],
-  skillRoot: string,
-): Section | undefined {
-  const listed = formatAvailableSkillsSection(
-    skills
-      .filter((skill) => skill.deferred !== true)
-      .map(({ description, name }) => ({ description, name })),
-    { skillRoot },
-  );
-  return listed === null
-    ? undefined
-    : section("eve.skills", listed, { order: SECTION_ORDER.skills, staticPrefix: true });
 }
 
 export interface DynamicSkillLayerOptions {
@@ -216,7 +182,13 @@ export function skillLayer(
             },
           ]),
         );
-        return { ...lower, skills: mergeSkills(lower.skills, added) };
+        const skills = mergeSkills(lower.skills, added);
+        writeAuthoredSkills(run.container, {
+          entries: skills,
+          ...(run.where.call?.record !== undefined && { record: run.where.call.record }),
+          skillRoot,
+        });
+        return { ...lower, skills };
       },
     },
   );

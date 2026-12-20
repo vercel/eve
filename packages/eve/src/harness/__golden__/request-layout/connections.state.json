@@ -81,7 +81,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "7BJhIO3g9Lj0FiK6Et1P5G"
+      "shape": "ED9m9F-x1FMPqvXZTx1AiY"
     },
     "eve.historyState": {
       "announcements": {
@@ -132,17 +132,6 @@
             }
           ]
         },
-        "eve.catalog": {
-          "digest": "qJ6zQjJGLHCRqWpxH8O_Aq",
-          "since": 1,
-          "value": {
-            "connections": true,
-            "searchableSkills": false,
-            "skills": false,
-            "subscriptions": false,
-            "tools": true
-          }
-        },
         "model:agent": {
           "digest": "1qJ47UPfGIJVLn1ESASMhk",
           "live": true,
@@ -164,7 +153,14 @@
     "eve.stateLayout": 1,
     "eve.turnDeliveryIds": [
       "<uuid1>"
-    ]
+    ],
+    "tool-catalog.offered": {
+      "connections": true,
+      "search": true,
+      "skills": false,
+      "subscriptions": false,
+      "tools": true
+    }
   },
   "sessionState": {
     "continuationToken": "http:layout-connections",

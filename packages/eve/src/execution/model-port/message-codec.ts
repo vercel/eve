@@ -263,7 +263,12 @@ function fromAiSdkPart(raw: unknown): EvePart {
         type: "tool-call",
       };
     }
-    if (isObject(raw.output) && raw.output.providerOptions !== undefined) return opaquePart(raw);
+    if (
+      raw.skillLoad !== undefined ||
+      (isObject(raw.output) && raw.output.providerOptions !== undefined)
+    ) {
+      return opaquePart(raw);
+    }
     return fromAiSdkToolResult(raw.toolCallId, raw.toolName, raw.output);
   }
   return opaquePart(raw);

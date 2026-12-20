@@ -84,7 +84,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "gFwQgbk9BO1UDMMUt7K3UA"
+      "shape": "h0Iwo9w9XUYm5qzN_kIlyp"
     },
     "eve.historyState": {
       "announcements": {
@@ -133,17 +133,6 @@
       },
       "revision": "bundled",
       "slots": {
-        "eve.catalog": {
-          "digest": "Ff8OXbpuWRwpvDwnstOcUj",
-          "since": 1,
-          "value": {
-            "connections": false,
-            "searchableSkills": false,
-            "skills": true,
-            "subscriptions": false,
-            "tools": false
-          }
-        },
         "instructions:today": {
           "digest": "qXZ_qqKCYJMmYUfqNAkNMG",
           "since": 1,
@@ -181,7 +170,11 @@
     "eve.stateLayout": 1,
     "eve.turnDeliveryIds": [
       "<uuid1>"
-    ]
+    ],
+    "eve/skills-offered": {
+      "offered": true,
+      "searchable": false
+    }
   },
   "sessionState": {
     "continuationToken": "http:layout-release",
@@ -190,18 +183,18 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0005288207297726071,
+          "estimateRatio": 0.0005271481286241434,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 5,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
               "promptMessageCount": 5,
-              "requestEnvelopeTokens": 1770
+              "requestEnvelopeTokens": 1776
             }
           },
           "recentRewrite": true,
-          "requestEnvelopeTokens": 1770
+          "requestEnvelopeTokens": 1776
         },
         "continuationToken": "http:layout-release",
         "sandboxState": {
