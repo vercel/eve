@@ -26,6 +26,7 @@ import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { readRegisteredWorkflow } from "#hosts/workflow/runtime/workflow-registry.js";
 import { withToolOutputSerializationError } from "#shared/tool-output-serialization.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import { EMPTY_TOOL_DIRECTORY } from "#shared/harness-definition.js";
 import type { ToolContext } from "#tools/definition.js";
 
 import type { WorkflowBodyDefinition } from "#execution/tools/workflow/types.js";
@@ -270,6 +271,7 @@ export function createSharedContext(
         'call sessions.emitData(ctx.session.id, ...) from a "use step" helper',
       ),
     channel: workflowToolChannel(input.agentContext),
+    toolDirectory: EMPTY_TOOL_DIRECTORY,
     toolName: input.toolName,
   };
 }

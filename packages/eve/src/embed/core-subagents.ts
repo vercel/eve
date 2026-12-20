@@ -808,7 +808,12 @@ export function createSubagentDriver(
         }[] = [];
         for (const { childId, row } of rows) {
           const c = childView?.interactions[childId];
-          if (row.request.kind === "sign-in" && c?.status === "settled" && c.outcome && c.outcome !== "withdrawn") {
+          if (
+            row.request.kind === "sign-in" &&
+            c?.status === "settled" &&
+            c.outcome &&
+            c.outcome !== "withdrawn"
+          ) {
             mirrored.push({
               interactionId: row.interactionId,
               outcome: c.outcome,

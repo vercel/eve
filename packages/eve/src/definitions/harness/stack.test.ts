@@ -47,6 +47,7 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { withPublished } from "#testing/session-machine.js";
 import {
   defineHarness,
+  EMPTY_TOOL_DIRECTORY,
   HARNESS_STAGE,
   normalizeInstructionsInput,
   type HarnessRequestContext,
@@ -133,6 +134,7 @@ describe("defineHarness and stack composition", () => {
       purpose: "turn",
       session: { id: "s-req" } as never,
       step: 1,
+      toolDirectory: EMPTY_TOOL_DIRECTORY,
       tools: {},
       turn: null,
       view: {} as never,
@@ -663,6 +665,7 @@ describe("runRequestStage", () => {
     purpose: "turn",
     session: { id: "s-req" } as never,
     step: 1,
+    toolDirectory: EMPTY_TOOL_DIRECTORY,
     tools: {},
     turn: null,
     view: {} as never,
@@ -896,13 +899,13 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     skills: new Map(),
   };
 
-  it("filters, reorders, updates description and deferred purely, and rejects defineTool() mid-turn", () => {
+  it("filters, reorders, updates description and visibility purely, and rejects defineTool() mid-turn", () => {
     const current = toPublicTools(baseTable);
     const updated = fromPublicTools(
       baseTable,
       {
         write: current.write!,
-        read: { ...current.read!, deferred: true, description: "Read only." },
+        read: { ...current.read!, description: "Read only.", visibility: "hidden" },
       },
       "agent.ts",
     );
@@ -1010,9 +1013,10 @@ describe("fromPublicTools and mergeProvidedTools", () => {
         tools: async (_ctx, below) => {
           const all = await below();
           expect(all.linear).toEqual({
-            deferred: true,
             description: "Linear issue tracker.",
             name: "linear",
+            source: "connection:linear",
+            visibility: "hidden",
           });
           return {
             deferred_note: all.deferred_note!,
