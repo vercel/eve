@@ -54,16 +54,20 @@ interface EmptyResponseNudge {
   readonly reasoning?: HarnessCallOverrides["reasoning"];
 }
 
+const rejected = (e: unknown) => !isModelCallError(e) || e.reason.kind === "request_rejected";
+const logIds = (ctx: HarnessCallContext) => ({ sessionId: ctx.sessionId, turnId: ctx.turnId });
+const actorLabel = (ctx: HarnessCallContext) =>
+  ctx.purpose === "compaction" ? "compaction model" : "provider";
+
 export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
   {
     async call(ctx, below) {
       try {
         return await below();
       } catch (error) {
-        const isOverflow = isModelCallError(error)
-          ? error.reason.kind === "context_overflow"
-          : isContextOverflowError(error);
-        if (ctx.purpose !== "turn" || ctx.hasEmittedOutput || !isOverflow) throw error;
+        if (ctx.purpose !== "turn" || ctx.hasEmittedOutput || !isContextOverflowError(error)) {
+          throw error;
+        }
         if (!(await ctx.compact({ overflow: true }))) throw error;
         return await below();
       }
@@ -74,15 +78,10 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
       try {
         return await below();
       } catch (error) {
-        if (
-          (isModelCallError(error) && error.reason.kind !== "request_rejected") ||
-          !isImageRejectionError(error)
-        ) {
-          throw error;
-        }
+        if (!rejected(error) || !isImageRejectionError(error)) throw error;
         log.warn(
-          `${ctx.purpose === "compaction" ? "compaction model" : "provider"} rejected image input; retrying without inline images`,
-          { sessionId: ctx.sessionId, turnId: ctx.turnId },
+          `${actorLabel(ctx)} rejected image input; retrying without inline images`,
+          logIds(ctx),
         );
         if (ctx.purpose === "turn") ctx.rewriteHistory(stripInlineImages);
         return await below({ messages: stripInlineImages(ctx.request.messages) });
@@ -110,18 +109,12 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
             log.warn("empty model response; reissuing the model call", {
               attempt: nudgeAttempt,
               finishReason: emptyInfo.finishReason,
-              sessionId: ctx.sessionId,
-              turnId: ctx.turnId,
+              ...logIds(ctx),
             });
             nudge = createEmptyResponseNudge(emptyInfo, ctx.request.messages);
             continue;
           }
-          if (
-            nudge !== undefined ||
-            (isModelCallError(error) && error.reason.kind !== "request_rejected")
-          ) {
-            throw error;
-          }
+          if (nudge !== undefined || !rejected(error)) throw error;
           const upstreamTypes = extractUnsupportedProviderToolTypes(error);
           const added = collectUnsupportedTools(upstreamTypes, disabled);
           if (added.length === 0) throw error;
@@ -129,8 +122,7 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
           const merged = [...disabled];
           log.warn("disabling unsupported provider tool(s); retrying step", {
             disabled: merged,
-            sessionId: ctx.sessionId,
-            turnId: ctx.turnId,
+            ...logIds(ctx),
             upstreamTypes,
           });
           disabledNote = `The following ${merged.length === 1 ? "tool is" : "tools are"} not available with the current model and has been removed: ${merged.join(", ")}. Proceed using the remaining tools or your training knowledge.`;
@@ -150,7 +142,7 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
         try {
           return await below(cap !== explicit ? { maxOutputTokens: cap } : undefined);
         } catch (error) {
-          if (isModelCallError(error) && error.reason.kind !== "request_rejected") throw error;
+          if (!rejected(error)) throw error;
           const adjustment = nextMaxOutputTokensOverride(
             error,
             cap,
@@ -158,8 +150,8 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
           );
           if (adjustment === undefined) throw error;
           log.warn(
-            `${ctx.purpose === "compaction" ? "compaction model" : "provider"} rejected maxOutputTokens; retrying ${ctx.purpose === "compaction" ? "" : "step "}with adjusted cap`,
-            { maxAllowed: adjustment.next, sessionId: ctx.sessionId, turnId: ctx.turnId },
+            `${actorLabel(ctx)} rejected maxOutputTokens; retrying ${ctx.purpose === "compaction" ? "" : "step "}with adjusted cap`,
+            { maxAllowed: adjustment.next, ...logIds(ctx) },
           );
           cap = adjustment.next;
           if (ctx.model.id) {
@@ -181,14 +173,7 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
         } catch (error) {
           throwIfSessionStreamDead(error);
           ctx.abortSignal?.throwIfAborted();
-          if (
-            !(await retryTransientError(
-              error,
-              attempt,
-              { sessionId: ctx.sessionId, turnId: ctx.turnId },
-              ctx.abortSignal,
-            ))
-          ) {
+          if (!(await retryTransientError(error, attempt, logIds(ctx), ctx.abortSignal))) {
             throw error;
           }
         }

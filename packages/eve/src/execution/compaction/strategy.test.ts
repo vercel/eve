@@ -30,7 +30,11 @@ function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
     now: new Date("2026-01-01T00:00:00.000Z"),
     session: { auth: { current: null, initiator: null }, id: "s" },
     tools: {
-      lookup: { deferred: false, description: "Find sources.", name: "lookup" },
+      lookup: {
+        description: "Find sources.",
+        name: "lookup",
+        visibility: "direct",
+      },
     },
     turn: { id: "turn_0", input: [{ kind: "text", text: "hello" }], status: "running" },
     view: emptySessionView(),
@@ -77,7 +81,7 @@ describe("compactionContext", () => {
       session: { auth: { current: null, initiator: null }, id: "s" },
       tokens: 1_234,
       tools: {
-        lookup: { deferred: false, description: "Find sources.", name: "lookup" },
+        lookup: { description: "Find sources.", name: "lookup", visibility: "direct" },
       },
       turn: { id: "turn_0", status: "running" },
     });

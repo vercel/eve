@@ -25,19 +25,13 @@ export interface Logger {
 
 export function createLogger(namespace: string): Logger {
   return {
-    debug(message, fields) {
-      write("debug", namespace, message, fields);
+    debug: (m, f) => write("debug", namespace, m, f),
+    error: (m, f) => {
+      write("error", namespace, m, f);
+      recordOnActiveSpan(m, f);
     },
-    info(message, fields) {
-      write("info", namespace, message, fields);
-    },
-    warn(message, fields) {
-      write("warn", namespace, message, fields);
-    },
-    error(message, fields) {
-      write("error", namespace, message, fields);
-      recordOnActiveSpan(message, fields);
-    },
+    info: (m, f) => write("info", namespace, m, f),
+    warn: (m, f) => write("warn", namespace, m, f),
   };
 }
 
@@ -57,36 +51,24 @@ export function createErrorId(): string {
 }
 
 export function formatError(error: unknown, errorId?: string): JsonObject {
-  const details: Record<string, JsonValue> = {
+  const name = extractErrorName(error);
+  return {
+    detail: inspectError(error),
     errorId: errorId ?? createErrorId(),
     message: extractErrorMessage(error),
+    ...(name !== undefined && { name }),
   };
-
-  const name = extractErrorName(error);
-  if (name !== undefined) {
-    details.name = name;
-  }
-
-  details.detail = inspectError(error);
-
-  return details;
 }
 
 function extractErrorName(error: unknown): string | undefined {
-  if (error instanceof Error) {
-    return error.name !== "Error" ? error.name : undefined;
-  }
-  if (isObject(error) && isNonEmptyString(error.name) && error.name !== "Error") {
-    return error.name;
-  }
-  return undefined;
+  const name = error instanceof Error ? error.name : isObject(error) ? error.name : undefined;
+  return isNonEmptyString(name) && name !== "Error" ? name : undefined;
 }
 
 function extractErrorMessage(error: unknown): string {
-  if (isObject(error) && !(error instanceof Error) && typeof error.message === "string") {
-    return error.message;
-  }
-  return getErrorMessage(error);
+  return isObject(error) && !(error instanceof Error) && typeof error.message === "string"
+    ? error.message
+    : getErrorMessage(error);
 }
 
 export function formatErrorHint(event: {
@@ -95,38 +77,16 @@ export function formatErrorHint(event: {
 }): string {
   const rawName = isObject(event.details) ? event.details.name : undefined;
   const name = isNonEmptyString(rawName) ? rawName : undefined;
-  const message = typeof event.message === "string" ? event.message.trim() : "";
-
-  if (name && message.length > 0) {
-    return ` (${name}: ${truncateForDisplay(message)})`;
-  }
-  if (name) {
-    return ` (${name})`;
-  }
-  if (message.length > 0) {
-    return ` (${truncateForDisplay(message)})`;
-  }
-  return "";
-}
-
-function truncateForDisplay(value: string, maxChars = 160): string {
-  if (value.length <= maxChars) {
-    return value;
-  }
-  return `${value.slice(0, maxChars - 1).trimEnd()}…`;
+  const msg = typeof event.message === "string" ? event.message.trim() : "";
+  const shown = msg.length > 160 ? `${msg.slice(0, 159).trimEnd()}…` : msg;
+  return name && shown ? ` (${name}: ${shown})` : name || shown ? ` (${name || shown})` : "";
 }
 
 function resolveThreshold(): number {
   const configured = readEnv("EVE_LOG_LEVEL")?.toLowerCase();
-  if (
-    configured === "debug" ||
-    configured === "info" ||
-    configured === "warn" ||
-    configured === "error"
-  ) {
-    return LEVEL_SEVERITY[configured];
-  }
-  return LEVEL_SEVERITY.info;
+  return configured !== undefined && Object.hasOwn(LEVEL_SEVERITY, configured)
+    ? LEVEL_SEVERITY[configured as LogLevel]
+    : LEVEL_SEVERITY.info;
 }
 
 export function isLogLevelEnabled(level: LogLevel): boolean {
@@ -149,40 +109,30 @@ export function setLogRecordSubscriber(
 }
 
 function write(level: LogLevel, namespace: string, message: string, fields?: LogFields): void {
-  if (LEVEL_SEVERITY[level] < resolveThreshold()) {
-    return;
-  }
-  const subscriber = logRecordSubscriber;
-  if (subscriber !== undefined) {
+  if (LEVEL_SEVERITY[level] < resolveThreshold()) return;
+  const rendered = fields === undefined ? undefined : renderLogFields(fields);
+  if (logRecordSubscriber !== undefined) {
     try {
-      subscriber(
-        fields === undefined
-          ? { level, namespace, message }
-          : { level, namespace, message, fields: renderLogFields(fields) },
-      );
+      logRecordSubscriber({
+        level,
+        message,
+        namespace,
+        ...(rendered !== undefined && { fields: rendered }),
+      });
       return;
     } catch {}
   }
   const sink = level === "error" ? console.error : level === "warn" ? console.warn : console.log;
   const line = `[eve:${namespace}] ${message}`;
-  if (fields === undefined) {
-    sink(line);
-    return;
-  }
-  sink(line, renderLogFields(fields));
+  if (rendered === undefined) sink(line);
+  else sink(line, rendered);
 }
 
 export function renderLogFields(fields: LogFields): JsonObject {
   const out: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(fields)) {
-    if (value === undefined) {
-      continue;
-    }
-    if (value instanceof Error) {
-      out[key] = formatError(value);
-      continue;
-    }
-    out[key] = value as JsonValue;
+    if (value !== undefined)
+      out[key] = value instanceof Error ? formatError(value) : (value as JsonValue);
   }
   return out;
 }

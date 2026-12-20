@@ -41,9 +41,9 @@ export function publicToolsFromToolSet(
     Object.entries(tools).map(([name, tool]) => [
       name,
       {
-        deferred: false,
         description: typeof tool.description === "string" ? tool.description : "",
         name,
+        visibility: "direct" as const,
       },
     ]),
   );
@@ -95,35 +95,28 @@ export function modelInstructions(input: {
 }): SystemModelMessage | SystemModelMessage[] | string | undefined {
   const { anthropicCache } = input.profile;
   const note = input.extraSystemNote ?? "";
-
-  if (anthropicCache === undefined && typeof input.instructions === "string" && note === "") {
-    return input.instructions === "" ? undefined : input.instructions;
+  if (!anthropicCache && typeof input.instructions === "string" && !note) {
+    return input.instructions || undefined;
   }
-
   const raw = typeof input.instructions === "string" ? [input.instructions] : input.instructions;
-  const leadingEmptyBase =
-    raw.length > 0 && (typeof raw[0] === "string" ? raw[0] === "" : raw[0]!.text === "");
-
+  const leadingEmptyBase = raw.length > 0 && (typeof raw[0] === "string" ? !raw[0] : !raw[0]!.text);
   const blocks: InstructionBlock[] = [];
   let hasExplicitCacheControl = false;
   for (const entry of raw) {
     const text = typeof entry === "string" ? entry : entry.text;
-    if (text === "") continue;
+    if (!text) continue;
     const cacheControl = typeof entry !== "string" && entry.cacheControl === true;
     if (cacheControl) hasExplicitCacheControl = true;
     blocks.push(cacheControl ? { cacheControl: true, text } : { text });
   }
-  if (note !== "") blocks.push({ text: note });
-  if (blocks.length === 0) return undefined;
-
-  const autoMarkBase =
-    anthropicCache !== undefined && !hasExplicitCacheControl && !leadingEmptyBase;
+  if (note) blocks.push({ text: note });
+  if (!blocks.length) return undefined;
+  const autoMarkBase = anthropicCache && !hasExplicitCacheControl && !leadingEmptyBase;
   const messages = blocks.map((block, index): SystemModelMessage => {
     const base: SystemModelMessage = { content: block.text, role: "system" };
-    const shouldMark =
-      anthropicCache !== undefined &&
-      (block.cacheControl === true || (autoMarkBase && index === 0));
-    return shouldMark ? applySystemCacheBreakpoint([base], anthropicCache)[0]! : base;
+    return anthropicCache && (block.cacheControl || (autoMarkBase && index === 0))
+      ? applySystemCacheBreakpoint([base], anthropicCache)[0]!
+      : base;
   });
   return messages.length > 1 ? messages : messages[0];
 }

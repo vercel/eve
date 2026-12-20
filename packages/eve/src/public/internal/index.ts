@@ -11,3 +11,18 @@ export {
   type DurableToolQuestion,
   type DurableToolRequest,
 } from "#execution/durable/index.js";
+export { defineRouteTool } from "#execution/catalog/route-tool.js";
+export {
+  buildDirectoryHarness,
+  type DirectoryHarnessOptions,
+  type DirectorySearchResult,
+  type SearchableSource,
+} from "#execution/catalog/directory-harness.js";
+export type {
+  Route,
+  RouteContext,
+  RouteIssue,
+  RouteMiss,
+  RouteTarget,
+  RouteToolConfig,
+} from "#shared/step-catalog.js";

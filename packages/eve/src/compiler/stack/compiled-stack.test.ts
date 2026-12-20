@@ -203,34 +203,41 @@ describe("buildAgentStack", () => {
       execute: async () => "extra",
       inputSchema: UNSPECIFIED_INPUT_SCHEMA,
     });
-    const channel = {
-      definition: { channelName: "slack", description: "Slack channel." },
-      name: "slack",
-    };
+    const outerDeferred = defineTool({
+      deferred: true,
+      description: "Deferred tool added by outer provideTools.",
+      execute: async () => "outer-deferred",
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+    });
     const inner = defineHarness({
       extends: false,
       provideTools: { base_deferred: baseDeferred, dropped, kept },
     });
     const cataloged = defineHarness([
       defineHarness({
-        provideTools: { extra_tool: providedExtra },
+        provideTools: { extra_tool: providedExtra, outer_deferred: outerDeferred },
         tools: async (_ctx, below) => {
           const lower = await below();
           const { dropped: _removed, ...rest } = lower;
           return {
             ...rest,
-            kept: { ...rest.kept!, deferred: true, description: "Updated description." },
+            kept: {
+              ...rest.kept!,
+              description: "Updated description.",
+              visibility: "hidden",
+            },
           };
         },
       }),
-      toolCatalogHarness({
-        agentApproval: () => ({ type: "user-approval" }),
-        channels: [channel],
-      }),
+      toolCatalogHarness(),
       inner,
     ]);
     const container = new ContextContainer();
     container.set(SessionIdKey, "catalog-rebuild");
+    container.setVirtualContext(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "catalog-rebuild",
+    } as never);
     enterSessionProjection(container, undefined);
     const stack = stackOf([{ harness: cataloged, label: "test" }]);
     const draft = harnessStepDraft(stack, {
@@ -250,16 +257,23 @@ describe("buildAgentStack", () => {
     expect(catalog.advertised.has("kept")).toBe(false);
     expect(catalog.deferred.get("kept")?.description).toBe("Updated description.");
     expect(catalog.deferred.has("base_deferred")).toBe(true);
+    expect(catalog.deferred.has("outer_deferred")).toBe(true);
     expect(catalog.advertised.has(SEARCH_TOOL_NAME)).toBe(true);
     expect(catalog.advertised.has(CALL_TOOL_NAME)).toBe(true);
-    expect(catalog.callable.agentApproval).toBeDefined();
-    expect((catalog.callable as { readonly channels?: readonly unknown[] }).channels).toEqual([
-      channel,
-    ]);
     expect(
       catalog.resolve({ input: { input: {}, name: "kept" }, toolName: CALL_TOOL_NAME })?.definition
         .name,
     ).toBe("kept");
+    expect(
+      catalog.resolve({ input: { input: {}, name: "outer_deferred" }, toolName: CALL_TOOL_NAME })
+        ?.definition.name,
+    ).toBe("outer_deferred");
+    const searchResult = (await contextStorage.run(container, () =>
+      catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query: "outer_deferred" }, {} as never),
+    )) as {
+      readonly results: readonly { readonly tool?: string }[];
+    };
+    expect(searchResult.results.map((r) => r.tool)).toContain("outer_deferred");
   });
 
   it.each([
@@ -393,6 +407,7 @@ describe("buildAgentStack", () => {
       toolTable: Awaited<ReturnType<typeof draftAlpha.tools>>,
     ) => {
       const pending: HarnessAnnouncementInput[] = [];
+      const catalog = stepCatalogFromTable(toolTable, false);
       const tools = toPublicTools(toolTable);
       const baseRequest: HarnessRequest = { instructions: [], messages: [], tools };
       const shaped = await runRequestStage(
@@ -406,9 +421,9 @@ describe("buildAgentStack", () => {
           model: { id: "test-model" },
           purpose: "turn",
           step: 0,
+          toolDirectory: catalog.directory,
         }),
         async () => baseRequest,
-        { toolTable },
       );
       return pending
         .map((entry) => (typeof entry === "function" ? entry(shaped) : entry))

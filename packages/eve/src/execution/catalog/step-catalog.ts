@@ -4,24 +4,33 @@ import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.j
 import { normalizeApprovalStatus } from "#approval/status.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { dynamicConnectionVersions } from "#definitions/cached-slot.js";
-import type { ToolTable } from "#definitions/harness/stack.js";
+import {
+  bindCatalogTool,
+  buildToolDirectory,
+  matchesDirectoryFilter,
+  type LazyToolSource,
+  type ToolEntry,
+  type ToolTable,
+} from "#definitions/harness/stack.js";
+import { buildRouteTool } from "./route-tool.js";
 
 import type { ContextReader } from "#context/key.js";
 import { ToolStubsKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { isProgramTool, startsTasks } from "#execution/tasks/tool-entry-point.js";
-import { runEntryCall } from "#harness/execute-call.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
-import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
-import type { Callable as CoreCallable, Route, StepCatalog } from "#shared/step-catalog.js";
-import type { CallResolver, HarnessSession, HarnessToolMap, ToolCallLike } from "#harness/types.js";
+import type { Callable as CoreCallable, RouteContext, StepCatalog } from "#shared/step-catalog.js";
+import type { CallResolver, HarnessSession, HarnessToolMap } from "#harness/types.js";
 import { CALL_TOOL_NAME, SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import type { ToolDirectory, ToolDirectoryEntry } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
-import type { ToolExecuteOptions } from "#tools/definition.js";
 import { withToolStub } from "#tool-stubs/execute.js";
-import { guardSchema, refineJsonSchema } from "#tools/schema-combinators.js";
+import { toInputSchema, type ToolSchemaSource } from "#tools/schema.js";
+import { guardSchema } from "#tools/schema-combinators.js";
 
+import { listToolMetadata } from "./connection-auth.js";
 import { programEntry } from "./program-entry.js";
 import { connectionEntry, connectionSignInEntry } from "./connection-entry.js";
 import { programOutputNote } from "./signatures.js";
@@ -33,6 +42,7 @@ export interface Callable extends CoreCallable {
 
 export type {
   Route,
+  RouteContext,
   RouteIssue,
   RouteMiss,
   RouteTarget,
@@ -48,6 +58,131 @@ export interface CatalogInput {
   readonly defer?: boolean;
   readonly endsTurn: boolean;
   readonly session: Pick<HarnessSession, "rootSessionId">;
+}
+
+export function createConnectionLazySource(
+  connections: readonly ResolvedConnectionDefinition[],
+  registry: ConnectionRegistry | undefined,
+  ctx: ContextReader,
+  agentApproval?: ApprovalPolicy,
+  excludedTools?: ReadonlySet<string>,
+): LazyToolSource {
+  const namespaces = Object.freeze(
+    connections.map((c) => ({
+      description: c.description ?? "",
+      kind: "connection",
+      name: c.connectionName,
+    })),
+  );
+  const versions = dynamicConnectionVersions(ctx);
+  const findConn = (name: string) => {
+    for (const c of connections) {
+      const prefix = connectionToolName(c.connectionName, "");
+      if (name.length > prefix.length && name.startsWith(prefix)) {
+        return [c, name.slice(prefix.length)] as const;
+      }
+    }
+    return undefined;
+  };
+  const toDirEntry = (
+    connName: string,
+    meta: {
+      readonly description?: string;
+      readonly inputSchema?: unknown;
+      readonly name: string;
+      readonly outputSchema?: unknown;
+    },
+    fullName = connectionToolName(connName, meta.name),
+  ): ToolDirectoryEntry => ({
+    description: meta.description ?? "",
+    ...(meta.inputSchema !== undefined && { inputSchema: meta.inputSchema as JsonObject }),
+    name: fullName,
+    ...(meta.outputSchema !== undefined && { outputSchema: meta.outputSchema as JsonObject }),
+    source: `connection:${connName}`,
+    visibility: "hidden",
+  });
+  return {
+    describe: async (name) => {
+      if (registry === undefined || excludedTools?.has(name)) return undefined;
+      const match = findConn(name);
+      if (match === undefined) return undefined;
+      const [conn, bare] = match;
+      try {
+        const meta = (await listToolMetadata(conn, registry.getClient(conn.connectionName))).find(
+          (t) => t.name === bare,
+        );
+        return meta === undefined ? undefined : toDirEntry(conn.connectionName, meta, name);
+      } catch {
+        return undefined;
+      }
+    },
+    get: (name) =>
+      registry === undefined || excludedTools?.has(name)
+        ? undefined
+        : connectionEntryNamed(name, registry, connections, versions, agentApproval),
+    list: async (filter) => {
+      if (registry === undefined || connections.length === 0) return [];
+      const ns = filter?.namespace;
+      const matching =
+        ns === undefined
+          ? connections
+          : connections.filter(
+              (c) => c.connectionName === ns || ns.startsWith(`${c.connectionName}__`),
+            );
+      const out: ToolDirectoryEntry[] = [];
+      const batches = await Promise.all(
+        matching.map(async (conn) => {
+          try {
+            const tools = await listToolMetadata(conn, registry.getClient(conn.connectionName));
+            return tools
+              .map((t) => toDirEntry(conn.connectionName, t))
+              .filter((e) => !excludedTools?.has(e.name) && matchesDirectoryFilter(e, filter));
+          } catch {
+            return [];
+          }
+        }),
+      );
+      for (const batch of batches) out.push(...batch);
+      return out;
+    },
+    namespaces,
+    narrow: (excluded) =>
+      createConnectionLazySource(
+        connections.filter((c) => !excluded.has(c.connectionName)),
+        registry,
+        ctx,
+        agentApproval,
+        excludedTools ? new Set([...excludedTools, ...excluded]) : excluded,
+      ),
+    resolve: async (name): Promise<ToolEntry | undefined> => {
+      if (registry === undefined || excludedTools?.has(name)) return undefined;
+      const match = findConn(name);
+      if (match === undefined) return undefined;
+      const [conn, bare] = match;
+      try {
+        const client = registry.getClient(conn.connectionName);
+        const meta = (await listToolMetadata(conn, client)).find((t) => t.name === bare);
+        if (meta === undefined) return undefined;
+        const version = versions.get(conn.connectionName);
+        const entry = connectionEntry(registry, conn, bare, agentApproval);
+        const source = `connection:${conn.connectionName}`;
+        return {
+          definition: {
+            ...entry,
+            description: meta.description ?? "",
+            ...(meta.inputSchema !== undefined && {
+              inputSchema: toInputSchema(meta.inputSchema as ToolSchemaSource),
+            }),
+            source,
+            ...(version !== undefined && { version }),
+          },
+          source,
+        };
+      } catch {
+        return undefined;
+      }
+    },
+  };
 }
 
 export function callableOf(input: CatalogInput): Callable {
@@ -97,11 +232,27 @@ export function callableOf(input: CatalogInput): Callable {
       ),
     entries,
     get: (name, excluded) => {
-      const entry =
-        entries.get(name) ??
-        (registry === undefined
-          ? undefined
-          : connectionEntryNamed(name, registry, connections, versions, agentApproval, excluded));
+      let entry = entries.get(name);
+      if (entry === undefined) {
+        if (input.table.lazySource?.get !== undefined) {
+          const lazy = input.table.lazySource.get(name);
+          entry =
+            lazy === undefined
+              ? undefined
+              : agentApproval !== undefined && registry !== undefined
+                ? (connectionEntryNamed(
+                    name,
+                    registry,
+                    connections,
+                    versions,
+                    agentApproval,
+                    excluded,
+                  ) ?? lazy)
+                : lazy;
+        } else if (registry !== undefined) {
+          entry = connectionEntryNamed(name, registry, connections, versions, agentApproval, excluded);
+        }
+      }
       return entry === undefined ? undefined : wrapIfStubbed(entry);
     },
     registry,
@@ -120,13 +271,34 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
       route === undefined ? [] : [[name, route] as const],
     ),
   );
+  const sources = new Map(
+    [...input.table.entries].flatMap(([name, { source }]) =>
+      source === undefined ? [] : [[name, source] as const],
+    ),
+  );
   const advertised: Map<string, HarnessToolDefinition> = new Map();
+  const advertisedNames = new Set<string>();
+  let directory: ToolDirectory | undefined;
+  let routeCtx!: RouteContext;
+  const lazySource =
+    input.table.lazySource ??
+    (callable.connections.length > 0
+      ? createConnectionLazySource(
+          callable.connections,
+          callable.registry,
+          input.ctx,
+          callable.agentApproval,
+        )
+      : undefined);
   const catalog: StepCatalog = {
     advertised,
     callable,
     connections: callable.connections,
     deferred: callable.deferred,
     describe: callable.describe,
+    get directory() {
+      return (directory ??= buildToolDirectory(catalog, sources, lazySource));
+    },
     entries: callable.entries,
     get,
     narrow: (excluded) => narrowStepCatalog(catalog, excluded),
@@ -140,7 +312,7 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
           definition: withToolStub(definition, input.ctx.get(ToolStubsKey)),
         };
       }
-      const target = route.target(toolCall.input);
+      const target = route.target(toolCall.input, routeCtx);
       if ("issue" in target) return undefined;
       const definition = get(target.name);
       return definition === undefined
@@ -148,16 +320,22 @@ export function buildStepCatalog(input: CatalogInput, existing?: Callable): Step
         : { call: { ...toolCall, input: target.input, toolName: target.name }, definition };
     },
     skills: callable.skills,
+    sources,
     subagent: callable.subagent,
   };
+  routeCtx = { advertisedNames, callable, catalog };
   for (const [name, entry] of input.table.entries) {
     if (entry.route !== undefined) {
-      if (isVisible(entry.definition, input.session))
-        advertised.set(name, routeTool(entry.definition, entry.route, catalog));
+      if (isVisible(entry.definition, input.session) && entry.definition.deferred !== true) {
+        advertisedNames.add(name);
+        advertised.set(name, buildRouteTool(entry.definition, entry.route, catalog, routeCtx));
+      }
     } else {
       const definition = callable.entries.get(name);
-      if (definition !== undefined && !callable.deferred.has(name))
-        advertised.set(name, definition);
+      if (definition !== undefined && !callable.deferred.has(name)) {
+        advertisedNames.add(name);
+        advertised.set(name, bindCatalogTool(definition, catalog));
+      }
     }
   }
   return catalog;
@@ -173,6 +351,7 @@ export function narrowStepCatalog(
   const entries = withoutExcluded(catalog.entries);
   const deferred = withoutExcluded(catalog.deferred);
   const advertised = new Map(withoutExcluded(catalog.advertised));
+  const connections = catalog.connections.filter((c) => !excluded.has(c.connectionName));
   const callEntry = advertised.get(CALL_TOOL_NAME);
   if (callEntry !== undefined) {
     advertised.set(CALL_TOOL_NAME, {
@@ -195,6 +374,7 @@ export function narrowStepCatalog(
   }
   const callable: CoreCallable = {
     ...catalog.callable,
+    connections,
     deferred,
     entries,
     get: (name) => (excluded.has(name) ? undefined : catalog.callable.get(name, excluded)),
@@ -206,54 +386,38 @@ export function narrowStepCatalog(
     if (resolved === undefined || excluded.has(resolved.call.toolName)) return undefined;
     return resolved;
   };
+  const narrowedLazy =
+    connections.length > 0
+      ? createConnectionLazySource(
+          connections,
+          catalog.callable.registry,
+          {
+            get: () => undefined,
+            has: () => false,
+            require: () => {
+              throw new Error("No context.");
+            },
+          },
+          catalog.callable.agentApproval,
+          excluded,
+        )
+      : undefined;
+  let directory: ToolDirectory | undefined;
   const narrowed: StepCatalog = {
     ...catalog,
     advertised,
     callable,
+    connections,
     deferred,
+    get directory() {
+      return (directory ??= buildToolDirectory(narrowed, catalog.sources, narrowedLazy));
+    },
     entries,
     get,
     narrow: (more) => narrowStepCatalog(catalog, new Set([...excluded, ...more])),
     resolve,
   };
   return narrowed;
-}
-
-function routeTool(
-  shown: HarnessToolDefinition,
-  route: Route,
-  catalog: StepCatalog,
-): HarnessToolDefinition {
-  const { name } = shown;
-  return {
-    ...shown,
-    execute: (input: unknown, options: ToolExecuteOptions) =>
-      runResolved(catalog, { input, toolName: name }, options),
-    inputSchema: refineJsonSchema(route.inputSchema, async (value) => {
-      const target = route.target(value);
-      if ("issue" in target) return failure([target.path], target.issue);
-      const entry = catalog.get(target.name);
-      if (entry === undefined)
-        return failure([], `${name} reaches no entry named "${target.name}".`);
-      const checked = await checkToolCallInput(entry, target.input, "");
-      if (checked.kind === "threw") throw checked.error;
-      if (checked.kind === "invalid") {
-        const at = target.at === undefined ? [] : [target.at];
-        return {
-          issues: (route.explain?.(entry, checked.issues) ?? checked.issues).map(
-            ({ message, path = [] }) => ({ message, path: [...at, ...path] }),
-          ),
-        };
-      }
-      return {
-        value:
-          target.at === undefined
-            ? value
-            : { ...(value as Record<string, unknown>), [target.at]: checked.value },
-      };
-    }),
-    name,
-  };
 }
 
 export function sessionOffersTasks(input: {
@@ -269,18 +433,6 @@ export function sessionOffersTasks(input: {
         (startsTasks(definition) || definition.promotesToTask === true),
     )
   );
-}
-
-function runResolved(
-  catalog: StepCatalog,
-  toolCall: ToolCallLike,
-  options: ToolExecuteOptions,
-): unknown {
-  const resolved = catalog.resolve(toolCall);
-  if (resolved === undefined) {
-    throw new Error(`A ${toolCall.toolName} call ran without a resolved entry.`);
-  }
-  return runEntryCall(resolved, options);
 }
 
 function describeEntry(

@@ -1,36 +1,35 @@
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { HistoryStateKey, SessionIdKey, type OfferedCatalogTools } from "#context/keys.js";
 import { catalogReach, catalogTools } from "#execution/catalog/catalog-tools.js";
-import { dynamicToolAnnouncements } from "#execution/catalog/dynamic-tools.js";
-import { catalogAnnouncements } from "#execution/catalog/listing.js";
 import {
-  buildStepCatalog,
-  type Callable,
-  callableOf,
-  type StepCatalog,
-} from "#execution/catalog/step-catalog.js";
+  announcementsFromDirectory,
+  buildDirectoryHarness,
+  type DirectoryHarnessOptions,
+  type DirectorySearchResult,
+  type SearchableSource,
+} from "#execution/catalog/directory-harness.js";
+import { buildStepCatalog, type Callable, callableOf } from "#execution/catalog/step-catalog.js";
 import {
   changedSkillAnnouncements,
   dynamicSkillAnnouncements,
 } from "#execution/skills/instructions.js";
 import { cachedSlot, readSlot } from "#definitions/cached-slot.js";
-import {
-  INTERNAL_HARNESS_LAYER,
-  requestToolTableOf,
-  type HarnessLayer,
-  type InternalLayerRun,
-  type StepInfo,
-  type ToolTable,
+import type {
+  HarnessLayer,
+  InternalLayerRun,
+  StepInfo,
+  ToolTable,
 } from "#definitions/harness/stack.js";
-import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import {
-  defineHarness,
-  type Harness,
-  type HarnessAnnouncementInput,
-  type HarnessDefinition,
-} from "#shared/harness-definition.js";
-import type { CatalogChannel } from "#shared/step-catalog.js";
+import type { Harness, HarnessDefinition } from "#shared/harness-definition.js";
+import type { CatalogChannel, StepCatalog } from "#shared/step-catalog.js";
 import { modelSkillRootOf } from "./skills.js";
+
+export {
+  buildDirectoryHarness,
+  type DirectoryHarnessOptions,
+  type DirectorySearchResult,
+  type SearchableSource,
+};
 
 const SPEC = { id: "eve.catalog", label: "eve's catalog tools" };
 
@@ -41,14 +40,10 @@ export interface CatalogLayerOptions {
   readonly trackDynamicTools?: boolean;
 }
 
-interface CatalogAnnouncementSnapshot {
-  readonly catalogEntries?: Readonly<
-    Record<string, ReturnType<typeof catalogAnnouncements>[string]>
-  >;
-  readonly dynamicEntries?: Readonly<
-    Record<string, ReturnType<typeof dynamicToolAnnouncements>[string]>
-  >;
-}
+const dynamicHistoryByCatalog = /*#__PURE__*/ new WeakMap<
+  StepCatalog,
+  Readonly<Record<string, string>>
+>();
 
 function withCatalogMeta(
   table: ToolTable,
@@ -64,58 +59,22 @@ function withCatalogMeta(
   };
 }
 
-function toRequestAnnouncements(
-  snapshot: CatalogAnnouncementSnapshot,
-): readonly HarnessAnnouncementInput[] {
-  const entries: HarnessAnnouncementInput[] = [];
-  if (snapshot.catalogEntries !== undefined) {
-    for (const [key, entry] of Object.entries(snapshot.catalogEntries)) {
-      const { metadata, ...rest } = entry;
-      entries.push((req) =>
-        Object.hasOwn(req.tools, SEARCH_TOOL_NAME)
-          ? {
-              ...rest,
-              key,
-              ...(metadata !== undefined && {
-                metadata: metadata as Readonly<Record<string, never>>,
-              }),
-            }
-          : undefined,
-      );
-    }
-  }
-  if (snapshot.dynamicEntries !== undefined) {
-    for (const [key, entry] of Object.entries(snapshot.dynamicEntries)) {
-      const { metadata, ...rest } = entry;
-      entries.push({
-        ...rest,
-        key,
-        ...(metadata !== undefined && {
-          metadata: metadata as Readonly<Record<string, never>>,
-        }),
-      });
-    }
-  }
-  return entries;
-}
-
-const catalogAnnouncementMap = /*#__PURE__*/ new WeakMap<
-  StepCatalog,
-  readonly HarnessAnnouncementInput[]
->();
-
-export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
-  const trackDynamicTools = options?.trackDynamicTools !== false;
-  const request: NonNullable<HarnessDefinition["request"]> = async (ctx, below) => {
+function requestHook(trackDynamicTools: boolean): NonNullable<HarnessDefinition["request"]> {
+  return async (ctx, below) => {
     if (ctx.purpose === "turn") {
-      const catalog = requestToolTableOf(ctx)?.catalog;
-      const announcements = catalog === undefined ? undefined : catalogAnnouncementMap.get(catalog);
-      if (announcements !== undefined) {
-        for (const entry of announcements) ctx.announce(entry);
-      }
+      const announcements = announcementsFromDirectory(ctx.toolDirectory, {
+        dynamicHistory: (catalog) => dynamicHistoryByCatalog.get(catalog),
+        trackDynamicTools,
+      });
+      for (const entry of announcements) ctx.announce(entry);
     }
     return await below();
   };
+}
+
+export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
+  const trackDynamicTools = options?.trackDynamicTools !== false;
+  const request = requestHook(trackDynamicTools);
   return {
     ...SPEC,
     definition: { request },
@@ -127,8 +86,6 @@ export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
       const announced =
         run.where.call?.historyState.announcements ??
         run.container.get(HistoryStateKey)?.announcements;
-      const showCatalog =
-        offeredTools.tools || offeredTools.searchableSkills || offeredTools.subscriptions;
       const skillAnnouncements = {
         ...dynamicSkillAnnouncements(
           [...callable.skills.values()].filter(({ source }) => source !== undefined),
@@ -152,33 +109,6 @@ export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
       const addedNames = new Set(added.map(([name]) => name));
       const withCatalog =
         added.length === 0 ? table : { ...table, entries: new Map([...table.entries, ...added]) };
-      const announcementsFor = (
-        currentCallable: Callable,
-        currentTable: ToolTable,
-        excludedNames: ReadonlySet<string> = addedNames,
-      ) => {
-        const listed =
-          excludedNames.size === 0
-            ? currentCallable
-            : {
-                ...currentCallable,
-                entries: new Map(
-                  [...currentCallable.entries].filter(([name]) => !excludedNames.has(name)),
-                ),
-              };
-        const reach = catalogReach(listed);
-        const includeCatalog =
-          showCatalog || reach.tools || reach.searchableSkills || reach.subscriptions;
-        return toRequestAnnouncements({
-          ...(includeCatalog && { catalogEntries: catalogAnnouncements(listed) }),
-          ...(trackDynamicTools && {
-            dynamicEntries: dynamicToolAnnouncements(
-              dynamicDeferredNames(listed, currentTable),
-              announced,
-            ),
-          }),
-        });
-      };
       const buildCatalog = (finalTable: ToolTable) => {
         const baseTable =
           addedNames.size === 0
@@ -189,7 +119,6 @@ export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
               };
         const baseCallable = callableOf(inputFor(baseTable));
         const entries = new Map(finalTable.entries);
-        const catalogNames = new Set(addedNames);
         let changed = false;
         for (const [name, entry] of toolsFor(
           baseCallable,
@@ -197,42 +126,30 @@ export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
         )) {
           if (addedNames.has(name) ? entries.has(name) : !entries.has(name)) {
             entries.set(name, entry);
-            catalogNames.add(name);
             changed = true;
           }
         }
         const rebuiltTable = changed ? { ...finalTable, entries } : finalTable;
-        const catalog = buildStepCatalog(
+        const built = buildStepCatalog(
           inputFor(rebuiltTable),
           changed || addedNames.size > 0 ? undefined : baseCallable,
         );
-        catalogAnnouncementMap.set(
-          catalog,
-          announcementsFor(baseCallable, rebuiltTable, catalogNames),
-        );
-        return catalog;
+        if (announced !== undefined) dynamicHistoryByCatalog.set(built, announced);
+        return built;
       };
-      const built = buildStepCatalog(
-        inputFor(withCatalog),
-        added.length === 0 ? callable : undefined,
-      );
-      catalogAnnouncementMap.set(built, announcementsFor(callable, table));
       return {
         ...withCatalog,
         buildCatalog,
-        catalog: built,
+        catalog: undefined,
       };
     },
   };
 }
 
-export function toolCatalogHarness(options?: CatalogLayerOptions): Harness {
-  const layer = catalogLayerFor(options);
-  const definition: HarnessDefinition = {
-    request: layer.definition!.request,
-    [INTERNAL_HARNESS_LAYER]: layer,
-  } as HarnessDefinition;
-  return defineHarness(definition);
+export function toolCatalogHarness(
+  options?: Pick<DirectoryHarnessOptions, "sources" | "trackDynamicTools">,
+): Harness {
+  return buildDirectoryHarness(options);
 }
 
 export const catalogLayer: HarnessLayer = catalogLayerFor();
@@ -255,7 +172,7 @@ export function standaloneCatalogLayerFor(
           session: step.session,
           table: finalTable,
         });
-      return { ...table, buildCatalog, catalog: buildCatalog(table) };
+      return { ...table, buildCatalog, catalog: undefined };
     },
   };
 }
@@ -270,13 +187,6 @@ async function reached(run: InternalLayerRun, step: StepInfo, table: ToolTable) 
     table,
   });
   return { callable, offered: await offered(run, callable) };
-}
-
-function dynamicDeferredNames(callable: Callable, table: ToolTable): readonly string[] {
-  return [...callable.deferred.keys()].filter((name) => {
-    const source = table.entries.get(name)?.source;
-    return source !== undefined && (source.startsWith("tool:") || source.startsWith("subagent:"));
-  });
 }
 
 function sameOffered(a: OfferedCatalogTools, b: OfferedCatalogTools): boolean {
