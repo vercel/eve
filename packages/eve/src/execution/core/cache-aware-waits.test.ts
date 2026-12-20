@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { defineTool } from "#embed/bare-core-agent.js";
 import { cacheAwareWaitsHarness } from "#execution/core/cache-aware-waits.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -233,6 +234,128 @@ describe("harness request announcements and cacheAwareWaitsHarness", () => {
         expect.stringContaining("no longer uses the 5m wait budget"),
         "Turn 6",
       ]);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("compiles promptCache mode off to disable provider caching and prevents Anthropic 1h leakage on OpenAI fallback", async () => {
+    const failingAnthropic = createScriptedModel([{ error: new Error("anthropic down") }], {
+      modelId: "claude-opus-5-5",
+      provider: "anthropic.messages",
+    });
+    const openaiFallback = createScriptedModel(["fallback-ok", "off-ok"], {
+      modelId: "gpt-5",
+      provider: "openai.responses",
+    });
+
+    let mode: "auto" | "off" = "auto";
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          call: async (_ctx, below) => {
+            try {
+              return await below();
+            } catch {
+              return await below({ model: openaiFallback.model });
+            }
+          },
+          request: async (_ctx, below) => {
+            const req = await below();
+            return {
+              ...req,
+              promptCache: mode === "off" ? { mode: "off" } : { mode: "auto", ttl: "1h" },
+            };
+          },
+          use: [cacheAwareWaitsHarness],
+        }),
+        instructions: "System rules.",
+        model: failingAnthropic.model,
+      },
+      sessionId: "s-semantic-prompt-cache",
+      storage: memory(),
+    });
+
+    try {
+      expect((await session.send("Turn 1")).status).toBe("idle");
+      expect(failingAnthropic.calls[0]?.prompt[0]?.providerOptions?.anthropic).toEqual({
+        cacheControl: { ttl: "1h", type: "ephemeral" },
+      });
+      const fallbackCall = openaiFallback.calls[0]!;
+      expect(fallbackCall.providerOptions?.anthropic).toBeUndefined();
+      expect(fallbackCall.prompt[0]?.providerOptions?.anthropic).toBeUndefined();
+      expect(fallbackCall.providerOptions?.openai).toMatchObject({
+        promptCacheKey: expect.any(String),
+      });
+
+      mode = "off";
+      expect((await session.send("Turn 2")).status).toBe("idle");
+      const offCall = openaiFallback.calls[1]!;
+      expect(offCall.providerOptions?.openai?.promptCacheKey).toBeUndefined();
+      expect(offCall.providerOptions?.gateway).toBeUndefined();
+      expect(offCall.prompt.every((m) => m.providerOptions?.anthropic === undefined)).toBe(true);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("supports HarnessAnnouncement.placement before_input vs after_input and exposes HarnessCallContext.step", async () => {
+    const scripted = createScriptedModel([
+      { toolCall: { id: "tc-1", input: {}, name: "ping" } },
+      "all done",
+    ]);
+    const stepsSeen: number[] = [];
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          call: async (ctx, below) => {
+            stepsSeen.push(ctx.step);
+            return await below();
+          },
+          request: async (ctx, below) => {
+            const req = await below();
+            ctx.announce({
+              initial: "",
+              key: "notice.before",
+              placement: "before_input",
+              render: () => "BEFORE_NOTICE",
+              value: "v1",
+            });
+            ctx.announce({
+              initial: "",
+              key: "notice.after",
+              placement: "after_input",
+              render: () => "AFTER_NOTICE",
+              value: "v1",
+            });
+            return req;
+          },
+        }),
+        model: scripted.model,
+        tools: {
+          ping: defineTool({
+            description: "Ping.",
+            execute: async () => ({ ok: true }),
+            inputSchema: {},
+          }),
+        },
+      },
+      sessionId: "s-placement-and-step",
+      storage: memory(),
+    });
+
+    try {
+      expect((await session.send("Hello world")).status).toBe("idle");
+      expect(stepsSeen).toEqual([0, 1]);
+      const userTexts = scripted.calls[0]!.prompt.filter((m) => m.role === "user").map((m) =>
+        m.content
+          .map((part) => (part.type === "text" ? part.text : ""))
+          .join("")
+          .trim(),
+      );
+      expect(userTexts).toEqual(["BEFORE_NOTICE", "Hello world", "AFTER_NOTICE"]);
     } finally {
       session.close();
     }

@@ -6,6 +6,7 @@ import type {
 } from "#shared/agent-definition.js";
 import type { NativeCompaction } from "#shared/compaction-strategy.js";
 import { isObject } from "#shared/guards.js";
+import type { HarnessPromptCacheIntent } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
 type ProviderOptions = Record<string, JsonObject> | undefined;
@@ -127,6 +128,41 @@ export function omitGatewayAutoCaching(
   return { ...providerOptions, gateway: caching === "auto" ? rest : gateway };
 }
 
+export function compileAttemptPromptCache(
+  profile: ModelProfile,
+  intent: HarnessPromptCacheIntent | undefined,
+  providerOptions: Record<string, JsonObject> | undefined,
+): {
+  readonly disableProviderCaching: boolean;
+  readonly profile: ModelProfile;
+  readonly providerOptions: Record<string, JsonObject> | undefined;
+} {
+  if (!intent) return { disableProviderCaching: false, profile, providerOptions };
+  if (intent.mode === "off") {
+    return {
+      disableProviderCaching: true,
+      profile: profile.anthropicCache ? { ...profile, anthropicCache: undefined } : profile,
+      providerOptions: omitPromptCaching(providerOptions) as Record<string, JsonObject> | undefined,
+    };
+  }
+  const ttl = intent.ttl ?? profile.anthropicCache?.ttl;
+  const anthropicCache =
+    profile.provider !== "anthropic" && !profile.anthropicCache
+      ? undefined
+      : profile.gateway
+        ? ttl === "1h"
+          ? { ttl: "1h" as const }
+          : undefined
+        : { ttl: ttl ?? ("5m" as const) };
+  const effectiveProfile =
+    anthropicCache?.ttl === profile.anthropicCache?.ttl ? profile : { ...profile, anthropicCache };
+  return {
+    disableProviderCaching: false,
+    profile: effectiveProfile,
+    providerOptions: effectiveStepProviderOptions(effectiveProfile, providerOptions),
+  };
+}
+
 export function effectiveStepProviderOptions(
   profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
   providerOptions: Readonly<Record<string, unknown>> | undefined,
@@ -191,6 +227,25 @@ function withAnthropicCache<T extends { readonly providerOptions?: unknown }>(
     ...target,
     providerOptions: { ...existing, ...ANTHROPIC_CACHE_MARKERS[cache.ttl] },
   };
+}
+
+export function stripToolCacheBreakpoints(tools: ToolSet): ToolSet {
+  let changed = false;
+  const out: Record<string, ToolSet[string]> = {};
+  for (const [name, tool] of Object.entries(tools)) {
+    const rec = tool as Record<string, unknown>;
+    const po = isObject(rec.providerOptions)
+      ? omitPromptCaching(rec.providerOptions)
+      : rec.providerOptions;
+    if (po === rec.providerOptions) {
+      out[name] = tool;
+    } else {
+      changed = true;
+      const { providerOptions: _, ...rest } = rec;
+      out[name] = (po ? { ...rest, providerOptions: po } : rest) as ToolSet[string];
+    }
+  }
+  return changed ? (out as ToolSet) : tools;
 }
 
 export function applyLastToolCacheBreakpoint(tools: ToolSet, cache: AnthropicCache): ToolSet {

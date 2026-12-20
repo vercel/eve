@@ -1,3 +1,4 @@
+import { hasStage } from "#definitions/harness/stack.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { decideHistory, lazyChange } from "#execution/compaction/step.js";
@@ -37,6 +38,10 @@ export async function compactHistory(
   });
   if (budget.kind !== "within") {
     await store.apply(settleDelivery(deliveryId, "failed", "session-usage-limit"));
+    return { outcome: { kind: "idle" }, session: store.session() };
+  }
+  if (!hasStage(config.harness, "compact")) {
+    await store.apply(settleDelivery(deliveryId, "applied"));
     return { outcome: { kind: "idle" }, session: store.session() };
   }
   const { projection } = store.view();

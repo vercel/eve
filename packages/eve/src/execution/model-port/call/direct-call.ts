@@ -11,7 +11,12 @@ import {
 } from "#definitions/harness/stack.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { modelIdentity, resolveBaseModelProfile } from "#execution/model-port/prompt-cache.js";
+import {
+  applyLastToolCacheBreakpoint,
+  modelIdentity,
+  resolveBaseModelProfile,
+  stripToolCacheBreakpoints,
+} from "#execution/model-port/prompt-cache.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type {
@@ -21,10 +26,12 @@ import type {
 } from "#shared/agent-definition.js";
 import {
   EMPTY_TOOL_DIRECTORY,
+  type HarnessRequest,
   type HarnessTool,
   type InstructionBlock,
 } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
 
 import { stripWebSearchInclude } from "./attempt-request.js";
 import { credentialedModelOf } from "./credentialed-model.js";
@@ -118,13 +125,13 @@ export async function createDirectModelCaller(
     undefined,
     nativeCompaction?.nativeFor(modelIdentity(model)),
   );
-  const baseTarget: AttemptModelTarget = {
+  const baseTarget: AttemptModelTarget = definedFields({
     model,
     profile,
     reference: reference ?? { id: modelIdentity(model).modelId },
-    ...(renew !== undefined && { renew }),
-    ...(scoped !== undefined && { scoped }),
-  };
+    renew,
+    scoped,
+  });
 
   const run = async (prompt: DirectModelRequest): Promise<DirectModelResult> => {
     const {
@@ -178,6 +185,7 @@ export async function createDirectModelCaller(
               history: initialAiMessages,
               instructions: initialInstructions,
               model: activeSnapshot,
+              ...(session.outputSchema !== undefined && { outputSchema: session.outputSchema }),
               sessionId: session.sessionId,
               tools: initialTools,
               view: store.view().projection.view,
@@ -201,6 +209,7 @@ export async function createDirectModelCaller(
           }
           if (Object.keys(kept).length) effectiveTools = kept;
         }
+        const disableCache = promptCache !== "turn" || shaped.promptCache?.mode === "off";
         const resolvedOpts = stripWebSearchInclude(
           resolveCallProviderOptions({
             agentTag: activeAgentTag,
@@ -208,7 +217,7 @@ export async function createDirectModelCaller(
             ctx: runtime.ctx,
             overrides: shaped.providerOptions,
             profile: active.profile,
-            promptCache: promptCache === "turn" ? undefined : "none",
+            promptCache: disableCache ? "none" : undefined,
             providerOptions: active.reference.providerOptions,
             session,
             suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
@@ -221,8 +230,16 @@ export async function createDirectModelCaller(
             shaped.messages === initialMessages
               ? initialAiMessages
               : toAiSdkMessages(shaped.messages),
+          promptCache: disableCache ? { mode: "off" } : shaped.promptCache,
           providerOptions: resolvedOpts,
         });
+        if (effectiveTools !== undefined) {
+          const uncached = stripToolCacheBreakpoints(effectiveTools);
+          effectiveTools =
+            !prepared.disablePromptCaching && prepared.profile.anthropicCache !== undefined
+              ? applyLastToolCacheBreakpoint(uncached, prepared.profile.anthropicCache)
+              : uncached;
+        }
         const activeIsNative =
           active.profile.nativeCompaction?.isTrigger(prepared.providerOptions) === true;
         const maxOutputTokens =
@@ -240,11 +257,11 @@ export async function createDirectModelCaller(
           turnId: input.telemetryTurnId,
         });
         const stream = streamModelAttempt(
-          { ...(reasoning !== undefined && { reasoning }) },
-          {
+          definedFields({ reasoning }),
+          definedFields({
             abortSignal: config.abortSignal,
             headers: activeHeaders,
-            ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+            maxOutputTokens,
             messages: prepared.messages,
             model: withGatewayTraceContext(
               active.model,
@@ -252,16 +269,14 @@ export async function createDirectModelCaller(
               runtime.instrumentation?.gatewayTraceContextHeaders,
             ),
             onError: () => {},
-            onLanguageModelCallStart: attempt?.onLanguageModelCallStart,
             onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
-            ...(prepared.providerOptions !== undefined && {
-              providerOptions: prepared.providerOptions,
-            }),
+            onLanguageModelCallStart: attempt?.onLanguageModelCallStart,
+            providerOptions: prepared.providerOptions,
             runtimeContext,
-            ...(prepared.instructions !== undefined && { system: prepared.instructions }),
+            system: prepared.instructions,
             telemetry: attempt?.telemetry,
-            ...(effectiveTools !== undefined && { tools: effectiveTools }),
-          },
+            tools: effectiveTools,
+          }),
         );
         for await (const part of stream.fullStream) {
           if (part.type === "error") throw normalizeModelStreamError(part.error);
@@ -295,15 +310,16 @@ export async function createDirectModelCaller(
         hasEmittedOutput: false,
         model: modelSnapshotOf(baseTarget.reference, modelIdentity(model), profile)!,
         purpose: "compaction",
-        request: {
+        request: definedFields<HarnessRequest>({
           instructions: initialInstructions,
-          ...(initialMaxOutputTokens !== undefined && { maxOutputTokens: initialMaxOutputTokens }),
+          maxOutputTokens: initialMaxOutputTokens,
           messages: initialMessages,
-          ...(providerOptions !== undefined && { providerOptions }),
-          ...(initialReasoning !== undefined && { reasoning: initialReasoning }),
+          providerOptions,
+          reasoning: initialReasoning,
           tools: initialTools,
-        },
+        }),
         sessionId: session.sessionId,
+        step: store.position().stepIndex,
         turnId: store.position().turnId,
       },
       directAttempts.run,

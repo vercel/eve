@@ -658,8 +658,10 @@ describe("runNextStage actions", () => {
     expect(result.outcome.kind).toBe("settled");
   });
 
-  it("skips rebuilding cold dynamic tools on reason: input for defaultEveHarness and reads durable metadata for custom next layers", async () => {
+  it("runs HarnessNextContext on input, call, and tasks without triggering tools() or instructions() stepDraft", async () => {
     let dynamicRuns = 0;
+    let toolsStageRuns = 0;
+    let instructionsStageRuns = 0;
     const dynamicLayer = toolsLayer({ logicalPath: "tools/billing.ts", slug: "billing" }, () => {
       dynamicRuns += 1;
       return defineTool({
@@ -670,47 +672,22 @@ describe("runNextStage actions", () => {
       });
     });
 
-    const defaultSetup = setupHarnessTurn(undefined, { postLayers: [dynamicLayer] });
-    await contextStorage.run(defaultSetup.runtime.ctx, () =>
-      evaluateStepValues(
-        {
-          config: defaultSetup.runtime.config,
-          ctx: defaultSetup.runtime.ctx,
-          finalReplyOnly: false,
-          session: defaultSetup.store.session(),
-        },
-        { conversation: [] },
-      ),
-    );
-    expect(dynamicRuns).toBe(1);
-
-    forgetSessionLive("s-next");
-    let modelCalled = false;
-    await contextStorage.run(defaultSetup.runtime.ctx, () =>
-      runNextStage(defaultSetup.runtime, defaultSetup.store, {
-        defaultAction: () => ({ model: true }),
-        reason: "input",
-        runModel: async () => {
-          modelCalled = true;
-          return { outcome: { kind: "continue" }, session: defaultSetup.store.session() };
-        },
-        settle: async () => ({
-          outcome: { kind: "settled" },
-          session: defaultSetup.store.session(),
-        }),
-      }),
-    );
-    expect(modelCalled).toBe(true);
-    expect(dynamicRuns).toBe(1);
-
-    let seenTools:
-      | Readonly<Record<string, { readonly description: string; readonly visibility: string }>>
-      | undefined;
+    const reasonsSeen: string[] = [];
     const customSetup = setupHarnessTurn(
       defineHarness({
+        instructions: async (_ctx, below) => {
+          instructionsStageRuns += 1;
+          return await below();
+        },
         next: (ctx, below) => {
-          seenTools = ctx.tools;
+          reasonsSeen.push(ctx.reason);
+          expect("tools" in ctx).toBe(false);
+          expect("instructions" in ctx).toBe(false);
           return below();
+        },
+        tools: async (_ctx, below) => {
+          toolsStageRuns += 1;
+          return await below();
         },
       }),
       { postLayers: [dynamicLayer] },
@@ -726,28 +703,123 @@ describe("runNextStage actions", () => {
         { conversation: [] },
       ),
     );
-    expect(dynamicRuns).toBe(2);
+    expect(dynamicRuns).toBe(1);
+    expect(toolsStageRuns).toBe(1);
+    expect(instructionsStageRuns).toBe(1);
 
     forgetSessionLive("s-next");
-    await contextStorage.run(customSetup.runtime.ctx, () =>
-      runNextStage(customSetup.runtime, customSetup.store, {
-        defaultAction: () => ({ model: true }),
-        reason: "input",
-        runModel: async () => ({
-          outcome: { kind: "continue" },
-          session: customSetup.store.session(),
+    for (const reason of ["input", "call", "tasks"] as const) {
+      await contextStorage.run(customSetup.runtime.ctx, () =>
+        runNextStage(customSetup.runtime, customSetup.store, {
+          defaultAction: () => ({ model: true }),
+          reason,
+          runModel: async () => ({
+            outcome: { kind: "continue" },
+            session: customSetup.store.session(),
+          }),
+          settle: async () => ({
+            outcome: { kind: "settled" },
+            session: customSetup.store.session(),
+          }),
         }),
-        settle: async () => ({
-          outcome: { kind: "settled" },
-          session: customSetup.store.session(),
+      );
+    }
+    expect(reasonsSeen).toEqual(["input", "call", "tasks"]);
+    expect(dynamicRuns).toBe(1);
+    expect(toolsStageRuns).toBe(1);
+    expect(instructionsStageRuns).toBe(1);
+  });
+
+  it("resets lengthContinuation streak via defineState when a settled tool call advances ctx.calls", async () => {
+    const setup = setupHarnessTurn(defineHarness({}));
+    const lengthStep = () =>
+      runNextStage(setup.runtime, setup.store, {
+        defaultAction: () => ({ settle: { text: "partial" } }),
+        lastStep: () => ({
+          endedTurn: false,
+          finishReason: "length",
+          text: "partial",
+          toolCalls: [],
         }),
+        reason: "model",
+        settle: async () => ({ outcome: { kind: "settled" }, session: setup.store.session() }),
+      });
+
+    expect((await lengthStep()).outcome.kind).toBe("continue");
+    expect((await lengthStep()).outcome.kind).toBe("continue");
+
+    const withCall = withPublished(setup.store.session(), [
+      {
+        data: {
+          callId: "c-progress",
+          capability: { kind: "tool", name: "lookup" },
+          input: {},
+          owner: { turnId: "turn_0" },
+        },
+        type: "call.requested",
+      },
+      { data: { callId: "c-progress", clearedBy: { policy: "auto" } }, type: "call.started" },
+      {
+        data: { callId: "c-progress", outcome: "completed", output: { ok: true } },
+        type: "call.settled",
+      },
+    ]);
+    setup.store.setSession(withCall);
+    enterSessionProjection(setup.runtime.ctx, withCall.state);
+
+    expect((await lengthStep()).outcome.kind).toBe("continue");
+    expect((await lengthStep()).outcome.kind).toBe("continue");
+    expect((await lengthStep()).outcome.kind).toBe("continue");
+    expect((await lengthStep()).outcome.kind).toBe("settled");
+  });
+
+  it("exposes ctx.turn.outputSchema and injects eve__reply via core stepDraft floor under extends: false", async () => {
+    const schema = {
+      properties: { answer: { type: "string" } },
+      required: ["answer"],
+      type: "object",
+    };
+    let seenTurnSchema: unknown;
+    let seenToolsInDraft: readonly string[] = [];
+    const setup = setupHarnessTurn(
+      defineHarness({
+        extends: false,
+        next: (ctx, below) => {
+          seenTurnSchema = ctx.turn?.outputSchema;
+          return below();
+        },
+        tools: async (_ctx, below) => {
+          const lower = await below();
+          seenToolsInDraft = Object.keys(lower);
+          return lower;
+        },
       }),
     );
-    expect(dynamicRuns).toBe(2);
-    expect(seenTools?.billing).toMatchObject({
-      description: "Check billing.",
-      visibility: "hidden",
-    });
+    setup.store.setSession({ ...setup.store.session(), outputSchema: schema });
+
+    await contextStorage.run(setup.runtime.ctx, () =>
+      evaluateStepValues(
+        {
+          config: setup.runtime.config,
+          ctx: setup.runtime.ctx,
+          finalReplyOnly: false,
+          hostPorts: setup.runtime.hostPorts,
+          session: setup.store.session(),
+        },
+        { conversation: [] },
+      ),
+    );
+    expect(seenToolsInDraft).toContain(REPLY_TOOL_NAME);
+
+    await contextStorage.run(setup.runtime.ctx, () =>
+      runNextStage(setup.runtime, setup.store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        runModel: async () => ({ outcome: { kind: "continue" }, session: setup.store.session() }),
+        settle: async () => ({ outcome: { kind: "settled" }, session: setup.store.session() }),
+      }),
+    );
+    expect(seenTurnSchema).toEqual(schema);
   });
 
   it("fails with OUTPUT_SCHEMA_NOT_FULFILLED when length continuations are exhausted on an outputSchema turn", async () => {

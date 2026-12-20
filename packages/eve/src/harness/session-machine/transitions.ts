@@ -58,6 +58,7 @@ import type {
   ResponseRow,
 } from "#protocol/session-projection/tables.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Commit } from "#harness/types.js";
 import { commitOf, transition, type Transition } from "./commit.js";
@@ -326,7 +327,8 @@ export function interruptStartedCalls(
     (row) =>
       "callId" in row.owner &&
       row.taskId === undefined &&
-      (row.status === "running" || row.status === "settled") &&
+      (row.status === "running" ||
+      row.startedAt !== undefined || row.status === "settled") &&
       !work.has(row.callId),
   );
   const childRunning = ownedCalls.filter((row) => row.status === "running");
@@ -338,19 +340,19 @@ export function interruptStartedCalls(
   const ownerBatch = new Set(
     view.turn.batches.flatMap((batch) => (batch.owner === undefined ? [] : [batch.owner])),
   );
-  const attemptOf = (row: (typeof calls)[number]): InterruptedCall => ({
-    ...(row.error !== undefined && { error: row.error.message }),
-    input: row.input,
-    name: row.capability.name,
-    ...(row.outcome !== undefined && { outcome: row.outcome }),
-    ...(row.output !== undefined && { output: row.output }),
-    started:
-      row.status === "running" ||
-      row.startedAt !== undefined ||
-      row.clearedBy !== undefined ||
-      row.outcome === "completed" ||
-      row.outcome === "failed",
-  });
+  const attemptOf = (row: (typeof calls)[number]): InterruptedCall =>
+    definedFields({
+      error: row.error?.message,
+      input: row.input,
+      name: row.capability.name,
+      outcome: row.outcome,
+      output: row.output,
+      started:
+        row.status === "running" ||
+        row.clearedBy !== undefined ||
+        row.outcome === "completed" ||
+        row.outcome === "failed",
+    });
   const ownedAttempts = new Map(ownedCalls.map((row) => [row.callId, attemptOf(row)]));
   let recoveredChanged = false;
   let recoveredTurn = view.turn;
@@ -511,17 +513,19 @@ export function runnableCalls(view: SessionView, batch: Batch): readonly Approve
     const signIns = workSignIns(work);
     if (signIns.some((challenge) => waiting.has(signInAttemptKey(challenge)))) continue;
     const { interactionId, responder } = work.phase;
-    calls.push({
-      call: {
-        callId,
-        input: work.call.input,
-        toolName: work.call.toolName,
-        ...(work.call.version !== undefined && { version: work.call.version }),
-      },
-      ...(interactionId !== undefined && { interactionId }),
-      ...(responder !== undefined && { responder }),
-      ...(signIns.length > 0 && { signIns }),
-    });
+    calls.push(
+      definedFields({
+        call: definedFields({
+          callId,
+          input: work.call.input,
+          toolName: work.call.toolName,
+          version: work.call.version,
+        }),
+        interactionId,
+        responder,
+        signIns: signIns.length ? signIns : undefined,
+      }),
+    );
   }
   return calls;
 }

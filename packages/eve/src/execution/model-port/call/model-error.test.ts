@@ -124,15 +124,30 @@ describe("ModelCallError classification", () => {
     });
   });
 
-  it("classifies provider-specific 400 quirks as plain request_rejected without leaking quirk fields", () => {
-    for (const raw of [
-      apiError("Could not process image: image exceeds 5 MB maximum", { statusCode: 400 }),
-      apiError("max_tokens: 65536 > 16384 maximum allowed", { statusCode: 400 }),
-      apiError("tool type 'web_search_20250305' is not supported", { statusCode: 400 }),
-    ]) {
+  it("classifies provider-specific 400 quirks into normalized semantic request_rejected facts", () => {
+    const cases = [
+      [
+        apiError("Could not process image: image exceeds 5 MB maximum", { statusCode: 400 }),
+        { imageRejected: true, kind: "request_rejected", status: 400 },
+      ],
+      [
+        apiError("max_tokens: 65536 > 16384 maximum allowed", { statusCode: 400 }),
+        { kind: "request_rejected", maxOutputTokensLimit: 16_384, status: 400 },
+      ],
+      [
+        apiError("tool type 'web_search_20250305' is not supported", {
+          responseBody: JSON.stringify({
+            error: { message: "tool type 'web_search_20250305' is not supported" },
+          }),
+          statusCode: 400,
+        }),
+        { kind: "request_rejected", status: 400, unsupportedTools: ["web_search"] },
+      ],
+    ] as const;
+    for (const [raw, expected] of cases) {
       const classified = toModelCallError(raw);
       expect(classified.retryable).toBe(false);
-      expect(classified.reason).toEqual({ kind: "request_rejected", status: 400 });
+      expect(classified.reason).toEqual(expected);
       expect(classified.cause).toBe(raw);
     }
   });

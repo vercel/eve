@@ -252,6 +252,7 @@ describe("buildStepCatalog", () => {
             request: { instructions: [], messages: [], tools: advertisedTools },
             rewriteHistory: async () => false,
             sessionId: "catalog-session",
+            step: 0,
             turnId: "turn-1",
           },
           async () => undefined,

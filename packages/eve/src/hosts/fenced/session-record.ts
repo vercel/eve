@@ -16,6 +16,7 @@ import {
   type SessionEndRequest,
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -147,11 +148,7 @@ export async function syncAlarmIndex(
     await storage.delete(key);
     return true;
   }
-  const payload = JSON.stringify({
-    ...(intentAt !== undefined && { intentAt }),
-    ...(ownerId !== undefined && { ownerId }),
-    wakeAt,
-  });
+  const payload = JSON.stringify(definedFields({ intentAt, ownerId, wakeAt }));
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const existing = attempt === 0 && intentAt !== undefined ? undefined : await storage.get(key);
     if (existing?.value === payload) return true;
@@ -460,14 +457,10 @@ export function splitSessionContext(
     if (key === REACTIONS_STATE_KEY && typeof value === "object" && value !== null) {
       const { continuation, sessionEnd, ...restReactions } = value as Record<string, unknown>;
       if (continuation !== undefined || sessionEnd !== undefined) {
-        reactions = {
-          ...(continuation !== undefined && {
-            continuation: continuation as SessionReactionsRecord["continuation"],
-          }),
-          ...(sessionEnd !== undefined && {
-            sessionEnd: sessionEnd as SessionEndRequest,
-          }),
-        };
+        reactions = definedFields({
+          continuation: continuation as SessionReactionsRecord["continuation"],
+          sessionEnd: sessionEnd as SessionEndRequest,
+        });
       }
       if (Object.keys(restReactions).length > 0) {
         harnessState[key] = restReactions;
@@ -481,12 +474,12 @@ export function splitSessionContext(
     }
   }
 
-  return {
-    ...(auth !== undefined && { auth }),
-    ...(reactions !== undefined && { reactions }),
-    ...(Object.keys(harnessState).length > 0 && { harnessState }),
-    ...(Object.keys(userState).length > 0 && { userState }),
-  };
+  return definedFields({
+    auth,
+    harnessState: Object.keys(harnessState).length ? harnessState : undefined,
+    reactions,
+    userState: Object.keys(userState).length ? userState : undefined,
+  });
 }
 
 export function joinSessionContext(
@@ -517,10 +510,8 @@ export function joinSessionContext(
         : {};
     out[REACTIONS_STATE_KEY] = {
       ...existing,
-      ...(slice.reactions.continuation !== undefined && {
+      ...definedFields({
         continuation: slice.reactions.continuation,
-      }),
-      ...(slice.reactions.sessionEnd !== undefined && {
         sessionEnd: slice.reactions.sessionEnd,
       }),
     };
@@ -662,18 +653,18 @@ export function createInitialSessionRecord(
   now: number,
   meta?: { readonly actorName?: string; readonly rootSessionId?: string },
 ): SessionRecord {
-  return {
-    ...(meta?.actorName !== undefined && { actorName: meta.actorName }),
+  return definedFields({
+    actorName: meta?.actorName,
     compaction: {},
     continuationToken: `actor:${sessionId}`,
     fence: 0,
     historyChunkIds: [],
     pendingInputs: [],
-    ...(meta?.rootSessionId !== undefined && { rootSessionId: meta.rootSessionId }),
+    rootSessionId: meta?.rootSessionId,
     schemaVersion: SESSION_RECORD_SCHEMA_VERSION,
     sessionId,
     updatedAt: now,
-  };
+  });
 }
 
 export function assertSessionRecordV1<T extends SessionRecord>(record: T): T {

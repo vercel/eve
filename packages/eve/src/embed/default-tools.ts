@@ -101,3 +101,11 @@ export function defaultToolsExcluding(
 ): readonly (readonly [string, ToolDefinition<any, any>])[] {
   return Object.entries(DEFAULT_CORE_TOOLS).filter(([name]) => !excluded.has(name));
 }
+
+export function defaultToolsHarnessExcluding(excluded: ReadonlySet<string>): Harness | undefined {
+  const remaining = defaultToolsExcluding(excluded);
+  if (remaining.length === 0) return undefined;
+  return remaining.length === Object.keys(DEFAULT_CORE_TOOLS).length
+    ? defaultToolsHarness
+    : defineHarness({ provideTools: Object.fromEntries(remaining) });
+}
