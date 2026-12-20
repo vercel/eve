@@ -74,10 +74,18 @@ export const workflowHost: DurableHost = {
     start: (binding, bundle, signal) => startSubscriptionOwner(binding, bundle, signal),
     find: (bindingId) => findSubscriptionOwner(bindingId),
     retire: (bindingId) => retireSubscriptionOwner(bindingId),
-    emit: (channelName, keys, occurrence, source) =>
-      emitSubscriptionEvent(channelName, keys, occurrence, source),
-    deliver: (bindingId, from, occurrence, source) =>
-      deliverSubscriptionEvent(bindingId, from, occurrence, source),
+    emit: (channelName, keys, occurrence, source) => {
+      if (source === undefined) {
+        throw new Error("Workflow subscription emission requires compiledArtifactsSource.");
+      }
+      return emitSubscriptionEvent(channelName, keys, occurrence, source);
+    },
+    deliver: (bindingId, from, occurrence, source) => {
+      if (source === undefined) {
+        throw new Error("Workflow subscription delivery requires compiledArtifactsSource.");
+      }
+      return deliverSubscriptionEvent(bindingId, from, occurrence, source);
+    },
   },
   callbackBaseUrl() {
     try {

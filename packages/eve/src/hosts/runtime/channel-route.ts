@@ -1,8 +1,13 @@
 import { readFileData } from "#attachments/data.js";
 import { seedChannelState, type ChannelAdapter } from "#channel/adapter.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
+import { createCrossChannelToFn, type CrossChannelTarget } from "#channel/cross-channel-receive.js";
+import type { CompiledChannel } from "#channel/compiled-channel.js";
 import { applyChannelCors, buildChannelCorsHeaders } from "#channel/cors.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
+import type { Runtime } from "#channel/types.js";
+import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
+import type { ChannelRouteDescriptor } from "#shared/host-metadata.js";
 import {
   isHttpRouteDefinition,
   type HttpRouteDefinition,
@@ -190,22 +195,16 @@ function sanitizeHistoryByUploadPolicy(
   });
 }
 
-/** Creates a Fetch handler for a channel registered by name in the second argument to `createAgent()`. */
-export function createChannelHandler(
-  runtime: EveRuntime,
-  channelName: string,
-  options: ChannelHandlerOptions = {},
-): FetchHandler {
-  const backend = getRuntimeBackend(runtime);
-  if (backend.channels === undefined) {
-    throw new Error(
-      `Channel "${channelName}" is not registered. Use createAgent(config, { channels: { ${JSON.stringify(channelName)}: channel } }).`,
-    );
-  }
-  const compiled = backend.channels.require(channelName);
-  const httpRoutes = compiled.routes.filter(isHttpRouteDefinition);
+function createSingleChannelRuntime(input: {
+  readonly backend: ReturnType<typeof getRuntimeBackend>;
+  readonly channelName: string;
+  readonly compiled: CompiledChannel<any, any, any>;
+  readonly continuationGenerations: Map<string, number>;
+  readonly runtime: EveRuntime;
+  readonly waitUntil: (promise: Promise<unknown>) => void;
+}): Runtime {
+  const { backend, channelName, compiled, continuationGenerations, runtime, waitUntil } = input;
   const safeChannelName = channelName.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
-  const continuationGenerations = new Map<string, number>();
 
   const lookup = async (sessionId: string) => {
     const record = await backend.readRecord(sessionId);
@@ -235,15 +234,284 @@ export function createChannelHandler(
         const oldest = continuationGenerations.keys().next().value;
         if (oldest !== undefined) continuationGenerations.delete(oldest);
       }
-      return { sessionId, exists: record !== undefined };
+      return { exists: record !== undefined, sessionId };
     }
     throw new Error("Channel session reset limit exceeded.");
   };
 
   const resolveActiveSessionId = async (token: string) => {
-    const { sessionId, exists } = await locate(token);
+    const { exists, sessionId } = await locate(token);
     return exists ? sessionId : undefined;
   };
+
+  const runDeliver = async (
+    sessionId: string,
+    payload: Parameters<NonNullable<ChannelAdapter["deliver"]>>[0],
+    adapter: ChannelAdapter,
+    opts: {
+      readonly auth?: Parameters<typeof backend.deliverStepInput>[1]["auth"];
+      readonly continuationToken?: string;
+      readonly deliveryId?: string;
+      readonly principalPolicy?: Parameters<typeof backend.deliverStepInput>[1]["principalPolicy"];
+      readonly turnPolicy?: Parameters<typeof backend.deliverStepInput>[1]["turnPolicy"];
+    },
+  ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
+    const effectiveDeliveryId = opts.deliveryId ?? `d_${crypto.randomUUID()}`;
+    const baseStatePatch =
+      adapter === compiled.adapter
+        ? undefined
+        : diffChannelStatePatch(asRecord(compiled.adapter.state), asRecord(adapter.state));
+    const existingBinding =
+      adapter.deliver !== undefined || adapter.fetchFile !== undefined
+        ? (await lookup(sessionId))?.channel
+        : undefined;
+    if (existingBinding !== undefined && existingBinding.channelKey !== channelName) {
+      throw new Error("Channel binding mismatch.");
+    }
+    const { channelMeta, stepInput } = await prepareAdapterDelivery({
+      adapter,
+      auth: opts.auth,
+      baseStatePatch,
+      channelKey: channelName,
+      continuationToken: opts.continuationToken,
+      existingBinding,
+      payload,
+      sessionId,
+      waitUntil,
+    });
+    if (stepInput === undefined) {
+      return { delivery: createIgnoredDelivery(sessionId, effectiveDeliveryId), ignored: true };
+    }
+    assertChannelMetaBounds(channelMeta!, "delivery metadata");
+
+    const sanitizedMessage = sanitizeMessageByUploadPolicy(stepInput.message, adapter.uploadPolicy);
+    const delivery = await backend.deliverStepInput(sessionId, {
+      ...(stepInput.answers?.length && { answers: stepInput.answers }),
+      auth: opts.auth,
+      channelMeta,
+      context: stepInput.context,
+      deliveryId: effectiveDeliveryId,
+      history: sanitizeHistoryByUploadPolicy(
+        [...(payload.history ?? []), ...(stepInput.history ?? [])],
+        adapter.uploadPolicy,
+      ),
+      inputText: readInputText(stepInput) ?? readInputText(payload),
+      message: sanitizedMessage,
+      ...(stepInput.metadata !== undefined && { metadata: stepInput.metadata }),
+      outputSchema: stepInput.outputSchema,
+      preserveAuthAttributes: adapter.preserveAuthAttributes,
+      principalPolicy: opts.principalPolicy,
+      turnPolicy: opts.turnPolicy,
+      uploadPolicy: adapter.uploadPolicy,
+      waitUntil,
+    });
+    return { delivery, ignored: false };
+  };
+
+  return createEmbeddedChannelRuntime(runtime, backend, {
+    async createSession(sessionInput) {
+      const sessionId =
+        sessionInput.continuationToken === undefined
+          ? `ch_${safeChannelName}_${crypto.randomUUID()}`
+          : (await locate(sessionInput.continuationToken)).sessionId;
+      const adapter = sessionInput.adapter ?? compiled.adapter;
+      const hasMessage =
+        sessionInput.input.message !== undefined &&
+        (typeof sessionInput.input.message !== "string" || sessionInput.input.message.length > 0);
+      if (!hasMessage && (sessionInput.input.context?.length ?? 0) === 0) {
+        const sanitized = sessionInput.input.history?.length
+          ? sanitizeHistoryByUploadPolicy(sessionInput.input.history, adapter.uploadPolicy)
+          : [];
+        const initialChannel: ChannelBindingRecord = {
+          auth: sessionInput.auth ?? null,
+          channelKey: channelName,
+          ...(sessionInput.continuationToken !== undefined && {
+            continuationToken: sessionInput.continuationToken,
+          }),
+          dispatchedSeq: -1,
+          state: JSON.parse(
+            JSON.stringify(seedChannelState(adapter.state, asRecord(sessionInput.input.state))),
+          ) as JsonObject,
+        };
+        assertChannelMetaBounds(initialChannel, "initial channel state");
+        const claimed = await backend.seedHistory(sessionId, sanitized, initialChannel);
+        if (claimed) await backend.prewarm(sessionId);
+        return {
+          claimedContinuation: claimed,
+          events: toReadable(runtime.session(sessionId).stream({ follow: false })),
+          sessionId,
+        };
+      }
+      const conflictSend = sessionInput.continuationConflictCommand;
+      const { delivery, ignored } = await runDeliver(
+        sessionId,
+        attachInputText(
+          {
+            context: sessionInput.input.context,
+            history: sessionInput.input.history,
+            message: sessionInput.input.message,
+            ...(sessionInput.input.metadata !== undefined && {
+              metadata: sessionInput.input.metadata,
+            }),
+            outputSchema: sessionInput.input.outputSchema,
+            state: sessionInput.input.state,
+          },
+          readInputText(sessionInput.input),
+        ),
+        adapter,
+        {
+          auth: sessionInput.auth,
+          continuationToken: sessionInput.continuationToken,
+          deliveryId: sessionInput.idempotencyKey ?? sessionInput.delivery?.deliveryId,
+          principalPolicy: conflictSend?.principalPolicy,
+          turnPolicy: conflictSend?.turnPolicy,
+        },
+      );
+      return attachCommandDelivery(
+        {
+          claimedContinuation: !ignored,
+          deliveryId: delivery.deliveryId,
+          events: toReadable(delivery.stream()),
+          sessionId,
+        },
+        delivery,
+      );
+    },
+    getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
+    hasRunnableOwner: async (sessionId) => {
+      const record = await lookup(sessionId);
+      return record !== undefined && !record.linesClosed && !record.channel?.retired;
+    },
+    resolveActiveSessionId,
+    send: async (sessionId, payload, adapter, opts) =>
+      (await runDeliver(sessionId, payload, adapter ?? compiled.adapter, opts)).delivery,
+    waitUntil,
+  });
+}
+
+export function createBackendDispatchRuntime(
+  runtime: EveRuntime,
+  backend: ReturnType<typeof getRuntimeBackend>,
+  waitUntil: (promise: Promise<unknown>) => void = (task) => void task.catch(() => undefined),
+): Runtime {
+  const generationsByChannel = new Map<string, Map<string, number>>();
+  const runtimeByChannel = new Map<string, Runtime>();
+  const forChannel = (channelName?: string): Runtime => {
+    const key =
+      channelName && channelName !== "http" && channelName !== "schedule" ? channelName : undefined;
+    if (key !== undefined && backend.channels !== undefined) {
+      let existing = runtimeByChannel.get(key);
+      if (existing === undefined) {
+        try {
+          const compiled = backend.channels.require(key);
+          const generations = generationsByChannel.get(key) ?? new Map<string, number>();
+          generationsByChannel.set(key, generations);
+          existing = createSingleChannelRuntime({
+            backend,
+            channelName: key,
+            compiled,
+            continuationGenerations: generations,
+            runtime,
+            waitUntil,
+          });
+          runtimeByChannel.set(key, existing);
+        } catch {
+          existing = undefined;
+        }
+      }
+      if (existing !== undefined) return existing;
+    }
+    return createEmbeddedChannelRuntime(runtime, backend, {
+      async createSession(sessionInput) {
+        const sessionId = `rt_${crypto.randomUUID()}`;
+        const delivery = await backend.deliverStepInput(sessionId, {
+          auth: sessionInput.auth,
+          context: sessionInput.input.context,
+          deliveryId: sessionInput.idempotencyKey ?? sessionInput.delivery?.deliveryId,
+          history: sessionInput.input.history,
+          inputText: readInputText(sessionInput.input),
+          message: sessionInput.input.message,
+          ...(sessionInput.input.metadata !== undefined && {
+            metadata: sessionInput.input.metadata,
+          }),
+          outputSchema: sessionInput.input.outputSchema,
+          waitUntil,
+        });
+        return attachCommandDelivery(
+          {
+            claimedContinuation: true,
+            deliveryId: delivery.deliveryId,
+            events: toReadable(delivery.stream()),
+            sessionId,
+          },
+          delivery,
+        );
+      },
+      getStreamTailIndex: async (sessionId) =>
+        ((await backend.readRecord(sessionId))?.nextLineSeq ?? 0) - 1,
+      resolveActiveSessionId: async () => undefined,
+      send: async (sessionId, payload, _adapter, opts) =>
+        await backend.deliverStepInput(sessionId, {
+          auth: opts.auth,
+          context: payload.context,
+          deliveryId: opts.deliveryId,
+          history: payload.history,
+          inputText: readInputText(payload),
+          message: payload.message,
+          ...(payload.metadata !== undefined &&
+            payload.metadata !== null && { metadata: payload.metadata as JsonObject }),
+          outputSchema: payload.outputSchema,
+          principalPolicy: opts.principalPolicy,
+          turnPolicy: opts.turnPolicy,
+          waitUntil,
+        }),
+      waitUntil,
+    });
+  };
+  const fallback = forChannel(undefined);
+  return {
+    createSession: (sessionInput) =>
+      forChannel(sessionInput.channelName).createSession(sessionInput),
+    dispatchContinuation: (dispatchInput) =>
+      forChannel(dispatchInput.successor?.channelName).dispatchContinuation(dispatchInput),
+    dispatchSession: (dispatchInput) => fallback.dispatchSession(dispatchInput),
+    getEventStream: (sessionId, opts) => fallback.getEventStream(sessionId, opts),
+    getLineStream: (sessionId, opts) => fallback.getLineStream(sessionId, opts),
+    getStreamTailIndex: (sessionId) => fallback.getStreamTailIndex(sessionId),
+    prewarmSession: (sessionId) => fallback.prewarmSession!(sessionId),
+    resolveContinuation: (token) => fallback.resolveContinuation(token),
+  };
+}
+
+export function createRuntimeChannelTo(
+  runtime: EveRuntime,
+  backend: ReturnType<typeof getRuntimeBackend>,
+  waitUntil?: (promise: Promise<unknown>) => void,
+) {
+  const targets: CrossChannelTarget[] = (backend.channels?.entries() ?? []).map(([name, def]) => ({
+    adapter: def.adapter,
+    definition: def,
+    name,
+    ...(def.receive !== undefined && { receive: def.receive }),
+    ...(def.turnPolicy !== undefined && { turnPolicy: def.turnPolicy }),
+  }));
+  return createCrossChannelToFn(createBackendDispatchRuntime(runtime, backend, waitUntil), targets);
+}
+
+function createSingleChannelHandler(
+  runtime: EveRuntime,
+  channelName: string,
+  options: ChannelHandlerOptions = {},
+): FetchHandler {
+  const backend = getRuntimeBackend(runtime);
+  if (backend.channels === undefined) {
+    throw new Error(
+      `Channel "${channelName}" is not registered. Use createAgent({ ..., channels: { ${JSON.stringify(channelName)}: channel } }) or createAgent(config, { channels: { ${JSON.stringify(channelName)}: channel } }).`,
+    );
+  }
+  const compiled = backend.channels.require(channelName);
+  const httpRoutes = compiled.routes.filter(isHttpRouteDefinition);
+  const continuationGenerations = new Map<string, number>();
 
   return async (request: Request, ctx?: FetchHandlerContext): Promise<Response> => {
     const url = new URL(request.url, "http://localhost");
@@ -278,151 +546,13 @@ export function createChannelHandler(
       (ctx?.waitUntil ?? options.waitUntil)?.(task);
     };
 
-    const runDeliver = async (
-      sessionId: string,
-      payload: Parameters<NonNullable<ChannelAdapter["deliver"]>>[0],
-      adapter: ChannelAdapter,
-      opts: {
-        readonly auth?: Parameters<typeof backend.deliverStepInput>[1]["auth"];
-        readonly continuationToken?: string;
-        readonly deliveryId?: string;
-        readonly principalPolicy?: Parameters<
-          typeof backend.deliverStepInput
-        >[1]["principalPolicy"];
-        readonly turnPolicy?: Parameters<typeof backend.deliverStepInput>[1]["turnPolicy"];
-      },
-    ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
-      const effectiveDeliveryId = opts.deliveryId ?? `d_${crypto.randomUUID()}`;
-      const baseStatePatch =
-        adapter === compiled.adapter
-          ? undefined
-          : diffChannelStatePatch(asRecord(compiled.adapter.state), asRecord(adapter.state));
-      const existingBinding =
-        adapter.deliver !== undefined || adapter.fetchFile !== undefined
-          ? (await lookup(sessionId))?.channel
-          : undefined;
-      if (existingBinding !== undefined && existingBinding.channelKey !== channelName) {
-        throw new Error("Channel binding mismatch.");
-      }
-      const { channelMeta, stepInput } = await prepareAdapterDelivery({
-        adapter,
-        auth: opts.auth,
-        baseStatePatch,
-        channelKey: channelName,
-        continuationToken: opts.continuationToken,
-        existingBinding,
-        payload,
-        sessionId,
-        waitUntil,
-      });
-      if (stepInput === undefined) {
-        return { delivery: createIgnoredDelivery(sessionId, effectiveDeliveryId), ignored: true };
-      }
-      assertChannelMetaBounds(channelMeta!, "delivery metadata");
-
-      const sanitizedMessage = sanitizeMessageByUploadPolicy(
-        stepInput.message,
-        adapter.uploadPolicy,
-      );
-      const delivery = await backend.deliverStepInput(sessionId, {
-        ...(stepInput.answers?.length && { answers: stepInput.answers }),
-        auth: opts.auth,
-        channelMeta,
-        context: stepInput.context,
-        deliveryId: effectiveDeliveryId,
-        history: sanitizeHistoryByUploadPolicy(
-          [...(payload.history ?? []), ...(stepInput.history ?? [])],
-          adapter.uploadPolicy,
-        ),
-        inputText: readInputText(stepInput) ?? readInputText(payload),
-        message: sanitizedMessage,
-        ...(stepInput.metadata !== undefined && { metadata: stepInput.metadata }),
-        outputSchema: stepInput.outputSchema,
-        preserveAuthAttributes: adapter.preserveAuthAttributes,
-        principalPolicy: opts.principalPolicy,
-        turnPolicy: opts.turnPolicy,
-        uploadPolicy: adapter.uploadPolicy,
-        waitUntil,
-      });
-      return { delivery, ignored: false };
-    };
-
-    const channelRuntime = createEmbeddedChannelRuntime(runtime, backend, {
-      getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
-      hasRunnableOwner: async (sessionId) => {
-        const record = await lookup(sessionId);
-        return record !== undefined && !record.linesClosed && !record.channel?.retired;
-      },
-      resolveActiveSessionId,
-      send: async (sessionId, payload, adapter, opts) =>
-        (await runDeliver(sessionId, payload, adapter ?? compiled.adapter, opts)).delivery,
+    const channelRuntime = createSingleChannelRuntime({
+      backend,
+      channelName,
+      compiled,
+      continuationGenerations,
+      runtime,
       waitUntil,
-      async createSession(input) {
-        const sessionId =
-          input.continuationToken === undefined
-            ? `ch_${safeChannelName}_${crypto.randomUUID()}`
-            : (await locate(input.continuationToken)).sessionId;
-        const adapter = input.adapter ?? compiled.adapter;
-        const hasMessage =
-          input.input.message !== undefined &&
-          (typeof input.input.message !== "string" || input.input.message.length > 0);
-        if (!hasMessage && (input.input.context?.length ?? 0) === 0) {
-          const sanitized = input.input.history?.length
-            ? sanitizeHistoryByUploadPolicy(input.input.history, adapter.uploadPolicy)
-            : [];
-          const initialChannel: ChannelBindingRecord = {
-            auth: input.auth ?? null,
-            channelKey: channelName,
-            ...(input.continuationToken !== undefined && {
-              continuationToken: input.continuationToken,
-            }),
-            dispatchedSeq: -1,
-            state: JSON.parse(
-              JSON.stringify(seedChannelState(adapter.state, asRecord(input.input.state))),
-            ) as JsonObject,
-          };
-          assertChannelMetaBounds(initialChannel, "initial channel state");
-          const claimed = await backend.seedHistory(sessionId, sanitized, initialChannel);
-          if (claimed) await backend.prewarm(sessionId);
-          return {
-            claimedContinuation: claimed,
-            events: toReadable(runtime.session(sessionId).stream({ follow: false })),
-            sessionId,
-          };
-        }
-        const conflictSend = input.continuationConflictCommand;
-        const { delivery, ignored } = await runDeliver(
-          sessionId,
-          attachInputText(
-            {
-              context: input.input.context,
-              history: input.input.history,
-              message: input.input.message,
-              ...(input.input.metadata !== undefined && { metadata: input.input.metadata }),
-              outputSchema: input.input.outputSchema,
-              state: input.input.state,
-            },
-            readInputText(input.input),
-          ),
-          adapter,
-          {
-            auth: input.auth,
-            continuationToken: input.continuationToken,
-            deliveryId: input.idempotencyKey ?? input.delivery?.deliveryId,
-            principalPolicy: conflictSend?.principalPolicy,
-            turnPolicy: conflictSend?.turnPolicy,
-          },
-        );
-        return attachCommandDelivery(
-          {
-            claimedContinuation: !ignored,
-            deliveryId: delivery.deliveryId,
-            events: toReadable(delivery.stream()),
-            sessionId,
-          },
-          delivery,
-        );
-      },
     });
 
     const deliverySource = {
@@ -430,6 +560,7 @@ export function createChannelHandler(
       channelName,
       requestId: crypto.randomUUID(),
     };
+    const to = createRuntimeChannelTo(runtime, backend, waitUntil);
     const args: RouteHandlerArgs<any> = {
       ...createChannelOperations({
         adapter: compiled.adapter,
@@ -466,9 +597,7 @@ export function createChannelHandler(
         throw new Error("readSkill() is not supported directly from createChannelHandler().");
       },
       requestIp: null,
-      to() {
-        throw new Error("Cross-channel to() is not configured on createChannelHandler().");
-      },
+      to,
       waitUntil,
     };
 
@@ -486,4 +615,104 @@ export function createChannelHandler(
       );
     }
   };
+}
+
+function createCompositeChannelHandler(
+  runtime: EveRuntime,
+  options: ChannelHandlerOptions = {},
+): FetchHandler {
+  const backend = getRuntimeBackend(runtime);
+  const channelEntries = backend.channels?.entries() ?? [];
+  if (channelEntries.length === 0) {
+    throw new Error(
+      "No channels are registered on this agent. Declare `channels` on the agent config or pass `{ channels }` to `createAgent()`.",
+    );
+  }
+  const descriptors: ChannelRouteDescriptor[] = [];
+  const handlersByName = new Map<string, FetchHandler>();
+  for (const [channelName, compiled] of channelEntries) {
+    handlersByName.set(
+      channelName,
+      createSingleChannelHandler(runtime, channelName, { ...options, strictPath: true }),
+    );
+    const httpRoutes = compiled.routes.filter(isHttpRouteDefinition);
+    for (let i = 0; i < httpRoutes.length; i += 1) {
+      const route = httpRoutes[i]!;
+      descriptors.push({
+        ...(compiled.cors !== undefined && { cors: compiled.cors }),
+        exportName: "default",
+        kind: "channel",
+        logicalPath: `channels/${channelName}.ts`,
+        method: route.method.toUpperCase() as ChannelRouteDescriptor["method"],
+        name: channelName,
+        sourceId: `runtime:channel:${channelName}`,
+        sourceKind: "module",
+        urlPath: route.path,
+      });
+    }
+  }
+  const plan = createCompiledChannelRoutePlan({
+    channels: descriptors,
+    nodeId: "__root__",
+  });
+
+  return async (request: Request, ctx?: FetchHandlerContext): Promise<Response> => {
+    const url = new URL(request.url, "http://localhost");
+    const method = request.method.toUpperCase();
+    const pathname = normalizePath(url.pathname, options.basePath);
+    if (pathname === undefined) {
+      return Response.json({ error: "Not found.", ok: false }, { status: 404 });
+    }
+    if (method === "OPTIONS") {
+      const preflight = plan.preflight.find(
+        (entry) => matchPathPattern(entry.urlPath, pathname) !== undefined,
+      );
+      if (preflight !== undefined) {
+        return new Response(null, {
+          headers: buildChannelCorsHeaders(request, preflight.cors),
+          status: preflight.cors.preflight?.statusCode ?? 204,
+        });
+      }
+    }
+    const allowedMethods: string[] = [];
+    for (const descriptor of plan.effective) {
+      if (matchPathPattern(descriptor.urlPath, pathname) === undefined) continue;
+      if (descriptor.method === method) {
+        const handler = handlersByName.get(descriptor.name);
+        if (handler !== undefined) return await handler(request, ctx);
+      }
+      allowedMethods.push(descriptor.method);
+    }
+    if (allowedMethods.length > 0) {
+      return Response.json(
+        { error: "Method not allowed.", ok: false },
+        { headers: { allow: [...new Set(allowedMethods)].join(", ") }, status: 405 },
+      );
+    }
+    return Response.json({ error: "Not found.", ok: false }, { status: 404 });
+  };
+}
+
+/**
+ * Creates a Fetch handler for all channels declared on `runtime` (using eve's channel route plan),
+ * or for a single channel when `channelName` is provided.
+ */
+export function createChannelHandler(
+  runtime: EveRuntime,
+  options?: ChannelHandlerOptions,
+): FetchHandler;
+export function createChannelHandler(
+  runtime: EveRuntime,
+  channelName: string,
+  options?: ChannelHandlerOptions,
+): FetchHandler;
+export function createChannelHandler(
+  runtime: EveRuntime,
+  channelNameOrOptions?: string | ChannelHandlerOptions,
+  options: ChannelHandlerOptions = {},
+): FetchHandler {
+  if (typeof channelNameOrOptions === "string") {
+    return createSingleChannelHandler(runtime, channelNameOrOptions, options);
+  }
+  return createCompositeChannelHandler(runtime, channelNameOrOptions);
 }

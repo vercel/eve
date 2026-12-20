@@ -212,24 +212,54 @@ export async function startInProcessHttpServer(
 
     const buildRouterState = async (currentAgent: SessionAgent): Promise<MountedRouterState> => {
       const compiled = currentAgent.compiled;
-      if (compiled === undefined) {
-        throw new Error("In-process HTTP server requires a compiled agent bundle.");
-      }
-      const source = compiled.compiledArtifactsSource;
-      const hostMetadata =
-        compiled.hostMetadata ??
-        (await (
-          await import("#compiler/resolve/bundled-artifacts.js")
-        ).loadHostMetadata({ compiledArtifactsSource: source }));
-      const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
       const artifactsConfig = resolveArtifactsConfig();
-      const routeTable = createHostRouteTable({
-        channelRoutes: rootNodeMeta.channelRoutes,
-        graph: compiled.graph,
-        mode: "development",
-        scheduleRegistrations: [],
-        vercel: false,
-      });
+      let routeTable: ReturnType<typeof createHostRouteTable>;
+      if (compiled !== undefined) {
+        const source = compiled.compiledArtifactsSource;
+        const hostMetadata =
+          compiled.hostMetadata ??
+          (await (
+            await import("#compiler/resolve/bundled-artifacts.js")
+          ).loadHostMetadata({ compiledArtifactsSource: source }));
+        const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
+        routeTable = createHostRouteTable({
+          channelRoutes: rootNodeMeta.channelRoutes,
+          graph: compiled.graph,
+          mode: "development",
+          scheduleRegistrations: [],
+          vercel: false,
+        });
+      } else {
+        const { resolveInProcessHttpChannels } = await import("#compiler/default-channels.js");
+        const channels = await resolveInProcessHttpChannels(currentAgent);
+        const connections = currentAgent.connections?.() ?? [];
+        const { createCompiledChannelRoutePlan } = await import("#compiler/channel-route-plan.js");
+        const channelRoutes = createCompiledChannelRoutePlan({
+          channels: channels.map((channel) => ({
+            ...(channel.adapterKind !== undefined && { adapterKind: channel.adapterKind }),
+            ...(channel.cors !== undefined && { cors: channel.cors }),
+            kind: "channel" as const,
+            logicalPath: channel.logicalPath,
+            method: channel.method,
+            name: channel.name,
+            sourceId: channel.sourceId,
+            sourceKind: channel.sourceKind,
+            urlPath: channel.urlPath,
+          })),
+          nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+        });
+        routeTable = createHostRouteTable({
+          agent: {
+            channels,
+            connections,
+            name: currentAgent.name ?? currentAgent.id,
+          },
+          channelRoutes,
+          mode: "development",
+          scheduleRegistrations: [],
+          vercel: false,
+        });
+      }
 
       const httpApp = new H3();
       const wsApp = new H3();

@@ -328,27 +328,51 @@ async function buildRouteArgs(input: {
       }>
     | undefined;
   const loadAgentDescription = () =>
-    (agentDescriptionPromise ??= import("#channel/agent-description.js")
-      .then(({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
-        hasPureMemorySkills
-          ? createResolvedAgentDescriptionRouteArgs(() => {
-              const current = inProcessGraph!.getAgent();
-              if (current.compiled === undefined) {
-                throw new Error(
-                  "In-process development agent is missing a compiled runtime bundle.",
-                );
-              }
-              return {
-                agent: current.compiled.resolvedAgent,
-                fallbackName: current.name ?? current.id,
-              };
-            })
-          : createAgentDescriptionRouteArgs(() => bundle.compiledArtifactsSource),
-      )
-      .catch((error) => {
-        agentDescriptionPromise = undefined;
-        throw error;
-      }));
+    (agentDescriptionPromise ??= (async () => {
+      if (bundle.compiledArtifactsSource === undefined && inProcessGraph !== undefined) {
+        const current = inProcessGraph.getAgent();
+        const cfg = current.config;
+        const name = current.name ?? current.id;
+        return {
+          args: {
+            describe: async () => ({
+              description: cfg?.description ?? "",
+              name,
+              skills: [],
+              tools: [],
+            }),
+            listSkillFiles: async () => [],
+            readSkill: async () => {
+              throw new Error("Skill file not found.");
+            },
+          },
+          skillFiles: {
+            listDirectories: async () => [],
+            listFiles: async () => [],
+            readFile: async () => {
+              throw new Error("Skill file not found.");
+            },
+          },
+        };
+      }
+      const { createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs } =
+        await import("#channel/agent-description.js");
+      return hasPureMemorySkills
+        ? createResolvedAgentDescriptionRouteArgs(() => {
+            const current = inProcessGraph!.getAgent();
+            if (current.compiled === undefined) {
+              throw new Error("In-process development agent is missing a compiled runtime bundle.");
+            }
+            return {
+              agent: current.compiled.resolvedAgent,
+              fallbackName: current.name ?? current.id,
+            };
+          })
+        : createAgentDescriptionRouteArgs(() => bundle.compiledArtifactsSource!);
+    })().catch((error) => {
+      agentDescriptionPromise = undefined;
+      throw error;
+    }));
   const lazySkillFiles: SkillFileSource = {
     listDirectories: async (skill) =>
       await (await loadAgentDescription()).skillFiles.listDirectories(skill),
@@ -359,22 +383,27 @@ async function buildRouteArgs(input: {
   let invokeToolPromise: Promise<InvokeToolFn> | undefined;
   const loadInvokeTool = () =>
     (invokeToolPromise ??= import("#internal/nitro/routes/route-invoke-tool.js")
-      .then(({ createRouteInvokeTool }) =>
-        createRouteInvokeTool({
+      .then(({ createRouteInvokeTool }) => {
+        if (bundle.compiledArtifactsSource === undefined) {
+          throw new Error("Direct route tool invocation requires a compiled agent bundle.");
+        }
+        return createRouteInvokeTool({
           agentName: bundle.agentName,
           compiledArtifactsSource: bundle.compiledArtifactsSource,
           config,
           origin: { adapter, agentName: bundle.agentName, channelName },
           requestUrl: event.req.url,
-        }),
-      )
+        });
+      })
       .catch((error) => {
         invokeToolPromise = undefined;
         throw error;
       }));
   return createChannelRouteArgs({
     adapter,
-    compiledArtifactsSource: () => bundle.compiledArtifactsSource,
+    ...(bundle.compiledArtifactsSource !== undefined && {
+      compiledArtifactsSource: () => bundle.compiledArtifactsSource!,
+    }),
     agent: {
       describe: async () => await (await loadAgentDescription()).args.describe(),
       listSkillFiles: async (skill) =>
@@ -387,8 +416,22 @@ async function buildRouteArgs(input: {
         )(name, toolInput, options),
     },
     agentInfo: async () => {
+      if (bundle.compiledArtifactsSource === undefined && inProcessGraph !== undefined) {
+        const { createConfigAgentInfoPayload } = await import("#internal/nitro/routes/info.js");
+        const payload = await createConfigAgentInfoPayload({
+          agent: inProcessGraph.getAgent(),
+          appRoot: config.kind === "development" ? config.appRoot : process.cwd(),
+          mode: config.kind,
+        });
+        return new Response(JSON.stringify(payload), {
+          headers: {
+            "cache-control": "no-store",
+            "content-type": "application/json; charset=utf-8",
+          },
+        });
+      }
       const { handleAgentInfoRequest } = await import("#internal/nitro/routes/info.js");
-      return await handleAgentInfoRequest(config, bundle.compiledArtifactsSource);
+      return await handleAgentInfoRequest(config, bundle.compiledArtifactsSource!);
     },
     agentName: bundle.agentName,
     deliverySource,

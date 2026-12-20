@@ -5,12 +5,15 @@ import { dirname, join, relative } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { createAgentEntryData } from "../../src/compiler/agent-entry.js";
 import { compileAgent } from "../../src/compiler/compile-agent.js";
+import { requiresExtensionIsolation } from "../../src/compiler/development-extensions.js";
+import { bundleAuthoredAgentEntryForGeneration } from "../../src/internal/authored-module-loader.js";
+import type { BundledAgentEntry } from "../../src/shared/host-metadata.js";
 import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
   EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
 } from "../../src/shared/extension-compatibility.js";
-import { loadAgent } from "../../src/embed/load-agent.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
@@ -21,10 +24,31 @@ const createAppRoot = useTemporaryAppRoots();
 const createScratchDirectory = useTemporaryDirectories();
 
 async function compileRuntimeGraph(appRoot: string) {
-  await compileAgent({ startPath: appRoot });
-  const agent = await loadAgent(join(appRoot, "agent"), { appRoot });
-  const compiled = agent.compiled!;
-  return { graph: compiled.graph, hostMetadata: compiled.hostMetadata! };
+  const compiled = await compileAgent({ startPath: appRoot });
+  if (!requiresExtensionIsolation(compiled.hostMetadata)) {
+    return { graph: compiled.graph, hostMetadata: compiled.hostMetadata };
+  }
+  const tag = `isolated-${crypto.randomUUID()}`;
+  const agentEntryPath = join(appRoot, ".eve", "compile", `${tag}-entry.mjs`);
+  const { code } = await bundleAuthoredAgentEntryForGeneration({
+    agentEntryPath,
+    appRoot,
+    data: "factory",
+    graph: compiled.graph,
+    hostMetadata: compiled.hostMetadata,
+    resolveExternalPaths: true,
+  });
+  await mkdir(join(appRoot, ".eve", "compile"), { recursive: true });
+  await writeFile(agentEntryPath, code);
+  const loaded = (await import(`${agentEntryPath}?test=${tag}`)) as {
+    createAgentEntry: (data: unknown) => BundledAgentEntry;
+  };
+  const graph = await loaded
+    .createAgentEntry(
+      createAgentEntryData({ graph: compiled.graph, hostMetadata: compiled.hostMetadata }),
+    )
+    .buildGraph();
+  return { graph, hostMetadata: compiled.hostMetadata };
 }
 
 const PACKAGE_NAME = "@acme/installed-crm";

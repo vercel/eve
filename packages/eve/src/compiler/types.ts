@@ -181,6 +181,7 @@ export type ResolvedRuntimeRemoteAgentNode = Readonly<
       kind: "remote";
       name: string;
       path: string;
+      resolveUrl?: () => string | Promise<string>;
       tool?: AgentToolExposure;
       url: string;
     }

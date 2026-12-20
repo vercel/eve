@@ -39,7 +39,7 @@ export interface ChannelRoutePorts {
   readonly waitUntil: (task: Promise<unknown>) => void;
   readonly skillFiles?: SkillFileSource;
   readonly subscriptionCatalog?: ChannelSubscriptionsDefinition["catalog"];
-  readonly compiledArtifactsSource: () => RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: () => RuntimeCompiledArtifactsSource;
   readonly remoteAgentStreamHeaders?: RemoteAgentStreamHeadersResolver;
 }
 

@@ -399,6 +399,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       return {
         blobs: blobBackend,
         ...(init.channels !== undefined && { channels: init.channels }),
+        ...(init.schedules !== undefined && { schedules: init.schedules }),
         async close() {
           closeAbort.abort();
           await inflight.allSettled();

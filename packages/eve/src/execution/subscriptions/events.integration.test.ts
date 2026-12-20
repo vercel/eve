@@ -16,7 +16,8 @@ import { ContextContainer, contextStorage, loadContext } from "#context/containe
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { requireCompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+const bundleOf = (container: ContextContainer) => container.require(SessionAgentKey).compiled!;
 import type { CompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 import {
   ConnectionEventActions,
@@ -614,8 +615,7 @@ it.each(["user", "app"] as const)(
       authorization,
       experimental_events: { ...connection.experimental_events!, authorization },
     };
-    (requireCompiledBundle(ctx).resolvedAgent.connections as ResolvedConnectionDefinition[])[0] =
-      connection;
+    (bundleOf(ctx).resolvedAgent.connections as ResolvedConnectionDefinition[])[0] = connection;
     actions = new ConnectionEventActions(connection, connection.experimental_events!, async () => ({
       account: ctx.require(AuthKey)!.principalId,
     }));
@@ -683,7 +683,7 @@ it("throws when a subscribe response is lost, so the step retries with the same 
   const binding: ConnectionBinding = { ...initial.binding!, id: "lost" };
   const open = () =>
     openSubscriptionStep({
-      serializedContext: handlerContext(binding, requireCompiledBundle(ctx)),
+      serializedContext: handlerContext(binding, bundleOf(ctx)),
       binding,
     });
   const subscribe = subscriber.getMockImplementation()!;
@@ -764,7 +764,7 @@ it("keys Connect's subscribe by watch and run, so a step retry reuses it and a l
   const binding = initial.binding!;
   const open = () =>
     openSubscriptionStep({
-      serializedContext: handlerContext(binding, requireCompiledBundle(ctx)),
+      serializedContext: handlerContext(binding, bundleOf(ctx)),
       binding,
     });
   workflowRunId.current = "wrun_1";
@@ -852,8 +852,7 @@ it("lets only the session that subscribed anonymously stop its watch", async () 
     authorization,
     experimental_events: { ...connection.experimental_events!, authorization },
   };
-  (requireCompiledBundle(ctx).resolvedAgent.connections as ResolvedConnectionDefinition[])[0] =
-    connection;
+  (bundleOf(ctx).resolvedAgent.connections as ResolvedConnectionDefinition[])[0] = connection;
   actions = new ConnectionEventActions(connection, connection.experimental_events!, async () => ({
     account: ctx.require(AuthKey)!.principalId,
   }));
@@ -950,7 +949,7 @@ it.each([
     const binding = initial.binding!;
     expect(
       await closeSubscriptionStep({
-        serializedContext: handlerContext(binding, requireCompiledBundle(ctx)),
+        serializedContext: handlerContext(binding, bundleOf(ctx)),
         binding,
         opened: { key: subscription.id, expiresAt: null },
       }),
@@ -964,7 +963,7 @@ it.each([
 it("keeps cleanup pending without calling Connect when the connection is removed", async () => {
   const { id } = await watch();
   const { binding, opened } = handlers.get(id)!;
-  const bundle = requireCompiledBundle(ctx);
+  const bundle = bundleOf(ctx);
   loadBundle.mockResolvedValueOnce({
     ...bundle,
     resolvedAgent: { ...bundle.resolvedAgent, connections: [] },
@@ -1073,7 +1072,7 @@ it("links callback sends to the callback span through durable channel delivery m
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
   const runtime = workflowRuntime.createWorkflowRuntime({
-    compiledArtifactsSource: requireCompiledBundle(ctx).compiledArtifactsSource!,
+    compiledArtifactsSource: bundleOf(ctx).compiledArtifactsSource!,
   });
   const send = vi.fn().mockResolvedValue({ status: "accepted" });
   vi.spyOn(workflowRuntime, "createWorkflowRuntime").mockReturnValue({

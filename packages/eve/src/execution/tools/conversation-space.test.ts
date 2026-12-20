@@ -124,7 +124,7 @@ async function deliverSlackEvent(
   const signature = `v0=${createHmac("sha256", signingSecret)
     .update(`v0:${timestamp}:${body}`)
     .digest("hex")}`;
-  const resolved = agent.compiled?.graph.root.channels.find(
+  const resolved = (agent.channels?.() ?? agent.compiled?.graph.root.channels ?? []).find(
     (candidate) => candidate.name === "slack",
   );
   if (resolved?.adapter === undefined || !isCompiledChannel(slack)) {

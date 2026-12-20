@@ -27,8 +27,7 @@ type Words = [number, number, number, number, number, number, number, number];
 
 const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
 
-function sha256(input: string): Uint8Array {
-  const data = encoder.encode(input);
+function sha256Bytes(data: Uint8Array): Uint8Array {
   const blocks = new Uint8Array(Math.ceil((data.length + 9) / 64) * 64);
   blocks.set(data);
   blocks[data.length] = 0x80;
@@ -61,11 +60,32 @@ function sha256(input: string): Uint8Array {
   return new Uint8Array(digest.buffer);
 }
 
+function sha256(input: string): Uint8Array {
+  return sha256Bytes(encoder.encode(input));
+}
+
 const bytesToHex = (bytes: Uint8Array) =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
 const nodeDigest = (input: string, enc: "hex" | "base64url"): string | undefined =>
   nodeCrypto?.createHash("sha256").update(input).digest(enc);
+
+export function sha256BytesHex(chunks: readonly Uint8Array[]): string {
+  if (nodeCrypto !== undefined) {
+    const hash = nodeCrypto.createHash("sha256");
+    for (const chunk of chunks) hash.update(chunk);
+    return hash.digest("hex");
+  }
+  let total = 0;
+  for (const chunk of chunks) total += chunk.byteLength;
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytesToHex(sha256Bytes(combined));
+}
 
 export function sha256Hex(input: string): string {
   return nodeDigest(input, "hex") ?? bytesToHex(sha256(input));

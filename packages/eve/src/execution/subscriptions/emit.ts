@@ -10,7 +10,7 @@ import {
 export function createEmitChannelEventFn(
   channelName: string,
   catalog: ChannelSubscriptionsDefinition["catalog"] | undefined,
-  compiledArtifactsSource: () => RuntimeCompiledArtifactsSource,
+  compiledArtifactsSource?: () => RuntimeCompiledArtifactsSource,
 ): EmitChannelEventFn {
   return async (event, input, occurrence) => {
     const [
@@ -36,11 +36,11 @@ export function createEmitChannelEventFn(
         | undefined);
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
-    const source = compiledArtifactsSource();
+    const source = compiledArtifactsSource?.();
     const { id, data } = occurrence;
     const delivered = await owners.emit(
       channelName,
-      scopes.map((scope) => channelEventKey(event, scope, source.agentId)),
+      scopes.map((scope) => channelEventKey(event, scope, source?.agentId)),
       { id, data },
       source,
     );
@@ -51,7 +51,7 @@ export function createEmitChannelEventFn(
       if (group) {
         const queued = await owners.emit(
           channelName,
-          [resolutionKey(event, group, source.agentId)],
+          [resolutionKey(event, group, source?.agentId)],
           { id, data, resolveEvent: event },
           source,
         );

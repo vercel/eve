@@ -1,12 +1,16 @@
 import { randomUUID } from "node:crypto";
 
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { SessionAgentKey, type CompiledBundle } from "#execution/session/runtime-context-keys.js";
 import { openIdempotencyKey } from "#execution/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import { resolveChannelScopes } from "#execution/subscriptions/resolve.js";
+import {
+  SubscriptionRuntimeTargetKey,
+  toSubscriptionRuntimeTarget,
+  type SubscriptionRuntimeTarget,
+} from "#execution/subscriptions/runtime-target.js";
 import { subscriptionSource } from "#execution/subscriptions/sources/index.js";
 import {
   sourceRef,
@@ -19,18 +23,21 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 
 type Entry = {
   readonly binding: SubscriptionBinding;
-  readonly bundle: CompiledBundle;
+  readonly target: SubscriptionRuntimeTarget;
   readonly opened: OpenedSubscription;
   timer?: ReturnType<typeof setTimeout>;
 };
 
 const withCtx = <T>(
   binding: SubscriptionBinding,
-  bundle: CompiledBundle,
+  target: SubscriptionRuntimeTarget,
   fn: (ctx: ContextContainer) => T,
 ): T => {
   const ctx = new ContextContainer();
-  ctx.setVirtualContext(SessionAgentKey, fromCompiledBundle(bundle));
+  ctx.setVirtualContext(SubscriptionRuntimeTargetKey, target);
+  if (target.sessionAgent !== undefined) {
+    ctx.setVirtualContext(SessionAgentKey, target.sessionAgent);
+  }
   ctx.setVirtualContext(AuthKey, binding.auth);
   return contextStorage.run(ctx, () => fn(ctx));
 };
@@ -58,13 +65,19 @@ export function createInProcessSubscriptionOwners(): {
   const deliver = (
     e: Entry,
     occ: SubscriptionOccurrence,
-    source: Parameters<SubscriptionOwners["emit"]>[3],
+    source?: Parameters<SubscriptionOwners["emit"]>[3],
   ) =>
-    withCtx(e.binding, e.bundle, (ctx) =>
+    withCtx(e.binding, e.target, (ctx) =>
       subscriptionSource(e.binding.source.kind).deliver({
         binding: e.binding,
         ctx,
-        event: { ...occ, origin: { compiledArtifactsSource: source, deploymentId: "in-process" } },
+        event: {
+          ...occ,
+          origin: {
+            ...(source !== undefined && { compiledArtifactsSource: source }),
+            deploymentId: "in-process",
+          },
+        },
       }),
     );
 
@@ -88,7 +101,7 @@ export function createInProcessSubscriptionOwners(): {
       );
       if (occ.resolveEvent !== undefined)
         return matched[0]
-          ? resolveChannelScopes(owners, matched[0].bundle, channelName, occ, source)
+          ? resolveChannelScopes(owners, matched[0].target, channelName, occ, source)
           : false;
       for (const e of matched) await deliver(e, occ, source);
       return matched.length > 0;
@@ -102,7 +115,7 @@ export function createInProcessSubscriptionOwners(): {
       if (!e) return false;
       entries.delete(id);
       if (e.timer) clearTimeout(e.timer);
-      await withCtx(e.binding, e.bundle, (ctx) =>
+      await withCtx(e.binding, e.target, (ctx) =>
         subscriptionSource(e.binding.source.kind).close({
           binding: e.binding,
           ctx,
@@ -117,10 +130,11 @@ export function createInProcessSubscriptionOwners(): {
           .filter((e) => e.binding.sessionId === sid)
           .map((e) => owners.retire(e.binding.id)),
       )),
-    async start(binding, bundle) {
+    async start(binding, targetOrBundle: SubscriptionRuntimeTarget | CompiledBundle) {
       const existing = entries.get(binding.id);
       if (existing) return existing.opened;
-      const out = await withCtx(binding, bundle, (ctx) =>
+      const target = toSubscriptionRuntimeTarget(targetOrBundle);
+      const out = await withCtx(binding, target, (ctx) =>
         subscriptionSource(binding.source.kind).open({
           binding,
           ctx,
@@ -128,7 +142,7 @@ export function createInProcessSubscriptionOwners(): {
         }),
       );
       if ("error" in out) throw Object.assign(new Error(out.error), { status: out.status });
-      const e: Entry = { binding, bundle, opened: out.opened };
+      const e: Entry = { binding, opened: out.opened, target };
       entries.set(binding.id, e);
       if (out.opened.expiresAt !== null) {
         scheduleExpiry(e, Date.parse(out.opened.expiresAt), () => void owners.retire(binding.id));

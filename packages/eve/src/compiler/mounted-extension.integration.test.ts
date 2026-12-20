@@ -5,10 +5,11 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { compileAgent } from "#compiler/compile-agent.js";
+import { requiresExtensionIsolation } from "#compiler/development-extensions.js";
+import { loadAgent } from "#embed/load-agent.js";
 import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
-import { loadAgent } from "#embed/load-agent.js";
 import { createAgentEntryData } from "#compiler/agent-entry.js";
 import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
@@ -27,8 +28,16 @@ function compatibilityManifest(): string {
 
 async function compileRuntimeGraph(appRoot: string) {
   const compiled = await compileAgent({ startPath: appRoot });
-  const loaded = await loadAgent(join(appRoot, "agent"), { appRoot });
-  return { graph: loaded.compiled!.graph, hostMetadata: compiled.hostMetadata };
+  const graph = requiresExtensionIsolation(compiled.hostMetadata)
+    ? await loadGeneratedGraph(
+        appRoot,
+        compiled.graph,
+        compiled.hostMetadata,
+        `isolated-${crypto.randomUUID()}`,
+        true,
+      )
+    : compiled.graph;
+  return { graph, hostMetadata: compiled.hostMetadata };
 }
 
 async function loadGeneratedGraph(
@@ -204,12 +213,12 @@ describe("mounted extension via authored-source loader", () => {
         loadAgent(join(app.appRoot, "agent"), { appRoot: app.appRoot, cacheBust: `g-${i}` }),
       ),
     );
-    const instances = graphs.map((a) =>
-      a.compiled!.resolvedAgent.tools.find((t) => t.name === "one__inst")!.execute!(
-        {},
-        {} as never,
-      ),
-    );
+    const instances = graphs.map((a) => {
+      const tool = a.config!.tools!.one__inst as {
+        readonly execute: (input: unknown, ctx: unknown) => unknown;
+      };
+      return tool.execute({}, {} as never);
+    });
     expect(new Set(instances).size).toBe(4);
     await writeFile(
       join(app.appRoot, "node_modules/@acme/crm/extension/extension.mjs"),
@@ -219,12 +228,10 @@ describe("mounted extension via authored-source loader", () => {
       appRoot: app.appRoot,
       cacheBust: "g-updated",
     });
-    expect(
-      updated.compiled!.resolvedAgent.tools.find((t) => t.name === "one__inst")!.execute!(
-        {},
-        {} as never,
-      ),
-    ).toMatchObject({ revision: 2 });
+    const updatedTool = updated.config!.tools!.one__inst as {
+      readonly execute: (input: unknown, ctx: unknown) => unknown;
+    };
+    expect(updatedTool.execute({}, {} as never)).toMatchObject({ revision: 2 });
   });
 
   it("isolates configured built-in extension mounts", async () => {

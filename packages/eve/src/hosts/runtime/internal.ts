@@ -9,7 +9,6 @@ import type {
   SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
-import type { AgentGraph } from "#compiler/resolve/graph-types.js";
 import type { Principal, StoredLine } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -20,7 +19,7 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { RuntimeBlobBackend } from "./attachments.js";
-import type { RuntimeAgentDefinition } from "./blueprint.js";
+import type { InlineScheduleEntry, RuntimeAgentDefinition } from "./blueprint.js";
 import type { RuntimeChannelRegistry } from "./channel-dispatch.js";
 import type {
   AgentOptions,
@@ -59,10 +58,12 @@ export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent"
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
 
 export interface LoadedAgentInternals {
-  readonly graph: AgentGraph;
+  readonly appRoot?: string;
+  readonly config?: RuntimeAgentDefinition;
   readonly id: string;
   readonly name?: string;
-  readonly resolveModel: KernelConfig["resolveModel"];
+  readonly resolveModel?: KernelConfig["resolveModel"];
+  readonly toCoreAgent?: (lifecycle?: unknown) => Promise<CoreAgentInput> | CoreAgentInput;
 }
 
 export interface StrategyInit {
@@ -74,6 +75,7 @@ export interface StrategyInit {
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
   readonly resolveModel?: AgentOptions["resolveModel"];
+  readonly schedules?: Readonly<Record<string, InlineScheduleEntry>>;
   readonly toCoreAgent?: (
     agent: RuntimeAgentInput,
     name?: string,
@@ -89,6 +91,7 @@ export interface RuntimeLineStreamOptions {
 export interface RuntimeBackend {
   readonly blobs?: RuntimeBlobBackend;
   readonly channels?: RuntimeChannelRegistry;
+  readonly schedules?: Readonly<Record<string, InlineScheduleEntry>>;
   session(sessionId: string): RuntimeSessionHandle;
   wakeDueSessions(): Promise<readonly string[]>;
   close(): Promise<void>;

@@ -19,7 +19,7 @@ import {
 
 interface NitroChannelRuntimeBundle {
   readonly agentName: string;
-  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
   readonly channels: readonly ResolvedChannelDefinition[];
   readonly resolveRemoteAgentStreamHeaders?: RemoteAgentStreamHeadersResolver;
   readonly runtime: Runtime;
@@ -45,7 +45,12 @@ export async function resolveNitroChannelRuntimeBundle(
     const agent = config.inProcess.getAgent();
     const bundle = agent.compiled;
     if (bundle === undefined) {
-      throw new Error("In-process development agent is missing a compiled runtime bundle.");
+      const { resolveInProcessHttpChannels } = await import("#compiler/default-channels.js");
+      return {
+        agentName: agent.name ?? agent.id,
+        channels: await resolveInProcessHttpChannels(agent),
+        runtime: config.inProcess.runtime,
+      };
     }
     return {
       agentName: agent.name ?? agent.id,

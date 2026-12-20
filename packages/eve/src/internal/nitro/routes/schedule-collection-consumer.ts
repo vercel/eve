@@ -30,6 +30,7 @@ import {
 } from "#schedules/runtime/load-collection.js";
 import { parseSchedulePayload } from "#schedules/runtime/payload.js";
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
+import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 
 export async function handleScheduleCollectionConsumer(
@@ -50,14 +51,19 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       const application = queue.payload.eve.application;
       const collection = queue.payload.eve.collection;
       const inProcess = config.kind === "development" ? config.inProcess : undefined;
-      const overrideBundle = inProcess?.getAgent().compiled;
-      const source =
-        overrideBundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config);
+      const inProcessAgent = inProcess?.getAgent();
+      const overrideBundle = inProcessAgent?.compiled;
       const bundle =
         overrideBundle !== undefined
           ? overrideBundle
-          : await getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source });
-      if (bundle.resolvedAgent.config?.name !== application)
+          : inProcessAgent !== undefined
+            ? undefined
+            : await getCompiledRuntimeAgentBundle({
+                compiledArtifactsSource: resolveNitroCompiledArtifactsSource(config),
+              });
+      const agentName =
+        bundle?.resolvedAgent.config?.name ?? inProcessAgent?.name ?? inProcessAgent?.id;
+      if (agentName !== application)
         throw new PermanentScheduleMessageError("Schedule application does not match this agent.");
       if (
         !queue.namespace.startsWith("eve-") ||
@@ -65,14 +71,27 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
       )
         throw new PermanentScheduleMessageError("Schedule delivery does not match this agent.");
       let definition: DynamicSchedulesDefinition<unknown>;
-      try {
-        definition = await loadScheduleCollectionDefinition(bundle, collection, {
-          providerKind: "vercel",
-        });
-      } catch (error) {
-        if (error instanceof ScheduleCollectionNotDeployedError)
-          throw new PermanentScheduleMessageError(error.message);
-        throw error;
+      if (bundle !== undefined) {
+        try {
+          definition = await loadScheduleCollectionDefinition(bundle, collection, {
+            providerKind: "vercel",
+          });
+        } catch (error) {
+          if (error instanceof ScheduleCollectionNotDeployedError)
+            throw new PermanentScheduleMessageError(error.message);
+          throw error;
+        }
+      } else {
+        const match = resolveInlineScheduleCollections(
+          inProcessAgent?.config?.schedules,
+          agentName,
+        ).find((entry) => entry.name === collection && entry.definition.provider.kind === "vercel");
+        if (match === undefined) {
+          throw new PermanentScheduleMessageError(
+            `Schedule collection "${collection}" is not deployed on this agent.`,
+          );
+        }
+        definition = match.definition;
       }
       const occurrence: ScheduleOccurrenceIdentity = {
         collection,
@@ -92,12 +111,15 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
           throw new PermanentScheduleMessageError("Scheduled collection request is invalid.");
         }
         await dispatchScheduledOccurrence({
-          bundle,
+          ...(bundle !== undefined && { bundle }),
+          ...(bundle === undefined && {
+            target: { channels: inProcessAgent?.channels?.() ?? [] },
+          }),
           runtime:
             inProcess?.runtime ??
             (await workflowRuns.loadCreateRuntime())({
               compiledArtifactsSource:
-                bundle.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config),
+                bundle?.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config),
             }),
           collection,
           definition,

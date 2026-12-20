@@ -32,7 +32,7 @@ import { declared } from "#compiler/types.js";
 import { loadScheduleCollectionDefinition } from "#schedules/runtime/load-collection.js";
 import { inMemoryScheduleProvider } from "#public/schedules/testing.js";
 import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
-import { requireCompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { loadCompiledSessionAgent } from "#execution/session/compiled-session-agent.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import { once } from "#tools/approval/policies.js";
@@ -303,7 +303,7 @@ describe("schedule creation and invocation", () => {
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
-      const bundle = requireCompiledBundle(loadContext());
+      const bundle = loadContext().require(SessionAgentKey).compiled!;
       const slots = (await agentContentsOf(bundle)).schedules.map((definition) => definition.id);
       expect(slots).toEqual(["tool::schedule__workflows"]);
       const resolved = declared(bundle.resolvedAgent, "schedules");

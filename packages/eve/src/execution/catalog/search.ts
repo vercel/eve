@@ -2,8 +2,12 @@ import { isConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import type { ContextReader } from "#context/key.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
-import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { SUBSCRIBE_TOOL } from "#execution/subscriptions/tools.js";
+import {
+  CALL_TOOL_NAME,
+  SEARCH_TOOL_NAME,
+  SKILL_TOOL_NAME,
+  SUBSCRIBE_TOOL,
+} from "#protocol/catalog-tools.js";
 import { readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";

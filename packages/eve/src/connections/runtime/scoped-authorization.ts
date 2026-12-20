@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 import {
   isScopedAuthorizationRequiredError,
   type ScopedAuthorization,
@@ -79,7 +77,7 @@ function authorizationKey(input: ScopedAuthorization): string {
   if (provider === undefined) return base;
   let key = providerKeys.get(provider);
   if (key === undefined) {
-    key = randomUUID();
+    key = crypto.randomUUID();
     providerKeys.set(provider, key);
   }
   return `${base}\0${key}\0${input.connection.url}`;
