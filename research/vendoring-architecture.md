@@ -418,31 +418,30 @@ Phases 1–3 below are **one atomic cutover on this PR** so there is never an in
    - Install `src/backcompat/bundle-v1/` (including `@vercel/connect` + historical union shims + frozen v1 portable emission in `authored-package-boundary.ts`), `prune-declarations.mjs` general + per-browser zero-Zod `.d.ts` gates, `bin/eve.js` numeric `>=24` check + unified coordinator cold bootstrap, `package-imports.ts` dual-root update, `sync:extensions` Turbo/CI split, and fold `vue`/`svelte`/`solid` into Pass 1 if Spike 0 confirms safe.
    - Codemod all `#compiled/*` imports in `src/` to bare npm specifiers (with `@types/semver`, MCP local types, `SpanProcessor` from `@opentelemetry/sdk-trace-base`, `Tokens.TableCell` from `marked`); update all hardcoded `compiled/` paths (`default-world-modules.dist.ts` via `src/hosts/workflow/vendor-world-*.ts` wrappers, `builder-support.ts` VM redirect, `vendored-dependency-log.ts`, `core-browser-bundle.ts`, `workflow-vitest-plugin.ts`, `host-plugins.ts`, `compiled-artifacts.ts`); delete `.generated/compiled`, Vitest `#compiled` aliases, and `.generated/compiled` CI caches; update `AGENTS.md` Principle 5, docs (`portable-bundles.md`), changeset, and CI budgets.
    - _(If an implementer ever splits Step 2 across standalone mergeable PRs instead of one PR, keep `zod.mjs`/`@opentelemetry/api.mjs` or extend `createRuntimeDependencyPlugin` for `zod/*` + CJS facades until Pass 2 lands, delete each legacy plugin in the exact PR that adds its pnpm patch, and install `bundle-v1/` before deleting `#compiled/*`.)_
-3. **Companion extractions (additive 1.x follow-up on this PR or companion release):**
-   - Publish `@eve/quickjs` (extracting experimental `workflow.vm: "quickjs"` binary assets with threaded baseline loader, SHA-256 verification, packed no-SDK test, and `assert-changeset-publish-packages.mjs` allowlist) and publish `@eve/channel-photon` with `@deprecated` on 1.x `eve/channels/photon` (core removal of Photon and `run` deferred to 2.0 per SemVer stability policy).
+3. **Companion extractions (deferred to follow-up PRs — no new npm packages published in this initial PR):**
+   - This initial PR keeps QuickJS WASI binary assets cleanly managed by `vendor.policy.mjs#assets` under `dist/vendor/quickjs-assets/` (with SHA-256 verification and threaded baseline loader) and keeps `eve/channels/photon` unchanged (non-deprecated) in core `eve`.
+   - Extracting `@eve/quickjs` and `@eve/channel-photon` as separately published npm companion packages (with core removal of Photon and `run` deferred to 2.0 per SemVer stability policy) is scoped to follow-up PRs once new-package publishing is scheduled.
 
 ## Implementation results (measured)
 
-Measured on darwin arm64 (Node `v26.15.1`) comparing pre-change `main` (`4f853d2593`) against the implemented two-pass Rolldown vendor build and companion packages:
+Measured on darwin arm64 (Node `v26.15.1`) comparing pre-change `main` (`4f853d2593`) against the implemented two-pass Rolldown vendor build (no new npm packages published):
 
-| Metric                                        |                  Before (`4f853d2593`) |                                    After |                 Delta |
-| --------------------------------------------- | -------------------------------------: | ---------------------------------------: | --------------------: |
-| `eve` packed tarball                          |                8.45 MB (`8,451,663 B`) |                  5.88 MB (`5,875,049 B`) | **-2.58 MB (-30.5%)** |
-| `eve` unpacked publish size                   |              27.79 MB (`27,788,581 B`) |                19.44 MB (`19,437,846 B`) | **-8.35 MB (-30.0%)** |
-| `eve` published file count                    |                                  3,640 |                                    3,513 |              **-127** |
-| `dist/vendor/` footprint                      |    14.62 MB published / 21.20 MB local | 9.24 MB (131 files, 260 SBOM components) | **-5.38 MB (-36.8%)** |
-| Minimal install footprint                     |   76.51 MB (`76,513,413 B`, `43` pkgs) |     68.79 MB (`68,785,788 B`, `44` pkgs) | **-7.73 MB (-10.1%)** |
-| `eve init` install footprint                  | 115.07 MB (`115,067,610 B`, `49` pkgs) |   107.34 MB (`107,340,005 B`, `50` pkgs) |  **-7.73 MB (-6.7%)** |
-| Optional peer edges                           |                                     18 |                                       17 |                **-1** |
-| `weather-agent` unique function bytes         | 20.37 MB (`20,374,897 B`, 2 functions) |   18.65 MB (`18,649,683 B`, 2 functions) |  **-1.73 MB (-8.5%)** |
-| `weather-agent` `__server.func` / `flow.func` |        `10,187,607 B` / `10,187,290 B` |            `9,325,000 B` / `9,324,683 B` |    **-862.6 kB each** |
-| `eve dev` startup median (5 runs)             |                                 287 ms |                                   280 ms |     **-7 ms (-2.4%)** |
-| `eve build` median (5 runs)                   |                                 849 ms |                                   834 ms |    **-15 ms (-1.8%)** |
-| `eve start` startup median (5 runs)           |                                 343 ms |                                   323 ms |    **-20 ms (-5.8%)** |
+| Metric                                        |                  Before (`4f853d2593`) |                                     After |                 Delta |
+| --------------------------------------------- | -------------------------------------: | ----------------------------------------: | --------------------: |
+| `eve` packed tarball                          |                8.45 MB (`8,451,663 B`) |                   6.31 MB (`6,312,437 B`) | **-2.14 MB (-25.3%)** |
+| `eve` unpacked publish size                   |              27.79 MB (`27,788,581 B`) |                 20.50 MB (`20,497,882 B`) | **-7.29 MB (-26.2%)** |
+| `eve` published file count                    |                                  3,640 |                                     3,517 |              **-123** |
+| `dist/vendor/` footprint                      |    14.62 MB published / 21.20 MB local | 10.31 MB (138 files, 260 SBOM components) | **-4.31 MB (-29.5%)** |
+| Optional peer edges                           |                                     18 |                                        17 |                **-1** |
+| `weather-agent` unique function bytes         | 20.37 MB (`20,374,897 B`, 2 functions) |    18.65 MB (`18,649,683 B`, 2 functions) |  **-1.73 MB (-8.5%)** |
+| `weather-agent` `__server.func` / `flow.func` |        `10,187,607 B` / `10,187,290 B` |             `9,325,000 B` / `9,324,683 B` |    **-862.6 kB each** |
+| `eve dev` startup median (5 runs)             |                                 287 ms |                                    280 ms |     **-7 ms (-2.4%)** |
+| `eve build` median (5 runs)                   |                                 849 ms |                                    834 ms |    **-15 ms (-1.8%)** |
+| `eve start` startup median (5 runs)           |                                 343 ms |                                    323 ms |    **-20 ms (-5.8%)** |
 
 Additional implemented outcomes:
 
 - **Zero-Zod browser client:** All 6 browser entrypoints (`eve/client`, `eve/client/errors`, `eve/react`, `eve/vue`, `eve/svelte`, `eve/solid`) have zero runtime and `.d.ts` references to Zod (enforced by both `check-bin-runtime-dependencies.mjs` and `prune-declarations.mjs`), and internal `#*.js` imports in `dist/src/` are rewritten to POSIX relative imports so `vue`/`svelte`/`solid` fold cleanly into Pass 1 without Nuxt `#shared` alias collisions or redundant per-framework bundles.
 - **Zero vendored `.d.ts` & strict public types:** `pnpm test:public-types` passes 30/30 (`skipLibCheck: false`), including a clean consumer test with no `zod`, `@opentelemetry/api`, or `chat` installed.
 - **Five governed pnpm patches:** `@ai-sdk/mcp@2.0.114`, `@modelcontextprotocol/server@2.4.0`, `@vercel/oidc@6.0.5`, `@workflow/core@5.13.1`, and `@workflow/world-local@5.7.2`, all registered in `pnpm-workspace.yaml` and `packages/eve/vendor.policy.mjs#patches` and enforced by `guard:invariants` Rule 30.
-- **Companion packages shipped in 1.x:** `@eve/quickjs` (5 SHA-256-verified QuickJS-WASI assets + threaded baseline loader verified with packed no-SDK test) and `@eve/channel-photon` (direct synchronous `@photon-ai/chat-adapter-imessage` companion beside `@deprecated` 1.x `eve/channels/photon`), both allowlisted in `scripts/assert-changeset-publish-packages.mjs` and `apps/package-artifacts/package.json`.
+- **QuickJS WASI assets in `dist/vendor/quickjs-assets/`:** All 5 `quickjs-wasi@3.10.0` binaries are declared in `packages/eve/vendor.policy.mjs#assets`, recorded in `dist/vendor/sbom.cdx.json` and `dist/THIRD_PARTY_NOTICES.txt`, verified by SHA-256 against `@workflow/core`'s `quickjsAssetDigests`, and threaded through `createPrebuiltQuickJSBaseline` (verified with an isolated packed-`eve` scenario test with no `quickjs-wasi` or `@workflow/core` installed). Companion package extractions (`@eve/quickjs`, `@eve/channel-photon`) are deferred to follow-up PRs so this initial PR publishes no new npm packages.

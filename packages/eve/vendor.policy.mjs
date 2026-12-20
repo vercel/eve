@@ -104,6 +104,24 @@ export default {
       destFiles: ["windows.ps1"],
       coLocateWith: "just-secrets",
     },
+    {
+      from: "quickjs-wasi",
+      resolveFrom: "@workflow/core",
+      files: [
+        "extensions/encoding/encoding.so",
+        "extensions/headers/headers.so",
+        "quickjs.wasm",
+        "extensions/structured-clone/structured-clone.so",
+        "extensions/url/url.so",
+      ],
+      destFiles: [
+        "quickjs-assets/encoding.so",
+        "quickjs-assets/headers.so",
+        "quickjs-assets/quickjs.wasm",
+        "quickjs-assets/structured-clone.so",
+        "quickjs-assets/url.so",
+      ],
+    },
   ],
   allowDuplicateVersions: [
     {

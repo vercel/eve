@@ -7,8 +7,6 @@ const allowedPublicPackages = new Set([
   "@eve/agent-desktop",
   "@eve/agent-browser",
   "@eve/board",
-  "@eve/channel-photon",
-  "@eve/quickjs",
   "@eve/self-improvement",
   "@eve/recall",
   "@eve/video",

@@ -47,7 +47,7 @@ export const PACKAGING_SCENARIO_FILES = [
   "test/scenarios/file-memory-provider.scenario.test.ts",
   "test/scenarios/mounted-extension-installed.scenario.test.ts",
   "test/scenarios/packed-host-build.scenario.test.ts",
-  "test/scenarios/quickjs-companion.scenario.test.ts",
+  "test/scenarios/quickjs-vendor-assets.scenario.test.ts",
 ];
 
 export const PRODUCTION_BUILD_SCENARIO_FILES = [

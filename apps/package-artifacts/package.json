@@ -16,8 +16,6 @@
     "@eve/agent-browser": "workspace:*",
     "@eve/agent-desktop": "workspace:*",
     "@eve/board": "workspace:*",
-    "@eve/channel-photon": "workspace:*",
-    "@eve/quickjs": "workspace:*",
     "@eve/recall": "workspace:*",
     "@eve/self-improvement": "workspace:*",
     "@eve/video": "workspace:*",

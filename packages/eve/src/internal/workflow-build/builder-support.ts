@@ -397,7 +397,6 @@ function shouldPrebuildQuickJSBaseline(effectiveVm: AgentWorkflowVmDefinition): 
 }
 
 async function prepareQuickJSFlowAssets(input: {
-  readonly appRoot?: string;
   readonly code: string;
   readonly outfile: string;
   readonly workflowVm?: AgentWorkflowVmDefinition;
@@ -421,8 +420,7 @@ async function prepareQuickJSFlowAssets(input: {
 
   const { readQuickJSFlowAssets, createQuickJSFlowBaseline } =
     await import("#hosts/workflow/runtime/quickjs-assets.js");
-  const appRoot = input.appRoot ?? dirname(input.outfile);
-  const files = await readQuickJSFlowAssets(appRoot);
+  const files = await readQuickJSFlowAssets();
   await mkdir(assetsDir, { recursive: true });
   await Promise.all(
     Object.entries(files).map(([name, bytes]) => writeFile(join(assetsDir, name), bytes)),
@@ -432,7 +430,7 @@ async function prepareQuickJSFlowAssets(input: {
     return { assetsDir };
   }
 
-  const prebuilt = await createQuickJSFlowBaseline(input.code, appRoot);
+  const prebuilt = await createQuickJSFlowBaseline(input.code);
   if (prebuilt === undefined) {
     return { assetsDir };
   }
@@ -463,7 +461,6 @@ async function prepareQuickJSFlowAssets(input: {
 }
 
 export async function bundleFinalWorkflowOutput(input: {
-  appRoot?: string;
   code: string;
   outfile: string;
   queueNamespace: string;
@@ -474,7 +471,6 @@ export async function bundleFinalWorkflowOutput(input: {
   const normalizedCode = input.code.endsWith("\n") ? input.code : `${input.code}\n`;
   await writeWorkflowBundleAtomically(codePath, normalizedCode);
   const quickjsAssets = await prepareQuickJSFlowAssets({
-    appRoot: input.appRoot,
     code: normalizedCode,
     outfile: input.outfile,
     workflowVm: input.workflowVm,

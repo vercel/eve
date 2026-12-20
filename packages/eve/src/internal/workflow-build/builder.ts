@@ -240,7 +240,6 @@ export class WorkflowBundleBuilder {
     const workflowCode = composeWorkflowDriverCode(chunks.map((chunk) => chunk.code));
 
     const { quickjsAssetsDir } = await bundleFinalWorkflowOutput({
-      appRoot: this.config.projectRoot,
       code: workflowCode,
       outfile,
       queueNamespace: this.#queueNamespace,

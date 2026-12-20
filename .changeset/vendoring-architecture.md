@@ -1,9 +1,9 @@
 ---
 "eve": minor
-"@eve/quickjs": minor
-"@eve/channel-photon": minor
 ---
 
-Remove Zod from eve's browser client bundles and declarations, declare `zod` and `@opentelemetry/api` as direct runtime dependencies, replace eve's vendoring pipeline with a declarative two-pass Rolldown build, and introduce the `@eve/quickjs` and `@eve/channel-photon` companion packages.
+Replace the `#compiled/*` shadow vendoring pipeline with a declarative `vendor.policy.mjs` two-pass `dist/vendor/` build, promote `zod` and `@opentelemetry/api` to direct runtime dependencies, and eliminate Zod from browser client bundles and declarations.
 
-Browser entrypoints (`eve/client`, `eve/client/errors`, `eve/react`, `eve/vue`, `eve/svelte`, `eve/solid`) now carry zero runtime or declaration references to Zod and run cleanly under strict CSP without `unsafe-eval`. Runtime contract packages (`zod` and `@opentelemetry/api`) are declared in `dependencies` for deduplication and peerless installs, while vendored internal dependencies build into code-split chunks under `dist/vendor/` with generated `THIRD_PARTY_NOTICES.txt` and CycloneDX SBOM metadata. Experimental QuickJS workflow VM binary assets now ship via `@eve/quickjs`, and Photon iMessage is available via `@eve/channel-photon` while `eve/channels/photon` is marked `@deprecated` for removal in eve 2.0. The quarantined `packages/eve/src/backcompat/bundle-v1/` shims (`eve/internal/compiled/*`) preserve bidirectional `BUNDLE_FORMAT_VERSION = 1` compatibility and will be removed when `BUNDLE_FORMAT_VERSION` increments (in eve 2.0).
+Browser entrypoints (`eve/client`, `eve/client/errors`, `eve/react`, `eve/vue`, `eve/svelte`, `eve/solid`) now carry zero Zod runtime or declaration dependencies, resolving double-Zod browser bundle bloat (#7292) and CSP `unsafe-eval` issues (#5365). `@opentelemetry/api` moves from optional `peerDependencies` to direct `dependencies` alongside `zod` so a single copy is shared across app and vendored code. Replaced `@vercel/sdk`, `@shadcn/registry`, `@ai-sdk/google` provider tool descriptors, and `@standard-schema/spec` in-tree, and generated `dist/vendor/sbom.cdx.json` and `dist/THIRD_PARTY_NOTICES.txt` from the rendered vendor graph.
+
+Sunset: `packages/eve/src/backcompat/bundle-v1/` (supporting legacy `eve/internal/compiled/*` specifiers for `BUNDLE_FORMAT_VERSION = 1` portable bundles) will be removed when `BUNDLE_FORMAT_VERSION` increments (in `eve` 2.0).

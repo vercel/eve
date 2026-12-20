@@ -728,12 +728,6 @@
       "import": "./dist/src/public/internal/channels.js",
       "default": "./dist/src/public/internal/channels.js"
     },
-    "./internal/channels/imessage": {
-      "eve-source": "./src/public/channels/imessage/internal.ts",
-      "types": "./dist/src/public/channels/imessage/internal.d.ts",
-      "import": "./dist/src/public/channels/imessage/internal.js",
-      "default": "./dist/src/public/channels/imessage/internal.js"
-    },
     "./internal/compiled-artifacts-override": {
       "eve-source": "./dist/src/runtime/compiled-artifacts-override.js",
       "types": "./dist/src/runtime/compiled-artifacts-override.d.ts",

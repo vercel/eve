@@ -365,6 +365,26 @@ function createFacadeVirtualPlugin(facadeMap) {
   };
 }
 
+function recordPackageInfo(packagesByName, info, passName) {
+  let versions = packagesByName.get(info.name);
+  if (versions === undefined) {
+    versions = new Map();
+    packagesByName.set(info.name, versions);
+  }
+  let record = versions.get(info.version);
+  if (record === undefined) {
+    record = {
+      license: info.license,
+      name: info.name,
+      packageRoot: info.packageRoot,
+      passes: new Set(),
+      version: info.version,
+    };
+    versions.set(info.version, record);
+  }
+  record.passes.add(passName);
+}
+
 function collectBundlePackages(bundle, passName, packagesByName) {
   const emittedFiles = [];
   for (const output of Object.values(bundle)) {
@@ -376,24 +396,9 @@ function collectBundlePackages(bundle, passName, packagesByName) {
         continue;
       }
       const info = findOwningPackageInfo(moduleId);
-      if (info === undefined) continue;
-      let versions = packagesByName.get(info.name);
-      if (versions === undefined) {
-        versions = new Map();
-        packagesByName.set(info.name, versions);
+      if (info !== undefined) {
+        recordPackageInfo(packagesByName, info, passName);
       }
-      let record = versions.get(info.version);
-      if (record === undefined) {
-        record = {
-          license: info.license,
-          name: info.name,
-          packageRoot: info.packageRoot,
-          passes: new Set(),
-          version: info.version,
-        };
-        versions.set(info.version, record);
-      }
-      record.passes.add(passName);
     }
   }
   return emittedFiles;
@@ -666,9 +671,24 @@ export async function runPass2VendorBuild({
   }
 
   for (const assetSpec of policy.assets ?? []) {
-    const entryFile = resolvePackageEntryFile(assetSpec.from, packageRoot);
-    const pkgInfo = entryFile === undefined ? undefined : findOwningPackageInfo(entryFile);
+    let pkgInfo;
+    if (assetSpec.resolveFrom !== undefined) {
+      const anchorFile = resolvePackageEntryFile(assetSpec.resolveFrom, packageRoot);
+      if (anchorFile === undefined) {
+        throw new Error(
+          `Could not resolve asset anchor package "${assetSpec.resolveFrom}" for "${assetSpec.from}".`,
+        );
+      }
+      const assetManifestPath = createRequire(anchorFile).resolve(`${assetSpec.from}/package.json`);
+      pkgInfo = findOwningPackageInfo(assetManifestPath);
+    } else {
+      const entryFile = resolvePackageEntryFile(assetSpec.from, packageRoot);
+      pkgInfo = entryFile === undefined ? undefined : findOwningPackageInfo(entryFile);
+    }
     const pkgRoot = pkgInfo?.packageRoot ?? join(packageRoot, "node_modules", assetSpec.from);
+    if (pkgInfo !== undefined) {
+      recordPackageInfo(packagesByName, pkgInfo, "node");
+    }
     for (let index = 0; index < assetSpec.files.length; index += 1) {
       const sourceRel = assetSpec.files[index];
       const destRel = assetSpec.destFiles?.[index] ?? posix.basename(sourceRel);

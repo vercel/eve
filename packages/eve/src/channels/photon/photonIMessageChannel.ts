@@ -167,12 +167,10 @@ export interface PhotonIMessageChannel extends ChatSdkChannel {
 /**
  * Creates an eve channel for Photon-powered iMessage.
  *
- * @deprecated Install `@eve/channel-photon` alongside `chat` (`pnpm add @eve/channel-photon chat`) and import `photonIMessageChannel` from `@eve/channel-photon` instead. `eve/channels/photon` will be removed in eve 2.0.
- *
  * @example
  * ```ts
  * import { connectPhotonCredentials } from "@vercel/connect/eve";
- * import { photonIMessageChannel } from "@eve/channel-photon";
+ * import { photonIMessageChannel } from "eve/channels/photon";
  *
  * export default photonIMessageChannel({
  *   credentials: connectPhotonCredentials("photon/my-agent"),
