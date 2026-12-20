@@ -62,7 +62,7 @@ export function toolModelOutputContext(
   };
 }
 
-const log = createLogger("harness.tool-model-output");
+const log = /*#__PURE__*/ createLogger("harness.tool-model-output");
 
 const WarnedKey = new ContextKey<readonly string[]>("eve.toolModelOutput.warned");
 
