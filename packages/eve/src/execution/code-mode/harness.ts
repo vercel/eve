@@ -335,14 +335,12 @@ function codeModeBody(maxSubagents: number): DurableToolBody<CodeModeToolInput> 
                 );
               }
               const name = payload.name;
-              return guard(request, name, () => {
-                if (name === SEARCH_TOOL_NAME) {
-                  throw new ProgramCallError(
-                    `"${name}" can't be called from a program; use search({ query }).`,
-                  );
-                }
-                return queue(request, name, payload.input);
-              });
+              if (name === SEARCH_TOOL_NAME) {
+                throw new ProgramCallError(
+                  `"${name}" can't be called from a program; use search({ query }).`,
+                );
+              }
+              return guard(request, name, () => queue(request, name, payload.input));
             },
             label: "tools call",
           },

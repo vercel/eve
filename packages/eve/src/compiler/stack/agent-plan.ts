@@ -19,10 +19,10 @@ import { readSubscriptionAccessFromContext } from "#execution/subscriptions/harn
 import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import {
-  activeStagesOf,
   defineHarness,
   HARNESS_STAGE,
   resolveHarnessMount,
+  activeStagesOf,
   stagesOf,
   type HarnessMount,
 } from "#shared/harness-definition.js";
@@ -32,6 +32,7 @@ import { connectionsLayer } from "./connections.js";
 import {
   createRuntimeCapabilityHarness,
   createRuntimeDirectoryHarness,
+  createRuntimeDirectoryPruneHarness,
 } from "./default-runtime-harness.js";
 import { instructionsLayerFor, type StaticInstructionEntry } from "./instructions.js";
 import {
@@ -205,6 +206,7 @@ function catalogFloorForPlan(plan: AgentPlan, defer: boolean): HarnessLayer {
 function planHarnessParts(plan: AgentPlan, options?: { readonly skipTaskTools?: boolean }) {
   const runtimeOptions = planRuntimeOptions(plan);
   const directory = createRuntimeDirectoryHarness(runtimeOptions);
+  const directoryPrune = createRuntimeDirectoryPruneHarness(runtimeOptions);
   const capabilities = createRuntimeCapabilityHarness({
     ...runtimeOptions,
     ...(options?.skipTaskTools === true && { skipTaskTools: true }),
@@ -218,39 +220,81 @@ function planHarnessParts(plan: AgentPlan, options?: { readonly skipTaskTools?: 
       : !naked ||
         (mounted.harness !== undefined &&
           (activeStagesOf(mounted.harness) & HARNESS_STAGE.selectTools) !== 0);
-  const preLayers = plan.model.parent !== undefined ? [plan.model.parent] : [];
-  const postLayers = [catalogFloorForPlan(plan, hasToolsStage), ...authoredFloorLayersOf(plan)];
-  return { capabilities, directory, label, mounted, naked, postLayers, preLayers };
+  const memoryCompactionLayers: HarnessLayer[] = plan.memory
+    .filter((layer) => layer.definition?.compact !== undefined)
+    .map(
+      (layer) =>
+        stackOf([
+          {
+            harness: defineHarness({ compact: layer.definition!.compact }),
+            label: `${layer.label}.compaction`,
+          },
+        ]).layers[0]!,
+    );
+  const floorMemory = plan.memory.map((layer) => {
+    if (layer.definition?.compact === undefined) return layer;
+    const { compact: _moved, ...rest } = layer.definition;
+    return stackOf([{ harness: defineHarness(rest), label: layer.label }]).layers[0]!;
+  });
+  const preLayers = [
+    ...(plan.model.parent !== undefined ? [plan.model.parent] : []),
+    ...memoryCompactionLayers,
+  ];
+  const postLayers = [
+    catalogFloorForPlan(plan, hasToolsStage),
+    ...authoredFloorLayersOf({ ...plan, memory: floorMemory }),
+  ];
+  return {
+    capabilities,
+    directory,
+    directoryPrune,
+    label,
+    mounted,
+    naked,
+    postLayers,
+    preLayers,
+  };
 }
 
 export function assembleAgentPlanLayers(
   plan: AgentPlan,
   options?: { readonly skipTaskTools?: boolean },
 ): AssembledAgentPlan {
-  const { capabilities, directory, mounted, naked, postLayers, preLayers } = planHarnessParts(
-    plan,
-    options,
-  );
+  const { capabilities, directory, directoryPrune, mounted, naked, postLayers, preLayers } =
+    planHarnessParts(plan, options);
   const harness: HarnessMount = naked
     ? mounted.harness !== undefined
       ? { replace: mounted.harness }
       : false
     : defineHarness({
-        use: [...(mounted.harness !== undefined ? [mounted.harness] : []), directory, capabilities],
+        use: [
+          directoryPrune,
+          ...(mounted.harness !== undefined ? [mounted.harness] : []),
+          directory,
+          capabilities,
+        ],
       });
-  return { harness, postLayers, preLayers };
+  const finalPreLayers =
+    !naked && preLayers.some((l) => l.label === "compiled-disabled-tools")
+      ? [...stackOf([{ harness: directoryPrune, label: "directory-prune" }]).layers, ...preLayers]
+      : preLayers;
+  return { harness, postLayers, preLayers: finalPreLayers };
 }
 
 export function buildAgentStack(plan: AgentPlan): HarnessStack {
-  const { capabilities, directory, label, mounted, postLayers, preLayers } = planHarnessParts(plan);
+  const { capabilities, directory, directoryPrune, label, mounted, postLayers, preLayers } =
+    planHarnessParts(plan);
   const policyStack =
     plan.harnessStack ??
     stackOf(
       [
+        { harness: directoryPrune, implicit: true, label: "eve.directory.prune" },
         ...(mounted.harness !== undefined ? [{ harness: mounted.harness, label }] : []),
         { harness: directory, implicit: true, label: "eve.directory" },
         {
-          harness: defineHarness({ use: [capabilities, defaultCoreHarness] }),
+          harness: defineHarness({
+            use: [capabilities, defaultCoreHarness],
+          }),
           implicit: true,
           label: "eve",
         },

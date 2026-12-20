@@ -191,6 +191,9 @@ export async function runShapedRequest(
     stack,
     () => ({
       ...harnessContext(runtime.ctx, {
+        ...(runtime.config.abortSignal !== undefined && {
+          abortSignal: runtime.config.abortSignal,
+        }),
         finalReplyOnly: runtime.finalReplyOnly,
         history,
         instructions,

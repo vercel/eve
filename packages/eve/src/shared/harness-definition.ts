@@ -152,6 +152,7 @@ export interface HarnessTasksSnapshot {
 }
 
 export interface HarnessObserverContext extends SessionFrame {
+  readonly abortSignal?: AbortSignal;
   readonly input: string;
   readonly history: readonly EveModelMessage[];
   readonly tasks?: HarnessTasksSnapshot;
@@ -175,6 +176,7 @@ export interface HarnessInstructionsContext extends HarnessObserverContext {
 }
 
 export interface HarnessContext extends HarnessInstructionsContext {
+  readonly abortSignal?: AbortSignal;
   readonly instructions: readonly InstructionBlock[];
 }
 
@@ -211,6 +213,7 @@ export interface HarnessCompactionTuning {
 }
 
 export interface HarnessCompactContext extends HarnessContext {
+  readonly changeId?: string;
   readonly model: HarnessModelSnapshot;
   readonly native?: HarnessNativeCompaction;
   readonly getSandbox?: (options?: {
@@ -221,6 +224,7 @@ export interface HarnessCompactContext extends HarnessContext {
   readonly tokens: number;
   readonly fixedTokens: number;
   readonly threshold?: number;
+  readonly triggerInputTokens?: number | null;
   readonly tuning?: HarnessCompactionTuning;
   estimate(messages: readonly EveModelMessage[]): number;
   call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
@@ -361,6 +365,7 @@ export interface HarnessRequestContext extends HarnessContext {
   readonly step: number;
   readonly attempt: number;
   readonly toolDirectory: ToolDirectory;
+  readonly attachments?: RequestAttachments;
   announce(announcement: HarnessAnnouncementInput): void;
 }
 
@@ -405,10 +410,6 @@ export interface HarnessToolResultContext extends HarnessObserverContext {
   readonly authoredProjection: boolean;
   readonly outcome: HarnessToolResultOutcome;
   readonly storage?: ToolOutputFileStorageControl;
-}
-
-export interface InternalHarnessRequestContext extends HarnessRequestContext {
-  readonly attachments?: RequestAttachments;
 }
 
 export interface ScheduledToolCallInput {
@@ -507,11 +508,7 @@ export interface HarnessDefinition {
   readonly on?: HarnessOn;
 }
 
-export interface InternalHarnessDefinition extends Omit<HarnessDefinition, "request"> {
-  readonly request?: (
-    ctx: InternalHarnessRequestContext,
-    below: Below<HarnessRequest>,
-  ) => Maybe<HarnessRequest>;
+export interface InternalHarnessDefinition extends HarnessDefinition {
   readonly scheduleToolCalls?: (
     ctx: HarnessToolScheduleContext,
     calls: readonly ScheduledToolCallInput[],

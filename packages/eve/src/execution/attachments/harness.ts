@@ -1,5 +1,5 @@
 import {
-  defineInternalHarness,
+  defineHarness,
   type AttachmentRenderDecision,
   type AttachmentView,
   type Harness,
@@ -23,7 +23,7 @@ export function renderDefaultAttachment(file: AttachmentView): AttachmentRenderD
   };
 }
 
-export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineInternalHarness({
+export const sandboxAttachmentsHarness: Harness = /*#__PURE__*/ defineHarness({
   async toolResult(ctx, below) {
     const out = await below();
     if (ctx.outcome === "ok") ctx.storage?.setInlineFileStorage("sandbox");

@@ -19,6 +19,7 @@ export {
 export { defineRouteTool } from "#execution/catalog/route-tool.js";
 export {
   buildDirectoryHarness,
+  createDirectoryPruneHarness,
   type DirectoryHarnessOptions,
   type DirectorySearchResult,
   type SearchableSource,
@@ -46,7 +47,6 @@ export {
   type HarnessToolScheduleContext,
   type InstructionsInput,
   type InternalHarnessDefinition,
-  type InternalHarnessRequestContext,
   type LengthCallAdmissionResult,
   type RenderAttachment,
   type RequestAttachments,

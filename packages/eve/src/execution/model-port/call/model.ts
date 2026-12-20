@@ -41,7 +41,7 @@ export function resolveDefaultLanguageModel(
 ): Exclude<LanguageModel, string> | undefined {
   if (typeof model !== "string") return model;
   const provider =
-    (Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER") as DefaultGatewayProvider | undefined) ??
+    (globalThis as { AI_SDK_DEFAULT_PROVIDER?: DefaultGatewayProvider }).AI_SDK_DEFAULT_PROVIDER ??
     defaultGateway;
   return typeof provider.languageModel === "function" ? provider.languageModel(model) : undefined;
 }

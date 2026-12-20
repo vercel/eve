@@ -30,6 +30,7 @@ import {
   SECTION_ORDER,
   stackOf,
   stepCatalogFromTable,
+  chooseModel,
   stepModel,
   type HarnessLayer,
   type LazyToolSource,
@@ -1491,5 +1492,87 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       typeof announcements[0] === "function" ? announcements[0](shaped) : announcements[0];
     expect(resolved?.render(undefined)).toContain("my__find");
     expect(resolved?.render(undefined)).toContain("my__invoke({ name, input })");
+  });
+
+  it("tags compaction model overrides with sourceField 'compaction.model' even when matching turnReference.id", async () => {
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          model: (ctx, below) => (ctx.purpose === "compaction" ? "openai/gpt-5.4" : below()),
+        }),
+        label: "compaction-override",
+      },
+    ]);
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-compaction-override");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-compaction-override",
+    } as never);
+    enterSessionProjection(container, undefined);
+    const chosen = await contextStorage.run(container, () =>
+      chooseModel(stack, container, {
+        container,
+        mode: "evaluate",
+        where: {
+          history: [],
+          model: {
+            purpose: "compaction",
+            turnModel: { id: "openai/gpt-5.4" },
+          },
+        },
+      }),
+    );
+    expect(chosen?.reference.id).toBe("openai/gpt-5.4");
+    expect(chosen?.reference.sourceField).toBe("compaction.model");
+  });
+
+  it("tags compaction model object overrides returning the same model id with providerOptions as compaction.model", async () => {
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          async model(ctx, below) {
+            const lower = await below();
+            if (ctx.purpose === "compaction") {
+              return {
+                model:
+                  typeof lower === "string" ? lower : (lower as { readonly model: string }).model,
+                providerOptions: { anthropic: { thinking: { type: "disabled" } } },
+              };
+            }
+            return lower;
+          },
+        }),
+        label: "compaction-object-override",
+      },
+      {
+        harness: defineHarness({
+          model: () => "openai/gpt-5.4",
+        }),
+        label: "base",
+      },
+    ]);
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-compaction-object-override");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-compaction-object-override",
+    } as never);
+    enterSessionProjection(container, undefined);
+    const chosen = await contextStorage.run(container, () =>
+      chooseModel(stack, container, {
+        container,
+        mode: "evaluate",
+        where: {
+          history: [],
+          model: {
+            purpose: "compaction",
+            turnModel: { id: "openai/gpt-5.4" },
+          },
+        },
+      }),
+    );
+    expect(chosen?.reference.id).toBe("openai/gpt-5.4");
+    expect(chosen?.reference.sourceField).toBe("compaction.model");
   });
 });
