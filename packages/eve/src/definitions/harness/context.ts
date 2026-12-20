@@ -28,6 +28,7 @@ import {
   type HarnessContext,
   type HarnessModelSnapshot,
   type HarnessObserverContext,
+  type HarnessTasksSnapshot,
   type HarnessTool,
   type InstructionBlock,
   type InstructionsInput,
@@ -58,21 +59,11 @@ export function structuredReplyTool(
     description: REPLY_TOOL_DESCRIPTION,
     endsTurn: true as const,
     execute: async (value: unknown) => {
-      const session =
-        options?.session ??
-        (() => {
-          const ctx = contextStorage.getStore();
-          return ctx === undefined ? undefined : appliedSession<HarnessSession>(ctx);
-        })();
+      const ctx = options?.session ? undefined : contextStorage.getStore();
+      const session = options?.session ?? (ctx && appliedSession<HarnessSession>(ctx));
       const port = options?.backgroundTasks ?? coreHost().host?.backgroundTasks;
-      const working =
-        session?.state === undefined ? [] : (port?.workingTaskIds(session as HarnessSession) ?? []);
-      if (working.length > 0) {
-        throw new Error(
-          port?.workingError(working) ??
-            `Cannot give final reply while tasks are still working: ${working.join(", ")}.`,
-        );
-      }
+      const working = session?.state && port?.workingTaskIds(session as HarnessSession);
+      if (working?.length) throw new Error(port!.workingError(working));
       return value as JsonValue;
     },
     inputSchema: toolSchema,
@@ -87,23 +78,38 @@ export function structuredReplyTool(
 }
 
 export type HarnessWhere = {
+  readonly backgroundTasks?: BackgroundTasksPort;
+  readonly finalReplyOnly?: boolean;
   readonly history: readonly ModelMessage[];
   readonly instructions?: readonly InstructionBlock[];
   readonly model?: HarnessModelSnapshot;
   readonly outputSchema?: JsonObject;
+  readonly session?: Pick<HarnessSession, "state">;
   readonly sessionId?: string;
+  readonly tasks?: HarnessTasksSnapshot;
   readonly tools?: Readonly<Record<string, HarnessTool>>;
   readonly view?: SessionView;
 };
 
 export function harnessObserverContext(
   container: ContextReader,
-  where: Pick<HarnessWhere, "history" | "outputSchema" | "sessionId" | "view">,
+  where: Pick<
+    HarnessWhere,
+    | "backgroundTasks"
+    | "finalReplyOnly"
+    | "history"
+    | "outputSchema"
+    | "session"
+    | "sessionId"
+    | "tasks"
+    | "view"
+  >,
 ): HarnessObserverContext {
+  const view = where.view ?? currentView(container);
   const frame = sessionFrameOf(container, {
-    ...(where.outputSchema !== undefined && { outputSchema: where.outputSchema }),
-    ...(where.sessionId !== undefined && { sessionId: where.sessionId }),
-    view: where.view ?? currentView(container),
+    outputSchema: where.outputSchema,
+    sessionId: where.sessionId,
+    view,
   });
   const history: readonly EveModelMessage[] = fromAiSdkMessages(where.history);
   const turnId = frame.turn?.status === "settled" ? undefined : frame.turn?.id;
@@ -121,7 +127,19 @@ export function harnessObserverContext(
         : (frame.turn?.input ?? [])
             .flatMap((p) => (p.kind === "text" ? [p.text ?? ""] : []))
             .join("\n");
-  return { ...frame, history, input };
+  const session = where.session ?? appliedSession<HarnessSession>(container);
+  const tasks =
+    where.tasks ??
+    (session &&
+      (where.backgroundTasks ?? coreHost().host?.backgroundTasks)?.snapshot?.(session, view, {
+        finalReplyOnly: where.finalReplyOnly,
+      }));
+  return {
+    ...frame,
+    history,
+    input,
+    ...(tasks !== undefined && { tasks }),
+  };
 }
 
 export function harnessContext(container: ContextReader, where: HarnessWhere): HarnessContext {
@@ -193,22 +211,23 @@ export function fromPublicTools(
   label: string,
   resolvedLazy?: ReadonlyMap<string, ToolEntry>,
 ): ToolTable {
+  const fail = (msg: string): never => {
+    throw new Error(`"${label}" ${msg}`);
+  };
   const entries = new Map<string, ToolEntry>();
   const connections: ResolvedConnectionDefinition[] = [];
   const byConn = new Map(table.connections.map((c) => [c.connectionName, c]));
   for (const [name, tool] of Object.entries(tools)) {
     if (tool === undefined) continue;
     if (typeof tool !== "object" || tool === null) {
-      throw new Error(
-        `"${label}" returned an invalid tool entry for "${name}". Pass a tool from below().`,
-      );
+      fail(`returned an invalid tool entry for "${name}". Pass a tool from below().`);
     }
     if (
       isBrandedTool(tool) ||
       typeof (tool as { readonly execute?: unknown }).execute === "function"
     ) {
-      throw new Error(
-        `"${label}" returned a defineTool() entry for "${name}" from dynamic tools(). ${PROVIDE_TOOLS_HINT}`,
+      fail(
+        `returned a defineTool() entry for "${name}" from dynamic tools(). ${PROVIDE_TOOLS_HINT}`,
       );
     }
     const existing = tool as HarnessTool;
@@ -247,9 +266,7 @@ export function fromPublicTools(
       );
       continue;
     }
-    throw new Error(
-      `"${label}" offered a tool "${existing.name}" the layers below don't have. ${PROVIDE_TOOLS_HINT}`,
-    );
+    fail(`offered a tool "${existing.name}" the layers below don't have. ${PROVIDE_TOOLS_HINT}`);
   }
   const omitted = new Set<string>(byConn.keys());
   for (const name of table.entries.keys()) {
@@ -369,6 +386,7 @@ export function coreToolDefinition(
     "availableInSubagents",
     "deferred",
     "endsTurn",
+    "frameworkAction",
     "label",
     "toModelOutput",
   ] as const) {
@@ -378,7 +396,10 @@ export function coreToolDefinition(
   if (outputSchema !== undefined) out.outputSchema = outputSchema;
   const get = (k: symbol) => Reflect.get(def, k);
   if (get(FRAMEWORK_TOOL) === true) out.frameworkTool = true;
-  if (reg !== undefined) out[TOOL_REGISTRATION] = reg;
+  if (reg !== undefined) {
+    out[TOOL_REGISTRATION] = reg;
+    out.registration = reg;
+  }
   if (workflowProgram !== undefined) out.workflowProgram = workflowProgram;
   if (get(CATALOG_BOUND_TOOL) === true) out[CATALOG_BOUND_TOOL] = true;
   const toolWhen = get(TOOL_WHEN);
@@ -429,26 +450,17 @@ export function coreToolDefinition(
           requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
           to: deny("channel messaging"),
         } as ToolContext);
-      const result = toolAuth?.run !== undefined ? toolAuth.run(invoke) : invoke();
-      if (
-        result !== null &&
-        typeof result === "object" &&
-        typeof (result as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function"
-      ) {
-        const iterable = result as AsyncIterable<unknown>;
+      const result = toolAuth?.run ? toolAuth.run(invoke) : invoke();
+      if (typeof (result as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function") {
         return (async function* () {
           try {
-            yield* iterable;
+            yield* result as AsyncIterable<unknown>;
           } finally {
             settled = true;
           }
         })();
       }
-      if (result instanceof Promise) {
-        return result.finally(() => {
-          settled = true;
-        });
-      }
+      if (result instanceof Promise) return result.finally(() => ((settled = true), undefined));
       settled = true;
       return result;
     };

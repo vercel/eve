@@ -1,5 +1,5 @@
 import { withAgentApprovalOnEntries } from "#approval/agent.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import { section, SECTION_ORDER, stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { assembleCoreAgent, type CoreAgent, type CoreAgentInput } from "#embed/bare-core-agent.js";
 import { subagentToolsHarness } from "#embed/subagents-harness.js";
@@ -22,7 +22,7 @@ export const approvalsLayer: HarnessLayer = {
   },
 };
 
-function coreAgentApprovalLayer(approval: ApprovalPolicy): HarnessLayer {
+function coreAgentApprovalLayer(approval: Approval): HarnessLayer {
   return {
     id: "eve.agent-approval",
     label: "agent approval",
