@@ -194,5 +194,33 @@ describe("composeSlackRenderers", () => {
 
     expect(seen).toEqual(["outer:working", "inner:false"]);
     expect(result).toEqual({ session: null, text: "custom:Thinking..." });
+
+    const innerCalls: boolean[] = [];
+    const onceChain = composeSlackStatus([
+      defineSlackRenderer({
+        status(ctx, next) {
+          next(ctx);
+          return next({ ...ctx, quiet: false });
+        },
+      }),
+      defineSlackRenderer({
+        status(ctx, next) {
+          innerCalls.push(ctx.quiet);
+          return next(ctx);
+        },
+      }),
+    ]);
+    const onceResult = onceChain(
+      {
+        audience: "private",
+        codeChannel: false,
+        phase: "working",
+        quiet: true,
+        turnId: "t1",
+      } as SlackStatusContext,
+      (ctx) => ({ session: ctx.quiet ? null : "processing", text: null }),
+    );
+    expect(innerCalls).toEqual([true]);
+    expect(onceResult).toEqual({ session: null, text: null });
   });
 });

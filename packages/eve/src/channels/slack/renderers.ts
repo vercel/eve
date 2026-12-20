@@ -352,12 +352,21 @@ type SyncChain<TIn, TOut> = (value: TIn, last: (value: TIn) => TOut) => TOut;
 
 function composeSyncHook<TIn, TOut>(
   hooks: readonly ((value: TIn, next: (value: TIn) => TOut) => TOut)[],
+  once = false,
 ): SyncChain<TIn, TOut> {
   return (value, last) => {
-    const run = (index: number, current: TIn): TOut =>
-      index === hooks.length
-        ? last(current)
-        : hooks[index]!(current, (next) => run(index + 1, next));
+    const run = (index: number, current: TIn): TOut => {
+      if (index === hooks.length) return last(current);
+      let called = false;
+      let result!: TOut;
+      const next = (arg: TIn): TOut => {
+        if (once && called) return result;
+        called = true;
+        result = run(index + 1, arg);
+        return result;
+      };
+      return hooks[index]!(current, next);
+    };
     return run(0, value);
   };
 }
@@ -373,7 +382,10 @@ export function composeInteractionCards(
 export type SlackStatusChain = SyncChain<SlackStatusContext, SlackStatus>;
 
 export function composeSlackStatus(renderers: readonly SlackRenderer[]): SlackStatusChain {
-  return composeSyncHook(renderers.flatMap((renderer) => renderer.status ?? []));
+  return composeSyncHook(
+    renderers.flatMap((renderer) => renderer.status ?? []),
+    true,
+  );
 }
 
 function composeTaskCard(
