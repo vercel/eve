@@ -1,7 +1,13 @@
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { resolveEveDistImport } from "./package-imports.js";
+import {
+  resolveEveDistImport,
+  resolveInstalledOpentelemetryApiEntry,
+  selectOpentelemetryApiEntryCandidates,
+} from "./package-imports.js";
 
 const distRoot = "file:///app/node_modules/eve/dist/";
 const root = `${distRoot}src/`;
@@ -82,5 +88,37 @@ describe("resolveEveDistImport", () => {
     ["a relative import without .js", "./data.json", parent, []],
   ])("leaves %s to Node", (_case, specifier, parentUrl, conditions) => {
     expect(resolveEveDistImport(specifier, parentUrl, conditions, root)).toBeUndefined();
+  });
+});
+
+describe("resolveInstalledOpentelemetryApiEntry", () => {
+  it("never selects bundler-only manifest.module for Node import on manifests without exports", () => {
+    const manifest = {
+      name: "@opentelemetry/api",
+      version: "1.8.0",
+      main: "build/src/index.js",
+      module: "build/esm/index.js",
+    };
+
+    expect(selectOpentelemetryApiEntryCandidates(manifest, "import")).toEqual([
+      "build/src/index.js",
+      "index.js",
+    ]);
+    expect(selectOpentelemetryApiEntryCandidates(manifest, "module")).toEqual([
+      "build/esm/index.js",
+      "build/src/index.js",
+      "index.js",
+    ]);
+  });
+
+  it("selects Node-loadable main for import and ESM module for bundler resolution on installed @opentelemetry/api", () => {
+    const startDirectory = dirname(fileURLToPath(import.meta.url));
+    const importEntry = resolveInstalledOpentelemetryApiEntry(startDirectory, "import");
+    const moduleEntry = resolveInstalledOpentelemetryApiEntry(startDirectory, "module");
+
+    expect(importEntry).toBeDefined();
+    expect(importEntry!.replaceAll("\\", "/")).toMatch(/\/build\/src\/index\.js$/u);
+    expect(moduleEntry).toBeDefined();
+    expect(moduleEntry!.replaceAll("\\", "/")).toMatch(/\/build\/esm\/index\.js$/u);
   });
 });

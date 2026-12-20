@@ -7,8 +7,9 @@ import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
 import { known } from "#protocol/session-events/common.js";
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
 import { interactionSchemas } from "#protocol/session-events/families/interaction-schemas.js";
-import { agentTurnOutcomeWithCostSchema } from "#shared/agent-turn-outcome-schemas.js";
+import type { AgentTurnOutcome, AgentTurnResult } from "#shared/agent-turn-outcome.js";
 import { jsonValueSchema } from "#shared/json-schemas.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 import {
   parseProtocolTwoInputCallback,
   PROTOCOL_TWO_INPUT_CALLBACK_KINDS,
@@ -67,6 +68,33 @@ const sessionInteractionCallbackSchema = z.object({
     ]),
   ),
 });
+
+const tokenUsageWithCostSchema: z.ZodType<TokenUsage> = z.object({
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  costUsd: z.number().finite().nonnegative().optional(),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+});
+
+const agentTurnResultSchema: z.ZodType<AgentTurnResult> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("succeeded"), output: jsonValueSchema }),
+  z.strictObject({ error: jsonValueSchema, kind: z.literal("failed") }),
+  z.strictObject({ kind: z.literal("cancelled") }),
+]);
+
+const agentTurnOutcomeWithCostSchema: z.ZodType<AgentTurnOutcome> = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("parked"),
+    result: agentTurnResultSchema,
+    usageDelta: tokenUsageWithCostSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("terminal"),
+    result: agentTurnResultSchema,
+    usageDelta: tokenUsageWithCostSchema,
+  }),
+]);
 
 const sessionResultCallbackSchema = z.discriminatedUnion("kind", [
   z.object({

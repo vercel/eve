@@ -18,7 +18,6 @@ const runtimeDependencies = new Set(Object.keys(packageJson.dependencies ?? {}))
 const allowedDistPackages = new Set([
   ...runtimeDependencies,
   ...Object.keys(packageJson.peerDependencies ?? {}),
-  "@sveltejs/kit",
   packageJson.name,
 ]);
 const binRoot = join(packageRoot, "bin");
@@ -101,7 +100,10 @@ if (existsSync(distRoot)) {
 
   const checkBrowserClosure = async (entryRel, forbidZod) => {
     const entryPath = join(distSrcRoot, entryRel);
-    if (!existsSync(entryPath)) return;
+    if (!existsSync(entryPath)) {
+      violations.push(`Expected browser entrypoint "${entryRel}" was not emitted under dist/src.`);
+      return;
+    }
     const visited = new Set();
     const queue = [entryPath];
     while (queue.length > 0) {

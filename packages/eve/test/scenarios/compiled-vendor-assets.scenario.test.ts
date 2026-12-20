@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { createRequire, isBuiltin } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -198,58 +198,5 @@ describe("dist/vendor build assets", () => {
     };
     expect(typeof localWrapper.createWorld).toBe("function");
     expect(typeof vercelFacade.createWorld).toBe("function");
-  });
-
-  it("keeps all browser client entrypoint closures free of Zod, dist/vendor, and Node builtins", async () => {
-    const { collectModuleSpecifiers, loadRolldownParseAst, ZERO_ZOD_BROWSER_ENTRY_STEMS } =
-      (await import(pathToFileURL(join(EVE_PACKAGE_ROOT, "scripts", "rolldown.mjs")).href)) as {
-        readonly ZERO_ZOD_BROWSER_ENTRY_STEMS: readonly string[];
-        readonly collectModuleSpecifiers: (ast: unknown) => readonly string[];
-        readonly loadRolldownParseAst: () => Promise<{
-          readonly parseAst: (
-            code: string,
-            options: {
-              readonly astType: string;
-              readonly lang: string;
-              readonly sourceType: string;
-            },
-            filename: string,
-          ) => unknown;
-        }>;
-      };
-    const { parseAst } = await loadRolldownParseAst();
-    const violations: string[] = [];
-
-    for (const stem of ZERO_ZOD_BROWSER_ENTRY_STEMS) {
-      const entry = join(DIST_SOURCE_ROOT, `${stem}.js`);
-      const visited = new Set<string>();
-      const queue = [entry];
-      while (queue.length > 0) {
-        const file = queue.pop()!;
-        if (visited.has(file) || !existsSync(file)) continue;
-        visited.add(file);
-        const source = await readFile(file, "utf8");
-        const rel = relative(EVE_PACKAGE_ROOT, file).replaceAll("\\", "/");
-        const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, rel);
-        for (const spec of collectModuleSpecifiers(ast)) {
-          if (spec.startsWith("node:") || isBuiltin(spec)) {
-            violations.push(`${stem}: reaches Node builtin ${spec} via ${rel}`);
-          } else if (spec === "zod" || spec.startsWith("zod/")) {
-            violations.push(`${stem}: reaches Zod ${spec} via ${rel}`);
-          } else if (spec.startsWith(".")) {
-            const target = resolve(dirname(file), spec.split(/[?#]/u, 1)[0]!);
-            const relVendor = relative(DIST_VENDOR_ROOT, target).replaceAll("\\", "/");
-            if (!relVendor.startsWith("..")) {
-              violations.push(`${stem}: reaches dist/vendor/${relVendor} via ${rel}`);
-            } else if (!visited.has(target)) {
-              queue.push(target);
-            }
-          }
-        }
-      }
-      expect(visited.size).toBeGreaterThan(0);
-    }
-
-    expect(violations).toEqual([]);
   });
 });

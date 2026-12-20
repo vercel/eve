@@ -42,7 +42,6 @@ const integrations: Record<string, readonly string[]> = {
   "eve/channels/photon": ["chat"],
   "eve/sandbox/just-bash": ["just-bash"],
   "eve/experimental/sandbox/just-bash": ["just-bash"],
-  "eve/instrumentation/otel": ["@opentelemetry/api"],
 };
 const entries = Object.entries(manifest.exports)
   .filter(
@@ -257,35 +256,41 @@ function version(name: string): string {
   );
 }
 
+async function setupPackedConsumer(prefix: string, depNames: readonly string[]): Promise<string> {
+  const app = await temporary(prefix);
+  const tarball = process.env.EVE_SCENARIO_EVE_TARBALL_PATH;
+  if (!tarball) throw new Error("Scenario setup did not pack eve.");
+  const dependencies = Object.fromEntries(depNames.map((name) => [name, version(name)]));
+  await writeFile(
+    join(app, "package.json"),
+    JSON.stringify({
+      private: true,
+      type: "module",
+      dependencies: { eve: `file:${tarball}`, ...dependencies },
+    }),
+  );
+  await writeFile(
+    join(app, "pnpm-workspace.yaml"),
+    "autoInstallPeers: false\nvirtualStoreType: project\n",
+  );
+  await runPnpmCommand({
+    args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
+    cwd: app,
+  });
+  return app;
+}
+
 describe("packed public declarations", () => {
   it.each(groups)(
     "typechecks $name with strict library checks and no workspace links",
     async (group) => {
-      const app = await temporary("eve-packed-public-types-");
-      const tarball = process.env.EVE_SCENARIO_EVE_TARBALL_PATH;
-      if (!tarball) throw new Error("Scenario setup did not pack eve.");
-      const dependencies = Object.fromEntries(
-        ["ai", "zod", "@types/node", "@types/json-schema", ...group.peers].map((name) => [
-          name,
-          version(name),
-        ]),
-      );
-      await writeFile(
-        join(app, "package.json"),
-        JSON.stringify({
-          private: true,
-          type: "module",
-          dependencies: { eve: `file:${tarball}`, ...dependencies },
-        }),
-      );
-      await writeFile(
-        join(app, "pnpm-workspace.yaml"),
-        "autoInstallPeers: false\nvirtualStoreType: project\n",
-      );
-      await runPnpmCommand({
-        args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
-        cwd: app,
-      });
+      const app = await setupPackedConsumer("eve-packed-public-types-", [
+        "ai",
+        "zod",
+        "@types/node",
+        "@types/json-schema",
+        ...group.peers,
+      ]);
       await writeFile(
         join(app, "consumer.ts"),
         group.entries
@@ -441,28 +446,11 @@ export async function checkSnapshot(sessionId: string) {
   );
 
   it("typechecks and loads core, browser client, Slack, and OTel in a clean consumer with no zod, @opentelemetry/api, or chat installed", async () => {
-    const app = await temporary("eve-packed-clean-consumer-");
-    const tarball = process.env.EVE_SCENARIO_EVE_TARBALL_PATH;
-    if (!tarball) throw new Error("Scenario setup did not pack eve.");
-    const dependencies = Object.fromEntries(
-      ["ai", "@types/node", "@types/json-schema"].map((name) => [name, version(name)]),
-    );
-    await writeFile(
-      join(app, "package.json"),
-      JSON.stringify({
-        private: true,
-        type: "module",
-        dependencies: { eve: `file:${tarball}`, ...dependencies },
-      }),
-    );
-    await writeFile(
-      join(app, "pnpm-workspace.yaml"),
-      "autoInstallPeers: false\nvirtualStoreType: project\n",
-    );
-    await runPnpmCommand({
-      args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
-      cwd: app,
-    });
+    const app = await setupPackedConsumer("eve-packed-clean-consumer-", [
+      "ai",
+      "@types/node",
+      "@types/json-schema",
+    ]);
     await writeFile(
       join(app, "consumer.ts"),
       [
@@ -516,62 +504,13 @@ interface PlainStandardSchema<TInput, TOutput = TInput> {
   };
 }
 
-function createPlainSchema<TInput, TOutput = TInput>(
-  jsonSchema: Record<string, unknown>,
-  validate: (
-    value: unknown,
-  ) =>
-    | { readonly value: TOutput; readonly issues?: undefined }
-    | { readonly issues: ReadonlyArray<{ readonly message: string; readonly path?: ReadonlyArray<PropertyKey> }> },
-): PlainStandardSchema<TInput, TOutput> {
-  return {
-    "~standard": {
-      version: 1,
-      vendor: "plain-test",
-      validate,
-      jsonSchema: {
-        input: () => jsonSchema,
-        output: () => jsonSchema,
-      },
-    },
-  };
-}
+declare function plainSchema<TInput, TOutput = TInput>(): PlainStandardSchema<TInput, TOutput>;
 
-const searchInputSchema = createPlainSchema<
+const searchInputSchema = plainSchema<
   { readonly query: string; readonly limit?: number },
   { readonly query: string; readonly limit: number }
->(
-  {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      query: { type: "string" },
-      limit: { type: "integer", default: 10 },
-    },
-    required: ["query"],
-  },
-  (value) => {
-    const record = value as Record<string, unknown>;
-    return typeof record?.query === "string"
-      ? {
-          value: {
-            query: record.query,
-            limit: typeof record.limit === "number" ? record.limit : 10,
-          },
-        }
-      : { issues: [{ message: "query required", path: ["query"] }] };
-  },
-);
-
-const searchOutputSchema = createPlainSchema<{ readonly matches: readonly string[] }>(
-  {
-    type: "object",
-    additionalProperties: false,
-    properties: { matches: { type: "array", items: { type: "string" } } },
-    required: ["matches"],
-  },
-  (value) => ({ value: value as { readonly matches: readonly string[] } }),
-);
+>();
+const searchOutputSchema = plainSchema<{ readonly matches: readonly string[] }>();
 
 export const searchTool = defineTool({
   description: "Search without zod.",
@@ -595,27 +534,10 @@ export const searchTool = defineTool({
   },
 });
 
-const extensionConfigSchema = createPlainSchema<
+const extensionConfigSchema = plainSchema<
   { readonly apiKey: string; readonly retries?: number },
   { readonly apiKey: string; readonly retries: number }
->(
-  {
-    type: "object",
-    properties: { apiKey: { type: "string" }, retries: { type: "integer" } },
-    required: ["apiKey"],
-  },
-  (value) => {
-    const record = value as Record<string, unknown>;
-    return typeof record?.apiKey === "string"
-      ? {
-          value: {
-            apiKey: record.apiKey,
-            retries: typeof record.retries === "number" ? record.retries : 2,
-          },
-        }
-      : { issues: [{ message: "apiKey required", path: ["apiKey"] }] };
-  },
-);
+>();
 
 export const plainExtension = defineExtension({ config: extensionConfigSchema });
 export const mountedPlain: MountedExtension = plainExtension({ apiKey: "sk-plain" });
@@ -631,15 +553,7 @@ export const mountedBuiltins: readonly MountedExtension[] = [code({}), git({}), 
 
 export const filesystemAgent = defineAgent({ model: "openai/gpt-5.4" });
 
-const structuredOutputSchema = createPlainSchema<{ readonly summary: string; readonly score: number }>(
-  {
-    type: "object",
-    additionalProperties: false,
-    properties: { summary: { type: "string" }, score: { type: "number" } },
-    required: ["summary", "score"],
-  },
-  (value) => ({ value: value as { readonly summary: string; readonly score: number } }),
-);
+const structuredOutputSchema = plainSchema<{ readonly summary: string; readonly score: number }>();
 
 const embeddedAgent = createAgent({ model: "openai/gpt-5.4" }, { storage: memory() });
 export async function runStructured(client: Client, store: SessionStore) {
@@ -662,28 +576,10 @@ export async function runStructured(client: Client, store: SessionStore) {
   void b;
 }
 
-const schedulePayloadSchema = createPlainSchema<
+const schedulePayloadSchema = plainSchema<
   { readonly task: string; readonly priority?: number },
   { readonly task: string; readonly priority: number }
->(
-  {
-    type: "object",
-    additionalProperties: false,
-    properties: { task: { type: "string" }, priority: { type: "integer", default: 1 } },
-    required: ["task"],
-  },
-  (value) => {
-    const record = value as Record<string, unknown>;
-    return typeof record?.task === "string"
-      ? {
-          value: {
-            task: record.task,
-            priority: typeof record.priority === "number" ? record.priority : 1,
-          },
-        }
-      : { issues: [{ message: "task required", path: ["task"] }] };
-  },
-);
+>();
 
 export const directSchedule = defineDynamicSchedules({
   provider: inMemoryScheduleProvider(),

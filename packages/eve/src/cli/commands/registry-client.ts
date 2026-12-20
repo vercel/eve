@@ -1,12 +1,16 @@
 import { execFile } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { parse as parseJsonc } from "jsonc-parser";
-import { applyEnvUpdates, parseEnvValues } from "#setup/append-env.js";
+import { readBoundedBytes } from "#attachments/limited-read.js";
+import { findOnPath } from "#cli/dev/diagnostic-dump.js";
+import { appendEnv, parseEnvValues } from "#setup/append-env.js";
 import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
+import { formatWindowsCmdCommand } from "#setup/primitives/run-vercel.js";
+import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -90,8 +94,6 @@ const ITEM_NAME_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const PACKAGE_SPECIFIER_PATTERN =
   /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-zA-Z0-9._~^=*+:-]+)?$/u;
 const CLI_SAFE_ITEM_PATTERN = /^[^\s"'`$;&|<>%!^()\\\0\r\n]+$/u;
-const WINDOWS_CMD_META_CHARS = /[()%!^"<>&|;,= ]/gu;
-const WINDOWS_FORBIDDEN_ARG_CHARS = /[\r\n\0]/u;
 const SHADCN_CLI_PACKAGE = "shadcn@4.24.1";
 const BUILTIN_SHADCN_SOURCE = "https://ui.shadcn.com/r/styles/new-york-v4/{name}.json";
 const MAX_REGISTRY_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -100,6 +102,16 @@ const MAX_REDIRECTS = 5;
 const MAX_DEPENDENCY_DEPTH = 32;
 const MAX_DEPENDENCY_ITEMS = 128;
 const ENV_FILES = [".env.local", ".env", ".env.development.local", ".env.development"] as const;
+
+const PACKAGE_MANAGER_ADD: Record<
+  PackageManagerKind,
+  { readonly verb: string; readonly devFlag: string; readonly silentFlag: string }
+> = {
+  bun: { verb: "add", devFlag: "-d", silentFlag: "--silent" },
+  npm: { verb: "install", devFlag: "-D", silentFlag: "--silent" },
+  pnpm: { verb: "add", devFlag: "-D", silentFlag: "--reporter=silent" },
+  yarn: { verb: "add", devFlag: "-D", silentFlag: "--silent" },
+};
 
 function sanitizeUrlForError(rawUrl: string): string {
   try {
@@ -112,59 +124,6 @@ function sanitizeUrlForError(rawUrl: string): string {
 
 function sanitizeArgForError(arg: string): string {
   return /^https?:\/\//u.test(arg) ? sanitizeUrlForError(arg) : arg;
-}
-
-function escapeWindowsCmdMetaChars(value: string): string {
-  return value.replace(WINDOWS_CMD_META_CHARS, "^$&");
-}
-
-function quoteWindowsCmdArgument(arg: string): string {
-  if (WINDOWS_FORBIDDEN_ARG_CHARS.test(arg)) {
-    throw new Error("Command arguments cannot contain newline or NUL characters.");
-  }
-  const crtQuoted = `"${arg.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, "$1$1")}"`;
-  return escapeWindowsCmdMetaChars(escapeWindowsCmdMetaChars(crtQuoted));
-}
-
-function formatWindowsCmdCommand(target: string, args: readonly string[]): string {
-  if (WINDOWS_FORBIDDEN_ARG_CHARS.test(target)) {
-    throw new Error("Command cannot contain newline or NUL characters.");
-  }
-  const inner = [escapeWindowsCmdMetaChars(target), ...args.map(quoteWindowsCmdArgument)].join(" ");
-  return `"${inner}"`;
-}
-
-function isExistingFile(filePath: string): boolean {
-  try {
-    return existsSync(filePath) && statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function resolveWindowsExecutable(
-  command: string,
-  env: Readonly<Record<string, string | undefined>>,
-): string | undefined {
-  const pathEnv = env.PATH ?? env.Path ?? "";
-  const pathext = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
-    .split(";")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
-  const hasExt = extname(command).length > 0;
-  const candidateNames = hasExt
-    ? [command]
-    : pathext.map((ext) => `${command}${ext.toLowerCase()}`);
-
-  for (const rawDir of pathEnv.split(";")) {
-    const dir = rawDir.trim().replace(/^"(.*)"$/u, "$1");
-    if (dir.length === 0) continue;
-    for (const name of candidateNames) {
-      const candidate = join(dir, name);
-      if (isExistingFile(candidate)) return candidate;
-    }
-  }
-  return undefined;
 }
 
 function expandEnvTemplate(
@@ -284,13 +243,19 @@ function resolveConfiguredSource(
   return { url: url.toString(), headers };
 }
 
-function lookupRegistrySource(
+function resolveNamespaceRequest(
   namespace: string,
+  itemName: string,
   config: RegistryConfig | undefined,
-): RegistrySource | undefined {
-  return (
-    config?.registries?.[namespace] ?? (namespace === "@shadcn" ? BUILTIN_SHADCN_SOURCE : undefined)
-  );
+  env: Readonly<Record<string, string | undefined>>,
+): ResolvedRequest {
+  const source =
+    config?.registries?.[namespace] ??
+    (namespace === "@shadcn" ? BUILTIN_SHADCN_SOURCE : undefined);
+  if (source === undefined) {
+    throw new Error(`Registry "${namespace}" is not configured.`);
+  }
+  return resolveConfiguredSource(source, itemName, env);
 }
 
 function resolveItemRequest(
@@ -308,13 +273,12 @@ function resolveItemRequest(
         `Registry item "${specifier}" must include an item name after the namespace.`,
       );
     }
-    const namespace = specifier.slice(0, slashIndex);
-    const name = specifier.slice(slashIndex + 1);
-    const source = lookupRegistrySource(namespace, config);
-    if (source === undefined) {
-      throw new Error(`Registry "${namespace}" is not configured.`);
-    }
-    return resolveConfiguredSource(source, name, env);
+    return resolveNamespaceRequest(
+      specifier.slice(0, slashIndex),
+      specifier.slice(slashIndex + 1),
+      config,
+      env,
+    );
   }
   throw new Error(`Unsupported registry item specifier: ${specifier}`);
 }
@@ -328,11 +292,7 @@ function resolveCatalogRequest(
     return { url: parseHttpUrl(registry).toString(), headers: {} };
   }
   if (registry.startsWith("@")) {
-    const source = lookupRegistrySource(registry, config);
-    if (source === undefined) {
-      throw new Error(`Registry "${registry}" is not configured.`);
-    }
-    return resolveConfiguredSource(source, "registry", env);
+    return resolveNamespaceRequest(registry, "registry", config, env);
   }
   throw new Error(`Unsupported registry source: ${registry}`);
 }
@@ -355,39 +315,6 @@ function buildAddCommandArgument(itemName: string, registry: string): string {
     }
   }
   return url.toString();
-}
-
-async function readBoundedText(response: Response, label: string): Promise<string> {
-  const declaredLength = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_REGISTRY_RESPONSE_BYTES) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new Error(`Registry response exceeded size limit for ${label}.`);
-  }
-  if (response.body === null) {
-    const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > MAX_REGISTRY_RESPONSE_BYTES) {
-      throw new Error(`Registry response exceeded size limit for ${label}.`);
-    }
-    return text;
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > MAX_REGISTRY_RESPONSE_BYTES) {
-        await reader.cancel();
-        throw new Error(`Registry response exceeded size limit for ${label}.`);
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return Buffer.concat(chunks, total).toString("utf8");
 }
 
 async function fetchWithSafeRedirects(request: ResolvedRequest, label: string): Promise<Response> {
@@ -428,14 +355,21 @@ async function fetchJson(request: ResolvedRequest, label: string): Promise<unkno
   const safeLabel = sanitizeArgForError(label);
   const response = await fetchWithSafeRedirects(request, safeLabel);
   if (response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
     throw new RegistryNotFoundError(
       `Registry item not found: ${safeLabel} (${sanitizeUrlForError(request.url)}).`,
     );
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(`Failed to fetch registry resource ${safeLabel} (HTTP ${response.status}).`);
   }
-  const text = await readBoundedText(response, safeLabel);
+  const bytes = await readBoundedBytes(
+    response,
+    MAX_REGISTRY_RESPONSE_BYTES,
+    () => new Error(`Registry response exceeded size limit for ${safeLabel}.`),
+  );
+  const text = bytes.toString("utf8");
   const errors: { error: number; offset: number; length: number }[] = [];
   const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
   if (errors.length > 0 || parsed === undefined) {
@@ -578,11 +512,31 @@ export async function searchRegistries(
   };
 }
 
+function assertStringArrayField(value: unknown, field: string, label: string): void {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || !value.every((entry) => typeof entry === "string")) {
+    throw new Error(`Invalid registry item "${field}" for ${label}: expected an array of strings.`);
+  }
+}
+
 function asParsedRegistryItem(value: unknown, label: string): ParsedRegistryItem {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new Error(`Invalid registry item payload for ${label}.`);
   }
-  return value as ParsedRegistryItem;
+  const record = value as Record<string, unknown>;
+  assertStringArrayField(record.dependencies, "dependencies", label);
+  assertStringArrayField(record.devDependencies, "devDependencies", label);
+  assertStringArrayField(record.registryDependencies, "registryDependencies", label);
+  if (
+    record.files !== undefined &&
+    (!Array.isArray(record.files) ||
+      !record.files.every(
+        (entry) => typeof entry === "object" && entry !== null && !Array.isArray(entry),
+      ))
+  ) {
+    throw new Error(`Invalid registry item "files" for ${label}: expected an array of objects.`);
+  }
+  return record as ParsedRegistryItem;
 }
 
 function itemRequiresShadcnCli(item: ParsedRegistryItem): boolean {
@@ -604,18 +558,6 @@ function itemRequiresShadcnCli(item: ParsedRegistryItem): boolean {
   return false;
 }
 
-function isOutsideRoot(root: string, target: string): boolean {
-  const rel = relative(root, target);
-  return (
-    rel.length === 0 ||
-    rel === "." ||
-    isAbsolute(rel) ||
-    rel === ".." ||
-    rel.startsWith("../") ||
-    rel.startsWith("..\\")
-  );
-}
-
 async function safeLstat(target: string) {
   try {
     return await lstat(target);
@@ -631,7 +573,7 @@ async function resolveSafeTargetPath(cwd: string, rawTarget: string): Promise<st
     throw new Error(`Registry file target escapes the project root: ${rawTarget}`);
   }
   const absolute = resolve(cwd, normalizedTarget);
-  if (isOutsideRoot(cwd, absolute)) {
+  if (absolute === resolve(cwd) || !isPathInsideOrEqual(absolute, cwd)) {
     throw new Error(`Registry file target escapes the project root: ${rawTarget}`);
   }
   const cwdStats = await safeLstat(cwd);
@@ -652,7 +594,7 @@ async function resolveSafeTargetPath(cwd: string, rawTarget: string): Promise<st
             `Registry file target escapes the project root via symlink: ${rawTarget}`,
           );
         }
-        if (canonicalLink !== canonicalCwd && isOutsideRoot(canonicalCwd, canonicalLink)) {
+        if (!isPathInsideOrEqual(canonicalLink, canonicalCwd)) {
           throw new Error(
             `Registry file target escapes the project root via symlink: ${rawTarget}`,
           );
@@ -688,6 +630,7 @@ async function resolveDependencyTree(
   readonly specifiers: readonly string[];
 }> {
   const visited = new Set<string>();
+  const referencedSpecifiers = new Set<string>();
   const collected: ParsedRegistryItem[] = [];
   let requiresShadcnCli = false;
 
@@ -702,11 +645,15 @@ async function resolveDependencyTree(
       );
     }
     visited.add(specifier);
+    referencedSpecifiers.add(specifier);
     const request = resolveItemRequest(specifier, config, process.env);
     const raw = await fetchJson(request, specifier);
     const item = asParsedRegistryItem(raw, specifier);
     if (itemRequiresShadcnCli(item)) {
       requiresShadcnCli = true;
+      for (const dep of item.registryDependencies ?? []) {
+        if (dep.startsWith("@")) referencedSpecifiers.add(dep);
+      }
       collected.push(item);
       return;
     }
@@ -723,7 +670,7 @@ async function resolveDependencyTree(
   for (const specifier of rootSpecifiers) {
     await visit(specifier, 0);
   }
-  return { items: collected, requiresShadcnCli, specifiers: [...visited] };
+  return { items: collected, requiresShadcnCli, specifiers: [...referencedSpecifiers] };
 }
 
 async function readComponentsJsonRegistries(cwd: string): Promise<ReadonlySet<string>> {
@@ -745,27 +692,16 @@ function packageManagerAddArgs(
   dev: boolean,
   silent: boolean,
 ): readonly [string, readonly string[]] {
-  const validated = packages.map(assertValidPackageSpecifier);
-  const command = kind === "npm" ? "npm" : kind;
-  if (kind === "npm") {
-    return [
-      command,
-      ["install", ...(dev ? ["-D"] : []), ...(silent ? ["--silent"] : []), ...validated],
-    ];
-  }
-  if (kind === "pnpm") {
-    return [
-      command,
-      ["add", ...(dev ? ["-D"] : []), ...(silent ? ["--reporter=silent"] : []), ...validated],
-    ];
-  }
-  if (kind === "bun") {
-    return [
-      command,
-      ["add", ...(dev ? ["-d"] : []), ...(silent ? ["--silent"] : []), ...validated],
-    ];
-  }
-  return [command, ["add", ...(dev ? ["-D"] : []), ...(silent ? ["--silent"] : []), ...validated]];
+  const { verb, devFlag, silentFlag } = PACKAGE_MANAGER_ADD[kind];
+  return [
+    kind,
+    [
+      verb,
+      ...(dev ? [devFlag] : []),
+      ...(silent ? [silentFlag] : []),
+      ...packages.map(assertValidPackageSpecifier),
+    ],
+  ];
 }
 
 function shadcnCliCommand(
@@ -790,7 +726,7 @@ function shadcnCliCommand(
 async function execCommand(command: string, args: readonly string[], cwd: string): Promise<void> {
   try {
     if (process.platform === "win32") {
-      const resolved = resolveWindowsExecutable(command, process.env);
+      const resolved = await findOnPath(command, { platform: "win32" });
       if (resolved !== undefined && /\.(?:exe|com)$/iu.test(resolved)) {
         await execFileAsync(resolved, [...args], { cwd, env: process.env });
         return;
@@ -798,7 +734,7 @@ async function execCommand(command: string, args: readonly string[], cwd: string
       const comSpec = process.env.ComSpec?.trim() || "cmd.exe";
       await execFileAsync(
         comSpec,
-        ["/d", "/s", "/c", formatWindowsCmdCommand(resolved ?? command, args)],
+        ["/d", "/s", "/c", formatWindowsCmdCommand(resolved ?? command, args, "Registry CLI")],
         {
           cwd,
           env: process.env,
@@ -889,20 +825,23 @@ export async function addRegistryItems(
     }
   }
 
-  if (dependencies.size > 0) {
+  const envTargetPath =
+    Object.keys(envVars).length > 0
+      ? await resolveSafeTargetPath(
+          cwd,
+          relative(cwd, findExistingEnvFile(cwd) ?? join(cwd, ".env.local")),
+        )
+      : undefined;
+
+  for (const [pkgs, isDev] of [
+    [dependencies, false],
+    [devDependencies, true],
+  ] as const) {
+    if (pkgs.size === 0) continue;
     const [command, args] = packageManagerAddArgs(
       packageManager.kind,
-      [...dependencies],
-      false,
-      options.silent === true,
-    );
-    await execCommand(command, args, cwd);
-  }
-  if (devDependencies.size > 0) {
-    const [command, args] = packageManagerAddArgs(
-      packageManager.kind,
-      [...devDependencies],
-      true,
+      [...pkgs],
+      isDev,
       options.silent === true,
     );
     await execCommand(command, args, cwd);
@@ -912,9 +851,7 @@ export async function addRegistryItems(
     await mkdir(dirname(targetPath), { recursive: true });
     if (existsSync(targetPath)) {
       if (parsedEnv !== undefined) {
-        const existing = await readFile(targetPath, "utf8");
-        const merged = applyEnvUpdates(existing, parsedEnv);
-        await writeFile(targetPath, merged.content, "utf8");
+        await appendEnv(targetPath, parsedEnv);
         continue;
       }
       if (options.overwrite !== true) continue;
@@ -922,9 +859,7 @@ export async function addRegistryItems(
     await writeFile(targetPath, content, "utf8");
   }
 
-  if (Object.keys(envVars).length > 0) {
-    const envTarget = findExistingEnvFile(cwd) ?? join(cwd, ".env.local");
-    const existing = existsSync(envTarget) ? await readFile(envTarget, "utf8") : "";
-    await writeFile(envTarget, applyEnvUpdates(existing, envVars).content, "utf8");
+  if (envTargetPath !== undefined) {
+    await appendEnv(envTargetPath, envVars);
   }
 }

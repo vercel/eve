@@ -1083,10 +1083,9 @@ test("a partial entry for a configured board takes its other fields from the top
 });
 
 test("every listed board needs an id when multiTenant.accept adds the tenant route", () => {
-  const parses = (input: unknown) => {
-    const result = extension.schema["~standard"].validate(input);
-    return !(result instanceof Promise) && result.issues === undefined;
-  };
+  const parses = (input: unknown) =>
+    (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
+      .success;
   const accept = { accept: () => true };
   assert.equal(
     parses({ boards: { a: { name: "alpha", profile: "p" } }, multiTenant: accept }),
@@ -1180,10 +1179,9 @@ test("a held task can't be completed once the session's grants no longer let it 
 });
 
 test("multiTenant combines with configured boards, but not with a pinned url when it adds the tenant route", () => {
-  const parses = (input: unknown) => {
-    const result = extension.schema["~standard"].validate(input);
-    return !(result instanceof Promise) && result.issues === undefined;
-  };
+  const parses = (input: unknown) =>
+    (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
+      .success;
   assert.equal(parses({ multiTenant: { accept: () => true }, profile: "svc" }), true);
   assert.equal(
     parses({

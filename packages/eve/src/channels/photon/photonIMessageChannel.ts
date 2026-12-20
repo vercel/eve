@@ -240,8 +240,6 @@ async function sendPhotonEmojiTapback(
 
 /**
  * Default Photon auth projection for inbound Chat SDK message authors.
- *
- * @deprecated Use `@eve/channel-photon` instead. `eve/channels/photon` will be removed in eve 2.0.
  */
 export function defaultPhotonAuth(message: Pick<Message, "author">): SessionAuthContext {
   const attributes: Record<string, string> = {};

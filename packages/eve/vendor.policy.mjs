@@ -4,7 +4,6 @@ export default {
     "@linqapp/sdk",
     "@nuxt/kit",
     "@nuxt/schema",
-    "@sveltejs/kit",
     "@workflow/world-postgres",
     "ai",
     "braintrust",

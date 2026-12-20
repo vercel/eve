@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { dirname, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,8 +9,6 @@ import {
   isBareSpecifier,
   loadRolldownParseAst,
   parsePackageName,
-  staticStringLiteralValue,
-  walkAst,
 } from "./rolldown.mjs";
 import { runPass2VendorBuild, specifierToFacadeId } from "./build-vendor.mjs";
 import vendorPolicy from "../vendor.policy.mjs";
@@ -283,15 +281,6 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
             }
           }
         }
-
-        walkAst(ast.body ?? [], (node) => {
-          if (node.type !== "ImportExpression") return;
-          const rawSource = staticStringLiteralValue(node.source);
-          const spec = resolveVendorSpecifier(rawSource);
-          if (spec !== undefined) {
-            getOrCreateUsage(collectedFacades, spec).wildcard = true;
-          }
-        });
       }
     },
   };
@@ -345,6 +334,7 @@ const input = Object.fromEntries(
 const { parseAst } = await loadRolldownParseAst();
 const collectedFacades = new Map();
 const facadeIdToSpecifier = new Map();
+const emittedPass1Files = new Set();
 
 await buildWithRolldown({
   input,
@@ -356,6 +346,14 @@ await buildWithRolldown({
     createStripUnusedRolldownRuntimeImportPlugin(),
     createDynamicToolTransformPlugin(),
     createWorkflowMetadataTransformPlugin(),
+    {
+      name: "eve:track-pass1-outputs",
+      generateBundle(_outputOptions, bundle) {
+        for (const output of Object.values(bundle)) {
+          emittedPass1Files.add(output.fileName.replaceAll("\\", "/"));
+        }
+      },
+    },
   ],
   resolve: {
     conditionNames: ["eve-source"],
@@ -383,6 +381,15 @@ await buildWithRolldown({
   },
   onLog: onVendoredDependencyLog,
 });
+
+for (const entry of await readdir(DIST_SRC_ABS_DIR, { recursive: true, withFileTypes: true })) {
+  if (!entry.isFile() || !entry.name.endsWith(".js")) continue;
+  const fullPath = join(entry.parentPath, entry.name);
+  const relPath = relative(DIST_SRC_ABS_DIR, fullPath).replaceAll("\\", "/");
+  if (!emittedPass1Files.has(relPath)) {
+    await rm(fullPath, { force: true });
+  }
+}
 
 await runPass2VendorBuild({
   collectedFacades,

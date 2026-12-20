@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { answerSchema } from "#protocol/answer-schema.js";
 import { isAnswer, parseAnswer, parseAnswers } from "#shared/input.js";
 
-describe("answerSchema", () => {
+describe("answer input parsing", () => {
   it("accepts an answer by option or text, naming its interaction", () => {
     expect(isAnswer({ interactionId: "i-1", optionId: "approve" })).toBe(true);
     expect(isAnswer({ interactionId: "i-1", text: "yes" })).toBe(true);
-    expect(answerSchema.parse({ interactionId: "i-1" })).toEqual({ interactionId: "i-1" });
+    expect(parseAnswer({ interactionId: "i-1" })).toEqual({ interactionId: "i-1" });
     expect(parseAnswer({ interactionId: "i-1", optionId: "approve" })).toEqual({
       interactionId: "i-1",
       optionId: "approve",

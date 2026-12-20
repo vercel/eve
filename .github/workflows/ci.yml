@@ -152,7 +152,7 @@ jobs:
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/computer-use/extension
-          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve/scripts/sync-extensions.mjs', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Compute shard cache key
         id: shard-key
@@ -291,7 +291,7 @@ jobs:
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/computer-use/extension
-          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve/scripts/sync-extensions.mjs', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Sync built-in extensions
         if: steps.extensions-cache.outputs.cache-hit != 'true'

@@ -41,7 +41,6 @@ const TrustedSourcesSchema = z.object({
     .optional(),
 });
 
-export type UpdateProjectEnvironmentSet = z.output<typeof EnvironmentSetSchema>;
 export type UpdateProjectCustomAllow = z.output<typeof CustomAllowSchema>;
 export type UpdateProjectTrustedSources = z.output<typeof TrustedSourcesSchema>;
 

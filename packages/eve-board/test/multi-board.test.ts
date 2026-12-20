@@ -410,10 +410,9 @@ test("per-board registration paths, async authorize, instructions, and schema va
   assert.match(rendered, /`a`: alpha/u);
   assert.match(rendered, /`b`: beta \(team `acme-sec`\)/u);
 
-  const parses = (input: unknown) => {
-    const result = extension.schema["~standard"].validate(input);
-    return !(result instanceof Promise) && result.issues === undefined;
-  };
+  const parses = (input: unknown) =>
+    (extension.schema as { safeParse(input: unknown): { success: boolean } }).safeParse(input)
+      .success;
   const resolvedWatchChannels = resolveBoards({
     authorizeClaim: () => true,
     boards: {

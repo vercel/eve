@@ -26,7 +26,7 @@ const owner = conforming<CallOwner>()(
   z.union([z.object({ runId: id }), z.object({ callId: id }), z.object({ turnId: id })]),
 );
 
-export const clearedBySchema = conforming<ClearedBy>()(
+const clearedBySchema = conforming<ClearedBy>()(
   z.union([z.object({ policy: z.string() }), z.object({ interactionId: id })]),
 );
 

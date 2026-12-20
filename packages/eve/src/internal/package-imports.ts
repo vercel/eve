@@ -12,6 +12,47 @@ const DIST_IMPORT_OVERRIDES = new Map<string, string>([
   ],
 ]);
 
+export interface OpentelemetryApiManifest {
+  readonly exports?: {
+    readonly "."?: {
+      readonly default?: unknown;
+      readonly import?: unknown;
+      readonly module?: unknown;
+    };
+  };
+  readonly main?: unknown;
+  readonly module?: unknown;
+  readonly name?: unknown;
+  readonly version?: unknown;
+}
+
+export function selectOpentelemetryApiEntryCandidates(
+  manifest: OpentelemetryApiManifest,
+  prefer: "import" | "module",
+): readonly string[] {
+  if (manifest.name !== OTEL_API_SPECIFIER || typeof manifest.version !== "string") {
+    return [];
+  }
+  const match = /^1\.(\d+)\.\d+(?:[-+].*)?$/u.exec(manifest.version);
+  if (match === null || Number(match[1]) < 3) return [];
+  const raw =
+    prefer === "import"
+      ? [
+          manifest.exports?.["."]?.import,
+          manifest.exports?.["."]?.default,
+          manifest.main,
+          "index.js",
+        ]
+      : [
+          manifest.exports?.["."]?.module,
+          manifest.module,
+          manifest.exports?.["."]?.default,
+          manifest.main,
+          "index.js",
+        ];
+  return raw.filter((candidate): candidate is string => typeof candidate === "string");
+}
+
 export function resolveInstalledOpentelemetryApiEntry(
   startDirectory: string,
   prefer: "import" | "module",
@@ -21,42 +62,8 @@ export function resolveInstalledOpentelemetryApiEntry(
     const manifestPath = join(pkgRoot, "package.json");
     if (existsSync(manifestPath)) {
       try {
-        const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-          readonly exports?: {
-            readonly "."?: {
-              readonly default?: unknown;
-              readonly import?: unknown;
-              readonly module?: unknown;
-            };
-          };
-          readonly main?: unknown;
-          readonly module?: unknown;
-          readonly name?: unknown;
-          readonly version?: unknown;
-        };
-        if (manifest.name !== OTEL_API_SPECIFIER || typeof manifest.version !== "string") {
-          return undefined;
-        }
-        const match = /^1\.(\d+)\.\d+(?:[-+].*)?$/u.exec(manifest.version);
-        if (match === null || Number(match[1]) < 3) return undefined;
-        const candidates =
-          prefer === "import"
-            ? [
-                manifest.exports?.["."]?.import,
-                manifest.exports?.["."]?.default,
-                manifest.module,
-                manifest.main,
-                "index.js",
-              ]
-            : [
-                manifest.exports?.["."]?.module,
-                manifest.module,
-                manifest.exports?.["."]?.default,
-                manifest.main,
-                "index.js",
-              ];
-        for (const candidate of candidates) {
-          if (typeof candidate !== "string") continue;
+        const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as OpentelemetryApiManifest;
+        for (const candidate of selectOpentelemetryApiEntryCandidates(manifest, prefer)) {
           const entry = join(pkgRoot, candidate);
           if (existsSync(entry)) return entry;
         }

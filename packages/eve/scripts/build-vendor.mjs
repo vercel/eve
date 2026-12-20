@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   buildWithRolldown,
+  collectModuleSpecifiers,
   isBareSpecifier,
   loadRolldownParseAst,
   parsePackageName,
@@ -78,32 +79,8 @@ function readManifestLicense(manifest) {
   return undefined;
 }
 
-function tokenizeSpdx(expression) {
-  const tokens = [];
-  let index = 0;
-  while (index < expression.length) {
-    const char = expression[index];
-    if (/\s/u.test(char)) {
-      index += 1;
-      continue;
-    }
-    if (char === "(" || char === ")") {
-      tokens.push(char);
-      index += 1;
-      continue;
-    }
-    let end = index;
-    while (end < expression.length && !/[\s()]/u.test(expression[end])) {
-      end += 1;
-    }
-    tokens.push(expression.slice(index, end));
-    index = end;
-  }
-  return tokens;
-}
-
 function isSpdxExpressionAllowed(expression, allowedLicenses) {
-  const tokens = tokenizeSpdx(expression);
+  const tokens = expression.match(/\(|\)|[^\s()]+/gu) ?? [];
   if (tokens.length === 0) return false;
   let pos = 0;
 
@@ -177,9 +154,8 @@ function resolvePackageEntryFile(specifier, packageRoot) {
   return undefined;
 }
 
-function moduleHasDefaultExport(filePath, parseAst, visited = new Set()) {
-  if (filePath === undefined || !existsSync(filePath) || visited.has(filePath)) return false;
-  visited.add(filePath);
+function moduleHasDefaultExport(filePath, parseAst) {
+  if (filePath === undefined || !existsSync(filePath)) return false;
   if (filePath.endsWith(".cjs")) return true;
   let source;
   try {
@@ -445,18 +421,11 @@ async function assertSynchronousRequireSafe(vendorDir, entryIds, parseAst) {
           `Vendor chunk "${relative(vendorDir, file)}" reachable from require()-loaded "${entryId}.js" contains top-level await, which fails under synchronous require() with ERR_REQUIRE_ASYNC_MODULE.`,
         );
       }
-      for (const stmt of ast.body ?? []) {
-        if (
-          (stmt.type === "ImportDeclaration" ||
-            stmt.type === "ExportAllDeclaration" ||
-            stmt.type === "ExportNamedDeclaration") &&
-          typeof stmt.source?.value === "string" &&
-          stmt.source.value.startsWith(".")
-        ) {
-          const target = resolve(dirname(file), stmt.source.value);
-          if (existsSync(target) && !visited.has(target)) {
-            queue.push(target);
-          }
+      for (const specifier of collectModuleSpecifiers(ast, { includeDynamic: false })) {
+        if (!specifier.startsWith(".")) continue;
+        const target = resolve(dirname(file), specifier);
+        if (existsSync(target) && !visited.has(target)) {
+          queue.push(target);
         }
       }
     }
@@ -613,19 +582,29 @@ async function runStagedVendorBuild({
   const emittedNeutralChunks = [];
   const emittedNodeChunks = [];
 
-  if (Object.keys(neutralInputs).length > 0) {
+  const runVendorRolldownPass = async ({
+    assertNoBuiltins = false,
+    chunkFileNames,
+    conditionNames,
+    emittedChunks,
+    input,
+    passName,
+    platform,
+    plugins,
+  }) => {
+    if (Object.keys(input).length === 0) return;
     await buildWithRolldown({
-      input: neutralInputs,
-      platform: "neutral",
+      input,
+      platform,
       plugins: [
-        createFacadeVirtualPlugin(neutralFacades),
-        createExternalContractPlugin(externalPackages, packageRoot, parseAst),
+        ...plugins,
         {
-          name: "eve:vendor-neutral-audit",
+          name: `eve:vendor-${passName}-audit`,
           generateBundle(_outputOptions, bundle) {
             for (const output of Object.values(bundle)) {
               if (output.type !== "chunk") continue;
-              emittedNeutralChunks.push({ code: output.code, fileName: output.fileName });
+              emittedChunks.push({ code: output.code, fileName: output.fileName });
+              if (!assertNoBuiltins) continue;
               for (const imported of [...output.imports, ...output.dynamicImports]) {
                 if (imported.startsWith("node:") || isBuiltin(imported)) {
                   throw new Error(
@@ -634,18 +613,19 @@ async function runStagedVendorBuild({
                 }
               }
             }
-            for (const file of collectBundlePackages(bundle, "neutral", packagesByName)) {
+            for (const file of collectBundlePackages(bundle, passName, packagesByName)) {
               expectedFiles.add(file);
             }
           },
         },
       ],
       resolve: {
+        ...(conditionNames !== undefined ? { conditionNames } : {}),
         mainFields: ["module", "main"],
       },
       treeshake: true,
       output: {
-        chunkFileNames: "_chunks/vm-[name]-[hash].js",
+        chunkFileNames,
         codeSplitting: true,
         comments: { legal: true },
         dir: outputDir,
@@ -656,49 +636,35 @@ async function runStagedVendorBuild({
       },
       onLog: onVendoredDependencyLog,
     });
-  }
+  };
 
-  if (Object.keys(nodeInputs).length > 0) {
-    await buildWithRolldown({
-      input: nodeInputs,
-      platform: "node",
-      plugins: [
-        createFacadeVirtualPlugin(nodeFacades),
-        createNeutralCrossReferencePlugin(neutralSpecifiers, extraEntries),
-        createPolicyReplacePlugin(policy, packageRoot),
-        createExternalContractPlugin(externalPackages, packageRoot, parseAst),
-        {
-          name: "eve:vendor-node-audit",
-          generateBundle(_outputOptions, bundle) {
-            for (const output of Object.values(bundle)) {
-              if (output.type === "chunk") {
-                emittedNodeChunks.push({ code: output.code, fileName: output.fileName });
-              }
-            }
-            for (const file of collectBundlePackages(bundle, "node", packagesByName)) {
-              expectedFiles.add(file);
-            }
-          },
-        },
-      ],
-      resolve: {
-        conditionNames: ["eve-source"],
-        mainFields: ["module", "main"],
-      },
-      treeshake: true,
-      output: {
-        chunkFileNames: "_chunks/[name]-[hash].js",
-        codeSplitting: true,
-        comments: { legal: true },
-        dir: outputDir,
-        entryFileNames: "[name].js",
-        format: "esm",
-        minify: true,
-        sourcemap: false,
-      },
-      onLog: onVendoredDependencyLog,
-    });
-  }
+  await runVendorRolldownPass({
+    assertNoBuiltins: true,
+    chunkFileNames: "_chunks/vm-[name]-[hash].js",
+    emittedChunks: emittedNeutralChunks,
+    input: neutralInputs,
+    passName: "neutral",
+    platform: "neutral",
+    plugins: [
+      createFacadeVirtualPlugin(neutralFacades),
+      createExternalContractPlugin(externalPackages, packageRoot, parseAst),
+    ],
+  });
+
+  await runVendorRolldownPass({
+    chunkFileNames: "_chunks/[name]-[hash].js",
+    conditionNames: ["eve-source"],
+    emittedChunks: emittedNodeChunks,
+    input: nodeInputs,
+    passName: "node",
+    platform: "node",
+    plugins: [
+      createFacadeVirtualPlugin(nodeFacades),
+      createNeutralCrossReferencePlugin(neutralSpecifiers, extraEntries),
+      createPolicyReplacePlugin(policy, packageRoot),
+      createExternalContractPlugin(externalPackages, packageRoot, parseAst),
+    ],
+  });
 
   for (const assetSpec of policy.assets ?? []) {
     let pkgInfo;

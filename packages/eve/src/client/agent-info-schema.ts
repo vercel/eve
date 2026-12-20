@@ -36,37 +36,23 @@ function asRecord(
   return value as Record<string, unknown>;
 }
 
-const str: Parser<string> = (value, ctx, path) => {
-  if (typeof value !== "string") {
-    addIssue(ctx, path, "Expected string");
-    return FAIL;
-  }
-  return value;
-};
+function expectType<T>(guard: (value: unknown) => value is T, label: string): Parser<T> {
+  return (value, ctx, path) => {
+    if (!guard(value)) {
+      addIssue(ctx, path, `Expected ${label}`);
+      return FAIL;
+    }
+    return value;
+  };
+}
 
-const mountId: Parser<string> = (value, ctx, path) => {
-  if (!isMountId(value)) {
-    addIssue(ctx, path, "Expected mountId");
-    return FAIL;
-  }
-  return value;
-};
-
-const bool: Parser<boolean> = (value, ctx, path) => {
-  if (typeof value !== "boolean") {
-    addIssue(ctx, path, "Expected boolean");
-    return FAIL;
-  }
-  return value;
-};
-
-const num: Parser<number> = (value, ctx, path) => {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    addIssue(ctx, path, "Expected number");
-    return FAIL;
-  }
-  return value;
-};
+const str = expectType((value): value is string => typeof value === "string", "string");
+const mountId = expectType((value): value is string => isMountId(value), "mountId");
+const bool = expectType((value): value is boolean => typeof value === "boolean", "boolean");
+const num = expectType(
+  (value): value is number => typeof value === "number" && Number.isFinite(value),
+  "number",
+);
 
 const any: Parser<unknown> = (value) => value;
 
@@ -77,13 +63,7 @@ const neverOpt: Parser<undefined> = (value, ctx, path) => {
 };
 
 function lit<const V extends string | number | boolean>(expected: V): Parser<V> {
-  return (value, ctx, path) => {
-    if (value !== expected) {
-      addIssue(ctx, path, `Expected ${JSON.stringify(expected)}`);
-      return FAIL;
-    }
-    return expected;
-  };
+  return expectType((value): value is V => value === expected, JSON.stringify(expected));
 }
 
 function opt<T>(parser: Parser<T>): Parser<T | undefined> {
@@ -520,6 +500,12 @@ function validateAgentInfoInvariants(value: AgentInfoResult, ctx: ValidationCont
   assertTotal(value.subagents.total, value.subagents.local, ["subagents", "total"]);
   assertTotal(value.remoteAgents.total, value.remoteAgents.entries, ["remoteAgents", "total"]);
 
+  const indexed = (
+    entries: readonly AgentInfoSource[],
+    ...prefix: readonly PathSegment[]
+  ): ReadonlyArray<readonly [AgentInfoSource, readonly PathSegment[]]> =>
+    entries.map((entry, index) => [entry, [...prefix, index]] as const);
+
   const boundSources: ReadonlyArray<readonly [AgentInfoSource, readonly PathSegment[]]> = [
     [value.agent.config, ["agent", "config"]],
     ...(value.agent.model.source === undefined
@@ -528,32 +514,26 @@ function validateAgentInfoInvariants(value: AgentInfoResult, ctx: ValidationCont
     ...(value.agent.model.routing.kind === "dynamic"
       ? ([[value.agent.model.routing.resolver, ["agent", "model", "routing", "resolver"]]] as const)
       : []),
-    ...value.channels.routes.map((entry, index) => [entry, ["channels", "routes", index]] as const),
-    ...value.connections.map((entry, index) => [entry, ["connections", index]] as const),
-    ...value.hooks.map((entry, index) => [entry, ["hooks", index]] as const),
-    ...value.instructions.dynamic.map(
-      (entry, index) => [entry, ["instructions", "dynamic", index]] as const,
-    ),
-    ...value.instructions.static.map(
-      (entry, index) => [entry, ["instructions", "static", index]] as const,
-    ),
-    ...value.memories.map((entry, index) => [entry, ["memories", index]] as const),
+    ...indexed(value.channels.routes, "channels", "routes"),
+    ...indexed(value.connections, "connections"),
+    ...indexed(value.hooks, "hooks"),
+    ...indexed(value.instructions.dynamic, "instructions", "dynamic"),
+    ...indexed(value.instructions.static, "instructions", "static"),
+    ...indexed(value.memories, "memories"),
     ...(value.instrumentation === undefined
       ? []
       : ([[value.instrumentation, ["instrumentation"]]] as const)),
-    ...value.remoteAgents.entries.map(
-      (entry, index) => [entry, ["remoteAgents", "entries", index]] as const,
-    ),
-    ...value.schedules.map((entry, index) => [entry, ["schedules", index]] as const),
-    ...value.skills.dynamic.map((entry, index) => [entry, ["skills", "dynamic", index]] as const),
-    ...value.skills.static.map((entry, index) => [entry, ["skills", "static", index]] as const),
+    ...indexed(value.remoteAgents.entries, "remoteAgents", "entries"),
+    ...indexed(value.schedules, "schedules"),
+    ...indexed(value.skills.dynamic, "skills", "dynamic"),
+    ...indexed(value.skills.static, "skills", "static"),
     ...value.subagents.local.flatMap((entry, index) =>
       entry.configResolver === undefined
         ? []
         : ([[entry.configResolver, ["subagents", "local", index, "configResolver"]]] as const),
     ),
-    ...value.tools.dynamic.map((entry, index) => [entry, ["tools", "dynamic", index]] as const),
-    ...value.tools.static.map((entry, index) => [entry, ["tools", "static", index]] as const),
+    ...indexed(value.tools.dynamic, "tools", "dynamic"),
+    ...indexed(value.tools.static, "tools", "static"),
     [value.sandbox, ["sandbox"]],
   ];
   for (const [entry, path] of boundSources) {

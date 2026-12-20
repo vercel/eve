@@ -25,21 +25,13 @@ export interface MountedExtension {
  * validates and binds the values; the extension's own tools, hooks, and
  * connections read the bound config through {@link ExtensionHandle.config}.
  */
-export interface ExtensionHandle<TConfigInput = unknown, TConfigOutput = TConfigInput> {
+export interface ExtensionHandle<S extends StandardSchemaV1 = StandardSchemaV1> {
   /** Consumer mount factory: validates `values` against the schema and binds them. */
-  (
-    values: [TConfigInput] extends [StandardSchemaV1]
-      ? StandardSchemaV1.InferInput<TConfigInput>
-      : TConfigInput,
-  ): MountedExtension;
+  (values: StandardSchemaV1.InferInput<S>): MountedExtension;
   /** The bound configuration, typed from the schema (defaults applied). */
-  readonly config: [TConfigInput] extends [StandardSchemaV1]
-    ? StandardSchemaV1.InferOutput<TConfigInput>
-    : TConfigOutput;
+  readonly config: StandardSchemaV1.InferOutput<S>;
   /** The declared config schema; read by `eve extension build`. */
-  readonly schema: [TConfigInput] extends [StandardSchemaV1]
-    ? TConfigInput
-    : StandardSchemaV1<TConfigInput, TConfigOutput>;
+  readonly schema: S;
 }
 
 /**
@@ -104,7 +96,7 @@ function validateConfig(
  */
 export function defineExtension<const S extends StandardSchemaV1>(options: {
   readonly config: S;
-}): ExtensionHandle<StandardSchemaV1.InferInput<S>, StandardSchemaV1.InferOutput<S>>;
+}): ExtensionHandle<S>;
 export function defineExtension(options?: { readonly config?: undefined }): NoConfigExtensionHandle;
 export function defineExtension(options?: {
   readonly config?: StandardSchemaV1;

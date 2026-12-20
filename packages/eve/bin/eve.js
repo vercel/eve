@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
-import { access, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -83,6 +93,8 @@ function createBootstrapOptions(overrides = {}) {
       resolve(packageRoot, "scripts", "copy-docs.mjs"),
       resolve(packageRoot, "scripts", "stamp-version-tokens.mjs"),
     ],
+    vendorManifestPath:
+      overrides.vendorManifestPath ?? resolve(packageRoot, "dist", "vendor", "sbom.cdx.json"),
   };
 }
 
@@ -242,27 +254,40 @@ function isProcessAlive(pid) {
   }
 }
 
+async function evictStaleCliBuildLock(lockDir) {
+  const staleDir = `${lockDir}.stale-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    await rename(lockDir, staleDir);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "EEXIST" || error?.code === "ENOTEMPTY") {
+      return;
+    }
+    throw error;
+  }
+  await rm(staleDir, { recursive: true, force: true });
+}
+
 async function withCliBuildLock(packageRoot, task) {
   const lockDir = resolve(packageRoot, ".cli-build-lock");
   const ownerPath = resolve(lockDir, "owner.json");
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   const deadline = Date.now() + 120_000;
   for (;;) {
     try {
       await mkdir(lockDir);
-      await writeFile(ownerPath, `${JSON.stringify({ pid: process.pid })}\n`);
       break;
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
       try {
         const owner = JSON.parse(await readFile(ownerPath, "utf8"));
         if (!isProcessAlive(owner?.pid)) {
-          await rm(lockDir, { recursive: true, force: true });
+          await evictStaleCliBuildLock(lockDir);
           continue;
         }
       } catch {
         const lockMtime = await getPathMtimeMs(lockDir);
         if (lockMtime !== undefined && Date.now() - lockMtime > 10_000) {
-          await rm(lockDir, { recursive: true, force: true });
+          await evictStaleCliBuildLock(lockDir);
           continue;
         }
       }
@@ -273,9 +298,17 @@ async function withCliBuildLock(packageRoot, task) {
     }
   }
   try {
+    await writeFile(ownerPath, `${JSON.stringify({ pid: process.pid, token })}\n`);
     return await task();
   } finally {
-    await rm(lockDir, { recursive: true, force: true });
+    try {
+      const owner = JSON.parse(await readFile(ownerPath, "utf8"));
+      if (owner?.token === token) {
+        await rm(lockDir, { recursive: true, force: true });
+      }
+    } catch {
+      await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
 
@@ -296,11 +329,19 @@ export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
   const isCliFresh = async () => {
     if (!(await exists(options.cliEntrypointPath))) return false;
     if (!packageCanBuildCli) return true;
-    const [latestBuildInputMtimeMs, cliEntrypointMtimeMs] = await Promise.all([
-      getBuildInputMtimeMs({ packageRoot: options.packageRoot }),
-      getEntrypointMtimeMs(options.cliEntrypointPath),
-    ]);
-    return cliEntrypointMtimeMs !== undefined && cliEntrypointMtimeMs >= latestBuildInputMtimeMs;
+    if (!(await exists(options.vendorManifestPath))) return false;
+    const [latestBuildInputMtimeMs, cliEntrypointMtimeMs, vendorManifestMtimeMs] =
+      await Promise.all([
+        getBuildInputMtimeMs({ packageRoot: options.packageRoot }),
+        getEntrypointMtimeMs(options.cliEntrypointPath),
+        getEntrypointMtimeMs(options.vendorManifestPath),
+      ]);
+    return (
+      cliEntrypointMtimeMs !== undefined &&
+      vendorManifestMtimeMs !== undefined &&
+      cliEntrypointMtimeMs >= latestBuildInputMtimeMs &&
+      vendorManifestMtimeMs >= latestBuildInputMtimeMs
+    );
   };
 
   if (await isCliFresh()) {
@@ -320,10 +361,13 @@ export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
     await executeCommand(process.execPath, [options.buildRuntimeScriptPath], {
       cwd: options.packageRoot,
     });
-    if (await exists(options.cliEntrypointPath)) {
-      return options.cliEntrypointPath;
+    if (!(await exists(options.cliEntrypointPath))) {
+      throw new Error(`Building eve did not produce ${options.cliEntrypointPath}.`);
     }
-    throw new Error(`Building eve did not produce ${options.cliEntrypointPath}.`);
+    if (!(await exists(options.vendorManifestPath))) {
+      throw new Error(`Building eve did not produce ${options.vendorManifestPath}.`);
+    }
+    return options.cliEntrypointPath;
   };
 
   return dependencies.runCommand === undefined

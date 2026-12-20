@@ -122,14 +122,13 @@ describe("defineExtension", () => {
     expect(retries).toBe(3);
   });
 
-  it("stays backwards compatible with ExtensionHandle parameterized directly by a Zod schema", () => {
+  it("preserves ExtensionHandle<typeof schema> assignability and schema-specific members", () => {
     const schema = z.object({ apiKey: z.string(), retries: z.number().default(2) });
-    const mountLegacy = (handle: ExtensionHandle<typeof schema>) => {
-      handle({ apiKey: "legacy-key" });
-      const apiKey: string = handle.config.apiKey;
-      const retries: number = handle.config.retries;
-      return { apiKey, retries };
-    };
-    expect(typeof mountLegacy).toBe("function");
+    const ext: ExtensionHandle<typeof schema> = defineExtension({ config: schema });
+    ext({ apiKey: "legacy-key" });
+    const apiKey: string = ext.config.apiKey;
+    const retries: number = ext.config.retries;
+    expect(ext.schema.shape.apiKey).toBeDefined();
+    expect({ apiKey, retries }).toEqual({ apiKey: "legacy-key", retries: 2 });
   });
 });

@@ -49,7 +49,7 @@ import {
   augmentInsufficientScopeChallenge,
   mergeMcpBearerChallenge,
 } from "#channels/mcp/auth-challenge.js";
-import { answerSchema } from "#protocol/answer-schema.js";
+import type { Answer } from "#shared/input.js";
 import { routeAuth, type AuthFn, type OAuthResourceOptions } from "#channels/auth.js";
 import {
   readAgentInfoRouteResponse,
@@ -545,11 +545,11 @@ function utf8Bounded(maxBytes: number) {
   });
 }
 
-const MCP_INPUT_RESPONSE_SCHEMA = answerSchema.safeExtend({
+const MCP_INPUT_RESPONSE_SCHEMA = z.strictObject({
   optionId: z.string().max(MAX_ID_CHARS).optional(),
   interactionId: z.string().min(1).max(MAX_ID_CHARS),
   text: utf8Bounded(MAX_RESPONSE_TEXT_BYTES).optional(),
-});
+}) satisfies z.ZodType<Answer>;
 
 const AGENT_INVOCATION_BASE_SCHEMA = z.strictObject({
   sessionEnded: z.boolean(),

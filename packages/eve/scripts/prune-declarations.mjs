@@ -5,12 +5,7 @@ import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 
-import {
-  collectModuleSpecifiers,
-  loadRolldownParseAst,
-  parsePackageName,
-  ZERO_ZOD_BROWSER_ENTRY_STEMS,
-} from "./rolldown.mjs";
+import { collectModuleSpecifiers, loadRolldownParseAst, parsePackageName } from "./rolldown.mjs";
 
 const RESOLUTIONS = [
   ["--module", "nodenext", "--moduleResolution", "nodenext"],
@@ -129,7 +124,6 @@ const allowedDeclarationPackages = new Set([
   manifest.name,
 ]);
 allowedDeclarationPackages.delete("zod");
-const BACKCOMPAT_BUNDLE_V1_PREFIX = "dist/src/backcompat/bundle-v1/";
 
 function extractDeclarationSpecifiers(source, filePath) {
   const ast = parseAst(source, { astType: "ts", lang: "dts", sourceType: "module" }, filePath);
@@ -153,52 +147,10 @@ for (const file of surviving) {
       continue;
     }
     const pkg = parsePackageName(specifier);
-    if (pkg === "zod") {
-      if (!rel.startsWith(BACKCOMPAT_BUNDLE_V1_PREFIX)) {
-        declarationLeaks.push(
-          `${rel} leaks banned public declaration dependency "${specifier}" (package "zod").`,
-        );
-      }
-      continue;
-    }
     if (!allowedDeclarationPackages.has(pkg)) {
       declarationLeaks.push(
-        `${rel} leaks vendored or undeclared package "${specifier}" (package "${pkg}").`,
+        `${rel} leaks banned or undeclared declaration package "${specifier}" (package "${pkg}").`,
       );
-    }
-  }
-}
-
-const distSrc = join(dist, "src");
-const BROWSER_DTS_ENTRIES = ZERO_ZOD_BROWSER_ENTRY_STEMS.map((stem) => `${stem}.d.ts`);
-
-for (const entryRel of BROWSER_DTS_ENTRIES) {
-  const entryPath = join(distSrc, entryRel);
-  if (!existsSync(entryPath)) continue;
-  const visited = new Set();
-  const queue = [entryPath];
-  while (queue.length > 0) {
-    const file = queue.pop();
-    if (visited.has(file) || !existsSync(file)) continue;
-    visited.add(file);
-    const source = await readFile(file, "utf8");
-    const rel = relative(packageRoot, file).replaceAll("\\", "/");
-    for (const specifier of extractDeclarationSpecifiers(source, rel)) {
-      if (specifier === "zod" || specifier.startsWith("zod/")) {
-        declarationLeaks.push(
-          `Browser declaration entrypoint "${entryRel}" reaches "${specifier}" via ${rel}.`,
-        );
-        continue;
-      }
-      let target;
-      if (specifier.startsWith("#")) {
-        target = join(distSrc, specifier.slice(1).replace(/\.js$/u, ".d.ts"));
-      } else if (specifier.startsWith(".")) {
-        target = resolve(dirname(file), specifier.replace(/\.js$/u, ".d.ts"));
-      }
-      if (target !== undefined && !visited.has(target)) {
-        queue.push(target);
-      }
     }
   }
 }
