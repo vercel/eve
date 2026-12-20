@@ -1,4 +1,4 @@
-import { coreHost } from "#context/core-host.js";
+import { CoreHostKey, type ExecutionHostPort } from "#context/core-host.js";
 import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
@@ -306,6 +306,7 @@ export async function runClearedToolCall(
 ): Promise<CallOutcome> {
   const { callId, toolName, input: args } = call;
   const { definition } = input;
+  const inspectTaskPromotion = input.ctx.get(CoreHostKey)?.host.inspectTaskPromotion;
   const settled: CallResult[] = [];
   const toolResults: TypedToolResult<ToolSet>[] = [];
   let started = false;
@@ -352,9 +353,9 @@ export async function runClearedToolCall(
             invoked = true;
             const executed = invokeTool(definition, args, executeOptions, clearance);
             if (isAsyncIterable(executed)) {
-              for await (const partial of untilAborted(executed, abandon)) {
+              for await (const partial of untilAborted(executed, abandon, inspectTaskPromotion)) {
                 output = partial;
-                const visible = withoutSignInSecrets(partial);
+                const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
                 await input.publish(
                   callProgress(
                     callId,
@@ -364,8 +365,9 @@ export async function runClearedToolCall(
                 );
               }
             } else {
-              input.trackExecution?.(executed);
-              output = await raceAbort(executed, abandon);
+              const execution = Promise.resolve(executed);
+              input.trackExecution?.(execution);
+              output = await raceAbort(execution, abandon, inspectTaskPromotion);
             }
           };
           await withUsageCall(callId, () => withModelCall(run), input.publish);
@@ -390,7 +392,7 @@ export async function runClearedToolCall(
       await telemetry.ended(
         {
           input: args,
-          output: withoutSignInSecrets(output),
+          output: withoutSignInSecrets(output, inspectTaskPromotion),
           toolCallId: callId,
           toolName,
           type: "tool-result",
@@ -407,7 +409,7 @@ export async function runClearedToolCall(
         toolResults,
       };
     }
-    const promotion = failed ? undefined : coreHost().host?.inspectTaskPromotion?.(output);
+    const promotion = failed ? undefined : inspectTaskPromotion?.(output);
     if (promotion !== undefined) {
       const { onCancel } = promotion;
       const runCancel = () => Promise.resolve(onCancel?.()).catch(() => {});
@@ -490,13 +492,14 @@ export async function runClearedToolCall(
 export async function raceAbort<T>(
   promise: Promise<T>,
   signal: AbortSignal | undefined,
+  inspectTaskPromotion?: ExecutionHostPort["inspectTaskPromotion"],
 ): Promise<T> {
   if (signal === undefined) return await promise;
   promise.catch(() => {});
   const cancelLatePromotion = () => {
     void promise.then(
       (value) => {
-        const cancel = coreHost().host?.inspectTaskPromotion?.(value)?.onCancel;
+        const cancel = inspectTaskPromotion?.(value)?.onCancel;
         if (cancel !== undefined) {
           void Promise.resolve(cancel()).catch(() => {});
         }
@@ -526,12 +529,13 @@ export async function raceAbort<T>(
 async function* untilAborted<T>(
   iterable: AsyncIterable<T>,
   signal: AbortSignal | undefined,
+  inspectTaskPromotion?: ExecutionHostPort["inspectTaskPromotion"],
 ): AsyncIterable<T> {
   const iterator = iterable[Symbol.asyncIterator]();
   let done = false;
   try {
     while (true) {
-      const next = await raceAbort(iterator.next(), signal);
+      const next = await raceAbort(iterator.next(), signal, inspectTaskPromotion);
       if (next.done === true) {
         done = true;
         return;
@@ -540,7 +544,7 @@ async function* untilAborted<T>(
     }
   } finally {
     if (!done && iterator.return !== undefined)
-      await raceAbort(Promise.resolve(iterator.return()), signal);
+      await raceAbort(Promise.resolve(iterator.return()), signal, inspectTaskPromotion);
   }
 }
 
@@ -551,9 +555,12 @@ function modelFacingError(error: unknown): string {
   return JSON.stringify(error);
 }
 
-function withoutSignInSecrets(output: unknown): unknown {
+function withoutSignInSecrets(
+  output: unknown,
+  inspectTaskPromotion?: ExecutionHostPort["inspectTaskPromotion"],
+): unknown {
   if (isAuthorizationSignal(output)) return modelFacingAuthorizationOutput(output);
-  const promotion = coreHost().host?.inspectTaskPromotion?.(output);
+  const promotion = inspectTaskPromotion?.(output);
   if (promotion !== undefined) {
     return {
       handoff: promotion.handoff,

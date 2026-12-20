@@ -763,18 +763,6 @@ export function createRuntimeAttachmentStager(
   };
 
   return {
-    ...(base.bindSandboxAbortSignal !== undefined && {
-      bindSandboxAbortSignal: base.bindSandboxAbortSignal,
-    }),
-    ...(base.forwardSessionFastPaths !== undefined && {
-      forwardSessionFastPaths: base.forwardSessionFastPaths,
-    }),
-    ...(base.isSandboxFrameworkTool !== undefined && {
-      isSandboxFrameworkTool: base.isSandboxFrameworkTool,
-    }),
-    ...(base.wrapSandboxLifecycle !== undefined && {
-      wrapSandboxLifecycle: base.wrapSandboxLifecycle,
-    }),
     async hydrateSandboxAttachments(
       messages: readonly ModelMessage[],
       ctx: ContextAccessor,

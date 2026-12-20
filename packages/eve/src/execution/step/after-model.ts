@@ -1,4 +1,3 @@
-import { coreHost } from "#context/core-host.js";
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
@@ -73,7 +72,7 @@ export async function handleStepResult(
   }
   const normalizeHistory =
     providerExecutedOutcomes.size > 0
-      ? coreHost().provider?.normalizeProviderToolHistory
+      ? runtime.hostPorts.provider.normalizeProviderToolHistory
       : undefined;
   const normalizedProviderHistory =
     normalizeHistory !== undefined

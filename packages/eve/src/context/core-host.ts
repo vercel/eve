@@ -9,7 +9,7 @@ import {
   contextScopeValue,
   withContextScopeValue,
 } from "#context/container.js";
-import type { ContextAccessor, ContextReader } from "#context/key.js";
+import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import type { ModelProfile, NativeCompactionProfile } from "#execution/model-port/prompt-cache.js";
 import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
 import type { AuthorizationSignal } from "#harness/authorization.js";
@@ -58,7 +58,7 @@ export interface ResolvedTelemetryHost {
   packageUserAgent(): string;
 }
 
-export interface AttachmentStager {
+export interface SandboxLifecyclePort {
   readonly bindSandboxAbortSignal?: <TSession extends SandboxSession>(
     session: TSession,
     abortSignal: AbortSignal,
@@ -74,6 +74,9 @@ export interface AttachmentStager {
     deleteSandbox: RuntimeSandboxSession["delete"],
     stop: () => Promise<void>,
   ) => Session & Pick<RuntimeSandboxSession, "delete" | "stop">;
+}
+
+export interface AttachmentStager {
   hydrateSandboxAttachments(
     messages: readonly ModelMessage[],
     ctx: ContextAccessor,
@@ -154,10 +157,10 @@ export interface StepLifecycleScope {
   readonly signInCompletions?: SignInCompletions;
   readonly stepInput?: HarnessStepInput;
   checkpoint?(session: HarnessSession): Promise<void>;
-  commit(session: HarnessSession): Promise<HarnessSession>;
+  commit?(session: HarnessSession): Promise<HarnessSession>;
   requestedEnd?(): { readonly hook: string } | undefined;
-  rollback(error: unknown): Promise<void>;
-  dispose(): Promise<void>;
+  rollback?(error: unknown): Promise<void>;
+  dispose?(): Promise<void>;
   onEnd?(reason: "completed" | "failed" | "cancelled"): Promise<void>;
   idleWakeAt?(): number | undefined;
 }
@@ -266,6 +269,7 @@ export interface ExecutionHostPort {
   readonly attachments?: AttachmentStager;
   readonly backgroundTasks?: BackgroundTasksPort;
   readonly inspectTaskPromotion?: (value: unknown) => TaskPromotionInfo | undefined;
+  readonly sandbox?: SandboxLifecyclePort;
   readonly stepLifecycle?: StepLifecyclePort;
 }
 
@@ -349,7 +353,18 @@ interface ScopedHostState {
   readonly resolved: ResolvedCoreHost;
 }
 
-const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
+export function coreHostRealmFor(frame: unknown): string {
+  return typeof frame === "string" && /\.ts(?::\d|$)/.test(frame) ? ":src" : "";
+}
+
+function currentModuleFrame(): string | undefined {
+  const stack = new Error().stack;
+  if (typeof stack !== "string") return undefined;
+  const lines = stack.split("\n");
+  return lines[0]?.startsWith("Error") ? lines[1] : lines[0];
+}
+
+export const CORE_HOST_REALM = coreHostRealmFor(currentModuleFrame());
 const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
 export function resolveCoreHost(
@@ -413,10 +428,12 @@ export function coreHost(): CoreHost {
   return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? hostState.active;
 }
 
-export function resolvedCoreHost(): ResolvedCoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? hostState.resolved;
+export const CoreHostKey = /*#__PURE__*/ new ContextKey<ResolvedCoreHost>("eve.coreHost");
+
+export function hostOf(ctx?: Pick<ContextReader, "get">): CoreHost {
+  return ctx?.get(CoreHostKey) ?? coreHost();
 }
 
-export function coreAttachments(): AttachmentStager {
-  return resolvedCoreHost().host.attachments;
+export function resolvedCoreHost(): ResolvedCoreHost {
+  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? hostState.resolved;
 }
