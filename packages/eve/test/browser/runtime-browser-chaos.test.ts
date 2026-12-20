@@ -204,6 +204,7 @@ window.__chaos = {
       tools: {
         charge_card: makeHttpTool("charge_card", "Side-effecting charge.", scenario, tabId),
         hold_tool: makeHttpTool("hold_tool", "Holds active lease.", scenario, tabId),
+          sleep: runtimeMod.sleep,
         slow_step: makeHttpTool("slow_step", "Slow multi-step tool.", scenario, tabId),
       },
     });

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
-import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 
 describe("limits.sessionUsage onExceed policy", () => {
@@ -51,7 +50,7 @@ describe("limits.sessionUsage onExceed policy", () => {
 
   it.each([
     { label: "default harness", harness: undefined },
-    { label: "extends: false harness", harness: defineHarness({ extends: false }) },
+    { label: "extends: false harness", harness: false as const },
   ])(
     "fails immediately without creating a pending interaction when onExceed is fail ($label)",
     async ({ harness }) => {

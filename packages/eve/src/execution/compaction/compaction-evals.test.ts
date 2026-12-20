@@ -1,10 +1,8 @@
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 
-import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
-import { defineHarness } from "#shared/harness-definition.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { defineHarness, type HarnessCompactionStrategy } from "#shared/harness-definition.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { coreTestSession, ofType } from "#testing/core-session.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -79,8 +77,8 @@ describe("compaction over coreTestSession", () => {
             : base,
         );
       },
-      provideTools: { catalog_probe: catalogProbe },
-      tools: async (ctx, below) => {
+      tools: { catalog_probe: catalogProbe },
+      selectTools: async (ctx, below) => {
         const current = await below();
         const expanded =
           ctx.input.includes("[expand-envelope]") ||
@@ -192,7 +190,7 @@ describe("compaction over coreTestSession", () => {
     const STRATEGY_NOTE = "Kept by keepLatestTurn.";
     const CONTEXT_WINDOW_TOKENS = 100_000;
 
-    const keepLatestTurn: CompactionStrategy = async (ctx) => {
+    const keepLatestTurn: HarnessCompactionStrategy = async (ctx) => {
       const { history } = ctx;
       if (!ctx.requested && !ctx.overflow && ctx.tokens <= 0.2 * CONTEXT_WINDOW_TOKENS) {
         return undefined;
@@ -201,6 +199,7 @@ describe("compaction over coreTestSession", () => {
         .map((message) => message.role === "user" && message.kind === "user")
         .lastIndexOf(true);
       const { text } = await ctx.call({
+        instructions: SUMMARY_INSTRUCTIONS,
         messages: [
           ...history.slice(0, latest),
           {
@@ -209,9 +208,8 @@ describe("compaction over coreTestSession", () => {
             role: "user",
           },
         ],
-        system: SUMMARY_INSTRUCTIONS,
       });
-      const head: StoredHistoryMessage[] = [
+      const head: EveModelMessage[] = [
         {
           content: "The conversation so far is summarized below.",
           kind: "context.compaction",
@@ -226,7 +224,7 @@ describe("compaction over coreTestSession", () => {
       coreTestSession({
         agent: {
           defaultTools: false,
-          harness: defineHarness({ compact: adaptCompactionStrategy(keepLatestTurn) }),
+          harness: defineHarness({ compact: keepLatestTurn }),
           instructions: "Remember project notes.",
           modelContextWindowTokens: CONTEXT_WINDOW_TOKENS,
         },

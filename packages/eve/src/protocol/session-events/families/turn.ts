@@ -1,7 +1,7 @@
 import { z } from "#compiled/zod/index.js";
 
-import { cause, conforming, envelopeOf, errorInfo, id, known } from "../common.js";
-import type { Cause, Envelope, ErrorInfo } from "../envelope.js";
+import { cause, conforming, envelopeOf, errorInfo, id, jsonObject, known } from "../common.js";
+import type { Cause, Envelope, ErrorInfo, JsonObject } from "../envelope.js";
 import { type TraceContext, traceContext } from "./session.js";
 
 /** The payload of `turn.started`: a turn begins, with what caused it and the turn it follows. */
@@ -10,6 +10,8 @@ export interface TurnStartedData {
   readonly cause: Cause;
   /** The turn whose context this one continues; `null` after a clear, or for the first turn. */
   readonly follows: string | null;
+  /** Optional durable per-turn metadata supplied when the turn started. */
+  readonly metadata?: JsonObject;
   readonly trace?: TraceContext;
 }
 
@@ -72,6 +74,7 @@ export const turnSchemas = {
       z.object({
         cause,
         follows: id.nullable(),
+        metadata: jsonObject.optional(),
         trace: traceContext.optional(),
         turnId: id,
       }),

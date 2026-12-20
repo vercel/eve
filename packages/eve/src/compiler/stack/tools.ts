@@ -104,11 +104,7 @@ export const staticToolsLayer: HarnessLayer = staticToolsLayerFor();
 
 export function withCompiledStaticTools(stack: HarnessStack, tools: HarnessToolMap): HarnessStack {
   if (tools.size === 0) return stack;
-  const list = [...tools.values()];
-  const added = toolEntries(
-    stack.naked ? list.filter((tool) => tool.frameworkTool !== true) : list,
-    "eve.tools",
-  );
+  const added = toolEntries([...tools.values()], "eve.tools");
   if (added.size === 0) return stack;
   return {
     ...stack,
@@ -388,12 +384,17 @@ function liveTool(
   authored: DynamicToolEntry,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(authored)) {
+    const entry = authored;
     return {
       behavior: {
         availability: [],
-        handling: { kind: "provider-tool", provider: authored.provider },
+        handling: {
+          ...(entry.fallback !== undefined && { fallback: entry.fallback }),
+          kind: "provider-tool",
+          provider: entry.provider,
+        },
       },
-      description: authored.description,
+      description: entry.description,
       frameworkTool: true,
       inputSchema: UNSPECIFIED_INPUT_SCHEMA,
       label: { start: resolveWebSearchActivityLabel },

@@ -10,6 +10,7 @@ export function latestTurn(view: SessionView, outputSchema?: JsonObject): Dynami
   return {
     id: row.turnId,
     input: turnInput(view, row),
+    ...(row.metadata !== undefined && { metadata: row.metadata }),
     ...(outputSchema !== undefined && row.status !== "settled" && { outputSchema }),
     status: row.status,
   };

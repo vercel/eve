@@ -36,7 +36,7 @@ import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/m
 import { requestCalls } from "#harness/session-machine/calls.js";
 import { completeParts } from "#harness/session-machine/content.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { setNextState } from "#harness/session-machine/transitions.js";
+import { cancel, setNextState } from "#harness/session-machine/transitions.js";
 import type { StepResult } from "#harness/types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { CallRow } from "#protocol/session-projection/tables.js";
@@ -173,14 +173,22 @@ export async function runNextStage(
   const failHarness = (msg: string, code = "HARNESS_FAILED") =>
     failTurn(runtime, store, new Error(msg), code);
 
-  if ("fail" in action) {
+  if (action.fail !== undefined) {
     const f = action.fail;
     return typeof f === "string"
       ? failHarness(f)
       : failHarness(f.message, f.code ?? "HARNESS_FAILED");
   }
 
-  if ("wait" in action) {
+  if (action.cancel !== undefined) {
+    commitNextInput(store, input);
+    await store.apply(cancel(store.view(), { cause: { policy: action.cancel } }));
+    const { outputSchema: _clearedSchema, ...settledSession } = store.session();
+    store.setSession(settledSession);
+    return { outcome: { kind: "idle" }, session: settledSession };
+  }
+
+  if (action.wait !== undefined) {
     if (!workingTaskIds.length) {
       return failHarness(
         'Harness "next" returned `{ wait: "tasks" }` with no running background tasks.',
@@ -201,7 +209,7 @@ export async function runNextStage(
     };
   }
 
-  if ("settle" in action) {
+  if (action.settle !== undefined) {
     commitNextInput(store, input);
     const s = action.settle;
     const structuredOutput = typeof s === "string" ? undefined : s.value;
@@ -246,7 +254,10 @@ export async function runNextStage(
   }
 
   const countsAsHarnessStep =
-    "call" in action || ("model" in action && (action.model !== true || incremented.size > 0));
+    action.call !== undefined ||
+    (action.model !== undefined &&
+      !(action.model === true && (await defaultAction()).model === true) &&
+      (action.model !== true || incremented.size > 0));
   const nextSteps = countsAsHarnessStep ? currentState.steps + 1 : currentState.steps;
   if (countsAsHarnessStep && nextSteps > MAX_HARNESS_NEXT_STEPS) {
     return failHarness(
@@ -255,7 +266,7 @@ export async function runNextStage(
     );
   }
 
-  if ("model" in action) {
+  if (action.model !== undefined) {
     const appended = harnessMessage(action.model === true ? undefined : action.model.message);
     if (
       nextLayers.length ||
@@ -501,12 +512,12 @@ function settledTurnCalls(
 
 class InvalidHarnessActionError extends Error {}
 
-const ACTION_KEYS = ["model", "call", "settle", "fail", "wait"] as const;
+const ACTION_KEYS = ["model", "call", "settle", "fail", "cancel", "wait"] as const;
 
 function validateAction(action: unknown): HarnessAction {
   if (!isObject(action)) {
     throw new InvalidHarnessActionError(
-      'Harness "next" must return an action object (model, call, settle, fail, or wait).',
+      'Harness "next" must return an action object (model, call, settle, fail, cancel, or wait).',
     );
   }
   const keys = ACTION_KEYS.filter((k) => k in action);
@@ -530,7 +541,9 @@ function validateAction(action: unknown): HarnessAction {
           : key === "fail"
             ? typeof v === "string" ||
               (isObject(v) && typeof v.message === "string" && optStr(v.code))
-            : v === "tasks";
+            : key === "cancel"
+              ? typeof v === "string"
+              : v === "tasks";
   if (!ok)
     throw new InvalidHarnessActionError(`Harness "next" returned an invalid \`${key}\` action.`);
   return action as HarnessAction;

@@ -2,41 +2,48 @@ import { isSummaryMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import { createFrameworkUserMessage } from "#harness/messages.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import {
-  type CompactionCallRequest,
-  type CompactionContext,
-  isRecompacting,
-  withCompactionInternals,
-} from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type {
+  HarnessCompactContext,
+  HarnessCompactionCallRequest,
+} from "#shared/harness-definition.js";
 
 import {
   COMPACTION_PROMPT_ENVELOPE,
   COMPACTION_PROMPT_OVERHEAD_TOKENS,
 } from "./checkpoint-prompt.js";
 import { checkpointHead, extractPreviousCheckpoint } from "./default-engine.js";
-import { textCompaction } from "./text.js";
+import { textCompaction, type TextCompactionOptions } from "./text.js";
 
-const user = (text: string): StoredHistoryMessage => ({
+const runText = (options?: TextCompactionOptions) => {
+  const harness = textCompaction(options);
+  return (ctx: HarnessCompactContext) => harness.layers[0]!.compact!(ctx, async () => undefined);
+};
+
+const eveCheckpointHead = (summary: string): EveModelMessage[] =>
+  fromAiSdkMessages(checkpointHead(summary));
+
+const user = (text: string): EveModelMessage => ({
   content: text,
   kind: "user",
   role: "user",
 });
-const answer = (text: string): StoredHistoryMessage => ({
+const answer = (text: string): EveModelMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
 });
-const toolTurn = (id: string): StoredHistoryMessage[] => [
+const toolTurn = (id: string): EveModelMessage[] => [
   {
-    content: [{ input: {}, toolCallId: id, toolName: "lookup", type: "tool-call" }],
+    content: [{ callId: id, input: {}, toolName: "lookup", type: "tool-call" }],
     role: "assistant",
   },
   {
     content: [
       {
-        output: { type: "text", value: `result ${id}` },
-        toolCallId: id,
+        callId: id,
+        output: `result ${id}`,
         toolName: "lookup",
         type: "tool-result",
       },
@@ -57,38 +64,45 @@ function context(
     fixedTokens: 0,
   },
 ) {
-  const requests: CompactionCallRequest[] = [];
-  const call = vi.fn(async (request: CompactionCallRequest) => {
+  const requests: HarnessCompactionCallRequest[] = [];
+  const call = vi.fn(async (request: HarnessCompactionCallRequest) => {
     requests.push(request);
     return { finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" };
   });
-  const ctx = withCompactionInternals(
-    {
-      abortSignal: new AbortController().signal,
-      call,
-      estimate: estimateTokens,
-      fixedTokens: window.fixedTokens,
-      history: [],
-      model: {
-        contextWindowTokens: window.contextWindowTokens,
-        modelId: "gpt-5",
-        provider: "openai.responses",
-      },
-      overflow: kind === "overflow",
-      requested: kind === "manual",
-      session: { id: "session" },
-      tokens,
+  const ctx: HarnessCompactContext = {
+    abortSignal: new AbortController().signal,
+    call,
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
+    fixedTokens: window.fixedTokens,
+    history: [],
+    input: "",
+    instructions: [],
+    model: {
+      contextWindowTokens: window.contextWindowTokens,
+      id: "gpt-5",
+      provider: "openai.responses",
     },
-    { recompacting },
-  );
+    now: new Date(0),
+    overflow: kind === "overflow",
+    requested: kind === "manual",
+    session: { id: "session" } as never,
+    tokens,
+    tools: {},
+    tuning: { estimateRatio: 1, recompacting, summaryRatio: 1 },
+    turn: null,
+    view: {} as never,
+  };
   return { call, ctx, requests };
 }
 
-const withHistory = (ctx: CompactionContext, history: readonly StoredHistoryMessage[]) =>
-  withCompactionInternals({ ...ctx, history }, { recompacting: isRecompacting(ctx) });
+const withHistory = (
+  ctx: HarnessCompactContext,
+  history: readonly EveModelMessage[],
+): HarnessCompactContext => ({ ...ctx, history });
 
-const compact = async (history: readonly StoredHistoryMessage[], ctx: CompactionContext) => [
-  ...(await textCompaction()(withHistory(ctx, history)))!,
+const compact = async (history: readonly EveModelMessage[], ctx: HarnessCompactContext) => [
+  ...(await runText()(withHistory(ctx, history)))!,
 ];
 
 describe("textCompaction()", () => {
@@ -101,7 +115,7 @@ describe("textCompaction()", () => {
     );
 
     expect(requests).toHaveLength(1);
-    expect(kept.slice(0, 1)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.slice(0, 1)).toEqual(eveCheckpointHead("SUMMARY"));
     expect(kept.at(-1)).toEqual(user("Now."));
   });
 
@@ -119,17 +133,17 @@ describe("textCompaction()", () => {
 
   it("adds the author's instructions to eve's checkpoint prompt", async () => {
     const { ctx, requests } = context("automatic");
-    const strategy = textCompaction({ instructions: "Keep every ticket ID." });
+    const strategy = runText({ instructions: "Keep every ticket ID." });
 
     await strategy(withHistory(ctx, [user("First."), answer(filler), user("Now.")]));
 
-    expect(requests[0]!.system).toContain("Keep every ticket ID.");
+    expect(requests[0]!.instructions).toContain("Keep every ticket ID.");
   });
 
   describe("when a rewrite did not hold for one response", () => {
     const recent = [user("Read it."), ...toolTurn("a"), answer("Done."), user("Now.")];
     const earlier = [user("Old notes."), answer(filler), ...recent];
-    const hasTool = (history: readonly StoredHistoryMessage[]) =>
+    const hasTool = (history: readonly EveModelMessage[]) =>
       history.some((message) => message.role === "tool");
 
     it("escalates from the verbatim tail to the text tail to the summary alone", async () => {
@@ -144,13 +158,13 @@ describe("textCompaction()", () => {
     });
 
     it("starts at the verbatim tail when the previous rewrite held", async () => {
-      const withHead = [...(checkpointHead("EARLIER") as StoredHistoryMessage[]), ...recent];
+      const withHead = [...(checkpointHead("EARLIER") as EveModelMessage[]), ...recent];
 
       expect(hasTool(await compact(withHead, context("automatic").ctx))).toBe(true);
     });
 
     it("summarizes down to the latest message after an overflow", async () => {
-      const withHead = [...(checkpointHead("EARLIER") as StoredHistoryMessage[]), ...recent];
+      const withHead = [...(checkpointHead("EARLIER") as EveModelMessage[]), ...recent];
 
       expect(hasTool(await compact(withHead, context("overflow").ctx))).toBe(false);
     });
@@ -162,7 +176,7 @@ describe("textCompaction()", () => {
     it("goes to the summary alone when the previous tail held no tool turn", async () => {
       const kept = await compact(
         [
-          ...(checkpointHead("EARLIER") as StoredHistoryMessage[]),
+          ...(checkpointHead("EARLIER") as EveModelMessage[]),
           user("Question."),
           answer("Reply."),
           user("Now."),
@@ -174,7 +188,7 @@ describe("textCompaction()", () => {
     });
 
     it("ignores it for a manual compaction", async () => {
-      const withHead = [...(checkpointHead("EARLIER") as StoredHistoryMessage[]), ...recent];
+      const withHead = [...(checkpointHead("EARLIER") as EveModelMessage[]), ...recent];
 
       expect(await compact(withHead, context("manual", true).ctx)).toEqual(
         await compact(withHead, context("manual", false).ctx),
@@ -185,7 +199,7 @@ describe("textCompaction()", () => {
   it("keeps the history without a model call while the request is within 0.9 of the window", async () => {
     const { call, ctx } = context("automatic", false, 90_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS);
 
-    expect(await textCompaction()(withHistory(ctx, [user("Now.")]))).toBeUndefined();
+    expect(await runText()(withHistory(ctx, [user("Now.")]))).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
   });
 
@@ -197,14 +211,14 @@ describe("textCompaction()", () => {
     );
 
     expect(
-      await textCompaction()(withHistory(ctx, [user("First."), answer(filler), user("Now.")])),
+      await runText()(withHistory(ctx, [user("First."), answer(filler), user("Now.")])),
     ).toBeDefined();
     expect(requests).toHaveLength(1);
   });
 
   it("compacts at the author's threshold", async () => {
     const tokens = 70_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS;
-    const strategy = textCompaction({ threshold: 0.7 });
+    const strategy = runText({ threshold: 0.7 });
     const history = [user("First."), answer(filler), user("Now.")];
 
     expect(
@@ -221,7 +235,7 @@ describe("textCompaction()", () => {
       const { requests, ctx } = context(kind, false, 10);
 
       expect(
-        await textCompaction()(withHistory(ctx, [user("First."), answer(filler), user("Now.")])),
+        await runText()(withHistory(ctx, [user("First."), answer(filler), user("Now.")])),
       ).toBeDefined();
       expect(requests).toHaveLength(1);
     },
@@ -229,17 +243,18 @@ describe("textCompaction()", () => {
 
   it("summarizes a tool result bigger than the history budget instead of failing the turn", async () => {
     const request = user("Read the export.");
-    const history: StoredHistoryMessage[] = [
+    const history: EveModelMessage[] = [
       request,
       {
-        content: [{ input: {}, toolCallId: "read", toolName: "read_file", type: "tool-call" }],
+        content: [{ callId: "read", input: {}, toolName: "read_file", type: "tool-call" }],
         role: "assistant",
       },
       {
         content: [
           {
-            output: { type: "text", value: "x".repeat(400_000) },
-            toolCallId: "read",
+            callId: "read",
+            output: "x".repeat(400_000),
+            outputKind: "text",
             toolName: "read_file",
             type: "tool-result",
           },
@@ -247,12 +262,17 @@ describe("textCompaction()", () => {
         role: "tool",
       },
     ];
-    const { call, ctx } = context("automatic", false, 110_000 + estimateTokens(history), {
-      contextWindowTokens: 200_000,
-      fixedTokens: 110_000,
-    });
+    const { call, ctx } = context(
+      "automatic",
+      false,
+      110_000 + estimateTokens(toAiSdkMessages(history)),
+      {
+        contextWindowTokens: 200_000,
+        fixedTokens: 110_000,
+      },
+    );
 
-    expect(await compact(history, ctx)).toEqual([...checkpointHead("SUMMARY"), request]);
+    expect(await compact(history, ctx)).toEqual([...eveCheckpointHead("SUMMARY"), request]);
     expect(call).toHaveBeenCalledOnce();
   });
 
@@ -272,10 +292,10 @@ describe("textCompaction({ placement })", () => {
   it("keeps the live user turn after the summary when placement is bottom", async () => {
     const { ctx, requests } = context("automatic");
 
-    const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, history)))!];
+    const kept = [...(await runText({ placement: "bottom" })(withHistory(ctx, history)))!];
 
-    expect(kept.slice(-2)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
-    expect(extractPreviousCheckpoint(kept as never).previousCheckpoint).toBe("SUMMARY");
+    expect(kept.slice(-2)).toEqual([...eveCheckpointHead("SUMMARY"), user("Now.")]);
+    expect(extractPreviousCheckpoint(toAiSdkMessages(kept)).previousCheckpoint).toBe("SUMMARY");
     expect(
       kept.filter((message) => message.role === "user" && message.content === "Now."),
     ).toHaveLength(1);
@@ -287,7 +307,7 @@ describe("textCompaction({ placement })", () => {
 
   it("builds on the previous summary when it sits at the bottom", async () => {
     const first = context("automatic");
-    const strategy = textCompaction({ placement: "bottom" });
+    const strategy = runText({ placement: "bottom" });
     const kept = [...(await strategy(withHistory(first.ctx, history)))!];
 
     const later = [
@@ -297,18 +317,20 @@ describe("textCompaction({ placement })", () => {
       answer(filler),
       user("Now."),
     ];
-    expect(extractPreviousCheckpoint(later as never).previousCheckpoint).toBe("SUMMARY");
+    expect(extractPreviousCheckpoint(toAiSdkMessages(later)).previousCheckpoint).toBe("SUMMARY");
 
     const second = context("automatic", true);
     const next = [...(await strategy(withHistory(second.ctx, later)))!];
 
-    expect(next.filter((message) => isSummaryMessage(message as never))).toHaveLength(1);
-    expect(next.slice(-2)).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+    expect(
+      toAiSdkMessages(next).filter((message) => isSummaryMessage(message as never)),
+    ).toHaveLength(1);
+    expect(next.slice(-2)).toEqual([...eveCheckpointHead("SUMMARY"), user("Now.")]);
     expect(JSON.stringify(second.requests[0]!.messages)).not.toContain("Now.");
   });
 
   it("escalates to the summary alone with the live user turn when the tail does not fit", async () => {
-    const strategy = textCompaction({ placement: "bottom" });
+    const strategy = runText({ placement: "bottom" });
     const recent = [
       user("Old notes."),
       answer(filler),
@@ -323,17 +345,17 @@ describe("textCompaction({ placement })", () => {
 
     expect(first.some((message) => message.role === "tool")).toBe(true);
     expect(second.some((message) => message.role === "tool")).toBe(false);
-    expect(third).toEqual([...checkpointHead("SUMMARY"), user("Now.")]);
+    expect(third).toEqual([...eveCheckpointHead("SUMMARY"), user("Now.")]);
   });
 
   it("keeps the live turn and its tool loop verbatim and puts the summary after them mid-turn", async () => {
     const { ctx, requests } = context("automatic");
     const midTurn = [user("First."), answer(filler), user("Now."), ...toolTurn("live")];
 
-    const kept = [...(await textCompaction({ placement: "bottom" })(withHistory(ctx, midTurn)))!];
+    const kept = [...(await runText({ placement: "bottom" })(withHistory(ctx, midTurn)))!];
 
     expect(kept.slice(1, 4)).toEqual([user("Now."), ...toolTurn("live")]);
-    expect(kept.slice(4, 5)).toEqual(checkpointHead("SUMMARY"));
+    expect(kept.slice(4, 5)).toEqual(eveCheckpointHead("SUMMARY"));
     expect(kept.at(-1)).toMatchObject({ kind: "execution.continuation" });
     expect(JSON.stringify(requests[0]!.messages)).not.toContain("live");
     expect(JSON.stringify(requests[0]!.messages)).not.toContain("Now.");

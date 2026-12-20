@@ -18,7 +18,7 @@ describe("defineHarness stages with workflow programs", () => {
     const session = coreTestSession({
       agent: {
         harness: defineHarness({
-          provideTools: {
+          tools: {
             hidden_deferred: defineTool({
               deferred: true,
               description: "Hidden deferred tool metadata.",

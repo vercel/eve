@@ -255,10 +255,12 @@ async function driveKernel(
   });
   const deliveries = deliveriesOf(input, received);
   if (intake.opensTurn) {
+    const turnMetadata = received?.metadata ?? input?.metadata;
     const failed = await openTurn(runtime, store, {
       deliveries,
       input: [...turn.ephemeral, ...turn.messages],
       message,
+      ...(turnMetadata !== undefined && { metadata: turnMetadata }),
     });
     if (failed !== undefined) return failed;
   } else {

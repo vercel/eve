@@ -18,7 +18,7 @@ import type { MemoryDefinition } from "#runtime/types.js";
 import { isDefinedModel } from "#models/definition.js";
 import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
 import { isDynamicModelDefinition, type PublicAgentDefinition } from "#shared/agent-definition.js";
-import type { Harness } from "#shared/harness-definition.js";
+import type { HarnessMount } from "#shared/harness-definition.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { getLoadedAgentInternals } from "./internal.js";
@@ -72,7 +72,7 @@ export type InlineSubagentDefinition = InternalAgentDefinition & {
 
 export type InlineAgentFields = {
   readonly description?: string;
-  readonly harness?: Harness;
+  readonly harness?: HarnessMount;
   readonly instructions?: InlineInstructionsDefinition;
   readonly tools?: Readonly<Record<string, ToolDefinition<any, any>>>;
   readonly sandbox?: InlineSandboxDefinition;

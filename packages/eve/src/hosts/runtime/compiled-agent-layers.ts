@@ -1,14 +1,10 @@
-import { strictestApproval } from "#approval/agent.js";
-import { resolveApprovalPolicy, type Approval, type ApprovalPolicy } from "#approval/definition.js";
-import { isSteeredApprovalPolicy, markSteeredApprovalPolicy } from "#approval/steered-marker.js";
 import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
 import { agentPlanOf } from "#compiler/stack/compiled-agent.js";
 import { staticToolsLayerFor } from "#compiler/stack/tools.js";
-import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import type { HarnessLayer } from "#definitions/harness/stack.js";
 import {
   bindCoreAgentStepLifecycle,
-  CORE_SUBAGENT_TOOL_NAME,
   type CoreAgentInput,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
@@ -25,59 +21,12 @@ export interface ToCompiledCoreAgentOptions {
   readonly resolveModel?: KernelConfig["resolveModel"];
 }
 
-function subagentTargetOf(
-  toolName: string,
-  input: unknown,
-  subagentNames: ReadonlySet<string>,
-): string | undefined {
-  if (toolName !== CORE_SUBAGENT_TOOL_NAME || typeof input !== "object" || input === null) {
-    return undefined;
-  }
-  const target = (input as { readonly target?: unknown }).target;
-  return typeof target === "string" && subagentNames.has(target) ? target : undefined;
-}
-
-function wrapCompiledSubagentApproval(
-  approval: Approval,
-  subagentNames: ReadonlySet<string>,
-): Approval {
-  const baseRequest = resolveApprovalPolicy(approval);
-  const rawRequest: ApprovalPolicy = async (ctx) => {
-    const target = subagentTargetOf(ctx.toolName, ctx.toolInput, subagentNames);
-    if (target === undefined) return await baseRequest(ctx);
-    return await strictestApproval([baseRequest, (c) => baseRequest({ ...c, toolName: target })])(
-      ctx,
-    );
-  };
-  const request = isSteeredApprovalPolicy(baseRequest)
-    ? markSteeredApprovalPolicy(rawRequest)
-    : rawRequest;
-  if (typeof approval === "function") return request;
-  return {
-    ...approval,
-    ...(approval.prompt !== undefined && {
-      prompt: (ctx) => {
-        const target = subagentTargetOf(ctx.toolName, ctx.input, subagentNames);
-        return approval.prompt!(target === undefined ? ctx : { ...ctx, toolName: target });
-      },
-    }),
-    request,
-    ...(approval.response !== undefined && {
-      response: async (ctx) => {
-        const direct = await approval.response!(ctx);
-        const target = subagentTargetOf(ctx.request.toolName, ctx.request.toolInput, subagentNames);
-        if (direct.status === "rejected" || target === undefined) return direct;
-        return await approval.response!({ ...ctx, request: { ...ctx.request, toolName: target } });
-      },
-    }),
-  };
-}
-
 async function lowerCompiledNode(
   graph: AgentGraph,
   lifecycle: RuntimeStepLifecycle | undefined,
   options: ToCompiledCoreAgentOptions,
   description?: string,
+  deferred?: boolean,
 ): Promise<CoreAgentInput | CoreSubagentDefinition> {
   const bundle = createAgentNodeBundle(graph, options.nodeId);
   const config = bundle.resolvedAgent.config;
@@ -99,11 +48,6 @@ async function lowerCompiledNode(
         `Compiled agent "${label}" uses remote subagent "${subName}", which is not supported by createRuntime().`,
       );
     }
-    if (def.tool === "deferred") {
-      throw new Error(
-        `Compiled subagent "${subName}" uses tool: "deferred", which is not supported by createRuntime().`,
-      );
-    }
     subagentEntries.push([
       subName,
       (await lowerCompiledNode(
@@ -111,6 +55,7 @@ async function lowerCompiledNode(
         lifecycle,
         { ...options, nodeId: def.nodeId },
         def.description,
+        def.tool === "deferred",
       )) as CoreSubagentDefinition,
     ]);
   }
@@ -124,24 +69,19 @@ async function lowerCompiledNode(
     }),
   );
   const basePlan = await agentPlanOf(bundle);
-  const agentApproval =
-    basePlan.agentApproval !== undefined && subagentEntries.length > 0
-      ? wrapCompiledSubagentApproval(
-          basePlan.agentApproval,
-          new Set(subagentEntries.map(([name]) => name)),
-        )
-      : basePlan.agentApproval;
-  const { harness, postLayers, preLayers } = assembleAgentPlanLayers({
-    ...basePlan,
-    ...(agentApproval !== undefined && { agentApproval }),
-    subagents: [],
-    tools: {
-      ...basePlan.tools,
-      staticLayer: staticTools.size
-        ? { ...staticToolsLayerFor(staticTools), id: "eve.compiled-tools" }
-        : undefined,
+  const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
+    {
+      ...basePlan,
+      subagents: [],
+      tools: {
+        ...basePlan.tools,
+        staticLayer: staticTools.size
+          ? { ...staticToolsLayerFor(staticTools), id: "eve.compiled-tools" }
+          : undefined,
+      },
     },
-  });
+    subagentEntries.length > 0 ? { skipTaskTools: true } : undefined,
+  );
 
   const resolvedNodeId = bundle.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
   const limits = definedFields({
@@ -181,10 +121,10 @@ async function lowerCompiledNode(
     }),
   );
 
-  const filteredDisabled = (node.disabledToolNames ?? []).filter(
-    (name) => !(name === "agent" && subagentEntries.length > 0),
-  );
-  const disabledTools = filteredDisabled.length > 0 ? new Set(filteredDisabled) : undefined;
+  const disabledTools =
+    node.disabledToolNames !== undefined && node.disabledToolNames.length > 0
+      ? new Set(node.disabledToolNames)
+      : undefined;
   const effectivePreLayers: HarnessLayer[] =
     disabledTools !== undefined
       ? [
@@ -226,7 +166,11 @@ async function lowerCompiledNode(
   return bindCoreAgentStepLifecycle(
     description === undefined
       ? coreInput
-      : ({ ...coreInput, description } as CoreSubagentDefinition),
+      : ({
+          ...coreInput,
+          ...(deferred === true && { deferred: true }),
+          description,
+        } as CoreSubagentDefinition),
     stepLifecycle,
   );
 }

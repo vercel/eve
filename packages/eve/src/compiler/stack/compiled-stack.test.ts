@@ -24,7 +24,7 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
   defineHarness,
-  type Harness,
+  type HarnessMount,
   type HarnessAnnouncementInput,
   type HarnessRequest,
 } from "#shared/harness-definition.js";
@@ -52,7 +52,7 @@ describe("buildAgentStack", () => {
       tools: { dynamic: [layer("tool::deploy")], staticLayer: staticToolsLayer },
     });
     expect(ordered[0]).toBe("eve.model.parent");
-    expect(ordered[1]).toBe("harness:eve.directory:14");
+    expect(ordered[1]).toBe("harness:eve.directory:15");
     const floorStart = ordered.indexOf("eve.tools.runtime");
     expect(floorStart).toBeGreaterThan(2);
     expect(ordered.slice(2, floorStart).every((id) => id?.startsWith("harness:eve:"))).toBe(true);
@@ -125,7 +125,7 @@ describe("buildAgentStack", () => {
         return { ...table, entries };
       },
     };
-    const buildFor = (harness?: Harness) =>
+    const buildFor = (harness?: HarnessMount) =>
       buildAgentStack({
         connections: { dynamic: [] },
         ...(harness !== undefined && { harness }),
@@ -170,7 +170,7 @@ describe("buildAgentStack", () => {
     expect(defaultEval.catalog.advertised.has(SEARCH_TOOL_NAME)).toBe(true);
     expect(defaultEval.catalog.advertised.has(CALL_TOOL_NAME)).toBe(true);
 
-    const standaloneStack = buildFor(defineHarness({ extends: false }));
+    const standaloneStack = buildFor(false);
     const layerIds = standaloneStack.layers.map(({ id }) => id);
     expect(layerIds).not.toContain("eve.catalog");
     expect(layerIds).not.toContain("eve.attachments");
@@ -192,9 +192,18 @@ describe("buildAgentStack", () => {
       }),
     ).toBeUndefined();
     expect(standaloneEval.announcements).toEqual({});
+
+    const replacingWithToolsStack = buildFor({
+      replace: defineHarness({ selectTools: async (_ctx, below) => await below() }),
+    });
+    const replacingWithToolsEval = await evaluate(replacingWithToolsStack, {
+      rootSessionId: "root-1",
+    });
+    expect([...replacingWithToolsEval.catalog.advertised.keys()]).toEqual(["alpha", "zeta"]);
+    expect([...replacingWithToolsEval.catalog.deferred.keys()]).toEqual(["deploy"]);
   });
 
-  it("rebuilds rich StepCatalog when outer provideTools and tools() wrap toolCatalogHarness", async () => {
+  it("rebuilds rich StepCatalog when outer tools and tools() wrap toolCatalogHarness", async () => {
     const baseDeferred = defineTool({
       deferred: true,
       description: "Deferred base tool.",
@@ -212,24 +221,23 @@ describe("buildAgentStack", () => {
       inputSchema: UNSPECIFIED_INPUT_SCHEMA,
     });
     const providedExtra = defineTool({
-      description: "Added by outer provideTools.",
+      description: "Added by outer tools.",
       execute: async () => "extra",
       inputSchema: UNSPECIFIED_INPUT_SCHEMA,
     });
     const outerDeferred = defineTool({
       deferred: true,
-      description: "Deferred tool added by outer provideTools.",
+      description: "Deferred tool added by outer tools.",
       execute: async () => "outer-deferred",
       inputSchema: UNSPECIFIED_INPUT_SCHEMA,
     });
     const inner = defineHarness({
-      extends: false,
-      provideTools: { base_deferred: baseDeferred, dropped, kept },
+      tools: { base_deferred: baseDeferred, dropped, kept },
     });
     const cataloged = defineHarness([
       defineHarness({
-        provideTools: { extra_tool: providedExtra, outer_deferred: outerDeferred },
-        tools: async (_ctx, below) => {
+        tools: { extra_tool: providedExtra, outer_deferred: outerDeferred },
+        selectTools: async (_ctx, below) => {
           const lower = await below();
           const { dropped: _removed, ...rest } = lower;
           return {
@@ -237,7 +245,7 @@ describe("buildAgentStack", () => {
             kept: {
               ...rest.kept!,
               description: "Updated description.",
-              visibility: "hidden",
+              visibility: "deferred",
             },
           };
         },
@@ -299,8 +307,7 @@ describe("buildAgentStack", () => {
     "refreshes search and call helpers when an outer harness provides a deferred tool ($label)",
     async ({ innerDeferred }) => {
       const inner = defineHarness({
-        extends: false,
-        provideTools: innerDeferred
+        tools: innerDeferred
           ? {
               inner_deferred: defineTool({
                 deferred: true,
@@ -318,7 +325,7 @@ describe("buildAgentStack", () => {
             },
       });
       const outer = defineHarness({
-        provideTools: {
+        tools: {
           outer_secret: defineTool({
             deferred: true,
             description: "Outer deferred capability.",
@@ -386,8 +393,7 @@ describe("buildAgentStack", () => {
           harness: defineHarness([
             sharedCatalog,
             defineHarness({
-              extends: false,
-              provideTools: {
+              tools: {
                 [`${namespace}__run`]: defineTool({
                   deferred: true,
                   description: `Run ${namespace}.`,

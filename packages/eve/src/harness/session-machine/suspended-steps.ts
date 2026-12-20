@@ -56,7 +56,7 @@ export function batchRunningTasks(batch: Batch): readonly RuntimeWorkflowTaskReq
 
 export function batchPendingTaskToolCalls(batch: Batch): readonly TaskToolCall[] {
   return Object.entries(batch.work).flatMap(([callId, work]): TaskToolCall[] => {
-    if (isWorkSettled(work)) return [];
+    if (isWorkSettled(work) || inWorkPhase(work, "running_driver")) return [];
     const { input, toolName } = work.call;
     if (toolName === TASK_CANCEL_TOOL_NAME) {
       return [{ callId, kind: TASK_CANCEL_TOOL_NAME, taskId: String(input.taskId) }];

@@ -120,7 +120,7 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
     if (
       typeof tool.name !== "string" ||
       typeof tool.description !== "string" ||
-      (tool.visibility !== "direct" && tool.visibility !== "hidden")
+      (tool.visibility !== "direct" && tool.visibility !== "deferred")
     ) {
       failField(label, `tools.${name}`, 'must have string "name", "description", and visibility.');
     }
@@ -143,6 +143,13 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
     for (const [ns, opts] of Object.entries(po)) {
       if (opts !== undefined && !isObject(opts))
         mustBe(label, `providerOptions.${ns}`, "an object");
+    }
+  }
+  const hdrs = value.headers;
+  if (hdrs !== undefined) {
+    if (!isObject(hdrs)) mustBe(label, "headers", "an object of strings");
+    for (const [k, v] of Object.entries(hdrs)) {
+      if (typeof v !== "string") mustBe(label, `headers.${k}`, "a string");
     }
   }
   const pc = value.promptCache;

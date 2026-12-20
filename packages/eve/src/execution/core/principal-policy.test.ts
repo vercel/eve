@@ -386,8 +386,8 @@ describe("core principal policy", () => {
         {
           toolCall: {
             id: "call-sub",
-            input: { prompt: "Report access.", target: "worker" },
-            name: "agent",
+            input: { prompt: "Report access."},
+            name: "worker",
           },
         },
         "Parent done.",
@@ -469,16 +469,16 @@ describe("core principal policy", () => {
         {
           toolCall: {
             id: "call-bg",
-            input: { background: true, prompt: "Hold open.", target: "worker" },
-            name: "agent",
+            input: { background: true, prompt: "Hold open."},
+            name: "worker",
           },
         },
         { toolCall: { id: "call-publish", input: {}, name: "publish_notes" } },
-        { toolCall: { id: "call-wait-0", input: { taskId: "call-bg" }, name: "task_wait" } },
+        { toolCall: { id: "call-wait-0", input: {}, name: "eve__task_wait" } },
         ({ prompt }) => {
           if (JSON.stringify(prompt).includes("Bob joins.")) bobRead.open();
           return {
-            toolCall: { id: "call-wait-1", input: { taskId: "call-bg" }, name: "task_wait" },
+            toolCall: { id: "call-wait-1", input: {}, name: "eve__task_wait" },
           };
         },
         "Parent done.",
@@ -533,7 +533,7 @@ describe("core principal policy", () => {
     );
     expect(bobDelivery?.data.turnId).toBe(turns[0]!.data.turnId);
     expect(
-      ofType(events, "call.requested").some((event) => event.data.capability.name === "task_wait"),
+      ofType(events, "call.requested").some((event) => event.data.capability.name === "eve__task_wait"),
     ).toBe(true);
   });
 });

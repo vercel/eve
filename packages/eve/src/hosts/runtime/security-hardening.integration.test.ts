@@ -1,3 +1,4 @@
+import { DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -712,10 +713,11 @@ describe("embedded runtime security and correctness hardening", () => {
         resolveAgent: () =>
           defineAgent({
             model: createScriptedModel([
-              { toolCall: { id: "c-nap", input: { reason: "nap", seconds: 5 }, name: "sleep" } },
+              { toolCall: { id: "c-nap", input: { seconds: 5 }, name: "sleep" } },
               "Awake!",
             ]).model,
             modelContextWindowTokens: 128_000,
+            tools: { sleep: DEFAULT_SLEEP },
           }),
         sessions: sqlite(dbPath),
       });
@@ -738,6 +740,7 @@ describe("embedded runtime security and correctness hardening", () => {
           defineAgent({
             model: createScriptedModel(["Awake!"]).model,
             modelContextWindowTokens: 128_000,
+            tools: { sleep: DEFAULT_SLEEP },
           }),
         sessions: sqlite(dbPath),
       });

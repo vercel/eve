@@ -77,6 +77,7 @@ export async function shapeAttemptRequest(
   let messages: ModelMessage[] | undefined;
   let tools = prepared.tools;
   let excludedTools: ReadonlySet<string> | undefined;
+  let requestHeaders: Readonly<Record<string, string>> | undefined;
   let profile: ModelProfile = active.profile;
   let disablePromptCaching = false;
   let providerOptions = prepared.providerOptions;
@@ -141,6 +142,7 @@ export async function shapeAttemptRequest(
       tools = narrowRequestTools(prepared.tools, shaped.tools);
       reasoning = shaped.reasoning;
       maxOutputTokens = shaped.maxOutputTokens;
+      requestHeaders = shaped.headers;
     }
   }
   messages ??= await materializeAttempt(
@@ -259,5 +261,6 @@ export async function shapeAttemptRequest(
     envelopeTokens,
     profile,
     disablePromptCaching,
+    requestHeaders,
   ] as const;
 }

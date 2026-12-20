@@ -1,94 +1,107 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import {
-  type CompactionCallRequest,
-  type CompactionContext,
-  withCompactionInternals,
-} from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type {
+  HarnessCompactContext,
+  HarnessCompactionCallRequest,
+} from "#shared/harness-definition.js";
 
 import { extractPreviousCheckpoint } from "./default-engine.js";
-import { referenceCompaction } from "./reference.js";
+import {
+  referenceCompaction as referenceCompactionHarness,
+  type ReferenceCompactionOptions,
+} from "./reference.js";
 
-const summaryOf = (messages: readonly StoredHistoryMessage[]) =>
-  extractPreviousCheckpoint(messages as never).previousCheckpoint!;
+const referenceCompaction = (options?: ReferenceCompactionOptions) => {
+  const harness = referenceCompactionHarness(options);
+  return (ctx: HarnessCompactContext) => harness.layers[0]!.compact!(ctx, async () => undefined);
+};
 
-const user = (text: string): StoredHistoryMessage => ({
+const summaryOf = (messages: readonly EveModelMessage[]) =>
+  extractPreviousCheckpoint(toAiSdkMessages(messages)).previousCheckpoint!;
+
+const user = (text: string): EveModelMessage => ({
   content: text,
   kind: "user",
   role: "user",
 });
-const answer = (text: string): StoredHistoryMessage => ({
+const answer = (text: string): EveModelMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
 });
-const kindOf = (message: StoredHistoryMessage) => (message as { kind?: string }).kind;
+const kindOf = (message: EveModelMessage) => message.kind;
 const filler = "Alice reviewed the quarterly numbers. ".repeat(400);
 
 function context(options: {
-  readonly getSandbox?: CompactionContext["getSandbox"];
-  readonly history: readonly StoredHistoryMessage[];
+  readonly getSandbox?: HarnessCompactContext["getSandbox"];
+  readonly history: readonly EveModelMessage[];
   readonly recompacting?: boolean;
   readonly requested?: boolean;
   readonly tokens?: number;
   readonly summary?: string;
   readonly window?: number;
-}) {
-  const call = vi.fn(async (_request: CompactionCallRequest) => ({
+}): HarnessCompactContext {
+  const call = vi.fn(async (_request: HarnessCompactionCallRequest) => ({
     finishReason: "stop",
     messages: [answer(options.summary ?? "SUMMARY")],
     text: options.summary ?? "SUMMARY",
   }));
-  const ctx = withCompactionInternals(
-    {
-      abortSignal: new AbortController().signal,
-      call,
-      estimate: estimateTokens,
-      fixedTokens: 0,
-      ...(options.getSandbox !== undefined && { getSandbox: options.getSandbox }),
-      history: [...options.history],
-      model: {
-        contextWindowTokens: options.window ?? 100_000,
-        modelId: "gpt-5",
-        provider: "openai.responses",
-      },
-      overflow: false,
-      requested: options.requested ?? true,
-      session: { id: "session/1" },
-      tokens: options.tokens ?? options.window ?? 100_000,
+  return {
+    abortSignal: new AbortController().signal,
+    call,
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
+    fixedTokens: 0,
+    ...(options.getSandbox !== undefined && { getSandbox: options.getSandbox }),
+    history: [...options.history],
+    input: "",
+    instructions: [],
+    model: {
+      contextWindowTokens: options.window ?? 100_000,
+      id: "gpt-5",
+      provider: "openai.responses",
     },
-    { recompacting: options.recompacting ?? false },
-  );
-  return ctx;
+    now: new Date(0),
+    overflow: false,
+    requested: options.requested ?? true,
+    session: { id: "session/1" } as never,
+    tokens: options.tokens ?? options.window ?? 100_000,
+    tools: {},
+    tuning: { estimateRatio: 1, recompacting: options.recompacting ?? false, summaryRatio: 1 },
+    turn: null,
+    view: {} as never,
+  };
 }
 
 function sandbox(input: Parameters<typeof mockSandbox>[0] = {}) {
   const box = mockSandbox(input);
-  const getSandbox = vi.fn<NonNullable<CompactionContext["getSandbox"]>>(
+  const getSandbox = vi.fn<NonNullable<HarnessCompactContext["getSandbox"]>>(
     async () => box.session as never,
   );
   return { box, files: box.files, getSandbox };
 }
 
-const history = [
+const history: EveModelMessage[] = [
   user("What did Alice report?"),
   {
-    content: [{ input: { id: "A-17" }, toolCallId: "c1", toolName: "lookup", type: "tool-call" }],
+    content: [{ callId: "c1", input: { id: "A-17" }, toolName: "lookup", type: "tool-call" }],
     role: "assistant",
-  } as StoredHistoryMessage,
+  },
   {
     content: [
       {
-        output: { type: "text", value: "ticket A-17 is open" },
-        toolCallId: "c1",
+        callId: "c1",
+        output: "ticket A-17 is open",
+        outputKind: "text",
         toolName: "lookup",
         type: "tool-result",
       },
     ],
     role: "tool",
-  } as StoredHistoryMessage,
+  },
   answer(filler),
   user("Now."),
 ];
@@ -132,7 +145,7 @@ describe("referenceCompaction()", () => {
     const strategy = referenceCompaction({ placement: "bottom" });
     const first = await strategy(context({ getSandbox: box.getSandbox, history }));
 
-    const next = (kept: readonly StoredHistoryMessage[]) => [
+    const next = (kept: readonly EveModelMessage[]) => [
       ...kept.filter((message) => kindOf(message) !== "execution.continuation"),
       answer(filler),
       user("Later."),
@@ -172,7 +185,7 @@ describe("referenceCompaction()", () => {
     const directory = `/saved/${"deep/".repeat(60)}`;
     const strategy = referenceCompaction({ directory, threshold: 0.5 });
     const window = 4_000;
-    let kept: readonly StoredHistoryMessage[] | undefined;
+    let kept: readonly EveModelMessage[] | undefined;
     let current = history;
     for (let round = 0; round < 6; round += 1) {
       kept = await strategy(
@@ -297,23 +310,24 @@ describe("referenceCompaction()", () => {
   it("caps each tool output so one huge result keeps the other messages in the file", async () => {
     const { files, getSandbox } = sandbox();
     const huge = "x".repeat(2_000_000);
-    const long = [
+    const long: EveModelMessage[] = [
       user("Start."),
       {
-        content: [{ input: {}, toolCallId: "c9", toolName: "dump", type: "tool-call" }],
+        content: [{ callId: "c9", input: {}, toolName: "dump", type: "tool-call" }],
         role: "assistant",
-      } as StoredHistoryMessage,
+      },
       {
         content: [
           {
-            output: { type: "text", value: `${huge}TAIL-MARK` },
-            toolCallId: "c9",
+            callId: "c9",
+            output: `${huge}TAIL-MARK`,
+            outputKind: "text",
             toolName: "dump",
             type: "tool-result",
           },
         ],
         role: "tool",
-      } as StoredHistoryMessage,
+      },
       answer("The first answer survives."),
       answer(filler),
       user("Now."),

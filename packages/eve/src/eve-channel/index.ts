@@ -486,6 +486,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
                     history: prepareSessionHistory(
                       "history" in messageResult ? messageResult.history : undefined,
                     ),
+                    ...(body.metadata !== undefined && { metadata: body.metadata }),
                     outputSchema: body.outputSchema,
                   },
                   messageResult.clientContext,
@@ -605,6 +606,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
               callback: body.callback,
               context,
               history,
+              ...(body.metadata !== undefined && { metadata: body.metadata }),
               outputSchema: body.outputSchema,
               turnPolicy: hookTurnPolicy ?? turnPolicyForRequest(body.turnPolicy, input.turnPolicy),
               title,

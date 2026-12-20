@@ -8,8 +8,9 @@ import {
   supportsAnthropicCompaction,
   withoutAnthropicCompaction,
 } from "#execution/compaction/anthropic.js";
-import { type CompactionContext, withCompactionInternals } from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type { HarnessCompactContext } from "#shared/harness-definition.js";
 
 function signedBlock(text = "Compacted summary."): ModelMessage {
   return {
@@ -37,35 +38,40 @@ function unsignedBlock(): ModelMessage {
   };
 }
 
-function makeCtx(overrides: Partial<CompactionContext> = {}): CompactionContext {
-  return withCompactionInternals<CompactionContext>(
-    {
-      abortSignal: new AbortController().signal,
-      call: vi.fn(async () => ({
-        finishReason: "stop",
-        messages: [signedBlock() as StoredHistoryMessage],
-        text: "Compacted summary.",
-      })),
-      estimate: (messages) => messages.length * 100,
-      fixedTokens: 0,
-      history: [
-        { content: "Earlier request.", kind: "user", role: "user" },
-        { content: "Earlier answer.", role: "assistant" },
-        { content: "Current request.", kind: "user", role: "user" },
-      ] as StoredHistoryMessage[],
-      model: {
-        contextWindowTokens: 1_000,
-        modelId: "anthropic/claude-sonnet-4-6",
-        provider: "gateway",
-      },
-      overflow: false,
-      requested: true,
-      session: { id: "s1" },
-      tokens: 950,
-      ...overrides,
+function makeCtx(overrides: Partial<HarnessCompactContext> = {}): HarnessCompactContext {
+  return {
+    abortSignal: new AbortController().signal,
+    call: vi.fn(async () => ({
+      finishReason: "stop",
+      messages: fromAiSdkMessages([signedBlock()]),
+      text: "Compacted summary.",
+    })),
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => messages.length * 100,
+    fixedTokens: 0,
+    history: [
+      { content: "Earlier request.", kind: "user", role: "user" },
+      { content: "Earlier answer.", role: "assistant" },
+      { content: "Current request.", kind: "user", role: "user" },
+    ],
+    input: "",
+    instructions: [],
+    model: {
+      contextWindowTokens: 1_000,
+      id: "anthropic/claude-sonnet-4-6",
+      provider: "gateway",
     },
-    { estimateRatio: 1, recompacting: false },
-  );
+    now: new Date(0),
+    overflow: false,
+    requested: true,
+    session: { id: "s1" } as never,
+    tokens: 950,
+    tools: {},
+    tuning: { estimateRatio: 1, recompacting: false, summaryRatio: 1 },
+    turn: null,
+    view: {} as never,
+    ...overrides,
+  };
 }
 
 describe("anthropic native compaction", () => {
@@ -107,7 +113,7 @@ describe("anthropic native compaction", () => {
       tools: "turn",
     });
     expect(kept).toHaveLength(2);
-    expect(holdsAnthropicCompaction(kept![0])).toBe(true);
+    expect(holdsAnthropicCompaction(toAiSdkMessages([kept![0]!])[0])).toBe(true);
     expect(kept![1]).toEqual(ctx.history[2]);
   });
 
@@ -115,7 +121,7 @@ describe("anthropic native compaction", () => {
     const noBlock = makeCtx({
       call: async () => ({
         finishReason: "stop",
-        messages: [{ content: "Plain text.", role: "assistant" } as StoredHistoryMessage],
+        messages: [{ content: "Plain text.", role: "assistant" }],
         text: "Plain text.",
       }),
     });
@@ -126,7 +132,7 @@ describe("anthropic native compaction", () => {
     const unsigned = makeCtx({
       call: async () => ({
         finishReason: "stop",
-        messages: [unsignedBlock() as StoredHistoryMessage],
+        messages: fromAiSdkMessages([unsignedBlock()]),
         text: "Unsigned summary.",
       }),
     });
@@ -163,16 +169,14 @@ describe("anthropic native compaction", () => {
   });
 
   it("keeps an existing compaction block ahead of a fallback text summary", async () => {
-    const block = signedBlock() as StoredHistoryMessage;
+    const block = fromAiSdkMessages([signedBlock()])[0]!;
     const ctx = makeCtx({
-      history: [block, { content: "After.", kind: "user", role: "user" } as StoredHistoryMessage],
+      history: [block, { content: "After.", kind: "user", role: "user" }],
     });
-    const fallback = vi.fn(async (inner: CompactionContext) => {
+    const fallback = vi.fn(async (inner: HarnessCompactContext): Promise<EveModelMessage[]> => {
       expect(inner.history).toEqual([{ content: "After.", kind: "user", role: "user" }]);
       expect(inner.fixedTokens).toBe(100);
-      return [
-        { content: "Text summary.", kind: "context.compaction", role: "user" },
-      ] as StoredHistoryMessage[];
+      return [{ content: "Text summary.", kind: "context.compaction", role: "user" }];
     });
 
     const result = await anthropicNativeCompaction.keepRecord(fallback)(ctx);

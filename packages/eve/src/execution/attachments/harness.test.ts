@@ -37,6 +37,7 @@ import { defineInternalHarness, sandboxAttachmentsHarness } from "#public/intern
 import { toolOutput, toolOutputPart } from "#public/tools/index.js";
 import { utf8ByteLength } from "#shared/bytes.js";
 import {
+  activeStagesOf,
   defineHarness,
   HARNESS_STAGE,
   isHarness,
@@ -68,12 +69,12 @@ function sandboxAttachmentHost(sandboxOverrides?: Parameters<typeof withMockSand
 describe("defineInternalHarness and two-clock attachments", () => {
   it("keeps public defineHarness at 10 stages while defineInternalHarness composes seamlessly via use", () => {
     const withInternalStage: HarnessDefinition = Object.assign({} as HarnessDefinition, {
-      projectToolOutput: async (_ctx: unknown, below: () => Promise<unknown>) => await below(),
+      scheduleToolCalls: async () => undefined,
     });
-    expect(() => defineHarness(withInternalStage)).toThrow(/has no "projectToolOutput" stage/u);
+    expect(() => defineHarness(withInternalStage)).toThrow(/has no "scheduleToolCalls" stage/u);
 
     const internal = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         const out = await below();
         ctx.storage?.setInlineFileStorage("sandbox");
         return out;
@@ -86,8 +87,8 @@ describe("defineInternalHarness and two-clock attachments", () => {
 
     expect(isHarness(internal)).toBe(true);
     expect(isHarness(composed)).toBe(true);
-    expect((composed.activeStages & HARNESS_STAGE.projectToolOutput) !== 0).toBe(true);
-    expect((composed.activeStages & HARNESS_STAGE.instructions) !== 0).toBe(true);
+    expect((activeStagesOf(composed) & HARNESS_STAGE.toolResult) !== 0).toBe(true);
+    expect((activeStagesOf(composed) & HARNESS_STAGE.instructions) !== 0).toBe(true);
   });
 
   it("Clock 1: supports redaction, truncation, <scoped-rules> injection, and normal onion offload order", async () => {
@@ -95,7 +96,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
     const order: string[] = [];
 
     const innerRedact = defineInternalHarness({
-      async projectToolOutput(_ctx, below) {
+      async toolResult(_ctx, below) {
         const out = await below();
         order.push("inner-redact");
         if (out.type === "text") {
@@ -106,7 +107,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
     });
 
     const outerOffloadAndRules = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         const out = await below();
         order.push("outer-offload");
         if (out.type !== "text") return out;
@@ -162,7 +163,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
   });
 
   it("Clock 1: enforces 3 MiB per-file and 10 MiB per-result inline-history safety cap below extends: false", async () => {
-    const nakedStack = stackOf([{ harness: defineHarness({ extends: false }), label: "naked" }]);
+    const nakedStack = stackOf([], undefined, { replaceDefaults: true });
     const overSingle = Buffer.alloc(MAX_INLINE_HISTORY_FILE_BYTES + 64, 0x41).toString("base64");
     const twoPointEightMib = Buffer.alloc(2_900_000, 0x42).toString("base64");
 
@@ -274,7 +275,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
   it("Clock 1: projects error and denied outputs with outcome, skips pending-auth and reserved control results, and preserves unsupported SDK provider parts", async () => {
     const seenCalls: string[] = [];
     const probe = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         seenCalls.push(`${ctx.toolName}:${ctx.callId}:${ctx.outcome}`);
         const out = await below();
         if (ctx.outcome === "error" && out.type === "error-text") {
@@ -437,7 +438,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
   it("Clock 1: runs projectToolOutput on durable tool settlement and background task results", async () => {
     const durableSeen: string[] = [];
     const redactor = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         durableSeen.push(ctx.toolName);
         const out = await below();
         return out.type === "text"
@@ -574,7 +575,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
     let returnedSameRequest = false;
 
     const inlineVision = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         const out = await below();
         if (
           out.type === "content" &&
@@ -643,7 +644,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
     const session = coreTestSession({
       agent: {
         defaultTools: false,
-        harness: defineHarness({ extends: false }),
+        harness: false,
       },
       hostPorts,
       sessionId: "clock2-extends-false",
@@ -671,7 +672,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
     );
 
     const scopedRules = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         const out = await below();
         if (ctx.toolName !== "read_file" || out.type !== "text") return out;
         const match = /^path:([^/]+\/[^/]+)\//.exec(out.value);
@@ -753,7 +754,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
 
   it("Clock 1: projectToolOutput honors explicit replacements even when the original output contains provider-native parts", async () => {
     const redactor = defineInternalHarness({
-      async projectToolOutput(_ctx, below) {
+      async toolResult(_ctx, below) {
         await below();
         return { type: "text", value: "[redacted]" };
       },
@@ -824,7 +825,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
       "base64",
     );
     const redactor = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         seen.push(`${ctx.toolName}:${ctx.outcome}`);
         const out = await below();
         if (out.type === "content") {
@@ -920,7 +921,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
     };
 
     const redactor = defineInternalHarness({
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         seen.push(`${ctx.toolName}:${ctx.outcome}`);
         const out = await below();
         if (out.type === "content") {
@@ -1041,7 +1042,7 @@ describe("defineInternalHarness and two-clock attachments", () => {
         }
         return await below();
       },
-      async projectToolOutput(ctx, below) {
+      async toolResult(ctx, below) {
         seen.push(`${ctx.toolName}:${ctx.outcome}`);
         const out = await below();
         if (out.type === "content") {
