@@ -6,7 +6,7 @@ import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
-import { createApprovalContext } from "#testing/approval-resume.js";
+import { createApprovalContext } from "#testing/core-session.js";
 import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import {

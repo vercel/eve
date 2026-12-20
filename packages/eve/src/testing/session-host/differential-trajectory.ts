@@ -31,7 +31,7 @@ import {
   toolCallStreamResult,
   type ScriptedUsage,
 } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 

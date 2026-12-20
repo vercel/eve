@@ -6,7 +6,8 @@ import type { Approval } from "#approval/definition.js";
 import { conversationOf } from "#client/conversation.js";
 import type { EveToolPart } from "#client/message-types.js";
 import type { HostPorts } from "#context/core-host.js";
-import { SandboxKey } from "#context/keys.js";
+import { ContextContainer } from "#context/container.js";
+import { AuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import {
   createCoreSession,
@@ -58,6 +59,19 @@ export function testUser(
 
 export const ALICE: SessionAuthContext = testUser("alice");
 export const BOB: SessionAuthContext = testUser("bob");
+
+export function createApprovalContext(): ContextContainer {
+  const responder = testUser("user-1");
+  const ctx = new ContextContainer();
+  ctx.set(AuthKey, responder);
+  ctx.set(SessionIdKey, "generate-approval-resume-session");
+  ctx.set(SessionKey, {
+    auth: { current: responder, initiator: null },
+    sessionId: "generate-approval-resume-session",
+    turn: { id: "turn-1", sequence: 1 },
+  });
+  return ctx;
+}
 
 export function gate<T = void>() {
   let open!: (value: T) => void;

@@ -18,9 +18,9 @@ import {
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";
@@ -688,7 +688,7 @@ describe("schedule creation and invocation", () => {
 
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
+      const runtime = createLocalRuntime({ compiledArtifactsSource });
       try {
         const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
         const payload = createScheduleCollectionPayload({

@@ -14,9 +14,9 @@ import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-
 import { dispatchWorkflowSessionCommand } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
@@ -72,7 +72,7 @@ async function withCustomDataSession(
   },
   fn: (ctx: {
     readonly channelAddress: ReturnType<typeof createChannelAddress>;
-    readonly runtime: ReturnType<typeof createTestInProcessRuntime>;
+    readonly runtime: ReturnType<typeof createLocalRuntime>;
   }) => Promise<void>,
 ): Promise<void> {
   const test = await createTestRuntime({
@@ -87,7 +87,7 @@ async function withCustomDataSession(
   });
 
   await test.run(async () => {
-    const runtime = createTestInProcessRuntime({
+    const runtime = createLocalRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     const unregisterRuntime = registerInProcessRuntime(runtime);

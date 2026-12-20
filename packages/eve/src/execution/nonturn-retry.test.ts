@@ -1,12 +1,20 @@
-// @linux-only: non-turn step retry adoption
 import { expect, it, onTestFinished } from "vitest";
+
+import { loadContext } from "#context/container.js";
+import { defineDynamic } from "#definitions/authoring/connections/dynamic.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineHook } from "#definitions/authoring/hook.js";
 import { registerHost, registerSessionLineStore } from "#execution/hosts.js";
+import { readSessionRecordHistory, streamSessionEvents } from "#execution/session-event-stream.js";
+import { applySessionStateDelta } from "#execution/session/state-delta.js";
+import { ConnectionRegistryKey } from "#execution/session/step-scope/providers/connection.js";
+import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { createStepAttempts } from "#testing/workflow-emulator/step-attempts.js";
-import { streamSessionEvents } from "#execution/session-event-stream.js";
-import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
+import { createStreamChecker } from "#protocol/session-events/checker.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
+import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import {
@@ -20,16 +28,6 @@ import {
   settleTurn,
   type TestStepAttempt,
 } from "#testing/workflow-fixtures/nonturn-retry-steps.js";
-import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
-import { createStreamChecker } from "#protocol/session-events/checker.js";
-import { isStoredLine } from "#protocol/session-events/envelope.js";
-import { schemaViolation } from "#protocol/session-events/schemas.js";
-import { readSessionRecordHistory } from "#execution/session-event-stream.js";
-import { defineHook } from "#definitions/authoring/hook.js";
-import { defineDynamic } from "#definitions/authoring/connections/dynamic.js";
-import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { loadContext } from "#context/container.js";
-import { ConnectionRegistryKey } from "#execution/session/step-scope/providers/connection.js";
 
 let nextSession = 0;
 
@@ -37,14 +35,14 @@ function sessionSteps() {
   const sessionId = `session-nonturn-${++nextSession}`;
   const lines = createStoredLineStore(createMemoryStorage());
   const stream = lines.open(sessionId);
-  const attempts = createStepAttempts();
+  let entering: number | undefined;
   const releases = [
     registerSessionLineStore(sessionId, lines),
     registerHost({
       deliver: async () => undefined,
       runEnded: () => undefined,
       cancelRun: () => undefined,
-      stepAttempt: () => attempts.current(),
+      stepAttempt: () => entering,
     }),
   ];
   onTestFinished(() => {
@@ -84,9 +82,13 @@ function sessionSteps() {
       );
     },
     async run<T>(attempt: number, body: (step: TestStepAttempt) => Promise<T>): Promise<T> {
-      const result = await attempts.enter(attempt, () =>
-        body({ attempt, sessionId, sessionWritable: writable() }),
-      );
+      entering = attempt;
+      let result: T;
+      try {
+        result = await body({ attempt, sessionId, sessionWritable: writable() });
+      } finally {
+        entering = undefined;
+      }
       return structuredClone(result);
     },
     async lines() {
