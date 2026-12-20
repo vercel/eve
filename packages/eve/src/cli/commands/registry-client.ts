@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { parse as parseJsonc } from "jsonc-parser";
@@ -132,6 +132,39 @@ function formatWindowsCmdCommand(target: string, args: readonly string[]): strin
   }
   const inner = [escapeWindowsCmdMetaChars(target), ...args.map(quoteWindowsCmdArgument)].join(" ");
   return `"${inner}"`;
+}
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    return existsSync(filePath) && statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function resolveWindowsExecutable(
+  command: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  const pathext = (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const hasExt = extname(command).length > 0;
+  const candidateNames = hasExt
+    ? [command]
+    : pathext.map((ext) => `${command}${ext.toLowerCase()}`);
+
+  for (const rawDir of pathEnv.split(";")) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/u, "$1");
+    if (dir.length === 0) continue;
+    for (const name of candidateNames) {
+      const candidate = join(dir, name);
+      if (isExistingFile(candidate)) return candidate;
+    }
+  }
+  return undefined;
 }
 
 function expandEnvTemplate(
@@ -757,12 +790,21 @@ function shadcnCliCommand(
 async function execCommand(command: string, args: readonly string[], cwd: string): Promise<void> {
   try {
     if (process.platform === "win32") {
+      const resolved = resolveWindowsExecutable(command, process.env);
+      if (resolved !== undefined && /\.(?:exe|com)$/iu.test(resolved)) {
+        await execFileAsync(resolved, [...args], { cwd, env: process.env });
+        return;
+      }
       const comSpec = process.env.ComSpec?.trim() || "cmd.exe";
-      await execFileAsync(comSpec, ["/d", "/s", "/c", formatWindowsCmdCommand(command, args)], {
-        cwd,
-        env: process.env,
-        windowsVerbatimArguments: true,
-      });
+      await execFileAsync(
+        comSpec,
+        ["/d", "/s", "/c", formatWindowsCmdCommand(resolved ?? command, args)],
+        {
+          cwd,
+          env: process.env,
+          windowsVerbatimArguments: true,
+        },
+      );
       return;
     }
     await execFileAsync(command, [...args], { cwd, env: process.env });

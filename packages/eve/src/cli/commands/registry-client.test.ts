@@ -1,14 +1,18 @@
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
+  detectPackageManagerMock,
   execFileMock,
   existsSyncMock,
   lstatMock,
   mkdirMock,
   readFileMock,
   realpathMock,
+  statSyncMock,
   writeFileMock,
 } = vi.hoisted(() => ({
+  detectPackageManagerMock: vi.fn(async () => ({ kind: "pnpm", source: "lockfile" })),
   execFileMock: vi.fn(
     (
       _cmd: string,
@@ -19,20 +23,21 @@ const {
       cb(null, { stdout: "", stderr: "" });
     },
   ),
-  existsSyncMock: vi.fn(() => false),
+  existsSyncMock: vi.fn((_target: string) => false),
   lstatMock: vi.fn(async (_target: string): Promise<{ isSymbolicLink: () => boolean }> => {
     throw Object.assign(new Error("missing"), { code: "ENOENT" });
   }),
   mkdirMock: vi.fn(async () => undefined),
   readFileMock: vi.fn(async () => ""),
   realpathMock: vi.fn(async (target: string) => target),
+  statSyncMock: vi.fn((_target: string) => ({ isFile: () => true })),
   writeFileMock: vi.fn(async () => undefined),
 }));
 
 vi.mock("node:child_process", () => ({ execFile: execFileMock }));
 vi.mock("node:fs", async () => {
   const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
-  return { ...actual, existsSync: existsSyncMock };
+  return { ...actual, existsSync: existsSyncMock, statSync: statSyncMock };
 });
 vi.mock("node:fs/promises", () => ({
   lstat: lstatMock,
@@ -42,7 +47,7 @@ vi.mock("node:fs/promises", () => ({
   writeFile: writeFileMock,
 }));
 vi.mock("#setup/package-manager.js", () => ({
-  detectPackageManager: vi.fn(async () => ({ kind: "pnpm", source: "lockfile" })),
+  detectPackageManager: detectPackageManagerMock,
 }));
 
 import {
@@ -55,13 +60,16 @@ import {
 describe("registry-client", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    detectPackageManagerMock.mockResolvedValue({ kind: "pnpm", source: "lockfile" });
     existsSyncMock.mockReturnValue(false);
+    statSyncMock.mockReturnValue({ isFile: () => true });
     lstatMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     readFileMock.mockResolvedValue("");
     realpathMock.mockImplementation(async (target: string) => target);
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
@@ -157,10 +165,17 @@ describe("registry-client", () => {
     expect(writeFileMock).toHaveBeenCalledWith("/repo/.env.local", "SLACK_BOT_TOKEN=\n", "utf8");
   });
 
-  it("invokes Windows package-manager shims via ComSpec with verbatim double-escaped quoting", async () => {
+  it("invokes Windows .cmd shims via ComSpec and spawns native .exe package managers directly", async () => {
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
     try {
+      const pnpmShim = join("/win-shims", "pnpm.cmd");
+      const bunExe = join("/win-bun", "bun.exe");
+      vi.stubEnv("PATH", "/win-shims;/win-bun");
+      vi.stubEnv("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+      existsSyncMock.mockImplementation(
+        (target: string) => target === pnpmShim || target === bunExe,
+      );
       vi.stubGlobal(
         "fetch",
         vi.fn(
@@ -184,8 +199,25 @@ describe("registry-client", () => {
         expect.objectContaining({ cwd: "/repo", windowsVerbatimArguments: true }),
         expect.any(Function),
       );
-      const callOpts = execFileMock.mock.calls[0]?.[2] as { shell?: unknown } | undefined;
-      expect(callOpts?.shell).toBeUndefined();
+      const shimOpts = execFileMock.mock.calls[0]?.[2] as { shell?: unknown } | undefined;
+      expect(shimOpts?.shell).toBeUndefined();
+
+      execFileMock.mockClear();
+      detectPackageManagerMock.mockResolvedValueOnce({ kind: "bun", source: "lockfile" });
+
+      await addRegistryItems(["https://eve.dev/r/channel/slack.json"], { cwd: "/repo" });
+
+      expect(execFileMock).toHaveBeenCalledWith(
+        bunExe,
+        ["add", "chat@^4.47.0"],
+        expect.objectContaining({ cwd: "/repo" }),
+        expect.any(Function),
+      );
+      const exeOpts = execFileMock.mock.calls[0]?.[2] as
+        | { shell?: unknown; windowsVerbatimArguments?: unknown }
+        | undefined;
+      expect(exeOpts?.shell).toBeUndefined();
+      expect(exeOpts?.windowsVerbatimArguments).toBeUndefined();
     } finally {
       if (platformDescriptor !== undefined) {
         Object.defineProperty(process, "platform", platformDescriptor);
