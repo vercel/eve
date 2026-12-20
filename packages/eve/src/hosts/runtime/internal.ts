@@ -10,7 +10,8 @@ import type {
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
 import type { AgentGraph } from "#runtime/graph-types.js";
-import type { StoredLine } from "#protocol/session-events/envelope.js";
+import type { Principal, StoredLine } from "#protocol/session-events/envelope.js";
+import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { Delivery } from "#shared/delivery.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import type { JsonObject } from "#shared/json.js";
@@ -35,8 +36,11 @@ export interface RuntimeStepDeliveryInput {
   readonly answers?: Parameters<RuntimeSessionHandle["respond"]>[0];
   readonly auth?: SessionAuthContext | null;
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly clientContext?: readonly string[];
   readonly context?: readonly string[];
   readonly deliveryId?: string;
+  readonly deliveryPrincipal?: Principal;
+  readonly deliverySource?: DeliverySource;
   readonly history?: readonly SessionHistoryMessage[];
   readonly inputText?: string;
   readonly message?: MessageContent;
@@ -46,6 +50,7 @@ export interface RuntimeStepDeliveryInput {
   readonly principalPolicy?: PrincipalPolicy;
   readonly signal?: AbortSignal;
   readonly turnPolicy?: TurnMode;
+  readonly typedAnswers?: boolean;
   readonly uploadPolicy?: UploadPolicy;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
@@ -103,6 +108,17 @@ export interface RuntimeBackend {
     options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
   ): Promise<void>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
+  runControl?(
+    sessionId: string,
+    control:
+      | import("#execution/core/core-step.js").CoreControl
+      | {
+          readonly deliveryId?: string;
+          readonly kind: "cancel";
+          readonly principal?: Principal;
+          readonly turnId?: string | null;
+        },
+  ): Promise<void>;
   readRecord(
     sessionId: string,
   ): Promise<
@@ -112,9 +128,15 @@ export interface RuntimeBackend {
     sessionId: string,
     history: readonly SessionHistoryMessage[],
     channel?: ChannelBindingRecord,
+    serializedContext?: Readonly<Record<string, unknown>>,
   ): Promise<boolean>;
   hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
+  invalidateAgents?(): void;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
+  setContinuationAliasListener?(
+    listener: (sessionId: string, tokens: readonly string[]) => void,
+  ): void;
+  whenIdle?(): Promise<void>;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
   prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;
   readStream?(
@@ -192,4 +214,14 @@ export function getRuntimeBackend(runtime: EveRuntime): RuntimeBackend {
     throw new Error("Expected an agent instance created by createAgent().");
   }
   return backend;
+}
+
+const compiledTaskAgentInputs = new WeakSet<CoreAgentInput>();
+
+export function markCompiledTaskSubagentAgent(input: CoreAgentInput): void {
+  compiledTaskAgentInputs.add(input);
+}
+
+export function isCompiledTaskSubagentAgent(input: CoreAgentInput): boolean {
+  return compiledTaskAgentInputs.has(input);
 }

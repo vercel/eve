@@ -7,7 +7,7 @@ import { CapabilitiesKey } from "#context/keys.js";
 import { createCoreSession, type CoreSessionHandle } from "#embed/core-session.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { ActorDeliverResult } from "#hosts/fenced/fenced-actor.js";
-import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createStoredLineStore } from "#testing/stored-line-store.js";
 import {
   chunkStorageKey,
   isSessionLeaseActive,

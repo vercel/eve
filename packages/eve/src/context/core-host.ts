@@ -19,6 +19,7 @@ import type {
   BackgroundTasksPort,
   HarnessSession,
   HarnessStepInput,
+  KernelConfig,
   SessionPublication,
   SignInCompletions,
 } from "#harness/types.js";
@@ -152,6 +153,7 @@ export interface AuthorizationPort {
 }
 
 export interface StepLifecycleScope {
+  readonly instrumentation?: KernelConfig["instrumentation"];
   readonly session: HarnessSession;
   readonly signInCompletions?: SignInCompletions;
   readonly stepInput?: HarnessStepInput;

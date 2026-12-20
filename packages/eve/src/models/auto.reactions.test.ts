@@ -5,8 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineDynamic } from "#definitions/authoring/model.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -121,7 +120,7 @@ async function runTwoTurns(): Promise<{ readonly log: string[]; readonly decisio
     },
   });
   const continuationToken = "http:auto-routing";
-  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+  const runtime = createLocalRuntime({ agent });
   try {
     const handle = await runtime.createSession({
       adapter: { kind: "http", state: {} },
@@ -216,7 +215,7 @@ describe("auto() as the agent's model", () => {
         }),
       },
     });
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    const runtime = createLocalRuntime({ agent });
     try {
       await runtime.createSession({
         adapter: { kind: "http", state: {} },
@@ -230,7 +229,6 @@ describe("auto() as the agent's model", () => {
     }
 
     const calls = log.filter((entry) => entry === "build" || entry.startsWith("call:"));
-    expect(calls.slice(0, 2)).toEqual(["build", "call:small"]);
-    expect(calls.slice(2, 5)).toEqual(["build", "build", "call:large"]);
+    expect(calls).toEqual(["build", "call:small", "build", "call:large"]);
   });
 });

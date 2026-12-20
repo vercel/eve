@@ -1,9 +1,7 @@
 import type { Runtime } from "#channel/types.js";
+import { createFencedTestRuntime } from "#testing/fenced-test-runtime.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-
-import { questionWorkflowBodies } from "./question-workflows.js";
 
 export interface ConformanceHost {
   readonly kind: TestHostKind;
@@ -20,22 +18,20 @@ const IN_PROCESS_CALLBACK_BASE_URL = "http://conformance.in-process";
 export function inProcessConformanceHost(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): ConformanceHost {
-  const runtime = createLocalRuntime(
+  const runtime = createFencedTestRuntime(
     { compiledArtifactsSource },
     { callbackBaseUrl: IN_PROCESS_CALLBACK_BASE_URL },
   );
-  for (const { body, workflowId } of questionWorkflowBodies())
-    runtime.registerWorkflow(workflowId, body);
   return {
-    kind: "in-process",
-    runtime,
     addressClaimed: async (continuationToken) => runtime.holds(continuationToken),
-    runningSteps: async (sessionId) =>
-      runtime.stepsRunning(sessionId) > 0 ? ["turn step (running)"] : [],
-    settled: () => runtime.idle(),
     cancelRunOutsideEve: async () => {
       throw new Error("An in-process session has no run to cancel outside eve.");
     },
     dispose: () => runtime.dispose(),
+    kind: "in-process",
+    runningSteps: async (sessionId) =>
+      runtime.stepsRunning(sessionId) > 0 ? ["turn step (running)"] : [],
+    runtime,
+    settled: () => runtime.idle(),
   };
 }

@@ -57,6 +57,8 @@ export function createActorSliceDriver(
               turnSteps: drive.record.turnSteps,
             });
           },
+          checkpointOnTurnStart:
+            drive.record.channel !== undefined || drive.taken?.channelMeta !== undefined,
           continuations: config.continuations,
           control: plan.control,
           ...(config.defaultSettings !== undefined && {
@@ -108,6 +110,7 @@ export function createActorSliceDriver(
         slice.stepsRun,
       );
       local.activeTurnId = afterTurnId;
+      local.drivingTurn = afterTurnId !== undefined;
       const ended = after.view.session.status === "ended";
       const runnable = slice.outcome.kind === "continue";
       const handover = !ended && runnable && shouldHandover?.() === true;

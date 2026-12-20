@@ -1,6 +1,9 @@
+import { EveAttachmentError } from "#attachments/errors.js";
+import { deserializeUrlFilePart, isSerializedUrlFilePart } from "#attachments/url-refs.js";
 import {
   callAdapterEventHandler,
   createAdapterEventDispatcher,
+  defaultDeliverResult,
   seedChannelState,
   type AdapterEventDispatcher,
   type AdapterEventDispatchItem,
@@ -20,8 +23,15 @@ import type {
   SessionCommandResult,
   TurnMode,
 } from "#channel/types.js";
+import { isUploadsDisabled } from "#channel/upload-policy.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, ContinuationTokenKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  AuthKey,
+  ContinuationHookTokensKey,
+  ContinuationTokenKey,
+  SessionIdKey,
+  SessionKey,
+} from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
@@ -30,9 +40,11 @@ import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.j
 import { createEventReader } from "#protocol/session-lines.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import { deepEqual } from "#shared/deep-equal.js";
 import type { Delivery } from "#shared/delivery.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
 import type { JsonObject } from "#shared/json.js";
+import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 
 import type { RuntimeBackend } from "./internal.js";
@@ -186,6 +198,160 @@ export function buildChannelAdapterCtx(input: {
   };
 }
 
+export function diffChannelStatePatch(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+  base?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = { __proto__: null, ...base };
+  if (after)
+    for (const [k, v] of Object.entries(after)) if (!before || !deepEqual(before[k], v)) out[k] = v;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+async function resolveAdapterMessageFiles(
+  message: MessageContent | undefined,
+  adapter: ChannelAdapter,
+  adapterCtx: ChannelAdapterContext,
+  container: ContextContainer,
+): Promise<MessageContent | undefined> {
+  if (
+    message === undefined ||
+    typeof message === "string" ||
+    adapter.fetchFile === undefined ||
+    (adapter.uploadPolicy !== undefined && isUploadsDisabled(adapter.uploadPolicy))
+  ) {
+    return message;
+  }
+  const fetchFile = adapter.fetchFile;
+  const resolved: Exclude<MessageContent, string>[number][] = [];
+  let changed = false;
+  for (const part of message) {
+    if (part.type !== "file") {
+      resolved.push(part);
+      continue;
+    }
+    const href =
+      part.data instanceof URL
+        ? part.data.href
+        : isSerializedUrlFilePart(part.data)
+          ? deserializeUrlFilePart(part.data).href
+          : typeof part.data === "string" && /^https?:\/\//i.test(part.data)
+            ? part.data
+            : undefined;
+    let fetched: Awaited<ReturnType<typeof fetchFile>> = null;
+    if (href !== undefined) {
+      try {
+        fetched = await contextStorage.run(container, () => fetchFile(href, adapterCtx));
+      } catch (error) {
+        changed = true;
+        const filename = part.filename?.trim() || "file";
+        const detail =
+          error instanceof EveAttachmentError
+            ? error.message
+            : `Attachment retrieval failed in the "${adapter.kind}" channel.`;
+        log.warn("channel attachment retrieval failed", {
+          adapterKind: adapter.kind,
+          error,
+          filename: part.filename,
+        });
+        resolved.push({
+          text: `Attachment ${filename} could not be retrieved: ${detail}`,
+          type: "text",
+        });
+        continue;
+      }
+    }
+    if (fetched === null) {
+      resolved.push(part);
+      continue;
+    }
+    changed = true;
+    const rawBytes = Buffer.isBuffer(fetched) ? fetched : fetched.bytes;
+    const extra = Buffer.isBuffer(fetched) ? undefined : fetched;
+    resolved.push({
+      ...part,
+      data: new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength),
+      ...(extra?.filename !== undefined && { filename: extra.filename }),
+      ...(extra?.mediaType !== undefined && { mediaType: extra.mediaType }),
+    });
+  }
+  return changed ? resolved : message;
+}
+
+export async function prepareAdapterDelivery(input: {
+  readonly adapter?: ChannelAdapter;
+  readonly auth?: SessionAuthContext | null;
+  readonly baseStatePatch?: Record<string, unknown>;
+  readonly channelKey?: string;
+  readonly continuationToken?: string;
+  readonly existingBinding?: ChannelBindingRecord;
+  readonly payload: DeliverPayload;
+  readonly sessionId: string;
+  readonly waitUntil?: (task: Promise<unknown>) => void;
+}) {
+  const { adapter, existingBinding: prev, payload } = input;
+  const pState =
+    typeof payload.state === "object" && payload.state !== null
+      ? (payload.state as Record<string, unknown>)
+      : undefined;
+  const merged = diffChannelStatePatch(undefined, pState, input.baseStatePatch);
+  let adapterCtxPair: ReturnType<typeof buildChannelAdapterCtx> | undefined;
+  let patch = merged;
+  let stepInput;
+  if (adapter && (adapter.deliver || adapter.fetchFile)) {
+    const state = seedChannelState(
+      adapter.state,
+      prev?.state ? (merged ? { ...prev.state, ...merged } : prev.state) : merged,
+    );
+    const before = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
+    adapterCtxPair = buildChannelAdapterCtx({
+      adapter,
+      auth: input.auth === undefined ? (prev?.auth ?? null) : input.auth,
+      continuationToken: input.continuationToken ?? prev?.continuationToken,
+      sessionId: input.sessionId,
+      state,
+      waitUntil: input.waitUntil,
+    });
+    stepInput = await contextStorage.run(adapterCtxPair.container, () =>
+      adapter.deliver
+        ? adapter.deliver(payload, adapterCtxPair!.ctx)
+        : defaultDeliverResult(payload),
+    );
+    if (stepInput) {
+      patch = diffChannelStatePatch(before, adapterCtxPair.ctx.state, merged);
+      if (adapter.fetchFile !== undefined && stepInput.message !== undefined) {
+        const resolvedMessage = await resolveAdapterMessageFiles(
+          stepInput.message,
+          adapter,
+          adapterCtxPair.ctx,
+          adapterCtxPair.container,
+        );
+        if (resolvedMessage !== stepInput.message) {
+          stepInput = { ...stepInput, message: resolvedMessage };
+        }
+      }
+    }
+  } else {
+    stepInput = defaultDeliverResult(payload);
+  }
+  const channelMeta: ChannelDeliveryMeta | undefined = input.channelKey
+    ? {
+        channelKey: input.channelKey,
+        ...(input.continuationToken !== undefined && {
+          continuationToken: input.continuationToken,
+        }),
+        ...(patch && { statePatch: JSON.parse(JSON.stringify(patch)) as JsonObject }),
+      }
+    : undefined;
+  return {
+    adapterCtxPair,
+    channelMeta,
+    continuationAliases: adapterCtxPair?.container.get(ContinuationHookTokensKey),
+    stepInput,
+  };
+}
+
 interface EmbeddedChannel extends Pick<
   Runtime,
   "createSession" | "getStreamTailIndex" | "hasRunnableOwner"
@@ -201,6 +367,7 @@ interface EmbeddedChannel extends Pick<
       readonly deliveryId?: string;
       readonly principalPolicy?: PrincipalPolicy;
       readonly turnPolicy?: TurnMode;
+      readonly typedAnswers?: boolean;
     },
   ) => Promise<Delivery>;
   readonly waitUntil: (promise: Promise<unknown>) => void;
@@ -257,6 +424,7 @@ export function createEmbeddedChannelRuntime(
         deliveryId,
         principalPolicy: command.principalPolicy,
         turnPolicy: command.turnPolicy,
+        ...(command.caller !== undefined && { typedAnswers: false }),
       });
       return attachCommandDelivery(
         {
@@ -335,7 +503,10 @@ export async function capAdapterWait<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorChannelHost {
+export function createActorChannelHost(
+  registry: RuntimeChannelRegistry,
+  onContinuationAlias?: (sessionId: string, tokens: readonly string[]) => void,
+): ActorChannelHost {
   const liveSlices = new WeakMap<object, LiveSliceState>();
 
   const requireAdapter = (
@@ -363,11 +534,11 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
     sessionId: string,
   ): LiveSliceState => {
     const existing = liveSlices.get(drive);
-    if (
-      existing !== undefined &&
-      existing.expectedDispatchedSeq === binding.dispatchedSeq &&
-      existing.binding.turnId === binding.turnId
-    ) {
+    if (existing !== undefined && existing.expectedDispatchedSeq === binding.dispatchedSeq) {
+      const patch = diffChannelStatePatch(existing.binding.state, binding.state);
+      if (patch !== undefined) {
+        existing.state = { ...existing.state, ...patch };
+      }
       existing.binding = binding;
       return existing;
     }
@@ -394,6 +565,8 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
           });
           await contextStorage.run(container, () => callAdapterEventHandler(adapter, event, ctx));
           live.state = ctx.state;
+          const aliases = container.get(ContinuationHookTokensKey);
+          if (aliases?.length) onContinuationAlias?.(sessionId, aliases);
         },
         onClose: () => adapter.close?.(live.state),
       }),

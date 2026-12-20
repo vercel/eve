@@ -66,15 +66,32 @@ export interface ChildSessionEvent {
   readonly usage?: TokenUsage;
 }
 
+export interface BackgroundChildSettlement {
+  readonly body: string;
+  readonly name: string;
+  readonly seq: number;
+  readonly status: "completed" | "failed";
+  readonly target: string;
+}
+
 export interface CoreSubagentDriverOptions {
   readonly capabilities?: import("#shared/session-types.js").SessionCapabilities;
   readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly leaseMs?: number;
   readonly now?: () => number;
+  readonly onBackgroundSettled?: (
+    parentSessionId: string,
+    event: BackgroundChildSettlement,
+  ) => void;
   readonly onChildUsage?: (attribution: ChildUsageAttribution) => void;
   readonly route?: readonly string[];
   readonly storage: import("#hosts/fenced/storage.js").SessionStorage;
+  readonly trackBackgroundWork?: (
+    parentSessionId: string,
+    name: string,
+    work: Promise<unknown>,
+  ) => void;
 }
 
 export interface ChildUsageAttribution {

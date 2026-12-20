@@ -1,3 +1,5 @@
+import type { Principal } from "#protocol/session-events/envelope.js";
+import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { FactOf } from "#protocol/session-events/facts.js";
 import type { ModelMessage } from "ai";
 
@@ -111,6 +113,8 @@ export interface ConsumedDelivery {
   readonly deliveryId: string;
   readonly parts: readonly UserPart[];
   readonly history?: readonly ImportedMessage[];
+  readonly principal?: Principal;
+  readonly source?: DeliverySource;
 }
 
 function followedTurn(projection: SessionProjection): string | null {
@@ -1011,5 +1015,21 @@ export const recordChildSent = (data: FactOf<"child.sent">["data"], scope: Child
 export const startChildTask = (data: FactOf<"task.started">["data"], scope: ChildScope): Commit =>
   commitOf([{ ...fact("task.started", data), scope: scopedChild(scope) }]);
 
-export const endChildTask = (data: FactOf<"task.ended">["data"], turnId?: string): Commit =>
-  commitOf([{ ...fact("task.ended", data), ...(turnId !== undefined && { scope: { turnId } }) }]);
+export const endChildTask = (
+  data: FactOf<"task.ended">["data"],
+  turnId?: string,
+  openCallId?: string,
+): Commit =>
+  commitOf([
+    ...(openCallId !== undefined
+      ? [
+          fact("call.settled", {
+            callId: openCallId,
+            ...(data.error !== undefined && { error: data.error }),
+            outcome: data.outcome === "cancelled" ? "interrupted" : data.outcome,
+            ...(data.reason !== undefined && { reason: data.reason }),
+          }),
+        ]
+      : []),
+    { ...fact("task.ended", data), ...(turnId !== undefined && { scope: { turnId } }) },
+  ]);

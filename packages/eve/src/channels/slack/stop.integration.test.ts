@@ -17,7 +17,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { slackChannel, type SlackChannelConfig } from "#channels/slack/slackChannel.js";
 
 const SECRET = "slack-stop-integration-secret";

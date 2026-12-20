@@ -7,7 +7,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { attemptIdempotencyKey, type InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import {
   finalizeInstrumentationProviders,

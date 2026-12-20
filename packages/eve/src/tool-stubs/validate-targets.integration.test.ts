@@ -9,7 +9,7 @@ import { defineExtension } from "#definitions/authoring/extension.js";
 import { attachExtensionSourceRoot } from "#shared/extension-source.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { agent } from "#tools/framework/agent-entry.js";

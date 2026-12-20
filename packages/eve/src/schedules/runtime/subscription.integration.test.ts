@@ -20,7 +20,7 @@ import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";

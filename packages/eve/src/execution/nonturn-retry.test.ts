@@ -9,7 +9,7 @@ import { readSessionRecordHistory, streamSessionEvents } from "#execution/sessio
 import { applySessionStateDelta } from "#execution/session/state-delta.js";
 import { ConnectionRegistryKey } from "#execution/session/step-scope/providers/connection.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
-import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createStoredLineStore } from "#testing/stored-line-store.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { emitTerminalSessionCompletionStep } from "#hosts/workflow/runtime/terminal-session-completion-step.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";

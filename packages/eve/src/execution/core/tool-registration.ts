@@ -77,6 +77,7 @@ export interface DurableToolCallBatchOptions {
 export type ToolWait =
   | { readonly wakeAt: number }
   | { readonly ask: ToolQuestion }
+  | { readonly asks: readonly ToolQuestion[] }
   | { readonly hook: string }
   | {
       readonly callTools: readonly DurableToolRequest[];
@@ -87,7 +88,11 @@ export type ToolWait =
 export type ToolWakeEvent =
   | { readonly kind: "resume" }
   | { readonly kind: "wake"; readonly now: number }
-  | { readonly kind: "answer"; readonly answer: DurableToolAskOutcome }
+  | {
+      readonly kind: "answer";
+      readonly answer: DurableToolAskOutcome;
+      readonly answers?: readonly DurableToolAskOutcome[];
+    }
   | { readonly kind: "hook"; readonly payload?: JsonValue }
   | {
       readonly kind: "tools";

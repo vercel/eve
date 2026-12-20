@@ -1,14 +1,9 @@
 import "#runtime/register-eve-host.js";
 import { resolveAgentApproval } from "#runtime/agent/resolve-approval.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { compiledDelegates } from "#execution/agent-sessions/metadata.js";
 import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
-import {
-  registerCodeWorkflow,
-  type CodeWorkflowFunction as WorkflowFunction,
-} from "#hosts/local/code-workflows.js";
 import { memoryLayer, memoryToolsLayer } from "#memory/definition.js";
 export { memoryLayer, memoryToolsLayer };
 import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
@@ -17,7 +12,6 @@ import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import { type SessionAgent, type SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import { declared, type ResolvedScheduleCollection } from "#runtime/types.js";
 import { scheduleCollectionToolSlot } from "#shared/schedule-collection-tools.js";
-import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import {
   buildAgentStack,
   compactionModelLayer,
@@ -45,31 +39,6 @@ import {
 
 const agents = new WeakMap<CompiledBundle, SessionAgent>();
 const graphAgents = new WeakMap<AgentGraph, Map<string, SessionAgent>>();
-const registeredWorkflowGraphs = new WeakSet<AgentGraph>();
-
-function registerGraphWorkflowTools(graph: AgentGraph): void {
-  if (registeredWorkflowGraphs.has(graph)) return;
-  registeredWorkflowGraphs.add(graph);
-  const entries = [
-    { node: graph.root, nodeId: ROOT_COMPILED_AGENT_NODE_ID },
-    ...[...graph.nodesByNodeId.entries()].map(([nodeId, node]) => ({ node, nodeId })),
-  ];
-  for (const { node } of entries) {
-    for (const entry of node.toolRegistry.toolsByName.values()) {
-      const handling = entry.prepared.behavior?.handling;
-      if (handling?.kind !== "dispatch" || handling.target.kind !== "workflow-tool-call") {
-        continue;
-      }
-      const { entryPoint, workflowId } = handling.target;
-      const definition = entry.definition.workflowDefinition ?? entry.definition;
-      if (!isWorkflowToolDefinition(definition)) continue;
-      const fn = Reflect.get(definition, entryPoint);
-      if (typeof fn === "function") {
-        registerCodeWorkflow(workflowId, fn as WorkflowFunction);
-      }
-    }
-  }
-}
 
 export interface FromAgentGraphOptions {
   readonly nodeId?: string;
@@ -80,9 +49,6 @@ export function fromAgentGraph(
   graph: AgentGraph,
   options: FromAgentGraphOptions = {},
 ): SessionAgent {
-  if (graph.compiledArtifactsSource.kind === "memory") {
-    registerGraphWorkflowTools(graph);
-  }
   const cacheKey = `${options.nodeId ?? ""}\0${options.runtimeReferenceId ?? ""}`;
   let byKey = graphAgents.get(graph);
   if (byKey === undefined) {

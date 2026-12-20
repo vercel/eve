@@ -8,8 +8,7 @@ import { defineHook } from "#definitions/authoring/hook.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -120,7 +119,7 @@ describe("defineState on cancelled turns", () => {
       sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
 
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    const runtime = createLocalRuntime({ agent });
     try {
       const handle = await runtime.createSession({
         adapter: { kind: "http", state: {} },
@@ -272,7 +271,7 @@ describe("defineState on cancelled turns", () => {
       },
     });
 
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    const runtime = createLocalRuntime({ agent });
     try {
       const handle = await runtime.createSession({
         adapter: { kind: "http", state: {} },

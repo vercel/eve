@@ -84,6 +84,7 @@ export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeli
   activeTurnId?: string;
   claims: number;
   driving: number;
+  drivingTurn?: boolean;
   fence?: number;
   cancelling: CancelIntent;
   slice?: AbortController;
@@ -155,10 +156,22 @@ function continuationToStepInput(
     `continue_${crypto.randomUUID()}`;
   const auth: SessionAuthContext | null =
     continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
+  const principal = continuation.auth
+    ? { id: continuation.auth.principalId, type: continuation.auth.principalType ?? "user" }
+    : undefined;
+  const meta = continuation.deliveryMetadata;
+  const deliveries = meta?.length
+    ? meta.map((e, i) => ({
+        deliveryId: e.deliveryId ?? `${deliveryId}:${String(i)}`,
+        parts: textPartsOf(continuation.payloads[e.payloadIndex ?? i]?.message),
+        ...(principal && { principal }),
+        source: { channel: e.channelKind ?? "http", ...(e.hook !== undefined && { hook: e.hook }) },
+      }))
+    : [{ deliveryId, parts: textPartsOf(message), ...(principal && { principal }) }];
   return definedFields({
     auth,
     context: contexts.length ? contexts : undefined,
-    deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveries,
     deliveryId,
     message,
     principalPolicy: continuation.principalPolicy,
@@ -338,13 +351,15 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
-    (hookEnd !== undefined ? { kind: "end", reason: `hook:${hookEnd.hook}` } : undefined);
+    (hookEnd !== undefined ? { hook: hookEnd.hook, kind: "end" } : undefined);
   const turnId = activeTurnOf(session.state);
   local.activeTurnId = turnId;
   const counted = record.turnSteps;
   const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
+  const c =
+    control === undefined ? undefined : typeof control === "string" ? control : control.kind;
   if (
-    (control !== undefined && control !== "compact") ||
+    (c !== undefined && c !== "compact" && c !== "ignore-cancel" && c !== "apply-cancel") ||
     (local.cancelling.kind === "turn" && local.cancelling.turnId !== turnId)
   ) {
     local.cancelling = NO_CANCEL;
@@ -383,6 +398,9 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     }
   }
   state.taken = taken;
+  local.drivingTurn =
+    turnId !== undefined ||
+    (state.taken !== undefined && control === undefined && stop === undefined);
   if (turnId === undefined) {
     local.activeTurnAuth = state.taken?.auth;
   } else if (record.auth !== undefined) {
@@ -710,6 +728,7 @@ export function createActorControls<
         const turnId = options?.turnId;
         if (turnId === null || turnId === "") return undefined;
         if (local.driving > 0) {
+          if (local.activeTurnId === undefined && local.drivingTurn !== true) return undefined;
           if (turnId !== undefined && local.activeTurnId !== turnId) return undefined;
           local.cancelling = cancelIntentOf(turnId ?? true);
           local.slice?.abort();
@@ -761,7 +780,8 @@ export function createActorControls<
           });
         if (local.driving > 0) {
           const pending = enqueue();
-          if (control !== "compact") {
+          const kind = typeof control === "string" ? control : control.kind;
+          if (kind !== "compact" && kind !== "ignore-cancel" && kind !== "apply-cancel") {
             local.cancelling = CANCEL_ANY;
             local.slice?.abort();
           }

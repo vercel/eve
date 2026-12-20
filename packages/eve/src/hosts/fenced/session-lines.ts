@@ -6,7 +6,7 @@ import {
   type LiveProgress,
 } from "#protocol/session-events/envelope.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { base64ToBytes, bytesToBase64 } from "#shared/bytes.js";
+import { base64ToBytes } from "#shared/bytes.js";
 import { parseSessionRecord, sessionStorageKey, type SessionRecord } from "./session-record.js";
 import type { SessionStorage } from "./storage.js";
 
@@ -30,14 +30,6 @@ export interface ActorLineStore extends SessionLineStore {
   refresh(sessionId: string): Promise<void>;
 }
 
-export interface StoredLineStore extends ActorLineStore {
-  open(sessionId: string): WritableStream<Uint8Array>;
-  append(sessionId: string, chunk: Uint8Array): Promise<void>;
-  appendActive(sessionId: string, chunk: Uint8Array): Promise<boolean>;
-  close(sessionId: string): Promise<void>;
-  expire(sessionId: string): Promise<void>;
-}
-
 type ProgressListener = (after: number, events: readonly SessionEvent[]) => void;
 
 const DRAIN_CONCURRENCY = 16;
@@ -59,7 +51,7 @@ interface Tail {
   readonly waiters: Set<() => void>;
 }
 
-const newTail = (): Tail => ({
+export const newLineTail = (): Tail => ({
   cache: new Map(),
   closed: false,
   count: 0,
@@ -70,29 +62,7 @@ const newTail = (): Tail => ({
   waiters: new Set(),
 });
 
-const lineDecoder = new TextDecoder();
-
-function endsSession(chunk: Uint8Array): boolean {
-  const text = lineDecoder.decode(chunk);
-  if (!text.includes('"session.ended"')) return false;
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return (
-      isStoredLine(parsed) &&
-      "facts" in parsed &&
-      parsed.facts.some(
-        (fact) =>
-          fact !== null &&
-          typeof fact === "object" &&
-          (fact as { readonly type?: unknown }).type === "session.ended",
-      )
-    );
-  } catch {
-    return false;
-  }
-}
-
-function cacheLine(tail: Tail, seq: number, encoded: string): void {
+export function cacheStoredLine(tail: Tail, seq: number, encoded: string): void {
   tail.cache.delete(seq);
   tail.cache.set(seq, encoded);
   if (tail.cache.size > MAX_CACHED_LINES) {
@@ -102,16 +72,16 @@ function cacheLine(tail: Tail, seq: number, encoded: string): void {
 
 function cachePending(tail: Tail, pending: SessionRecord["pendingLines"]): void {
   if (pending !== undefined) {
-    for (const { seq, encoded } of pending) cacheLine(tail, seq, encoded);
+    for (const { seq, encoded } of pending) cacheStoredLine(tail, seq, encoded);
   }
 }
 
 const LINES_KEY_PREFIX = "lines:";
-const linesPrefix = (sessionId: string) => `${LINES_KEY_PREFIX}${sessionId}/`;
+export const linesPrefix = (sessionId: string) => `${LINES_KEY_PREFIX}${sessionId}/`;
 const chunksPrefix = (sessionId: string) => `${linesPrefix(sessionId)}c/`;
-const chunkKey = (sessionId: string, index: number) =>
+export const chunkKey = (sessionId: string, index: number) =>
   `${chunksPrefix(sessionId)}${String(index).padStart(12, "0")}`;
-const closedKey = (sessionId: string) => `${linesPrefix(sessionId)}closed`;
+export const closedKey = (sessionId: string) => `${linesPrefix(sessionId)}closed`;
 
 const nextSeqOf = (keys: readonly string[], sessionId: string): number => {
   const prefix = chunksPrefix(sessionId);
@@ -147,7 +117,6 @@ export async function drainPendingLines(
   if (record.linesClosed === true) await storage.cas(closedKey(sessionId), null, "closed");
 }
 
-const encode = (chunk: Uint8Array): string => bytesToBase64(chunk);
 const decode = (value: string): Uint8Array => base64ToBytes(value);
 
 function wakeAll(waiters: Set<() => void>): void {
@@ -159,7 +128,7 @@ function fail(message: string, name: string): never {
   throw Object.assign(new Error(message), { name });
 }
 
-function createLineState(storage: SessionStorage) {
+export function createActorLineState(storage: SessionStorage) {
   const live = new Map<string, Tail>();
   const queues = new Map<string, Promise<unknown>>();
 
@@ -228,7 +197,7 @@ function createLineState(storage: SessionStorage) {
     if (tail?.expired === true) return;
     if (tail === undefined) {
       if (!createLive || nextLineSeq === undefined) return;
-      tail = newTail();
+      tail = newLineTail();
     }
     touchLive(sessionId, tail);
     if (tail.recoverThrough !== undefined && (nextLineSeq ?? 0) >= tail.recoverThrough)
@@ -273,7 +242,7 @@ function createLineState(storage: SessionStorage) {
       if (existing.recoverThrough !== undefined) await recover(sessionId);
       return existing;
     }
-    const tail = newTail();
+    const tail = newLineTail();
     touchLive(sessionId, tail);
     try {
       if ((await recover(sessionId)) === undefined) await syncFromKeys(sessionId, tail);
@@ -287,13 +256,13 @@ function createLineState(storage: SessionStorage) {
   const stored = async (sessionId: string): Promise<Tail | undefined> => {
     const record = await recover(sessionId);
     if (record !== undefined) {
-      const tail: Tail = { ...newTail(), closed: true, count: record.nextLineSeq ?? 0 };
+      const tail: Tail = { ...newLineTail(), closed: true, count: record.nextLineSeq ?? 0 };
       cachePending(tail, record.pendingLines);
       return tail;
     }
     const keys = await storage.list(linesPrefix(sessionId));
     if (keys.length === 0) return undefined;
-    return { ...newTail(), closed: true, count: nextSeqOf(keys, sessionId) };
+    return { ...newLineTail(), closed: true, count: nextSeqOf(keys, sessionId) };
   };
 
   const tailOf = async (sessionId: string, sync = true): Promise<Tail> => {
@@ -381,7 +350,7 @@ function createLineState(storage: SessionStorage) {
                 }
                 for (const entry of await Promise.all(batch)) {
                   if (entry === undefined) break;
-                  cacheLine(tail, next, entry.value);
+                  cacheStoredLine(tail, next, entry.value);
                   prefetched.push(decode(entry.value));
                   next += 1;
                 }
@@ -420,124 +389,11 @@ function createLineState(storage: SessionStorage) {
       });
     },
   };
-  return { lines, live, serialized, advance, syncFromKeys, ensureLive };
+  return { lines, live, serialized, advance, syncFromKeys, ensureLive, wakeAll };
 }
 
 export function createActorLineStore(storage: SessionStorage): ActorLineStore {
-  return createLineState(storage).lines;
-}
-
-export function createStoredLineStore(storage: SessionStorage): StoredLineStore {
-  const { lines, live, serialized, advance, syncFromKeys, ensureLive } = createLineState(storage);
-  const failTail = (tail: Tail, reason: unknown): never => {
-    tail.failure = { reason };
-    wakeAll(tail.waiters);
-    throw reason;
-  };
-
-  const written = async (tail: Tail, key: string, value: string): Promise<void> => {
-    try {
-      if (!(await storage.cas(key, null, value)).ok)
-        throw new Error(`Session line "${key}" was already written.`);
-    } catch (reason) {
-      failTail(tail, reason);
-    }
-  };
-
-  const appendToTail = async (
-    sessionId: string,
-    tail: Tail,
-    chunk: Uint8Array,
-  ): Promise<boolean> => {
-    const encoded = encode(chunk);
-    try {
-      for (let attempt = 0; attempt < 16; attempt += 1) {
-        if ((await storage.cas(chunkKey(sessionId, tail.count), null, encoded)).ok) {
-          cacheLine(tail, tail.count, encoded);
-          advance(tail, tail.count + 1, false);
-          return true;
-        }
-        await syncFromKeys(sessionId, tail);
-        if (tail.closed) return false;
-      }
-      throw new Error(`Failed to append session line for "${sessionId}" after 16 CAS retries.`);
-    } catch (reason) {
-      return failTail(tail, reason);
-    }
-  };
-
-  return {
-    ...lines,
-    append: (sessionId, chunk) =>
-      serialized(sessionId, async () => {
-        const tail = await ensureLive(sessionId);
-        if (tail.closed || tail.expired) return;
-        await appendToTail(sessionId, tail, chunk);
-      }),
-    appendActive: (sessionId, chunk) =>
-      serialized(sessionId, async () => {
-        const tail = live.get(sessionId);
-        if (tail === undefined || tail.closed || tail.ended || tail.expired) return false;
-        return await appendToTail(sessionId, tail, chunk);
-      }),
-    close: (sessionId) =>
-      serialized(sessionId, async () => {
-        const tail = await ensureLive(sessionId);
-        if (tail.closed) return;
-        try {
-          await storage.cas(closedKey(sessionId), null, "closed");
-        } catch (reason) {
-          failTail(tail, reason);
-        }
-        tail.closed = tail.ended = true;
-        wakeAll(tail.waiters);
-      }),
-    async expire(sessionId) {
-      const tail = live.get(sessionId);
-      if (tail !== undefined) {
-        tail.cache.clear();
-        tail.closed = tail.ended = tail.expired = true;
-        wakeAll(tail.waiters);
-      }
-      for (const key of await storage.list(linesPrefix(sessionId))) await storage.delete(key);
-    },
-    open(sessionId) {
-      if (live.has(sessionId)) throw new Error(`Session "${sessionId}" already has a stream.`);
-      const tail = newTail();
-      tail.readers += 1;
-      let closedWriter = false;
-      const releaseWriter = () => {
-        if (closedWriter) return;
-        closedWriter = true;
-        tail.readers = Math.max(0, tail.readers - 1);
-      };
-      live.set(sessionId, tail);
-      return new WritableStream<Uint8Array>({
-        write: (chunk) =>
-          serialized(sessionId, async () => {
-            if (!tail.ended && endsSession(chunk)) tail.ended = true;
-            const encoded = encode(chunk);
-            await written(tail, chunkKey(sessionId, tail.count), encoded);
-            cacheLine(tail, tail.count, encoded);
-            tail.count += 1;
-            wakeAll(tail.waiters);
-          }),
-        close: () =>
-          serialized(sessionId, async () => {
-            try {
-              await written(tail, closedKey(sessionId), "closed");
-              tail.closed = tail.ended = true;
-              wakeAll(tail.waiters);
-            } finally {
-              releaseWriter();
-            }
-          }),
-        abort() {
-          releaseWriter();
-        },
-      });
-    },
-  };
+  return createActorLineState(storage).lines;
 }
 
 type SubscribeSession = (sessionId: string, onNotify: () => void) => () => void;

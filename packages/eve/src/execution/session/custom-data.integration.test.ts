@@ -14,7 +14,7 @@ import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-
 import { dispatchWorkflowSessionCommand } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";

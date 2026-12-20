@@ -11,7 +11,7 @@ import { buildAgentGraph } from "#compiler/build-agent-graph.js";
 import { Client } from "#client/client.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createEmbeddedSession as createSession } from "#hosts/runtime/fenced-channel-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";

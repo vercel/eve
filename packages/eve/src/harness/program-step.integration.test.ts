@@ -8,7 +8,7 @@ import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-san
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -133,8 +133,6 @@ async function withProgramSession<T>(
     const runtime = createLocalRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
-    for (const { body, workflowId } of input.workflows ?? [])
-      runtime.registerWorkflow(workflowId, body);
     try {
       return await run({ alice: address(runtime, "alice-program"), results, runtime });
     } finally {

@@ -57,12 +57,21 @@ export interface CoreSubagentDriverOptions {
   readonly lines?: FencedActorConfig["lines"];
   readonly maxDurationMs?: number;
   readonly now?: () => number;
+  readonly onBackgroundSettled?: (
+    parentSessionId: string,
+    event: import("#execution/core/sessions-port.js").BackgroundChildSettlement,
+  ) => void;
   readonly onChildUsage?: (attribution: ChildUsageAttribution) => void;
   readonly onEvent?: FencedActorConfig["onEvent"];
   readonly onHandover?: FencedActorConfig["onHandover"];
   readonly ownerId?: string;
   readonly resolveModel?: CoreModelResolver;
   readonly shutdownSignal?: AbortSignal;
+  readonly trackBackgroundWork?: (
+    parentSessionId: string,
+    name: string,
+    work: Promise<unknown>,
+  ) => void;
 }
 
 const childRouteOf = /*#__PURE__*/ new WeakMap<CoreSubagentDriverOptions, readonly string[]>();
@@ -95,9 +104,15 @@ export function createFencedChildSessionsHost(
     },
     history: (_c, _id, rec) => loadHistoryChunks(options.storage, rec.historyChunkIds),
     now: options.now,
+    ...(options.onBackgroundSettled !== undefined && {
+      onBackgroundSettled: options.onBackgroundSettled,
+    }),
     onUsageCharged: ledger ? (p, c, cid, u) => ledger.markCharged(p, c, cid, u) : undefined,
     parentRecord: (sid) => readRecordDirect(options.storage, sid),
     patchStoredChild: (sid, name, fn) => patchStoredChild(options.storage, sid, name, fn),
+    ...(options.trackBackgroundWork !== undefined && {
+      trackBackgroundWork: options.trackBackgroundWork,
+    }),
   });
 }
 

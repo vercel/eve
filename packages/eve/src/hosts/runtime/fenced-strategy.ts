@@ -1,7 +1,15 @@
+import { mergeCoreHost } from "#context/core-host.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreActorRuntime, type CoreActorRuntime } from "#embed/core-actor.js";
-import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
+import {
+  SUBAGENT_SESSION_MARKER,
+  type BackgroundChildSettlement,
+} from "#execution/core/sessions-port.js";
+import { renderTaskResults } from "#execution/tasks/render.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import type { BackgroundTasksPort, SessionStateMap } from "#harness/types.js";
+import { patchStoredChild, readChildSessionsState } from "#hosts/fenced/child-sessions.js";
 import {
   createActorLineStore,
   storedLineCount,
@@ -11,12 +19,14 @@ import {
 } from "#hosts/fenced/session-lines.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import {
+  activeTurnOf,
   casSessionRecord,
   createInitialSessionRecord,
   parseSessionRecord,
   saveHistoryChunks,
   scanAlarmIndex,
   sessionStorageKey,
+  splitSessionContext,
 } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
@@ -28,7 +38,12 @@ import type { SessionStreamOptions } from "#shared/session.js";
 import { createKvRuntimeBlobBackend } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
-import { registerSessionStrategy, type RuntimeBackend, type StrategyInit } from "./internal.js";
+import {
+  isCompiledTaskSubagentAgent,
+  registerSessionStrategy,
+  type RuntimeBackend,
+  type StrategyInit,
+} from "./internal.js";
 import {
   agentIdentity,
   createAgentRuntimeCache,
@@ -105,6 +120,31 @@ function wrapEncrypted(
   return encryption === undefined ? storage : encryptedStorage(storage, { secret: encryption.key });
 }
 
+function createCompiledBackgroundTasksPort(
+  liveTasks: ReadonlyMap<string, ReadonlyMap<string, number>>,
+): BackgroundTasksPort {
+  return {
+    ...defaultBackgroundTasksPort,
+    workingTaskIds: (session) => {
+      const s = session as { readonly sessionId?: string; readonly state?: SessionStateMap };
+      const live = s.sessionId !== undefined ? liveTasks.get(s.sessionId) : undefined;
+      const children =
+        live === undefined || live.size === 0
+          ? []
+          : Object.entries(readChildSessionsState(s.state))
+              .filter(
+                ([name, rec]) =>
+                  rec.onSettle === "deliver" &&
+                  !rec.closed &&
+                  !rec.collected &&
+                  (live.get(name) ?? 0) > 0,
+              )
+              .map(([name]) => name);
+      return [...defaultBackgroundTasksPort.workingTaskIds(session), ...children];
+    },
+  };
+}
+
 async function buildActorRuntime(
   agentInput: RuntimeAgentInput,
   storage: SessionStorage,
@@ -112,24 +152,36 @@ async function buildActorRuntime(
   init: StrategyInit,
   options: StorageStrategyOptions,
   liveness?: OwnerLivenessHandle,
+  onBackgroundSettled?: (parentSessionId: string, event: BackgroundChildSettlement) => void,
+  trackBackgroundWork?: (parentSessionId: string, name: string, work: Promise<unknown>) => void,
+  compiledBackgroundTasksPort?: BackgroundTasksPort,
 ): Promise<CoreActorRuntime> {
   const coreInput = await (init.toCoreAgent ?? toCoreAgentInput)(agentInput);
+  const compiledTasks = isCompiledTaskSubagentAgent(coreInput);
+  const hostPorts =
+    compiledTasks && compiledBackgroundTasksPort !== undefined
+      ? mergeCoreHost(init.hostPorts ?? {}, {
+          host: { backgroundTasks: compiledBackgroundTasksPort },
+        })
+      : init.hostPorts;
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
     createAgent: createCoreAgent,
     handoverReserveMs: options.handoverReserveMs,
-    hostPorts: init.hostPorts,
+    hostPorts,
     isOwnerAlive: liveness?.isOwnerAlive,
     leaseMs: options.leaseMs,
     lines,
     maxDurationMs: options.maxDurationMs,
     now: init.now,
+    ...(onBackgroundSettled !== undefined && compiledTasks && { onBackgroundSettled }),
     onHandover: options.onHandover,
     ownerId: liveness?.ownerId,
     resolveModel: init.resolveModel,
     shutdownSignal: options.shutdownSignal,
     storage,
+    ...(trackBackgroundWork !== undefined && compiledTasks && { trackBackgroundWork }),
   });
 }
 
@@ -167,8 +219,101 @@ export function createStorageStrategy(
             };
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
+      const liveBackgroundTasks = new Map<string, Map<string, number>>();
+      const compiledBackgroundTasksPort = createCompiledBackgroundTasksPort(liveBackgroundTasks);
+      const incLiveBackground = (parentSessionId: string, name: string) => {
+        let bucket = liveBackgroundTasks.get(parentSessionId);
+        if (!bucket) {
+          bucket = new Map();
+          liveBackgroundTasks.set(parentSessionId, bucket);
+        }
+        bucket.set(name, (bucket.get(name) ?? 0) + 1);
+      };
+      const decLiveBackground = (parentSessionId: string, name: string) => {
+        const bucket = liveBackgroundTasks.get(parentSessionId);
+        if (!bucket) return;
+        const next = (bucket.get(name) ?? 0) - 1;
+        if (next <= 0) bucket.delete(name);
+        else bucket.set(name, next);
+        if (bucket.size === 0) liveBackgroundTasks.delete(parentSessionId);
+      };
+
+      const onBackgroundSettled = (parentSessionId: string, ev: BackgroundChildSettlement) => {
+        incLiveBackground(parentSessionId, ev.name);
+        inflight.track(
+          (async () => {
+            try {
+              const rt = await cache.runtimeFor(parentSessionId);
+              await new Promise((r) => setTimeout(r, 0));
+              for (let i = 0; i < 60; i += 1) {
+                const rec = await rt.getRecord(parentSessionId);
+                if (!rec || storedProjection(rec.state).view.session.status === "ended") return;
+                const entry = readChildSessionsState(rec.state)[ev.name];
+                if (
+                  entry !== undefined &&
+                  (entry.collected || entry.closed || (entry.seq ?? 0) > ev.seq)
+                )
+                  return;
+                if (rec.ownerId === undefined && entry !== undefined) break;
+                await new Promise((r) => setTimeout(r, 15));
+              }
+              const rec = await rt.getRecord(parentSessionId);
+              if (!rec || storedProjection(rec.state).view.session.status === "ended") return;
+              const entry = readChildSessionsState(rec.state)[ev.name];
+              if (!entry || entry.collected || entry.closed || (entry.seq ?? 0) !== ev.seq) return;
+              await patchStoredChild(storage, parentSessionId, ev.name, (c) => ({
+                ...(c ?? entry),
+                collected: true,
+              }));
+              try {
+                await rt.deliver(parentSessionId, {
+                  deliveries: [{ deliveryId: `task-result:${ev.name}:${ev.seq}`, parts: [] }],
+                  message: renderTaskResults([
+                    { body: ev.body, status: ev.status, taskId: ev.name, tool: ev.target },
+                  ]),
+                  turnPolicy: activeTurnOf(rec.state) !== undefined ? "steer" : "queue",
+                  typedAnswers: false,
+                });
+              } catch {
+                await patchStoredChild(storage, parentSessionId, ev.name, (c) => {
+                  const cur = c ?? entry;
+                  if ((cur.seq ?? 0) !== ev.seq) return cur;
+                  const { collected: _dropped, ...rest } = cur;
+                  return rest;
+                }).catch(() => undefined);
+              }
+            } finally {
+              decLiveBackground(parentSessionId, ev.name);
+            }
+          })().catch(() => undefined),
+        );
+      };
+
+      const trackBackgroundWork = (
+        parentSessionId: string,
+        name: string,
+        work: Promise<unknown>,
+      ) => {
+        incLiveBackground(parentSessionId, name);
+        inflight.track(
+          work.finally(() => {
+            decLiveBackground(parentSessionId, name);
+          }),
+        );
+      };
+
       const cache = createAgentRuntimeCache(init, rootOf, (resolved) =>
-        buildActorRuntime(resolved, storage, actorLines, init, options, liveness),
+        buildActorRuntime(
+          resolved,
+          storage,
+          actorLines,
+          init,
+          options,
+          liveness,
+          onBackgroundSettled,
+          trackBackgroundWork,
+          compiledBackgroundTasksPort,
+        ),
       );
 
       const streamEventsFor = (
@@ -246,14 +391,41 @@ export function createStorageStrategy(
             streamEvents: streamEventsFor,
             track: inflight.track,
           }),
+        invalidateAgents: () => cache.clear(),
+        whenIdle: async () => {
+          await inflight.allSettled();
+        },
+        async runControl(sessionId, control) {
+          const rt = await cache.runtimeFor(sessionId);
+          if (typeof control === "object" && control.kind === "cancel") {
+            let matched = false;
+            await rt.cancel(sessionId, {
+              onMatch: () => void (matched = true),
+              ...(control.turnId !== undefined && { turnId: control.turnId }),
+            });
+            if (matched) await rt.stopTasks(sessionId);
+            else if (control.deliveryId)
+              await rt.runControl?.(sessionId, {
+                deliveryId: control.deliveryId,
+                kind: "ignore-cancel",
+                ...(control.principal && { principal: control.principal }),
+              });
+            return;
+          }
+          const ending = typeof control === "object" && control.kind === "end";
+          if (ending) await rt.stopTasks(sessionId);
+          await rt.runControl?.(sessionId, control);
+          if (ending) cache.forget(sessionId);
+        },
         readRecord,
-        async seedHistory(sessionId, history, channel) {
+        async seedHistory(sessionId, history, channel, serializedContext) {
           if ((await storage.get(sessionStorageKey(sessionId))) !== undefined) {
             return false;
           }
           const imported = history.length > 0 ? createImportedHistoryMessages(history) : [];
           const historyChunkIds =
             imported.length > 0 ? await saveHistoryChunks(storage, sessionId, imported, []) : [];
+          const seededContext = splitSessionContext(serializedContext);
           return await casSessionRecord(storage, sessionId, (existing) =>
             existing !== undefined
               ? { kind: "done", result: false }
@@ -261,6 +433,7 @@ export function createStorageStrategy(
                   kind: "write",
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
+                    ...seededContext,
                     ...(channel !== undefined && { channel }),
                     historyChunkIds,
                   },

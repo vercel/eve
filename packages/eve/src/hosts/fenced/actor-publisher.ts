@@ -35,6 +35,7 @@ export function createActorPublisher({
   let pending = 0;
   let hasFacts = false;
   let opening: ReturnType<typeof setTimeout> | undefined;
+  let slowStart: ReturnType<typeof setTimeout> | undefined;
 
   const observe = async (entry: Publication, before?: { readonly beforeView: SessionView }) => {
     try {
@@ -47,26 +48,44 @@ export function createActorPublisher({
     if (entry.progress) await progress?.emit(entry.publication);
     return observe(entry);
   };
-  const openSoon = () => {
+  const openSoon = (force = false) => {
+    if (slowStart !== undefined) {
+      clearTimeout(slowStart);
+      slowStart = undefined;
+    }
     if (opening !== undefined || !hasFacts) return;
     const open = runningStepCheckpoint();
     if (open === undefined) return;
     opening = setTimeout(() => {
       opening = undefined;
-      if (!buffered.at(-1)?.progress) return;
+      if (!force && !buffered.at(-1)?.progress) return;
       open().catch((error) => log.warn("an opening checkpoint failed", { error, sessionId }));
     }, 0);
+  };
+  const openSlowStart = () => {
+    if (opening !== undefined || slowStart !== undefined || !hasFacts) return;
+    const open = runningStepCheckpoint();
+    if (open === undefined) return;
+    slowStart = setTimeout(() => {
+      slowStart = undefined;
+      if (!hasFacts) return;
+      open().catch((error) => log.warn("an opening checkpoint failed", { error, sessionId }));
+    }, 25);
   };
 
   return {
     closeOpening() {
       clearTimeout(opening);
       opening = undefined;
+      clearTimeout(slowStart);
+      slowStart = undefined;
     },
     publish(publication: SessionPublication, messages?: readonly ModelMessage[]) {
       if (!("type" in publication)) {
         hasFacts = true;
         buffered.push({ publication, messages, at: now(), progress: false });
+        if (publication.some((fact) => fact.type === "call.settled")) openSoon(true);
+        else if (publication.some((fact) => fact.type === "model.started")) openSlowStart();
         return;
       }
       const entry = { publication, messages, progress: true } as const;
