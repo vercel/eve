@@ -1,8 +1,12 @@
 import "#runtime/register-eve-host.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { anthropic } from "@ai-sdk/anthropic";
+import { google } from "@ai-sdk/google";
+import { openai } from "@ai-sdk/openai";
 import { MockLanguageModelV4 } from "ai/test";
 
+import { builtinProviderTools } from "#execution/model-port/builtin-provider-tools.js";
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
 import {
   resolveFrameworkToolFromUpstreamType,
@@ -21,49 +25,9 @@ import {
   resolveWebSearchProviderTool,
 } from "#execution/model-port/provider-tools.js";
 
-const {
-  anthropicWebSearch_20250305,
-  anthropicWebSearch_20260209,
-  gatewayExaSearch,
-  gatewayParallelSearch,
-  googleSearch,
-  openaiWebSearch,
-} = vi.hoisted(() => ({
-  anthropicWebSearch_20250305: vi.fn(() => ({
-    providerTool: "anthropic.webSearch_20250305",
-  })),
-  anthropicWebSearch_20260209: vi.fn(() => ({
-    providerTool: "anthropic.webSearch_20260209",
-  })),
+const { gatewayExaSearch, gatewayParallelSearch } = vi.hoisted(() => ({
   gatewayExaSearch: vi.fn(() => ({ providerTool: "gateway.exaSearch" })),
   gatewayParallelSearch: vi.fn(() => ({ providerTool: "gateway.parallelSearch" })),
-  googleSearch: vi.fn(() => ({ providerTool: "google.googleSearch" })),
-  openaiWebSearch: vi.fn(() => ({ providerTool: "openai.webSearch" })),
-}));
-
-vi.mock("#compiled/@ai-sdk/anthropic/index.js", () => ({
-  anthropic: {
-    tools: {
-      webSearch_20250305: anthropicWebSearch_20250305,
-      webSearch_20260209: anthropicWebSearch_20260209,
-    },
-  },
-}));
-
-vi.mock("#compiled/@ai-sdk/google/index.js", () => ({
-  google: {
-    tools: {
-      googleSearch,
-    },
-  },
-}));
-
-vi.mock("#compiled/@ai-sdk/openai/index.js", () => ({
-  openai: {
-    tools: {
-      webSearch: openaiWebSearch,
-    },
-  },
 }));
 
 vi.mock("ai", async () => {
@@ -83,14 +47,16 @@ function getOutputJsonSchema(tool: unknown): unknown {
   return (tool as { outputSchema: { jsonSchema: unknown } }).outputSchema.jsonSchema;
 }
 
+async function resolveInputJsonSchema(tool: unknown): Promise<unknown> {
+  const schema = (tool as { inputSchema: unknown }).inputSchema;
+  const resolved = typeof schema === "function" ? await schema() : schema;
+  return (resolved as { jsonSchema?: unknown })?.jsonSchema ?? resolved;
+}
+
 describe("resolveWebSearchBackend", () => {
   beforeEach(() => {
-    anthropicWebSearch_20250305.mockClear();
-    anthropicWebSearch_20260209.mockClear();
     gatewayExaSearch.mockClear();
     gatewayParallelSearch.mockClear();
-    googleSearch.mockClear();
-    openaiWebSearch.mockClear();
   });
 
   it.each<[string, WebSearchSelection | undefined, string | null]>([
@@ -122,29 +88,68 @@ describe("resolveWebSearchBackend", () => {
     },
   );
 
-  it("uses Anthropic webSearch_20250305 to avoid the unsupported beta header", async () => {
+  it("uses Anthropic web_search_20250305 matching @ai-sdk/anthropic", async () => {
     const tool = await resolveWebSearchProviderTool("anthropic");
+    const upstream = anthropic.tools.webSearch_20250305();
 
-    expect(anthropicWebSearch_20250305).toHaveBeenCalledTimes(1);
-    expect(anthropicWebSearch_20260209).not.toHaveBeenCalled();
-    expect(tool).toMatchObject({ providerTool: "anthropic.webSearch_20250305" });
+    expect(tool).toMatchObject({
+      type: upstream.type,
+      isProviderExecuted: upstream.isProviderExecuted,
+      id: upstream.id,
+      args: upstream.args,
+      supportsDeferredResults: upstream.supportsDeferredResults,
+    });
+    expect(await resolveInputJsonSchema(tool)).toEqual(await resolveInputJsonSchema(upstream));
     expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA);
   });
 
-  it("uses OpenAI webSearch for the OpenAI backend", async () => {
+  it("uses OpenAI web_search matching @ai-sdk/openai", async () => {
     const tool = await resolveWebSearchProviderTool("openai");
+    const upstream = openai.tools.webSearch({});
 
-    expect(openaiWebSearch).toHaveBeenCalledTimes(1);
-    expect(tool).toMatchObject({ providerTool: "openai.webSearch" });
+    expect(tool).toMatchObject({
+      type: upstream.type,
+      isProviderExecuted: upstream.isProviderExecuted,
+      id: upstream.id,
+      args: upstream.args,
+      supportsDeferredResults: upstream.supportsDeferredResults,
+    });
+    expect(await resolveInputJsonSchema(tool)).toEqual(await resolveInputJsonSchema(upstream));
     expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_OPENAI_OUTPUT_SCHEMA);
   });
 
-  it("uses Google googleSearch for the Google backend", async () => {
+  it("uses Google google_search matching @ai-sdk/google", async () => {
     const tool = await resolveWebSearchProviderTool("google");
+    const upstream = google.tools.googleSearch({});
 
-    expect(googleSearch).toHaveBeenCalledTimes(1);
-    expect(tool).toMatchObject({ providerTool: "google.googleSearch" });
+    expect(tool).toMatchObject({
+      type: upstream.type,
+      isProviderExecuted: upstream.isProviderExecuted,
+      id: upstream.id,
+      args: upstream.args,
+      supportsDeferredResults: upstream.supportsDeferredResults,
+    });
+    expect(await resolveInputJsonSchema(tool)).toEqual(await resolveInputJsonSchema(upstream));
     expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA);
+  });
+
+  it("matches every built-in provider tool descriptor against its upstream SDK", async () => {
+    const pairs = [
+      [await builtinProviderTools.openai(), openai.tools.webSearch({})],
+      [await builtinProviderTools.anthropic(), anthropic.tools.webSearch_20250305()],
+      [await builtinProviderTools.google(), google.tools.googleSearch({})],
+    ] as const;
+
+    for (const [actual, upstream] of pairs) {
+      expect(actual).toMatchObject({
+        type: upstream.type,
+        isProviderExecuted: upstream.isProviderExecuted,
+        id: upstream.id,
+        args: upstream.args,
+        supportsDeferredResults: upstream.supportsDeferredResults,
+      });
+      expect(await resolveInputJsonSchema(actual)).toEqual(await resolveInputJsonSchema(upstream));
+    }
   });
 
   it("uses gateway exaSearch for the Exa backend", async () => {

@@ -1,7 +1,58 @@
-import type {
-  UpdateProjectCustomAllow,
-  UpdateProjectTrustedSources,
-} from "#compiled/@vercel/sdk/index.js";
+import { z } from "#compiled/zod/index.js";
+
+const EnvironmentSetSchema = z.union([
+  z.object({
+    slugs: z.array(z.string()),
+    preset: z.literal("all-custom").optional(),
+  }),
+  z.object({
+    slugs: z.array(z.string()).optional(),
+    preset: z.literal("all-custom"),
+  }),
+]);
+
+const CustomAllowSchema = z.object({
+  from: EnvironmentSetSchema,
+  to: EnvironmentSetSchema,
+});
+
+const TrustedSourcesSchema = z.object({
+  enableVercelCiSameRepository: z.boolean().optional(),
+  projects: z
+    .record(
+      z.string(),
+      z.object({
+        label: z.string().optional(),
+        customAllow: z.array(CustomAllowSchema).optional(),
+      }),
+    )
+    .optional(),
+  oidcProviders: z
+    .record(
+      z.string(),
+      z.array(
+        z.object({
+          to: EnvironmentSetSchema,
+          label: z.string().optional(),
+          claims: z.record(z.string(), z.array(z.string())),
+        }),
+      ),
+    )
+    .optional(),
+});
+
+export type UpdateProjectEnvironmentSet = z.output<typeof EnvironmentSetSchema>;
+export type UpdateProjectCustomAllow = z.output<typeof CustomAllowSchema>;
+export type UpdateProjectTrustedSources = z.output<typeof TrustedSourcesSchema>;
+
+export function parseTrustedSources(value: unknown): UpdateProjectTrustedSources | undefined {
+  const parsed = TrustedSourcesSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function trustedSourcesToJSON(trustedSources: UpdateProjectTrustedSources): string {
+  return JSON.stringify(TrustedSourcesSchema.parse(trustedSources));
+}
 
 export type TrustedSourceEnvironmentRule = UpdateProjectCustomAllow;
 

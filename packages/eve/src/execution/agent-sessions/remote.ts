@@ -3,7 +3,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import { isObject } from "#shared/guards.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { z } from "#compiled/zod/index.js";
-import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
+import { CancelTurnResponseSchema } from "#protocol/cancel-turn-schema.js";
 import { ResetResponseSchema, type ResetResponse } from "#protocol/reset-session.js";
 import {
   REMOTE_AGENT_PROTOCOL_MISMATCH,

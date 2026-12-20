@@ -49,7 +49,7 @@ import {
   augmentInsufficientScopeChallenge,
   mergeMcpBearerChallenge,
 } from "#channels/mcp/auth-challenge.js";
-import { answerSchema } from "#shared/input.js";
+import { answerSchema } from "#protocol/answer-schema.js";
 import { routeAuth, type AuthFn, type OAuthResourceOptions } from "#channels/auth.js";
 import {
   readAgentInfoRouteResponse,

@@ -16,12 +16,20 @@ import {
   type IMessageTapbackToolInput,
 } from "#channels/imessage/tapbacks.js";
 import type { ToolDefinition } from "#tools/definition.js";
-import type { Adapter, Message, StateAdapter, Thread } from "#compiled/chat/index.js";
+import type {
+  Adapter,
+  AdapterPostableMessage,
+  Attachment,
+  FileUpload,
+  Message,
+  ModalElement,
+  RawMessage,
+  StateAdapter,
+  Thread,
+  WebhookOptions,
+} from "#compiled/chat/index.js";
 import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
-import {
-  createiMessageAdapter,
-  type iMessageAdapter,
-} from "#compiled/@photon-ai/chat-adapter-imessage/index.js";
+import { createiMessageAdapter } from "#compiled/@photon-ai/chat-adapter-imessage/index.js";
 import {
   addPhotonAttachmentDownloads,
   addPhotonAttachmentRehydration,
@@ -29,8 +37,53 @@ import {
 import { formatReplyContext } from "#channels/chat-sdk/reply-context.js";
 import { photonInboundContent, photonQuotedMessage } from "#channels/photon/inboundContent.js";
 
+interface PhotonThreadId {
+  chatGuid: string;
+  phone?: string;
+}
+
 /** The Chat SDK adapter eve builds for Photon iMessage. */
-export type PhotonIMessageAdapter = iMessageAdapter;
+export interface PhotonIMessageAdapter extends Adapter<PhotonThreadId, unknown> {
+  readonly serverUrl?: string;
+  readonly apiKey?: string;
+  readonly projectId?: string;
+  readonly projectSecret?: string;
+  readonly phone?: string;
+  readonly webhookSecret?: string;
+  app: unknown;
+  fetchMessage(threadId: string, messageId: string): Promise<Message | null>;
+  openDM(userId: string): Promise<string>;
+  markRead(threadId: string, messageId: string): Promise<void>;
+  sendEffect(
+    threadId: string,
+    message: AdapterPostableMessage,
+    effect: string,
+  ): Promise<RawMessage>;
+  sendMiniApp(threadId: string, cardOrUrl: unknown): Promise<RawMessage>;
+  sendVoice(
+    threadId: string,
+    input: Uint8Array | ArrayBuffer | Blob | FileUpload | URL | string,
+    options?: { duration?: number; mimeType?: string; name?: string },
+  ): Promise<RawMessage>;
+  setBackground(
+    threadId: string,
+    input: "clear" | Uint8Array | ArrayBuffer | Blob | FileUpload | URL | string,
+    options?: { mimeType?: string; name?: string },
+  ): Promise<void>;
+  openModal(
+    triggerId: string,
+    modal: ModalElement,
+    contextId?: string,
+  ): Promise<{ viewId: string }>;
+  channelIdFromThreadId(threadId: string): string;
+  isDM(threadId: string): boolean;
+  startGatewayListener(
+    options: WebhookOptions,
+    durationMs?: number,
+    abortSignal?: AbortSignal,
+  ): Promise<Response>;
+  rehydrateAttachment?: (attachment: Attachment) => Attachment;
+}
 
 /** Lazily resolves the Photon project credentials used by {@link photonIMessageChannel}. */
 export type PhotonIMessageChannelCredentials = () =>

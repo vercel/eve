@@ -6,7 +6,8 @@ import type {
   ChannelSendOptions,
   ChannelSource,
 } from "#channel/channel-operations.js";
-import { type Answer, answerSchema } from "#shared/input.js";
+import { answerSchema } from "#protocol/answer-schema.js";
+import type { Answer } from "#shared/input.js";
 
 export type ObservedChannelDelivery<TState> =
   | (ChannelSendOptions<TState> & { readonly message: MessageContent })

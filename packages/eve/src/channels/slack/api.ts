@@ -4,8 +4,6 @@ import {
   postSlackMessage,
   resolveSlackBotToken as resolveSlackBotTokenPrimitive,
   uploadSlackFiles,
-  type SlackApiOptions,
-  type SlackApiResponse as SlackPrimitiveApiResponse,
   type SlackFileUpload,
   type SlackMessageOptions,
 } from "#compiled/@chat-adapter/slack/api.js";
@@ -25,6 +23,8 @@ import {
   callSlackApiTrackingResponse,
   SLACK_UPLOAD_TIMEOUT_MS,
   slackApiOptions,
+  type SlackApiRequestOptions,
+  type SlackApiResponse,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import type { SlackSessionTarget } from "#channels/slack/types.js";
@@ -96,12 +96,7 @@ export async function resolveSlackBotToken(
   return resolveSlackBotTokenPrimitive(source);
 }
 
-/**
- * Slack Web API JSON response envelope. `ok` signals success, `error`
- * carries Slack's error code on failure, and method-specific fields pass
- * through verbatim. Callers inspect `ok` themselves.
- */
-export type SlackApiResponse = SlackPrimitiveApiResponse;
+export type { SlackApiResponse };
 
 /**
  * Low-level POST to a Slack Web API method, signed with the bot token
@@ -948,7 +943,7 @@ function buildPostMessageOptions(
   message: SlackPostInput,
   channelId: string,
   threadTs: string,
-  apiOptions: SlackApiOptions,
+  apiOptions: SlackApiRequestOptions,
   unfurls?: {
     readonly unfurlLinks: boolean | undefined;
     readonly unfurlMedia: boolean | undefined;

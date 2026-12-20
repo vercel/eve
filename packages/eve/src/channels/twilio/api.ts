@@ -6,9 +6,6 @@ import {
   fetchTwilioMedia,
   resolveTwilioCredential,
   TwilioApiError,
-  type TwilioApiResponse,
-  type TwilioCredential,
-  type TwilioFetch,
 } from "#compiled/@chat-adapter/twilio/api.js";
 
 import type { FetchFileResult } from "#channel/adapter.js";
@@ -34,9 +31,17 @@ export function twilioContinuationToken({
 }
 
 /** Twilio Account SID, materialized directly or from an async secret provider. */
-export type TwilioAccountSid = TwilioCredential;
+export type TwilioAccountSid = string | (() => Promise<string> | string);
 
-export type { TwilioApiResponse, TwilioFetch };
+/** Fetch implementation used for Twilio REST API traffic. */
+export type TwilioFetch = typeof fetch;
+
+/** Raw JSON response envelope returned by a Twilio REST API request. */
+export interface TwilioApiResponse {
+  body: unknown;
+  ok: boolean;
+  status: number;
+}
 
 /** Credentials used for Twilio REST API calls and webhook verification. */
 

@@ -1,14 +1,17 @@
 import type { MessageContent } from "#shared/message-content.js";
 import { createContextTagNeutralizer } from "#channel/context-block.js";
 
-import {
-  parseTwilioWebhookBody,
-  type TwilioMediaPayload,
-} from "#compiled/@chat-adapter/twilio/webhook.js";
+import { parseTwilioWebhookBody } from "#compiled/@chat-adapter/twilio/webhook.js";
 import {
   parseTwilioVoiceCall as parsePrimitiveVoiceCall,
   parseTwilioVoiceTranscription as parsePrimitiveVoiceTranscription,
 } from "#compiled/@chat-adapter/twilio/voice.js";
+
+/** MMS media item parsed from Twilio's `MediaUrl*` webhook fields. */
+export interface TwilioMediaPayload {
+  contentType?: string;
+  url: string;
+}
 
 /** Channel-owned representation of one inbound Twilio text or media message. */
 export interface TwilioTextMessage {

@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { z } from "#compiled/zod/index.js";
 import { isDeepStrictEqual } from "node:util";
 import {

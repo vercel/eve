@@ -1,5 +1,5 @@
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { type AlsContext, loadContext } from "#context/container.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
 import { declared } from "#runtime/types.js";

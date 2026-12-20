@@ -1,11 +1,32 @@
-import {
-  callSlackApi as callSlackApiPrimitive,
-  type SlackApiOptions,
-  type SlackApiResponse,
-} from "#compiled/@chat-adapter/slack/api.js";
+import { callSlackApi as callSlackApiPrimitive } from "#compiled/@chat-adapter/slack/api.js";
 
 /** Fetch implementation used for Slack traffic. */
 export type SlackFetch = typeof globalThis.fetch;
+
+/**
+ * Slack Web API JSON response envelope. `ok` signals success, `error`
+ * carries Slack's error code on failure, and method-specific fields pass
+ * through verbatim. Callers inspect `ok` themselves.
+ */
+export interface SlackApiResponse {
+  error?: string;
+  needed?: string;
+  ok: boolean;
+  provided?: string;
+  response_metadata?: {
+    messages?: string[];
+    next_cursor?: string;
+    warnings?: string[];
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface SlackApiRequestOptions {
+  apiUrl?: string;
+  fetch?: SlackFetch;
+  token: string | (() => Promise<string> | string);
+}
 
 /**
  * Slack API transport overrides. The base URLs say where a call may go:
@@ -73,9 +94,9 @@ export interface SlackApiOptionsOverrides {
 
 export function slackApiOptions(
   api: SlackTransportOptions | undefined,
-  token: SlackApiOptions["token"],
+  token: SlackApiRequestOptions["token"],
   overrides?: SlackApiOptionsOverrides,
-): SlackApiOptions {
+): SlackApiRequestOptions {
   const resolved = resolveSlackTransportOptions(api);
   return {
     apiUrl: resolved?.apiBaseUrl,
@@ -192,7 +213,7 @@ const slackResponseErrors = new WeakSet<object>();
 export async function callSlackApiTrackingResponse(
   operation: string,
   body: Record<string, unknown>,
-  options: SlackApiOptions,
+  options: SlackApiRequestOptions,
 ): Promise<SlackApiResponse> {
   let responded = false;
   const observe: typeof globalThis.fetch = async (input, init) => {

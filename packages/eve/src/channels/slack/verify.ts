@@ -1,10 +1,8 @@
-import {
-  verifySlackRequest as verifySlackWebhookRequest,
-  type SlackWebhookVerifier,
-} from "#compiled/@chat-adapter/slack/webhook.js";
+import { verifySlackRequest as verifySlackWebhookRequest } from "#compiled/@chat-adapter/slack/webhook.js";
 import { readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 
-export type { SlackWebhookVerifier };
+/** Caller-supplied inbound Slack webhook verifier. */
+export type SlackWebhookVerifier = (request: Request, body: string) => Promise<unknown> | unknown;
 
 const MAX_SLACK_WEBHOOK_BYTES = 1024 * 1024;
 
