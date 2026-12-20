@@ -1,9 +1,11 @@
+import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
 import { runProgramStep, stopProgram } from "#execution/code-mode/program-step.js";
 import {
   CODE_MODE_CONTINUATION_KIND,
   interruptedProgramCall,
+  isProgramCall,
   newProgram,
   programAsContinuation,
   programOf,
@@ -79,9 +81,35 @@ export const codeModeContinuationDriver: ContinuationDriver = {
     );
     return programAsContinuation(resumed);
   },
-  recoverInterrupted(continuation, calls) {
+  recoverInterrupted(continuation, calls, options) {
     const program = continuation.state as ProgramRun;
+    if (options?.fullProjection === true) {
+      const matched = [...calls].filter(([callId]) => isProgramCall(program.callId, callId));
+      if (matched.length === 0) return continuation;
+      const hasRunning = matched.some(([, call]) => call.started && call.outcome === undefined);
+      const committedCount = Object.values(program.counts).reduce((sum, count) => sum + count, 0);
+      if (!hasRunning && matched.length <= committedCount) return continuation;
+      const unchanged = matched.every(([callId, call]) => {
+        const existing = program.recovered?.[callId];
+        return (
+          existing !== undefined &&
+          existing.started === call.started &&
+          existing.outcome === call.outcome
+        );
+      });
+      if (unchanged) return continuation;
+    }
     const recovered = recoverProgramCalls(program, calls);
     return recovered === program ? continuation : programAsContinuation(recovered);
   },
 };
+
+export function withStackCodeModeContinuation(
+  continuations: readonly ContinuationDriver[] | undefined,
+  _harness: HarnessStack,
+): readonly ContinuationDriver[] | undefined {
+  if (continuations?.some((driver) => driver.kind === CODE_MODE_CONTINUATION_KIND) === true) {
+    return continuations;
+  }
+  return [...(continuations ?? []), codeModeContinuationDriver];
+}

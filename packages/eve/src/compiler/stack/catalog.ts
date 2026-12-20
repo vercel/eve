@@ -1,20 +1,34 @@
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { SessionIdKey, type OfferedCatalogTools } from "#context/keys.js";
+import { HistoryStateKey, SessionIdKey, type OfferedCatalogTools } from "#context/keys.js";
 import { catalogReach, catalogTools } from "#execution/catalog/catalog-tools.js";
 import { dynamicToolAnnouncements } from "#execution/catalog/dynamic-tools.js";
 import { catalogAnnouncements } from "#execution/catalog/listing.js";
-import { buildStepCatalog, type Callable, callableOf } from "#execution/catalog/step-catalog.js";
+import {
+  buildStepCatalog,
+  type Callable,
+  callableOf,
+  type StepCatalog,
+} from "#execution/catalog/step-catalog.js";
 import {
   changedSkillAnnouncements,
   dynamicSkillAnnouncements,
 } from "#execution/skills/instructions.js";
 import { cachedSlot, readSlot } from "#definitions/cached-slot.js";
-import type {
-  HarnessLayer,
-  InternalLayerRun,
-  StepInfo,
-  ToolTable,
+import {
+  INTERNAL_HARNESS_LAYER,
+  requestToolTableOf,
+  type HarnessLayer,
+  type InternalLayerRun,
+  type StepInfo,
+  type ToolTable,
 } from "#definitions/harness/stack.js";
+import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
+import {
+  defineHarness,
+  type Harness,
+  type HarnessAnnouncementInput,
+  type HarnessDefinition,
+} from "#shared/harness-definition.js";
 import type { CatalogChannel } from "#shared/step-catalog.js";
 import { modelSkillRootOf } from "./skills.js";
 
@@ -25,6 +39,15 @@ export interface CatalogLayerOptions {
   readonly channels?: readonly CatalogChannel[];
   readonly skillRoot?: string;
   readonly trackDynamicTools?: boolean;
+}
+
+interface CatalogAnnouncementSnapshot {
+  readonly catalogEntries?: Readonly<
+    Record<string, ReturnType<typeof catalogAnnouncements>[string]>
+  >;
+  readonly dynamicEntries?: Readonly<
+    Record<string, ReturnType<typeof dynamicToolAnnouncements>[string]>
+  >;
 }
 
 function withCatalogMeta(
@@ -41,59 +64,175 @@ function withCatalogMeta(
   };
 }
 
+function toRequestAnnouncements(
+  snapshot: CatalogAnnouncementSnapshot,
+): readonly HarnessAnnouncementInput[] {
+  const entries: HarnessAnnouncementInput[] = [];
+  if (snapshot.catalogEntries !== undefined) {
+    for (const [key, entry] of Object.entries(snapshot.catalogEntries)) {
+      const { metadata, ...rest } = entry;
+      entries.push((req) =>
+        Object.hasOwn(req.tools, SEARCH_TOOL_NAME)
+          ? {
+              ...rest,
+              key,
+              ...(metadata !== undefined && {
+                metadata: metadata as Readonly<Record<string, never>>,
+              }),
+            }
+          : undefined,
+      );
+    }
+  }
+  if (snapshot.dynamicEntries !== undefined) {
+    for (const [key, entry] of Object.entries(snapshot.dynamicEntries)) {
+      const { metadata, ...rest } = entry;
+      entries.push({
+        ...rest,
+        key,
+        ...(metadata !== undefined && {
+          metadata: metadata as Readonly<Record<string, never>>,
+        }),
+      });
+    }
+  }
+  return entries;
+}
+
+const catalogAnnouncementMap = /*#__PURE__*/ new WeakMap<
+  StepCatalog,
+  readonly HarnessAnnouncementInput[]
+>();
+
 export function catalogLayerFor(options?: CatalogLayerOptions): HarnessLayer {
   const trackDynamicTools = options?.trackDynamicTools !== false;
-  const dynamicTools = (run: InternalLayerRun, callable: Callable, table: ToolTable) =>
-    trackDynamicTools
-      ? dynamicToolAnnouncements(
-          dynamicDeferredNames(callable, table),
-          run.where.call?.historyState.announcements,
-        )
-      : {};
+  const request: NonNullable<HarnessDefinition["request"]> = async (ctx, below) => {
+    if (ctx.purpose === "turn") {
+      const catalog = requestToolTableOf(ctx)?.catalog;
+      const announcements = catalog === undefined ? undefined : catalogAnnouncementMap.get(catalog);
+      if (announcements !== undefined) {
+        for (const entry of announcements) ctx.announce(entry);
+      }
+    }
+    return await below();
+  };
   return {
     ...SPEC,
-    resolveAnnouncements: async (run, below) => {
-      const existing = await below();
-      const step = run.where.step;
-      if (!trackDynamicTools || step === undefined) return existing;
-      const table = withCatalogMeta(run.tools, options);
-      const { callable, offered } = await reached(run, step, table);
-      if (offered.tools || offered.searchableSkills || offered.subscriptions) return existing;
-      return { ...existing, ...dynamicTools(run, callable, table) };
-    },
+    definition: { request },
     resolveTools: async (run, below) => {
       const table = withCatalogMeta(await below(), options);
       const step = run.where.step;
       if (step === undefined) return table;
       const { callable, offered: offeredTools } = await reached(run, step, table);
-      const added = [
-        ...catalogTools(callable, offeredTools, {
-          catalog: { ...catalogAnnouncements(callable), ...dynamicTools(run, callable, table) },
-          skills: {
-            ...dynamicSkillAnnouncements(
-              [...callable.skills.values()].filter(({ source }) => source !== undefined),
-              { skillRoot: options?.skillRoot ?? modelSkillRootOf(run.container) },
-            ),
-            ...(run.where.call?.skillCatalog === undefined
-              ? {}
-              : changedSkillAnnouncements(run.where.call.skillCatalog, run.where.call.record)),
-          },
-        }),
-      ].filter(([name]) => !table.entries.has(name));
+      const announced =
+        run.where.call?.historyState.announcements ??
+        run.container.get(HistoryStateKey)?.announcements;
+      const showCatalog =
+        offeredTools.tools || offeredTools.searchableSkills || offeredTools.subscriptions;
+      const skillAnnouncements = {
+        ...dynamicSkillAnnouncements(
+          [...callable.skills.values()].filter(({ source }) => source !== undefined),
+          { skillRoot: options?.skillRoot ?? modelSkillRootOf(run.container) },
+        ),
+        ...(offeredTools.skills && run.where.call !== undefined
+          ? changedSkillAnnouncements(callable.skills, run.where.call.record)
+          : {}),
+      };
+      const inputFor = (t: ToolTable) => ({
+        ctx: run.container,
+        endsTurn: step.endsTurn,
+        session: step.session,
+        table: t,
+      });
+      const toolsFor = (c: Callable, o: OfferedCatalogTools) =>
+        catalogTools(c, o, { catalog: {}, skills: skillAnnouncements });
+      const added = [...toolsFor(callable, offeredTools)].filter(
+        ([name]) => !table.entries.has(name),
+      );
+      const addedNames = new Set(added.map(([name]) => name));
       const withCatalog =
         added.length === 0 ? table : { ...table, entries: new Map([...table.entries, ...added]) };
+      const announcementsFor = (
+        currentCallable: Callable,
+        currentTable: ToolTable,
+        excludedNames: ReadonlySet<string> = addedNames,
+      ) => {
+        const listed =
+          excludedNames.size === 0
+            ? currentCallable
+            : {
+                ...currentCallable,
+                entries: new Map(
+                  [...currentCallable.entries].filter(([name]) => !excludedNames.has(name)),
+                ),
+              };
+        const reach = catalogReach(listed);
+        const includeCatalog =
+          showCatalog || reach.tools || reach.searchableSkills || reach.subscriptions;
+        return toRequestAnnouncements({
+          ...(includeCatalog && { catalogEntries: catalogAnnouncements(listed) }),
+          ...(trackDynamicTools && {
+            dynamicEntries: dynamicToolAnnouncements(
+              dynamicDeferredNames(listed, currentTable),
+              announced,
+            ),
+          }),
+        });
+      };
+      const buildCatalog = (finalTable: ToolTable) => {
+        const baseTable =
+          addedNames.size === 0
+            ? finalTable
+            : {
+                ...finalTable,
+                entries: new Map([...finalTable.entries].filter(([name]) => !addedNames.has(name))),
+              };
+        const baseCallable = callableOf(inputFor(baseTable));
+        const entries = new Map(finalTable.entries);
+        const catalogNames = new Set(addedNames);
+        let changed = false;
+        for (const [name, entry] of toolsFor(
+          baseCallable,
+          union(catalogReach(baseCallable), offeredTools),
+        )) {
+          if (addedNames.has(name) ? entries.has(name) : !entries.has(name)) {
+            entries.set(name, entry);
+            catalogNames.add(name);
+            changed = true;
+          }
+        }
+        const rebuiltTable = changed ? { ...finalTable, entries } : finalTable;
+        const catalog = buildStepCatalog(
+          inputFor(rebuiltTable),
+          changed || addedNames.size > 0 ? undefined : baseCallable,
+        );
+        catalogAnnouncementMap.set(
+          catalog,
+          announcementsFor(baseCallable, rebuiltTable, catalogNames),
+        );
+        return catalog;
+      };
       const built = buildStepCatalog(
-        {
-          ctx: run.container,
-          endsTurn: step.endsTurn,
-          session: step.session,
-          table: withCatalog,
-        },
+        inputFor(withCatalog),
         added.length === 0 ? callable : undefined,
       );
-      return { ...withCatalog, catalog: built };
+      catalogAnnouncementMap.set(built, announcementsFor(callable, table));
+      return {
+        ...withCatalog,
+        buildCatalog,
+        catalog: built,
+      };
     },
   };
+}
+
+export function toolCatalogHarness(options?: CatalogLayerOptions): Harness {
+  const layer = catalogLayerFor(options);
+  const definition: HarnessDefinition = {
+    request: layer.definition!.request,
+    [INTERNAL_HARNESS_LAYER]: layer,
+  } as HarnessDefinition;
+  return defineHarness(definition);
 }
 
 export const catalogLayer: HarnessLayer = catalogLayerFor();
@@ -108,14 +247,15 @@ export function standaloneCatalogLayerFor(
       const table = withCatalogMeta(await below(), options);
       const step = run.where.step;
       if (step === undefined) return table;
-      const built = buildStepCatalog({
-        ctx: run.container,
-        defer: false,
-        endsTurn: step.endsTurn,
-        session: step.session,
-        table,
-      });
-      return { ...table, catalog: built };
+      const buildCatalog = (finalTable: ToolTable) =>
+        buildStepCatalog({
+          ctx: run.container,
+          defer: false,
+          endsTurn: step.endsTurn,
+          session: step.session,
+          table: finalTable,
+        });
+      return { ...table, buildCatalog, catalog: buildCatalog(table) };
     },
   };
 }

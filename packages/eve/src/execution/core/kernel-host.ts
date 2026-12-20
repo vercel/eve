@@ -1,7 +1,10 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
-import { inspectContinuations } from "#execution/core/continuation-driver.js";
+import {
+  inspectContinuations,
+  withAttachedStackContinuations,
+} from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost } from "#context/core-host.js";
 import { admitHumanInput, applyHumanDecisions, settleHumanInput } from "#execution/hitl/intake.js";
@@ -81,7 +84,16 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
   };
 }
 
-export function createKernel(config: KernelConfig): StepFn {
+export function createKernel(inputConfig: KernelConfig): StepFn {
+  const attachedContinuations = withAttachedStackContinuations(
+    inputConfig.continuations,
+    inputConfig.harness,
+    inputConfig.now,
+  );
+  const config: KernelConfig =
+    attachedContinuations === inputConfig.continuations
+      ? inputConfig
+      : { ...inputConfig, continuations: attachedContinuations };
   const environment = config.environment ?? "unknown";
   const eveVersion = config.eveVersion ?? "0.0.0";
   config.instrumentation?.installAiSdkWarningLogger();

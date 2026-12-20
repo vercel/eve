@@ -24,7 +24,6 @@ import {
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
 import type { HarnessSession } from "#harness/types.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
@@ -39,16 +38,14 @@ export function publicToolsFromToolSet(
 ): Readonly<Record<string, HarnessTool>> {
   if (tools === undefined) return {};
   return Object.fromEntries(
-    Object.entries(tools)
-      .filter(([name]) => name !== REPLY_TOOL_NAME)
-      .map(([name, tool]) => [
+    Object.entries(tools).map(([name, tool]) => [
+      name,
+      {
+        deferred: false,
+        description: typeof tool.description === "string" ? tool.description : "",
         name,
-        {
-          deferred: false,
-          description: typeof tool.description === "string" ? tool.description : "",
-          name,
-        },
-      ]),
+      },
+    ]),
   );
 }
 

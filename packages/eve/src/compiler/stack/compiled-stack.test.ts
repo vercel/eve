@@ -1,16 +1,26 @@
 import { describe, expect, it } from "vitest";
 
-import { ContextContainer } from "#context/container.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { toolCatalogHarness } from "./catalog.js";
 import { buildAgentStack, settingsOf, type AgentLayers } from "./compiled-stack.js";
+import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {
   harnessStepDraft,
+  runRequestStage,
   stackOf,
   stepCatalogFromTable,
   type HarnessLayer,
 } from "#definitions/harness/stack.js";
 import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import {
+  defineHarness,
+  type HarnessAnnouncementInput,
+  type HarnessRequest,
+} from "#shared/harness-definition.js";
+import { defineTool } from "#tools/definition.js";
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
 
 const layer = (id: string, label = id): HarnessLayer => ({ id, label });
@@ -169,6 +179,251 @@ describe("buildAgentStack", () => {
       }),
     ).toBeUndefined();
     expect(standaloneEval.announcements).toEqual({});
+  });
+
+  it("rebuilds rich StepCatalog when outer provideTools and tools() wrap toolCatalogHarness", async () => {
+    const baseDeferred = defineTool({
+      deferred: true,
+      description: "Deferred base tool.",
+      execute: async () => "base",
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+    });
+    const kept = defineTool({
+      description: "Original description.",
+      execute: async () => "kept",
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+    });
+    const dropped = defineTool({
+      description: "Will be filtered out.",
+      execute: async () => "dropped",
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+    });
+    const providedExtra = defineTool({
+      description: "Added by outer provideTools.",
+      execute: async () => "extra",
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+    });
+    const channel = {
+      definition: { channelName: "slack", description: "Slack channel." },
+      name: "slack",
+    };
+    const inner = defineHarness({
+      extends: false,
+      provideTools: { base_deferred: baseDeferred, dropped, kept },
+    });
+    const cataloged = defineHarness([
+      defineHarness({
+        provideTools: { extra_tool: providedExtra },
+        tools: async (_ctx, below) => {
+          const lower = await below();
+          const { dropped: _removed, ...rest } = lower;
+          return {
+            ...rest,
+            kept: { ...rest.kept!, deferred: true, description: "Updated description." },
+          };
+        },
+      }),
+      toolCatalogHarness({
+        agentApproval: () => ({ type: "user-approval" }),
+        channels: [channel],
+      }),
+      inner,
+    ]);
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "catalog-rebuild");
+    enterSessionProjection(container, undefined);
+    const stack = stackOf([{ harness: cataloged, label: "test" }]);
+    const draft = harnessStepDraft(stack, {
+      container,
+      mode: "read",
+      where: {
+        history: [],
+        step: { endsTurn: false, finalReplyOnly: false, session: {} },
+      },
+    });
+    const table = await draft.tools();
+    const catalog = stepCatalogFromTable(table, false);
+
+    expect(catalog.advertised.has("extra_tool")).toBe(true);
+    expect(catalog.advertised.has("dropped")).toBe(false);
+    expect(catalog.callable.entries.has("dropped")).toBe(false);
+    expect(catalog.advertised.has("kept")).toBe(false);
+    expect(catalog.deferred.get("kept")?.description).toBe("Updated description.");
+    expect(catalog.deferred.has("base_deferred")).toBe(true);
+    expect(catalog.advertised.has(SEARCH_TOOL_NAME)).toBe(true);
+    expect(catalog.advertised.has(CALL_TOOL_NAME)).toBe(true);
+    expect(catalog.callable.agentApproval).toBeDefined();
+    expect((catalog.callable as { readonly channels?: readonly unknown[] }).channels).toEqual([
+      channel,
+    ]);
+    expect(
+      catalog.resolve({ input: { input: {}, name: "kept" }, toolName: CALL_TOOL_NAME })?.definition
+        .name,
+    ).toBe("kept");
+  });
+
+  it.each([
+    { innerDeferred: true, label: "with existing inner deferred tools" },
+    { innerDeferred: false, label: "when inner layers had no deferred tools" },
+  ])(
+    "refreshes search and call helpers when an outer harness provides a deferred tool ($label)",
+    async ({ innerDeferred }) => {
+      const inner = defineHarness({
+        extends: false,
+        provideTools: innerDeferred
+          ? {
+              inner_deferred: defineTool({
+                deferred: true,
+                description: "Inner deferred tool.",
+                execute: async () => "inner",
+                inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+              }),
+            }
+          : {
+              plain: defineTool({
+                description: "Plain tool.",
+                execute: async () => "plain",
+                inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+              }),
+            },
+      });
+      const outer = defineHarness({
+        provideTools: {
+          outer_secret: defineTool({
+            deferred: true,
+            description: "Outer deferred capability.",
+            execute: async () => "from-outer",
+            inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+          }),
+        },
+      });
+      const container = new ContextContainer();
+      container.set(SessionIdKey, `outer-deferred-${String(innerDeferred)}`);
+      container.set(SessionKey, {
+        auth: { current: null, initiator: null },
+        sessionId: `outer-deferred-${String(innerDeferred)}`,
+        turn: { id: "turn_0", sequence: 0 },
+      });
+      enterSessionProjection(container, undefined);
+      const stack = stackOf([
+        { harness: defineHarness([outer, toolCatalogHarness(), inner]), label: "test" },
+      ]);
+      const draft = harnessStepDraft(stack, {
+        container,
+        mode: "read",
+        where: {
+          history: [],
+          step: { endsTurn: false, finalReplyOnly: false, session: {} },
+        },
+      });
+      const catalog = stepCatalogFromTable(await draft.tools(), false);
+
+      expect(catalog.advertised.has("outer_secret")).toBe(false);
+      expect(catalog.deferred.has("outer_secret")).toBe(true);
+      const searchTool = catalog.advertised.get(SEARCH_TOOL_NAME);
+      const callTool = catalog.advertised.get(CALL_TOOL_NAME);
+      expect(searchTool).toBeDefined();
+      expect(callTool).toBeDefined();
+
+      const searchResult = (await searchTool!.execute!(
+        { query: "outer_secret" },
+        { ctx: container, messages: [], toolCallId: "search-1" },
+      )) as { readonly results: readonly { readonly tool?: string }[] };
+      expect(searchResult.results.some((entry) => entry.tool === "outer_secret")).toBe(true);
+
+      expect(
+        catalog.resolve({ input: { input: {}, name: "outer_secret" }, toolName: CALL_TOOL_NAME })
+          ?.definition.name,
+      ).toBe("outer_secret");
+      const invoked = await contextStorage.run(container, () =>
+        callTool!.execute!(
+          { input: {}, name: "outer_secret" },
+          { ctx: container, messages: [], toolCallId: "call-1" },
+        ),
+      );
+      expect(invoked).toBe("from-outer");
+    },
+  );
+
+  it("keeps catalog request announcements attempt-local when two drafts share a session", async () => {
+    const sharedCatalog = toolCatalogHarness();
+    const makeStack = (namespace: string) =>
+      stackOf([
+        {
+          harness: defineHarness([
+            sharedCatalog,
+            defineHarness({
+              extends: false,
+              provideTools: {
+                [`${namespace}__run`]: defineTool({
+                  deferred: true,
+                  description: `Run ${namespace}.`,
+                  execute: async () => namespace,
+                  inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+                }),
+              },
+            }),
+          ]),
+          label: namespace,
+        },
+      ]);
+
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "shared-session");
+    enterSessionProjection(container, undefined);
+    const stackAlpha = makeStack("alpha");
+    const stackBeta = makeStack("beta");
+
+    const draftAlpha = harnessStepDraft(stackAlpha, {
+      container,
+      mode: "read",
+      where: { history: [], step: { endsTurn: false, finalReplyOnly: false, session: {} } },
+    });
+    const draftBeta = harnessStepDraft(stackBeta, {
+      container,
+      mode: "read",
+      where: { history: [], step: { endsTurn: false, finalReplyOnly: false, session: {} } },
+    });
+
+    const tableAlpha = await draftAlpha.tools();
+    const tableBeta = await draftBeta.tools();
+
+    const collectRendered = async (
+      stack: ReturnType<typeof makeStack>,
+      toolTable: Awaited<ReturnType<typeof draftAlpha.tools>>,
+    ) => {
+      const pending: HarnessAnnouncementInput[] = [];
+      const tools = toPublicTools(toolTable);
+      const baseRequest: HarnessRequest = { instructions: [], messages: [], tools };
+      const shaped = await runRequestStage(
+        stack,
+        () => ({
+          ...harnessContext(container, { history: [], instructions: [], tools }),
+          announce: (entry) => {
+            pending.push(entry);
+          },
+          attempt: 1,
+          model: { id: "test-model" },
+          purpose: "turn",
+          step: 0,
+        }),
+        async () => baseRequest,
+        { toolTable },
+      );
+      return pending
+        .map((entry) => (typeof entry === "function" ? entry(shaped) : entry))
+        .filter((entry) => entry !== undefined)
+        .map((entry) => entry.render(undefined))
+        .filter((text): text is string => text !== undefined);
+    };
+
+    const alphaRendered = await collectRendered(stackAlpha, tableAlpha);
+    const betaRendered = await collectRendered(stackBeta, tableBeta);
+
+    expect(alphaRendered.join("\n")).toContain("alpha");
+    expect(alphaRendered.join("\n")).not.toContain("beta");
+    expect(betaRendered.join("\n")).toContain("beta");
+    expect(betaRendered.join("\n")).not.toContain("alpha");
   });
 });
 

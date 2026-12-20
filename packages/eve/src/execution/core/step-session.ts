@@ -16,6 +16,7 @@ import {
 } from "#definitions/harness/stack.js";
 import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
+import { withOutputSchemaLayer } from "#execution/core/structured-output-harness.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
@@ -83,11 +84,17 @@ export function stepSourceOf(
   runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,
   store: Pick<SessionStore, "session" | "view">,
 ): StepSource & { readonly config: KernelConfig; readonly session: HarnessSession } {
+  const { config, ctx, endsTurn, finalReplyOnly } = runtime;
+  const harness = withOutputSchemaLayer(
+    config.harness,
+    store.session().outputSchema,
+    config.backgroundTasks,
+  );
   return {
-    config: runtime.config,
-    ctx: runtime.ctx,
-    endsTurn: runtime.endsTurn,
-    finalReplyOnly: runtime.finalReplyOnly,
+    config: harness === config.harness ? config : { ...config, harness },
+    ctx,
+    endsTurn,
+    finalReplyOnly,
     get session() {
       return store.session();
     },
@@ -309,6 +316,9 @@ export async function failTurn(
     sessionId: store.session().sessionId,
     turnId: activeTurnId(store.position()),
   });
+  if (store.session().outputSchema !== undefined) {
+    store.setSession({ ...store.session(), outputSchema: undefined });
+  }
   await store.apply(fail(store.view(), { code, details: { errorId }, message }));
   return {
     outcome: { kind: "settled", turn: { isError: true, output: message } },
