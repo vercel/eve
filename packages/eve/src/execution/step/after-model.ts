@@ -117,9 +117,13 @@ export async function handleStepResult(
 
   if (workflow.length || fgContinuations.length || approvalRequests.length || signIns.length) {
     const endsTurn =
-      workflow.length === 0 &&
       !normalizedProviderHistory.outcomeEndsResponse &&
-      (await stepEndsTurn(result, stepToolOutputs(result, responseMessages), input.endsTurnTools));
+      (await stepEndsTurn(
+        result,
+        stepToolOutputs(result, responseMessages),
+        input.endsTurnTools,
+        workflow.length > 0 ? REPLY_TOOL_NAME : undefined,
+      ));
     return await parkOrDispatchBatch(
       runtime,
       store,
@@ -269,19 +273,22 @@ async function stepEndsTurn(
   result: HarnessStepResult,
   { executeOutputs, outputs }: ReturnType<typeof stepToolOutputs>,
   endsTurnTools: EndsTurnTools,
+  skipToolName?: string,
 ): Promise<boolean> {
   const toolCalls = result.toolCalls ?? [];
   if (toolCalls.length === 0) return false;
   return await callsEndTurn(
-    toolCalls.map((toolCall) => {
-      const output = outputs.get(toolCall.toolCallId);
-      return {
-        failed: output === undefined || isToolResultError(output),
-        output: executeOutputs.get(toolCall.toolCallId),
-        toolCallId: toolCall.toolCallId,
-        toolName: toolCall.toolName,
-      };
-    }),
+    toolCalls
+      .filter((toolCall) => skipToolName === undefined || toolCall.toolName !== skipToolName)
+      .map((toolCall) => {
+        const output = outputs.get(toolCall.toolCallId);
+        return {
+          failed: output === undefined || isToolResultError(output),
+          output: executeOutputs.get(toolCall.toolCallId),
+          toolCallId: toolCall.toolCallId,
+          toolName: toolCall.toolName,
+        };
+      }),
     endsTurnTools,
   );
 }

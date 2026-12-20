@@ -778,7 +778,6 @@ const FACT_VALUE_HELPERS = new Set([
 ]);
 const FACT_READER_PREFIXES = [
   "packages/eve/src/backcompat/v26/history.ts",
-  "packages/eve/src/backcompat/v26/history.fixtures.ts",
   "packages/eve/src/backcompat/v26/legacy-session/snapshot.ts",
   "packages/eve/src/instrumentation/",
   "packages/eve/src/client/",
@@ -1528,7 +1527,10 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "internal/nitro/host/host-routes.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/host/vercel-build-output-config.ts": ["flow-route.js", "queue.js"],
     "internal/nitro/routes/runtime-stack.ts": ["runtime.js"],
-    "internal/workflow-build/builder-support.ts": ["runtime/quickjs-assets.js", "runtime/workflow-registry.js"],
+    "internal/workflow-build/builder-support.ts": [
+      "runtime/quickjs-assets.js",
+      "runtime/workflow-registry.js",
+    ],
     "internal/workflow-build/builder.ts": ["runtime/queue-namespace.js"],
     "internal/workflow-build/workflow-builders.ts": ["runtime/stable-workflow-names.js"],
     "internal/workflow-build/workflow-transformer.ts": ["runtime/workflow-registry.js"],

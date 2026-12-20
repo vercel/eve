@@ -359,8 +359,19 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
       host.telemetry === undefined
         ? DEFAULT_TELEMETRY
         : {
-            ...host.telemetry,
-            packageUserAgent: host.telemetry.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent,
+            recordErrorOnActiveSpan: (message, fields) =>
+              host.telemetry!.recordErrorOnActiveSpan(message, fields),
+            ...(host.telemetry.inspectError !== undefined && {
+              inspectError: (error) => host.telemetry!.inspectError!(error),
+            }),
+            ...(host.telemetry.redactSpanAttributes !== undefined && {
+              redactSpanAttributes: (key, value, context) =>
+                host.telemetry!.redactSpanAttributes!(key, value, context),
+            }),
+            packageUserAgent:
+              host.telemetry.packageUserAgent !== undefined
+                ? () => host.telemetry!.packageUserAgent!()
+                : DEFAULT_TELEMETRY.packageUserAgent,
           },
   };
 }

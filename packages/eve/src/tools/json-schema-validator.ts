@@ -5,6 +5,8 @@ import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   followRefs,
+  followRefsWithResource,
+  resolveDynamicRefWithResource,
   resolveLocalRef,
   resolveLocalRefWithResource,
   SUBSCHEMA_KEYWORDS,
@@ -14,6 +16,7 @@ import {
 
 const JSON_TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
 const MAX_DEPTH = 64;
+const MAX_SCHEMA_DEPTH = 256;
 const MAX_ISSUES = 32;
 
 function codePointLength(value: string): number {
@@ -120,9 +123,16 @@ function validateSchema(
   seen.add(schema);
 
   const activeResource = schemaResourceOf(schema, resource);
-  const { $ref: ref, enum: values, pattern, required, type } = schema;
+  const { $dynamicRef: dynamicRef, $ref: ref, enum: values, pattern, required, type } = schema;
   if (ref !== undefined && resolveLocalRef(root, ref, activeResource) === undefined) {
     return "unresolvable $ref";
+  }
+  if (
+    dynamicRef !== undefined &&
+    resolveDynamicRefWithResource(root, dynamicRef, activeResource, [root, activeResource]) ===
+      undefined
+  ) {
+    return "unresolvable $dynamicRef";
   }
   if (type !== undefined && !(isArr(type) ? type.every(isJsonType) : isJsonType(type))) {
     return "unsupported type";
@@ -249,14 +259,16 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
     schema: unknown,
     value: unknown,
     path: readonly string[],
-    depth: number,
+    instanceDepth: number,
+    schemaDepth: number,
     resource: JsonObject,
+    dynamicScope: readonly JsonObject[],
     evaluated?: Set<number | string>,
     collected?: StandardSchemaV1.Issue[],
   ): boolean => {
     const out: StandardSchemaV1.Issue[] = [];
     const child = evaluated && new Set<number | string>();
-    visit(schema, value, path, out, depth, child, resource);
+    visit(schema, value, path, out, instanceDepth, schemaDepth, child, resource, dynamicScope);
     if (out.length > 0) {
       if (collected !== undefined && collected.length === 0) appendIssues(collected, out);
       return false;
@@ -286,15 +298,27 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
     skip: ReadonlySet<number | string>,
     path: readonly string[],
     out: StandardSchemaV1.Issue[],
-    depth: number,
+    instanceDepth: number,
     resource: JsonObject,
+    dynamicScope: readonly JsonObject[],
     evaluated?: Set<number | string>,
   ): void => {
     for (const key of Object.keys(obj)) {
       if (skip.has(key)) continue;
       evaluated?.add(key);
       if (sub === false) push(out, path, `Unrecognized key: ${stringify(key)}`);
-      else visit(sub, obj[key], [...path, key], out, depth + 1, undefined, resource);
+      else
+        visit(
+          sub,
+          obj[key],
+          [...path, key],
+          out,
+          instanceDepth + 1,
+          0,
+          undefined,
+          resource,
+          dynamicScope,
+        );
     }
   };
 
@@ -309,9 +333,11 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
     value: unknown,
     path: readonly string[],
     out: StandardSchemaV1.Issue[],
-    depth: number,
+    instanceDepth: number,
+    schemaDepth: number,
     parentEval?: Set<number | string>,
     resource: JsonObject = root,
+    dynamicScope: readonly JsonObject[] = [root],
     fromBranch = false,
   ): void => {
     if (budgetExceeded || out.length >= MAX_ISSUES) return;
@@ -327,7 +353,7 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
       push(out, path, "Expected a finite number.");
       return;
     }
-    if (depth > MAX_DEPTH) {
+    if (instanceDepth > MAX_DEPTH || schemaDepth > MAX_SCHEMA_DEPTH) {
       truncatedPath ??= path;
       push(out, path, `Value exceeds maximum validation depth (${String(MAX_DEPTH)}).`);
       return;
@@ -338,6 +364,7 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
     }
     const seen = new Set<object>();
     let current: unknown = rawSchema;
+    let scope = dynamicScope;
     while (current !== undefined) {
       if (typeof current === "boolean") {
         if (!current) push(out, path, "Disallowed value.");
@@ -347,6 +374,9 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
       seen.add(current);
       const activeResource = schemaResourceOf(current, resource);
       resource = activeResource;
+      if (scope.at(-1) !== activeResource) {
+        scope = [...scope, activeResource];
+      }
 
       const evaluated =
         parentEval !== undefined ||
@@ -429,9 +459,11 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
                 value[i],
                 [...path, String(i)],
                 out,
-                depth + 1,
+                instanceDepth + 1,
+                0,
                 undefined,
                 activeResource,
+                scope,
               );
             }
           }
@@ -443,9 +475,11 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
                 value[i],
                 [...path, String(i)],
                 out,
-                depth + 1,
+                instanceDepth + 1,
+                0,
                 undefined,
                 activeResource,
+                scope,
               );
             }
           }
@@ -453,7 +487,15 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
             let matches = 0;
             for (let i = 0; i < value.length; i += 1) {
               if (
-                probe(current.contains, value[i], [...path, String(i)], depth + 1, activeResource)
+                probe(
+                  current.contains,
+                  value[i],
+                  [...path, String(i)],
+                  instanceDepth + 1,
+                  0,
+                  activeResource,
+                  scope,
+                )
               ) {
                 matches += 1;
                 evaluated?.add(i);
@@ -487,22 +529,44 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
                 key,
                 childPath,
                 out,
-                depth + 1,
+                instanceDepth + 1,
+                0,
                 undefined,
                 activeResource,
+                scope,
               );
             }
             if (props !== undefined && hasOwn(props, key)) {
               matched.add(key);
               evaluated?.add(key);
-              visit(props[key], value[key], childPath, out, depth + 1, undefined, activeResource);
+              visit(
+                props[key],
+                value[key],
+                childPath,
+                out,
+                instanceDepth + 1,
+                0,
+                undefined,
+                activeResource,
+                scope,
+              );
             }
             if (patterns !== undefined) {
               for (const [re, sub] of patterns) {
                 if (re.test(key)) {
                   matched.add(key);
                   evaluated?.add(key);
-                  visit(sub, value[key], childPath, out, depth + 1, undefined, activeResource);
+                  visit(
+                    sub,
+                    value[key],
+                    childPath,
+                    out,
+                    instanceDepth + 1,
+                    0,
+                    undefined,
+                    activeResource,
+                    scope,
+                  );
                 }
               }
             }
@@ -514,8 +578,9 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
               matched,
               path,
               out,
-              depth,
+              instanceDepth,
               activeResource,
+              scope,
               evaluated,
             );
           }
@@ -528,20 +593,53 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
             for (const [key, dep] of Object.entries(depMap)) {
               if (!hasOwn(value, key)) continue;
               if (isArr(dep)) checkRequired(value, dep, path, out);
-              else visit(dep, value, path, out, depth + 1, evaluated, activeResource);
+              else
+                visit(
+                  dep,
+                  value,
+                  path,
+                  out,
+                  instanceDepth,
+                  schemaDepth + 1,
+                  evaluated,
+                  activeResource,
+                  scope,
+                );
             }
           }
         }
         if (isArr(current.allOf)) {
           for (const sub of current.allOf) {
-            visit(sub, value, path, out, depth + 1, evaluated, activeResource);
+            visit(
+              sub,
+              value,
+              path,
+              out,
+              instanceDepth,
+              schemaDepth + 1,
+              evaluated,
+              activeResource,
+              scope,
+            );
           }
         }
         if (isArr(current.anyOf)) {
           let ok = false;
           const branchIssues: StandardSchemaV1.Issue[] = [];
           for (const sub of current.anyOf) {
-            if (probe(sub, value, path, depth + 1, activeResource, evaluated, branchIssues)) {
+            if (
+              probe(
+                sub,
+                value,
+                path,
+                instanceDepth,
+                schemaDepth + 1,
+                activeResource,
+                scope,
+                evaluated,
+                branchIssues,
+              )
+            ) {
               ok = true;
             }
           }
@@ -554,7 +652,19 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
           let count = 0;
           const branchIssues: StandardSchemaV1.Issue[] = [];
           for (const sub of current.oneOf) {
-            if (probe(sub, value, path, depth + 1, activeResource, evaluated, branchIssues)) {
+            if (
+              probe(
+                sub,
+                value,
+                path,
+                instanceDepth,
+                schemaDepth + 1,
+                activeResource,
+                scope,
+                evaluated,
+                branchIssues,
+              )
+            ) {
               count += 1;
             }
           }
@@ -563,16 +673,35 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
         }
         if (
           current.not !== undefined &&
-          probe(current.not, value, path, depth + 1, activeResource)
+          probe(current.not, value, path, instanceDepth, schemaDepth + 1, activeResource, scope)
         ) {
           push(out, path, "Disallowed schema.");
         }
         if (current.if !== undefined) {
-          const branch = probe(current.if, value, path, depth + 1, activeResource, evaluated)
+          const branch = probe(
+            current.if,
+            value,
+            path,
+            instanceDepth,
+            schemaDepth + 1,
+            activeResource,
+            scope,
+            evaluated,
+          )
             ? current.then
             : current.else;
           if (branch !== undefined) {
-            visit(branch, value, path, out, depth + 1, evaluated, activeResource);
+            visit(
+              branch,
+              value,
+              path,
+              out,
+              instanceDepth,
+              schemaDepth + 1,
+              evaluated,
+              activeResource,
+              scope,
+            );
           }
         }
       }
@@ -580,9 +709,35 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
       const resolved = isStr(current.$ref)
         ? resolveLocalRefWithResource(root, current.$ref, activeResource)
         : undefined;
+      const resolvedDynamic = isStr(current.$dynamicRef)
+        ? resolveDynamicRefWithResource(root, current.$dynamicRef, activeResource, scope)
+        : undefined;
+      if (resolvedDynamic !== undefined && (resolved !== undefined || evaluated !== undefined)) {
+        visit(
+          resolvedDynamic.node,
+          value,
+          path,
+          out,
+          instanceDepth,
+          schemaDepth + 1,
+          evaluated,
+          resolvedDynamic.resource,
+          scope,
+        );
+      }
       if (evaluated !== undefined) {
         if (resolved !== undefined) {
-          visit(resolved.node, value, path, out, depth + 1, evaluated, resolved.resource);
+          visit(
+            resolved.node,
+            value,
+            path,
+            out,
+            instanceDepth,
+            schemaDepth + 1,
+            evaluated,
+            resolved.resource,
+            scope,
+          );
         }
         if (isArr(value) && current.unevaluatedItems !== undefined) {
           for (let i = 0; i < value.length; i += 1) {
@@ -593,9 +748,11 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
               value[i],
               [...path, String(i)],
               out,
-              depth + 1,
+              instanceDepth + 1,
+              0,
               undefined,
               activeResource,
+              scope,
             );
           }
         }
@@ -606,19 +763,21 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
             evaluated,
             path,
             out,
-            depth,
+            instanceDepth,
             activeResource,
+            scope,
             evaluated,
           );
         }
         if (parentEval !== undefined) {
           for (const entry of evaluated) parentEval.add(entry);
         }
-        if (resolved !== undefined) return;
+        if (resolved !== undefined || resolvedDynamic !== undefined) return;
       }
-      if (resolved !== undefined) {
-        resource = resolved.resource;
-        current = resolved.node;
+      const nextTarget = resolved ?? resolvedDynamic;
+      if (nextTarget !== undefined) {
+        resource = nextTarget.resource;
+        current = nextTarget.node;
       } else {
         current = undefined;
       }
@@ -626,16 +785,21 @@ function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Is
   };
 
   const issues: StandardSchemaV1.Issue[] = [];
-  visit(root, rootValue, [], issues, 0);
+  visit(root, rootValue, [], issues, 0, 0);
   if (truncatedPath !== undefined && issues.length === 0) {
     push(issues, truncatedPath, `Value exceeds maximum validation depth (${String(MAX_DEPTH)}).`);
   }
   return issues;
 }
 
-function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unknown {
+function applyDefaults(
+  root: JsonObject,
+  schema: unknown,
+  value: unknown,
+  resource: JsonObject = root,
+): unknown {
   let result = value;
-  for (const node of followRefs(root, schema)) {
+  for (const { node, resource: activeResource } of followRefsWithResource(root, schema, resource)) {
     const { items, properties } = node;
     if (isObject(result) && isObject(properties)) {
       let updated = result;
@@ -643,14 +807,14 @@ function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unkno
         const current = hasOwn(result, key) ? result[key] : undefined;
         let next = current;
         if (current === undefined) {
-          for (const propNode of followRefs(root, property)) {
+          for (const propNode of followRefs(root, property, activeResource)) {
             if ("default" in propNode) {
               next = structuredClone(propNode.default);
               break;
             }
           }
         } else {
-          next = applyDefaults(root, property, current);
+          next = applyDefaults(root, property, current, activeResource);
         }
         if (next === current) continue;
         if (updated === result) updated = { ...result };
@@ -664,7 +828,7 @@ function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unkno
       result = updated;
     } else if (isArr(result) && isObject(items)) {
       const list: unknown[] = result;
-      const next = list.map((item) => applyDefaults(root, items, item));
+      const next = list.map((item) => applyDefaults(root, items, item, activeResource));
       if (next.some((item, index) => item !== list[index])) result = next;
     }
   }

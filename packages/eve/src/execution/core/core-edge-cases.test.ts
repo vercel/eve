@@ -1,4 +1,5 @@
 import { APICallError, type LanguageModel } from "ai";
+import { MockLanguageModelV4 } from "ai/test";
 import { beforeAll, describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -180,6 +181,47 @@ describe("core edge cases: tools that go wrong", () => {
       expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
     },
   );
+
+  it("handles raw malformed JSON wire tool-call strings without JSON-stringifying", async () => {
+    let callCount = 0;
+    const rawWireModel = new MockLanguageModelV4({
+      doStream: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return streamChunks([
+            {
+              input: "{not valid json",
+              toolCallId: "call_raw_malformed",
+              toolName: "weather",
+              type: "tool-call",
+            },
+            finish("tool-calls"),
+          ]);
+        }
+        return streamChunks([
+          { id: "t1", type: "text-start" },
+          { delta: "Recovered from malformed wire JSON.", id: "t1", type: "text-delta" },
+          { id: "t1", type: "text-end" },
+          finish("stop"),
+        ]);
+      },
+    });
+    const { ran, session } = openEdgeSession("edge-raw-malformed-json", {
+      model: rawWireModel,
+      tools: [{ inputSchema: z.object({ city: z.string() }).strict(), name: "weather" }],
+    });
+    await session.send("Check weather.");
+    const events = await readAllEvents(session);
+    expect(ran).toEqual([]);
+    expect(ofType(events, "call.settled").map((e) => e.data)).toEqual([
+      expect.objectContaining({
+        callId: "call_raw_malformed",
+        error: expect.objectContaining({ name: "AI_InvalidToolInputError" }),
+        outcome: "failed",
+      }),
+    ]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:completed"]);
+  });
 
   it("runs two calls one response gives the same id as two calls", async () => {
     const { ran, session } = openEdgeSession("edge-duplicate-ids", {

@@ -56,6 +56,9 @@ function wrapSandboxFallback(
   }) as RuntimeSandboxSession;
 }
 
+const wrappedSandboxCache = new WeakMap<SandboxSession, WeakMap<object, RuntimeSandboxSession>>();
+const abortBoundSandboxCache = new WeakMap<object, WeakMap<AbortSignal, RuntimeSandboxSession>>();
+
 export function sandboxOf(
   ctx: Pick<ContextReader, "get">,
   sandboxPort?: SandboxLifecyclePort,
@@ -75,6 +78,9 @@ export function sandboxOf(
       if (sandbox === null) {
         throw new Error("The sandbox is not available in the current authored runtime context.");
       }
+      const byAccess = wrappedSandboxCache.get(sandbox);
+      const cached = byAccess?.get(access);
+      if (cached !== undefined) return cached;
       const deleteSandbox: RuntimeSandboxSession["delete"] = async (options) => {
         if (access.delete === undefined) {
           throw new Error("The active sandbox runtime does not support deletion.");
@@ -83,9 +89,17 @@ export function sandboxOf(
       };
       const stop = async () => await access.stop();
       const wrap = (sandboxPort ?? hostOf(ctx).host?.sandbox)?.wrapSandboxLifecycle;
-      return wrap !== undefined
-        ? wrap(sandbox, deleteSandbox, stop)
-        : wrapSandboxFallback(sandbox, deleteSandbox, stop);
+      const wrapped =
+        wrap !== undefined
+          ? wrap(sandbox, deleteSandbox, stop)
+          : wrapSandboxFallback(sandbox, deleteSandbox, stop);
+      let nextByAccess = byAccess;
+      if (nextByAccess === undefined) {
+        nextByAccess = new WeakMap();
+        wrappedSandboxCache.set(sandbox, nextByAccess);
+      }
+      nextByAccess.set(access, wrapped);
+      return wrapped;
     });
   }) as SessionContext["getSandbox"];
 }
@@ -99,7 +113,18 @@ export function boundSandboxOf(
   const bind = hostOf(ctx).host?.sandbox?.bindSandboxAbortSignal;
   return (async (env?: Parameters<SessionContext["getSandbox"]>[0]) => {
     const s = await (env === undefined ? base() : base(env));
-    return bind ? bind(s, signal) : s;
+    if (!bind) return s;
+    const bySignal = abortBoundSandboxCache.get(s);
+    const cached = bySignal?.get(signal);
+    if (cached !== undefined) return cached;
+    const bound = bind(s, signal);
+    let nextBySignal = bySignal;
+    if (nextBySignal === undefined) {
+      nextBySignal = new WeakMap();
+      abortBoundSandboxCache.set(s, nextBySignal);
+    }
+    nextBySignal.set(signal, bound);
+    return bound;
   }) as SessionContext["getSandbox"];
 }
 

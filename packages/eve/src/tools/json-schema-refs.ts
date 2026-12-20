@@ -1,11 +1,11 @@
 import { isObject } from "#shared/guards.js";
 import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
-export function* followRefs(
+export function* followRefsWithResource(
   root: JsonObject,
   schema: unknown,
   resource: JsonObject = root,
-): Generator<Record<string, unknown>> {
+): Generator<{ readonly node: Record<string, unknown>; readonly resource: JsonObject }> {
   const seen = new Set<object>();
   let node = schema;
   let activeResource = resource;
@@ -17,13 +17,23 @@ export function* followRefs(
     ) {
       activeResource = node as JsonObject;
     }
-    yield node;
+    yield { node, resource: activeResource };
     const ref = typeof node.$ref === "string" ? node.$ref : undefined;
     if (ref === undefined) return;
     const resolved = resolveLocalRefWithResource(root, ref, activeResource);
     if (resolved === undefined) return;
     node = resolved.node;
     activeResource = resolved.resource;
+  }
+}
+
+export function* followRefs(
+  root: JsonObject,
+  schema: unknown,
+  resource: JsonObject = root,
+): Generator<Record<string, unknown>> {
+  for (const entry of followRefsWithResource(root, schema, resource)) {
+    yield entry.node;
   }
 }
 
@@ -74,6 +84,32 @@ export function resolveLocalRefWithResource(
   if (target === undefined) return undefined;
   const node = resolveFragment(target, fragment);
   return node === undefined ? undefined : { node, resource: target };
+}
+
+export function resolveDynamicRefWithResource(
+  root: JsonObject,
+  ref: unknown,
+  resource: JsonObject = root,
+  dynamicScope: readonly JsonObject[] = [root],
+): ResolvedLocalRef | undefined {
+  if (typeof ref !== "string" || ref.length === 0) return undefined;
+  const lexical = resolveLocalRefWithResource(root, ref, resource);
+  const hashIndex = ref.indexOf("#");
+  const fragment = hashIndex === -1 ? "" : ref.slice(hashIndex);
+  const anchor = fragment.length > 1 && !fragment.startsWith("#/") ? fragment.slice(1) : undefined;
+  if (anchor !== undefined) {
+    const lexicalHasDynamicAnchor =
+      lexical !== undefined && isObject(lexical.node) && lexical.node.$dynamicAnchor === anchor;
+    if (lexicalHasDynamicAnchor || lexical === undefined) {
+      for (const scopeResource of dynamicScope) {
+        const found = findDynamicAnchor(scopeResource, anchor, new Set(), scopeResource);
+        if (found !== undefined) {
+          return { node: found, resource: scopeResource };
+        }
+      }
+    }
+  }
+  return lexical;
 }
 
 export function resolveLocalRef(
@@ -143,7 +179,12 @@ function findLocalAnchor(
       typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
     if (nestedId.length > 0 && !nestedId.startsWith("#")) return undefined;
   }
-  if (node.$anchor === anchor || node.$id === `#${anchor}` || node.id === `#${anchor}`) {
+  if (
+    node.$anchor === anchor ||
+    node.$dynamicAnchor === anchor ||
+    node.$id === `#${anchor}` ||
+    node.id === `#${anchor}`
+  ) {
     return node;
   }
   for (const [key, value] of Object.entries(node)) {
@@ -155,6 +196,35 @@ function findLocalAnchor(
       }
     } else {
       const found = findLocalAnchor(value, anchor, seen, origin);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+function findDynamicAnchor(
+  node: unknown,
+  anchor: string,
+  seen: Set<object>,
+  origin: JsonObject,
+): unknown {
+  if (!isObject(node) || seen.has(node)) return undefined;
+  seen.add(node);
+  if (node !== origin) {
+    const nestedId =
+      typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
+    if (nestedId.length > 0 && !nestedId.startsWith("#")) return undefined;
+  }
+  if (node.$dynamicAnchor === anchor) return node;
+  for (const [key, value] of Object.entries(node)) {
+    if (DATA_KEYWORDS.has(key)) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const found = findDynamicAnchor(item, anchor, seen, origin);
+        if (found !== undefined) return found;
+      }
+    } else {
+      const found = findDynamicAnchor(value, anchor, seen, origin);
       if (found !== undefined) return found;
     }
   }
