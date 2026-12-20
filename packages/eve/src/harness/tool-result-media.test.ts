@@ -1,6 +1,5 @@
-// @linux-only: tool result media; mock sandbox
 import { jsonSchema } from "ai";
-import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -8,22 +7,15 @@ import { SandboxKey } from "#context/keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createTestKernel } from "#testing/kernel.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { toolCallStreamResult } from "#testing/scripted-model.js";
 import { foldingHandler, withOpenTurn } from "#testing/session-machine.js";
-
-const usage = {
-  inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 1, total: 1 },
-  outputTokens: { reasoning: 0, text: 1, total: 1 },
-};
 
 describe("tool-result media staging", () => {
   it("keeps the step when the sandbox rejects the write of a returned file", async () => {
     const execute = vi.fn(async () => ({ chart: "iVBORw0KGgo=" }));
-    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () => ({
-      stream: convertArrayToReadableStream([
-        { type: "tool-call", toolCallId: "inspect-1", toolName: "inspect", input: "{}" },
-        { type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage },
-      ]),
-    }));
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
+      toolCallStreamResult({ input: "{}", toolCallId: "inspect-1", toolName: "inspect" }),
+    );
     const step = createTestKernel({
       agent: { model: { id: "media-test" } },
       handleEvent: foldingHandler(),

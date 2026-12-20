@@ -1,9 +1,9 @@
-// @linux-only: model-coupled prompt-cache context announcements
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
-import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
+
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { HistoryStateKey } from "#context/keys.js";
+import { PROMPT_CACHE_ANNOUNCEMENT_KEY } from "#execution/core/cache-aware-waits.js";
 import { foldPublication } from "#harness/session-machine/current.js";
 import type { Batch } from "#harness/session-machine/state.js";
 import { batchPendingTaskToolCalls } from "#harness/session-machine/suspended-steps.js";
@@ -11,62 +11,30 @@ import type { HarnessSession } from "#harness/types.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import { createTestKernel } from "#testing/kernel.js";
+import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
-import { PROMPT_CACHE_ANNOUNCEMENT_KEY } from "#execution/core/cache-aware-waits.js";
 
-function mockModel(
+function scripted(
   spec: {
     readonly fail?: boolean;
     readonly modelId?: string;
     readonly provider?: string;
-    readonly toolCall?: { readonly callId: string; readonly input: string; readonly name: string };
+    readonly toolCall?: { readonly id: string; readonly input: unknown; readonly name: string };
   } = {},
 ) {
-  const prompts: LanguageModelV4CallOptions["prompt"][] = [];
-  const model = new MockLanguageModelV4({
-    provider: spec.provider ?? "gateway.language-model",
+  const step: ScriptedTurn = spec.fail
+    ? { error: new Error("primary failed") }
+    : spec.toolCall !== undefined
+      ? { toolCall: spec.toolCall }
+      : "ok";
+  return createScriptedModel([step], {
     modelId: spec.modelId ?? "anthropic/claude-sonnet-4-5",
-    doStream: async (options) => {
-      prompts.push(options.prompt);
-      if (spec.fail) throw new Error("primary failed");
-      return {
-        stream: new ReadableStream({
-          start(controller) {
-            controller.enqueue({ type: "stream-start", warnings: [] });
-            if (spec.toolCall !== undefined) {
-              controller.enqueue({
-                type: "tool-call",
-                toolCallId: spec.toolCall.callId,
-                toolName: spec.toolCall.name,
-                input: spec.toolCall.input,
-              });
-            } else {
-              controller.enqueue({ type: "text-start", id: "t1" });
-              controller.enqueue({ type: "text-delta", id: "t1", delta: "ok" });
-              controller.enqueue({ type: "text-end", id: "t1" });
-            }
-            controller.enqueue({
-              type: "finish",
-              finishReason: {
-                unified: spec.toolCall !== undefined ? "tool-calls" : "stop",
-                raw: undefined,
-              },
-              usage: {
-                inputTokens: { total: 10, cacheRead: 0, cacheWrite: 0, noCache: 10 },
-                outputTokens: { total: 1, text: 1, reasoning: 0 },
-              },
-            });
-            controller.close();
-          },
-        }),
-      };
-    },
+    provider: spec.provider ?? "gateway.language-model",
   });
-  return { model, prompts };
 }
 
-function userTexts(prompt: LanguageModelV4CallOptions["prompt"]): string[] {
-  return prompt
+const userTexts = (prompt: LanguageModelV4CallOptions["prompt"]): string[] =>
+  prompt
     .filter((message) => message.role === "user")
     .map((message) =>
       message.content
@@ -74,19 +42,24 @@ function userTexts(prompt: LanguageModelV4CallOptions["prompt"]): string[] {
         .join("")
         .trim(),
     );
-}
 
-function systemTexts(prompt: LanguageModelV4CallOptions["prompt"]): string[] {
-  return prompt
+const systemTexts = (prompt: LanguageModelV4CallOptions["prompt"]): string[] =>
+  prompt
     .filter((message) => message.role === "system")
     .map((message) => (typeof message.content === "string" ? message.content : ""));
-}
+
+const blankSession = (sessionId: string): HarnessSession => ({
+  compaction: {},
+  continuationToken: "http:test",
+  history: [],
+  sessionId,
+});
 
 describe("model-coupled prompt-cache context announcements", () => {
   it("emits user-scoped context messages on mid-session model changes without touching system prompts", async () => {
-    const anthropic5m = mockModel({ modelId: "anthropic/claude-sonnet-4-5" });
-    const gemini = mockModel({ modelId: "google/gemini-4-neon" });
-    const anthropic1h = mockModel({
+    const anthropic5m = scripted({ modelId: "anthropic/claude-sonnet-4-5" });
+    const gemini = scripted({ modelId: "google/gemini-4-neon" });
+    const anthropic1h = scripted({
       modelId: "claude-opus-5-5",
       provider: "anthropic.messages",
     });
@@ -117,8 +90,8 @@ describe("model-coupled prompt-cache context announcements", () => {
     });
 
     const ctx = new ContextContainer();
-    const runTurn = async (session: HarnessSession, message: string) =>
-      await contextStorage.run(ctx, () =>
+    const runTurn = (session: HarnessSession, message: string) =>
+      contextStorage.run(ctx, () =>
         createTestKernel({
           agent: {
             harness: dynamicModel,
@@ -126,32 +99,29 @@ describe("model-coupled prompt-cache context announcements", () => {
             model: { id: "anthropic/claude-sonnet-4-5" },
           },
           ctx,
-          handleEvent: async (publication) => {
-            foldPublication(ctx, publication);
-          },
-          resolveModel: async (ref) => {
-            if (ref.id === "google/gemini-4-neon") return gemini.model;
-            if (ref.id === "claude-opus-5-5") return anthropic1h.model;
-            return anthropic5m.model;
-          },
+          handleEvent: async (pub) => void foldPublication(ctx, pub),
+          resolveModel: async (ref) =>
+            ref.id === "google/gemini-4-neon"
+              ? gemini.model
+              : ref.id === "claude-opus-5-5"
+                ? anthropic1h.model
+                : anthropic5m.model,
           tools: new Map(),
         })(session, { message }),
       );
 
-    let session: HarnessSession = {
-      compaction: {},
-      continuationToken: "http:test",
-      history: [],
-      sessionId: "model-switch",
-    };
+    let session = blankSession("model-switch");
 
     session = (await runTurn(session, "Turn 1")).session;
-    expect(systemTexts(anthropic5m.prompts[0]!)).toEqual(["Base rules."]);
-    expect(userTexts(anthropic5m.prompts[0]!)).toEqual([expect.stringContaining("~5m"), "Turn 1"]);
+    expect(systemTexts(anthropic5m.calls[0]!.prompt)).toEqual(["Base rules."]);
+    expect(userTexts(anthropic5m.calls[0]!.prompt)).toEqual([
+      expect.stringContaining("~5m"),
+      "Turn 1",
+    ]);
     expect(ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
 
     session = (await runTurn(session, "Turn 2")).session;
-    expect(userTexts(anthropic5m.prompts[1]!)).toEqual([
+    expect(userTexts(anthropic5m.calls[1]!.prompt)).toEqual([
       expect.stringContaining("~5m"),
       "Turn 1",
       "Turn 2",
@@ -159,7 +129,7 @@ describe("model-coupled prompt-cache context announcements", () => {
 
     active = "gemini";
     session = (await runTurn(session, "Turn 3")).session;
-    expect(userTexts(gemini.prompts[0]!)).toEqual([
+    expect(userTexts(gemini.calls[0]!.prompt)).toEqual([
       expect.stringContaining("~5m"),
       "Turn 1",
       "Turn 2",
@@ -169,7 +139,7 @@ describe("model-coupled prompt-cache context announcements", () => {
     expect(ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("");
 
     session = (await runTurn(session, "Turn 4")).session;
-    expect(userTexts(gemini.prompts[1]!)).toEqual([
+    expect(userTexts(gemini.calls[1]!.prompt)).toEqual([
       expect.stringContaining("~5m"),
       "Turn 1",
       "Turn 2",
@@ -180,7 +150,7 @@ describe("model-coupled prompt-cache context announcements", () => {
 
     active = "anthropic-1h";
     session = (await runTurn(session, "Turn 5")).session;
-    expect(userTexts(anthropic1h.prompts[0]!)).toEqual([
+    expect(userTexts(anthropic1h.calls[0]!.prompt)).toEqual([
       expect.stringContaining("~5m"),
       "Turn 1",
       "Turn 2",
@@ -198,7 +168,7 @@ describe("model-coupled prompt-cache context announcements", () => {
       readonly referenceOptions?: Record<string, JsonObject>;
       readonly requestOptions?: Record<string, JsonObject>;
     }) => {
-      const anthropic = mockModel();
+      const anthropic = scripted();
       const ctx = new ContextContainer();
       await contextStorage.run(ctx, () =>
         createTestKernel({
@@ -220,19 +190,14 @@ describe("model-coupled prompt-cache context announcements", () => {
             },
           },
           ctx,
-          handleEvent: async (publication) => {
-            foldPublication(ctx, publication);
-          },
+          handleEvent: async (pub) => void foldPublication(ctx, pub),
           resolveModel: async () => anthropic.model,
           tools: new Map(),
-        })(
-          { compaction: {}, continuationToken: "http:test", history: [], sessionId: "req-stage" },
-          { message: "Check" },
-        ),
+        })(blankSession("req-stage"), { message: "Check" }),
       );
       return {
         announced: ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY],
-        users: userTexts(anthropic.prompts[0]!),
+        users: userTexts(anthropic.calls[0]!.prompt),
       };
     };
 
@@ -240,7 +205,6 @@ describe("model-coupled prompt-cache context announcements", () => {
       announced: undefined,
       users: ["Check"],
     });
-
     expect(
       await run({
         referenceOptions: { gateway: { caching: "none" } },
@@ -253,8 +217,8 @@ describe("model-coupled prompt-cache context announcements", () => {
   });
 
   it("drops the Anthropic announcement when a call-stage fallback switches models mid-step", async () => {
-    const primary = mockModel({ fail: true, modelId: "anthropic/claude-sonnet-4-5" });
-    const fallback = mockModel({ modelId: "openai/gpt-5" });
+    const primary = scripted({ fail: true, modelId: "anthropic/claude-sonnet-4-5" });
+    const fallback = scripted({ modelId: "openai/gpt-5" });
     const ctx = new ContextContainer();
 
     await contextStorage.run(ctx, () =>
@@ -275,26 +239,21 @@ describe("model-coupled prompt-cache context announcements", () => {
           },
         },
         ctx,
-        handleEvent: async (publication) => {
-          foldPublication(ctx, publication);
-        },
+        handleEvent: async (pub) => void foldPublication(ctx, pub),
         resolveModel: async (ref) => (ref.id === "openai/gpt-5" ? fallback.model : primary.model),
         tools: new Map(),
-      })(
-        { compaction: {}, continuationToken: "http:test", history: [], sessionId: "fallback" },
-        { message: "Hello" },
-      ),
+      })(blankSession("fallback"), { message: "Hello" }),
     );
 
-    expect(userTexts(fallback.prompts[0]!)).toEqual(["Hello"]);
+    expect(userTexts(fallback.calls[0]!.prompt)).toEqual(["Hello"]);
     expect(
       ctx.get(HistoryStateKey)?.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY],
     ).toBeUndefined();
   });
 
   it("leaves eve__task_wait inputs and timers unchanged", async () => {
-    const anthropic = mockModel({
-      toolCall: { callId: "wait1", input: '{"timeoutSeconds":540}', name: taskWaitTool.name },
+    const anthropic = scripted({
+      toolCall: { id: "wait1", input: { timeoutSeconds: 540 }, name: taskWaitTool.name },
     });
     const result = await createTestKernel({
       agent: {
@@ -305,10 +264,7 @@ describe("model-coupled prompt-cache context announcements", () => {
       },
       resolveModel: async () => anthropic.model,
       tools: new Map([[taskWaitTool.name, taskWaitTool]]),
-    })(
-      { compaction: {}, continuationToken: "http:test", history: [], sessionId: "wait-untouched" },
-      { message: "Wait" },
-    );
+    })(blankSession("wait-untouched"), { message: "Wait" });
 
     const turnState = result.session.state?.["eve.harness.turnState"] as
       | { batches: Batch[] }
@@ -318,6 +274,9 @@ describe("model-coupled prompt-cache context announcements", () => {
         .flatMap(batchPendingTaskToolCalls)
         .map((call) => (call as { timeoutMs?: number }).timeoutMs),
     ).toEqual([540_000]);
-    expect(userTexts(anthropic.prompts[0]!)).toEqual([expect.stringContaining("240s"), "Wait"]);
+    expect(userTexts(anthropic.calls[0]!.prompt)).toEqual([
+      expect.stringContaining("240s"),
+      "Wait",
+    ]);
   });
 });
