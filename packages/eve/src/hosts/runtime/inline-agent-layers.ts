@@ -82,6 +82,7 @@ import {
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import { sandboxAttachmentsLayer } from "#execution/attachments/harness.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { skillFilePath } from "#execution/skills/instructions.js";
@@ -1294,6 +1295,7 @@ export function toServerCoreAgentInput(
     : undefined;
 
   const postLayers: HarnessLayer[] = [
+    sandboxAttachmentsLayer,
     ...(workspaceLayer === undefined ? [] : [workspaceLayer]),
     ...skillLayers,
     ...(connectionInfo.hasConnections ? [connectionsLayer] : []),

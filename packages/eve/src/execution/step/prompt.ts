@@ -1,6 +1,7 @@
-import { stepCatalog, type StepSource } from "#definitions/harness/stack.js";
+import { hasStage, stepCatalog, type StepSource } from "#definitions/harness/stack.js";
 import { TaskOutputObserverKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
+import { projectModelOutput } from "#execution/tool-port/project-tool-output.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
@@ -67,6 +68,20 @@ async function settleHistory(
       messages,
       observeOutput,
       outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
+      ...(hasStage(step.config.harness, "projectToolOutput") && {
+        projectOutput: async (input) =>
+          (
+            await projectModelOutput(
+              {
+                ctx: step.ctx,
+                history: messages,
+                stack: step.config.harness,
+                view: step.view?.().projection.view,
+              },
+              { ...input, withStorage: false },
+            )
+          ).output,
+      }),
       session,
       tools: () => stepCatalog(step),
     });
