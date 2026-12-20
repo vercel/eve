@@ -18,12 +18,8 @@ import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
 import { renderTaskWaitResult } from "#execution/tasks/render.js";
-import {
-  answerTaskCancel,
-  cancelWorkingTasks,
-  sessionTaskTable,
-  sessionTaskWaitResult,
-} from "#execution/tasks/session.js";
+import { answerTaskCancel, cancelWorkingTasks } from "#execution/session/task-steps.js";
+import { sessionTaskTable, sessionTaskWaitResult } from "#execution/tasks/session.js";
 import { taskPauseWake } from "#execution/tasks/table.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
@@ -32,7 +28,7 @@ import {
   handleWorkflowToolRunMessage,
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
-} from "#execution/session-workflow-tool-run.js";
+} from "#execution/session/workflow-tool-run.js";
 import type {
   AppliedRunMessage,
   ApplyRunMessagesInput,
