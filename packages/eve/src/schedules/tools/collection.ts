@@ -190,7 +190,7 @@ function scheduleTools(
       expression: expressionProperty,
       payload: {},
     },
-    required: [...scopeRequired, "name", "expression", "payload"],
+    required: [...scopeRequired, "name", "expression"],
   });
   const updateFields = defineJsonSchema<UpdateScheduleToolInput>(
     {
@@ -448,7 +448,16 @@ function withPayloadSchema<T extends { readonly payload?: unknown }>(
       serializeInputSchema(payload),
       "#/properties/payload",
     );
-    return { ...schema, properties: { ...properties, payload: payloadSchema } };
+    const baseRequired = Array.isArray(schema.required) ? schema.required : [];
+    const nextRequired =
+      required && payloadSchema.default === undefined && !baseRequired.includes("payload")
+        ? [...baseRequired, "payload"]
+        : baseRequired;
+    const updatedProperties = { ...properties, payload: payloadSchema };
+    if (nextRequired.length > 0) {
+      return { ...schema, properties: updatedProperties, required: nextRequired };
+    }
+    return { ...schema, properties: updatedProperties };
   };
   return {
     "~standard": {

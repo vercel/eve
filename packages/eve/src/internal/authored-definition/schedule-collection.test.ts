@@ -245,4 +245,40 @@ describe("schedule collection tool payloads", () => {
       },
     });
   });
+
+  it("lets defaultable whole-payload schemas run when payload is omitted", async () => {
+    const defaultingZod = defineDynamicSchedules({
+      ...valid,
+      inputSchema: z.object({ task: z.string() }).default({ task: "Send report" }),
+    });
+    const zodCreate = scheduleCollectionTools(defaultingZod, "daily")!.schedule__daily__create!;
+    const advertised = serializeInputSchema(zodCreate.inputSchema);
+    expect(advertised.required).not.toContain("payload");
+    await expect(
+      toInputSchema(zodCreate.inputSchema)!["~standard"].validate({
+        name: "morning",
+        expression: { type: "delay", minutes: 10 },
+      }),
+    ).resolves.toEqual({
+      value: {
+        name: "morning",
+        expression: { type: "delay", minutes: 10 },
+        payload: { task: "Send report" },
+      },
+    });
+
+    const requiredCreate = scheduleCollectionTools(
+      defineDynamicSchedules({ ...valid, inputSchema: z.object({ task: z.string() }) }),
+      "strict",
+    )!.schedule__strict__create!;
+    expect(serializeInputSchema(requiredCreate.inputSchema).required).toContain("payload");
+    await expect(
+      toInputSchema(requiredCreate.inputSchema)!["~standard"].validate({
+        name: "morning",
+        expression: { type: "delay", minutes: 10 },
+      }),
+    ).resolves.toMatchObject({
+      issues: [{ path: ["payload"] }],
+    });
+  });
 });

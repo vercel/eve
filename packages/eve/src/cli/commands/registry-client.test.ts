@@ -218,7 +218,7 @@ describe("registry-client", () => {
     stubJsonFetch({
       name: "channel/slack",
       type: "registry:item",
-      dependencies: ["chat@^4.47.0"],
+      dependencies: ["chat@^4.47.0", "@vercel/connect@>=0.4.2", "vercel@>=58.7.0"],
       envVars: { SLACK_BOT_TOKEN: "" },
       files: [
         {
@@ -238,7 +238,7 @@ describe("registry-client", () => {
 
     expect(execFileMock).toHaveBeenCalledWith(
       "pnpm",
-      ["add", "--reporter=silent", "chat@^4.47.0"],
+      ["add", "--reporter=silent", "chat@^4.47.0", "@vercel/connect@>=0.4.2", "vercel@>=58.7.0"],
       expect.objectContaining({ cwd: "/repo" }),
       expect.any(Function),
     );

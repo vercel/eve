@@ -92,7 +92,7 @@ const ENV_VAR_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const ITEM_NAME_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const PACKAGE_SPECIFIER_PATTERN =
-  /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-zA-Z0-9._~^=*+:-]+)?$/u;
+  /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@(?:(?:>=|<=|>|<|\^|~|=)?\d[a-zA-Z0-9._+-]*|[a-zA-Z0-9._~^*+-]+))?$/u;
 const CLI_SAFE_ITEM_PATTERN = /^[^\s"'`$;&|<>%!^()\\\0\r\n]+$/u;
 const SHADCN_CLI_PACKAGE = "shadcn@4.24.1";
 const BUILTIN_SHADCN_SOURCE = "https://ui.shadcn.com/r/styles/new-york-v4/{name}.json";
