@@ -15,6 +15,7 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ActorDeliverResult } from "./fenced-actor.js";
 import {
   activeTurnOf,
+  cancelMatchesTurn,
   canAdmitDuringActiveTurn,
   deliveryIdOf,
   deriveSessionStatus,
@@ -69,14 +70,10 @@ export function cancelIntentOf(cancel: boolean | string | undefined): CancelInte
 }
 
 export function cancelIntentMatchesTurn(intent: CancelIntent, turnId: string | undefined): boolean {
-  switch (intent.kind) {
-    case "none":
-      return false;
-    case "any":
-      return true;
-    case "turn":
-      return turnId !== undefined && intent.turnId === turnId;
-  }
+  return cancelMatchesTurn(
+    intent.kind === "none" ? undefined : intent.kind === "any" ? true : intent.turnId,
+    turnId,
+  );
 }
 
 export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeliverResult> {

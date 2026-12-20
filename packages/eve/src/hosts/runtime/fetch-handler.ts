@@ -1,5 +1,8 @@
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
-import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js";
+import {
+  EVE_OBSERVATION_KEY_HEADER,
+  localObservationKey,
+} from "#protocol/descendant-observation.js";
 import { EVE_ROUTE_PREFIX, parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import {
   HEARTBEAT_RECORD,
@@ -23,10 +26,13 @@ import {
   jsonErrorResponse as jsonError,
   mergeExposeHeaders,
   parseFollowParam,
+  parseInboxField,
   parseIncludeTailIndexParam,
+  parseOutputSchemaField,
   parsePostStartIndex,
   parseStartIndexValue,
   parseTurnMetadataValue,
+  parseTurnPolicyField,
   SESSION_STREAM_HEARTBEAT_MS,
   SESSION_STREAM_LEASE_MS,
 } from "#protocol/session-http.js";
@@ -716,6 +722,7 @@ export function createFetchHandler(
     responseSessionId: string,
     deliveryId: string,
     blobs: readonly StoredBlobRecord[] = [],
+    inbox?: string,
   ) =>
     Response.json(
       {
@@ -723,6 +730,7 @@ export function createFetchHandler(
           blobs: formatUploadedBlobs(url, responseSessionId, blobs),
         }),
         deliveryId,
+        ...(inbox !== undefined && { inbox }),
         ok: true,
         sessionId: responseSessionId,
       },
@@ -758,6 +766,7 @@ export function createFetchHandler(
     responseSessionId: string,
     blobs: readonly StoredBlobRecord[],
     dispatch: () => Promise<{ readonly deliveryId: string; readonly sessionId: string }>,
+    inbox?: string,
   ): Promise<Response> => {
     const wantsStream =
       acceptsNdjsonStream(request) &&
@@ -785,7 +794,7 @@ export function createFetchHandler(
         },
       );
     }
-    return acceptedTurn(url, responseSessionId, delivery.deliveryId, blobs);
+    return acceptedTurn(url, responseSessionId, delivery.deliveryId, blobs, inbox);
   };
 
   const captureCallbackBaseUrl = (url: URL, sessionId: string): void => {
@@ -948,6 +957,12 @@ export function createFetchHandler(
           },
         );
       }
+      const parsedOutputSchema = parseOutputSchemaField(parsed.body.outputSchema);
+      if (parsedOutputSchema instanceof Response) return parsedOutputSchema;
+      const parsedTurnPolicy = parseTurnPolicyField(parsed.body.turnPolicy);
+      if (parsedTurnPolicy instanceof Response) return parsedTurnPolicy;
+      const parsedInbox = parseInboxField(parsed.body.inbox);
+      if (parsedInbox instanceof Response) return parsedInbox;
       const parsedMeta = parseTurnMetadata(parsed.body.metadata);
       if (!parsedMeta.ok) return parsedMeta.response;
       const normalized = await normalizeAndSpillMessageContent({
@@ -995,13 +1010,14 @@ export function createFetchHandler(
             }),
             deliveryId,
             ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
-            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            outputSchema: parsedOutputSchema,
+            turnPolicy: parsedTurnPolicy as TurnMode | undefined,
             waitUntil: ctx?.waitUntil,
           });
           trackEmptySession(delivery.sessionId);
           return delivery;
         },
+        parsedInbox,
       );
     }
 
@@ -1074,17 +1090,26 @@ export function createFetchHandler(
           },
         );
       }
+      const parsedOutputSchema = parseOutputSchemaField(parsed.body.outputSchema);
+      if (parsedOutputSchema instanceof Response) return parsedOutputSchema;
+      const parsedTurnPolicy = parseTurnPolicyField(parsed.body.turnPolicy);
+      if (parsedTurnPolicy instanceof Response) return parsedTurnPolicy;
+      const parsedInbox = parseInboxField(parsed.body.inbox);
+      if (parsedInbox instanceof Response) return parsedInbox;
       const deliveryId =
         typeof parsed.body.deliveryId === "string" && parsed.body.deliveryId.length > 0
           ? parsed.body.deliveryId
           : undefined;
       const answers = parseAnswers(parsed.body.answers);
+      if (answers !== undefined && parsed.body.message !== undefined) {
+        return jsonError(400, "'message' and 'answers' are mutually exclusive.");
+      }
       if (answers !== undefined) {
         return await postTurnResponse(request, url, authResult.caller, sessionId, [], () =>
           runtime.session(sessionId).respond(answers, {
             ...(authResult.auth !== undefined && { auth: authResult.auth }),
             deliveryId,
-            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
+            outputSchema: parsedOutputSchema,
             waitUntil: ctx?.waitUntil,
           }),
         );
@@ -1127,10 +1152,11 @@ export function createFetchHandler(
             }),
             deliveryId,
             ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
-            outputSchema: parsed.body.outputSchema as JsonObject | undefined,
-            turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
+            outputSchema: parsedOutputSchema,
+            turnPolicy: parsedTurnPolicy as TurnMode | undefined,
             waitUntil: ctx?.waitUntil,
           }),
+        parsedInbox,
       );
     }
 
@@ -1198,7 +1224,7 @@ export function createFetchHandler(
         targetSessionId,
         url,
         {
-          [EVE_OBSERVATION_KEY_HEADER]: `local:${targetSessionId}`,
+          [EVE_OBSERVATION_KEY_HEADER]: localObservationKey(targetSessionId),
         },
         { caller: authResult.caller, isChildStream: true },
       );

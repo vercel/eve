@@ -506,7 +506,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           const nextCancel = mergeCancelRequested(current.cancelRequested, cancel, recordTurnId);
           const requestCancel =
             cancel !== undefined &&
-            current.ownerId !== ownerId &&
+            (current.ownerId !== ownerId || (getLocal(sessionId)?.driving ?? 0) === 0) &&
             nextCancel !== current.cancelRequested;
           if (appended || requestCancel) return done("post");
           return done({
@@ -1154,6 +1154,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const handle = claim.handle!;
     local.driving += 1;
     local.fence = claim.record.fence;
+    local.auth = claim.record.auth;
+    local.state = claim.record.state;
     local.activeTurnId = activeTurnOf(claim.record.state);
     local.channelKey =
       claim.record.channel?.channelKey ??
@@ -1316,9 +1318,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (local.waiters.size > 0 && (run.record.deliveredIds?.length ?? 0) > 0) {
           const delivered = new Set(run.record.deliveredIds);
           const pendingIds = new Set(
-            (run.record.pendingInputs ?? []).flatMap((item) =>
-              (item.deliveries ?? []).map((entry) => entry.deliveryId),
-            ),
+            (run.record.pendingInputs ?? []).flatMap((item) => {
+              const direct = deliveryIdOf(item);
+              const nested = (item.deliveries ?? []).map((entry) => entry.deliveryId);
+              return direct !== undefined ? [direct, ...nested] : nested;
+            }),
           );
           for (const id of Array.from(local.waiters.keys())) {
             if (!delivered.has(id) || pendingIds.has(id) || run.takenIds.has(id)) continue;
@@ -1647,17 +1651,14 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       }
       if (posted && local.driving > 0) {
         joinLocal();
-        accept(
-          {
-            deliveryId,
-            fence: local.fence ?? 0,
-            openInteractionIds: [],
-            queuedOnly: false,
-            sessionId,
-            status: "running",
-          },
-          local.nextLineSeq,
-        );
+        const snapshotRecord: WorldSessionRecord = {
+          ...initialRecord(sessionId, startedAt),
+          ...(local.auth !== undefined && { auth: local.auth }),
+          fence: local.fence ?? 0,
+          ownerId,
+          ...(local.state !== undefined && { state: local.state }),
+        };
+        accept(report(snapshotRecord, false, { deliveryId }), local.nextLineSeq);
       } else {
         const handle = await io.open(sessionId, true).catch((error: unknown) => {
           leave();

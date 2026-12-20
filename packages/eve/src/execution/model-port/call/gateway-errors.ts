@@ -48,8 +48,7 @@ const DETAIL_KEYS = [
   "responseBodySnippet",
 ] as const satisfies readonly (keyof ModelCallErrorSignals)[];
 
-const isTransientHttpStatus = (s: number | undefined) =>
-  s === 408 || s === 429 || (s !== undefined && s >= 500);
+const isTransientHttpStatus = isRetryableStatus;
 const str = (v: unknown, k: string): string | undefined =>
   isObject(v) && typeof v[k] === "string" && v[k].length > 0 ? v[k] : undefined;
 const obj = (v: unknown, k: string): Record<string, unknown> | undefined =>

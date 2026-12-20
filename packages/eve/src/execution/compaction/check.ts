@@ -24,6 +24,7 @@ export function checkHistory(
   after: readonly ModelMessage[],
   input: {
     readonly limit: number;
+    readonly requireShrink?: boolean;
     readonly scale?: number;
   },
 ): HarnessModelMessage[] {
@@ -67,7 +68,103 @@ export function checkHistory(
       `${subject} is ~${Math.round(size)} tokens; the limit is ~${Math.round(input.limit)}.`,
     );
   }
+  if (input.requireShrink === true && before.length > 0) {
+    const beforeSize = estimateTokens(before, input.scale);
+    if (size >= beforeSize) {
+      throw new CompactionResultOverLimitError(
+        `${subject} did not shrink (~${Math.round(size)} tokens vs ~${Math.round(beforeSize)} tokens before compaction).`,
+      );
+    }
+  }
   return messages;
+}
+
+export const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4;
+
+export interface WireHistoryIssue {
+  readonly code:
+    | "orphaned-tool-result"
+    | "duplicate-tool-result"
+    | "missing-tool-result"
+    | "anthropic-cache-breakpoints-exceeded";
+  readonly detail: string;
+}
+
+export function countAnthropicCacheBreakpoints(messages: readonly ModelMessage[]): number {
+  let count = 0;
+  const hasCacheControl = (providerOptions: unknown): boolean => {
+    if (!isObject(providerOptions)) return false;
+    const anth = providerOptions.anthropic;
+    return isObject(anth) && (anth.cacheControl !== undefined || anth.cache_control !== undefined);
+  };
+  for (const message of messages) {
+    if (hasCacheControl(message.providerOptions)) count += 1;
+    if (Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (isObject(part) && "providerOptions" in part && hasCacheControl(part.providerOptions)) {
+          count += 1;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+export function validateWireHistory(
+  messages: readonly ModelMessage[],
+  options?: { readonly maxAnthropicCacheBreakpoints?: number },
+): readonly WireHistoryIssue[] {
+  const issues: WireHistoryIssue[] = [];
+  const called = new Set<string>();
+  const answered = new Set<string>();
+
+  for (const message of messages) {
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part.type === "tool-call") {
+          called.add(part.toolCallId);
+        }
+      }
+    } else if (message.role === "tool" && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part.type === "tool-result") {
+          if (!called.has(part.toolCallId)) {
+            issues.push({
+              code: "orphaned-tool-result",
+              detail: `Tool result "${part.toolCallId}" has no prior tool call.`,
+            });
+          } else if (answered.has(part.toolCallId)) {
+            issues.push({
+              code: "duplicate-tool-result",
+              detail: `Tool result "${part.toolCallId}" appears more than once.`,
+            });
+          } else {
+            answered.add(part.toolCallId);
+          }
+        }
+      }
+    }
+  }
+
+  for (const id of called) {
+    if (!answered.has(id)) {
+      issues.push({
+        code: "missing-tool-result",
+        detail: `Tool call "${id}" has no matching tool result.`,
+      });
+    }
+  }
+
+  const limit = options?.maxAnthropicCacheBreakpoints ?? ANTHROPIC_MAX_CACHE_BREAKPOINTS;
+  const breakpoints = countAnthropicCacheBreakpoints(messages);
+  if (breakpoints > limit) {
+    issues.push({
+      code: "anthropic-cache-breakpoints-exceeded",
+      detail: `Found ${String(breakpoints)} Anthropic cache breakpoints (max ${String(limit)}).`,
+    });
+  }
+
+  return issues;
 }
 
 function issueError(subject: string, issue: MessageValidationIssue): Error {

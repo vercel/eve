@@ -95,3 +95,49 @@ export function parseTurnMetadataValue(
   }
   return { ok: true, value: parsed };
 }
+
+const VALID_TURN_POLICIES = new Set<string>(["queue", "steer", "reject"]);
+const ndjsonEncoder = new TextEncoder();
+
+export function parseTurnPolicyField(
+  value: unknown,
+): "queue" | "steer" | "reject" | undefined | Response {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !VALID_TURN_POLICIES.has(value)) {
+    return Response.json(
+      {
+        error: "Expected 'turnPolicy' to be one of 'queue', 'steer', or 'reject'.",
+        ok: false,
+      },
+      { status: 400 },
+    );
+  }
+  return value as "queue" | "steer" | "reject";
+}
+
+export function parseOutputSchemaField(value: unknown): JsonObject | undefined | Response {
+  if (value === undefined) return undefined;
+  try {
+    return parseJsonObject(value);
+  } catch {
+    return Response.json(
+      { error: "Expected 'outputSchema' to be a JSON Schema object.", ok: false },
+      { status: 400 },
+    );
+  }
+}
+
+export function parseInboxField(value: unknown): string | undefined | Response {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return Response.json(
+      { error: "Expected 'inbox' to be a non-empty string.", ok: false },
+      { status: 400 },
+    );
+  }
+  return value;
+}
+
+export function emitNdjsonFrame(line: unknown): Uint8Array {
+  return ndjsonEncoder.encode(`${JSON.stringify(line)}\n`);
+}

@@ -24,9 +24,9 @@ import {
 import { definedFields } from "#shared/objects.js";
 import { resolveFrameworkToolFromUpstreamType } from "#shared/web-search.js";
 
-const CONTEXT_OVERFLOW_RE =
+export const CONTEXT_OVERFLOW_RE =
   /prompt is too long|exceed context limit|input is too long|maximum context length|exceeds the context window|input token count.*exceeds the maximum/i;
-const IMAGE_REJECTION_RE =
+export const IMAGE_REJECTION_RE =
   /image\s+dimensions?\s+exceed|at\s+most\s+\d+\s+image\s+blocks?|too\s+many\s+images?\b|maximum\s+(?:number\s+of\s+)?images?\b|image\s+exceeds\s+\d+(?:\.\d+)?\s*(?:[KM]i?B|bytes?)\s+maximum|could\s+not\s+process\s+image|image\s+is\s+corrupt|invalid[\s_]image|unsupported[\s_]image|image_too_large|image_parse_error/i;
 const REFUSAL_CODE_RE = /^(?:(?:cyber|bio)_policy|invalid_prompt|content_filter)$/;
 export const RETRYABLE_TYPE_RE = /^(?:(?:overloaded|timeout)_error|rate_limit_exceeded)$/;
