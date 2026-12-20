@@ -14,7 +14,7 @@ import {
   textStreamResult,
   toolCallsStreamResult,
   toolCallStreamResult,
-} from "#testing/approval-resume.js";
+} from "#testing/scripted-model.js";
 import { captureConsoleOutput, captureLogRecords } from "#testing/log-records.js";
 import {
   deployServiceBody,
@@ -47,6 +47,7 @@ import {
   type Probe,
   type ProbeOptions,
 } from "./probe.js";
+import { gate } from "#testing/core-session.js";
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -218,6 +219,62 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
             expect(settledCalls[0]).toMatchObject({ data: { outcome: "completed" } });
             expect(JSON.stringify(settledCalls[0])).toContain("Bob's notes say ship on Friday.");
             expect(await violations(runtime, result.sessionId)).toEqual([]);
+          },
+        );
+      });
+
+      it("cancels a turn on controls an earlier turn left, and runs the next one on fresh ones", async () => {
+        const started = gate();
+        const finish = gate();
+        await withHost(
+          {
+            name: `${name}-reused-controls`,
+            respond: (prompt) => {
+              if (prompt.includes("Status?")) return textStreamResult("Nothing is running.");
+              if (!prompt.includes("Run the long job.")) return textStreamResult("Hi.");
+              return prompt.includes('"role":"tool"')
+                ? textStreamResult("The job finished.")
+                : toolCallStreamResult({
+                    input: "{}",
+                    toolCallId: "call_long",
+                    toolName: "long_job",
+                  });
+            },
+            tools: [
+              {
+                execute: async () => {
+                  started.open();
+                  await finish.wait;
+                  return { finished: true };
+                },
+                name: "long_job",
+              },
+            ],
+          },
+          async ({ runtime, settled }) => {
+            const address = alice(runtime, `${name}:reused-controls`);
+            const first = await (await address.send("Hello.", { auth: null })).result();
+            expect(first.status).toBe("completed");
+            const secondDelivery = await address.send("Run the long job.", { auth: null });
+            try {
+              await started.wait;
+              await runtime.dispatchSession({
+                command: { deliveryId: "cancel-turn-1", kind: "cancel" },
+                sessionId: first.sessionId,
+              });
+              const cancelled = await secondDelivery.result();
+              expect(cancelled.status).toBe("cancelled");
+            } finally {
+              finish.open();
+            }
+            const third = await (await address.send("Status?", { auth: null })).result();
+            expect(third).toMatchObject({ reply: "Nothing is running.", status: "completed" });
+            await settled();
+            const events = await recorded(runtime, first.sessionId);
+            expect(
+              ofType(events, "turn.settled").map(({ data }) => `${data.turnId}:${data.outcome}`),
+            ).toEqual(["turn_0:completed", "turn_1:cancelled", "turn_2:completed"]);
+            expect(await violations(runtime, first.sessionId)).toEqual([]);
           },
         );
       });
