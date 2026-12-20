@@ -1,4 +1,5 @@
 import type { Approval } from "#approval/definition.js";
+import { activeAlsContext } from "#context/container.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
 import {
   hasStage,
@@ -7,10 +8,18 @@ import {
   type HarnessStack,
 } from "#definitions/harness/stack.js";
 import { approvalsLayer } from "#embed/core-agent.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import { defineHarness, stagesOf, type Harness } from "#shared/harness-definition.js";
-import type { CatalogChannel } from "#shared/step-catalog.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
+import { readSubscriptionAccessFromContext } from "#execution/subscriptions/harness.js";
+import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
+import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import {
+  defineHarness,
+  HARNESS_STAGE,
+  stagesOf,
+  visitHarnessLayers,
+  type Harness,
+} from "#shared/harness-definition.js";
+import type { CatalogChannel } from "#shared/step-catalog.js";
 import { catalogFloorLayerFor } from "./catalog.js";
 import { connectionsLayer } from "./connections.js";
 import {
@@ -18,7 +27,12 @@ import {
   createRuntimeDirectoryHarness,
 } from "./default-runtime-harness.js";
 import { instructionsLayerFor, type StaticInstructionEntry } from "./instructions.js";
-import { skillsLayerFor, type StaticSkillEntry } from "./skills.js";
+import {
+  readSkillsForPlan,
+  skillsLayerFor,
+  type SkillsLayerOptions,
+  type StaticSkillEntry,
+} from "./skills.js";
 
 export type ResolveHarnessModel = Parameters<typeof stackOf>[1];
 
@@ -61,27 +75,69 @@ export interface AgentPlan {
   readonly hooks: readonly HarnessLayer[];
 }
 
+export interface AssembledAgentPlan {
+  readonly harness: Harness;
+  readonly postLayers: readonly HarnessLayer[];
+  readonly preLayers: readonly HarnessLayer[];
+}
+
+function staticSkillsOptionsOf(plan: AgentPlan): SkillsLayerOptions | undefined {
+  if (plan.skills.static !== undefined) {
+    return {
+      ...(plan.nodeId !== undefined && { nodeId: plan.nodeId }),
+      ...(plan.sandboxProvider !== undefined && { sandboxProvider: plan.sandboxProvider }),
+      skills: plan.skills.static,
+      ...(plan.skills.syncStaticToSandbox !== undefined && {
+        syncStaticToSandbox: plan.skills.syncStaticToSandbox,
+      }),
+    };
+  }
+  if (plan.skills.staticLayer === undefined) {
+    return {
+      ...(plan.nodeId !== undefined && { nodeId: plan.nodeId }),
+      ...(plan.sandboxProvider !== undefined && { sandboxProvider: plan.sandboxProvider }),
+      skills: [],
+    };
+  }
+  return undefined;
+}
+
 function planRuntimeOptions(plan: AgentPlan) {
+  const staticSkills = staticSkillsOptionsOf(plan);
+  const orderedDynamicIds = plan.skills.dynamic.flatMap((layer) =>
+    layer.id !== undefined ? [layer.id] : [],
+  );
+  const readSkills = () =>
+    readSkillsForPlan(
+      staticSkills !== undefined
+        ? { ...staticSkills, orderedDynamicIds }
+        : orderedDynamicIds.length > 0
+          ? { orderedDynamicIds }
+          : undefined,
+    );
+  const subscriptionConfig = {
+    ...(plan.agentApproval !== undefined && { agentApproval: plan.agentApproval }),
+    ...(plan.channels !== undefined && {
+      channels: plan.channels as readonly ResolvedChannelDefinition[],
+    }),
+  };
+  const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>
+    readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
   return {
     hasDynamicSubagents: plan.subagents.length > 0,
+    readSkills,
+    readSubscriptions,
+    ...(plan.sandboxProvider !== undefined && { sandboxProvider: plan.sandboxProvider }),
     trackDynamicTools:
       plan.tools.dynamic.length > 0 || plan.subagents.length > 0 || plan.schedules.length > 0,
+    ...(plan.workspaceSpec !== undefined && { workspaceSpec: plan.workspaceSpec }),
   };
 }
 
 function authoredFloorLayersOf(plan: AgentPlan): HarnessLayer[] {
   const staticSkillsLayer =
     plan.skills.staticLayer ??
-    (plan.skills.static !== undefined
-      ? skillsLayerFor({
-          ...(plan.nodeId !== undefined && { nodeId: plan.nodeId }),
-          ...(plan.sandboxProvider !== undefined && { sandboxProvider: plan.sandboxProvider }),
-          skills: plan.skills.static,
-          ...(plan.skills.syncStaticToSandbox !== undefined && {
-            syncStaticToSandbox: plan.skills.syncStaticToSandbox,
-          }),
-        })
-      : undefined);
+    (plan.skills.static !== undefined ? skillsLayerFor(staticSkillsOptionsOf(plan)) : undefined);
   const staticInstructionsLayer =
     plan.instructions.staticLayer ??
     (plan.instructions.static !== undefined
@@ -110,42 +166,65 @@ function catalogFloorForPlan(plan: AgentPlan, defer: boolean): HarnessLayer {
     ...(plan.agentApproval !== undefined && { agentApproval: plan.agentApproval }),
     ...(plan.channels !== undefined && { channels: plan.channels }),
     defer,
-    ...(plan.sandboxProvider !== undefined && { sandboxProvider: plan.sandboxProvider }),
-    ...(plan.workspaceSpec !== undefined && { workspaceSpec: plan.workspaceSpec }),
   });
 }
 
-export function buildAgentStack(plan: AgentPlan): HarnessStack {
+function planHarnessParts(plan: AgentPlan) {
   const runtimeOptions = planRuntimeOptions(plan);
+  const directory = createRuntimeDirectoryHarness(runtimeOptions);
+  const capabilities = createRuntimeCapabilityHarness(runtimeOptions);
+  const label = plan.id ?? "agent.ts";
+  let harnessToolsStage = false;
+  const naked =
+    plan.harnessStack !== undefined
+      ? plan.harnessStack.naked
+      : plan.harness !== undefined &&
+        visitHarnessLayers(plan.harness.layers, label, (definition) => {
+          if ((stagesOf(definition) & HARNESS_STAGE.tools) !== 0) harnessToolsStage = true;
+        }) !== undefined;
+  const hasToolsStage =
+    plan.harnessStack !== undefined
+      ? hasStage(plan.harnessStack, "tools")
+      : !naked || harnessToolsStage;
+  const preLayers = plan.model.parent !== undefined ? [plan.model.parent] : [];
+  const postLayers = [catalogFloorForPlan(plan, hasToolsStage), ...authoredFloorLayersOf(plan)];
+  return { capabilities, directory, label, naked, postLayers, preLayers };
+}
+
+export function assembleAgentPlanLayers(plan: AgentPlan): AssembledAgentPlan {
+  const { capabilities, directory, naked, postLayers, preLayers } = planHarnessParts(plan);
+  const harness =
+    naked && plan.harness !== undefined
+      ? plan.harness
+      : defineHarness({
+          use: [directory, ...(plan.harness !== undefined ? [plan.harness] : []), capabilities],
+        });
+  return { harness, postLayers, preLayers };
+}
+
+export function buildAgentStack(plan: AgentPlan): HarnessStack {
+  const { capabilities, directory, label, postLayers, preLayers } = planHarnessParts(plan);
   const policyStack =
     plan.harnessStack ??
     stackOf(
       [
+        { harness: directory, implicit: true, label: "eve.directory" },
+        ...(plan.harness !== undefined ? [{ harness: plan.harness, label }] : []),
         {
-          harness: createRuntimeDirectoryHarness(runtimeOptions),
-          implicit: true,
-          label: "eve.directory",
-        },
-        ...(plan.harness !== undefined
-          ? [{ harness: plan.harness, label: plan.id ?? "agent.ts" }]
-          : []),
-        {
-          harness: defineHarness({
-            use: [createRuntimeCapabilityHarness(runtimeOptions), defaultCoreHarness],
-          }),
+          harness: defineHarness({ use: [capabilities, defaultCoreHarness] }),
           implicit: true,
           label: "eve",
         },
       ],
       plan.resolveHarnessModel,
     );
-  const catalogFloor = catalogFloorForPlan(plan, hasStage(policyStack, "tools"));
+  const [catalogFloor, ...authoredFloor] = postLayers;
   const layers: HarnessLayer[] = [
-    ...(plan.model.parent !== undefined ? [plan.model.parent] : []),
+    ...preLayers,
     ...policyStack.layers,
-    catalogFloor,
+    ...(catalogFloor !== undefined ? [catalogFloor] : []),
     approvalsLayer,
-    ...authoredFloorLayersOf(plan),
+    ...authoredFloor,
   ];
   let activeStages = policyStack.activeStages;
   for (const layer of layers) {
@@ -155,35 +234,5 @@ export function buildAgentStack(plan: AgentPlan): HarnessStack {
     activeStages,
     layers,
     naked: policyStack.naked,
-  };
-}
-
-export interface PlanCoreAgentLayers {
-  readonly harness: Harness;
-  readonly postLayers: readonly HarnessLayer[];
-  readonly preLayers: readonly HarnessLayer[];
-}
-
-export function planToCoreAgentLayers(plan: AgentPlan): PlanCoreAgentLayers {
-  const runtimeOptions = planRuntimeOptions(plan);
-  const directory = createRuntimeDirectoryHarness(runtimeOptions);
-  const capabilities = createRuntimeCapabilityHarness(runtimeOptions);
-  const label = plan.id ?? "agent";
-  const userProbe =
-    plan.harness === undefined
-      ? undefined
-      : stackOf([{ harness: plan.harness, label }], plan.resolveHarnessModel);
-  const harness =
-    plan.harness === undefined
-      ? defineHarness({ use: [directory, capabilities] })
-      : userProbe?.naked === true
-        ? plan.harness
-        : defineHarness({ use: [directory, plan.harness, capabilities] });
-  const effectiveStack = stackOf([{ harness, label }], plan.resolveHarnessModel);
-  const catalogFloor = catalogFloorForPlan(plan, hasStage(effectiveStack, "tools"));
-  return {
-    harness,
-    postLayers: [catalogFloor, ...authoredFloorLayersOf(plan)],
-    preLayers: plan.model.parent !== undefined ? [plan.model.parent] : [],
   };
 }

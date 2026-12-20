@@ -1,10 +1,11 @@
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
+  cancelOwnedBatchDescendants,
   continuationsOfKind,
   findContinuation,
   settleContinuationCall,
 } from "#execution/core/continuation-driver.js";
-import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import type { SessionStore } from "#execution/core/step-session.js";
 import { asksAbout, withdrawAsks } from "#hosts/fenced/asks.js";
 import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { isObject } from "#shared/guards.js";
@@ -22,29 +23,9 @@ function toolNameOf(store: SessionStore, callId: string): string | undefined {
   return store.view().projection.view.calls[callId]?.capability.name;
 }
 
-async function cancelOwnedDescendants(
-  runtime: StepRuntime,
-  store: SessionStore,
-  callId: string,
-  reason: string,
-): Promise<void> {
-  for (const batch of store.view().turn.batches.filter((b) => b.owner === callId)) {
-    for (const [childId, work] of Object.entries(batch.work)) {
-      const { phase } = work;
-      if (phase.kind === "settled") continue;
-      const driver =
-        phase.kind === "running_driver"
-          ? runtime.config.continuations?.find((e) => e.kind === phase.driver.kind)
-          : undefined;
-      if (driver !== undefined) await driver.cancel(runtime, store, childId);
-      else await withdrawAsks(store, asksAbout(store, childId), reason);
-    }
-  }
-}
-
 export const legacyCodeModeContinuationDriver: ContinuationDriver = {
   async cancel(runtime, store, callId) {
-    await cancelOwnedDescendants(runtime, store, callId, SUPERSEDED_BY_MESSAGE);
+    await cancelOwnedBatchDescendants(runtime, store, callId, SUPERSEDED_BY_MESSAGE);
     await withdrawAsks(store, asksAbout(store, callId), SUPERSEDED_BY_MESSAGE);
     await settleContinuationCall(runtime, store, callId, toolNameOf(store, callId), {
       type: "json",
@@ -66,7 +47,7 @@ export const legacyCodeModeContinuationDriver: ContinuationDriver = {
     return continuation;
   },
   async resume(runtime, store, callId) {
-    await cancelOwnedDescendants(runtime, store, callId, LEGACY_UPGRADE_INTERRUPTED_MESSAGE);
+    await cancelOwnedBatchDescendants(runtime, store, callId, LEGACY_UPGRADE_INTERRUPTED_MESSAGE);
     await withdrawAsks(store, asksAbout(store, callId), LEGACY_UPGRADE_INTERRUPTED_MESSAGE);
     await settleContinuationCall(runtime, store, callId, toolNameOf(store, callId), {
       type: "error-text",

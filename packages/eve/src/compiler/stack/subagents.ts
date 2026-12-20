@@ -43,7 +43,7 @@ export interface SubagentNodeInfo {
   readonly staticToolNames?: ReadonlySet<string>;
 }
 
-export function subagentLayer(
+export function subagentLayerFor(
   resolver: ResolvedDynamicSubagentResolver,
   node?: SubagentNodeInfo,
 ): HarnessLayer {
@@ -74,8 +74,6 @@ export function subagentLayer(
     },
   );
 }
-
-export const subagentLayerFor = subagentLayer;
 
 export function readDynamicSubagentSelections(
   ctx: ContextReader,

@@ -187,7 +187,10 @@ async function setup(
       ),
     search: (query: string) =>
       contextStorage.run(ctx, () =>
-        catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query }, options),
+        catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!(
+          { query },
+          { ...options, toolDirectory: catalog.directory },
+        ),
       ),
     approve: (tool: string, { recheck = false } = {}) => {
       const { definition } = resolve(tool, {});

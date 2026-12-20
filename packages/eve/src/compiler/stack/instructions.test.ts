@@ -146,8 +146,10 @@ describe("workspace working directory instruction", () => {
       session: {},
     };
     await evaluateStepValues(step, { conversation: [] });
-    const prompt = (await stepSystem(step)).map((block) => block.text).join("\n\n");
+    const blocks = await stepSystem(step);
+    const prompt = blocks.map((block) => block.text).join("\n\n");
 
+    expect(blocks).toHaveLength(1);
     expect(prompt).toContain("Current working directory: /workspace");
     expect(getSandbox).not.toHaveBeenCalled();
   });

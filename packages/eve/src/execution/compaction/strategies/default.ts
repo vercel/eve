@@ -1,4 +1,4 @@
-import { createLogger } from "#context/logging.js";
+import { nativeThenText } from "#execution/core/compaction-harness.js";
 import {
   type CompactionContext,
   DEFAULT_COMPACTION_THRESHOLD,
@@ -6,11 +6,8 @@ import {
 } from "#shared/compaction-strategy.js";
 import type { StoredHistoryMessage } from "#shared/history-message.js";
 
-import { belowThreshold, thresholdTokens } from "./budget.js";
 import { nativeCompaction } from "./native.js";
 import { textCompaction, type TextCompactionOptions } from "./text.js";
-
-const log = /*#__PURE__*/ createLogger("harness.compaction");
 
 /** The options of `defaultCompaction()`: what `textCompaction()` takes, except where the summary goes. */
 export type DefaultCompactionOptions = Omit<TextCompactionOptions, "placement">;
@@ -40,26 +37,13 @@ export function defaultCompaction(
   return async (ctx) => {
     const native = nativeCompactionOf(ctx);
     if (summarizesAsText || native === undefined) return await text(ctx);
-    if (native.isEnabled !== undefined) {
-      if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
-        return undefined;
-      }
-      if (!(await native.isEnabled())) return await text(ctx);
-    }
-    let kept: readonly StoredHistoryMessage[] | undefined;
-    try {
-      kept = await nativeRun(ctx);
-    } catch (error) {
-      if (ctx.abortSignal.aborted) throw error;
-      log.warn("The model's own compaction failed, so eve summarizes the history as text", {
-        sessionId: ctx.session.id,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return await native.keepRecord(text)(ctx);
-    }
-    if (kept === undefined && (ctx.overflow || ctx.requested)) {
-      return await native.keepRecord(text)(ctx);
-    }
-    return kept;
+    return await nativeThenText(
+      ctx,
+      fraction,
+      () => nativeRun(ctx),
+      () => text(ctx),
+      () => native.keepRecord(text)(ctx),
+      native.isEnabled === undefined ? undefined : () => native.isEnabled!(),
+    );
   };
 }

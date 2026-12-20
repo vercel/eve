@@ -8,6 +8,7 @@ import { z } from "#compiled/zod/index.js";
 
 import { ContextContainer } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
+import { renderDefaultAttachment } from "#execution/attachments/harness.js";
 import { createRuntimeAttachmentStager } from "#hosts/runtime/attachments.js";
 import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
@@ -182,6 +183,7 @@ describe("embedded runtime security and correctness hardening", () => {
           },
         ],
         new ContextContainer(),
+        renderDefaultAttachment,
       );
       expect(JSON.stringify(staged)).toContain("not accessible");
       expect(JSON.stringify(staged)).not.toContain(`victim-secret-${label}`);
