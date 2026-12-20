@@ -8,7 +8,7 @@ import {
   runClearedToolCall,
   settleFailedCall,
 } from "./call-executor.js";
-import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { cancelPromotedTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { InterruptedCall } from "#harness/interrupted-attempt.js";
 import type { JsonValue } from "#shared/json.js";
 import {
@@ -24,8 +24,7 @@ import {
   type RunnableTool,
 } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
-import { cancelPromotedTasks, type PromotedTaskCall } from "#tools/task-handoff.js";
+import type { HandleEventFn, HarnessToolLookup, PromotedTaskCall } from "#harness/types.js";
 
 export type EagerCallResolution =
   | { readonly kind: "executed"; readonly outcome: CallOutcome }

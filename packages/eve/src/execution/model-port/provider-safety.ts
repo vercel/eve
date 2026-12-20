@@ -1,6 +1,5 @@
 import type { SessionAuthContext } from "#shared/session-types.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
-import { omitPromptCaching } from "#execution/model-port/prompt-cache.js";
+import { omitPromptCaching, type ModelProfile } from "#execution/model-port/prompt-cache.js";
 import type { HarnessSession } from "#harness/types.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -62,19 +61,21 @@ export function resolveCallProviderOptions(input: {
   const { agentTag, overrides, profile, session } = input;
   const noCache = input.promptCache === "none";
   const baseOptions = noCache ? omitPromptCaching(input.providerOptions) : input.providerOptions;
-  const providerOptions = mergeProviderSafetyIdentifier(profile.provider, baseOptions, input.auth);
-  const withSession = profile.gateway
-    ? mergeGatewaySessionId(
-        providerOptions,
-        resolveConversationId(session.rootSessionId ?? session.sessionId, input.ctx),
-        noCache,
-      )
-    : !noCache && PROMPT_CACHE_KEY_PROVIDERS.has(profile.provider)
-      ? mergeOpenAIPromptCacheKey(providerOptions, session.sessionId)
-      : providerOptions;
-  let options = withSession;
+  let options = mergeProviderSafetyIdentifier(profile.provider, baseOptions, input.auth);
+  if (profile.gateway) {
+    options = mergeGatewaySessionId(
+      options,
+      resolveConversationId(session.rootSessionId ?? session.sessionId, input.ctx),
+      noCache,
+    );
+  } else if (!noCache && PROMPT_CACHE_KEY_PROVIDERS.has(profile.provider)) {
+    options = mergeObjects(
+      { openai: { promptCacheKey: sha256Base64Url(session.sessionId) } },
+      options,
+    );
+  }
   if (overrides !== undefined) {
-    const base = { ...withSession };
+    const base = { ...options };
     options = {
       ...base,
       ...Object.fromEntries(
@@ -88,7 +89,6 @@ export function resolveCallProviderOptions(input: {
   if (!profile.gateway) return options;
   options = mergeGatewayTranscriptSuppression(options, input.suppressGatewayTranscripts);
   if (agentTag === undefined) return options;
-
   const gateway = options?.gateway as Record<string, unknown> | undefined;
   const tags: readonly unknown[] = Array.isArray(gateway?.tags) ? gateway.tags : [];
   return tags.length >= MAX_GATEWAY_TAGS || tags.includes(agentTag)
@@ -96,15 +96,7 @@ export function resolveCallProviderOptions(input: {
     : { ...options, gateway: { ...gateway, tags: [...tags, agentTag] } };
 }
 
-const PROMPT_CACHE_KEY_PROVIDERS: ReadonlySet<string> = new Set(["openai", "codex"]);
-
-function mergeOpenAIPromptCacheKey(
-  providerOptions: Readonly<Record<string, unknown>> | undefined,
-  sessionId: string,
-): Record<string, unknown> {
-  const promptCacheKey = sha256Base64Url(sessionId);
-  return mergeObjects({ openai: { promptCacheKey } }, providerOptions);
-}
+const PROMPT_CACHE_KEY_PROVIDERS: ReadonlySet<string> = /*#__PURE__*/ new Set(["openai", "codex"]);
 
 function mergeGatewaySessionId(
   providerOptions: Readonly<Record<string, unknown>> | undefined,

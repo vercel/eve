@@ -34,13 +34,19 @@ import {
 import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import {
+  findBlockingWorkflowToolRun,
+  removeBlockingWorkflowToolRuns,
+} from "#execution/core/workflow-tool-runs.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import { storedProjection, type RuntimeWait } from "#harness/session-machine/view.js";
-import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
+import type { BackgroundTasksPort, HarnessSession, HarnessToolLookup } from "#harness/types.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
+  RuntimeActionResult,
   RuntimeWorkflowTaskRequest,
   WorkflowToolCallEntry,
 } from "#shared/runtime-action-types.js";
@@ -56,6 +62,34 @@ export {
   renderFinalOutputWhileWorkingError,
   workingTaskIds,
   writeTaskTable,
+};
+
+export function forgetFinishedRuns(
+  session: HarnessSession,
+  results: readonly RuntimeActionResult[],
+  turnId: string,
+): { readonly requestIds: readonly string[]; readonly session: HarnessSession } {
+  let next = session;
+  const requestIds: string[] = [];
+  for (const result of results) {
+    if (result.kind !== "tool-result") continue;
+    const record = findBlockingWorkflowToolRun(next.state, result.callId, turnId);
+    if (record === undefined) continue;
+    for (const [requestId, route] of readHitlState(next.state).relays) {
+      if (route.runId === record.address.runId) requestIds.push(requestId);
+    }
+    next = removeBlockingWorkflowToolRuns(next, turnId, record.callId);
+  }
+  return { requestIds, session: next };
+}
+
+export const defaultBackgroundTasksPort: BackgroundTasksPort = {
+  appendContext: appendTaskContext,
+  clearResults: clearTaskResults,
+  dispatch: dispatchCalls,
+  forgetFinishedRuns,
+  workingError: renderFinalOutputWhileWorkingError,
+  workingTaskIds: (session) => workingTaskIds(session as HarnessSession),
 };
 
 const ABSENT_TASK_IDS: ReadonlySet<string> = new Set(["", "undefined", "null"]);

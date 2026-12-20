@@ -12,8 +12,8 @@ import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
-import { cancelPromotedTasks, type PromotedTaskCall } from "#tools/task-handoff.js";
-import { withOwnOutputs } from "#execution/tasks/tool-entry-point.js";
+import { cancelPromotedTasks } from "#harness/execute-tool.js";
+import type { PromotedTaskCall } from "#harness/types.js";
 import { resolveInlineAuthorizationInterrupt } from "#harness/inline-tool-authorization.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import {
@@ -41,13 +41,14 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import type { HarnessToolLookup, HarnessStepInput, StepResult } from "#harness/types.js";
+import type {
+  BackgroundTaskDispatchInput,
+  HarnessStepInput,
+  HarnessToolLookup,
+  StepResult,
+} from "#harness/types.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
-import {
-  dispatchCalls as dispatchBackgroundCalls,
-  type BackgroundDispatch,
-} from "#execution/core/background-tasks.js";
 import { coreHost } from "#context/core-host.js";
 import {
   admitAnswers,
@@ -345,7 +346,8 @@ async function runApproved(
             });
       const result = await runApprovedCalls({
         abortSignal: runtime.config.abortSignal,
-        allowTaskPromotion: parked.owner === undefined,
+        allowTaskPromotion:
+          parked.owner === undefined && runtime.config.backgroundTasks !== undefined,
         approvalMemory: approvalMemory(store.view()),
         approvals,
         beforeToolStart: async () => {
@@ -380,7 +382,7 @@ async function runApproved(
   try {
     for (const run of fulfilled) {
       tasks.push(
-        ...dispatchCalls(store, {
+        ...dispatchCalls(runtime, store, {
           calls: run.workflow.map(({ callId, input, toolName }) => ({
             input,
             toolCallId: callId,
@@ -441,11 +443,25 @@ async function runApproved(
   return parkSession(runtime, store);
 }
 
+function withOwnOutputs(tools: HarnessToolLookup): HarnessToolLookup {
+  return {
+    get: (name) => {
+      const def = tools.get(name);
+      if (def?.toModelOutput === undefined) return def;
+      const { toModelOutput: _projection, ...own } = def;
+      return own;
+    },
+  };
+}
+
 function dispatchCalls(
+  runtime: StepRuntime,
   store: SessionStore,
-  input: BackgroundDispatch,
+  input: BackgroundTaskDispatchInput,
 ): readonly RuntimeWorkflowTaskRequest[] {
-  const dispatched = dispatchBackgroundCalls(store.session(), input);
+  const port = runtime.config.backgroundTasks;
+  if (port === undefined) return [];
+  const dispatched = port.dispatch(store.session(), input);
   store.setSession(dispatched.session);
   return dispatched.requests;
 }
@@ -636,7 +652,7 @@ export async function parkBatch(
 ): Promise<StepResult> {
   const asks = batch.asks ?? [];
   const continuations = batch.continuations ?? [];
-  const tasks = dispatchCalls(store, {
+  const tasks = dispatchCalls(runtime, store, {
     calls: batch.workflowCalls ?? [],
     clearances: batch.clearances ?? {},
     promoted: batch.promoted,

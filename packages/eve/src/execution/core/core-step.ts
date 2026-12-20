@@ -341,6 +341,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     const kernelConfig: KernelConfig = {
       abortSignal: effectiveAbortSignal,
+      ...(hostPorts.backgroundTasks !== undefined && {
+        backgroundTasks: hostPorts.backgroundTasks,
+      }),
       capabilities: input.capabilities,
       checkpoint: runCheckpoint,
       continuations: input.continuations,
