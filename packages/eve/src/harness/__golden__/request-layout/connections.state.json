@@ -81,7 +81,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "cH65Dk5IzvXwiIcbBpaVAG"
+      "shape": "N9BRiaRFjJTudLDMv7so1o"
     },
     "eve.historyState": {
       "announcements": {
@@ -154,6 +154,10 @@
     "eve.turnDeliveryIds": [
       "<uuid1>"
     ],
+    "eve/tasks-offered": {
+      "statusAnnounced": false,
+      "toolsOffered": true
+    },
     "tool-catalog.offered": {
       "connections": true,
       "search": true,

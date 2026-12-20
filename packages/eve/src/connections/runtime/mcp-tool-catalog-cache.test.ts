@@ -10,10 +10,8 @@ import { coreAgentStepLifecycleOf } from "#embed/core-agent.js";
 import { AuthKey, SessionIdKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { EMPTY_STACK } from "#definitions/harness/stack.js";
-import {
-  createRuntimeStepLifecycle,
-  toServerCoreAgentInput,
-} from "#hosts/runtime/inline-agent-layers.js";
+import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
+import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
 import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
