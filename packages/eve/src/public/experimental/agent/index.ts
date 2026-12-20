@@ -29,7 +29,3 @@ export {
 } from "#hosts/runtime/fetch-handler.js";
 export { createChannelHandler, type ChannelHandlerOptions } from "#hosts/runtime/channel-route.js";
 export { createQueueHandler } from "#hosts/runtime/queue-handler.js";
-export {
-  createScheduleHandler,
-  type ScheduleHandlerOptions,
-} from "#hosts/runtime/schedule-handler.js";

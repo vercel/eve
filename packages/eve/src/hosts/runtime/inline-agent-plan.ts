@@ -232,7 +232,7 @@ export function flattenAgentConfigExtensions(def: AgentDefinition): AgentDefinit
       connections[`${prefix}${connName}`] = connDef;
     }
     for (const [chName, chDef] of Object.entries(entry.channels ?? {})) {
-      channels[chName] ??= chDef;
+      channels[`${prefix}${chName}`] = chDef;
     }
     for (const [schedName, schedDef] of Object.entries(entry.schedules ?? {})) {
       schedules[`${prefix}${schedName}`] = schedDef;

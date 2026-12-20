@@ -112,101 +112,65 @@ export type InlineConnectionEntry =
 /** Inline connections map accepted by `createAgent()`. */
 export type InlineConnectionsDefinition = Readonly<Record<string, InlineConnectionEntry>>;
 
-/** Single inline tool entry accepted by `createAgent()`. */
 export type InlineToolEntry =
   | ToolDefinition<any, any>
   | WebSearchToolDefinition
   | WorkflowExecuteToolDefinition<any, any>
   | DynamicSentinel<DynamicToolEntry | Readonly<Record<string, DynamicToolEntry>> | null | unknown>;
 
-/** Inline hooks configuration accepted by `createAgent()`. */
 export type InlineHooksDefinition =
   | readonly HookDefinition<any>[]
   | Readonly<Record<string, HookDefinition<any>>>;
 
-/** Single inline schedule entry accepted by `createAgent()`. */
 export type InlineScheduleEntry = ScheduleDefinition | DynamicSchedulesDefinition<any, any, any>;
 
-/** Single inline subagent entry accepted by `createAgent()`. */
 export type InlineSubagentEntry =
   | RuntimeAgentDefinition
   | RemoteAgentDefinition
   | DynamicSentinel<DynamicSubagentResult>;
 
-/** Inline extension specification accepted by `createAgent()`. */
 export interface InlineExtensionSpec {
-  /** Extension instructions appended to the mounting agent. */
   readonly instructions?: InlineInstructionsDefinition;
-  /** Extension tools mounted under `<namespace>__<name>`. */
   readonly tools?: Readonly<Record<string, InlineToolEntry>>;
-  /** Extension skills mounted on the agent. */
   readonly skills?: InlineSkillsDefinition;
-  /** Extension lifecycle hooks mounted on the agent. */
   readonly hooks?: InlineHooksDefinition;
-  /** Extension connections mounted under `<namespace>__<name>`. */
   readonly connections?: InlineConnectionsDefinition;
-  /** Extension channels mounted on the agent. */
   readonly channels?: Readonly<Record<string, RuntimeChannelInput>>;
-  /** Extension schedules mounted on the agent. */
   readonly schedules?: Readonly<Record<string, InlineScheduleEntry>>;
-  /** Extension subagents mounted under `<namespace>__<name>`. */
   readonly subagents?: Readonly<Record<string, InlineSubagentEntry>>;
 }
 
-/** Single inline extension entry accepted by `createAgent()`. */
 export type InlineExtensionEntry =
   | MountedExtension
   | ExtensionHandle
   | NoConfigExtensionHandle
   | InlineExtensionSpec;
 
-/** Inline programmatic fields accepted on an inline agent configuration. */
 export type InlineAgentFields = {
-  /** Optional stable identifier for the agent. */
   readonly id?: string;
-  /** Optional agent name used for schedule queues, traces, and logs. */
   readonly name?: string;
-  /** Optional short description of the agent. */
   readonly description?: string;
-  /** Optional list of default or authored tool names disabled on this agent. */
   readonly disabledTools?: readonly string[];
-  /** Optional experimental agent options (such as `harness`, `eagerToolExecution`, and `workflow`). */
   readonly experimental?: {
-    /** Execute non-approval tools eagerly while the model streams tool calls. */
     readonly eagerToolExecution?: boolean;
-    /** Optional harness mounted on this agent. */
     readonly harness?: HarnessMount;
-    /** Optional workflow runtime settings. */
     readonly workflow?: {
       readonly modelCallsPerStep?: number;
       readonly retention?: AgentWorkflowRetentionDefinition;
     };
   };
-  /** Optional harness mounted on this agent. */
   readonly harness?: HarnessMount;
-  /** Inline static or dynamic instructions for programmatic runtimes. */
   readonly instructions?: InlineInstructionsDefinition;
-  /** Inline tool map keyed by tool name. */
   readonly tools?: Readonly<Record<string, InlineToolEntry>>;
-  /** Inline sandbox environment or selector. */
   readonly sandbox?: InlineSandboxDefinition;
-  /** Inline memory definition(s). */
   readonly memory?: InlineMemoryDefinition;
-  /** Inline static or dynamic skills. */
   readonly skills?: InlineSkillsDefinition;
-  /** Inline lifecycle hook definitions. */
   readonly hooks?: InlineHooksDefinition;
-  /** Inline MCP or OpenAPI connection definitions keyed by connection name. */
   readonly connections?: InlineConnectionsDefinition;
-  /** Inline channel definitions keyed by channel name. */
   readonly channels?: Readonly<Record<string, RuntimeChannelInput>>;
-  /** Inline static schedule or dynamic schedule collection definitions keyed by schedule name. */
   readonly schedules?: Readonly<Record<string, InlineScheduleEntry>>;
-  /** Inline or mounted extensions keyed by namespace. */
   readonly extensions?: Readonly<Record<string, InlineExtensionEntry>>;
-  /** Inline static, remote, or dynamic subagent definitions keyed by subagent name. */
   readonly subagents?: Readonly<Record<string, InlineSubagentEntry>>;
-  /** Optional workspace specification describing files seeded into the sandbox. */
   readonly workspaceSpec?: AgentPlan["workspaceSpec"];
 };
 

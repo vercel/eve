@@ -8,6 +8,7 @@ import {
   type DevelopmentExtensionSelection,
 } from "#compiler/development-extensions.js";
 import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
+import { canonicalSourceSlot } from "#compiler/source-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { mountRefNamespace } from "#discover/extensions.js";
 import {
@@ -201,7 +202,10 @@ async function loadManifestResources(
   const loadDefault = (modulePath: string) =>
     loadModuleDefault(modulePath, loadOpts, prebuiltNamespace);
   const instructions: InlineInstructionsEntry[] = [];
-  for (const ref of sourcesOf(manifest, "instructions")) {
+  const orderedInstructions = [...sourcesOf(manifest, "instructions")].sort((a, b) =>
+    canonicalSourceSlot(a.logicalPath).localeCompare(canonicalSourceSlot(b.logicalPath)),
+  );
+  for (const ref of orderedInstructions) {
     if (ref.sourceKind === "markdown") {
       instructions.push(ref.definition);
     } else {
@@ -306,17 +310,11 @@ async function loadManifestResources(
 
   const subagents: Record<string, InlineSubagentEntry> = {};
   for (const sub of manifest.subagents) {
-    const isSingleFile =
-      sub.manifest.sources.length === 0 &&
-      sub.manifest.subagents.length === 0 &&
-      sub.manifest.resolvedExtensions.length === 0 &&
-      sub.entryPath !== join(sub.rootPath, "agent.ts");
+    const isSingleFile = sub.entryPath !== sub.rootPath;
     if (isSingleFile) {
       const value = await loadDefault(sub.entryPath);
       if (isRemoteAgentDefinition(value)) {
-        const resolvedUrl =
-          typeof value.url === "function" ? (await value.url()).trim() : value.url;
-        subagents[sub.subagentId] = { ...value, url: resolvedUrl };
+        subagents[sub.subagentId] = value;
       } else if (isDynamicSentinel(value)) {
         subagents[sub.subagentId] = value as InlineSubagentEntry;
       } else if (typeof value === "object" && value !== null && "model" in value) {
@@ -391,6 +389,7 @@ async function loadManifestAsAgentConfig(
       `Agent directory "${manifest.agentRoot}" is missing a model in agent.ts (defineAgent({ model: ... })).`,
     );
   }
+  const isRoot = parentModel === undefined && ancestors.length === 0;
   const parts = await loadManifestResources(
     manifest,
     appRoot,
@@ -399,7 +398,7 @@ async function loadManifestAsAgentConfig(
     model,
     ancestors,
     undefined,
-    parentModel === undefined && ancestors.length === 0,
+    isRoot,
   );
   const baseRecord = (baseConfig ?? {}) as Record<string, unknown>;
   const rawCompaction = baseRecord.compaction as
@@ -412,6 +411,25 @@ async function loadManifestAsAgentConfig(
           threshold: rawCompaction.threshold ?? rawCompaction.thresholdPercent,
         })
       : undefined;
+
+  let effectiveSandbox: InlineSandboxDefinition | undefined = parts.sandbox ?? baseConfig?.sandbox;
+  const mergedTools: Record<string, InlineToolEntry> = {};
+  if (effectiveSandbox === undefined || baseConfig?.defaultTools !== false) {
+    const { loadFrameworkDefaultSandbox, loadFrameworkDefaultTools } =
+      await import("#compiler/default-channels.js");
+    if (effectiveSandbox === undefined) {
+      effectiveSandbox = await loadFrameworkDefaultSandbox();
+    }
+    if (baseConfig?.defaultTools !== false) {
+      Object.assign(
+        mergedTools,
+        await loadFrameworkDefaultTools({
+          includeAgentTool: isRoot && baseConfig?.tool !== false,
+        }),
+      );
+    }
+  }
+  Object.assign(mergedTools, parts.tools, baseConfig?.tools);
 
   return {
     ...baseConfig,
@@ -431,7 +449,7 @@ async function loadManifestAsAgentConfig(
     ...(Object.keys(parts.memory).length > 0 && { memory: parts.memory as never }),
     model,
     name: baseConfig?.name ?? subagentId ?? manifest.agentId,
-    ...(parts.sandbox !== undefined && { sandbox: parts.sandbox }),
+    ...(effectiveSandbox !== undefined && { sandbox: effectiveSandbox }),
     ...(Object.keys(parts.schedules).length > 0 && {
       schedules: { ...parts.schedules, ...baseConfig?.schedules },
     }),
@@ -439,9 +457,7 @@ async function loadManifestAsAgentConfig(
     ...(Object.keys(parts.subagents).length > 0 && {
       subagents: { ...parts.subagents, ...baseConfig?.subagents },
     }),
-    ...(Object.keys(parts.tools).length > 0 && {
-      tools: { ...parts.tools, ...baseConfig?.tools },
-    }),
+    ...(Object.keys(mergedTools).length > 0 && { tools: mergedTools }),
     ...(parts.workspaceSpec !== undefined && { workspaceSpec: parts.workspaceSpec }),
   } as RuntimeAgentDefinition;
 }

@@ -16,7 +16,6 @@
   "LoadedAgent",
   "RespondOptions",
   "RunOptions",
-  "ScheduleHandlerOptions",
   "SendOptions",
   "Session",
   "SessionAccessPolicy",
@@ -25,6 +24,5 @@
   "createChannelHandler",
   "createFetchHandler",
   "createQueueHandler",
-  "createScheduleHandler",
   "loadAgent"
 ]

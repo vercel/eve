@@ -25,7 +25,6 @@ import { toCoreAgentInput } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
 import { memory as runtimeMemory } from "#hosts/runtime/fenced-strategy.js";
 import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
-import { createScheduleHandler } from "#hosts/runtime/schedule-handler.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
 import { createPreparedRuntimeSubagentTool } from "#subagents/registry.js";
@@ -271,8 +270,7 @@ describe("inline-agent-plan convergence", () => {
     }
   });
 
-  it("dispatches AgentConfig schedules via createScheduleHandler and flattens extensions", async () => {
-    const ran: string[] = [];
+  it("flattens AgentConfig extensions and mounts schedule definitions", async () => {
     const scripted = createScriptedModel([
       { toolCall: { id: "c_ext", input: { value: "hi" }, name: "ops__echo" } },
       "Scheduled done.",
@@ -300,38 +298,15 @@ describe("inline-agent-plan convergence", () => {
           }),
           ping: defineSchedule({
             cron: "*/5 * * * *",
-            run: () => {
-              ran.push("ping");
-            },
+            run: () => {},
           }),
         },
       },
       { storage: runtimeMemory() },
     );
     try {
-      const scheduleHandler = createScheduleHandler(runtime, { secret: "test-cron-secret" });
-      const pingRes = await scheduleHandler(
-        new Request("http://localhost/ping", {
-          headers: { authorization: "Bearer test-cron-secret" },
-          method: "POST",
-        }),
-      );
-      expect(pingRes.status).toBe(200);
-      expect(await pingRes.json()).toMatchObject({ ok: true, scheduleId: "ping" });
-      expect(ran).toEqual(["ping"]);
-
-      const bg: Promise<unknown>[] = [];
-      const digestRes = await scheduleHandler(
-        new Request("http://localhost/digest", {
-          headers: { authorization: "Bearer test-cron-secret" },
-          method: "POST",
-        }),
-        { waitUntil: (p) => void bg.push(p) },
-      );
-      expect(digestRes.status).toBe(200);
-      const digestBody = (await digestRes.json()) as { readonly sessionIds: readonly string[] };
-      expect(digestBody.sessionIds).toHaveLength(1);
-      await Promise.all(bg);
+      const result = await runtime.run("Run daily digest.");
+      expect(result.reply).toBe("Scheduled done.");
       expect(JSON.stringify(scripted.calls[0]?.prompt ?? [])).toContain("EXT_INSTRUCTION_MARKER");
     } finally {
       await runtime.close();
