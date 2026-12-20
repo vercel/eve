@@ -2426,3 +2426,128 @@ describe("mid-turn compaction with dynamic definitions", () => {
     expect(evaluate).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("compaction start lifecycle events", () => {
+  it("emits context.started before compact executes and context.settled after it completes even without ctx.call()", async () => {
+    const { events, handle, issues } = checkedEvents();
+    let sawStartedInsideCompact = false;
+    let sawSettledInsideCompact = false;
+
+    const result = await compactWith(
+      mockModel(async () => summaryStream()),
+      handle,
+      async (ctx) => {
+        sawStartedInsideCompact = events.some(
+          (event) => event.type === "context.started" && event.data.kind === "compaction",
+        );
+        sawSettledInsideCompact = events.some((event) => event.type === "context.settled");
+        return [...checkpointOf("Custom summary without model call."), ...ctx.history.slice(-1)];
+      },
+    );
+
+    expect(sawStartedInsideCompact).toBe(true);
+    expect(sawSettledInsideCompact).toBe(false);
+    expect(
+      events.filter(
+        (event) => event.type === "context.started" || event.type === "context.settled",
+      ),
+    ).toMatchObject([
+      { data: { kind: "compaction" }, type: "context.started" },
+      { data: { kind: "compaction", outcome: "completed" }, type: "context.settled" },
+    ]);
+    expect(result.session.history[0]).toMatchObject({ kind: "context.compaction" });
+    expect(issues).toEqual([]);
+  });
+
+  it("emits context.started before compact throws and settles context.settled as failed without ctx.call()", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { events, handle, issues } = checkedEvents();
+    let sawStartedBeforeThrow = false;
+
+    const result = await compactWith(
+      mockModel(async () => summaryStream()),
+      handle,
+      async () => {
+        sawStartedBeforeThrow = events.some(
+          (event) => event.type === "context.started" && event.data.kind === "compaction",
+        );
+        throw new Error("Custom compactor crashed.");
+      },
+    );
+
+    expect(sawStartedBeforeThrow).toBe(true);
+    expect(
+      events.filter(
+        (event) => event.type === "context.started" || event.type === "context.settled",
+      ),
+    ).toMatchObject([
+      { data: { kind: "compaction" }, type: "context.started" },
+      {
+        data: {
+          error: { code: "COMPACTION_FAILED", message: "Custom compactor crashed." },
+          kind: "compaction",
+          outcome: "failed",
+        },
+        type: "context.settled",
+      },
+    ]);
+    expect(result.session.history).toEqual(COMPACT_HISTORY);
+    expect(issues).toEqual([]);
+  });
+
+  it("emits context.started before overflow compact executes without ctx.call() and stays silent on normal turns", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { events, handle, issues } = checkedEvents({ started: false });
+    const normalCheckStarted: boolean[] = [];
+    let startedDuringOverflow = false;
+    const turnCall = vi
+      .fn<() => Promise<EdgeStreamResult>>()
+      .mockRejectedValueOnce(
+        apiError("prompt is too long: 208310 tokens > 200000 maximum", {
+          responseBody: JSON.stringify({
+            error: {
+              message: "prompt is too long: 208310 tokens > 200000 maximum",
+              type: "invalid_request_error",
+            },
+            type: "error",
+          }),
+        }),
+      )
+      .mockImplementation(async () => answer());
+
+    await createTestKernel({
+      agent: {
+        compactionStrategy: async (ctx) => {
+          const started = events.some(
+            (event) => event.type === "context.started" && event.data.kind === "compaction",
+          );
+          if (!ctx.overflow) {
+            normalCheckStarted.push(started);
+            return undefined;
+          }
+          startedDuringOverflow = started;
+          return [...checkpointOf("Overflow summary."), ...ctx.history.slice(-1)];
+        },
+        model: { contextWindowTokens: 200_000, id: "step-model" },
+      },
+      handleEvent: (publication) => handle(eventsOf(publication)),
+      resolveModel: async () => mockModel(turnCall),
+      tools: new Map(),
+    })(sessionOf("overflow-lifecycle", COMPACT_HISTORY), { message: "Continue." });
+
+    expect(normalCheckStarted[0]).toBe(false);
+    expect(startedDuringOverflow).toBe(true);
+    expect(
+      events.filter(
+        (event) => event.type === "context.started" || event.type === "context.settled",
+      ),
+    ).toMatchObject([
+      {
+        data: { kind: "compaction", trigger: { inputTokens: expect.any(Number) } },
+        type: "context.started",
+      },
+      { data: { kind: "compaction", outcome: "completed" }, type: "context.settled" },
+    ]);
+    expect(issues).toEqual([]);
+  });
+});

@@ -13,6 +13,7 @@ import {
   applyConversationCacheControl,
   applySystemCacheBreakpoint,
   omitGatewayAutoCaching,
+  supportsMultiSystemCacheBreakpoints,
   type ModelProfile,
 } from "#execution/model-port/prompt-cache.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
@@ -90,6 +91,7 @@ export function prepareStepRequest(input: {
 export type InstructionEntry = string | InstructionBlock;
 
 export function modelInstructions(input: {
+  readonly disableCache?: boolean;
   readonly instructions: string | readonly InstructionEntry[];
   readonly profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">;
   readonly extraSystemNote?: string;
@@ -112,6 +114,9 @@ export function modelInstructions(input: {
   }
   if (note) blocks.push({ text: note });
   if (!blocks.length) return undefined;
+  if (input.disableCache === true || !supportsMultiSystemCacheBreakpoints(input.profile)) {
+    return { content: blocks.map((block) => block.text).join("\n\n"), role: "system" };
+  }
   const autoMarkBase = anthropicCache && !hasExplicitCacheControl && !leadingEmptyBase;
   const messages = blocks.map((block, index): SystemModelMessage => {
     const base: SystemModelMessage = { content: block.text, role: "system" };
