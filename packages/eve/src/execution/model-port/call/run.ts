@@ -29,6 +29,7 @@ import {
   type CallAttemptRequest,
   type CallRequestTransition,
   type HarnessStepDraft,
+  type ToolTable,
 } from "#definitions/harness/stack.js";
 import { announce } from "#definitions/messages.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
@@ -109,8 +110,6 @@ import {
 import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
-import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { nextRunId } from "#protocol/session-projection.js";
 
@@ -504,6 +503,7 @@ export async function runModelStep(
   };
   let requestEnvelopeTokens = 0;
   let draft: HarnessStepDraft | undefined;
+  let draftTable: ToolTable | undefined;
   let initialInstructions: readonly InstructionBlock[] = [];
   let draftTools: Readonly<Record<string, HarnessTool>> = {};
   let initialMessages: readonly EveModelMessage[] | undefined;
@@ -574,10 +574,11 @@ export async function runModelStep(
       currentInput: new Set(turnMessages),
       historyState: runtime.ctx.get(HistoryStateKey) ?? {},
       record: prompt.messages,
-      skillCatalog: catalog.advertised.has(SKILL_TOOL_NAME) ? catalog.skills : undefined,
     };
     draft = await stepDraft(stepSourceOf(runtime, store), call);
-    draftTools = toPublicTools(await draft.tools());
+    draftTable = await draft.tools();
+    draftTools = toPublicTools(draftTable);
+    catalog = stepCatalogFromTable(draftTable, store.session().rootSessionId !== undefined);
     initialInstructions = partsOf(await draft.system());
     const messages = await stepMessages(draft, {
       call,
@@ -604,7 +605,6 @@ export async function runModelStep(
     const tools = await prepareModelTools({
       applyCacheBreakpoint: !shapeRequest,
       catalog: activeCatalog,
-      outputSchema: store.session().outputSchema,
       profile: active.profile,
       selectedTools,
     });
@@ -699,19 +699,28 @@ export async function runModelStep(
     attempt: Awaited<ReturnType<typeof prepare>>,
     activeCatalog: StepCatalog,
     activeDraftTools: Readonly<Record<string, HarnessTool>>,
+    activeToolTable: ToolTable | undefined,
   ) => {
     const transition = await runCompaction(active, attempt);
     if (transition === undefined) {
-      return { ...attempt, catalog: activeCatalog, draftTools: activeDraftTools, override };
+      return {
+        ...attempt,
+        catalog: activeCatalog,
+        draftTools: activeDraftTools,
+        override,
+        toolTable: activeToolTable,
+      };
     }
     const rebased = rebaseCallRequest(override, transition.prev, transition.next);
     const nextCatalog = active.model === baseTarget.model ? catalog : activeCatalog;
     const nextDraftTools = active.model === baseTarget.model ? draftTools : activeDraftTools;
+    const nextToolTable = active.model === baseTarget.model ? draftTable : activeToolTable;
     return {
       ...(await prepare(rebased, active, nextCatalog, nextDraftTools)),
       catalog: nextCatalog,
       draftTools: nextDraftTools,
       override: rebased,
+      toolTable: nextToolTable,
     };
   };
 
@@ -721,6 +730,7 @@ export async function runModelStep(
     readonly activeDraftTools: Readonly<Record<string, HarnessTool>>;
     readonly activeInitialInstructions: readonly InstructionBlock[];
     readonly activeSnapshot: NonNullable<ReturnType<typeof modelSnapshotOf>>;
+    readonly activeTable: ToolTable | undefined;
   }
 
   const envelopeOf = (tokens: number) =>
@@ -886,11 +896,13 @@ export async function runModelStep(
           )!;
           let activeDraftTools = draftTools;
           let activeCatalog = catalog;
+          let activeTable = draftTable;
           let activeInitialInstructions = initialInstructions;
           if (active.model !== baseTarget.model) {
             const destStep = stepSourceOf(runtime, store);
             const destDraft = await stepDraft(destStep, undefined, activeSnapshot);
             const destTable = await destDraft.tools();
+            activeTable = destTable;
             activeDraftTools = toPublicTools(destTable);
             activeCatalog = stepCatalogFromTable(
               destTable,
@@ -931,6 +943,7 @@ export async function runModelStep(
               activeDraftTools,
               activeInitialInstructions,
               activeSnapshot,
+              activeTable,
             },
           };
         },
@@ -1044,6 +1057,7 @@ export async function runModelStep(
 
     const initialCatalog = resolvedTarget?.activeCatalog ?? catalog;
     const initialDraftTools = resolvedTarget?.activeDraftTools ?? draftTools;
+    const initialToolTable = resolvedTarget?.activeTable ?? draftTable;
     const activeInitialInstructions =
       resolvedTarget?.activeInitialInstructions ?? initialInstructions;
     const activeSnapshot =
@@ -1058,6 +1072,7 @@ export async function runModelStep(
       messages: preparedMessages,
       override: effectiveOverride,
       providerOptions: preparedProviderOptions,
+      toolTable: activeToolTable,
       tools: preparedTools,
     } = await compact(
       override,
@@ -1065,6 +1080,7 @@ export async function runModelStep(
       await prepare(override, active, initialCatalog, initialDraftTools),
       initialCatalog,
       initialDraftTools,
+      initialToolTable,
     );
     let attemptCatalog = compactedCatalog;
     const activeDraftTools = compactedDraftTools;
@@ -1138,6 +1154,7 @@ export async function runModelStep(
           step: store.position().stepIndex,
         }),
         async () => baseRequest,
+        { ...(activeToolTable !== undefined && { toolTable: activeToolTable }) },
       );
       shapedRequest = shaped;
       if (shaped === baseRequest) {
@@ -1175,17 +1192,20 @@ export async function runModelStep(
     );
     if (removed.size > 0) {
       excludedTools = removed;
+      const previousCatalog = attemptCatalog;
       attemptCatalog = attemptCatalog.narrow(removed);
-      const narrowedCall = attemptCatalog.advertised.get(CALL_TOOL_NAME);
-      if (narrowedCall !== undefined && effectiveTools[CALL_TOOL_NAME] !== undefined) {
-        effectiveTools = {
-          ...effectiveTools,
-          [CALL_TOOL_NAME]: {
-            ...effectiveTools[CALL_TOOL_NAME],
-            inputSchema: toModelSchema(narrowedCall.inputSchema, "input"),
-          },
+      let updatedTools: ToolSet | undefined;
+      for (const [name, entry] of attemptCatalog.advertised) {
+        const existing = effectiveTools[name];
+        if (existing === undefined) continue;
+        if (entry.inputSchema === previousCatalog.advertised.get(name)?.inputSchema) continue;
+        updatedTools ??= { ...effectiveTools };
+        updatedTools[name] = {
+          ...existing,
+          inputSchema: toModelSchema(entry.inputSchema, "input"),
         };
       }
+      if (updatedTools !== undefined) effectiveTools = updatedTools;
       effectiveProviderOptions = stripDisabledProviderToolOptions(
         effectiveProviderOptions,
         removed,
@@ -1222,7 +1242,7 @@ export async function runModelStep(
           new Set(turnMessages),
           attemptAnnouncements,
         );
-        if (next.record !== request.history) {
+        if (next.record !== request.history || next.historyState !== request.historyState) {
           const existing = new Set(request.history);
           const added = next.record.filter((m) => !existing.has(m));
           if (added.length > 0) {
@@ -1238,7 +1258,8 @@ export async function runModelStep(
                       (m.content === first.content ||
                         (firstText !== undefined && messageTextOf(m.content) === firstText)),
                   );
-            out.splice(index === -1 ? out.length : index, 0, ...added);
+            const fallbackIndex = Math.max(0, out.length - turnMessages.length);
+            out.splice(index === -1 ? fallbackIndex : index, 0, ...added);
             callMessages = out;
           }
           pendingRequest = { ...request, history: next.record, historyState: next.historyState };
@@ -1351,10 +1372,9 @@ export async function runModelStep(
             runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
             active.reference.reasoning ??
             agentSettings(runtime).reasoning,
-          ...(attemptCatalog.deferred.size > 0 &&
-            Object.hasOwn(effectiveTools, CALL_TOOL_NAME) && {
-              repairToolCall: repairDeferredToolCall(attemptCatalog),
-            }),
+          ...(attemptCatalog.deferred.size > 0 && {
+            repairToolCall: repairDeferredToolCall(attemptCatalog),
+          }),
           runtimeContext,
           telemetry: attemptInstrumentation?.telemetry,
           tools: effectiveTools,
@@ -1393,7 +1413,7 @@ export async function runModelStep(
             createToolPrewarmer(attemptCatalog, runtime, generation.signal),
           ),
           {
-            excludedActionToolNames: new Set([REPLY_TOOL_NAME]),
+            excludedActionToolNames: new Set(),
             finalReplyOnly: runtime.finalReplyOnly,
             held:
               runtime.finalReplyOnly &&

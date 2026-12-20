@@ -6,6 +6,15 @@ vi.mock("#hosts/workflow/dynamic-workflow/workflow.js", async (importOriginal) =
   runJsProgram: mocks.runJsProgram,
 }));
 
+import { toolsLayer } from "#compiler/stack/tools.js";
+import {
+  codeModeContinuationDriver,
+  withStackCodeModeContinuation,
+} from "#execution/code-mode/continuation-driver.js";
+import {
+  STACK_CONTINUATION_BUILDER,
+  withAttachedStackContinuations,
+} from "#execution/core/continuation-driver.js";
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
@@ -119,7 +128,8 @@ describe("workflow", () => {
     exclude.length = 0;
 
     expect(isWorkflowToolDefinition(definition)).toBe(true);
-    expect(definition.execute).toBe(runWorkflowProgramExecute);
+    expect(typeof definition.execute).toBe("function");
+    expect(Reflect.get(definition, STACK_CONTINUATION_BUILDER)).toBe(withStackCodeModeContinuation);
     expect(definition.description).toContain("tools.<name>(input)");
     expect(definition.description).toContain("search({ query })");
     expect(definition.description).toContain("ctx.agent(name, { message, outputSchema? })");
@@ -128,24 +138,22 @@ describe("workflow", () => {
       readWorkflowProgramOptions(workflow({ mode: "execute", tools: true, exclude: [] })),
     ).toEqual({ maxSubagents: 100, tools: true });
 
-    const previousWorkflowId = Reflect.get(runWorkflowProgramExecute, "workflowId");
-    Reflect.set(runWorkflowProgramExecute, "workflowId", "workflow//test//execute-tools");
-    try {
-      const normalized = normalizeToolDefinition(definition, "Invalid workflow.");
-      expect(normalized).toMatchObject({
-        kind: "tool",
-        definition: {
-          workflow: { entryPoint: "execute" },
-          workflowProgram: { maxSubagents: 6, tools: true, exclude: ["reviewer", "desk__record"] },
-        },
-      });
-    } finally {
-      if (previousWorkflowId === undefined) {
-        Reflect.deleteProperty(runWorkflowProgramExecute, "workflowId");
-      } else {
-        Reflect.set(runWorkflowProgramExecute, "workflowId", previousWorkflowId);
-      }
-    }
+    const normalized = normalizeToolDefinition(definition, "Invalid workflow.");
+    expect(normalized).toMatchObject({
+      kind: "tool",
+      definition: {
+        hasExecute: true,
+        workflowProgram: { maxSubagents: 6, tools: true, exclude: ["reviewer", "desk__record"] },
+      },
+    });
+
+    const dynamicLayer = toolsLayer({ logicalPath: "tools/dyn.ts", slug: "dyn" }, () => definition);
+    const attached = withAttachedStackContinuations(undefined, {
+      activeStages: 0,
+      layers: [dynamicLayer],
+      naked: false,
+    });
+    expect(attached?.includes(codeModeContinuationDriver)).toBe(true);
   });
 
   it("caps model-facing outputs over 10,000 estimated tokens while leaving smaller outputs untouched", async () => {

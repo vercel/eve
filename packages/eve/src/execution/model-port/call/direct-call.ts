@@ -14,7 +14,6 @@ import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/messag
 import { modelIdentity, resolveBaseModelProfile } from "#execution/model-port/prompt-cache.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type {
   AgentReasoningDefinition,
   PublicAgentStaticModelDefinition,
@@ -208,8 +207,11 @@ export async function createDirectModelCaller(
           const kept: ToolSet = {};
           const removed = new Set<string>();
           for (const [name, tool] of Object.entries(strippedTools)) {
-            if (name === REPLY_TOOL_NAME || Object.hasOwn(shaped.tools, name)) kept[name] = tool;
-            else removed.add(name);
+            if (Object.hasOwn(shaped.tools, name)) {
+              kept[name] = tool;
+            } else {
+              removed.add(name);
+            }
           }
           if (Object.keys(kept).length > 0) effectiveTools = kept;
           if (removed.size > 0) removedTools = removed;
