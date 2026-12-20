@@ -12,7 +12,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { createApprovalContext } from "#testing/core-session.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { filterEventsByType } from "#testing/events.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
+import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
 import { always, once } from "#tools/approval/policies.js";
 
@@ -55,7 +55,7 @@ function setup(
     provider: "eve-integration-mock",
   });
   const recorder = createProjectionRecorder();
-  const config: TestKernelConfig = {
+  const config: BareStepRunnerConfig = {
     agent: { model: { id: "approval-model" } },
     capabilities: { requestInput: true },
     handleEvent: async (publication) => {
@@ -73,10 +73,10 @@ function setup(
   };
   const step = (
     current: HarnessSession,
-    input?: Parameters<ReturnType<typeof createTestKernel>>[1],
+    input?: Parameters<ReturnType<typeof createBareStepRunner>>[1],
   ) =>
     contextStorage.run(recorder.enter(createApprovalContext()), () =>
-      createTestKernel(config)(current, recorder.admit(input)),
+      createBareStepRunner(config)(current, recorder.admit(input)),
     );
   const opened = () => filterEventsByType(events, "interaction.opened");
   const answer = (interactionId: string, optionId = "approve", id = "approve") => ({

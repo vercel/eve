@@ -42,7 +42,7 @@ import {
   FAIL_CLOSED_FORWARDED_TRACE_ASSERTION,
   type TraceCapturePolicy,
 } from "#shared/trace-policy.js";
-import { createTestKernel } from "#testing/kernel.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { fresh, openaiWithFetch, textReply, turn } from "#testing/openai-responses.js";
 import { foldingHandler } from "#testing/session-machine.js";
 import { auto as autoApproval, type AutoApprovalOptions } from "#tools/approval/policies.js";
@@ -305,7 +305,7 @@ async function runGatewayTurn(input: {
     rootSessionId: session.sessionId,
     sessionId: session.sessionId,
   });
-  const kernel = createTestKernel({
+  const kernel = createBareStepRunner({
     agent: {
       instructions: "You help Alice.",
       model: {
@@ -563,7 +563,7 @@ describe("Gateway transcript suppression and AI SDK telemetry alignment", () => 
         rootSessionId: session.sessionId,
         sessionId: session.sessionId,
       });
-      const kernel = createTestKernel({
+      const kernel = createBareStepRunner({
         agent: {
           instructions: "You help Alice.",
           model: { id: "gpt-5", providerOptions: { openai: { store: false } } },
