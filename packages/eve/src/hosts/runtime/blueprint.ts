@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 
-import { strictestApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
+import { combineApproval } from "#approval/agent.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";
 import type { DynamicConnectionResult } from "#definitions/authoring/connections/dynamic.js";
@@ -12,7 +12,6 @@ import type {
   InstructionsDefinition,
 } from "#definitions/authoring/instructions.js";
 import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
-import type { HarnessLayer } from "#definitions/harness/stack.js";
 import type { DynamicSentinel } from "#dynamic/definition.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import type { MemoryDefinition } from "#runtime/types.js";
@@ -25,36 +24,6 @@ import { getLoadedAgentInternals } from "./internal.js";
 import type { LoadedAgent } from "./types.js";
 
 const DEFINED_AGENT = Symbol.for("eve.defined-agent");
-
-function combineApproval(
-  inherited: ApprovalPolicy | undefined,
-  own: ApprovalPolicy | undefined,
-): ApprovalPolicy | undefined {
-  if (inherited === undefined) return own;
-  if (own === undefined) return inherited;
-  return strictestApproval([inherited, own]);
-}
-
-function agentApprovalLayer(approval: ApprovalPolicy): HarnessLayer {
-  return {
-    id: "runtime-agent-approval",
-    label: "runtime-agent-approval",
-    resolveTools: async (_run, below) => {
-      const lower = await below();
-      const raw = new Map(
-        Array.from(lower.entries, ([toolName, entry]) => [toolName, entry.definition] as const),
-      );
-      const wrapped = withAgentApprovalOnEntries(raw, approval);
-      const entries = new Map(
-        Array.from(lower.entries, ([toolName, entry]) => [
-          toolName,
-          { ...entry, definition: wrapped.get(toolName) ?? entry.definition },
-        ]),
-      );
-      return { ...lower, entries };
-    },
-  };
-}
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -262,9 +231,7 @@ export function toCoreAgentInput(
       modelContextWindowTokens: def.modelContextWindowTokens,
     }),
     name,
-    ...(effectiveApproval !== undefined && {
-      preLayers: [agentApprovalLayer(effectiveApproval)],
-    }),
+    ...(effectiveApproval !== undefined && { approval: effectiveApproval }),
     ...(def.reasoning !== undefined && { reasoning: def.reasoning }),
     ...(subagents !== undefined && Object.keys(subagents).length > 0 && { subagents }),
     ...(def.tools !== undefined && { tools: def.tools }),

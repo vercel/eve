@@ -1,5 +1,6 @@
 import type { LanguageModel } from "ai";
 
+import type { ApprovalPolicy } from "#approval/definition.js";
 import type { StepLifecyclePort } from "#context/core-host.js";
 import { DynamicSubagentAgentConfigKey, type AgentIdentity } from "#context/keys.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
@@ -76,6 +77,7 @@ export interface CoreAgentInput {
   readonly id?: string;
   readonly name?: string;
   readonly nodeId?: string;
+  readonly approval?: ApprovalPolicy;
   readonly model?: string | LanguageModel;
   readonly modelContextWindowTokens?: number;
   readonly defaultTools?: boolean;
@@ -99,7 +101,7 @@ export interface CoreAgentInput {
   };
 }
 
-export type BareCoreAgentInput = Omit<CoreAgentInput, "defaultTools" | "subagents">;
+export type BareCoreAgentInput = Omit<CoreAgentInput, "approval" | "defaultTools" | "subagents">;
 
 export interface CoreAgent {
   readonly actorName?: string;
@@ -115,6 +117,8 @@ export interface CoreAgent {
 }
 
 export interface CoreAgentAssemblyDefaults {
+  readonly approvalLayer?: (approval: ApprovalPolicy) => HarnessLayer;
+  readonly extraBaseLayers?: readonly HarnessLayer[];
   readonly applyDefaults?: (context: {
     readonly harnessProvidedToolNames: ReadonlySet<string>;
     readonly id: string;
@@ -124,7 +128,7 @@ export interface CoreAgentAssemblyDefaults {
 }
 
 export function assembleCoreAgent(
-  input: BareCoreAgentInput,
+  input: CoreAgentInput,
   defaults?: CoreAgentAssemblyDefaults,
 ): CoreAgent {
   const id = input.id ?? input.name ?? "agent";
@@ -185,6 +189,7 @@ export function assembleCoreAgent(
   );
 
   const baseLayers: HarnessLayer[] = [
+    ...(defaults?.extraBaseLayers ?? []),
     {
       id: "eve.tools",
       label: "agent tools",
@@ -234,6 +239,9 @@ export function assembleCoreAgent(
     activeStages: userHarness.activeStages,
     layers: [
       ...(!userHarness.naked && input.catalogLayer !== undefined ? [input.catalogLayer] : []),
+      ...(input.approval !== undefined && defaults?.approvalLayer !== undefined
+        ? [defaults.approvalLayer(input.approval)]
+        : []),
       ...(input.preLayers ?? []),
       ...userHarness.layers,
       ...baseLayers,
