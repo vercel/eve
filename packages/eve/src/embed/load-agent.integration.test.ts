@@ -11,7 +11,7 @@ import { loadAgent } from "#embed/load-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { traceTestPhases } from "#testing/test-phase-trace.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";

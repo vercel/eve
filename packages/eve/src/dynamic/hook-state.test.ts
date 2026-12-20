@@ -10,7 +10,7 @@ import { defineDynamic as defineDynamicModel } from "#definitions/authoring/mode
 import { defineState } from "#definitions/authoring/state.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,
@@ -20,7 +20,7 @@ import { otelIntegration } from "#instrumentation/tracing/eve/otel-declaration.j
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
 type Choice = "first" | "second";

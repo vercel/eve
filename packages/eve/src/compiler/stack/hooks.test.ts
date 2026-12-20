@@ -9,11 +9,11 @@ import { defineHook, type HookContext, type HookDefinition } from "#definitions/
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 
 const ALICE = {
   attributes: {},

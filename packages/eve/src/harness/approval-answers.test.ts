@@ -10,11 +10,8 @@ import { queuedInput } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { attachClientContext } from "#shared/client-context.js";
-import {
-  createApprovalContext,
-  textStreamResult,
-  toolCallsStreamResult,
-} from "#testing/approval-resume.js";
+import { createApprovalContext } from "#testing/core-session.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { filterEventsByType } from "#testing/events.js";
 import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";

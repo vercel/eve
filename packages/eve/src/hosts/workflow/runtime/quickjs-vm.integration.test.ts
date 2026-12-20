@@ -10,7 +10,7 @@ import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 
 afterEach(() => {
   installWorkflowVm(undefined);

@@ -17,7 +17,7 @@ import { openRequests } from "#protocol/session-projection/reader.js";
 import type { Delivery } from "#shared/delivery.js";
 import { captureConsoleOutput } from "#testing/log-records.js";
 import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 

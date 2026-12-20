@@ -21,7 +21,7 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE, BOB, gate } from "#testing/core-session.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -89,7 +89,7 @@ async function withSession(
   const continuationToken = `${channelKind}:${name}`;
 
   await runtime.run(async () => {
-    const run = await startInProcessTestSession({
+    const run = await startInProcessEntry({
       input: { message: input.message },
       kind: "initial",
       ownerDeploymentId: "dpl_inline",
@@ -402,7 +402,7 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
     const continuationToken = "http:principal-live-cache";
 
     await runtime.run(async () => {
-      const run = await startInProcessTestSession({
+      const run = await startInProcessEntry({
         input: { message: "Alice turn 1" },
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

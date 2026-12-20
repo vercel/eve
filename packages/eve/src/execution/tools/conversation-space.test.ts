@@ -8,7 +8,7 @@ import { slackChannel } from "#channels/slack/slackChannel.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineTool } from "#public/tools/index.js";
 import type { SessionAgent } from "#runtime/sessions/session-agent.js";
