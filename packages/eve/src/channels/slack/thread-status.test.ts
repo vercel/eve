@@ -910,6 +910,40 @@ describe("Slack renderer status hook", () => {
     expect(neverOpened.typingStatuses().at(-1)).toBe("");
   });
 
+  it("evaluates model.started lazily behind an in-flight tool label write with a status hook", async () => {
+    const slowWrite = Promise.withResolvers<void>();
+    let blockNext = false;
+    const { channel, commit, drain, emit, typingStatuses } = createChannelHarness(
+      [defineSlackRenderer({ status: (ctx, next) => next(ctx) })],
+      {
+        respond: (method) => {
+          if (method === "assistant.threads.setStatus" && blockNext) {
+            blockNext = false;
+            return slowWrite.promise.then(() => Response.json({ ok: true })) as never;
+          }
+          return undefined;
+        },
+      },
+    );
+
+    await startTurn(commit, "r1");
+    blockNext = true;
+    await emit([callReq("c1", "read_file", { runId: "r1" })]);
+    await emit([
+      {
+        data: { callId: "c1", outcome: "completed", output: "ok" },
+        scope: { runId: "r1", turnId: "t1" },
+        type: "call.settled",
+      },
+      ...modelRunFacts("r2"),
+    ]);
+    slowWrite.resolve();
+    await drain();
+
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file", "Read file"]);
+    expect(channel.state.threadStatus?.text).toBe("Read file");
+  });
+
   it("keeps the latest refresh when an earlier queued refresh returns null while a write is in flight", async () => {
     const firstWrite = Promise.withResolvers<void>();
     let blockFirst = false;

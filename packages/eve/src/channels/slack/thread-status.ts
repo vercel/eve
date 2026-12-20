@@ -45,9 +45,9 @@ interface StatusInput {
 }
 
 interface PendingStatus {
+  readonly isRefresh?: true;
+  readonly rawSpec?: () => { readonly text: string | null; readonly force?: boolean };
   defaultText?: string | null;
-  force?: boolean;
-  isRefresh?: true;
   next: () => StatusSpec | null;
   readonly resolve: () => void;
   readonly reject: (error: unknown) => void;
@@ -205,7 +205,10 @@ function startPump(channel: SlackEventContext, queue: StatusQueue, initial: Pend
         try {
           const spec = current.next();
           if (spec !== null) {
-            const rawText = current.defaultText ?? spec.text;
+            const rawText =
+              current.defaultText === undefined
+                ? (current.rawSpec?.().text ?? spec.text)
+                : current.defaultText;
             if (spec.session === undefined) {
               await writeStatus(channel, spec.text ?? "", {
                 defaultText: rawText,
@@ -255,8 +258,8 @@ export function showStatusBehindTurn(
   options?: {
     readonly bumpActivity?: boolean;
     readonly defaultText?: string | null;
-    readonly force?: boolean;
     readonly isRefresh?: true;
+    readonly rawSpec?: () => { readonly text: string | null; readonly force?: boolean };
   },
 ): void {
   const { channel } = ctx;
@@ -273,8 +276,8 @@ export function showStatusBehindTurn(
   ctx.waitUntil(done);
   const entry: PendingStatus = {
     ...(options?.defaultText !== undefined && { defaultText: options.defaultText }),
-    ...(options?.force !== undefined && { force: options.force }),
     ...(options?.isRefresh && { isRefresh: true as const }),
+    ...(options?.rawSpec !== undefined && { rawSpec: options.rawSpec }),
     next,
     resolve,
     reject,
@@ -294,31 +297,30 @@ export function refreshStatusBehindTurn(
 ): void {
   const { channel, view } = ctx;
   const queue = statusQueueFor(channel.state);
-  const makeRefresh = (rawText: string | null | undefined, force: boolean | undefined) => () => {
-    const baseText = rawText === undefined ? threadDefaultText(channel) : rawText;
+  const makeRefresh = (pending?: PendingStatus) => () => {
+    const raw = pending?.rawSpec?.();
+    const baseText = raw === undefined ? threadDefaultText(channel) : raw.text;
+    if (pending !== undefined) pending.defaultText = baseText;
     const resolved = resolveSlackStatus(
       resolve,
       { channel, phase: "working", turnId, view },
       baseText,
     );
     if (resolved === undefined) return null;
-    const nextSpec: StatusSpec = { ...resolved, ...(force !== undefined && { force }) };
-    if (rawText === undefined && !statusNeedsWrite(channel, resolved)) return null;
+    const nextSpec: StatusSpec = {
+      ...resolved,
+      ...(raw?.force !== undefined && { force: raw.force }),
+    };
+    if (raw === undefined && !statusNeedsWrite(channel, resolved)) return null;
     return nextSpec;
   };
   if (queue.pending !== undefined) {
     const pending = queue.pending;
-    if (pending.isRefresh) {
-      pending.next = makeRefresh(undefined, undefined);
-      return;
-    }
-    const baseText = pending.defaultText;
-    const force = pending.force;
-    pending.next = makeRefresh(baseText, force);
+    pending.next = makeRefresh(pending.isRefresh ? undefined : pending);
     return;
   }
   if (queue.inFlight !== undefined) {
-    showStatusBehindTurn(ctx, makeRefresh(undefined, undefined), {
+    showStatusBehindTurn(ctx, makeRefresh(undefined), {
       bumpActivity: false,
       isRefresh: true,
     });

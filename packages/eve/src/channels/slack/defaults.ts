@@ -111,11 +111,15 @@ function queueStatus(
   turnId: string,
   spec: () => { readonly text: string; readonly force?: boolean },
 ): void {
-  const computed = status === undefined ? undefined : spec();
+  const rawSpec = status === undefined ? undefined : spec;
+  const cached = {
+    value: undefined as { readonly text: string; readonly force?: boolean } | undefined,
+  };
+  const readRaw = () => (cached.value ??= (rawSpec ?? spec)());
   showStatusBehindTurn(
     ctx,
     () => {
-      const { force, text } = computed ?? spec();
+      const { force, text } = readRaw();
       const resolved = resolveSlackStatus(
         status,
         { channel: ctx.channel, phase: "working", turnId, view: ctx.view },
@@ -126,7 +130,7 @@ function queueStatus(
     },
     {
       bumpActivity: status === undefined,
-      ...(computed !== undefined && { defaultText: computed.text, force: computed.force }),
+      ...(rawSpec !== undefined && { rawSpec: readRaw }),
     },
   );
 }
