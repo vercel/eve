@@ -229,9 +229,115 @@ describe("modelInstructions", () => {
         instructions: [{ cacheControl: true, text: "stable prefix" }, { text: "dynamic tail" }],
         profile: other,
       }),
-    ).toEqual([
-      { role: "system", content: "stable prefix" },
-      { role: "system", content: "dynamic tail" },
+    ).toEqual({
+      content: "stable prefix\n\ndynamic tail",
+      role: "system",
+    });
+  });
+
+  it("keeps multi-block instructions split with selective cacheControl breakpoints on Anthropic and Bedrock", () => {
+    const blocks = [
+      { cacheControl: true as const, text: "basePrompt" },
+      { text: "<global-rules>" },
+      { text: "<fx-turn-context>" },
+    ];
+    for (const profile of [
+      direct("5m"),
+      { anthropicCache: { ttl: "5m" as const }, gateway: false, provider: "bedrock" },
+      { anthropicCache: { ttl: "1h" as const }, gateway: true, provider: "anthropic" },
+    ]) {
+      expect(modelInstructions({ instructions: blocks, profile })).toEqual([
+        {
+          content: "basePrompt",
+          providerOptions: marker(profile.anthropicCache.ttl),
+          role: "system",
+        },
+        { content: "<global-rules>", role: "system" },
+        { content: "<fx-turn-context>", role: "system" },
+      ]);
+    }
+  });
+
+  it("coalesces multi-block instructions into one system message on Gemini, OpenAI, xAI, generic V3, and when caching is disabled", () => {
+    const blocks = [
+      { cacheControl: true as const, text: "basePrompt" },
+      { text: "<global-rules>" },
+      { text: "<fx-turn-context>" },
+    ];
+    for (const profile of [
+      { anthropicCache: undefined, gateway: false, provider: "google" },
+      { anthropicCache: undefined, gateway: true, provider: "google" },
+      { anthropicCache: undefined, gateway: false, provider: "openai" },
+      { anthropicCache: undefined, gateway: true, provider: "openai" },
+      { anthropicCache: undefined, gateway: false, provider: "xai" },
+      { anthropicCache: undefined, gateway: false, provider: "custom-v3" },
+    ]) {
+      expect(modelInstructions({ instructions: blocks, profile })).toEqual({
+        content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>",
+        role: "system",
+      });
+    }
+    expect(
+      modelInstructions({ disableCache: true, instructions: blocks, profile: direct("5m") }),
+    ).toEqual({
+      content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>",
+      role: "system",
+    });
+    expect(
+      modelInstructions({ disableCache: true, instructions: blocks, profile: gatewayAuto }),
+    ).toEqual({
+      content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>",
+      role: "system",
+    });
+  });
+
+  it("coalesces multi-block instructions end-to-end on Gemini and when promptCache mode is off", async () => {
+    const gemini = createScriptedModel(["Done."], {
+      modelId: "gemini-2.5-pro",
+      provider: "google.generative-ai",
+    });
+    const geminiSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          instructions: () => [
+            { cacheControl: true, text: "basePrompt" },
+            { text: "<global-rules>" },
+            { text: "<fx-turn-context>" },
+          ],
+        }),
+        model: gemini.model,
+      },
+      storage: memory(),
+    });
+    await geminiSession.send("Hi.");
+    expect(gemini.calls[0]?.prompt.filter((m) => m.role === "system")).toEqual([
+      { content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>", role: "system" },
+    ]);
+
+    const anthropicOff = createScriptedModel(["Done."], {
+      modelId: "claude-sonnet-4-5",
+      provider: "anthropic.messages",
+    });
+    const anthropicOffSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          instructions: () => [
+            { cacheControl: true, text: "basePrompt" },
+            { text: "<global-rules>" },
+            { text: "<fx-turn-context>" },
+          ],
+          request: async (_ctx, below) => ({
+            ...(await below()),
+            promptCache: { mode: "off" },
+          }),
+        }),
+        model: anthropicOff.model,
+      },
+      storage: memory(),
+    });
+    await anthropicOffSession.send("Hi.");
+    expect(anthropicOff.calls[0]?.prompt.filter((m) => m.role === "system")).toEqual([
+      { content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>", role: "system" },
     ]);
   });
 
@@ -282,18 +388,17 @@ describe("modelInstructions", () => {
     });
   });
 
-  it("appends the note after base and own blocks in order without flattening on non-Anthropic profiles", () => {
+  it("coalesces base, own blocks, and note in order on non-Anthropic profiles", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: other,
         extraSystemNote: "note",
       }),
-    ).toEqual([
-      { role: "system", content: "base" },
-      { role: "system", content: "own" },
-      { role: "system", content: "note" },
-    ]);
+    ).toEqual({
+      content: "base\n\nown\n\nnote",
+      role: "system",
+    });
   });
 
   it("sends nothing when every part is empty", () => {
@@ -319,16 +424,16 @@ describe("modelInstructions", () => {
     expect(modelInstructions({ instructions: "rules", profile: gatewayAuto })).toBe("rules");
   });
 
-  it("preserves logical block order for a Gateway model of another vendor", () => {
+  it("coalesces blocks in order for a Gateway model of another vendor", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: { anthropicCache: undefined, gateway: true, provider: "openai" },
       }),
-    ).toEqual([
-      { role: "system", content: "base" },
-      { role: "system", content: "own" },
-    ]);
+    ).toEqual({
+      content: "base\n\nown",
+      role: "system",
+    });
   });
 });
 

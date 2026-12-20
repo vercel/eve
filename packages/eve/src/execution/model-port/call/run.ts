@@ -335,6 +335,7 @@ export async function runModelStep(
       override.providerOptions ?? active.reference.providerOptions,
     );
     const instructions = modelInstructions({
+      ...(override.promptCache?.mode === "off" && { disableCache: true }),
       instructions: override.instructions,
       profile: active.profile,
     });

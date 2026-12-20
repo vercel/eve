@@ -3,7 +3,10 @@ import type { ModelMessage, ToolSet } from "ai";
 import type { CallAttemptRequest, HarnessStack } from "#definitions/harness/stack.js";
 import { announce } from "#definitions/messages.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import {
+  foldCompactionSummaryMessages,
+  toAiSdkMessages,
+} from "#execution/model-port/message-codec.js";
 import {
   applyLastToolCacheBreakpoint,
   type ModelProfile,
@@ -224,6 +227,8 @@ export async function shapeAttemptRequest(
       }
     }
   }
+
+  messages = foldCompactionSummaryMessages(messages);
 
   let envelopeTokens: number | undefined;
   if (shapeRequest) {
