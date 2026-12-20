@@ -27,6 +27,7 @@ export interface ContinuationStartInput {
 
 export interface ContinuationDriver extends ContinuationTransitionHooks {
   readonly kind: string;
+  readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
   start?(input: ContinuationStartInput): ToolContinuation | undefined;
   inspect(
     runtime: StepRuntime,

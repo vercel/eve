@@ -44,6 +44,8 @@ export {
   type CoreStepInput,
   type CoreStepResult,
 } from "#execution/core/core-step.js";
+export { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
+export type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 export {
   type ContinuationDriver,
   type ContinuationStartInput,
