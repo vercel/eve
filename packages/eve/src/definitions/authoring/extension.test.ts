@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
-import { defineExtension } from "#definitions/authoring/extension.js";
+import { defineExtension, type ExtensionHandle } from "#definitions/authoring/extension.js";
 
 describe("defineExtension", () => {
   it("exposes the declared schema", () => {
@@ -120,5 +120,16 @@ describe("defineExtension", () => {
 
     expect(apiKey).toBe("custom-key");
     expect(retries).toBe(3);
+  });
+
+  it("stays backwards compatible with ExtensionHandle parameterized directly by a Zod schema", () => {
+    const schema = z.object({ apiKey: z.string(), retries: z.number().default(2) });
+    const mountLegacy = (handle: ExtensionHandle<typeof schema>) => {
+      handle({ apiKey: "legacy-key" });
+      const apiKey: string = handle.config.apiKey;
+      const retries: number = handle.config.retries;
+      return { apiKey, retries };
+    };
+    expect(typeof mountLegacy).toBe("function");
   });
 });

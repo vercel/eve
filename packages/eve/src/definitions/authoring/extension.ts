@@ -27,11 +27,19 @@ export interface MountedExtension {
  */
 export interface ExtensionHandle<TConfigInput = unknown, TConfigOutput = TConfigInput> {
   /** Consumer mount factory: validates `values` against the schema and binds them. */
-  (values: TConfigInput): MountedExtension;
+  (
+    values: [TConfigInput] extends [StandardSchemaV1]
+      ? StandardSchemaV1.InferInput<TConfigInput>
+      : TConfigInput,
+  ): MountedExtension;
   /** The bound configuration, typed from the schema (defaults applied). */
-  readonly config: TConfigOutput;
+  readonly config: [TConfigInput] extends [StandardSchemaV1]
+    ? StandardSchemaV1.InferOutput<TConfigInput>
+    : TConfigOutput;
   /** The declared config schema; read by `eve extension build`. */
-  readonly schema: StandardSchemaV1<TConfigInput, TConfigOutput>;
+  readonly schema: [TConfigInput] extends [StandardSchemaV1]
+    ? TConfigInput
+    : StandardSchemaV1<TConfigInput, TConfigOutput>;
 }
 
 /**
