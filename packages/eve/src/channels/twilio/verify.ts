@@ -54,12 +54,14 @@ export async function verifyTwilioRequest(
       ? await options.webhookUrl(request)
       : (options.webhookUrl ?? request.url);
 
-  let params = new URLSearchParams();
+  const isGet = request.method.toUpperCase() === "GET";
+  let params = isGet ? new URL(request.url).searchParams : new URLSearchParams();
   const { body } = await readVerifiedWebhookBody(
     request,
     (_req, rawBody) => {
-      params = new URLSearchParams(rawBody);
-      const expected = signTwilioRequest({ authToken, params, url });
+      const signedParams = isGet ? new URLSearchParams() : new URLSearchParams(rawBody);
+      if (!isGet) params = signedParams;
+      const expected = signTwilioRequest({ authToken, params: signedParams, url });
       return constantTimeCompare(signature, expected);
     },
     "twilioChannel: inbound request signature mismatch.",

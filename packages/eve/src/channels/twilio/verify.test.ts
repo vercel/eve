@@ -126,4 +126,22 @@ describe("verifyTwilioRequest", () => {
       verifyTwilioInbound(req2, { allowFrom: "*", credentials: { authToken: AUTH_TOKEN } }),
     ).resolves.toBeNull();
   });
+
+  it("verifies GET webhooks over the URL and returns query parameters", async () => {
+    const url = "https://example.com/eve/v1/twilio/messages?Body=hello&From=%2B15551234567";
+    const signature = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url,
+    });
+    const req = new Request(url, {
+      headers: { "x-twilio-signature": signature },
+      method: "GET",
+    });
+
+    const verified = await verifyTwilioRequest(req, { authToken: AUTH_TOKEN });
+    expect(verified.body).toBe("");
+    expect(verified.params.get("Body")).toBe("hello");
+    expect(verified.params.get("From")).toBe("+15551234567");
+  });
 });

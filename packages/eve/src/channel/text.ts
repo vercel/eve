@@ -35,13 +35,28 @@ interface FenceState {
   readonly opener: string;
 }
 
-const FENCE_LINE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
+function parseFenceLine(
+  line: string,
+): { readonly info: string; readonly marker: string } | undefined {
+  if (line.includes("\r") || line.includes("\n")) return undefined;
+  let index = 0;
+  while (index < line.length && index < 3 && (line[index] === " " || line[index] === "\t")) {
+    index += 1;
+  }
+  const fenceChar = line[index];
+  if (fenceChar !== "`" && fenceChar !== "~") return undefined;
+  let end = index;
+  while (end < line.length && line[end] === fenceChar) {
+    end += 1;
+  }
+  if (end - index < 3) return undefined;
+  return { info: line.slice(end), marker: line.slice(index, end) };
+}
 
 function updateFenceState(line: string, current: FenceState | undefined): FenceState | undefined {
-  const match = FENCE_LINE_PATTERN.exec(line);
-  if (match === null) return current;
-  const marker = match[1]!;
-  const info = match[2] ?? "";
+  const parsed = parseFenceLine(line);
+  if (parsed === undefined) return current;
+  const { info, marker } = parsed;
   if (current === undefined) {
     if (marker[0] === "`" && info.includes("`")) return undefined;
     return { marker, opener: `${marker}${info.trimEnd()}` };

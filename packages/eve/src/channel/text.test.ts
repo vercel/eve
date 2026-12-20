@@ -209,4 +209,14 @@ describe("splitMessageText", () => {
       expect(hasLoneSurrogate(chunk)).toBe(false);
     }
   });
+
+  it("does not treat lines with embedded bare carriage returns as fences or stall on long fence runs", () => {
+    const hostile = `${"`".repeat(40_000)}\rsuffix\n${"a".repeat(30_000)}`;
+    const chunks = splitGitHubCommentBody(hostile);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(65_536);
+      expect(chunk.startsWith("```")).toBe(chunk === chunks[0]);
+    }
+  });
 });
