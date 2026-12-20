@@ -28,6 +28,8 @@ export type WorkflowToolOptions =
        * for the result. Defaults to `"task"`.
        */
       readonly mode?: "task" | "execute";
+      /** Controls what the model sees as the workflow program's output. */
+      readonly toModelOutput?: ToolDefinition<WorkflowToolInput, JsonValue>["toModelOutput"];
       /** Set `true` with `mode: "execute"` to let programs call the agent's tools and connections. */
       readonly tools?: false;
       /** Only programs with `tools: true` can exclude names. */
@@ -38,6 +40,8 @@ export type WorkflowToolOptions =
       readonly maxSubagents?: number;
       /** Runs in the foreground so the current turn waits for the result directly. */
       readonly mode: "execute";
+      /** Controls what the model sees as the workflow program's output. */
+      readonly toModelOutput?: ToolDefinition<WorkflowToolInput, JsonValue>["toModelOutput"];
       /** Allows programs to call the agent's tools, connections, and agents via `tools` and `search()`. */
       readonly tools: true;
       /** Exact catalog names this program can't find or call. Direct calls are unaffected. */
@@ -104,7 +108,8 @@ export function workflow(
         description: cm.description,
         execute: providedWorkflowTools.workflowExecute,
         inputSchema: cm.inputSchema as typeof workflowInputSchema,
-        toModelOutput: cm.toModelOutput as typeof truncateProgramModelOutput,
+        toModelOutput:
+          options.toModelOutput ?? (cm.toModelOutput as typeof truncateProgramModelOutput),
       }),
     );
     for (const sym of Object.getOwnPropertySymbols(cm)) {
@@ -132,7 +137,7 @@ export function workflow(
             description,
             execute: providedWorkflowTools.workflowExecute,
             inputSchema: workflowInputSchema,
-            toModelOutput: truncateProgramModelOutput,
+            toModelOutput: options.toModelOutput ?? truncateProgramModelOutput,
           }),
         )
       : frameworkTool(
@@ -140,7 +145,7 @@ export function workflow(
             description,
             inputSchema: workflowInputSchema,
             task: providedWorkflowTools.workflowTask,
-            toModelOutput: truncateProgramModelOutput,
+            toModelOutput: options.toModelOutput ?? truncateProgramModelOutput,
           }),
         );
   return attachWorkflowProgramOptions(definition, normalized);

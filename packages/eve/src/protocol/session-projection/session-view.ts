@@ -15,9 +15,17 @@ interface Snapshot {
   readonly pending: readonly ReceivedEvent[];
 }
 
-const KEY = Symbol.for("eve.session-view-registry.v1");
-type Shared = typeof globalThis & { [KEY]?: WeakMap<SessionView, Snapshot> };
-const snapshots = ((globalThis as Shared)[KEY] ??= new WeakMap());
+const EVE_GLOBALS_KEY = "__eve_globals__" as const;
+type EveGlobalHost = typeof globalThis & { [EVE_GLOBALS_KEY]?: Map<string, unknown> };
+const globals = ((globalThis as EveGlobalHost)[EVE_GLOBALS_KEY] ??= new Map());
+const SESSION_VIEW_KEY = "eve.session-view-registry.v1";
+const snapshots =
+  (globals.get(SESSION_VIEW_KEY) as WeakMap<SessionView, Snapshot> | undefined) ??
+  (() => {
+    const next = new WeakMap<SessionView, Snapshot>();
+    globals.set(SESSION_VIEW_KEY, next);
+    return next;
+  })();
 const immutableRows = new WeakMap<object, object>();
 
 const EMPTY_TABLE: Readonly<Record<string, never>> = Object.freeze({});

@@ -4,7 +4,10 @@ import type { JsonObject } from "#shared/json.js";
 
 export type { WorkflowProgramOptions } from "#execution/dynamic-workflow/schema.js";
 
+const WORKFLOW_PROGRAM_OPTIONS_SYMBOL = Symbol.for("eve.workflow-program-options");
+
 type WorkflowProgramOptionsCarrier = {
+  readonly [WORKFLOW_PROGRAM_OPTIONS_SYMBOL]?: WorkflowProgramOptions;
   readonly workflowProgram?: WorkflowProgramOptions;
 };
 
@@ -12,9 +15,9 @@ export function attachWorkflowProgramOptions<TDefinition extends object>(
   definition: TDefinition,
   options: WorkflowProgramOptions,
 ): TDefinition {
-  Object.defineProperty(definition, "workflowProgram", {
+  Object.defineProperty(definition, WORKFLOW_PROGRAM_OPTIONS_SYMBOL, {
     configurable: false,
-    enumerable: false,
+    enumerable: true,
     value: options,
     writable: false,
   });
@@ -23,8 +26,11 @@ export function attachWorkflowProgramOptions<TDefinition extends object>(
 
 export function readWorkflowProgramOptions(value: unknown): WorkflowProgramOptions | undefined {
   if (typeof value !== "object" || value === null) return undefined;
+  const carrier = value as WorkflowProgramOptionsCarrier;
   return (
-    programOf(registrationOf(value)) ?? (value as WorkflowProgramOptionsCarrier).workflowProgram
+    programOf(registrationOf(value)) ??
+    carrier[WORKFLOW_PROGRAM_OPTIONS_SYMBOL] ??
+    carrier.workflowProgram
   );
 }
 

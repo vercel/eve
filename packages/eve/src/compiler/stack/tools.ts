@@ -26,7 +26,11 @@ import { parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
-import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
+import {
+  isFrameworkTool,
+  isInteractionOnly,
+  isPromotesToTask,
+} from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
   validateWebSearchSelection,
@@ -416,6 +420,9 @@ function liveTool(
     description: entry.description,
     endsTurn: entry.endsTurn,
     frameworkTool: isFrameworkTool(entry) || undefined,
+    ...(isInteractionOnly(entry) || isInteractionOnly(entry.execute)
+      ? { interactionOnly: true }
+      : undefined),
     inputSchema: toInputSchema(
       normalizeLegacyZodInputSchema(entry.inputSchema as ToolSchemaSource),
     ),

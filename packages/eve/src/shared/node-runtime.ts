@@ -22,9 +22,19 @@ export function nodeCwd(): string | undefined {
 export function nodeBuiltin<const Id extends keyof OptionalNodeBuiltins>(
   id: Id,
 ): OptionalNodeBuiltins[Id] | undefined {
-  return typeof process === "undefined"
-    ? undefined
-    : (process.getBuiltinModule?.(id as string) as OptionalNodeBuiltins[Id] | undefined);
+  if (typeof process === "undefined") {
+    return undefined;
+  }
+  switch (id) {
+    case "node:async_hooks":
+      return process.getBuiltinModule?.("node:async_hooks") as OptionalNodeBuiltins[Id] | undefined;
+    case "node:crypto":
+      return process.getBuiltinModule?.("node:crypto") as OptionalNodeBuiltins[Id] | undefined;
+    case "node:module":
+      return process.getBuiltinModule?.("node:module") as OptionalNodeBuiltins[Id] | undefined;
+    default:
+      return undefined;
+  }
 }
 
 export function requireEveInternal<T>(subpath: string, callerUrl: string, feature: string): T {
