@@ -1,3 +1,4 @@
+import { createCoreAgent } from "#embed/core-agent.js";
 import {
   createCoreActorRuntime,
   SUBAGENT_SESSION_MARKER,
@@ -119,6 +120,7 @@ async function buildActorRuntime(
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
+    createAgent: createCoreAgent,
     handoverReserveMs: options.handoverReserveMs,
     hostPorts: init.hostPorts,
     isOwnerAlive: liveness?.isOwnerAlive,
