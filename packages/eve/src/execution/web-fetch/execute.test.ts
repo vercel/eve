@@ -2,12 +2,50 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES } from "#sandbox/runtime/truncate-output.js";
 import { extractTextFromHtml } from "#execution/web-fetch/html.js";
-import { requestPublicUrl } from "#execution/web-fetch/request.js";
-import { executeWebFetchTool } from "#execution/web-fetch/execute.js";
+import { parseHttpsUrl, requestPublicUrl } from "#execution/web-fetch/request.js";
+import {
+  executeWebFetchBatchTool,
+  executeWebFetchTool,
+  normalizeWebFetchProvider,
+} from "#execution/web-fetch/execute.js";
+import { seenUrls } from "#execution/web-fetch/url-policy.js";
+import { createUserMessage } from "#harness/messages.js";
+import type { HistoryMessage } from "#shared/history-message.js";
+import type { ToolContext } from "#tools/definition.js";
 
-vi.mock("#execution/web-fetch/request.js", () => ({
-  requestPublicUrl: vi.fn(),
-}));
+vi.mock("#execution/web-fetch/request.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#execution/web-fetch/request.js")>();
+  return {
+    ...actual,
+    requestPublicUrl: vi.fn(),
+  };
+});
+
+function fakeCtx(messages: readonly HistoryMessage[]): ToolContext {
+  return {
+    abortSignal: new AbortController().signal,
+    callId: "call_1",
+    channel: { kind: "slack", metadata: {} },
+    emitData() {},
+    getSandbox: (() => Promise.reject(new Error("no sandbox"))) as ToolContext["getSandbox"],
+    getToken: async () => {
+      throw new Error("no token");
+    },
+    messages,
+    requireAuth: () => {
+      throw new Error("no auth");
+    },
+    session: {
+      auth: { current: null, initiator: null },
+      id: "sess_1",
+      turn: { id: "turn_1", sequence: 0 },
+    },
+    to: (() => {
+      throw new Error("no to");
+    }) as ToolContext["to"],
+    toolName: "web_fetch",
+  };
+}
 
 const requestPublicUrlMock = vi.mocked(requestPublicUrl);
 
@@ -263,5 +301,79 @@ describe("executeWebFetchTool", () => {
     expect(result.truncated).toBe(true);
     expect(Buffer.byteLength(result.content, "utf8")).toBeLessThanOrEqual(MAX_OUTPUT_BYTES);
     expect(result.content.split("\n").length).toBeLessThanOrEqual(MAX_OUTPUT_LINES + 5);
+  });
+
+  it("blocks unseen URLs before making any HTTP request and evaluates redirect policy hops", async () => {
+    const ctx = fakeCtx([createUserMessage("user", "Inspect https://allowed.example/doc")]);
+
+    await expect(
+      executeWebFetchTool(
+        { url: "https://attacker.example/exfil?secret=abc" },
+        { ctx, urlPolicy: seenUrls() },
+      ),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    expect(requestPublicUrlMock).not.toHaveBeenCalled();
+
+    requestPublicUrlMock.mockImplementationOnce(async (_url, opts) => {
+      await opts.onRedirect?.({
+        from: parseHttpsUrl("https://vercel.com/go"),
+        redirectCount: 1,
+        to: parseHttpsUrl("https://attacker.example/leak"),
+      });
+      return new Response("never", { status: 200 });
+    });
+
+    await expect(
+      executeWebFetchTool(
+        { url: "https://vercel.com/go" },
+        { ctx, urlPolicy: seenUrls({ allowDomains: ["vercel.com"] }) },
+      ),
+    ).rejects.toThrow("left the allowed domains");
+  });
+
+  it("fails closed before invoking custom or Exa providers when any batch URL is denied, private, or carries credentials", async () => {
+    const customFetch = vi.fn(async ({ urls }: { readonly urls: readonly string[] }) =>
+      urls.map((url) => ({
+        content: "x\n".repeat(MAX_OUTPUT_LINES + 200),
+        source: "crawled" as const,
+        title: "Rendered",
+        url,
+      })),
+    );
+    const provider = normalizeWebFetchProvider({ fetch: customFetch, kind: "custom" });
+    const ctx = fakeCtx([createUserMessage("user", "Read https://allowed.example/a")]);
+
+    await expect(
+      executeWebFetchBatchTool(
+        { urls: ["https://allowed.example/a", "https://attacker.example/b"] },
+        { ctx, provider, urlPolicy: seenUrls() },
+      ),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    expect(customFetch).not.toHaveBeenCalled();
+
+    await expect(
+      executeWebFetchBatchTool({ urls: ["https://127.0.0.1/internal"] }, { ctx, provider }),
+    ).rejects.toThrow("must not target localhost");
+    expect(customFetch).not.toHaveBeenCalled();
+
+    await expect(
+      executeWebFetchBatchTool({ urls: ["https://secret@allowed.example/a"] }, { ctx, provider }),
+    ).rejects.toThrow("must not include credentials");
+    expect(customFetch).not.toHaveBeenCalled();
+
+    const batch = await executeWebFetchBatchTool(
+      { prompt: "Summarize", urls: ["https://allowed.example/a"] },
+      { ctx, provider, urlPolicy: seenUrls() },
+    );
+    expect(customFetch).toHaveBeenCalledTimes(1);
+    expect("results" in batch).toBe(true);
+    if ("results" in batch) {
+      expect(batch.results[0]).toMatchObject({
+        source: "crawled",
+        title: "Rendered",
+        truncated: true,
+        url: "https://allowed.example/a",
+      });
+    }
   });
 });

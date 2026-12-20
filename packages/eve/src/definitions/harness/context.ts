@@ -37,12 +37,20 @@ import {
   type InstructionBlock,
   type InstructionsInput,
 } from "#shared/harness-definition.js";
+import {
+  isWebSearchToolDefinition,
+  resolveWebSearchActivityLabel,
+  validateWebSearchSelection,
+  WEB_SEARCH_TOOL_DESCRIPTION,
+  type WebSearchToolDefinition,
+} from "#shared/web-search.js";
 import type { ToolContext, ToolDefinition } from "#tools/definition.js";
 import {
   defineJsonSchema,
   serializeInputSchema,
   toInputSchema,
   toOutputSchema,
+  UNSPECIFIED_INPUT_SCHEMA,
 } from "#tools/schema.js";
 import type { Section, ToolEntry, ToolTable } from "./stack.js";
 
@@ -414,10 +422,38 @@ export function sectionsOf(
 
 export function coreToolDefinition(
   name: string,
-  def: Omit<ToolDefinition<any, any>, "execute"> & {
-    readonly execute?: (...args: any[]) => unknown;
-  },
+  def:
+    | (Omit<ToolDefinition<any, any>, "execute"> & {
+        readonly execute?: (...args: any[]) => unknown;
+      })
+    | WebSearchToolDefinition,
 ): HarnessToolDefinition {
+  if (isWebSearchToolDefinition(def)) {
+    const selection = validateWebSearchSelection(def, `Harness tool "${name}":`);
+    return {
+      behavior: {
+        availability: [],
+        handling: {
+          ...(selection.fallback !== undefined && { fallback: selection.fallback }),
+          kind: "provider-tool",
+          provider: selection.provider,
+        },
+      },
+      description: WEB_SEARCH_TOOL_DESCRIPTION,
+      frameworkTool: true,
+      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+      label: { start: resolveWebSearchActivityLabel },
+      name,
+      version: declarationVersionFor({
+        description: WEB_SEARCH_TOOL_DESCRIPTION,
+        inputSchema: {
+          fallback: selection.fallback ?? null,
+          provider: selection.provider,
+        },
+        name,
+      }),
+    };
+  }
   const inputSchema = serializeInputSchema(def.inputSchema) ?? null;
   const outputSchema = toOutputSchema(def.outputSchema);
   const reg = registrationOf(def);

@@ -112,7 +112,7 @@ describe("defineHarness and stack composition", () => {
       'Harness layer "selectTools" must be of type function; got object.',
     );
     expect(() => defineHarness({ tools: { bad: { description: "x" } } } as never)).toThrow(
-      'Harness layer "tools.bad" must be a defineTool() definition.',
+      'Harness layer "tools.bad" must be a defineTool() or webSearch() definition.',
     );
     expect(() => defineHarness({ instructions: 3 } as never)).toThrow(
       'Harness layer "instructions" must be of type function, string, or array; got number.',

@@ -30,7 +30,11 @@ import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-too
 import {
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
-} from "#tools/provided/web-search.js";
+  validateWebSearchSelection,
+  WEB_SEARCH_TOOL_DESCRIPTION,
+  type WebSearchFallbackProvider,
+  type WebSearchProvider,
+} from "#shared/web-search.js";
 import {
   serializeInputSchema,
   serializeOutputSchema,
@@ -152,14 +156,27 @@ export function toolsLayer(
                     readonly deferred?: boolean;
                     readonly description?: string;
                     readonly endsTurn?: boolean;
+                    readonly fallback?: WebSearchFallbackProvider;
                     readonly name: string;
                     readonly promotesToTask?: boolean;
+                    readonly provider?: WebSearchProvider;
                   };
                   return [
                     info.name,
                     {
                       definition: {
                         ...(info.availableInSubagents === false && { availableInSubagents: false }),
+                        ...(info.provider !== undefined && {
+                          behavior: {
+                            availability: [],
+                            handling: {
+                              ...(info.fallback !== undefined && { fallback: info.fallback }),
+                              kind: "provider-tool" as const,
+                              provider: info.provider,
+                            },
+                          },
+                          frameworkTool: true,
+                        }),
                         ...(info.deferred === true && { deferred: true }),
                         description: info.description ?? "",
                         ...(info.endsTurn === true && { endsTurn: true }),
@@ -384,17 +401,20 @@ function liveTool(
   authored: DynamicToolEntry,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(authored)) {
-    const entry = authored;
+    const selection = validateWebSearchSelection(
+      authored,
+      `The defineDynamic() in "${source.logicalPath}" returned an invalid webSearch() tool "${name}":`,
+    );
     return {
       behavior: {
         availability: [],
         handling: {
-          ...(entry.fallback !== undefined && { fallback: entry.fallback }),
+          ...(selection.fallback !== undefined && { fallback: selection.fallback }),
           kind: "provider-tool",
-          provider: entry.provider,
+          provider: selection.provider,
         },
       },
-      description: entry.description,
+      description: WEB_SEARCH_TOOL_DESCRIPTION,
       frameworkTool: true,
       inputSchema: UNSPECIFIED_INPUT_SCHEMA,
       label: { start: resolveWebSearchActivityLabel },
@@ -483,5 +503,11 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
   if (tool.endsTurn === true) result.endsTurn = true;
   if (tool.availableInSubagents === false) result.availableInSubagents = false;
   if (startsTasks(tool) || tool.promotesToTask === true) result.promotesToTask = true;
+  if (tool.behavior?.handling?.kind === "provider-tool") {
+    result.provider = tool.behavior.handling.provider;
+    if (tool.behavior.handling.fallback !== undefined) {
+      result.fallback = tool.behavior.handling.fallback;
+    }
+  }
   return result;
 }

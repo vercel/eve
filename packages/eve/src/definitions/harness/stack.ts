@@ -79,6 +79,7 @@ import {
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import { validateHarnessRequest } from "#shared/validate-harness-request.js";
+import type { WebSearchToolDefinition } from "#shared/web-search.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
@@ -451,7 +452,10 @@ function publicLayer(
               return [
                 name,
                 definedFields<ToolEntry>({
-                  definition: coreToolDefinition(name, def as ToolDefinition<any, any>),
+                  definition: coreToolDefinition(
+                    name,
+                    def as ToolDefinition<any, any> | WebSearchToolDefinition,
+                  ),
                   route: reg?.kind === "route" ? reg.route : undefined,
                   source: label,
                 }),

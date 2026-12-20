@@ -30,7 +30,6 @@ import { isObject } from "#shared/guards.js";
 import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
-import type { DynamicToolEntry } from "#tools/dynamic.js";
 import { rebaseLocalJsonSchemaRefs } from "#tools/json-schema-refs.js";
 import { serializeInputSchema, type ToolSchema } from "#tools/schema.js";
 
@@ -90,10 +89,12 @@ export interface ScheduleToolsMember {
 
 type ReadOrStateOperation = "get" | "list" | "enable" | "disable" | "invoke" | "delete";
 
+type ScheduleToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
+
 export function scheduleCollectionTools<TInput, TPrepared = TInput>(
   definition: DynamicSchedulesDefinition<TInput, StandardSchemaV1<unknown, TInput>, TPrepared>,
   collection: string,
-): Record<string, DynamicToolEntry> | null {
+): Record<string, ScheduleToolEntry> | null {
   if (definition.tool === false) return null;
   return scheduleTools([{ definition, collection }], scheduleCollectionToolPrefix(collection));
 }
@@ -101,7 +102,7 @@ export function scheduleCollectionTools<TInput, TPrepared = TInput>(
 export function scheduleScopesTools(
   scopes: readonly (ScheduleToolsMember & { readonly scope: string })[],
   slug: string,
-): Record<string, DynamicToolEntry> {
+): Record<string, ScheduleToolEntry> {
   if (scopes.length === 0) throw new Error(`Schedule tools "${slug}" have no scopes.`);
   return scheduleTools(scopes, slug);
 }
@@ -109,7 +110,7 @@ export function scheduleScopesTools(
 function scheduleTools(
   members: readonly ScheduleToolsMember[],
   slug: string,
-): Record<string, DynamicToolEntry> {
+): Record<string, ScheduleToolEntry> {
   const first = members[0]!;
   const named = first.scope !== undefined;
   const memberOf = (input: unknown): ScheduleToolsMember => {
@@ -264,7 +265,7 @@ function scheduleTools(
       },
       execute,
     });
-    return tool as DynamicToolEntry;
+    return tool as ScheduleToolEntry;
   };
   const takeApproved = (key: string) => {
     const ctx = loadContext();
