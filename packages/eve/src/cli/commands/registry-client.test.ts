@@ -73,6 +73,30 @@ describe("registry-client", () => {
     vi.unstubAllGlobals();
   });
 
+  it("expands lowercase and mixed-case environment variable names in registry headers", async () => {
+    vi.stubEnv("registry_token", "tok_lower_123");
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ name: "item" })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await getRegistryItems(["@acme/item"], {
+      config: {
+        registries: {
+          "@acme": {
+            url: "https://example.com/r/{name}.json",
+            headers: { Authorization: "Bearer ${registry_token}" },
+          },
+        },
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://example.com/r/item.json",
+      expect.objectContaining({
+        headers: { Authorization: "Bearer tok_lower_123" },
+      }),
+    );
+  });
+
   it("throws RegistryNotFoundError with code NOT_FOUND on 404 without leaking query params", async () => {
     vi.stubGlobal(
       "fetch",

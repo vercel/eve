@@ -84,7 +84,7 @@ interface ParsedRegistryItem {
   readonly fonts?: unknown;
 }
 
-const ENV_VAR_PATTERN = /\$\{([A-Z0-9_]+)\}/gu;
+const ENV_VAR_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const ITEM_NAME_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
 const PACKAGE_SPECIFIER_PATTERN =
