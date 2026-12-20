@@ -176,6 +176,16 @@ export async function dispatchSlackMessage(input: {
   const continuationToken = codeChannel
     ? slackCodeChannelContinuationToken(input.message.channelId)
     : slackContinuationToken({ channelId: input.message.channelId, threadTs });
+  const channelState: SlackChannelState = {
+    channelId: input.message.channelId,
+    installationTeamId: input.installationTeamId ?? null,
+    teamId: input.message.teamId ?? null,
+    threadTs: threadTs || null,
+    triggeringMessageTs: input.message.ts,
+    triggeringUserId: author?.userId ?? null,
+    ...(codeChannel && { codeChannel: true, replyThreadTs }),
+    ...(edit !== undefined && { quiet: true }),
+  };
   const { thread, slack } = buildSlackBinding({
     api: input.api,
     appId: input.appId,
@@ -189,17 +199,10 @@ export async function dispatchSlackMessage(input: {
     installationTeamId: input.installationTeamId,
     teamId: input.message.teamId,
     threadCache: input.threadCache,
+    onSessionStatus(status) {
+      channelState.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
+    },
   });
-  const channelState: SlackChannelState = {
-    channelId: input.message.channelId,
-    installationTeamId: input.installationTeamId ?? null,
-    teamId: input.message.teamId ?? null,
-    threadTs: threadTs || null,
-    triggeringMessageTs: input.message.ts,
-    triggeringUserId: author?.userId ?? null,
-    ...(codeChannel && { codeChannel: true, replyThreadTs }),
-    ...(edit !== undefined && { quiet: true }),
-  };
   const sessionDefaultAuth = defaultSlackAuth(message, { slack, thread });
   const sessionOperations = bindSlackSessionOperations({
     address: continuationToken,

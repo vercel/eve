@@ -4,6 +4,7 @@ import type { SlackContext, SlackHandle } from "#channels/slack/types.js";
 
 const log = createLogger("slack.session-status");
 
+/** Slack Agent Session lifecycle status written via `agents.sessions.setStatus`. */
 export type SlackSessionStatus = "active" | "processing" | "suspended";
 
 export type SlackSessionStatusResult = "ok" | "skipped" | "unsupported" | "failed";
@@ -99,7 +100,7 @@ export async function clearSlackStatus(
   },
 ): Promise<void> {
   if (ctx.slack?.codeChannel === true) {
-    await ctx.thread.startTyping();
+    if (options?.clearSession !== false) await ctx.thread.startTyping();
     return;
   }
   const tasks: Promise<unknown>[] = [];
