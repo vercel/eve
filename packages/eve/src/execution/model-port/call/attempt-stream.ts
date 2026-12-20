@@ -10,12 +10,26 @@ import { interruptStreamOnFailure } from "#execution/model-port/stream/interrupt
 import {
   executeInlineCalls,
   NO_INLINE_CALLS,
+  raceAbort,
   type InlineCallResults,
 } from "#execution/tool-port/call-executor.js";
 import {
   createEagerInlineCalls,
   settledEagerCallsToInterrupted,
+  type EagerInlineCalls,
 } from "#execution/tool-port/eager-inline-calls.js";
+import {
+  getInvalidToolCallInputError,
+  isInvalidToolCall,
+} from "#execution/tool-port/tool-call-input-errors.js";
+import {
+  buildToolScheduleContext,
+  hasLengthAdmissionHook,
+  hasToolScheduleHook,
+  resolveAdmittedLengthCalls,
+  resolveSingleToolCallDirective,
+  resolveToolCallSchedule,
+} from "#execution/tool-port/tool-scheduling.js";
 import { toEntryStep, toEntryStream } from "#harness/execute-call.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import { interruptedAttemptNote } from "#harness/interrupted-attempt.js";
@@ -26,6 +40,7 @@ import {
 } from "#harness/session-stream-write-error.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
+import type { HarnessModelSnapshot } from "#shared/harness-definition.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
 import type { streamModelAttempt } from "./attempt-helpers.js";
@@ -60,10 +75,12 @@ export async function executeAttemptStream(
   onStepSettled: () => void,
   onRetryBlocked: (error: unknown) => void,
   onInterruptedNote: (note: HarnessModelMessage) => void,
+  modelSnapshot?: HarnessModelSnapshot,
 ): Promise<HarnessStepResult> {
   const beforeToolStart = async () => {
     await runtime.config.checkpoint?.(store.session());
   };
+  const hasScheduleHook = hasToolScheduleHook(runtime.config.harness);
   try {
     const streamResult = createStream();
     let attemptAbandoned = false;
@@ -82,6 +99,14 @@ export async function executeAttemptStream(
             ctx: runtime.ctx,
             messages,
             modelCallId,
+            ...(hasScheduleHook && {
+              scheduleCall: (call) =>
+                resolveSingleToolCallDirective(
+                  runtime.config.harness,
+                  buildToolScheduleContext(store, modelSnapshot),
+                  call,
+                ),
+            }),
             telemetry,
             tools: catalog,
           })
@@ -130,31 +155,35 @@ export async function executeAttemptStream(
         if (earlyUsage) onEarlyUsage(earlyUsage);
       };
       const { sequence, stepIndex, turnId } = store.position();
-      let calls: InlineCallResults;
-      if (stepResult.finishReason !== "stop" && stepResult.finishReason !== "tool-calls") {
-        if (!eager) {
-          calls = NO_INLINE_CALLS;
-        } else {
-          if (eager.hasStarted()) notifyInlineUsage();
-          const settled = await eager.settleStarted(store.publish);
-          throwIfTurnAborted(runtime.config.abortSignal);
-          calls = !settled.calls.length
-            ? NO_INLINE_CALLS
-            : {
-                approvals: [],
-                continuations: [],
-                parts: settled.calls.flatMap(({ outcome }) => outcome.settled.map((r) => r.part)),
-                promotedTasks: [],
-                signIns: settled.calls.flatMap(({ outcome }) =>
-                  outcome.signIn ? [outcome.signIn] : [],
-                ),
-                toolResults: settled.calls.flatMap(({ outcome }) => outcome.toolResults),
-                workflow: [],
-              };
-        }
-      } else {
-        if (eager?.hasStarted()) notifyInlineUsage();
-        calls = await executeInlineCalls({
+      const excludedCallIds = new Set([
+        ...invalidInputToolCallIds,
+        ...extractToolResultCallIds(responseMessages),
+      ]);
+      const isSchedulable = (call: TypedToolCall<ToolSet>) =>
+        call.providerExecuted !== true &&
+        !isInvalidToolCall(call) &&
+        !excludedCallIds.has(call.toolCallId) &&
+        catalog.get(call.toolName) !== undefined;
+      const toScheduled = (call: TypedToolCall<ToolSet>) => ({
+        input: call.input,
+        toolCallId: call.toolCallId,
+        toolName: call.toolName,
+      });
+      const stepToolCalls = (stepResult.toolCalls ?? []) as TypedToolCall<ToolSet>[];
+      const runInlineBatch = async (
+        batchToolCalls: readonly TypedToolCall<ToolSet>[],
+      ): Promise<InlineCallResults> => {
+        const schedule = hasScheduleHook
+          ? await raceAbort(
+              resolveToolCallSchedule(
+                runtime.config.harness,
+                buildToolScheduleContext(store, modelSnapshot),
+                batchToolCalls.filter(isSchedulable).map(toScheduled),
+              ),
+              generation.signal,
+            )
+          : undefined;
+        return await executeInlineCalls({
           abortSignal: generation.signal,
           approvalMemory,
           beforeExecute: () => {
@@ -166,18 +195,86 @@ export async function executeAttemptStream(
           ctx: runtime.ctx,
           ...(eager && { eager }),
           event: { sequence, stepIndex, turnId },
-          excludedCallIds: new Set([
-            ...invalidInputToolCallIds,
-            ...extractToolResultCallIds(responseMessages),
-          ]),
+          excludedCallIds,
           ...(excludedTools && { excludedTools: [...excludedTools] }),
           messages,
           modelCallId: stepResult.callId,
           publish: store.publish,
+          ...(schedule && { schedule }),
           telemetry,
-          toolCalls: (stepResult.toolCalls ?? []) as TypedToolCall<ToolSet>[],
+          toolCalls: batchToolCalls,
           tools: catalog,
         });
+      };
+      const mergeSettledEager = (
+        base: InlineCallResults,
+        settled: Awaited<ReturnType<EagerInlineCalls["settleStarted"]>>,
+      ): InlineCallResults =>
+        !settled.calls.length
+          ? base
+          : {
+              ...base,
+              parts: [
+                ...base.parts,
+                ...settled.calls.flatMap(({ outcome }) => outcome.settled.map((r) => r.part)),
+              ],
+              signIns: [
+                ...base.signIns,
+                ...settled.calls.flatMap(({ outcome }) => (outcome.signIn ? [outcome.signIn] : [])),
+              ],
+              toolResults: [
+                ...base.toolResults,
+                ...settled.calls.flatMap(({ outcome }) => outcome.toolResults),
+              ],
+            };
+      let calls: InlineCallResults | undefined;
+      if (stepResult.finishReason !== "stop" && stepResult.finishReason !== "tool-calls") {
+        if (
+          stepResult.finishReason === "length" &&
+          hasLengthAdmissionHook(runtime.config.harness)
+        ) {
+          const completeLengthCalls = stepToolCalls.filter(
+            (call) =>
+              isSchedulable(call) && getInvalidToolCallInputError({ toolCall: call }) === undefined,
+          );
+          if (completeLengthCalls.length > 0) {
+            eager?.closeGate();
+            const admittedIds = await raceAbort(
+              resolveAdmittedLengthCalls(
+                runtime.config.harness,
+                buildToolScheduleContext(store, modelSnapshot),
+                completeLengthCalls.map(toScheduled),
+              ),
+              generation.signal,
+            );
+            if (admittedIds.size > 0) {
+              const admittedCalls = completeLengthCalls.filter((call) =>
+                admittedIds.has(call.toolCallId),
+              );
+              eager?.rejectUnadmitted(admittedIds);
+              if (eager?.hasStarted()) notifyInlineUsage();
+              calls = await runInlineBatch(admittedCalls);
+              if (eager) {
+                const remainingSettled = await eager.settleStarted(store.publish);
+                throwIfTurnAborted(runtime.config.abortSignal);
+                calls = mergeSettledEager(calls, remainingSettled);
+              }
+            }
+          }
+        }
+        if (calls === undefined) {
+          if (!eager) {
+            calls = NO_INLINE_CALLS;
+          } else {
+            if (eager.hasStarted()) notifyInlineUsage();
+            const settled = await eager.settleStarted(store.publish);
+            throwIfTurnAborted(runtime.config.abortSignal);
+            calls = mergeSettledEager(NO_INLINE_CALLS, settled);
+          }
+        }
+      } else {
+        if (eager?.hasStarted()) notifyInlineUsage();
+        calls = await runInlineBatch(stepToolCalls);
         if (eager) {
           throwIfSessionStreamDead(
             await eager.abort(new Error("Eager call omitted from step result.")),
@@ -189,6 +286,10 @@ export async function executeAttemptStream(
         ...invalidInputToolCallIds,
         ...calls.parts.map((p) => p.toolCallId),
         ...calls.signIns.map((s) => s.callId),
+        ...calls.approvals.map((a) => a.call.callId),
+        ...calls.continuations.map((c) => c.callId),
+        ...calls.promotedTasks.map((p) => p.callId),
+        ...calls.workflow.map((w) => w.callId),
       ]);
       const notRun = answerSkippedToolCalls(stepResult, catalog, handled);
       onStepSettled();

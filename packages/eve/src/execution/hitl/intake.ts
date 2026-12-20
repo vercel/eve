@@ -1,3 +1,4 @@
+import { effectiveModelId } from "#definitions/harness/stack.js";
 import type { ModelMessage } from "ai";
 
 import type { ApprovalMemory } from "#approval/evaluation.js";
@@ -25,6 +26,10 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
+import {
+  createLockQueue,
+  scheduleBatchIfConfigured,
+} from "#execution/tool-port/tool-scheduling.js";
 import { runApprovedCalls, signInReports } from "#execution/hitl/approved-calls.js";
 import {
   projectAndFinalizeToolOutput,
@@ -339,32 +344,56 @@ async function runApproved(
   );
   const signIns = signInReports({ publish: store.publish, view });
   runtime.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
-  const ran = await Promise.allSettled(
-    groups.map(async ({ approvals, parked, tools }) => ({
-      ...(await runApprovedCalls({
-        abortSignal: runtime.config.abortSignal,
-        allowTaskPromotion:
-          parked.owner === undefined && runtime.hostPorts.host.backgroundTasks !== undefined,
-        approvalMemory: approvalMemory(store.view()),
-        approvals,
-        beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
-        continuations: runtime.config.continuations,
-        ctx: runtime.ctx,
-        event: parked.key,
-        ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
-        messages: store.session().history,
-        publish: store.publish,
-        responderOf: (a) => a.responder,
-        signIns,
-        telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
+  let ran: PromiseSettledResult<
+    {
+      readonly parked: (typeof groups)[number]["parked"];
+      readonly tools: (typeof groups)[number]["tools"];
+    } & Awaited<ReturnType<typeof runApprovedCalls>>
+  >[];
+  try {
+    const allApprovals = groups.flatMap((g) => g.approvals);
+    const modelId = effectiveModelId(runtime.ctx);
+    const sharedSchedule =
+      allApprovals.length > 1
+        ? await scheduleBatchIfConfigured(
+            runtime.config.harness,
+            store,
+            allApprovals.map((a) => a.call),
+            modelId === undefined ? undefined : { id: modelId },
+          )
+        : undefined;
+    const sharedLockQueue =
+      sharedSchedule !== undefined && sharedSchedule.size > 0 ? createLockQueue() : undefined;
+    ran = await Promise.allSettled(
+      groups.map(async ({ approvals, parked, tools }) => ({
+        ...(await runApprovedCalls({
+          abortSignal: runtime.config.abortSignal,
+          allowTaskPromotion:
+            parked.owner === undefined && runtime.hostPorts.host.backgroundTasks !== undefined,
+          approvalMemory: approvalMemory(store.view()),
+          approvals,
+          beforeToolStart: async () => void (await runtime.config.checkpoint?.(store.session())),
+          continuations: runtime.config.continuations,
+          ctx: runtime.ctx,
+          event: parked.key,
+          ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
+          ...(sharedLockQueue !== undefined && { lockQueue: sharedLockQueue }),
+          messages: store.session().history,
+          publish: store.publish,
+          responderOf: (a) => a.responder,
+          ...(sharedSchedule !== undefined && { schedule: sharedSchedule }),
+          signIns,
+          telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
+          tools,
+          view,
+        })),
+        parked,
         tools,
-        view,
       })),
-      parked,
-      tools,
-    })),
-  );
-  runtime.ctx.delete(SignInCompletedKey);
+    );
+  } finally {
+    runtime.ctx.delete(SignInCompletedKey);
+  }
   const fulfilled = ran.flatMap((g) => (g.status === "fulfilled" ? [g.value] : []));
   const allPromoted = fulfilled.flatMap((r) => r.promotedTasks);
   const rejected = ran.find((g) => g.status === "rejected");
