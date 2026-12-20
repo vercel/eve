@@ -13,7 +13,6 @@ import {
   createRuntimeSandboxRegistry,
   type RuntimeSandboxRegistry,
 } from "#runtime/sandbox/registry.js";
-import type { ResolvedSandboxDefinition } from "#runtime/types.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
@@ -46,101 +45,81 @@ export interface InlineSandboxInfo {
   readonly registry: RuntimeSandboxRegistry;
 }
 
-function inlineSandboxRevision(_environment: object, agentName: string): string {
-  return `inline:${agentName}:${crypto.randomUUID()}`;
-}
-
 export function normalizeInlineSandbox(
   sandbox: InlineSandboxDefinition,
   agentName: string,
   nodeId: string,
   isolatedAppRoot: string,
 ): InlineSandboxInfo {
-  let environment: SandboxEnvironmentIdentity | undefined;
-  let selector: SandboxSelector | undefined;
+  let environment: SandboxEnvironmentIdentity;
+  let selector: SandboxSelector;
   if (isSandboxEnvironment(sandbox)) {
     environment = sandbox;
     selector = defineSandbox(() => sandbox.open());
   } else if (typeof sandbox === "function") {
-    environment = getBoundSandboxEnvironment(sandbox);
-    selector = sandbox;
-    if (environment === undefined) {
+    const bound = getBoundSandboxEnvironment(sandbox);
+    if (!bound) {
       throw new Error(
         `Agent "${agentName}" passed a SandboxSelector to defineAgent({ sandbox }) without an environment. Pass the SandboxEnvironment directly (for example JustBashSandbox.environment()) or { environment, select }.`,
       );
     }
+    environment = bound;
+    selector = sandbox;
   } else if (
     typeof sandbox === "object" &&
     sandbox !== null &&
     "environment" in sandbox &&
     isSandboxEnvironment(sandbox.environment)
   ) {
-    environment = sandbox.environment;
-    selector = sandbox.select ?? defineSandbox(() => sandbox.environment.open());
+    const env = sandbox.environment;
+    environment = env;
+    selector = sandbox.select ?? defineSandbox(() => env.open());
   } else {
     throw new Error(
       `Agent "${agentName}" passed an invalid inline sandbox definition. Pass a SandboxEnvironment (for example JustBashSandbox.environment()) or { environment, select }.`,
     );
   }
 
-  const sourceRevision = inlineSandboxRevision(environment, agentName);
-  const resolvedSandbox: ResolvedSandboxDefinition = {
-    environment,
-    exportName: "default",
-    kind: "independent",
-    logicalPath: "sandbox.ts",
-    providerName: environment.provider,
-    revisionHash: sourceRevision,
-    selector,
-    sourceId: `inline:${agentName}:sandbox`,
-    sourceKind: "module",
-  };
+  const sourceRevision = `inline:${agentName}:${crypto.randomUUID()}`;
   const provider = getSandboxEnvironmentRuntime(environment);
   const projectRoot = process.cwd();
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
-  const prepare = (): Promise<SandboxPreparedArtifactsManifest> => {
+  const prepare = () => {
     preparedPromise ??= (async () => {
       await mkdir(isolatedAppRoot, { mode: 0o700, recursive: true });
-      const storagePath = join(isolatedAppRoot, ".eve", "sandbox-cache");
       const artifact = await provider.implementation.prepare({
         files: createSandboxProviderFiles(resolve(projectRoot, "sandbox")),
         isEmpty: provider.prepare === undefined,
         log: () => undefined,
-        async populate(connection) {
-          if (provider.prepare === undefined) return;
-          await provider.prepare(createConnectionSession(connection));
-        },
+        populate: async (c) => void (await provider.prepare?.(createConnectionSession(c))),
         resolveProjectPath: (p) => resolve(projectRoot, p),
         resourcesDirectory: async () => undefined,
-        storagePath,
-        templateKey: (identity) =>
-          createSandboxProviderIdentity({
-            ...identity,
-            sourceRevision,
-          }),
+        storagePath: join(isolatedAppRoot, ".eve", "sandbox-cache"),
+        templateKey: (id) => createSandboxProviderIdentity({ ...id, sourceRevision }),
       });
       return createSandboxPreparedArtifactsManifest([
-        {
-          artifact,
-          nodeId,
-          providerName: provider.providerName,
-        },
+        { artifact, nodeId, providerName: provider.providerName },
       ]);
     })();
-    preparedPromise.catch(() => {
-      preparedPromise = undefined;
-    });
+    preparedPromise.catch(() => void (preparedPromise = undefined));
     return preparedPromise;
   };
   return {
     environment,
     prepare,
     registry: createRuntimeSandboxRegistry({
-      sandbox: resolvedSandbox,
-      workspaceResourceRoot: {
-        logicalPath: "workspace",
-        rootEntries: [],
+      sandbox: {
+        environment,
+        exportName: "default",
+        kind: "independent",
+        logicalPath: "sandbox.ts",
+        providerName: environment.provider,
+        revisionHash: sourceRevision,
+        selector,
+        sourceId: `inline:${agentName}:sandbox`,
+        sourceKind: "module",
       },
+      workspaceResourceRoot: { logicalPath: "workspace", rootEntries: [] },
     }),
   };
 }

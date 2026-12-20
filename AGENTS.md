@@ -126,8 +126,10 @@ integration or scenario runs.
     when touching `internal/nitro/`.
 
 12. **Sealed `@eve/core`.** `pnpm guard:eve-core` bundles
-    `embed/core-entry.ts` with Rolldown to enforce core's closure, bundle
-    budget, and banned type-import ceiling. `HostPorts` are narrow core-owned
+    `embed/core-entry.ts` with Rolldown to enforce core's closure (`compiled=[]`,
+    zero `node:*`), banned type-import ceiling (`0`), tight `bare-core` kernel
+    ratchet (`<= 35 KB` min), and coarse `@eve/core` dependency-leak alarm
+    (`<= 500 KB` min — not a tight byte ratchet; never code-golf for bytes). `HostPorts` are narrow core-owned
     interfaces—never `typeof <non-core impl>`, new ambient globals, or
     `StepRuntime`/`SessionStore` callbacks that let hosts drive core transitions.
 13. **One fact, one home.** `CallReceipt` owns call settlement,
@@ -149,7 +151,8 @@ integration or scenario runs.
     from `@eve/core`, `kernel/`, `harness/`, `definitions/`, or `embed/`.
 
 `pnpm guard:invariants` and `pnpm guard:eve-core` run in CI; fix violations
-rather than editing or raising the baseline (baselines may only shrink).
+rather than raising baselines (`guard:invariants`, `bannedTypeEdges`, and
+`bare-core` ceilings may only shrink; `@eve/core` `500 KB` is a coarse leak alarm).
 
 ## Research plans
 

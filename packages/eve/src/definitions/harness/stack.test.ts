@@ -1050,8 +1050,13 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     ).toBeUndefined();
 
     const searchTool = allowedCatalog.advertised.get(SEARCH_TOOL_NAME)!;
+    const searchOpts = {
+      messages: [],
+      toolCallId: "search",
+      toolDirectory: allowedCatalog.directory,
+    };
     const linearSearch = (await runAllowed(() =>
-      searchTool.execute!({ query: "list" }, {} as never),
+      searchTool.execute!({ query: "list" }, searchOpts),
     )) as {
       readonly results: readonly { readonly tool?: string }[];
     };
@@ -1059,7 +1064,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     expect(linearSearch.results.map((r) => r.tool)).not.toContain("github__list_repos");
 
     await expect(
-      runAllowed(() => searchTool.execute!({ query: "github__" }, {} as never)),
+      runAllowed(() => searchTool.execute!({ query: "github__" }, searchOpts)),
     ).rejects.toThrow(/No entries are named "github__/);
   });
 

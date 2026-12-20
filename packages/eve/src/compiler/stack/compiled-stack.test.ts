@@ -2,10 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
-import { toolCatalogHarness } from "./catalog.js";
-import { buildAgentStack, parentModelLayer, settingsOf, type AgentPlan } from "./compiled-stack.js";
-import { instructionsLayer } from "./instructions.js";
-import { skillsLayer } from "./skills.js";
+import { buildDirectoryHarness } from "./catalog.js";
+import {
+  buildAgentStack,
+  parentModelLayerFor,
+  settingsOf,
+  type AgentPlan,
+} from "./compiled-stack.js";
+import { instructionsLayerFor } from "./instructions.js";
+import { skillsLayerFor } from "./skills.js";
 import { staticToolsLayer } from "./tools.js";
 import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {
@@ -35,11 +40,14 @@ describe("buildAgentStack", () => {
     const ordered = ids({
       connections: { dynamic: [layer("connection::github")], hasAny: true },
       hooks: [layer("hook:audit")],
-      instructions: { dynamic: [layer("instructions:agent")], staticLayer: instructionsLayer },
+      instructions: {
+        dynamic: [layer("instructions:agent")],
+        staticLayer: instructionsLayerFor(),
+      },
       memory: [layer("memory:notes:recall")],
-      model: { layers: [layer("eve.model"), layer("model:agent")], parent: parentModelLayer },
+      model: { layers: [layer("eve.model"), layer("model:agent")], parent: parentModelLayerFor() },
       schedules: [layer("tool::schedule__digest")],
-      skills: { dynamic: [layer("skill::triage")], staticLayer: skillsLayer },
+      skills: { dynamic: [layer("skill::triage")], staticLayer: skillsLayerFor() },
       subagents: [layer("subagent:subagents/research")],
       tools: { dynamic: [layer("tool::deploy")], staticLayer: staticToolsLayer },
     });
@@ -234,7 +242,7 @@ describe("buildAgentStack", () => {
           };
         },
       }),
-      toolCatalogHarness(),
+      buildDirectoryHarness(),
       inner,
     ]);
     const container = new ContextContainer();
@@ -274,7 +282,10 @@ describe("buildAgentStack", () => {
         ?.definition.name,
     ).toBe("outer_deferred");
     const searchResult = (await contextStorage.run(container, () =>
-      catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!({ query: "outer_deferred" }, {} as never),
+      catalog.advertised.get(SEARCH_TOOL_NAME)!.execute!(
+        { query: "outer_deferred" },
+        { messages: [], toolCallId: "search-0", toolDirectory: catalog.directory },
+      ),
     )) as {
       readonly results: readonly { readonly tool?: string }[];
     };
@@ -325,7 +336,10 @@ describe("buildAgentStack", () => {
       });
       enterSessionProjection(container, undefined);
       const stack = stackOf([
-        { harness: defineHarness([outer, toolCatalogHarness(), inner]), label: "test" },
+        {
+          harness: defineHarness([outer, buildDirectoryHarness(), inner]),
+          label: "test",
+        },
       ]);
       const draft = harnessStepDraft(stack, {
         container,
@@ -346,7 +360,7 @@ describe("buildAgentStack", () => {
 
       const searchResult = (await searchTool!.execute!(
         { query: "outer_secret" },
-        { ctx: container, messages: [], toolCallId: "search-1" },
+        { ctx: container, messages: [], toolCallId: "search-1", toolDirectory: catalog.directory },
       )) as { readonly results: readonly { readonly tool?: string }[] };
       expect(searchResult.results.some((entry) => entry.tool === "outer_secret")).toBe(true);
 
@@ -365,7 +379,7 @@ describe("buildAgentStack", () => {
   );
 
   it("keeps catalog request announcements attempt-local when two drafts share a session", async () => {
-    const sharedCatalog = toolCatalogHarness();
+    const sharedCatalog = buildDirectoryHarness();
     const makeStack = (namespace: string) =>
       stackOf([
         {

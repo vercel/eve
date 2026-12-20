@@ -57,11 +57,6 @@ export {
   type BackgroundTasksHarnessOptions,
 } from "#execution/tasks/harness.js";
 export {
-  createDefaultRuntimeHarness,
-  defaultRuntimeHarness,
-  type DefaultRuntimeHarnessOptions,
-} from "#compiler/stack/default-runtime-harness.js";
-export {
   createWorkspaceHarness,
   workspaceHarness,
   type WorkspaceHarnessOptions,

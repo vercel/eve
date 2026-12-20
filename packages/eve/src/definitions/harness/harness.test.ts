@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import { catalogFloorLayer, defaultRuntimeDiscoveryLayers } from "#compiler/stack/catalog.js";
+import { catalogFloorLayer } from "#compiler/stack/catalog.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
+import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { stackOf } from "#definitions/harness/stack.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { memory } from "#embed/core-session.js";
@@ -207,7 +209,11 @@ describe("defineHarness stages end-to-end", () => {
         agent: {
           harness,
           model,
-          preLayers: [...defaultRuntimeDiscoveryLayers(), catalogFloorLayer],
+          preLayers: [
+            ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }])
+              .layers,
+            catalogFloorLayer,
+          ],
           tools: {
             blocked_tool: simpleTool("Should be removed.", () => "no"),
             deferred_tool: simpleTool("Should be deferred.", () => "later"),
@@ -349,7 +355,11 @@ describe("defineHarness stages end-to-end", () => {
             },
           }),
           model,
-          preLayers: [...defaultRuntimeDiscoveryLayers(), catalogFloorLayer],
+          preLayers: [
+            ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }])
+              .layers,
+            catalogFloorLayer,
+          ],
         },
       },
       "try calling secret_action",

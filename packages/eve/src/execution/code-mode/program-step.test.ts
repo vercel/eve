@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { catalogLayer } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayer } from "#compiler/stack/catalog.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
+import { createSkillsHarness, createSkillsSearchSource } from "#execution/skills/harness.js";
 import { durableChildCallId, readDurableState } from "#execution/durable/continuation.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { batchContinuations, storedProjection } from "#harness/session-machine/view.js";
@@ -12,6 +13,7 @@ import { sessionStorageKey, parseSessionRecord } from "#hosts/fenced/session-rec
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { workflow } from "#public/tools/workflow.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { coreTestSession, gate, ofType, toolResultValue } from "#testing/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
@@ -36,15 +38,17 @@ function createProgramSession(input: {
   readonly useCatalog?: boolean;
 }) {
   const toolName = input.toolName ?? "workflow";
+  const codeMode = codeModeHarness({
+    ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
+    name: toolName,
+  });
   return coreTestSession({
     agent: {
       ...(input.approval !== undefined && { approval: input.approval }),
-      harness: codeModeHarness({
-        ...(input.maxSubagents !== undefined && { maxSubagents: input.maxSubagents }),
-        name: toolName,
-      }),
+      harness:
+        input.useCatalog === true ? defineHarness([buildDirectoryHarness(), codeMode]) : codeMode,
       name: "program-step-unit",
-      ...(input.useCatalog === true && { preLayers: [catalogLayer] }),
+      ...(input.useCatalog === true && { postLayers: [catalogFloorLayer] }),
       ...(input.subagents !== undefined && { subagents: input.subagents }),
       ...(input.tools !== undefined && { tools: input.tools }),
     },
@@ -581,5 +585,53 @@ describe("code-mode program step (unit over createCoreSession)", () => {
       (event) => event.data.outcome === "interrupted",
     );
     expect(interrupted).toHaveLength(8);
+  });
+
+  it("finds deferred skills from un-gated program search() via configured SearchableSources", async () => {
+    const skills = [
+      {
+        deferred: true,
+        description: "Fill and validate PDF form fields.",
+        markdown: "# PDF Forms\nUse pdftk.",
+        name: "pdf-forms",
+      },
+    ];
+    const skillsHarness = createSkillsHarness({ skills });
+    const directory = buildDirectoryHarness({
+      sources: [createSkillsSearchSource({ skills })],
+    });
+    const codeMode = codeModeHarness({ name: "workflow" });
+
+    const session = coreTestSession({
+      agent: {
+        harness: defineHarness([directory, skillsHarness, codeMode]),
+        name: "program-open-search-skills",
+        postLayers: [catalogFloorLayer],
+      },
+      steps: [
+        {
+          toolCall: {
+            id: "call-program",
+            input: {
+              js: `return (await search({ query: "pdf" })).results;`,
+            },
+            name: "workflow",
+          },
+        },
+        "Done.",
+      ],
+    });
+
+    const settled = await session.send("Find PDF skills.");
+    expect(settled.settledTurn?.output).toBe("Done.");
+    expect(toolResultValue(session.calls.at(-1))).toEqual({
+      calls: {},
+      result: [
+        {
+          description: "Fill and validate PDF form fields.",
+          skill: "pdf-forms",
+        },
+      ],
+    });
   });
 });

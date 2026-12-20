@@ -1,30 +1,17 @@
+import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
-import { activeAlsContext } from "#context/container.js";
-import type { ContextReader } from "#context/key.js";
 import type { Route, RouteMiss } from "./step-catalog.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
-import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
-import { EMPTY_TOOL_DIRECTORY } from "#shared/harness-definition.js";
 import { isObject } from "#shared/guards.js";
-import { CATALOG_BOUND_TOOL, type Callable as CoreCallable } from "#shared/step-catalog.js";
+import type { Callable as CoreCallable } from "#shared/step-catalog.js";
+import type { DynamicToolEntry } from "#tools/definition.js";
+
+import { callableByName, programEntry, unknownEntryMessage } from "./program-entry.js";
 import { defineRouteTool } from "./route-tool.js";
-import type { DynamicToolEntry, ToolContext } from "#tools/definition.js";
-
-import {
-  searchCatalog,
-  searchDescription,
-  searchDirectoryCatalog,
-  SEARCH_INPUT_SCHEMA,
-  SEARCH_LABEL,
-  type SearchOutput,
-  type SearchReach,
-} from "./search.js";
 import { entrySignature } from "./signatures.js";
-
-const FRAMEWORK_TOOL = Symbol.for("eve.framework-tool");
 
 export const CALL_TOOL_DESCRIPTION = `Call a tool that isn't in your tool list by its exact name from ${SEARCH_TOOL_NAME}, with \`input\` matching its signature.`;
 export const CONNECTIONS_CLAUSE =
@@ -32,8 +19,6 @@ export const CONNECTIONS_CLAUSE =
 export const LISTED_SKILL_DESCRIPTION =
   "Load a skill's instructions when the request clearly matches one of your listed skills or the user asks for it, then follow them.";
 export const SEARCHABLE_SKILL_DESCRIPTION = `Load a skill's instructions when the request clearly matches a listed skill or one ${SEARCH_TOOL_NAME} found, or the user asks for it, then follow them.`;
-
-import { callableByName, programEntry, unknownEntryMessage } from "./program-entry.js";
 
 export { programEntry };
 
@@ -45,34 +30,6 @@ export function programInputIssue(
   return isConnectionTool(entry.name, callable.connections)
     ? message
     : `${message}\nSignature: ${entrySignature(entry)}`;
-}
-
-export async function programSearch(
-  callable: CoreCallable,
-  input: unknown,
-  ctx?: ContextReader,
-  excludedTools?: readonly string[],
-): Promise<SearchOutput> {
-  const skills = [...callable.skills.values()].filter((skill) => skill.deferred);
-  return await searchCatalog(
-    {
-      connections: callable.connections,
-      deferred: [...callable.deferred.values()],
-      describe: callable.describe,
-      reach: {
-        connections: callable.connections.length > 0,
-        skills: skills.length > 0,
-        subscriptions: false,
-        tools: callable.connections.length > 0 || callable.deferred.size > 0,
-      },
-      registry: callable.registry,
-      skills,
-      subscriptions: { channels: [], connections: [] },
-    },
-    (input ?? {}) as { readonly limit?: number; readonly query?: string },
-    ctx,
-    excludedTools,
-  );
 }
 
 export function dynamicCallRoute(callToolName: string = CALL_TOOL_NAME): Route {
@@ -109,27 +66,6 @@ export function dynamicCallRoute(callToolName: string = CALL_TOOL_NAME): Route {
       return { at: "input", input: (input as { readonly input?: unknown }).input ?? {}, name };
     },
   };
-}
-
-export function defineCatalogSearchTool(reach: SearchReach): DynamicToolEntry {
-  const entry: DynamicToolEntry = {
-    description: searchDescription(reach),
-    inputSchema: SEARCH_INPUT_SCHEMA,
-  };
-  return Object.assign(entry, {
-    execute: (rawInput: unknown, toolCtx: ToolContext) => {
-      const ctx = activeAlsContext();
-      return searchDirectoryCatalog({
-        ...(ctx !== undefined && { ctx }),
-        directory: toolCtx.toolDirectory ?? EMPTY_TOOL_DIRECTORY,
-        input: rawInput as { readonly limit?: number; readonly query?: string },
-      });
-    },
-    label: SEARCH_LABEL,
-    [CATALOG_BOUND_TOOL]: true,
-    [FRAMEWORK_TOOL]: true,
-    [TOOL_BRAND]: true,
-  });
 }
 
 export function defineCatalogCallTool(
