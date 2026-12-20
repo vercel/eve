@@ -98,6 +98,7 @@ export class ClientSession implements SessionHandle {
       undefined,
       undefined,
       canStreamInline ? 0 : undefined,
+      input.operationId,
     );
     const acceptedAt = Date.now();
     const { deliveryId, early, sessionId } = await acceptTurnResponse(context, response);
@@ -487,7 +488,10 @@ async function postCreateSession(
   options: CreateSessionOptions,
 ): Promise<Response> {
   const headers = await context.resolveHeaders(options.headers);
-  const body = options.stubs === undefined ? undefined : JSON.stringify({ stubs: options.stubs });
+  const payload: Record<string, unknown> = {};
+  if (options.stubs !== undefined) payload.stubs = options.stubs;
+  if (options.operationId !== undefined) payload.operationId = options.operationId;
+  const body = Object.keys(payload).length === 0 ? undefined : JSON.stringify(payload);
   if (body !== undefined) headers.set("content-type", "application/json");
   const fetchImpl: typeof fetch = context.fetch ?? ((url, init) => globalThis.fetch(url, init));
   const response = await fetchImpl(createClientUrl(context.baseUrl, EVE_SESSION_ROUTE_PATH), {
@@ -518,6 +522,7 @@ async function postTurn(
   inbox?: string,
   onSent?: () => void,
   streamStartIndex?: number,
+  operationId?: string,
 ): Promise<Response> {
   const body = createMessageBody(input, requireMessage);
   if (body === null) {
@@ -528,6 +533,7 @@ async function postTurn(
     );
   }
   if (stubs !== undefined) body.stubs = stubs;
+  if (operationId !== undefined) body.operationId = operationId;
   if (inbox !== undefined) body.inbox = inbox;
 
   const headers = await context.resolveHeaders(input.headers);
@@ -662,7 +668,8 @@ function createMessageBody(
     body.turnPolicy = input.turnPolicy;
   }
   if (input.clientContext !== undefined) body.clientContext = input.clientContext;
-  if ("metadata" in input && input.metadata !== undefined) body.metadata = input.metadata;
+  if (input.idempotencyKey !== undefined) body.idempotencyKey = input.idempotencyKey;
+  if (input.metadata !== undefined) body.metadata = input.metadata;
   const outputSchema = serializeOutputSchema(input.outputSchema);
   if (outputSchema !== undefined) body.outputSchema = outputSchema;
 

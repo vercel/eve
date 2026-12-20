@@ -55,6 +55,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   readonly #autoPrewarm: boolean;
   readonly #followChildStreams: NonNullable<SessionStoreInit["followAgents"]>;
   readonly #followWhile: NonNullable<SessionStoreInit["followWhile"]>;
+  readonly #operationId: string | undefined;
   #externalSession: boolean;
   readonly #subscribers = new Set<() => void>();
   readonly #turnWaiters = new Set<() => void>();
@@ -74,6 +75,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   #session: SessionStoreTransport | undefined;
   #createHandle: (() => Promise<SessionHandle>) | undefined;
   #error: Error | undefined;
+  #errorReported = false;
   #events: readonly SessionStreamEvent[];
   #snapshot: SessionStoreSnapshot<TData>;
   #observedSession: ClientSessionState | undefined;
@@ -90,6 +92,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     this.#autoPrewarm = init.prewarm ?? false;
     this.#followChildStreams = init.followAgents ?? false;
     this.#followWhile = init.followWhile ?? (() => true);
+    this.#operationId = init.operationId;
     this.#externalSession = init.session !== undefined;
     this.#client = this.#externalSession
       ? undefined
@@ -100,6 +103,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
           headers: init.headers,
           baseUrl: init.baseUrl ?? "",
           fetch: init.fetch,
+          redirect: init.redirect,
         }));
     this.#conversationClient = new ConversationClient(() => this.#publish());
     this.#events = (init.initialEvents ?? []).filter((event) =>
@@ -181,7 +185,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       : lifetime.signal;
     const accepted = Promise.withResolvers<string | undefined>();
     this.#pending.add(accepted.promise);
-    this.#error = undefined;
+    this.#clearError();
     let submissionId = this.#messageSubmissions.submit(
       input,
       input.turnPolicy === "steer" ? activeTurn(this.#conversationClient.view)?.turnId : undefined,
@@ -259,7 +263,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     const view = this.#conversationClient.view;
     const delivery = view.deliveries[receipt.deliveryId];
     if (view.session.status === "ended" || delivery?.status === "settled") return;
-    this.#error = undefined;
+    this.#clearError();
     this.#acceptReceipt(receipt.deliveryId);
     if (this.#accepted.has(receipt.deliveryId)) this.#ensureStream();
     this.#publish();
@@ -273,7 +277,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     if (this.#pending.size > 0)
       return Promise.reject(new Error("eve session has pending submissions."));
     const lifetime = this.#controller;
-    this.#error = undefined;
+    this.#clearError();
     const stream = this.#ensureStream({ startIndex: this.#conversationClient.view.position });
     const promise = stream.caughtUp
       .then(() => {
@@ -425,7 +429,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     this.#events = [];
     this.#conversationClient.reset();
     this.#messageSubmissions.reset();
-    this.#error = undefined;
+    this.#clearError();
   }
 
   #stop(): void {
@@ -462,7 +466,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     const promise = (async (): Promise<Delivery | undefined> => {
       const activate = (session: SessionStoreTransport) => {
         this.#session = session;
-        this.#error = undefined;
+        this.#clearError();
         this.#callbacks.onSessionChange?.(this.#sessionState);
         this.#followAgents();
         this.#publish();
@@ -482,7 +486,10 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
         return undefined;
       }
       if (input?.message === undefined) {
-        const { session } = await client!.sessions.create({ signal });
+        const { session } = await client!.sessions.create({
+          ...(this.#operationId !== undefined && { operationId: this.#operationId }),
+          signal,
+        });
         throwIfAborted(lifetime.signal);
         activate(createHttpSessionTransport(session));
         return undefined;
@@ -490,6 +497,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       const { session, delivery } = await client!.sessions.create({
         ...input,
         message: input.message,
+        ...(this.#operationId !== undefined && { operationId: this.#operationId }),
         signal,
       });
       throwIfAborted(lifetime.signal);
@@ -603,7 +611,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       );
       if (lifetime !== this.#controller) return;
     }
-    if (event.type === "turn.started" && !historical) this.#error = undefined;
+    if (event.type === "turn.started" && !historical) this.#clearError();
     if (event.type === "turn.settled" || event.type === "session.ended")
       this.#endings.push({ event, historical });
     if (this.#inLine) return;
@@ -691,13 +699,19 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     return recordedFailure(this.#conversationClient.view, turnId);
   }
 
+  #clearError(): void {
+    this.#error = undefined;
+    this.#errorReported = false;
+  }
+
   #fail(error: unknown): void {
-    const reported = this.#error !== undefined;
+    const reported = this.#errorReported;
     if (!(SessionNotActiveError.is(this.#error) && this.#error.code === "session_not_active")) {
       this.#error = toError(error);
     }
+    this.#errorReported = true;
     for (const check of this.#turnWaiters) check();
-    if (!reported) this.#callbacks.onError?.(this.#error);
+    if (!reported) this.#callbacks.onError?.(this.#error!);
     this.#publish();
   }
 

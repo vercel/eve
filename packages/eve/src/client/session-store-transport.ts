@@ -110,6 +110,7 @@ export function createHandleSessionTransport(handle: SessionHandle): SessionStor
           : serializeOutputSchema(input.outputSchema as ToolSchemaSource);
       if (input.message !== undefined) {
         return await handle.send(input.message, {
+          ...(input.metadata !== undefined && { metadata: input.metadata }),
           outputSchema,
           turnPolicy: input.turnPolicy,
         });

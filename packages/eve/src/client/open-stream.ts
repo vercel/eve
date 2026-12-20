@@ -24,7 +24,9 @@ interface ResolvedStreamReconnectPolicy {
   readonly reconnect: boolean;
   readonly retryableStatuses: ReadonlySet<number>;
   readonly baseDelayMs: number;
+  readonly headersTimeoutMs: number | undefined;
   readonly maxAttempts: number;
+  readonly maxConsecutiveDisconnects: number | undefined;
   readonly maxDelayMs: number;
 }
 
@@ -36,7 +38,9 @@ export const DEFAULT_STREAM_RECONNECT_POLICY: ResolvedStreamReconnectPolicy = {
   reconnect: true,
   retryableStatuses: new Set([404, 409, 425, 500, 502, 503, 504]),
   baseDelayMs: 250,
+  headersTimeoutMs: undefined,
   maxAttempts: 12,
+  maxConsecutiveDisconnects: undefined,
   maxDelayMs: 5_000,
 };
 
@@ -68,7 +72,19 @@ function resolveStreamReconnectPolicy(
       ? new Set(options.retryableStatuses)
       : defaults.retryableStatuses,
     baseDelayMs: options?.baseDelayMs ?? defaults.baseDelayMs,
+    headersTimeoutMs:
+      options?.headersTimeoutMs !== undefined &&
+      Number.isFinite(options.headersTimeoutMs) &&
+      options.headersTimeoutMs > 0
+        ? options.headersTimeoutMs
+        : defaults.headersTimeoutMs,
     maxAttempts: options?.maxAttempts ?? defaults.maxAttempts,
+    maxConsecutiveDisconnects:
+      options?.maxConsecutiveDisconnects !== undefined &&
+      Number.isFinite(options.maxConsecutiveDisconnects) &&
+      options.maxConsecutiveDisconnects >= 1
+        ? Math.floor(options.maxConsecutiveDisconnects)
+        : defaults.maxConsecutiveDisconnects,
     maxDelayMs: options?.maxDelayMs ?? defaults.maxDelayMs,
   };
 }
@@ -187,7 +203,11 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
                 yield { line: record.record, position: startIndex - 1 };
                 break;
               case "position":
-                if (record.record.next > startIndex) startIndex = record.record.next;
+                if (record.record.next > startIndex) {
+                  startIndex = record.record.next;
+                  failures = 0;
+                  reconnectDelayMs = RECONNECT_BACKOFF.baseDelayMs;
+                }
                 input.onPosition?.(startIndex);
                 if (noteProgress()) return;
                 break;
@@ -236,8 +256,15 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
     if (leaseEnded || (!disconnected && requestTailIndex && passedTail())) continue;
 
     failures += 1;
-    if (input.follow === false && failures >= retryPolicy.maxAttempts) {
-      throw new Error("The session stream kept disconnecting before the read reached its tail.");
+    const maxDisconnects =
+      retryPolicy.maxConsecutiveDisconnects ??
+      (input.follow === false ? retryPolicy.maxAttempts : undefined);
+    if (maxDisconnects !== undefined && failures >= maxDisconnects) {
+      throw new Error(
+        input.follow === false
+          ? "The session stream kept disconnecting before the read reached its tail."
+          : "The session stream kept disconnecting without making progress.",
+      );
     }
     await sleep(reconnectDelayMs, input.signal);
     if (input.signal?.aborted) return;
@@ -335,9 +362,24 @@ export async function openStreamBody(
     const headers = await input.resolveHeaders();
     throwIfAborted(input.signal);
     const connectionController = new AbortController();
-    const signal = input.signal
-      ? AbortSignal.any([input.signal, connectionController.signal])
-      : connectionController.signal;
+    const headersTimeoutController =
+      retryPolicy.headersTimeoutMs === undefined ? undefined : new AbortController();
+    const fetchSignals: AbortSignal[] = [connectionController.signal];
+    if (input.signal !== undefined) fetchSignals.push(input.signal);
+    if (headersTimeoutController !== undefined) fetchSignals.push(headersTimeoutController.signal);
+    const signal = fetchSignals.length === 1 ? fetchSignals[0]! : AbortSignal.any(fetchSignals);
+    const headersTimer =
+      headersTimeoutController === undefined
+        ? undefined
+        : setTimeout(
+            () =>
+              headersTimeoutController.abort(
+                new Error(
+                  `Timed out waiting for session stream response headers after ${retryPolicy.headersTimeoutMs}ms.`,
+                ),
+              ),
+            retryPolicy.headersTimeoutMs,
+          );
     const fetchImpl: typeof fetch = input.fetch ?? ((url, init) => globalThis.fetch(url, init));
     let response: Response;
     try {
@@ -359,16 +401,22 @@ export async function openStreamBody(
           cause: error,
         });
       }
+      const timedOut =
+        headersTimeoutController !== undefined &&
+        headersTimeoutController.signal.aborted &&
+        !input.signal?.aborted;
       if (
         input.signal?.aborted ||
-        !isStreamDisconnectError(error) ||
+        (!timedOut && !isStreamDisconnectError(error)) ||
         attempt === retryPolicy.maxAttempts - 1
       ) {
-        throw error;
+        throw timedOut ? (headersTimeoutController.signal.reason ?? error) : error;
       }
       await sleep(retryDelayMs, input.signal);
       retryDelayMs = Math.min(retryDelayMs * 2, retryPolicy.maxDelayMs);
       continue;
+    } finally {
+      clearTimeout(headersTimer);
     }
 
     if (input.signal?.aborted) {

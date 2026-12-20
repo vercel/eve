@@ -332,4 +332,42 @@ describe("Client.sessions", () => {
     expect(lockedCancels).toEqual([]);
     expect(cancelRejections).toEqual([]);
   });
+
+  it("forwards operationId, idempotencyKey, and metadata on create and send", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        bodies.push(init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {});
+        return Response.json(
+          { ok: true, sessionId: "wrun_A", deliveryId: `delivery_${bodies.length}` },
+          { status: 202 },
+        );
+      }
+      return Response.json({ error: "not ready", ok: false }, { status: 404 });
+    });
+    const client = new Client({ baseUrl: "https://eve.test" });
+
+    await client.sessions.create({ operationId: "op-empty" });
+    const { session } = await client.sessions.create({
+      idempotencyKey: "key-1",
+      message: "first",
+      metadata: { origin: "web" },
+      operationId: "op-create",
+    });
+    await session.send("second", {
+      idempotencyKey: "key-2",
+      metadata: { step: 2 },
+    });
+
+    expect(bodies).toEqual([
+      { operationId: "op-empty" },
+      {
+        idempotencyKey: "key-1",
+        message: "first",
+        metadata: { origin: "web" },
+        operationId: "op-create",
+      },
+      { idempotencyKey: "key-2", message: "second", metadata: { step: 2 } },
+    ]);
+  });
 });

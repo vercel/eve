@@ -17,6 +17,7 @@ import {
   type SessionStoreInit,
 } from "#client/session-store.js";
 import { Client } from "#client/client.js";
+import { createHandleSessionTransport } from "#client/session-store-transport.js";
 import { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
 import { EveError } from "#shared/eve-error.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
@@ -2049,5 +2050,128 @@ describe("SessionStore with a follow predicate", () => {
       meta: baseMeta(4),
     } as never);
     expect(conversation.state.messages).not.toBe(afterDelta);
+  });
+
+  it("reports live stream failures via onError even after hydrating a historical failed turn", async () => {
+    const failedTurnEvents = eventsOfLine(
+      {
+        facts: [
+          {
+            type: "turn.started",
+            data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+          },
+          {
+            type: "turn.settled",
+            data: {
+              error: { code: "MODEL_FAILED", message: "Historical failure" },
+              outcome: "failed",
+              turnId: "turn_0",
+            },
+          },
+        ],
+      },
+      0,
+    );
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("stream boom"));
+
+    const current = store({
+      initialEvents: failedTurnEvents,
+      initialSession: { sessionId: "session_1", streamIndex: 1 },
+    });
+    current.setCallbacks({ onError });
+    expect(current.snapshot.error?.message).toBe("Historical failure");
+    expect(onError).not.toHaveBeenCalled();
+
+    const release = current.observe();
+    await expect(current.resume()).rejects.toThrow("stream boom");
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]?.message).toBe("stream boom");
+    release();
+  });
+
+  it("forwards redirect and operationId from SessionStoreInit", async () => {
+    const calls: Array<{ readonly body?: string; readonly redirect?: RequestRedirect }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        calls.push({ body: init?.body as string | undefined, redirect: init?.redirect });
+        return Response.json(
+          { deliveryId: "d_1", ok: true, sessionId: "session_op" },
+          { status: 202 },
+        );
+      }
+      return new Response(JSON.stringify({ $eve: "stream.ended" }) + "\n", {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const prewarmStore = store({ operationId: "op-prewarm", redirect: "manual" });
+    await prewarmStore.prewarm();
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ operationId: "op-prewarm" });
+    expect(calls[0]!.redirect).toBe("manual");
+
+    calls.length = 0;
+    const sendStore = store({ operationId: "op-send", redirect: "follow" });
+    await sendStore.send({ message: "hi" });
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ message: "hi", operationId: "op-send" });
+    expect(calls[0]!.redirect).toBe("follow");
+  });
+
+  it("forwards metadata through createHandleSessionTransport.sendTurn", async () => {
+    const sent: Array<{ readonly message: unknown; readonly options: unknown }> = [];
+    const transport = createHandleSessionTransport({
+      id: "handle-session",
+      cancel: async () => ({
+        deliveryId: "c",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      clear: async () => ({
+        deliveryId: "cl",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      compact: async () => ({
+        deliveryId: "co",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      end: async () => ({
+        deliveryId: "e",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      respond: async () => ({
+        deliveryId: "r",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      send: async (message, options) => {
+        sent.push({ message, options });
+        return {
+          deliveryId: "d_1",
+          result: async () => ({}) as never,
+          sessionId: "handle-session",
+          stream: async function* () {},
+        };
+      },
+      stream: async function* () {},
+    });
+
+    await transport.sendTurn({ message: "hello", metadata: { source: "ui" } });
+    expect(sent).toEqual([
+      {
+        message: "hello",
+        options: { metadata: { source: "ui" }, outputSchema: undefined, turnPolicy: undefined },
+      },
+    ]);
   });
 });
