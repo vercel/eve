@@ -68,6 +68,7 @@ import type { AuthorizationCallbackInput, HarnessStepInput, StepResult } from "#
 import type { Harness } from "#shared/harness-definition.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { createLogger } from "#context/logging.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
 import {
@@ -106,11 +107,24 @@ const rootSessionIdOf = (sessionId: string): string | undefined => {
   const index = sessionId.indexOf(SUBAGENT_SESSION_MARKER);
   return index > 0 ? sessionId.slice(0, index) : undefined;
 };
+const USAGE_KEYS = ["cacheReadTokens", "cacheWriteTokens", "inputTokens", "outputTokens"] as const;
+const hasPositiveUsage = (u: TokenUsage | undefined): u is TokenUsage =>
+  u !== undefined && Object.values(u).some((n) => typeof n === "number" && n > 0);
 export const positiveUsageOf = (record: SessionRecord | undefined): TokenUsage | undefined => {
   const u = record?.state ? storedProjection(record.state).view.usage.total : undefined;
-  return u && Object.values(u).some((n) => typeof n === "number" && n > 0) ? u : undefined;
+  return hasPositiveUsage(u) ? u : undefined;
 };
-const USAGE_KEYS = ["cacheReadTokens", "cacheWriteTokens", "inputTokens", "outputTokens"] as const;
+
+function maxUsage(a: TokenUsage | undefined, b: TokenUsage | undefined): TokenUsage | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  const out = {} as { -readonly [K in keyof TokenUsage]: TokenUsage[K] };
+  for (const key of USAGE_KEYS) out[key] = Math.max(a[key], b[key]);
+  if (a.costUsd !== undefined || b.costUsd !== undefined) {
+    out.costUsd = Math.max(a.costUsd ?? 0, b.costUsd ?? 0);
+  }
+  return out;
+}
 
 function subtractUsage(
   total: TokenUsage | undefined,
@@ -147,10 +161,18 @@ const err = (value: string): ToolResultPart["output"] => ({ type: "error-text", 
 const text = (value: string): ToolResultPart["output"] => ({ type: "text", value });
 const tasksKey = (sessionId: string) => `tasks:${sessionId}`;
 
+export interface ChildUsageAttribution {
+  readonly childSessionId: string;
+  readonly delta: TokenUsage;
+  readonly parentSessionId: string;
+  readonly rootSessionId: string;
+}
+
 export interface CoreSubagentDriverOptions {
   readonly storage: SessionStorage;
   readonly capabilities?: FencedActorConfig["capabilities"];
   readonly createAgent?: (input: CoreAgentInput) => CoreAgent;
+  readonly externalUsage?: FencedActorConfig["externalUsage"];
   readonly handoverReserveMs?: number;
   readonly hostPorts?: HostPorts;
   readonly isOwnerAlive?: FencedActorConfig["isOwnerAlive"];
@@ -158,6 +180,7 @@ export interface CoreSubagentDriverOptions {
   readonly lines?: FencedActorConfig["lines"];
   readonly maxDurationMs?: number;
   readonly now?: () => number;
+  readonly onChildUsage?: (attribution: ChildUsageAttribution) => void;
   readonly onEvent?: FencedActorConfig["onEvent"];
   readonly onHandover?: FencedActorConfig["onHandover"];
   readonly ownerId?: string;
@@ -178,6 +201,7 @@ export interface CorePendingRequest {
 }
 
 export interface CoreActorRuntime extends FencedActorRuntime {
+  readonly externalUsage?: FencedActorConfig["externalUsage"];
   pending(sessionId: string): Promise<readonly CorePendingRequest[]>;
   stopTasks(sessionId: string): Promise<boolean>;
   subagent?(target: string): CoreActorRuntime | undefined;
@@ -219,6 +243,12 @@ export interface SubagentHost {
     childSessionId: string,
     record: SessionRecord,
   ): Promise<readonly HarnessModelMessage[]>;
+  onUsageCharged?(
+    parentSessionId: string,
+    callId: string,
+    childSessionId: string,
+    usage: TokenUsage,
+  ): void;
   child(target: string, definition: CoreAgentInput, route: readonly string[]): CoreActorRuntime;
 }
 
@@ -289,7 +319,88 @@ const isSubagentState = (raw: unknown): raw is SubagentState =>
 const parseSubagentState = (raw: unknown): SubagentState | undefined =>
   isSubagentState(raw) ? raw : undefined;
 
+interface ChildUsageEntry {
+  observed?: TokenUsage;
+  charged?: TokenUsage;
+}
+
+interface ChildUsageLedger {
+  readonly byChild: ReadonlyMap<string, ChildUsageEntry>;
+  markCharged(
+    parentSessionId: string,
+    callId: string,
+    childSessionId: string,
+    usage: TokenUsage,
+  ): void;
+  observeCommit(childSessionId: string, facts: readonly SessionEvent[]): void;
+}
+
+function createChildUsageLedger(
+  onChildUsage?: (attribution: ChildUsageAttribution) => void,
+): ChildUsageLedger {
+  const byChild = new Map<string, ChildUsageEntry>();
+  const transferred = new Set<string>();
+  const entryOf = (id: string) => {
+    let entry = byChild.get(id);
+    if (entry === undefined) byChild.set(id, (entry = {}));
+    return entry;
+  };
+  return {
+    byChild,
+    markCharged(parentId, callId, childId, usage) {
+      if (!hasPositiveUsage(usage)) return;
+      const entry = entryOf(childId);
+      entry.charged = addUsage(entry.charged, usage);
+      entry.observed = maxUsage(entry.observed, entry.charged);
+      if (subtractUsage(entry.observed, entry.charged) === undefined) {
+        byChild.delete(childId);
+      }
+      if (parentId.includes(SUBAGENT_SESSION_MARKER)) {
+        const parentEntry = entryOf(parentId);
+        parentEntry.observed = addUsage(parentEntry.observed, usage);
+        transferred.add(`${parentId}\0${callId}`);
+      }
+    },
+    observeCommit(childId, facts) {
+      const split = childId.lastIndexOf(SUBAGENT_SESSION_MARKER);
+      const rootSessionId = rootSessionIdOf(childId);
+      if (split <= 0 || rootSessionId === undefined) return;
+      let delta: TokenUsage | undefined;
+      for (const fact of facts) {
+        if (fact.type !== "usage.recorded") continue;
+        const { owner, usage } = fact.data;
+        if (
+          owner !== undefined &&
+          "callId" in owner &&
+          transferred.delete(`${childId}\0${owner.callId}`)
+        ) {
+          continue;
+        }
+        if (hasPositiveUsage(usage)) delta = addUsage(delta, usage);
+      }
+      if (delta === undefined) return;
+      const entry = entryOf(childId);
+      entry.observed = addUsage(entry.observed, delta);
+      try {
+        onChildUsage?.({
+          childSessionId: childId,
+          delta,
+          parentSessionId: childId.slice(0, split),
+          rootSessionId,
+        });
+      } catch (error) {
+        log.warn("a child usage observer failed", {
+          childSessionId: childId,
+          error,
+          rootSessionId,
+        });
+      }
+    },
+  };
+}
+
 const childRouteOf = /*#__PURE__*/ new WeakMap<CoreSubagentDriverOptions, readonly string[]>();
+const childLedgerOf = /*#__PURE__*/ new WeakMap<CoreSubagentDriverOptions, ChildUsageLedger>();
 
 async function readTasks(storage: SessionStorage, sessionId: string) {
   const entry = await storage.get(tasksKey(sessionId));
@@ -354,18 +465,54 @@ async function listTaskGroups(storage: SessionStorage, sessionId: string) {
   );
 }
 
-async function unchargedTaskUsage(
+async function unchargedSubagentUsage(
   storage: SessionStorage,
+  ledger: ChildUsageLedger | undefined,
   sessionId: string,
 ): Promise<TokenUsage | undefined> {
-  let total: TokenUsage | undefined;
+  const byChild = new Map<string, ChildUsageEntry>();
+  const merge = (
+    childSessionId: string,
+    observed: TokenUsage | undefined,
+    charged: TokenUsage | undefined,
+  ) => {
+    const prev = byChild.get(childSessionId);
+    byChild.set(childSessionId, {
+      charged: maxUsage(prev?.charged, charged),
+      observed: maxUsage(prev?.observed, observed),
+    });
+  };
+  const prefix = `${sessionId}${SUBAGENT_SESSION_MARKER}`;
+  for (const [childSessionId, entry] of ledger?.byChild ?? []) {
+    if (childSessionId.startsWith(prefix)) merge(childSessionId, entry.observed, entry.charged);
+  }
   for (const { ownerId, tasks } of await listTaskGroups(storage, sessionId)) {
     for (const [id, task] of Object.entries(tasks)) {
-      const childTotal = positiveUsageOf(
-        await readRecordDirect(storage, task.childSessionId ?? childIdOf(ownerId, id)),
-      );
-      total = addUsage(total, subtractUsage(childTotal, task.chargedUsage));
+      const childSessionId = task.childSessionId ?? childIdOf(ownerId, id);
+      const childTotal = positiveUsageOf(await readRecordDirect(storage, childSessionId));
+      merge(childSessionId, childTotal, task.chargedUsage);
     }
+  }
+  const visited = new Set<string>([sessionId]);
+  const queue: string[] = [sessionId];
+  while (queue.length > 0) {
+    const owner = queue.shift()!;
+    const ownerRecord = await readRecordDirect(storage, owner);
+    if (ownerRecord?.state === undefined) continue;
+    const ownerView = storedProjection(ownerRecord.state).view;
+    for (const child of Object.values(ownerView.children)) {
+      if (visited.has(child.sessionId)) continue;
+      if (child.deliveries?.some((d) => ownerView.calls[d.callId]?.status !== "settled") !== true)
+        continue;
+      visited.add(child.sessionId);
+      const childRec = await readRecordDirect(storage, child.sessionId);
+      merge(child.sessionId, positiveUsageOf(childRec), undefined);
+      queue.push(child.sessionId);
+    }
+  }
+  let total: TokenUsage | undefined;
+  for (const entry of byChild.values()) {
+    total = addUsage(total, subtractUsage(entry.observed, entry.charged));
   }
   return total;
 }
@@ -429,7 +576,14 @@ const driverOptionsOf = (
     readonly subagentRuntime?: unknown;
   },
 ): CoreSubagentDriverOptions => {
-  const { channelHost: _ch, continuations: _co, subagentRuntime: _sr, ...rest } = options;
+  const {
+    channelHost: _ch,
+    continuations: _co,
+    externalUsage: _eu,
+    onChildUsage: _cu,
+    subagentRuntime: _sr,
+    ...rest
+  } = options;
   return rest;
 };
 
@@ -634,11 +788,19 @@ export function createCoreActorRuntime(
   }
   const subagentDefs =
     agent.subagents && Object.keys(agent.subagents).length > 0 ? agent.subagents : extractedTargets;
+  const hasSubagents = subagentDefs !== undefined && Object.keys(subagentDefs).length > 0;
+  const inheritedLedger = childLedgerOf.get(options);
+  const ledger =
+    inheritedLedger ??
+    (hasSubagents || options.onChildUsage !== undefined
+      ? createChildUsageLedger(options.onChildUsage)
+      : undefined);
   const harnessOpts =
     subagentDefs !== undefined ? subagentsHarnessOptions.get(subagentDefs) : undefined;
   const mergedSubagentOpts =
     harnessOpts !== undefined ? driverOptionsOf({ ...subagentOpts, ...harnessOpts }) : subagentOpts;
   childRouteOf.set(mergedSubagentOpts, baseRoute);
+  if (ledger !== undefined) childLedgerOf.set(mergedSubagentOpts, ledger);
   const subagents =
     subagentDefs && Object.keys(subagentDefs).length > 0
       ? createCoreSubagentDriver(
@@ -653,13 +815,43 @@ export function createCoreActorRuntime(
     boundStepLifecycle === undefined
       ? optHostPorts
       : mergeCoreHost(optHostPorts ?? {}, { host: { stepLifecycle: boundStepLifecycle } });
+  const callerExternalUsage = options.externalUsage;
+  const effectiveExternalUsage: FencedActorConfig["externalUsage"] =
+    callerExternalUsage === undefined && subagents === undefined
+      ? undefined
+      : async (sid) => {
+          const [caller, children] = await Promise.all([
+            callerExternalUsage?.(sid),
+            subagents !== undefined ? unchargedSubagentUsage(storage, ledger, sid) : undefined,
+          ]);
+          return addUsage(caller, children);
+        };
+  const observedOnEvent: FencedActorConfig["onEvent"] = async (
+    sid,
+    publication,
+    messages,
+    context,
+  ) => {
+    if (!("type" in publication)) {
+      if (options.subagentRuntime === true && ledger !== undefined) {
+        ledger.observeCommit(sid, publication);
+      }
+      if (publication.some((fact) => fact.type === "session.ended")) {
+        await self.stopTasks(sid).catch((error: unknown) => {
+          log.warn("failed to stop subagent tasks after session end", { error, sessionId: sid });
+        });
+      }
+    }
+    return await options.onEvent?.(sid, publication, messages, context);
+  };
   const fenced = createFencedActorRuntime({
     ...options,
     ...core,
     continuations,
-    externalUsage: subagents !== undefined ? (sid) => unchargedTaskUsage(storage, sid) : undefined,
+    externalUsage: effectiveExternalUsage,
     hitl: core.harness.hitl ?? defaultHitlHandlers,
     hostPorts,
+    onEvent: observedOnEvent,
     resolveModel: composeModelResolver(core.resolveModel, resolveModel),
     rootSessionIdOf,
   });
@@ -683,13 +875,16 @@ export function createCoreActorRuntime(
           : [];
       }),
     );
-  const self: CoreActorRuntime = withSubagentTasks(fenced, {
-    now,
-    rootOf: (id) => backgroundRootOf(storage, id),
-    subagent: (target) => subagents?.subagent(target),
-    subagentRuntime: options.subagentRuntime === true,
-    tasksOf,
-  });
+  const self: CoreActorRuntime = {
+    ...withSubagentTasks(fenced, {
+      now,
+      rootOf: (id) => backgroundRootOf(storage, id),
+      subagent: (target) => subagents?.subagent(target),
+      subagentRuntime: options.subagentRuntime === true,
+      tasksOf,
+    }),
+    ...(effectiveExternalUsage !== undefined && { externalUsage: effectiveExternalUsage }),
+  };
   return self;
 }
 
@@ -698,6 +893,9 @@ export function createCoreSubagentDriver(
   options: CoreSubagentDriverOptions,
   parentApproval?: Approval,
 ): CoreSubagentDriver {
+  const ledger =
+    childLedgerOf.get(options) ??
+    (options.onChildUsage !== undefined ? createChildUsageLedger(options.onChildUsage) : undefined);
   const childOptions = {
     ...driverOptionsOf(options),
     subagentRuntime: true as const,
@@ -708,11 +906,17 @@ export function createCoreSubagentDriver(
       child(_target, definition, route) {
         const optsForChild: CoreSubagentDriverOptions = { ...childOptions };
         childRouteOf.set(optsForChild, route);
+        if (ledger !== undefined) childLedgerOf.set(optsForChild, ledger);
         return createCoreActorRuntime(definition, optsForChild);
       },
       history: (_child, _childSessionId, record) =>
         loadHistoryChunks(options.storage, record.historyChunkIds),
       now: options.now,
+      onUsageCharged:
+        ledger === undefined
+          ? undefined
+          : (parentSessionId, callId, childSessionId, usage) =>
+              ledger.markCharged(parentSessionId, callId, childSessionId, usage),
       parentRecord: (sessionId) => readRecordDirect(options.storage, sessionId),
       readTasks: async (sessionId) => (await readTasks(options.storage, sessionId)).tasks,
       writeTask: (sessionId, id, task) => writeTask(options.storage, sessionId, id, task),
@@ -795,6 +999,9 @@ export function createSubagentDriver(
             })
           : cancelledOut;
       await settleContinuationCall(runtime, store, callId, found?.toolName, projectedCancel, usage);
+      if (usage !== undefined) {
+        host.onUsageCharged?.(store.session().sessionId, callId, cid, usage);
+      }
     },
 
     inspect: (runtime, store) => {
@@ -867,6 +1074,7 @@ export function createSubagentDriver(
       const done = async (
         output: ToolResultPart["output"],
         usage?: TokenUsage,
+        settledChildId?: string,
         childView?: SessionView,
       ): Promise<StepResult> => {
         const prefix = `${callId}~`;
@@ -887,6 +1095,9 @@ export function createSubagentDriver(
               })
             : output;
         await settleContinuationCall(runtime, store, callId, toolName, projected, usage);
+        if (usage !== undefined && settledChildId !== undefined) {
+          host.onUsageCharged?.(parentId, callId, settledChildId, usage);
+        }
         return { outcome: { kind: "continue" }, session: store.session() };
       };
 
@@ -999,6 +1210,7 @@ export function createSubagentDriver(
         return await done(
           text(`Cancelled task ${taskId}.`),
           await collectTaskUsage(task, undefined, false),
+          childSessionId,
         );
       }
       if (state.op === undefined && state.background === true) {
@@ -1071,7 +1283,7 @@ export function createSubagentDriver(
       throwIfTurnAborted(abortSignal);
       const failed = state.op === "wait" ? (await host.readTasks(parentId))[taskId] : undefined;
       if (failed?.error !== undefined) {
-        return await done(err(failed.error), await collectTaskUsage(failed));
+        return await done(err(failed.error), await collectTaskUsage(failed), childSessionId);
       }
       const prefix = `${callId}~`;
       const relayed = () =>
@@ -1189,6 +1401,7 @@ export function createSubagentDriver(
           return await done(
             err(`Subagent "${task.target}" stopped without a pending request.`),
             positiveUsageOf(await child.getRecord(childSessionId)),
+            childSessionId,
           );
         }
         const { waiting: _stale, ...unparked } = entry;
@@ -1210,6 +1423,7 @@ export function createSubagentDriver(
           view,
         ),
         usage,
+        childSessionId,
       );
     },
 

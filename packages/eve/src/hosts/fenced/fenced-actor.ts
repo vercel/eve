@@ -148,15 +148,23 @@ export interface ActorAccepted {
   readonly nextLineSeq?: number;
 }
 
+export interface ActorDeliverOptions {
+  readonly abortSignal?: AbortSignal;
+  readonly channelMeta?: ChannelDeliveryMeta;
+  readonly detached?: boolean;
+  readonly onAccepted?: (accepted: ActorAccepted) => void;
+}
+
+export interface ActorInterruptOptions {
+  readonly turnId?: string | null;
+  readonly onMatch?: () => void;
+}
+
 export interface FencedActorRuntime {
   deliver(
     sessionId: string,
     input: HarnessStepInput,
-    options?: {
-      readonly abortSignal?: AbortSignal;
-      readonly channelMeta?: ChannelDeliveryMeta;
-      readonly onAccepted?: (accepted: ActorAccepted) => void;
-    },
+    options?: ActorDeliverOptions,
   ): Promise<ActorDeliverResult>;
   wake(
     sessionId: string,
@@ -164,7 +172,11 @@ export interface FencedActorRuntime {
   ): Promise<ActorDeliverResult | undefined>;
   cancel(
     sessionId: string,
-    options?: { readonly turnId?: string | null; readonly onMatch?: () => void },
+    options?: ActorInterruptOptions,
+  ): Promise<ActorDeliverResult | undefined>;
+  interrupt?(
+    sessionId: string,
+    options?: ActorInterruptOptions,
   ): Promise<ActorDeliverResult | undefined>;
   clear(sessionId: string): Promise<ActorDeliverResult>;
   compact(
@@ -233,6 +245,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     driving: 0,
     waiters: new Map(),
   }));
+  const interruptWaiters = new Map<string, Set<(result: ActorDeliverResult | undefined) => void>>();
+  const resolveInterruptWaiters = (sessionId: string, result: ActorDeliverResult | undefined) => {
+    const waiters = interruptWaiters.get(sessionId);
+    if (waiters === undefined) return;
+    interruptWaiters.delete(sessionId);
+    for (const finish of waiters) finish(result);
+  };
 
   const assertOwnedActor = (sessionId: string, existing: SessionRecord | undefined) => {
     if (
@@ -453,7 +472,10 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
   const controls = createActorControls(
     claimed,
-    forget,
+    (sessionId, local) => {
+      if (local.driving === 0) resolveInterruptWaiters(sessionId, undefined);
+      forget(sessionId, local);
+    },
     now,
     async (id) => (await acquire(id, { create: true }))!,
     (id, turnId) => acquire(id, { cancel: turnId ?? true }),
@@ -754,6 +776,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     const shouldHandover = () =>
       shutdownSignal?.aborted === true ||
       (handoverDeadline !== undefined && now() >= handoverDeadline);
+    let lastResult: ActorDeliverResult | undefined;
 
     try {
       await drain();
@@ -800,18 +823,29 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         settledTurn = turn ?? settledTurn;
         settleActiveWaiters(drive, slice.outcome, released, now(), handover ? true : undefined);
         if (ended) settleEndedWaiters(drive, slice.outcome, now());
+        const settleInterrupts =
+          slice.cancelled === true ||
+          (settledTurn !== undefined &&
+            local.cancelling === undefined &&
+            (interruptWaiters.get(sessionId)?.size ?? 0) > 0);
+        const sliceReport =
+          released || settleInterrupts
+            ? report(drive.record, false, {
+                cancelled: slice.cancelled,
+                exit: slice.outcome,
+                ...(handover && { handover: true as const }),
+                settledTurn,
+              })
+            : undefined;
+        if (settleInterrupts) resolveInterruptWaiters(sessionId, sliceReport);
         if (handover && onHandover !== undefined) {
           await Promise.resolve(onHandover(sessionId, wakeAt)).catch((error: unknown) => {
             log.warn("onHandover callback failed", { error, sessionId });
           });
         }
         if (released) {
-          return report(drive.record, false, {
-            cancelled: slice.cancelled,
-            exit: slice.outcome,
-            ...(handover && { handover: true as const }),
-            settledTurn,
-          });
+          lastResult = sliceReport;
+          return sliceReport!;
         }
       }
     } catch (error) {
@@ -852,7 +886,10 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     } finally {
       await stopHeartbeat();
       if (driving) local.driving -= 1;
-      if (local.driving === 0) local.activeTurnId = undefined;
+      if (local.driving === 0) {
+        local.activeTurnId = undefined;
+        resolveInterruptWaiters(sessionId, lastResult);
+      }
       if (local.driving === 0 && local.controls.length > 0) controls.redrive(sessionId, local);
       else forget(sessionId, local);
     }
@@ -870,27 +907,30 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {
+        const detached = options?.detached === true;
+        if (detached && options?.abortSignal?.aborted === true) {
+          throw options.abortSignal.reason;
+        }
         const { addressed, deliveryId } = addressDeliveryInput(input, options?.channelMeta);
-        const { leave, outcome, waiter } = registerDeliveryWaiter(
-          local,
-          deliveryId,
-          options?.abortSignal,
-        );
+        const pending =
+          !detached || options?.abortSignal !== undefined
+            ? registerDeliveryWaiter(local, deliveryId, options?.abortSignal)
+            : undefined;
         const claim = (await acquire(sessionId, { input: addressed }).catch((error: unknown) => {
-          leave();
+          pending?.leave();
           throw error;
         }))!;
         if (claim.acquired) {
-          waiter.fence = claim.record.fence;
+          if (pending !== undefined) pending.waiter.fence = claim.record.fence;
           driveClaimed(sessionId, claim, local).catch((error: unknown) => {
-            leave();
-            waiter.reject(error);
+            pending?.leave();
+            if (!detached) pending?.waiter.reject(error);
           });
         }
         options?.onAccepted?.({ nextLineSeq: claim.record.nextLineSeq });
         if (!claim.acquired) {
           if (claim.ended === true) {
-            leave();
+            pending?.leave();
             return report(claim.record, false, {
               deliveryId,
               exit: { kind: "ended", output: undefined },
@@ -902,13 +942,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             local.driving === 0 ||
             local.fence !== claim.record.fence
           ) {
-            leave();
+            pending?.leave();
             return {
               ...report(claim.record, claim.duplicate !== true, { deliveryId }),
               duplicate: claim.duplicate,
             };
           }
-          waiter.fence = claim.record.fence;
+          if (pending !== undefined) pending.waiter.fence = claim.record.fence;
           if (
             hasTurnPayload(addressed) &&
             canAdmitDuringActiveTurn(
@@ -920,12 +960,47 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           ) {
             local.steering?.abort();
           }
+          if (detached) return report(claim.record, true, { deliveryId });
+        } else if (detached) {
+          return report(claim.record, false, { deliveryId });
         }
-        return await outcome.catch(attachDeliveryIdOnError(deliveryId));
+        return await pending!.outcome.catch(attachDeliveryIdOnError(deliveryId));
       }),
 
     end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
     getRecord: readRecord,
+
+    async interrupt(sessionId, interruptOptions) {
+      const pending: {
+        cleanup?: () => void;
+        wait?: Promise<ActorDeliverResult | undefined>;
+      } = {};
+      const result = await controls.cancel(sessionId, {
+        ...interruptOptions,
+        onMatch() {
+          interruptOptions?.onMatch?.();
+          const existing = interruptWaiters.get(sessionId);
+          const waiters = existing ?? new Set();
+          if (existing === undefined) interruptWaiters.set(sessionId, waiters);
+          pending.wait = new Promise<ActorDeliverResult | undefined>((resolve) => {
+            const finish = (settled: ActorDeliverResult | undefined) => {
+              waiters.delete(finish);
+              if (waiters.size === 0 && interruptWaiters.get(sessionId) === waiters) {
+                interruptWaiters.delete(sessionId);
+              }
+              resolve(settled);
+            };
+            waiters.add(finish);
+            pending.cleanup = () => finish(undefined);
+          });
+        },
+      });
+      if (result !== undefined) {
+        pending.cleanup?.();
+        return result;
+      }
+      return pending.wait === undefined ? undefined : await pending.wait;
+    },
 
     scanDueAlarms: (at = now()) =>
       scanAlarmIndex(
