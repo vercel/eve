@@ -181,7 +181,7 @@ async function loadExtensionSpecFromManifest(
     channels: Object.keys(parts.channels).length > 0 ? parts.channels : undefined,
     connections: Object.keys(parts.connections).length > 0 ? parts.connections : undefined,
     hooks: Object.keys(parts.hooks).length > 0 ? parts.hooks : undefined,
-    instructions: parts.instructions.length > 0 ? parts.instructions : undefined,
+    instructions: Object.keys(parts.instructions).length > 0 ? parts.instructions : undefined,
     schedules: Object.keys(parts.schedules).length > 0 ? parts.schedules : undefined,
     skills: Object.keys(parts.skills).length > 0 ? parts.skills : undefined,
     subagents: Object.keys(parts.subagents).length > 0 ? parts.subagents : undefined,
@@ -201,17 +201,18 @@ async function loadManifestResources(
 ) {
   const loadDefault = (modulePath: string) =>
     loadModuleDefault(modulePath, loadOpts, prebuiltNamespace);
-  const instructions: InlineInstructionsEntry[] = [];
+  const instructions: Record<string, InlineInstructionsEntry> = {};
   const orderedInstructions = [...sourcesOf(manifest, "instructions")].sort((a, b) =>
     canonicalSourceSlot(a.logicalPath).localeCompare(canonicalSourceSlot(b.logicalPath)),
   );
   for (const ref of orderedInstructions) {
+    const slot = canonicalSourceSlot(ref.logicalPath);
     if (ref.sourceKind === "markdown") {
-      instructions.push(ref.definition);
+      instructions[slot] = ref.definition;
     } else {
       const value = await loadDefault(join(manifest.agentRoot, ref.logicalPath));
       if (value !== undefined && value !== null) {
-        instructions.push(value as InlineInstructionsEntry);
+        instructions[slot] = value as InlineInstructionsEntry;
       }
     }
   }
@@ -445,7 +446,7 @@ async function loadManifestAsAgentConfig(
     }),
     ...(Object.keys(parts.hooks).length > 0 && { hooks: parts.hooks }),
     id: baseConfig?.id ?? subagentId ?? manifest.agentId,
-    ...(parts.instructions.length > 0 && { instructions: parts.instructions }),
+    ...(Object.keys(parts.instructions).length > 0 && { instructions: parts.instructions }),
     ...(Object.keys(parts.memory).length > 0 && { memory: parts.memory as never }),
     model,
     name: baseConfig?.name ?? subagentId ?? manifest.agentId,

@@ -12,10 +12,11 @@ import { isHttpRouteDefinition, isWebSocketRouteDefinition } from "#channel/rout
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import { resolveConnectionValue } from "#compiler/resolve/resources.js";
 import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
+import { renderInstructionsBlock } from "#compiler/stack/compose-prompt.js";
 import { compactionModelLayer, dynamicModelSlotLayer } from "#compiler/stack/compiled-stack.js";
 import { connectionLayer, connectionsLayer } from "#compiler/stack/connections.js";
 import { hookLayer } from "#compiler/stack/hooks.js";
-import { toolLayerFor } from "#compiler/stack/tools.js";
+import { staticToolsLayerFor, toolLayerFor } from "#compiler/stack/tools.js";
 import type {
   MemoryDefinition,
   ResolvedChannelDefinition,
@@ -24,6 +25,7 @@ import type {
   ResolvedHookDefinition,
   ResolvedMemoryDefinition,
 } from "#compiler/types.js";
+import type { StepLifecyclePort } from "#context/core-host.js";
 import { activeAlsContext } from "#context/container.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { isDefinedAgent, type DefinedAgent } from "#definitions/authoring/agent.js";
@@ -38,6 +40,7 @@ import {
   type InstructionsDefinition,
 } from "#definitions/authoring/instructions.js";
 import { authoredEvaluate } from "#definitions/cached-slot.js";
+import { coreToolDefinition } from "#definitions/harness/context.js";
 import {
   stackOf,
   type HarnessLayer,
@@ -45,7 +48,11 @@ import {
   type ToolEntry,
 } from "#definitions/harness/stack.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
-import type { CoreAgentInput } from "#embed/core-agent.js";
+import {
+  bindCoreAgentStepLifecycle,
+  type CoreAgentInput,
+  type CoreSubagentDefinition,
+} from "#embed/core-agent.js";
 import { liveRegistrationFields } from "#execution/core/tool-registration.js";
 import {
   dynamicInstructionsLayer,
@@ -90,12 +97,16 @@ import {
   WEB_SEARCH_TOOL_DESCRIPTION,
 } from "#tools/provided/web-search.js";
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
+import { readToolBehavior } from "#tools/behavior.js";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
 
-import { compiledSubagentTaskToolsHarness } from "./compiled-task-subagents.js";
+import {
+  compiledSubagentTaskToolsHarness,
+  createSelfAgentResumableTool,
+} from "./compiled-task-subagents.js";
 import { markCompiledTaskSubagentAgent } from "./internal.js";
 import {
   lowerAgentConfigNode,
@@ -152,20 +163,26 @@ function isInlineExtensionSpec(entry: InlineExtensionEntry): entry is InlineExte
   );
 }
 
-function instructionListOf(
+function instructionEntriesOf(
   instructions: InlineInstructionsDefinition | undefined,
-): readonly InlineInstructionsEntry[] {
+): readonly (readonly [string | undefined, InlineInstructionsEntry])[] {
   if (instructions === undefined) return [];
-  if (Array.isArray(instructions)) return instructions;
+  if (Array.isArray(instructions)) return instructions.map((entry) => [undefined, entry] as const);
   if (
     typeof instructions === "object" &&
     instructions !== null &&
     !("content" in instructions) &&
     !isDynamicSentinel(instructions)
   ) {
-    return Object.values(instructions);
+    return Object.entries(instructions);
   }
-  return [instructions as InlineInstructionsEntry];
+  return [[undefined, instructions as InlineInstructionsEntry]];
+}
+
+function instructionListOf(
+  instructions: InlineInstructionsDefinition | undefined,
+): readonly InlineInstructionsEntry[] {
+  return instructionEntriesOf(instructions).map(([, entry]) => entry);
 }
 
 function hookListOf(
@@ -400,14 +417,20 @@ function normalizeInlineInstructions(
   const staticSystem: string[] = [];
   const staticUser: StaticInstructionEntry[] = [];
   const dynamic: HarnessLayer[] = [];
-  const entries = instructionListOf(instructions);
+  const entries = instructionEntriesOf(instructions);
 
   for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]!;
+    const [entryName, entry] = entries[i]!;
     if (typeof entry === "string") {
-      staticSystem.push(entry);
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      staticSystem.push(
+        entryName !== undefined
+          ? renderInstructionsBlock({ content: trimmed, name: entryName })
+          : entry,
+      );
     } else if (isDynamicSentinel(entry)) {
-      const slug = `instructions_${i}`;
+      const slug = entryName ?? `instructions_${i}`;
       const rawEvaluate = dynamicEvaluate(entry);
       dynamic.push(
         dynamicInstructionsLayer({
@@ -426,8 +449,13 @@ function normalizeInlineInstructions(
       const def = entry as InstructionsDefinition;
       const content = def.content.trim();
       if (!content) continue;
-      if (def.role === "user") staticUser.push({ content, name: `inline_${i}`, role: "user" });
-      else staticSystem.push(content);
+      if (def.role === "user") {
+        staticUser.push({ content, name: entryName ?? `inline_${i}`, role: "user" });
+      } else {
+        staticSystem.push(
+          entryName !== undefined ? renderInstructionsBlock({ content, name: entryName }) : content,
+        );
+      }
     }
   }
   return { dynamic, staticSystem, staticUser };
@@ -593,7 +621,13 @@ function lowerServerWorkflowTool(
 function createServerLoweringHooks(
   lifecycle: RuntimeStepLifecycle | undefined,
   resolveModelOverride?: CoreAgentInput["resolveModel"],
+  loweringOptions?: {
+    readonly compiledTaskSubagents?: boolean;
+    readonly selfTargets?: Map<string, CoreAgentInput>;
+  },
 ): LowerAgentNodeHooks {
+  const compiledTaskSubagents = loweringOptions?.compiledTaskSubagents === true;
+  const selfTargets = loweringOptions?.selfTargets;
   return {
     prepareNode({
       def: rawDef,
@@ -628,6 +662,8 @@ function createServerLoweringHooks(
       const staticTools: Record<string, ToolDefinition<any, any>> = {};
       const dynamicTools: HarnessLayer[] = [];
       const webSearchEntries: [string, ToolEntry["definition"]][] = [];
+      let hasSelfAgentTool = false;
+      let nodeStepLifecycle: StepLifecyclePort | undefined;
 
       for (const [toolName, entry] of Object.entries(rawTools)) {
         if (entry === undefined) continue;
@@ -660,6 +696,41 @@ function createServerLoweringHooks(
             },
           ]);
         } else {
+          const handling = readToolBehavior(entry)?.handling;
+          if (handling?.kind === "dispatch" && handling.action === "self-agent") {
+            if (compiledTaskSubagents) {
+              const rawRec = entry as {
+                readonly deferred?: boolean;
+                readonly description?: string;
+              };
+              const description =
+                typeof rawRec.description === "string"
+                  ? rawRec.description
+                  : `Delegate a task to "${toolName}".`;
+              hasSelfAgentTool = true;
+              staticTools[toolName] = createSelfAgentResumableTool({
+                ...(rawRec.deferred === true && { deferred: true }),
+                description,
+                name: toolName,
+                resolveTarget: () => {
+                  const target = selfTargets?.get(resolvedNodeId);
+                  if (target === undefined) {
+                    throw new Error(
+                      `Self-agent target for "${resolvedNodeId}" is not initialized.`,
+                    );
+                  }
+                  const subDef: CoreSubagentDefinition = { ...target, description };
+                  return nodeStepLifecycle !== undefined
+                    ? (bindCoreAgentStepLifecycle(
+                        subDef,
+                        nodeStepLifecycle,
+                      ) as CoreSubagentDefinition)
+                    : subDef;
+                },
+              });
+            }
+            continue;
+          }
           const workflowLowered = lowerServerWorkflowTool(toolName, entry);
           if (workflowLowered !== undefined) {
             staticTools[toolName] = workflowLowered;
@@ -844,6 +915,22 @@ function createServerLoweringHooks(
             )
           : undefined;
 
+      nodeStepLifecycle = stepLifecycle;
+      const staticToolsLayer: HarnessLayer | undefined =
+        compiledTaskSubagents && Object.keys(staticTools).length > 0
+          ? {
+              ...staticToolsLayerFor(
+                new Map(
+                  Object.entries(staticTools).map(([toolName, toolDef]) => [
+                    toolName,
+                    coreToolDefinition(toolName, toolDef),
+                  ]),
+                ),
+              ),
+              id: "eve.compiled-tools",
+            }
+          : undefined;
+
       return definedFields({
         agentId,
         capabilityHarnesses: [createSubscriptionsHarness({ access: readSubscriptions })],
@@ -856,6 +943,7 @@ function createServerLoweringHooks(
         dynamicSubagents,
         dynamicTools,
         hasConnections,
+        ...(hasSelfAgentTool && { hasSelfAgentTool: true }),
         hooks: hookLayers,
         memory: [
           ...resolvedMemory.map((e) => memoryLayer(e, { nodeId: resolvedNodeId })),
@@ -878,6 +966,7 @@ function createServerLoweringHooks(
         staticInstructionsUser: staticUser,
         staticSkills: skillsInfo.static,
         staticTools,
+        ...(staticToolsLayer !== undefined && { staticToolsLayer }),
         stepLifecycle,
         subagents: Object.keys(localSubagents).length > 0 ? localSubagents : undefined,
         syncStaticSkillsToSandbox: skillsInfo.syncStaticToSandbox,
@@ -915,12 +1004,19 @@ export const toServerCoreAgentInput = (
     );
   }
   const def = agent as AgentDefinition;
-  const baseHooks = createServerLoweringHooks(lifecycle, options?.resolveModel);
+  const selfTargets = new Map<string, CoreAgentInput>();
+  const baseHooks = createServerLoweringHooks(lifecycle, options?.resolveModel, {
+    compiledTaskSubagents: options?.compiledTaskSubagents === true,
+    selfTargets,
+  });
   const hooks: LowerAgentNodeHooks =
     options?.compiledTaskSubagents === true
       ? {
           ...baseHooks,
-          onLowered: (bound) => markCompiledTaskSubagentAgent(bound),
+          onLowered: (bound) => {
+            if (bound.nodeId !== undefined) selfTargets.set(bound.nodeId, bound);
+            markCompiledTaskSubagentAgent(bound);
+          },
           wrapSubagents: (subagents) =>
             stackOf([
               {

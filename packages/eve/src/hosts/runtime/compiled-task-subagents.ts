@@ -44,6 +44,47 @@ const compiledTaskCancelInputSchema = builtinJsonSchema(
   ),
 );
 
+export function createSelfAgentResumableTool(input: {
+  readonly deferred?: boolean;
+  readonly description: string;
+  readonly name: string;
+  readonly resolveTarget: () => CoreSubagentDefinition;
+}) {
+  return defineResumableTool<
+    { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
+    { readonly name: string }
+  >({
+    ...(input.deferred === true && { visibility: "deferred" as const }),
+    description: input.description,
+    inputSchema: compiledSubagentInputSchema,
+    onCancel: async (state, ctx) => {
+      await ctx.sessions?.cancel(state?.name ?? ctx.callId);
+      return {
+        isError: true,
+        output: "The subagent call was cancelled before it finished.",
+      };
+    },
+    onSteer: "cancel",
+    resume: () => ({ done: "" }),
+    start: async ({ message, prompt, taskId }, ctx) => {
+      const text = message ?? prompt;
+      if (typeof text !== "string" || text.length === 0) {
+        throw new Error(`Subagent "${input.name}" requires a non-empty message.`);
+      }
+      const sessions = ctx.sessions;
+      if (!sessions) throw new Error(`Tool "${input.name}" requires ctx.sessions.`);
+      const taskName = taskId ?? ctx.callId;
+      await sessions.open(taskName, {
+        agent: input.resolveTarget(),
+        onSettle: "deliver",
+        relayApprovals: "human",
+      });
+      await sessions.send(taskName, text);
+      return { done: renderTaskReceipt({ id: taskName, resumable: true, tool: input.name }) };
+    },
+  });
+}
+
 export function compiledSubagentTaskToolsHarness(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
 ): Harness {

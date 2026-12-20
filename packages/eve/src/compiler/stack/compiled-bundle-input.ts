@@ -17,7 +17,10 @@ import { createNodeHarnessTools } from "#execution/node-step.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { KernelConfig } from "#harness/types.js";
 import { withStackResumableContinuation } from "#hosts/fenced/durable-tools.js";
-import { compiledSubagentTaskToolsHarness } from "#hosts/runtime/compiled-task-subagents.js";
+import {
+  compiledSubagentTaskToolsHarness,
+  createSelfAgentResumableTool,
+} from "#hosts/runtime/compiled-task-subagents.js";
 import { markCompiledTaskSubagentAgent } from "#hosts/runtime/internal.js";
 import type { RuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
@@ -52,8 +55,23 @@ async function lowerBundleNode(
   for (const [subName, { definition: def }] of bundle.subagentRegistry.subagentsByName) {
     if (def.tool === false || !subagentToolNames.has(subName)) continue;
     if (def.kind === "remote") continue;
-    if (agentGraph === undefined) continue;
-    const childBundle = createAgentNodeBundle(agentGraph, def.nodeId);
+    const childNode = graph.nodesByNodeId.get(def.nodeId);
+    const childBundle: AgentNodeBundle | undefined =
+      agentGraph !== undefined
+        ? createAgentNodeBundle(agentGraph, def.nodeId)
+        : childNode !== undefined
+          ? {
+              ...bundle,
+              graph: { nodesByNodeId: graph.nodesByNodeId, root: childNode },
+              node: childNode,
+              nodeId: def.nodeId,
+              resolvedAgent: childNode.agent,
+              subagentRegistry: childNode.subagentRegistry,
+              toolRegistry: childNode.toolRegistry,
+              turnAgent: childNode.turnAgent,
+            }
+          : undefined;
+    if (childBundle === undefined) continue;
     subagentEntries.push([
       subName,
       (await lowerBundleNode(
@@ -68,13 +86,35 @@ async function lowerBundleNode(
 
   const node = bundle.node ?? bundle.graph.root;
   const staticTools = new Map<string, HarnessToolDefinition>();
+  let selfBound: CoreAgentInput | undefined;
+  let hasSelfAgentTool = false;
   for (const [name, def] of createNodeHarnessTools({ node })) {
     if (subagentToolNames.has(name)) {
       const subEntry = bundle.subagentRegistry.subagentsByName.get(name)?.definition;
       if (subEntry?.kind !== "remote") continue;
     }
     const h = def.behavior?.handling;
-    if (h?.kind === "dispatch" && h.target.kind === "self-agent-call") continue;
+    if (h?.kind === "dispatch" && h.target.kind === "self-agent-call") {
+      if (options.compiledTaskSubagents === true) {
+        hasSelfAgentTool = true;
+        const selfResumable = createSelfAgentResumableTool({
+          ...(def.deferred === true && { deferred: true }),
+          description: def.description,
+          name,
+          resolveTarget: () =>
+            bindCoreAgentStepLifecycle(
+              { ...selfBound!, description: def.description },
+              stepLifecycle,
+            ) as CoreSubagentDefinition,
+        });
+        const { behavior: _b, workflowId: _w, ...rest } = def;
+        staticTools.set(name, {
+          ...rest,
+          ...liveRegistrationFields(registrationOf(selfResumable)),
+        });
+      }
+      continue;
+    }
     if (def.workflowId !== undefined) {
       const reg = node.toolRegistry.toolsByName.get(name)?.definition;
       const rawDef = reg?.workflowDefinition ?? reg;
@@ -129,7 +169,9 @@ async function lowerBundleNode(
           : undefined,
       },
     },
-    subagentEntries.length > 0 ? { skipTaskTools: true } : undefined,
+    subagentEntries.length > 0 || (options.compiledTaskSubagents === true && hasSelfAgentTool)
+      ? { skipTaskTools: true }
+      : undefined,
   );
 
   const resolvedNodeId = bundle.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
@@ -177,11 +219,11 @@ async function lowerBundleNode(
       ? new Set(node.disabledToolNames)
       : undefined;
   const compiledTaskSubagentLayers: readonly HarnessLayer[] =
-    options.compiledTaskSubagents === true && subagentEntries.length > 0
+    options.compiledTaskSubagents === true && (subagentEntries.length > 0 || hasSelfAgentTool)
       ? stackOf([
           {
             harness: compiledSubagentTaskToolsHarness(Object.fromEntries(subagentEntries)),
-            label: "eve.compiled-subagents",
+            label: "subagent:compiled",
           },
         ]).layers
       : [];
@@ -238,6 +280,7 @@ async function lowerBundleNode(
         } as CoreSubagentDefinition),
     stepLifecycle,
   );
+  selfBound = bound;
   if (options.compiledTaskSubagents === true) markCompiledTaskSubagentAgent(bound);
   return bound;
 }

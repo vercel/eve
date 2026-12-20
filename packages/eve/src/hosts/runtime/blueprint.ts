@@ -247,6 +247,7 @@ export interface PreparedAgentNode {
   readonly dynamicSubagents: readonly HarnessLayer[];
   readonly dynamicTools: readonly HarnessLayer[];
   readonly hasConnections: boolean;
+  readonly hasSelfAgentTool?: boolean;
   readonly hooks: readonly HarnessLayer[];
   readonly memory: readonly HarnessLayer[];
   readonly modelLayers: readonly HarnessLayer[];
@@ -260,6 +261,7 @@ export interface PreparedAgentNode {
   readonly staticInstructionsUser: readonly StaticInstructionEntry[];
   readonly staticSkills: readonly StaticSkillEntry[];
   readonly staticTools: Readonly<Record<string, ToolDefinition<any, any>>>;
+  readonly staticToolsLayer?: HarnessLayer;
   readonly stepLifecycle?: StepLifecyclePort;
   readonly subagents?: Readonly<Record<string, RuntimeAgentDefinition>>;
   readonly syncStaticSkillsToSandbox?: (access: SandboxAccess) => ReadonlySet<string>;
@@ -486,10 +488,13 @@ export function lowerAgentConfigNode(
           })
         : { dynamic: prepared.dynamicSkills },
       subagents: prepared.dynamicSubagents,
-      tools: { dynamic: prepared.dynamicTools },
+      tools: {
+        dynamic: prepared.dynamicTools,
+        ...(prepared.staticToolsLayer !== undefined && { staticLayer: prepared.staticToolsLayer }),
+      },
       workspaceSpec: prepared.workspaceSpec,
     }),
-    hasAnySubagents ? { skipTaskTools: true } : undefined,
+    hasAnySubagents || prepared.hasSelfAgentTool === true ? { skipTaskTools: true } : undefined,
   );
 
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];
@@ -533,7 +538,8 @@ export function lowerAgentConfigNode(
           },
         };
   const wrappedSubagentLayers: readonly HarnessLayer[] =
-    hooks?.wrapSubagents !== undefined && subagentEntries.length > 0
+    hooks?.wrapSubagents !== undefined &&
+    (subagentEntries.length > 0 || prepared.hasSelfAgentTool === true)
       ? hooks.wrapSubagents(Object.fromEntries(subagentEntries))
       : [];
   const allPreLayers = [
@@ -576,7 +582,10 @@ export function lowerAgentConfigNode(
       wrappedSubagentLayers.length === 0 && subagentEntries.length > 0
         ? Object.fromEntries(subagentEntries)
         : undefined,
-    tools: Object.keys(prepared.staticTools).length > 0 ? prepared.staticTools : undefined,
+    tools:
+      prepared.staticToolsLayer === undefined && Object.keys(prepared.staticTools).length > 0
+        ? prepared.staticTools
+        : undefined,
   });
 
   const result =

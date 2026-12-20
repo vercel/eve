@@ -29,9 +29,9 @@ import type { InlineSandboxDefinition } from "./blueprint.js";
 
 export const DEFAULT_SANDBOX_TOOLS: Readonly<Record<string, ToolDefinition<any, any>>> = {
   bash,
-  edit_file: editFile,
   read_file: readFile,
   write_file: writeFile,
+  edit_file: editFile,
 };
 
 const PARENT_SANDBOX_SYMBOL = Symbol.for("eve.sandbox-parent-definition");
