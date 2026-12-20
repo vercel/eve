@@ -9,11 +9,12 @@ import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js
 import type { JsonValue } from "#public/events/index.js";
 import {
   defineWorkflowTool,
+  type ToolDefinition,
   type WorkflowExecuteToolDefinition,
   type WorkflowTaskToolDefinition,
 } from "#public/tools/index.js";
-import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { defineJsonSchema } from "#tools/schema.js";
+import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { frameworkTool } from "./framework-tool.js";
 
 /** Options for {@link workflow}, such as the maximum number of child-agent calls and execution mode. */
@@ -65,26 +66,33 @@ const workflowProgramCapabilitiesContract =
   "Call ctx.ask({ prompt, title?, display?, options?, allowFreeform?, initialOptionId? }) to ask the person on this channel and receive their answer. Call ctx.sleep(seconds) to pause durably without holding compute and resolve to { waitedSeconds }. Call ctx.progress(update) to emit a JSON-serializable progress report. console.log output is captured and returned as { result, logs } when non-empty, or attached to the error on failure.";
 
 const workflowInputSchema = defineJsonSchema<WorkflowToolInput>({
-  type: "object",
+  additionalProperties: false,
   properties: {
     js: {
-      type: "string",
       description: `JavaScript statements executed inside an async function. Supply only the body, without a surrounding function declaration or arrow function. ${workflowProgramAgentContract} ${workflowProgramCapabilitiesContract} Return one JSON-serializable value.`,
+      type: "string",
     },
   },
   required: ["js"],
-  additionalProperties: false,
+  type: "object",
 });
 
 /** Defines a model-facing workflow tool backed by isolated runtime JavaScript. */
 export function workflow(
-  options: WorkflowToolOptions & { readonly mode: "execute" },
+  options: WorkflowToolOptions & { readonly mode: "execute"; readonly tools: true },
+): ToolDefinition<WorkflowToolInput, JsonValue>;
+export function workflow(
+  options: WorkflowToolOptions & { readonly mode: "execute"; readonly tools?: false },
 ): WorkflowExecuteTool;
 export function workflow(
   options?: WorkflowToolOptions & { readonly mode?: "task"; readonly tools?: false },
 ): WorkflowTool;
-export function workflow(options?: WorkflowToolOptions): WorkflowTool | WorkflowExecuteTool;
-export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | WorkflowExecuteTool {
+export function workflow(
+  options?: WorkflowToolOptions,
+): WorkflowTool | WorkflowExecuteTool | ToolDefinition<WorkflowToolInput, JsonValue>;
+export function workflow(
+  options: WorkflowToolOptions = {},
+): WorkflowTool | WorkflowExecuteTool | ToolDefinition<WorkflowToolInput, JsonValue> {
   const { mode, ...normalized } = normalizeWorkflowToolOptions(options);
   if (normalized.tools) {
     const cm = codeModeTool({
@@ -106,13 +114,11 @@ export function workflow(options: WorkflowToolOptions = {}): WorkflowTool | Work
     }
     return wf;
   }
-  const modeGuidance =
-    mode === "execute"
-      ? "Runs in the foreground: the current turn waits until the program finishes and receives its result directly."
-      : "Runs in the background as a task: returns a receipt at once and delivers the result in a later task.result message.";
   const description = [
     "Run an async JavaScript function body that orchestrates agents, questions, timers, and progress updates, and returns one JSON-serializable value.",
-    modeGuidance,
+    mode === "execute"
+      ? "Runs in the foreground: the current turn waits until the program finishes and receives its result directly."
+      : "Runs in the background as a task: returns a receipt at once and delivers the result in a later task.result message.",
     workflowProgramAgentContract,
     workflowProgramCapabilitiesContract,
     'Supply the body directly, for example: return await ctx.agent("researcher", { message: "Describe the task" });',

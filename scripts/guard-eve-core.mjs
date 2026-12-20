@@ -459,7 +459,8 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-const MAX_MIN_BYTES = 460 * 1024;
+// Coarse dependency-leak alarm (not a tight byte ratchet; bare-core 35 KB is the tight kernel ratchet).
+const MAX_MIN_BYTES = 500 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,

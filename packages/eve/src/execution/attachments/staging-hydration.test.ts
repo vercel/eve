@@ -6,6 +6,7 @@ import type { ChannelAdapter, FetchFileResult } from "#channel/adapter.js";
 import { attachmentError } from "#channel/attachment-error.js";
 import type { ContextContainer } from "#context/container.js";
 import { buildBaseToolContext } from "#context/build-base-tool-context.js";
+import { renderDefaultAttachment } from "./harness.js";
 import {
   hydrateSandboxAttachments,
   stageAttachmentsToSandbox,
@@ -49,7 +50,7 @@ const stage = (content: UserContent, options?: SessionRunOptions) =>
   >;
 
 const hydrate = (messages: ModelMessage[], options?: SessionRunOptions) =>
-  runSession(options, (ctx) => hydrateSandboxAttachments(messages, ctx));
+  runSession(options, (ctx) => hydrateSandboxAttachments(messages, ctx, renderDefaultAttachment));
 
 const filePart = <T extends FilePart["data"]>(
   data: T,
@@ -638,7 +639,11 @@ describe("hydrateSandboxAttachments", () => {
     ];
 
     const hydrated = await runSession({ sandbox }, async (ctx) =>
-      hydrateSandboxAttachments(await stageToolResultMedia(messages, ctx), ctx),
+      hydrateSandboxAttachments(
+        await stageToolResultMedia(messages, ctx),
+        ctx,
+        renderDefaultAttachment,
+      ),
     );
     const [result] = hydrated[0]!.content as ToolResultPart[];
     expect(result!.output).toEqual({
@@ -688,12 +693,20 @@ describe("hydrateSandboxAttachments", () => {
   });
 
   it("is idempotent on inline Buffer FileParts", async () => {
-    const messages: ModelMessage[] = [
+    const opts = { sandbox: mockSandbox({ id: "sbx_idempotent" }) };
+    const pngMessages: ModelMessage[] = [
+      { content: [filePart(pngBytes(8, 8), "pic.png", "image/png")], role: "user" },
+    ];
+    const firstPng = await hydrate(pngMessages, opts);
+    expect(firstPng).toEqual(pngMessages);
+    expect(await hydrate(firstPng, opts)).toEqual(firstPng);
+
+    const textMessages: ModelMessage[] = [
       { content: [filePart(Buffer.from("hi", "utf8"), "hi.txt", "text/plain")], role: "user" },
     ];
-    expect(await hydrate(messages, { sandbox: mockSandbox({ id: "sbx_idempotent" }) })).toBe(
-      messages,
-    );
+    const firstText = await hydrate(textMessages, opts);
+    expect(firstText).toEqual(textMessages);
+    expect(await hydrate(firstText, opts)).toEqual(firstText);
   });
 
   it("degrades to a text reference when an inlinable sandbox ref points at a missing file", async () => {
@@ -888,7 +901,7 @@ describe("stageHistoryAttachments", () => {
         { role: "assistant", text: "Got it." },
       ]);
       const staged = await stageHistoryAttachments(lowered, ctx);
-      const hydrated = await hydrateSandboxAttachments(staged, ctx);
+      const hydrated = await hydrateSandboxAttachments(staged, ctx, renderDefaultAttachment);
       return { hydrated, staged };
     });
 

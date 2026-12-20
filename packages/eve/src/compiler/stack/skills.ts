@@ -1,5 +1,5 @@
 import type { AgentSourceOwner } from "#shared/agent-source.js";
-import type { ContextContainer } from "#context/container.js";
+import { activeAlsContext, type ContextContainer } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import {
   DynamicSkillSandboxKey,
@@ -7,8 +7,8 @@ import {
   type DurableDynamicSkillMetadata,
 } from "#context/keys.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
+import type { AuthoredSkillsSnapshot } from "#execution/skills/harness.js";
 import { skillFilePath } from "#execution/skills/instructions.js";
-import { writeAuthoredSkills } from "#execution/skills/runtime-access.js";
 import { announcementDigest } from "#harness/announcements.js";
 import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
 import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
@@ -17,6 +17,7 @@ import type { SandboxState } from "#sandbox/state.js";
 import { SKILL_NAME_PATTERN, SKILL_NAME_RULE } from "#shared/grammar.js";
 import { parseJsonValue } from "#shared/json.js";
 import { isBrandedSkillEntry, type SkillPackageDefinition } from "#shared/skill-definition.js";
+import type { CatalogSkill } from "#shared/step-catalog.js";
 import {
   type MaterializableSkillPackage,
   normalizeSkillPackage,
@@ -74,62 +75,99 @@ export interface SkillsLayerOptions {
   readonly syncStaticToSandbox?: (access: SandboxAccess) => ReadonlySet<string>;
 }
 
+function resolveStaticSkillEntries(
+  ctx: Pick<ContextReader, "get"> | undefined,
+  options?: SkillsLayerOptions,
+): { readonly entries: Map<string, CatalogSkill>; readonly skillRoot: string } {
+  const bundle = options === undefined && ctx !== undefined ? compiledBundleOf(ctx) : undefined;
+  const own: readonly StaticSkillEntry[] =
+    options !== undefined ? (options.skills ?? []) : (bundle?.resolvedAgent.skills ?? []);
+  const nodeId = options !== undefined ? (options.nodeId ?? null) : (bundle?.nodeId ?? null);
+  const skillRoot =
+    options !== undefined
+      ? modelSkillRootForProvider(options.sandboxProvider)
+      : ctx !== undefined
+        ? modelSkillRootOf(ctx)
+        : MODEL_SKILL_ROOT;
+  const syncStatic = options?.syncStaticToSandbox;
+  const sandboxAccess =
+    syncStatic === undefined || ctx === undefined ? undefined : ctx.get(SandboxKey);
+  const syncedNames =
+    syncStatic !== undefined && sandboxAccess !== undefined ? syncStatic(sandboxAccess) : undefined;
+  const entries = new Map<string, CatalogSkill>(
+    own.map((skill) => {
+      const includePath =
+        syncStatic === undefined || (syncedNames !== undefined && syncedNames.has(skill.name));
+      return [
+        skill.name,
+        {
+          deferred: skill.deferred === true,
+          description: skill.description,
+          markdown: skill.content,
+          name: skill.name,
+          ...(includePath && { path: skillFilePath(skill.name, skillRoot) }),
+          ...(skill.owner !== undefined &&
+            skill.sourceId !== undefined && {
+              provenance: {
+                identity: skill.sourceId,
+                revision: announcementDigest("skill", skill.content),
+                scope: staticSkillScope(skill.owner, nodeId),
+              },
+            }),
+        },
+      ];
+    }),
+  );
+  return { entries, skillRoot };
+}
+
+function toCatalogDynamicSkill(
+  skill: DurableDynamicSkillMetadata,
+  source: string,
+  hasSandbox: boolean,
+  skillRoot: string,
+): CatalogSkill {
+  return {
+    deferred: skill.deferred === true,
+    description: skill.description,
+    markdown: stripSkillFrontmatter(skill.markdown),
+    name: skill.name,
+    path:
+      hasSandbox && skill.revision !== undefined ? skillFilePath(skill.name, skillRoot) : undefined,
+    source,
+  };
+}
+
+export function readSkillsForPlan(
+  options?: SkillsLayerOptions & { readonly orderedDynamicIds?: readonly string[] },
+  ctx: Pick<ContextReader, "get"> | undefined = activeAlsContext(),
+): AuthoredSkillsSnapshot {
+  const { entries: staticEntries, skillRoot } = resolveStaticSkillEntries(ctx, options);
+  if (ctx === undefined) return { entries: staticEntries, skillRoot };
+  const hasSandbox = ctx.get(SandboxKey) !== undefined;
+  const entries = new Map<string, CatalogSkill>();
+  for (const { id, skills } of ownedSkills(ctx, options?.orderedDynamicIds)) {
+    for (const skill of skills) {
+      entries.set(skill.name, toCatalogDynamicSkill(skill, id, hasSandbox, skillRoot));
+    }
+  }
+  for (const [name, skill] of staticEntries) {
+    if (!entries.has(name)) entries.set(name, skill);
+  }
+  return { entries, skillRoot };
+}
+
 export function skillsLayerFor(options?: SkillsLayerOptions): HarnessLayer {
   return {
     id: "eve.skills",
     label: "the agent's skills",
     resolveTools: async (run, below) => {
       const lower = await below();
-      const bundle = options === undefined ? compiledBundleOf(run.container) : undefined;
-      const own: readonly StaticSkillEntry[] =
-        options !== undefined ? (options.skills ?? []) : (bundle?.resolvedAgent.skills ?? []);
-      const nodeId = options !== undefined ? (options.nodeId ?? null) : (bundle?.nodeId ?? null);
-      const skillRoot =
-        options !== undefined
-          ? modelSkillRootForProvider(options.sandboxProvider)
-          : modelSkillRootOf(run.container);
-      const syncStatic = options?.syncStaticToSandbox;
-      const sandboxAccess = syncStatic === undefined ? undefined : run.container.get(SandboxKey);
-      const syncedNames =
-        syncStatic !== undefined && sandboxAccess !== undefined
-          ? syncStatic(sandboxAccess)
-          : undefined;
-      const added = new Map(
-        own.map((skill) => {
-          const includePath =
-            syncStatic === undefined || (syncedNames !== undefined && syncedNames.has(skill.name));
-          return [
-            skill.name,
-            {
-              deferred: skill.deferred === true,
-              description: skill.description,
-              markdown: skill.content,
-              name: skill.name,
-              ...(includePath && { path: skillFilePath(skill.name, skillRoot) }),
-              ...(skill.owner !== undefined &&
-                skill.sourceId !== undefined && {
-                  provenance: {
-                    identity: skill.sourceId,
-                    revision: announcementDigest("skill", skill.content),
-                    scope: staticSkillScope(skill.owner, nodeId),
-                  },
-                }),
-            },
-          ];
-        }),
-      );
-      const skills = mergeSkills(lower.skills, added);
-      writeAuthoredSkills(run.container, {
-        entries: skills,
-        ...(run.where.call?.record !== undefined && { record: run.where.call.record }),
-        skillRoot,
-      });
-      return { ...lower, skills };
+      const { entries: added } = resolveStaticSkillEntries(run.container, options);
+      return { ...lower, skills: mergeSkills(lower.skills, added) };
     },
   };
 }
-
-export const skillsLayer: HarnessLayer = skillsLayerFor();
 
 function staticSkillScope(owner: AgentSourceOwner, nodeId: string | null): string {
   switch (owner.kind) {
@@ -190,26 +228,10 @@ export function skillLayer(
         const added = new Map(
           (own ?? []).map((skill) => [
             skill.name,
-            {
-              deferred: skill.deferred === true,
-              description: skill.description,
-              markdown: stripSkillFrontmatter(skill.markdown),
-              name: skill.name,
-              path:
-                hasSandbox && skill.revision !== undefined
-                  ? skillFilePath(skill.name, skillRoot)
-                  : undefined,
-              source: id,
-            },
+            toCatalogDynamicSkill(skill, id, hasSandbox, skillRoot),
           ]),
         );
-        const skills = mergeSkills(lower.skills, added);
-        writeAuthoredSkills(run.container, {
-          entries: skills,
-          ...(run.where.call?.record !== undefined && { record: run.where.call.record }),
-          skillRoot,
-        });
-        return { ...lower, skills };
+        return { ...lower, skills: mergeSkills(lower.skills, added) };
       },
     },
   );

@@ -1,16 +1,23 @@
 import { asSchema, type ToolCallPart } from "ai";
 
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
-import { programAdmission, ProgramSearchScopeKey } from "#execution/code-mode/admission.js";
-import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import {
+  cancelOwnedBatchDescendants,
+  type ContinuationDriver,
+} from "#execution/core/continuation-driver.js";
+import {
+  attemptTelemetryOf,
+  parkOrDispatchBatch,
+  resolveHitlHandlers,
+  withOwnOutputs,
+} from "#execution/core/hitl-handlers.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import {
   registrationOf,
-  registrations,
-  withRegistration,
   type DurableBatchCallRecord,
   type DurableCancelProjection,
   type DurableCancelView,
+  type DurableToolAdmission,
 } from "#execution/core/tool-registration.js";
 import {
   batchFingerprint,
@@ -19,6 +26,7 @@ import {
   durableContinuationRecoveryHooks,
   durableContinuationsOf,
   isDurableChildCall,
+  matchesBatchFingerprint,
   outcomeFromInterrupted,
   outcomeFromPart,
   recoverDurableInterrupted,
@@ -26,16 +34,9 @@ import {
   type CompletedBatchEntry,
   type DurableToolOutcome,
   type DurableToolRequest,
-  type InternalDurableToolRequest,
   type PendingBatchEntry,
   type RecoveredDurableCall,
 } from "#execution/durable/continuation.js";
-import {
-  attemptTelemetryOf,
-  parkOrDispatchBatch,
-  resolveHitlHandlers,
-  withOwnOutputs,
-} from "#execution/core/hitl-handlers.js";
 import { frameworkToolNames } from "#execution/model-port/call/tools.js";
 import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import { BatchResultBudgetError, executeCalls } from "#execution/tool-port/call-executor.js";
@@ -47,13 +48,14 @@ import { interruptCalls, requestCall, startCall } from "#harness/session-machine
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
-import { asksAbout, inspectHooked, withdrawAsks } from "#hosts/fenced/asks.js";
+import { inspectHooked } from "#hosts/fenced/asks.js";
 import {
-  createBuiltinDurableDriver,
+  createDurableTool,
   DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
   DURABLE_CALL_CANCELLED,
   DurableBatchTimeoutError,
   DurableJournalLimitError,
+  withStackDurableContinuation,
   type CoreDurableToolBody,
   type CoreDurableToolContext,
   type DurableBatchPlugin,
@@ -68,7 +70,7 @@ import {
 } from "#hosts/fenced/durable-tools.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
-import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
+import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
@@ -76,7 +78,6 @@ import type { ToolDefinition } from "#tools/definition.js";
 import { toModelSchema } from "#tools/schema.js";
 
 const DEFAULT_DURABLE_MAX_CONCURRENCY = 32;
-const fullDrivers = new WeakSet<ContinuationDriver>();
 
 export class DurableToolOutputError extends Error {
   readonly output: JsonValue;
@@ -111,17 +112,14 @@ export {
   type DurableToolOutcome,
   type DurableToolQuestion,
   type DurableToolRequest,
-  type InternalDurableToolRequest,
 };
 
-const errMsg = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const fail = (
   code: string,
   message: string,
   outcome?: "failed" | "interrupted",
 ): DurableToolOutcome => ({ code, message, ok: false, ...(outcome !== undefined && { outcome }) });
 const NOT_RUN = fail("INTERRUPTED", "This call did not run.", "interrupted");
-
 const diverged = (name: string) =>
   `EXECUTE_REPLAY_DIVERGED: after an interruption the program made a different call than before, so "${name}" was not called. Programs must make the same calls when they run again.`;
 
@@ -132,8 +130,7 @@ async function startParent(
   def: HarnessToolDefinition | undefined,
   input: JsonValue,
 ): Promise<void> {
-  if (def === undefined || store.view().projection.view.calls[callId]?.status !== "requested")
-    return;
+  if (!def || store.view().projection.view.calls[callId]?.status !== "requested") return;
   const c =
     approvedClearance(store.view().projection.view, callId) ??
     (await decideApproval(def, { abortSignal: runtime.config.abortSignal, callId, input }))
@@ -141,30 +138,55 @@ async function startParent(
   if (c !== undefined) await store.publish(startCall(c));
 }
 
+function resolveBatchEntry(
+  catalog: StepCatalog,
+  admission: DurableToolAdmission | undefined,
+  req: DurableToolRequest,
+):
+  | { readonly outcome: DurableToolOutcome }
+  | {
+      readonly entry: HarnessToolDefinition;
+      readonly input: unknown;
+      readonly isAgent: boolean;
+      readonly outputSchema: JsonObject | undefined;
+    } {
+  const custom = admission?.checkEntry?.(catalog, req.name, req.input);
+  if (custom !== undefined) {
+    return "issue" in custom
+      ? { outcome: fail(custom.code ?? "INVALID_TOOL", custom.issue) }
+      : {
+          entry: custom.entry,
+          input: custom.input,
+          isAgent: custom.isAgent === true,
+          outputSchema: custom.outputSchema ?? req.outputSchema,
+        };
+  }
+  if (req.name === SEARCH_TOOL_NAME) {
+    return {
+      outcome: fail(
+        "INVALID_TOOL",
+        `"${req.name}" cannot be called directly; use ctx.toolDirectory.`,
+      ),
+    };
+  }
+  const entry = catalog.callable.get(req.name) ?? catalog.get(req.name);
+  if (!entry) return { outcome: fail("NOT_FOUND", `No tool named "${req.name}".`) };
+  if (entry.endsTurn !== undefined && entry.endsTurn !== false) {
+    return {
+      outcome: fail("UNAVAILABLE", `"${req.name}" ends the turn and cannot be called here.`),
+    };
+  }
+  return { entry, input: req.input, isAgent: false, outputSchema: req.outputSchema };
+}
+
 const durableBatchPlugin: DurableBatchPlugin = {
-  async cancelDescendants(runtime, store, callId) {
-    for (const batch of store.view().turn.batches.filter((b) => b.owner === callId)) {
-      for (const [childId, work] of Object.entries(batch.work)) {
-        const { phase } = work;
-        if (phase.kind === "settled") continue;
-        const d =
-          phase.kind === "running_driver"
-            ? runtime.config.continuations?.find((e) => e.kind === phase.driver.kind)
-            : undefined;
-        if (d !== undefined) await d.cancel(runtime, store, childId);
-        else await withdrawAsks(store, asksAbout(store, childId), DURABLE_CALL_CANCELLED);
-      }
-    }
-  },
+  cancelDescendants: (runtime, store, callId) =>
+    cancelOwnedBatchDescendants(runtime, store, callId, DURABLE_CALL_CANCELLED),
   createCallTools(env) {
     const { callId, definition, extra, runtime, state, store } = env;
-    const reg = definition === undefined ? undefined : registrationOf(definition);
-    const admission =
-      reg?.kind === "durable" && reg.mode === "full" && reg.admission === "program"
-        ? programAdmission
-        : undefined;
-    const signal = runtime.config.abortSignal;
-    const steeringSignal = runtime.config.steeringSignal;
+    const reg = definition && registrationOf(definition);
+    const admission = reg?.kind === "durable" && reg.mode === "full" ? reg.admission : undefined;
+    const { abortSignal: signal, steeringSignal } = runtime.config;
     const cancelOnSteer = env.onSteer === "cancel";
     const steered = () => cancelOnSteer && steeringSignal?.aborted === true;
     const excludedSet = new Set(state.excludedTools ?? []);
@@ -179,102 +201,110 @@ const durableBatchPlugin: DurableBatchPlugin = {
     let cachedCatalog: StepCatalog | undefined;
 
     const loadCatalog = async (): Promise<StepCatalog> => {
-      if (cachedCatalog !== undefined) return cachedCatalog;
-      const base = await stepCatalog(stepSourceOf(runtime, store));
-      cachedCatalog = excludedSet.size > 0 ? base.narrow(excludedSet) : base;
+      if (cachedCatalog) return cachedCatalog;
+      const base = env.catalog ?? (await stepCatalog(stepSourceOf(runtime, store)));
+      cachedCatalog = !env.catalog && excludedSet.size > 0 ? base.narrow(excludedSet) : base;
       runtime.setFrameworkTools(frameworkToolNames(cachedCatalog));
       return cachedCatalog;
     };
-    runtime.ctx.setVirtualContext(ProgramSearchScopeKey, {
-      ctx: runtime.ctx,
-      excludedSet,
-      loadCatalog,
-    });
 
     const validateOutcome = async (
       catalog: StepCatalog,
-      req: InternalDurableToolRequest,
+      req: DurableToolRequest,
       outcome: DurableToolOutcome,
     ): Promise<DurableToolOutcome> => {
-      if (!outcome.ok || req.kind !== "call") return outcome;
+      if (!outcome.ok) return outcome;
       const entry = catalog.callable.get(req.name) ?? catalog.get(req.name);
-      if (admission?.validateOutput !== undefined) {
-        const issue = await admission.validateOutput(catalog, req.name, entry, outcome.value);
-        return issue === undefined ? outcome : fail("INVALID_OUTPUT", issue);
-      }
-      if (entry?.outputSchema === undefined) return outcome;
-      const checked = await asSchema(toModelSchema(entry.outputSchema, "output")).validate?.(
-        outcome.value,
-      );
+      const schema =
+        entry?.outputSchema ??
+        (await admission?.resolveOutputSchema?.(catalog, req.name, entry, outcome.value));
+      if (schema === undefined) return outcome;
+      const checked = await asSchema(toModelSchema(schema, "output")).validate?.(outcome.value);
       return checked === undefined || checked.success
         ? outcome
         : fail(
             "INVALID_OUTPUT",
-            `InvalidToolOutput: "${req.name}" returned a value that doesn't match its output schema: ${errMsg(checked.error)}`,
+            `InvalidToolOutput: "${req.name}" returned a value that doesn't match its output schema: ${toErrorMessage(checked.error)}`,
           );
+    };
+
+    const commitBatch = async (
+      batchId: string,
+      entry: CompletedBatchEntry,
+      clearRecovered = false,
+    ) => {
+      completedBatches[batchId] = entry;
+      if (admittedAgentCalls.size > 0) extra.admittedAgentCalls = [...admittedAgentCalls];
+      delete extra.pendingBatch;
+      if (clearRecovered) delete extra.recovered;
+      extra.completedBatches = { ...completedBatches };
+      await env.persist();
+    };
+
+    const savePending = (
+      batchId: string,
+      calls: PendingBatchEntry["calls"],
+      fingerprint: string,
+      results: ReadonlyMap<number, DurableToolOutcome>,
+      clearRecovered = false,
+    ) => {
+      if (admittedAgentCalls.size > 0) extra.admittedAgentCalls = [...admittedAgentCalls];
+      extra.pendingBatch = {
+        batchId,
+        calls,
+        fingerprint,
+        settled: Object.fromEntries([...results].map(([i, v]) => [String(i), v])),
+      } satisfies PendingBatchEntry;
+      if (clearRecovered) delete extra.recovered;
     };
 
     const callTools = async (
       batchId: string,
-      requests: readonly InternalDurableToolRequest[],
+      requests: readonly DurableToolRequest[],
       batchOptions?: DurableToolCallBatchOptions,
     ): Promise<readonly DurableToolOutcome[]> => {
-      if (env.activeSteps() > 0) {
-        throw new Error("ctx.callTools() cannot be called while a ctx.step() is in flight.");
+      const seen = new Set<string>();
+      for (const req of requests) {
+        if (seen.has(req.id))
+          throw new Error(`Duplicate request id "${req.id}" in durable tool batch "${batchId}".`);
+        seen.add(req.id);
       }
-      if (env.activeBatches() > 0) {
+      if (env.stopped()) return env.stop();
+      const leaveBatch = env.enterBatch();
+      if (leaveBatch === "step")
+        throw new Error("ctx.callTools() cannot be called while a ctx.step() is in flight.");
+      if (leaveBatch === "batch")
         throw new Error(
           "ctx.callTools() cannot be called concurrently; pass multiple requests to a single ctx.callTools() call instead.",
         );
-      }
-      const seenRequestIds = new Set<string>();
-      for (const req of requests) {
-        if (seenRequestIds.has(req.id)) {
-          throw new Error(`Duplicate request id "${req.id}" in durable tool batch "${batchId}".`);
-        }
-        seenRequestIds.add(req.id);
-      }
-      if (env.stopped()) return await env.never();
-      env.enterBatch();
       try {
         const fp = batchFingerprint(requests);
         const existing = Object.hasOwn(completedBatches, batchId)
           ? completedBatches[batchId]
           : undefined;
-        if (existing !== undefined) {
+        if (existing) {
           if (
-            existing.compacted === true ||
-            existing.fingerprint !== fp ||
-            existing.outcomes === undefined
+            existing.compacted ||
+            !matchesBatchFingerprint(existing.fingerprint, requests, fp) ||
+            !existing.outcomes
           ) {
             throw new Error(`Durable tool replay mismatch for batch "${batchId}".`);
           }
-          if (existing.validated === true) {
-            return existing.outcomes;
-          }
+          if (existing.validated) return existing.outcomes;
           const catalog = await loadCatalog();
-          if (env.stopped()) return await env.never();
-          const toValidate =
-            existing.unvalidatedIndices === undefined
-              ? undefined
-              : new Set(existing.unvalidatedIndices);
-          const validatedOutcomes = await Promise.all(
+          if (env.stopped()) return env.stop();
+          const toValidate = existing.unvalidatedIndices && new Set(existing.unvalidatedIndices);
+          const outcomes = await Promise.all(
             requests.map((r, i) =>
-              toValidate === undefined || toValidate.has(i)
+              !toValidate || toValidate.has(i)
                 ? validateOutcome(catalog, r, existing.outcomes![i]!)
                 : Promise.resolve(existing.outcomes![i]!),
             ),
           );
-          if (env.stopped()) return await env.never();
-          const { unvalidatedIndices: _dropped, ...existingRest } = existing;
-          completedBatches[batchId] = {
-            ...existingRest,
-            outcomes: validatedOutcomes,
-            validated: true,
-          };
-          extra.completedBatches = { ...completedBatches };
-          await env.persist();
-          return validatedOutcomes;
+          if (env.stopped()) return env.stop();
+          const { unvalidatedIndices: _dropped, ...rest } = existing;
+          await commitBatch(batchId, { ...rest, outcomes, validated: true });
+          return outcomes;
         }
         if (batchOptions?.timeoutMs !== undefined && batchOptions.timeoutMs <= 0) {
           throw new DurableBatchTimeoutError(0);
@@ -282,164 +312,85 @@ const durableBatchPlugin: DurableBatchPlugin = {
         const pending = isObject(extra.pendingBatch)
           ? (extra.pendingBatch as PendingBatchEntry)
           : undefined;
-        if (pending !== undefined && (pending.batchId !== batchId || pending.fingerprint !== fp)) {
+        if (
+          pending &&
+          (pending.batchId !== batchId ||
+            !matchesBatchFingerprint(pending.fingerprint, requests, fp))
+        ) {
           throw new Error(`Durable tool replay mismatch for batch "${batchId}".`);
         }
         if (requests.length === 0) {
-          completedBatches[batchId] = {
-            calls: [],
-            fingerprint: fp,
-            outcomes: [],
-            validated: true,
-          };
-          delete extra.pendingBatch;
-          extra.completedBatches = { ...completedBatches };
-          await env.persist();
+          await commitBatch(batchId, { calls: [], fingerprint: fp, outcomes: [], validated: true });
           return [];
         }
 
         const catalog = await loadCatalog();
-        if (env.stopped()) return await env.never();
+        if (env.stopped()) return env.stop();
         await startParent(runtime, store, callId, definition, state.input);
-        if (env.stopped()) return await env.never();
+        if (env.stopped()) return env.stop();
         const event = state.event ?? store.position();
         const recovered = isObject(extra.recovered)
           ? (extra.recovered as Readonly<Record<string, RecoveredDurableCall>>)
           : undefined;
         const results = new Map<number, DurableToolOutcome>();
 
-        const prepared = await Promise.all(
-          requests.map(async (req, index) => {
+        type PreparedBatchItem =
+          | { readonly index: number; readonly outcome: DurableToolOutcome }
+          | {
+              readonly childCallId: string;
+              readonly entry: HarnessToolDefinition;
+              readonly index: number;
+              readonly isAgent: boolean;
+              readonly toolInput: JsonObject;
+              readonly toolName: string;
+            };
+
+        const prepared: PreparedBatchItem[] = await Promise.all(
+          requests.map(async (req, index): Promise<PreparedBatchItem> => {
             const childCallId = durableChildCallId(callId, batchId, req.id);
-            const targetName = req.kind === "search" ? SEARCH_TOOL_NAME : req.name;
             const prev =
-              recovered !== undefined && Object.hasOwn(recovered, childCallId)
+              recovered && Object.hasOwn(recovered, childCallId)
                 ? recovered[childCallId]
                 : undefined;
-            if (prev !== undefined && (prev.started || prev.outcome !== undefined)) {
-              const recoveredOutcome =
-                prev.name !== "" && prev.name !== targetName
-                  ? fail("REPLAY_DIVERGED", diverged(targetName), "failed")
+            if (prev && (prev.started || prev.outcome !== undefined)) {
+              const out =
+                prev.name !== "" && prev.name !== req.name
+                  ? fail("REPLAY_DIVERGED", diverged(req.name), "failed")
                   : outcomeFromInterrupted({ ...prev, outcome: prev.outcome as never });
-              return {
-                index,
-                outcome: await validateOutcome(catalog, req, recoveredOutcome),
-              };
+              return { index, outcome: await validateOutcome(catalog, req, out) };
             }
-            let entry: HarnessToolDefinition;
-            let rawInput: unknown;
-            let isAgent = false;
-            let outputSchema: JsonObject | undefined;
-            if (req.kind === "search") {
-              if (excludedSet.has(SEARCH_TOOL_NAME)) {
-                return {
-                  index,
-                  outcome: fail(
-                    "UNAVAILABLE",
-                    `"${SEARCH_TOOL_NAME}" is not available in this call.`,
-                  ),
-                };
-              }
-              const searchEntry = catalog.get(SEARCH_TOOL_NAME);
-              if (!(searchEntry?.approval !== undefined && isRunnableTool(searchEntry))) {
-                try {
-                  const val =
-                    admission?.search !== undefined
-                      ? await admission.search(catalog, req.input, runtime.ctx)
-                      : searchEntry !== undefined && isRunnableTool(searchEntry)
-                        ? await searchEntry.execute(req.input ?? {}, {
-                            abortSignal: signal,
-                            ctx: runtime.ctx,
-                            messages: store.session().history,
-                            toolCallId: childCallId,
-                          })
-                        : undefined;
-                  return {
-                    index,
-                    outcome:
-                      val === undefined
-                        ? fail(
-                            "UNAVAILABLE",
-                            `"${SEARCH_TOOL_NAME}" is not available in this session.`,
-                          )
-                        : ({ ok: true, value: toJsonValue(val) } as DurableToolOutcome),
-                  };
-                } catch (error) {
-                  return { index, outcome: fail("TOOL_ERROR", errMsg(error)) };
-                }
-              }
-              entry = searchEntry;
-              rawInput = req.input ?? {};
-            } else {
-              const resolved = admission?.checkEntry(catalog, req.name, req.input);
-              if (resolved !== undefined) {
-                if ("issue" in resolved) {
-                  return { index, outcome: fail(resolved.code ?? "INVALID_TOOL", resolved.issue) };
-                }
-                entry = resolved.entry;
-                rawInput = resolved.input;
-                isAgent = resolved.isAgent === true;
-                outputSchema = resolved.outputSchema ?? req.outputSchema;
-              } else {
-                if (req.name === SEARCH_TOOL_NAME) {
-                  return {
-                    index,
-                    outcome: fail(
-                      "INVALID_TOOL",
-                      `"${req.name}" cannot be called directly; use ctx.toolDirectory.`,
-                    ),
-                  };
-                }
-                const found = catalog.callable.get(req.name) ?? catalog.get(req.name);
-                if (found === undefined) {
-                  return { index, outcome: fail("NOT_FOUND", `No tool named "${req.name}".`) };
-                }
-                if (found.endsTurn !== undefined && found.endsTurn !== false) {
-                  return {
-                    index,
-                    outcome: fail(
-                      "UNAVAILABLE",
-                      `"${req.name}" ends the turn and cannot be called here.`,
-                    ),
-                  };
-                }
-                entry = found;
-                rawInput = req.input;
-                outputSchema = req.outputSchema;
-              }
-            }
-            const checked = await checkToolCallInput(entry, rawInput, childCallId);
+            const resolved = resolveBatchEntry(catalog, admission, req);
+            if ("outcome" in resolved) return { index, outcome: resolved.outcome };
+            const checked = await checkToolCallInput(resolved.entry, resolved.input, childCallId);
             if (checked.kind !== "valid") {
-              return {
-                index,
-                outcome: fail(
-                  "INVALID_INPUT",
-                  checked.kind === "threw"
-                    ? errMsg(checked.error)
-                    : (admission?.formatInputIssue?.(catalog, entry, checked.message) ??
-                        checked.message),
-                ),
-              };
+              const msg =
+                checked.kind === "threw"
+                  ? toErrorMessage(checked.error)
+                  : (admission?.formatInputIssue?.(catalog, resolved.entry, checked.message) ??
+                    checked.message);
+              return { index, outcome: fail("INVALID_INPUT", msg) };
             }
-            const isCoreSub = registrationOf(entry)?.kind === "delegate";
-            if (isCoreSub && outputSchema !== undefined) {
+            const isCoreSub = registrationOf(resolved.entry)?.kind === "delegate";
+            if (isCoreSub && resolved.outputSchema !== undefined) {
               return {
                 index,
                 outcome: fail(
                   "INVALID_INPUT",
-                  `Tool "${targetName}" does not support outputSchema on core-subagent continuations.`,
+                  `Tool "${req.name}" does not support outputSchema on core-subagent continuations.`,
                 ),
               };
             }
             const toolInput: JsonObject =
-              outputSchema !== undefined ? { ...checked.value, outputSchema } : checked.value;
+              resolved.outputSchema !== undefined
+                ? { ...checked.value, outputSchema: resolved.outputSchema }
+                : checked.value;
             return {
               childCallId,
-              entry,
+              entry: resolved.entry,
               index,
-              isAgent: isAgent || (isCoreSub && toolInput.op === undefined),
+              isAgent: resolved.isAgent || (isCoreSub && toolInput.op === undefined),
               toolInput,
-              toolName: targetName,
+              toolName: req.name,
             };
           }),
         );
@@ -452,12 +403,12 @@ const durableBatchPlugin: DurableBatchPlugin = {
           readonly toolName: string;
         }[] = [];
         const entryByName = new Map<string, HarnessToolDefinition>();
-
         const callsView = () => store.view().projection.view.calls;
         const interruptIds: string[] = [];
+
         for (const item of prepared) {
           if ("outcome" in item) {
-            if (item.outcome !== undefined) results.set(item.index, item.outcome);
+            results.set(item.index, item.outcome);
             continue;
           }
           const toolCall: ToolCallPart = {
@@ -472,7 +423,7 @@ const durableBatchPlugin: DurableBatchPlugin = {
             results.set(item.index, NOT_RUN);
             continue;
           }
-          if (prevCall !== undefined) {
+          if (prevCall) {
             if (prevCall.capability.name !== item.toolName || prevCall.status !== "requested") {
               results.set(item.index, fail("REPLAY_DIVERGED", diverged(item.toolName), "failed"));
               continue;
@@ -505,27 +456,21 @@ const durableBatchPlugin: DurableBatchPlugin = {
           admitted.push({ ...item, toolCall });
         }
 
-        if (env.stopped()) return await env.never();
+        if (env.stopped()) return env.stop();
         const batchCalls = requests.map((r) => ({
           callId: durableChildCallId(callId, batchId, r.id),
           id: r.id,
           input: r.input,
-          name: r.kind === "search" ? SEARCH_TOOL_NAME : r.name,
+          name: r.name,
         }));
         const maxConcurrency =
-          batchOptions?.maxConcurrency !== undefined && batchOptions.maxConcurrency > 0
+          batchOptions?.maxConcurrency && batchOptions.maxConcurrency > 0
             ? Math.min(DEFAULT_DURABLE_MAX_CONCURRENCY, Math.floor(batchOptions.maxConcurrency))
             : DEFAULT_DURABLE_MAX_CONCURRENCY;
         if (admitted.length > 0) {
-          if (admittedAgentCalls.size > 0) extra.admittedAgentCalls = [...admittedAgentCalls];
-          extra.pendingBatch = {
-            batchId,
-            calls: batchCalls,
-            fingerprint: fp,
-            settled: Object.fromEntries([...results.entries()].map(([i, v]) => [String(i), v])),
-          } satisfies PendingBatchEntry;
+          savePending(batchId, batchCalls, fp, results);
           await env.persist();
-          if (env.stopped()) return await env.never();
+          if (env.stopped()) return env.stop();
         }
         const timeoutMs = batchOptions?.timeoutMs;
         let batchAbort: AbortController | undefined;
@@ -577,7 +522,10 @@ const durableBatchPlugin: DurableBatchPlugin = {
                     publish: store.publish,
                     ...(cancelOnSteer && steeringSignal !== undefined && { shouldStop: steered }),
                     telemetry: attemptTelemetryOf(runtime, store, callId),
-                    tools: withOwnOutputs({ get: (n) => entryByName.get(n) ?? catalog.get(n) }),
+                    tools: withOwnOutputs({
+                      directory: catalog.directory,
+                      get: (n) => entryByName.get(n) ?? catalog.get(n),
+                    }),
                   },
                 );
         } catch (error) {
@@ -596,26 +544,33 @@ const durableBatchPlugin: DurableBatchPlugin = {
         throwIfTurnAborted(signal);
         if (timedOut) throw new DurableBatchTimeoutError(timeoutMs!);
 
-        const parkedIds = new Set<string>();
-        if (executed !== undefined) {
+        const parkedIds = new Set<string>(
+          executed
+            ? [
+                ...executed.asks.map((a) => a.call.callId),
+                ...executed.signIns.map((s) => s.callId),
+                ...executed.continuations.map((c) => c.callId),
+                ...executed.workflow.map((w) => w.callId),
+              ]
+            : [],
+        );
+        if (executed) {
           const rawById = new Map(executed.toolResults.map((r) => [r.toolCallId, r.output]));
           const idxById = new Map(admitted.map((a) => [a.childCallId, a.index]));
           await Promise.all(
             [...executed.settled, ...executed.denied].map(async ({ part }) => {
               const idx = idxById.get(part.toolCallId);
               if (idx === undefined) return;
-              const rawOutcome = outcomeFromPart(part.output, rawById.get(part.toolCallId));
-              results.set(idx, await validateOutcome(catalog, requests[idx]!, rawOutcome));
+              results.set(
+                idx,
+                await validateOutcome(
+                  catalog,
+                  requests[idx]!,
+                  outcomeFromPart(part.output, rawById.get(part.toolCallId)),
+                ),
+              );
             }),
           );
-          for (const id of [
-            ...executed.asks.map((a) => a.call.callId),
-            ...executed.signIns.map((s) => s.callId),
-            ...executed.continuations.map((c) => c.callId),
-            ...executed.workflow.map((w) => w.callId),
-          ]) {
-            parkedIds.add(id);
-          }
         }
 
         if (steered()) {
@@ -625,52 +580,36 @@ const durableBatchPlugin: DurableBatchPlugin = {
               !results.has(a.index) &&
               !parkedIds.has(a.childCallId) &&
               calls[a.childCallId]?.status === "requested"
-            ) {
+            )
               interruptIds.push(a.childCallId);
-            }
           }
         }
-        if (interruptIds.length > 0) {
+        if (interruptIds.length > 0)
           await store.publish(interruptCalls(interruptIds, SUPERSEDED_BY_MESSAGE));
+
+        if (parkedIds.size === 0 || !executed) {
+          const outcomes = requests.map((_, i) => results.get(i) ?? NOT_RUN);
+          await commitBatch(
+            batchId,
+            { calls: batchCalls, fingerprint: fp, outcomes, validated: true },
+            true,
+          );
+          return outcomes;
         }
 
-        if (parkedIds.size === 0 || executed === undefined) {
-          const validatedOutcomes = requests.map((_, i) => results.get(i) ?? NOT_RUN);
-          completedBatches[batchId] = {
-            calls: batchCalls,
-            fingerprint: fp,
-            outcomes: validatedOutcomes,
-            validated: true,
-          };
-          if (admittedAgentCalls.size > 0) extra.admittedAgentCalls = [...admittedAgentCalls];
-          delete extra.pendingBatch;
-          delete extra.recovered;
-          extra.completedBatches = { ...completedBatches };
-          await env.persist();
-          return validatedOutcomes;
-        }
-
-        const nextPending: PendingBatchEntry = {
-          batchId,
-          calls: batchCalls,
-          fingerprint: fp,
-          settled: Object.fromEntries([...results.entries()].map(([i, v]) => [String(i), v])),
-        };
-        if (admittedAgentCalls.size > 0) extra.admittedAgentCalls = [...admittedAgentCalls];
-        extra.pendingBatch = nextPending;
-        delete extra.recovered;
+        savePending(batchId, batchCalls, fp, results, true);
         const orderedCalls = admitted
           .filter((a) => parkedIds.has(a.childCallId))
           .map((a) => a.toolCall);
 
-        env.setParkStep(async (): Promise<StepResult> => {
+        return env.park(async (): Promise<StepResult> => {
           await env.persist({ hookTokens: [`batch:${callId}`] });
           const res = await parkOrDispatchBatch(
             runtime,
             store,
             {
               event,
-              ...(state.excludedTools !== undefined && { excludedTools: state.excludedTools }),
+              ...(state.excludedTools && { excludedTools: state.excludedTools }),
               messages: [{ content: orderedCalls, role: "assistant" }],
               program: { callId },
               tools: catalog,
@@ -691,11 +630,8 @@ const durableBatchPlugin: DurableBatchPlugin = {
             ? { ...res, outcome: { kind: "continue", checkpoint: true } }
             : res;
         });
-
-        env.suspend();
-        return await env.never();
       } finally {
-        env.leaveBatch();
+        leaveBatch();
       }
     };
 
@@ -709,28 +645,22 @@ const durableBatchPlugin: DurableBatchPlugin = {
               input,
               kind: "call",
               name,
-              ...(o?.outputSchema !== undefined && { outputSchema: o.outputSchema }),
+              ...(o?.outputSchema && { outputSchema: o.outputSchema }),
             },
           ],
           o?.maxSubagents === undefined ? undefined : { maxSubagents: o.maxSubagents },
         ).then((r) => r[0]!),
-      callTools: callTools as DurableToolContext["callTools"],
+      callTools,
       cursor: {
         read: <T extends JsonValue = JsonValue>() => extra.cursor as T | undefined,
-        save: async (
-          cursor: JsonValue,
-          options?: { readonly compactBatchesBefore?: readonly string[] },
-        ) => {
+        save: async (cursor, options) => {
           if (env.stopped()) return;
-          const hadCursor = Object.hasOwn(extra, "cursor");
-          const prevCursor = extra.cursor;
-          const hadCompleted = Object.hasOwn(extra, "completedBatches");
-          const prevCompleted = extra.completedBatches;
+          const prevExtra = { ...extra };
           const prevEntries: Record<string, CompletedBatchEntry> = {};
           extra.cursor = cursor;
           for (const id of options?.compactBatchesBefore ?? []) {
             const entry = Object.hasOwn(completedBatches, id) ? completedBatches[id] : undefined;
-            if (entry === undefined || entry.compacted === true) continue;
+            if (!entry || entry.compacted) continue;
             prevEntries[id] = entry;
             completedBatches[id] = {
               calls: entry.calls.map(({ callId: cid, id: rid, name }) => ({
@@ -741,19 +671,15 @@ const durableBatchPlugin: DurableBatchPlugin = {
               compacted: true,
             };
           }
-          if (Object.keys(prevEntries).length > 0) {
-            extra.completedBatches = { ...completedBatches };
-          }
+          if (Object.keys(prevEntries).length > 0) extra.completedBatches = { ...completedBatches };
           try {
             await env.persist();
           } catch (error) {
-            if (hadCursor) extra.cursor = prevCursor!;
-            else delete extra.cursor;
-            for (const [id, entry] of Object.entries(prevEntries)) {
-              completedBatches[id] = entry;
+            for (const key of ["cursor", "completedBatches"] as const) {
+              if (Object.hasOwn(prevExtra, key)) extra[key] = prevExtra[key]!;
+              else delete extra[key];
             }
-            if (hadCompleted) extra.completedBatches = prevCompleted!;
-            else delete extra.completedBatches;
+            Object.assign(completedBatches, prevEntries);
             throw error;
           }
         },
@@ -761,29 +687,53 @@ const durableBatchPlugin: DurableBatchPlugin = {
       fail: (output: JsonValue, message?: string): never => {
         throw new DurableToolOutputError(output, message);
       },
+      runOpenTool: async (name: string, input: unknown) => {
+        if (excludedSet.has(name)) {
+          throw new Error(`"${name}" is not available in this call.`);
+        }
+        const catalog = await loadCatalog();
+        const entry = catalog.get(name);
+        if (entry === undefined || !isRunnableTool(entry)) return undefined;
+        if (entry.approval !== undefined) {
+          throw new Error(`"${name}" requires approval and cannot run inline.`);
+        }
+        const value = await entry.execute(input ?? {}, {
+          abortSignal: signal,
+          ctx: runtime.ctx,
+          messages: [],
+          toolCallId: callId,
+          toolDirectory: catalog.directory,
+        });
+        return { value: toJsonValue(value) };
+      },
+      toolPolicy: (name: string) => {
+        if (excludedSet.has(name)) return "excluded";
+        const entry = (cachedCatalog ?? env.catalog)?.get(name);
+        return entry?.approval !== undefined && isRunnableTool(entry) ? "gated" : "open";
+      },
     };
   },
   errorOutput: (error) => (error instanceof DurableToolOutputError ? error.output : undefined),
   async formatCancel({ callId, definition, runtime, state, store }) {
-    const reg = definition === undefined ? undefined : registrationOf(definition);
+    const reg = definition && registrationOf(definition);
     const onCancel = reg?.kind === "durable" && reg.mode === "full" ? reg.onCancel : undefined;
-    if (onCancel === undefined) return undefined;
+    if (!onCancel) return undefined;
     await startParent(runtime, store, callId, definition, state.input);
     const completed = isObject(state.completedBatches)
       ? (state.completedBatches as Readonly<Record<string, CompletedBatchEntry>>)
       : {};
-    const batches = Object.entries(completed).flatMap(([batchId, entry]) =>
-      entry.compacted === true || entry.outcomes === undefined
+    const batches = Object.entries(completed).flatMap(([batchId, e]) =>
+      e.compacted || !e.outcomes
         ? []
         : [
             {
               batchId,
-              calls: entry.calls.map((c, i) => ({
+              calls: e.calls.map((c, i) => ({
                 callId: c.callId,
                 id: c.id,
                 input: c.input ?? null,
                 name: c.name,
-                outcome: entry.outcomes![i]!,
+                outcome: e.outcomes![i]!,
               })),
             },
           ],
@@ -791,20 +741,17 @@ const durableBatchPlugin: DurableBatchPlugin = {
     const pending = isObject(state.pendingBatch)
       ? (state.pendingBatch as PendingBatchEntry)
       : undefined;
-    if (pending !== undefined && !Object.hasOwn(completed, pending.batchId)) {
+    if (pending && !Object.hasOwn(completed, pending.batchId)) {
       const table = store.view().projection.view.calls;
       batches.push({
         batchId: pending.batchId,
         calls: pending.calls.map((c, i) => {
-          const settled = pending.settled[String(i)];
-          if (settled !== undefined) {
-            return { callId: c.callId, id: c.id, input: c.input, name: c.name, outcome: settled };
-          }
           const row = table[c.callId];
           const outcome: DurableToolOutcome =
-            row?.status === "settled"
+            pending.settled[String(i)] ??
+            (row?.status === "settled"
               ? outcomeFromInterrupted({
-                  ...(row.error !== undefined && { error: row.error.message }),
+                  ...(row.error && { error: row.error.message }),
                   name: row.capability.name,
                   outcome: row.outcome,
                   ...(row.output !== undefined && { output: row.output }),
@@ -815,8 +762,8 @@ const durableBatchPlugin: DurableBatchPlugin = {
                   message: DURABLE_CALL_CANCELLED,
                   ok: false,
                   outcome: "abandoned",
-                };
-          return { callId: c.callId, id: c.id, input: c.input, name: c.name, outcome };
+                });
+          return { ...c, outcome };
         }),
       });
     }
@@ -827,9 +774,7 @@ const durableBatchPlugin: DurableBatchPlugin = {
     });
   },
   inspect(_runtime, store) {
-    const owned = new Set(
-      store.view().turn.batches.flatMap((b) => (b.owner === undefined ? [] : [b.owner])),
-    );
+    const owned = new Set(store.view().turn.batches.flatMap((b) => (b.owner ? [b.owner] : [])));
     return inspectHooked(store, BUILTIN_DURABLE_CONTINUATION_KIND).map((s) =>
       owned.has(s.callId) ? { ...s, waiting: { hookTokens: [`batch:${s.callId}`] as const } } : s,
     );
@@ -838,65 +783,29 @@ const durableBatchPlugin: DurableBatchPlugin = {
   resumeBatch: resumeDurableBatch,
 };
 
-export function createDurableBatchDriver(
-  bodies: Readonly<Record<string, DurableToolBody<any>>>,
-  options?: {
-    readonly definitions?: Readonly<Record<string, HarnessToolDefinition>>;
-    readonly maxJournalBytes?: number;
-    readonly now?: () => number;
-  },
-): ContinuationDriver {
-  const driver = createBuiltinDurableDriver(bodies, {
-    batching: durableBatchPlugin,
-    ...options,
-  });
-  fullDrivers.add(driver);
-  return driver;
-}
-
 export function withStackDurableBatchContinuation(
   continuations: readonly ContinuationDriver[] | undefined,
   harness: HarnessStack,
   now?: () => number,
 ): readonly ContinuationDriver[] | undefined {
-  if (continuations?.some((driver) => fullDrivers.has(driver)) === true) {
-    return continuations;
-  }
-  const bodies: Record<string, DurableToolBody<any>> = {};
-  const definitions: Record<string, HarnessToolDefinition> = {};
-  for (const { definition, name, registration } of registrations(harness)) {
-    if (registration.kind !== "durable" || registration.mode === "external") continue;
-    if (!Object.hasOwn(bodies, name)) {
-      bodies[name] = registration.run as DurableToolBody<any>;
-      definitions[name] = definition;
-    } else if (bodies[name] !== registration.run) {
-      throw new Error(`Duplicate durable tool "${name}" provided in harness stack.`);
-    }
-  }
-  const others = (continuations ?? []).filter(
-    (driver) => driver.kind !== BUILTIN_DURABLE_CONTINUATION_KIND,
-  );
-  const driver = createDurableBatchDriver(bodies, { definitions, now });
-  return [...others, driver];
+  return withStackDurableContinuation(continuations, harness, now, durableBatchPlugin);
 }
 
 export function defineDurableTool<Input = unknown>(
   config: DurableToolConfig<Input>,
 ): ToolDefinition<Input, JsonValue> {
-  const { onCancel, onSteer, run, visibility, ...rest } = config;
-  const tool: object = {
-    ...rest,
-    ...(visibility === "hidden" && { deferred: true }),
-    [TOOL_BRAND]: true,
-    ...withRegistration({
-      admission: "default",
+  const { admission, onCancel, onSteer, program, run, visibility, ...rest } = config;
+  return createDurableTool<Input>(
+    { ...rest, ...(visibility === "hidden" && { deferred: true }) },
+    {
+      ...(admission !== undefined && { admission }),
       build: withStackDurableBatchContinuation,
       kind: "durable",
       mode: "full",
       ...(onCancel !== undefined && { onCancel }),
       onSteer: onSteer ?? "keep",
+      ...(program !== undefined && { program }),
       run,
-    }),
-  };
-  return tool as ToolDefinition<Input, JsonValue>;
+    },
+  );
 }

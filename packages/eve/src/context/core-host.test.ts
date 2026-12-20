@@ -5,8 +5,11 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { ContextContainer } from "#context/container.js";
 import {
+  CoreHostKey,
   CoreHostNotRegisteredError,
   coreHost,
+  coreHostRealmFor,
+  hostOf,
   mergeCoreHost,
   NOOP_ATTACHMENTS,
   resolveCoreHost,
@@ -51,12 +54,41 @@ describe("resolveCoreHost fail-closed defaults", () => {
     ).toThrow(CoreHostNotRegisteredError);
   });
 
-  it("provides safe no-op defaults for optional observability and attachment ports", async () => {
+  it("provides safe no-op defaults for optional observability and attachment ports consistently across global and scoped resolution", async () => {
     const host = resolveCoreHost({});
+    const globalResolved = resolvedCoreHost();
     expect(host.telemetry.packageUserAgent()).toBe("eve/0.0.0");
     expect(() => host.telemetry.recordErrorOnActiveSpan("ok")).not.toThrow();
     expect(await host.host.attachments.stageHistoryAttachments([], new ContextContainer())).toEqual(
       [],
+    );
+    expect(
+      await globalResolved.host.attachments.stageHistoryAttachments([], new ContextContainer()),
+    ).toEqual([]);
+  });
+
+  it("applies identical ctx > scoped > global precedence in resolvedCoreHost(ctx) and hostOf(ctx)", () => {
+    const ctx = new ContextContainer();
+    const ctxHost = resolveCoreHost({
+      telemetry: {
+        packageUserAgent: () => "ctx-host/1.0.0",
+        recordErrorOnActiveSpan: () => {},
+      },
+    });
+    ctx.setVirtualContext(CoreHostKey, ctxHost);
+
+    withCoreHost(
+      {
+        telemetry: {
+          packageUserAgent: () => "scoped-host/1.0.0",
+          recordErrorOnActiveSpan: () => {},
+        },
+      },
+      () => {
+        expect(resolvedCoreHost().telemetry.packageUserAgent()).toBe("scoped-host/1.0.0");
+        expect(resolvedCoreHost(ctx)).toBe(ctxHost);
+        expect(hostOf(ctx)).toBe(ctxHost);
+      },
     );
   });
 
@@ -287,5 +319,18 @@ describe("scoped HostPorts isolation", () => {
       sessionA.close();
       sessionB.close();
     }
+  });
+
+  it("handles missing, non-string, URL, and stack-frame values safely when computing CORE_HOST_REALM", () => {
+    expect(coreHostRealmFor(undefined)).toBe("");
+    expect(coreHostRealmFor(null)).toBe("");
+    expect(coreHostRealmFor({})).toBe("");
+    expect(coreHostRealmFor("file:///app/dist/core-host.js")).toBe("");
+    expect(coreHostRealmFor("    at currentModuleFrame (/app/dist/core-host.js:335:17)")).toBe("");
+    expect(coreHostRealmFor("file:///app/src/core-host.ts")).toBe(":src");
+    expect(coreHostRealmFor("    at currentModuleFrame (/app/src/core-host.ts:335:17)")).toBe(
+      ":src",
+    );
+    expect(coreHostRealmFor("currentModuleFrame@file:///app/src/core-host.ts:335:17")).toBe(":src");
   });
 });

@@ -7,7 +7,6 @@ import type {
   ToolSet,
 } from "ai";
 
-import type { SessionAuthContext } from "#shared/session-types.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { HistoryState } from "#context/keys.js";
 import {
@@ -26,6 +25,7 @@ import {
 import type { HarnessSession } from "#harness/types.js";
 import type { HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 
 export interface RequestMessages {
   readonly history: readonly HarnessModelMessage[];
@@ -61,13 +61,7 @@ export function prepareStepRequest(input: {
   readonly suppressGatewayTranscripts?: boolean;
 }): NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> {
   const { profile } = input;
-  const result: NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>> = {
-    messages: profile.anthropicCache
-      ? applyConversationCacheControl(input.messages, profile.anthropicCache)
-      : [...input.messages],
-  };
-
-  const resolvedOptions = resolveCallProviderOptions({
+  const resolved = resolveCallProviderOptions({
     agentTag: input.agentTag,
     auth: input.auth ?? null,
     ctx: input.ctx,
@@ -77,15 +71,20 @@ export function prepareStepRequest(input: {
     session: input.session,
     suppressGatewayTranscripts: input.suppressGatewayTranscripts,
   });
-  const effectiveOptions =
-    profile.gateway && profile.anthropicCache !== undefined && resolvedOptions !== undefined
-      ? omitGatewayAutoCaching(resolvedOptions)
-      : resolvedOptions;
-  if (effectiveOptions !== undefined) {
-    result.providerOptions = effectiveOptions as NonNullable<typeof result.providerOptions>;
-  }
-
-  return result;
+  const effective =
+    profile.gateway && profile.anthropicCache !== undefined && resolved !== undefined
+      ? omitGatewayAutoCaching(resolved)
+      : resolved;
+  return {
+    messages: profile.anthropicCache
+      ? applyConversationCacheControl(input.messages, profile.anthropicCache)
+      : [...input.messages],
+    ...(effective !== undefined && {
+      providerOptions: effective as NonNullable<
+        NonNullable<Awaited<ReturnType<PrepareStepFunction<ToolSet>>>>["providerOptions"]
+      >,
+    }),
+  };
 }
 
 export type InstructionEntry = string | InstructionBlock;
@@ -101,7 +100,7 @@ export function modelInstructions(input: {
     return input.instructions || undefined;
   }
   const raw = typeof input.instructions === "string" ? [input.instructions] : input.instructions;
-  const leadingEmptyBase = raw.length > 0 && (typeof raw[0] === "string" ? !raw[0] : !raw[0]!.text);
+  const leadingEmptyBase = raw.length > 0 && !(typeof raw[0] === "string" ? raw[0] : raw[0]!.text);
   const blocks: InstructionBlock[] = [];
   let hasExplicitCacheControl = false;
   for (const entry of raw) {
@@ -133,46 +132,42 @@ export function moveToolResultFilesToUserMessages(
 ): ModelMessage[] {
   const moved: ModelMessage[] = [];
   let files: FilePart[] = [];
+  const flush = () => {
+    if (!files.length) return;
+    moved.push(
+      createFrameworkUserMessage("context.state", [
+        { text: "Files returned by the preceding tool results:", type: "text" },
+        ...files,
+      ]),
+    );
+    files = [];
+  };
   for (const message of messages) {
-    if (message.role !== "tool" && files.length > 0) {
-      moved.push(createReturnedFilesMessage(files));
-      files = [];
-    }
     if (message.role !== "tool") {
+      flush();
       moved.push(message);
       continue;
     }
-    const content = message.content.map((part) => {
-      if (part.type !== "tool-result" || part.output.type !== "content") return part;
-      const value = part.output.value.map((entry): ToolOutputContentPart => {
-        if (entry.type !== "file") return entry;
-        const file = { data: entry.data, mediaType: entry.mediaType, type: "file" } as FilePart;
-        if (entry.filename !== undefined) file.filename = entry.filename;
-        files.push(file);
-        return {
-          text: `Attached file ${entry.filename ?? "file"} (${entry.mediaType}) follows this tool result.`,
-          type: "text",
-        };
-      });
-      return { ...part, output: { ...part.output, value } };
+    moved.push({
+      ...message,
+      content: message.content.map((part) => {
+        if (part.type !== "tool-result" || part.output.type !== "content") return part;
+        const value = part.output.value.map((entry): ToolOutputContentPart => {
+          if (entry.type !== "file") return entry;
+          const file = { data: entry.data, mediaType: entry.mediaType, type: "file" } as FilePart;
+          if (entry.filename !== undefined) file.filename = entry.filename;
+          files.push(file);
+          return {
+            text: `Attached file ${entry.filename ?? "file"} (${entry.mediaType}) follows this tool result.`,
+            type: "text",
+          };
+        });
+        return { ...part, output: { ...part.output, value } };
+      }),
     });
-    moved.push({ ...message, content });
   }
-  if (files.length > 0) moved.push(createReturnedFilesMessage(files));
+  flush();
   return moved;
-}
-
-function createReturnedFilesMessage(files: readonly FilePart[]): ModelMessage {
-  return createFrameworkUserMessage("context.state", [
-    { text: "Files returned by the preceding tool results:", type: "text" },
-    ...files,
-  ]);
-}
-
-function isRealUserMessage(message: ModelMessage): boolean {
-  if (message.role !== "user") return false;
-  const kind = (message as { readonly kind?: string }).kind;
-  return kind === undefined || kind === "user";
 }
 
 export function withToolResultBoundary(
@@ -185,7 +180,8 @@ export function withToolResultBoundary(
     const message = messages[i]!;
     if (message.role === "user" && out.at(-1)?.role === "tool") {
       for (let j = i; j < messages.length && messages[j]!.role === "user"; j += 1) {
-        if (isRealUserMessage(messages[j]!)) {
+        const kind = (messages[j] as { readonly kind?: string }).kind;
+        if (kind === undefined || kind === "user") {
           out.push({ content: TOOL_RESULT_BOUNDARY, role: "assistant" });
           break;
         }
@@ -201,18 +197,14 @@ export function withTrailingUserNote(
   note?: string,
   profile?: Partial<Pick<ModelProfile, "filesOutsideToolResults" | "rejectsAssistantFinalPrompt">>,
 ): ModelMessage[] {
-  const base: readonly ModelMessage[] = profile?.filesOutsideToolResults
+  const base = profile?.filesOutsideToolResults
     ? moveToolResultFilesToUserMessages(messages)
     : messages;
-  const encoded: ModelMessage[] =
-    profile?.rejectsAssistantFinalPrompt === true
-      ? withToolResultBoundary(base, profile)
-      : [...base];
-  if (note) {
-    return [...encoded, createFrameworkUserMessage("execution.retry", note)];
-  }
-  if (profile?.rejectsAssistantFinalPrompt && encoded.at(-1)?.role === "assistant") {
-    return [...encoded, createFrameworkUserMessage("execution.continuation", CONTINUATION_MESSAGE)];
-  }
-  return encoded;
+  const encoded = profile?.rejectsAssistantFinalPrompt
+    ? withToolResultBoundary(base, profile)
+    : [...base];
+  if (note) return [...encoded, createFrameworkUserMessage("execution.retry", note)];
+  return profile?.rejectsAssistantFinalPrompt && encoded.at(-1)?.role === "assistant"
+    ? [...encoded, createFrameworkUserMessage("execution.continuation", CONTINUATION_MESSAGE)]
+    : encoded;
 }

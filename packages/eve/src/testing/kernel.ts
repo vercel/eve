@@ -2,12 +2,15 @@ import "#runtime/register-eve-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { coreHost, mergeCoreHost } from "#context/core-host.js";
 import { ConnectionRegistryKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { catalogFloorLayer, defaultRuntimeDiscoveryLayers } from "#compiler/stack/catalog.js";
+import { catalogFloorLayer } from "#compiler/stack/catalog.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
+import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
-import type { HarnessLayer, HarnessStack } from "#definitions/harness/stack.js";
+import { stackOf, type HarnessLayer, type HarnessStack } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import { sandboxAttachmentsLayer } from "#execution/attachments/harness.js";
+import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
+import { skillsHarness } from "#execution/skills/harness.js";
+import { subscriptionsHarness } from "#execution/subscriptions/harness.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { compactHistory } from "#execution/compaction/control.js";
@@ -126,7 +129,13 @@ function testHarness(
     reasoning: agent.reasoning,
   });
   const layers: HarnessLayer[] = [
-    ...defaultRuntimeDiscoveryLayers(),
+    ...stackOf([
+      { harness: createRuntimeDirectoryHarness(), label: "eve.directory" },
+      {
+        harness: defineHarness({ use: [skillsHarness, subscriptionsHarness] }),
+        label: "eve.capabilities",
+      },
+    ]).layers,
     catalogFloorLayer,
     connectionsLayer,
     ...stack.layers.map((layer): HarnessLayer => {
@@ -143,7 +152,11 @@ function testHarness(
       }
       return layer;
     }),
-    ...(stack.naked ? [] : [sandboxAttachmentsLayer]),
+    ...(stack.naked
+      ? []
+      : stackOf([{ harness: sandboxAttachmentsHarness, label: "eve.attachments" }]).layers.map(
+          (layer) => ({ ...layer, id: "eve.attachments" }),
+        )),
   ];
   let activeStages = stack.activeStages;
   for (const layer of layers) {

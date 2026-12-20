@@ -53,8 +53,7 @@ export interface TelemetryHost {
     | undefined;
 }
 
-export interface ResolvedTelemetryHost {
-  recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
+export interface ResolvedTelemetryHost extends TelemetryHost {
   packageUserAgent(): string;
 }
 
@@ -80,7 +79,7 @@ export interface AttachmentStager {
   hydrateSandboxAttachments(
     messages: readonly ModelMessage[],
     ctx: ContextAccessor,
-    render?: RenderAttachment,
+    render: RenderAttachment,
   ): Promise<ModelMessage[]>;
   stageAttachmentsToSandbox(
     message: string | UserContent,
@@ -213,7 +212,6 @@ export interface ModelErrorsPort {
     signals: import("#execution/model-port/semantic-errors/index.js").ErrorSignals,
     known: import("#execution/model-port/semantic-errors/index.js").SemanticErrorSummary | null,
   ): {
-    readonly ambiguousGatewayBadRequest?: boolean;
     readonly details?: JsonObject;
     readonly gatewayTerminal?: boolean;
     readonly maskedByok?: {
@@ -314,22 +312,7 @@ const DEFAULT_TELEMETRY: ResolvedTelemetryHost = {
   recordErrorOnActiveSpan: () => {},
 };
 
-const failPort = (port: keyof CoreHost, detail: string) => (): never => {
-  throw new CoreHostNotRegisteredError(port, detail);
-};
-
-const failAttachments = failPort(
-  "host",
-  "Sandbox attachment staging requires the full eve host or an explicit host.attachments port.",
-);
 const copyMessages = async <T>(messages: readonly T[]): Promise<T[]> => [...messages];
-
-const UNREGISTERED_ATTACHMENTS: AttachmentStager = {
-  hydrateSandboxAttachments: failAttachments,
-  stageAttachmentsToSandbox: failAttachments,
-  stageHistoryAttachments: failAttachments,
-  stageToolResultMedia: failAttachments,
-};
 
 export const NOOP_ATTACHMENTS: AttachmentStager = {
   hydrateSandboxAttachments: copyMessages,
@@ -338,10 +321,12 @@ export const NOOP_ATTACHMENTS: AttachmentStager = {
   stageToolResultMedia: copyMessages,
 };
 
-const failWebSearch = failPort(
-  "provider",
-  "Provider-native web search tools require the full eve host or a registered provider.webSearchProvider.",
-);
+const failWebSearch = (): never => {
+  throw new CoreHostNotRegisteredError(
+    "provider",
+    "Provider-native web search tools require the full eve host or a registered provider.webSearchProvider.",
+  );
+};
 
 const DEFAULT_WEB_SEARCH_PROVIDER: WebSearchProviderPort = {
   resolveWebSearchBackend: failWebSearch,
@@ -367,13 +352,10 @@ function currentModuleFrame(): string | undefined {
 export const CORE_HOST_REALM = coreHostRealmFor(currentModuleFrame());
 const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
-export function resolveCoreHost(
-  host: CoreHost,
-  defaultAttachments: AttachmentStager = NOOP_ATTACHMENTS,
-): ResolvedCoreHost {
+export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
     ...(host.auth !== undefined && { auth: host.auth }),
-    host: { ...host.host, attachments: host.host?.attachments ?? defaultAttachments },
+    host: { ...host.host, attachments: host.host?.attachments ?? NOOP_ATTACHMENTS },
     provider: {
       ...host.provider,
       webSearchProvider: host.provider?.webSearchProvider ?? DEFAULT_WEB_SEARCH_PROVIDER,
@@ -382,15 +364,15 @@ export function resolveCoreHost(
       host.telemetry === undefined
         ? DEFAULT_TELEMETRY
         : {
+            ...host.telemetry,
             packageUserAgent: host.telemetry.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent,
-            recordErrorOnActiveSpan: host.telemetry.recordErrorOnActiveSpan,
           },
   };
 }
 
 const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
   active: {} as CoreHost,
-  resolved: resolveCoreHost({}, UNREGISTERED_ATTACHMENTS),
+  resolved: resolveCoreHost({}),
 }));
 
 export function mergeCoreHost(base: CoreHost | undefined, patch: Partial<CoreHost>): CoreHost {
@@ -405,7 +387,7 @@ export function mergeCoreHost(base: CoreHost | undefined, patch: Partial<CoreHos
 
 export function registerCoreHost(patch: Partial<CoreHost>): void {
   hostState.active = mergeCoreHost(hostState.active, patch);
-  hostState.resolved = resolveCoreHost(hostState.active, UNREGISTERED_ATTACHMENTS);
+  hostState.resolved = resolveCoreHost(hostState.active);
 }
 
 const scopedHostStates = new WeakMap<HostPorts, ScopedHostState>();
@@ -434,6 +416,10 @@ export function hostOf(ctx?: Pick<ContextReader, "get">): CoreHost {
   return ctx?.get(CoreHostKey) ?? coreHost();
 }
 
-export function resolvedCoreHost(): ResolvedCoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? hostState.resolved;
+export function resolvedCoreHost(ctx?: Pick<ContextReader, "get">): ResolvedCoreHost {
+  return (
+    ctx?.get(CoreHostKey) ??
+    contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ??
+    hostState.resolved
+  );
 }

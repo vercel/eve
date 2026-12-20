@@ -8,8 +8,8 @@ import { createSkillsHarness, createSkillsSearchSource } from "#execution/skills
 import {
   createSubscriptionsHarness,
   createSubscriptionsSearchSource,
+  type SubscriptionAccessSnapshot,
 } from "#execution/subscriptions/harness.js";
-import type { SubscriptionAccessSnapshot } from "#execution/subscriptions/runtime-access.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { STOP_SUBSCRIPTION_TOOL, SUBSCRIBE_TOOL } from "#runtime/subscriptions/tools.js";
 import { defineHarness } from "#shared/harness-definition.js";

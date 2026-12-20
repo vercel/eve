@@ -81,6 +81,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
 
     const seenInInstructions: (HarnessTasksSnapshot | undefined)[] = [];
     const seenInRequest: (HarnessTasksSnapshot | undefined)[] = [];
+    const seenInCall: (HarnessTasksSnapshot | undefined)[] = [];
     const seenInNext: (HarnessTasksSnapshot | undefined)[] = [];
 
     const schema = {
@@ -91,6 +92,10 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
     } as const;
 
     const observer = defineHarness({
+      call(ctx, below) {
+        seenInCall.push(ctx.tasks);
+        return below();
+      },
       instructions(ctx, below) {
         seenInInstructions.push(ctx.tasks);
         return below();
@@ -127,6 +132,9 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
         { id: created.taskId, status: "working", tool: "research" },
       ]);
       expect(seenInRequest[0]?.working).toEqual([
+        { id: created.taskId, status: "working", tool: "research" },
+      ]);
+      expect(seenInCall[0]?.working).toEqual([
         { id: created.taskId, status: "working", tool: "research" },
       ]);
       expect(seenInNext[0]?.working).toEqual([
