@@ -7,7 +7,8 @@ import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import type { HarnessSessionBase } from "#harness/types.js";
 import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import {
   McpToolCatalogKey,
@@ -47,9 +48,17 @@ const connection: ResolvedConnectionDefinition = {
   url: "http://127.0.0.1:8000/mcp",
 };
 
-const agent = fromCompiledBundle({
-  graph: { root: { agent: { connections: [connection], definitions: [] } } },
-} as never);
+const agent = sessionAgentFromConfig({
+  connections: {
+    fixture: defineMcpClientConnection({
+      description: connection.description,
+      url: connection.url,
+    }),
+  },
+  id: "test-agent",
+  model: "openai/gpt-5.4",
+  name: "test-agent",
+});
 
 function session(turn: number, principalId = "user-1", sessionId = "session-1"): Session {
   const auth = {

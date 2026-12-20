@@ -1,25 +1,26 @@
+import type { RuntimeAdapterRegistry } from "#channel/registry.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
+import type { ContextReader } from "#context/key.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
-import type { ContextReader } from "#context/key.js";
-import { eveGlobal } from "#shared/eve-global.js";
-import type { HarnessStack } from "#definitions/harness/stack.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import type { RuntimeAdapterRegistry } from "#channel/registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
-import type { AgentNodeBundle } from "#compiler/resolve/graph-types.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { KernelConfig } from "#harness/types.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import type { ModelMetadata } from "#compiler/model-catalog.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
-import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
-import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
   AgentWorkflowVmDefinition,
+  RuntimeModelReference,
   SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
-import type { KernelConfig } from "#harness/types.js";
-import type { ResolvedChannelDefinition } from "#compiler/types.js";
-import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { eveGlobal } from "#shared/eve-global.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
+import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
 export interface SessionAgentSettings {
@@ -76,10 +77,14 @@ export interface SessionAgent {
   roster(dynamicSelections: DynamicSubagentSelections): AgentRoster;
   sandbox(): Promise<AgentSandbox | undefined>;
   connections(): readonly ResolvedConnectionDefinition[] | undefined;
+  readonly appRoot?: string;
   readonly channels?: () => readonly ResolvedChannelDefinition[];
   readonly config?: RuntimeAgentDefinition;
+  readonly configResolver?: boolean;
+  readonly hostMetadata?: HostBuildMetadata;
+  readonly modelMetadata?: () => Promise<ModelMetadata>;
   readonly resolveModel?: KernelConfig["resolveModel"];
-  readonly compiled?: AgentNodeBundle;
+  readonly source?: RuntimeCompiledArtifactsSource;
 }
 
 export function runtimeNodeId(agent: Pick<SessionAgent, "nodeId">): string {

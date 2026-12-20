@@ -2,16 +2,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { DescribedAgent } from "#channel/agent-description.js";
 import type { InstalledSkillFiles } from "#channel/skill-files.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import type { BundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
-import type { CompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+import type {
+  BundledCompiledArtifacts,
+  RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import { eveGlobal } from "#shared/eve-global.js";
 
 export interface RuntimeSession {
   readonly id: string;
   compiledArtifacts: BundledCompiledArtifacts | null;
-  readonly bundleCache: Map<string, Promise<CompiledRuntimeAgentBundle>>;
-  readonly bundleCacheKeyBySourceKey: Map<string, string>;
+  readonly agentCache: Map<string, Promise<SessionAgent>>;
+  readonly agentCacheKeyBySourceKey: Map<string, string>;
   readonly materializedSources: Map<string, Promise<RuntimeCompiledArtifactsSource>>;
   readonly describedAgents: Map<
     string,
@@ -22,8 +24,8 @@ export interface RuntimeSession {
 
 export function createRuntimeSession(id: string = "test-session"): RuntimeSession {
   return {
-    bundleCache: new Map(),
-    bundleCacheKeyBySourceKey: new Map(),
+    agentCache: new Map(),
+    agentCacheKeyBySourceKey: new Map(),
     materializedSources: new Map(),
     compiledArtifacts: null,
     describedAgents: new Map(),
@@ -40,8 +42,8 @@ export function setRuntimeSessionCompiledArtifacts(
   const snapshotChanged = installed === null || !isSameCompiledArtifactSnapshot(installed, input);
 
   if (snapshotChanged) {
-    session.bundleCache.clear();
-    session.bundleCacheKeyBySourceKey.clear();
+    session.agentCache.clear();
+    session.agentCacheKeyBySourceKey.clear();
     session.materializedSources.clear();
     session.describedAgents.clear();
   }
@@ -65,10 +67,10 @@ function isSameCompiledArtifactSnapshot(
   }
 
   return (
+    installed.agentConfig === input.agentConfig &&
     installed.agentEntry === input.agentEntry &&
     installed.loadAgentEntry === input.loadAgentEntry &&
     installed.loadRootChannels === input.loadRootChannels &&
-    installed.graph === input.graph &&
     installed.hostMetadata === input.hostMetadata &&
     installed.metadata === input.metadata
   );

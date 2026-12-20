@@ -1,10 +1,13 @@
-import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
-import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
-import { createScheduleRegistrations } from "#schedules/runtime/register.js";
-import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 import type { ResolvedScheduleDefinition } from "#compiler/types.js";
+import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
+import {
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { flattenAgentConfigExtensions } from "#hosts/runtime/inline-agent-plan.js";
+import { createScheduleRegistrations } from "#schedules/runtime/register.js";
+import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
 
 interface LoadResolvedCompiledSchedulesInput {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
@@ -70,18 +73,20 @@ export function resolveScheduleByTaskNameFromConfig(
 }
 
 export function resolveSchedules(input: {
-  readonly graph: ResolvedAgentGraphBundle;
+  readonly agentConfig: RuntimeAgentDefinition;
+  readonly agentName?: string;
 }): ResolvedScheduleDefinition[] {
-  return [...(input.graph.root.agent.schedules ?? [])];
+  const flat = flattenAgentConfigExtensions(input.agentConfig);
+  return resolveSchedulesFromConfig(flat.schedules, input.agentName ?? flat.name ?? "agent");
 }
 
 export async function loadResolvedCompiledSchedules(
   input: LoadResolvedCompiledSchedulesInput,
 ): Promise<ResolvedScheduleDefinition[]> {
-  const bundle = await getCompiledRuntimeAgentBundle({
+  const agent = await resolveSessionAgentFromSource({
     compiledArtifactsSource: input.compiledArtifactsSource,
   });
-  return [...(bundle.resolvedAgent.schedules ?? [])];
+  return resolveSchedulesFromConfig(agent.config?.schedules, agent.name ?? agent.id);
 }
 
 export async function loadResolvedCompiledScheduleByTaskName(

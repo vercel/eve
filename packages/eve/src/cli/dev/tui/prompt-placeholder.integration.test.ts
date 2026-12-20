@@ -1,30 +1,20 @@
 // @linux-only: TUI placeholder from agent info; virtual paths
 import { expect, it } from "vitest";
 
-import { defaultDevelopmentExtensions } from "#compiler/development-extensions.js";
-import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
-import { createAgentSourceManifest } from "#discover/manifest.js";
 import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "#setup/scaffold/create/instructions-template.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { initialPromptPlaceholder } from "./composer/prompt-placeholder.js";
 
 it("recognizes scaffold instructions and bundled capabilities through compiled agent info", async () => {
-  const source = createAgentSourceManifest({
-    agentId: "local-cues",
-    agentRoot: "/virtual/local-cues/agent",
-    appRoot: "/virtual/local-cues",
-  });
-  source.sources.push({
-    sourceId: "instructions.md",
-    logicalPath: "instructions.md",
-    sourceKind: "markdown",
-    definition: { content: AGENT_INSTRUCTIONS_TEMPLATE },
-  });
-  const { graph, hostMetadata } = await buildAgentGraphFromSource(source, {
-    developmentExtensions: defaultDevelopmentExtensions(),
+  const { agentConfig, hostMetadata } = await compileFromMemory({
+    instructions: AGENT_INSTRUCTIONS_TEMPLATE,
+    model: "openai/gpt-5.4",
+    name: "local-cues",
+    tools: [{ name: "write_file" }],
   });
   const info = buildAgentInfoResponse(
-    { graph, hostMetadata, schedules: [] },
+    { agentConfig, hostMetadata, schedules: [] },
     { mode: "development", gatewayCredentials: { apiKey: false, oidc: false } },
   );
 

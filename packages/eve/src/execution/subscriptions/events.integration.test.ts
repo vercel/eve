@@ -8,17 +8,14 @@ import { serializeInputSchema } from "#tools/schema.js";
 import { trace } from "@opentelemetry/api";
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import { createRuntimeAdapterRegistry } from "#channel/registry.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { afterEach, beforeEach, expect, it, vi, onTestFinished } from "vitest";
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { AuthKey, SessionIdKey } from "#context/keys.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
-const bundleOf = (container: ContextContainer) => container.require(SessionAgentKey).compiled!;
-import type { CompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import {
   ConnectionEventActions,
   EVENT_STOP_ACTION,
@@ -98,7 +95,7 @@ vi.mock("#hosts/workflow/subscriptions/owner.js", async (importOriginal) => {
       if (existing !== undefined) return existing.opened;
       const { connectionSource } = await import("#execution/subscriptions/sources/connection.js");
       const outcome = await connectionSource.open({
-        ctx: await deserializeContext(handlerContext(binding, bundle)),
+        ctx: await deserializeContext(handlerContext(binding, bundle as SessionAgent)),
         binding,
         idempotencyKey: binding.id,
       });
@@ -115,8 +112,9 @@ vi.mock("#hosts/workflow/subscriptions/owner.js", async (importOriginal) => {
     }),
   };
 });
-vi.mock("#execution/session/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: loadBundle,
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: loadBundle,
 }));
 vi.mock("#hosts/workflow/runtime/terminal-session-completion-step.js", () => ({
   emitTerminalSessionCompletionStep: vi.fn(),
@@ -195,7 +193,7 @@ beforeEach(async () => {
       },
     },
   };
-  const { graph } = await compileFromMemory({
+  const { agent: baseAgent } = await compileFromMemory({
     model: "openai/gpt-5.4",
     connections: {
       issues: defineMcpClientConnection({
@@ -206,19 +204,14 @@ beforeEach(async () => {
       }),
     },
   });
-  const root = graph.root;
-  connection = root.agent.connections[0]!;
-  const bundle: CompiledRuntimeAgentBundle = {
-    adapterRegistry: createRuntimeAdapterRegistry({ channels: root.channels }),
-    compiledArtifactsSource: { kind: "disk", appRoot: "/virtual/events" },
-    graph,
-    modelMetadata: undefined as never,
-    resolvedAgent: root.agent,
-    subagentRegistry: root.subagentRegistry,
-    toolRegistry: root.toolRegistry,
-    turnAgent: root.turnAgent,
+  const liveConnections = [...(baseAgent.connections() ?? [])];
+  connection = liveConnections[0]!;
+  const agent: SessionAgent = {
+    ...baseAgent,
+    connections: () => liveConnections,
+    source: { kind: "disk", appRoot: "/virtual/events" },
   };
-  loadBundle.mockResolvedValue(bundle);
+  loadBundle.mockResolvedValue(agent);
   createClient.mockImplementation(async (config) => ({
     close: vi.fn(),
     listTools: async () => ({ tools: [] }),
@@ -236,7 +229,7 @@ beforeEach(async () => {
     },
   }));
   ctx = new ContextContainer();
-  ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+  ctx.set(SessionAgentKey, agent);
   ctx.set(SessionIdKey, "session-1");
   setUser("alice");
   actions = new ConnectionEventActions(connection, connection.experimental_events!, async () => ({
@@ -539,9 +532,9 @@ async function watch(
     }
   });
 }
-function handlerContext(binding: ConnectionBinding, bundle: unknown): Record<string, unknown> {
+function handlerContext(binding: ConnectionBinding, agent: SessionAgent): Record<string, unknown> {
   const handler = new ContextContainer();
-  handler.set(SessionAgentKey, fromCompiledBundle(bundle as CompiledRuntimeAgentBundle));
+  handler.set(SessionAgentKey, agent);
   handler.set(AuthKey, binding.auth);
   handler.set(SessionIdKey, binding.sessionId);
   return serializeContext(handler);
@@ -615,7 +608,7 @@ it.each(["user", "app"] as const)(
       authorization,
       experimental_events: { ...connection.experimental_events!, authorization },
     };
-    (bundleOf(ctx).resolvedAgent.connections as ResolvedConnectionDefinition[])[0] = connection;
+    (ctx.require(SessionAgentKey).connections() as ResolvedConnectionDefinition[])[0] = connection;
     actions = new ConnectionEventActions(connection, connection.experimental_events!, async () => ({
       account: ctx.require(AuthKey)!.principalId,
     }));
@@ -683,7 +676,7 @@ it("throws when a subscribe response is lost, so the step retries with the same 
   const binding: ConnectionBinding = { ...initial.binding!, id: "lost" };
   const open = () =>
     openSubscriptionStep({
-      serializedContext: handlerContext(binding, bundleOf(ctx)),
+      serializedContext: handlerContext(binding, ctx.require(SessionAgentKey)),
       binding,
     });
   const subscribe = subscriber.getMockImplementation()!;
@@ -764,7 +757,7 @@ it("keys Connect's subscribe by watch and run, so a step retry reuses it and a l
   const binding = initial.binding!;
   const open = () =>
     openSubscriptionStep({
-      serializedContext: handlerContext(binding, bundleOf(ctx)),
+      serializedContext: handlerContext(binding, ctx.require(SessionAgentKey)),
       binding,
     });
   workflowRunId.current = "wrun_1";
@@ -852,7 +845,7 @@ it("lets only the session that subscribed anonymously stop its watch", async () 
     authorization,
     experimental_events: { ...connection.experimental_events!, authorization },
   };
-  (bundleOf(ctx).resolvedAgent.connections as ResolvedConnectionDefinition[])[0] = connection;
+  (ctx.require(SessionAgentKey).connections() as ResolvedConnectionDefinition[])[0] = connection;
   actions = new ConnectionEventActions(connection, connection.experimental_events!, async () => ({
     account: ctx.require(AuthKey)!.principalId,
   }));
@@ -949,7 +942,7 @@ it.each([
     const binding = initial.binding!;
     expect(
       await closeSubscriptionStep({
-        serializedContext: handlerContext(binding, bundleOf(ctx)),
+        serializedContext: handlerContext(binding, ctx.require(SessionAgentKey)),
         binding,
         opened: { key: subscription.id, expiresAt: null },
       }),
@@ -963,15 +956,15 @@ it.each([
 it("keeps cleanup pending without calling Connect when the connection is removed", async () => {
   const { id } = await watch();
   const { binding, opened } = handlers.get(id)!;
-  const bundle = bundleOf(ctx);
+  const agent = ctx.require(SessionAgentKey);
   loadBundle.mockResolvedValueOnce({
-    ...bundle,
-    resolvedAgent: { ...bundle.resolvedAgent, connections: [] },
+    ...agent,
+    connections: () => [],
   });
 
   await expect(
     closeSubscriptionStep({
-      serializedContext: handlerContext(binding, bundle),
+      serializedContext: handlerContext(binding, agent),
       binding,
       opened: opened!,
     }),
@@ -1072,7 +1065,7 @@ it("links callback sends to the callback span through durable channel delivery m
   await watch();
   initial = { ...initial, serializedContext: serializeContext(ctx) };
   const runtime = workflowRuntime.createWorkflowRuntime({
-    compiledArtifactsSource: bundleOf(ctx).compiledArtifactsSource!,
+    compiledArtifactsSource: ctx.require(SessionAgentKey).source!,
   });
   const send = vi.fn().mockResolvedValue({ status: "accepted" });
   vi.spyOn(workflowRuntime, "createWorkflowRuntime").mockReturnValue({

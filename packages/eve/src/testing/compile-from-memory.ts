@@ -1,21 +1,30 @@
 import { randomUUID } from "node:crypto";
 
-import type {
-  AgentInstructionsSpec,
-  AgentNodeSpec,
-  AgentSandboxSpec,
-  AgentSkillSpec,
-  AgentSubagentSpec,
-  AgentToolSpec,
-} from "#compiler/agent-graph/spec.js";
-import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import type { HostBuildMetadata } from "#shared/host-metadata.js";
+import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import type { AgentDefinition } from "#definitions/authoring/agent.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
-import type { AgentGraph } from "#compiler/resolve/graph.js";
-import type { ResolvedToolDefinition } from "#compiler/types.js";
+import type {
+  CreateAgentInput,
+  CreateAgentInstructionEntry,
+  CreateAgentSandboxInput,
+  CreateAgentSkillEntry,
+  CreateAgentToolEntry,
+  CreateSubagentEntry,
+} from "#embed/create-agent.js";
+import { getBoundSandboxEnvironment, isSandboxEnvironment } from "#context/sandbox-environment.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { resolveChannelsFromConfig } from "#hosts/runtime/inline-agent-plan.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
+import {
+  createMemoryRuntimeCompiledArtifactsSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { ModelMetadata } from "#internal/model-catalog.js";
+import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import type { JsonObject } from "#shared/json.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";
@@ -30,16 +39,22 @@ export interface CompileFromMemoryInput {
   readonly revision?: string;
   readonly channels?: Readonly<Record<string, unknown>>;
   readonly connections?: Readonly<Record<string, unknown>>;
+  readonly extensions?: RuntimeAgentDefinition["extensions"];
   readonly hooks?: Readonly<Record<string, unknown>>;
-  readonly instructions?: AgentInstructionsSpec;
+  readonly instructions?:
+    | CreateAgentInstructionEntry
+    | readonly CreateAgentInstructionEntry[]
+    | Readonly<Record<string, CreateAgentInstructionEntry>>;
   readonly memory?: unknown;
-  readonly sandbox?: AgentSandboxSpec;
+  readonly sandbox?: CreateAgentSandboxInput;
   readonly schedules?: Readonly<Record<string, unknown>>;
   readonly skills?:
     | readonly CompileFromMemorySkillInput[]
-    | Readonly<Record<string, AgentSkillSpec>>;
-  readonly subagents?: Readonly<Record<string, AgentSubagentSpec>>;
-  readonly tools?: readonly CompileFromMemoryToolInput[] | Readonly<Record<string, AgentToolSpec>>;
+    | Readonly<Record<string, CreateAgentSkillEntry>>;
+  readonly subagents?: Readonly<Record<string, CreateSubagentEntry | unknown>>;
+  readonly tools?:
+    | readonly CompileFromMemoryToolInput[]
+    | Readonly<Record<string, CreateAgentToolEntry>>;
 }
 
 export interface CompileFromMemoryToolInput {
@@ -59,8 +74,11 @@ export interface CompileFromMemorySkillInput {
   readonly markdown?: string;
 }
 
-interface CompileFromMemoryResult {
-  readonly graph: AgentGraph;
+export interface CompileFromMemoryResult {
+  readonly agent: SessionAgent;
+  readonly agentConfig: RuntimeAgentDefinition;
+  readonly appRoot: string;
+  readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly hostMetadata: HostBuildMetadata;
   readonly modelMetadata: ModelMetadata;
 }
@@ -69,11 +87,11 @@ export function toToolSpecRecord(
   input:
     | readonly CompileFromMemoryToolInput[]
     | readonly ResolvedToolDefinition[]
-    | Readonly<Record<string, AgentToolSpec>>
+    | Readonly<Record<string, CreateAgentToolEntry>>
     | undefined,
-): Readonly<Record<string, AgentToolSpec>> | undefined {
+): Readonly<Record<string, CreateAgentToolEntry>> | undefined {
   if (input === undefined) return undefined;
-  if (!Array.isArray(input)) return input as Readonly<Record<string, AgentToolSpec>>;
+  if (!Array.isArray(input)) return input as Readonly<Record<string, CreateAgentToolEntry>>;
   if (input.length === 0) return undefined;
   return Object.fromEntries(
     input.map((tool) => {
@@ -115,9 +133,9 @@ export function toToolSpecRecord(
 
 function toSkillSpecRecord(
   input: CompileFromMemoryInput["skills"],
-): Readonly<Record<string, AgentSkillSpec>> | undefined {
+): Readonly<Record<string, CreateAgentSkillEntry>> | undefined {
   if (input === undefined) return undefined;
-  if (!Array.isArray(input)) return input as Readonly<Record<string, AgentSkillSpec>>;
+  if (!Array.isArray(input)) return input as Readonly<Record<string, CreateAgentSkillEntry>>;
   if (input.length === 0) return undefined;
   return Object.fromEntries(
     input.map((skill) => [
@@ -130,40 +148,143 @@ function toSkillSpecRecord(
   );
 }
 
+function extractSandboxProviderName(
+  sandbox: RuntimeAgentDefinition["sandbox"],
+): string | undefined {
+  if (sandbox === undefined) return undefined;
+  if (isSandboxEnvironment(sandbox)) return sandbox.provider;
+  if (typeof sandbox === "function") return getBoundSandboxEnvironment(sandbox)?.provider;
+  if (typeof sandbox === "object" && sandbox !== null && "environment" in sandbox) {
+    const env = (sandbox as { readonly environment?: unknown }).environment;
+    if (isSandboxEnvironment(env)) return env.provider;
+  }
+  return undefined;
+}
+
+export function createMinimalHostMetadata(input: {
+  readonly agentConfig?: RuntimeAgentDefinition;
+  readonly agentName: string;
+  readonly agentRoot?: string;
+  readonly appRoot: string;
+}): HostBuildMetadata {
+  const agentRoot = input.agentRoot ?? `${input.appRoot}/agent`;
+  const sandboxProviderName = extractSandboxProviderName(input.agentConfig?.sandbox);
+  const channels = resolveChannelsFromConfig(input.agentConfig?.channels, input.agentName);
+  const channelRoutes = createCompiledChannelRoutePlan({
+    channels: channels.map((ch) => ({
+      ...(ch.adapter?.kind !== undefined && { adapterKind: ch.adapter.kind }),
+      ...(ch.cors !== undefined && { cors: ch.cors }),
+      exportName: ch.exportName ?? "default",
+      kind: "channel" as const,
+      ...(ch.manifest !== undefined && { manifest: ch.manifest }),
+      logicalPath: ch.logicalPath,
+      method: ch.method,
+      name: ch.name,
+      sourceId: ch.sourceId,
+      sourceKind: "module" as const,
+      urlPath: ch.urlPath,
+      ...(ch.vercelConnect !== undefined && { vercelConnect: ch.vercelConnect }),
+    })),
+    nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+  });
+  const externalDependencies = [
+    ...((
+      input.agentConfig as
+        | { readonly build?: { readonly externalDependencies?: readonly string[] } }
+        | undefined
+    )?.build?.externalDependencies ?? []),
+  ];
+  return {
+    agentName: input.agentName,
+    agentRoot,
+    appRoot: input.appRoot,
+    diagnosticsSummary: { errors: 0, warnings: 0 },
+    extensionMounts: [],
+    externalDependencies,
+    nodes: {
+      [ROOT_COMPILED_AGENT_NODE_ID]: {
+        agentRoot,
+        appRoot: input.appRoot,
+        bindings: {},
+        channelRoutes,
+        extensionMounts: [],
+        externalDependencies,
+        remoteAgents: [],
+        ...(sandboxProviderName !== undefined && { sandboxProviderName }),
+        sandboxWorkspaces: [],
+        sourceComposition: { entries: [] },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    },
+    subagents: [],
+  };
+}
+
 export async function compileFromMemory(
   input: CompileFromMemoryInput,
 ): Promise<CompileFromMemoryResult> {
   const appRoot = input.appRoot ?? "/virtual/eve-memory-app";
+  const name = input.name ?? "memory-agent";
   const modelCatalog = createCompiledRuntimeModelCatalogLoader(appRoot);
+  const modelMetadata = await modelCatalog.loadModelMetadata();
   const tools = toToolSpecRecord(input.tools);
   const skills = toSkillSpecRecord(input.skills);
   const config = input.agent ?? { limits: input.limits, model: input.model };
-  const root: AgentNodeSpec = {
+  const sandbox =
+    input.sandbox !== undefined &&
+    typeof input.sandbox === "object" &&
+    input.sandbox !== null &&
+    "default" in input.sandbox
+      ? input.sandbox.environment !== undefined
+        ? { environment: input.sandbox.environment, select: input.sandbox.default }
+        : input.sandbox.default
+      : input.sandbox;
+  const agentConfig = {
     ...config,
-    model: config.model as AgentNodeSpec["model"],
-    name: input.name ?? "memory-agent",
+    id: name,
+    model: config.model as CreateAgentInput["model"],
+    name,
     ...(input.channels !== undefined && { channels: input.channels }),
     ...(input.connections !== undefined && { connections: input.connections }),
     ...(input.hooks !== undefined && { hooks: input.hooks }),
     ...(input.instructions !== undefined && { instructions: input.instructions }),
     ...(input.memory !== undefined && { memory: input.memory }),
-    ...(input.sandbox !== undefined && { sandbox: input.sandbox }),
+    ...(sandbox !== undefined && { sandbox }),
+    ...(input.extensions !== undefined && { extensions: input.extensions }),
     ...(input.schedules !== undefined && { schedules: input.schedules }),
     ...(skills !== undefined && { skills }),
     ...(input.subagents !== undefined && { subagents: input.subagents }),
     ...(tools !== undefined && { tools }),
+  } as RuntimeAgentDefinition;
+  const hostMetadata = createMinimalHostMetadata({
+    agentConfig,
+    agentName: name,
+    agentRoot: input.agentRoot,
+    appRoot,
+  });
+  const compiledArtifactsSource = createMemoryRuntimeCompiledArtifactsSource({
+    agentConfig,
+    appRoot,
+    hostMetadata,
+    id: `compile-from-memory:${name}:${randomUUID()}`,
+    metadata: null,
+    modelMetadata,
+  });
+  const agent = sessionAgentFromConfig(agentConfig, {
+    appRoot,
+    compiledArtifactsSource,
+    hostMetadata,
+    id: name,
+    modelMetadata: async () => modelMetadata,
+    name,
+    revision: input.revision ?? `memory-generation:${randomUUID()}`,
+  });
+  return {
+    agent,
+    agentConfig,
+    appRoot,
+    compiledArtifactsSource,
+    hostMetadata,
+    modelMetadata,
   };
-  const [graph, modelMetadata] = await Promise.all([
-    buildAgentGraph(
-      { appRoot, root },
-      {
-        ...(input.agentRoot !== undefined && { agentRoot: input.agentRoot }),
-        modelCatalog,
-        revision: input.revision ?? `memory-generation:${randomUUID()}`,
-        sourcePrefix: `memory:${input.name ?? "memory-agent"}:`,
-      },
-    ),
-    modelCatalog.loadModelMetadata(),
-  ]);
-  return { graph, hostMetadata: graph.hostMetadata!, modelMetadata };
 }

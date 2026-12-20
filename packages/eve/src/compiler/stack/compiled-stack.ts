@@ -1,23 +1,22 @@
 import { activeAlsContext } from "#context/container.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
-import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
+import type { DynamicModelContext } from "#dynamic/definition.js";
 import { approvalsLayer } from "#embed/core-agent.js";
 import {
   createSubscriptionsHarness,
   createSubscriptionsSearchSource,
   readSubscriptionAccessFromContext,
 } from "#execution/subscriptions/harness.js";
-import type { ResolvedChannelDefinition } from "#compiler/types.js";
+import type { ResolvedChannelDefinition, ResolvedToolDefinition } from "#compiler/types.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
+import type { ModelMetadata } from "#internal/model-catalog.js";
 import type { RuntimeModelReference } from "#models/bootstrap.js";
 import {
-  loadDynamicRuntimeModelDefinition,
   resolveRuntimeModelSelection,
   shouldMockAuthoredRuntimeModels,
   type RuntimeModelSelectionDefaults,
 } from "#models/resolve-model.js";
-import { compiledBundleOf, type CompiledBundle } from "#execution/session/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { SessionAgentSettings } from "#execution/session/session-agent.js";
 import type {
   AgentReasoningDefinition,
@@ -48,6 +47,7 @@ import {
   type ResolveHarnessModel,
 } from "./agent-plan.js";
 import { connectionsLayer } from "./connections.js";
+export { memoryLayer, memoryToolsLayer } from "#memory/definition.js";
 export type { AgentPlan, AssembledAgentPlan, ResolveHarnessModel };
 export type { DefaultRuntimeHarnessOptions } from "./default-runtime-harness.js";
 
@@ -88,15 +88,20 @@ export function buildAgentStack(plan: AgentPlan): HarnessStack {
   return buildBaseAgentStack(withServerPlanDefaults(plan));
 }
 
+export interface ModelResolverContext {
+  readonly modelMetadata: () => Promise<ModelMetadata>;
+  readonly tools?: readonly ResolvedToolDefinition[];
+}
+
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
-  bundle: Pick<CompiledBundle, "modelMetadata">,
+  source: Pick<ModelResolverContext, "modelMetadata">,
   defaults?: RuntimeModelSelectionDefaults,
 ): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
   const selection = await resolveRuntimeModelSelection({
     defaults,
     durability: "live",
-    modelMetadata: bundle.modelMetadata,
+    modelMetadata: source.modelMetadata,
     selection: result,
   });
   const choice: ModelChoice =
@@ -117,7 +122,7 @@ const PARENT_MODEL_SLOT = {
   label: "the model the session was given",
 } as const;
 
-export function parentModelLayerFor(bundle?: CompiledBundle): HarnessLayer {
+export function parentModelLayerFor(source?: ModelResolverContext): HarnessLayer {
   return {
     ...PARENT_MODEL_SLOT,
     resolveModel: async (run, below) => {
@@ -128,7 +133,7 @@ export function parentModelLayerFor(bundle?: CompiledBundle): HarnessLayer {
       const reference = givenModel(run.container);
       if (reference === undefined) return await below();
       if (reference.sourceModelResolver !== true) return { reference };
-      return (await resolveParentModelResolver(run, reference, bundle)) ?? { reference };
+      return (await resolveParentModelResolver(run, reference, source)) ?? { reference };
     },
   };
 }
@@ -136,21 +141,22 @@ export function parentModelLayerFor(bundle?: CompiledBundle): HarnessLayer {
 async function resolveParentModelResolver(
   run: InternalLayerRun,
   reference: RuntimeModelReference,
-  closedBundle?: CompiledBundle,
+  closedSource?: ModelResolverContext,
 ): Promise<ModelChoice | undefined> {
   const kept = await evaluateDynamic(
     run,
     PARENT_MODEL_SLOT,
     async (evaluation) => {
-      const bundle = closedBundle ?? compiledBundleOf(run.container);
-      if (bundle === undefined) {
+      const agent = run.container.get(SessionAgentKey);
+      const modelMetadata = closedSource?.modelMetadata ?? agent?.modelMetadata;
+      if (modelMetadata === undefined) {
         throw new DynamicModelSelectionError(
           new Error(
-            `Cannot resolve agent({ models }) resolver for "${reference.id}" without a compiled agent bundle.`,
+            `Cannot resolve agent({ models }) resolver for "${reference.id}" without model metadata.`,
           ),
         );
       }
-      const resolve = loadAgentToolModelResolver(bundle, reference);
+      const resolve = loadAgentToolModelResolver(closedSource?.tools ?? [], reference);
       const selection: AgentToolResolvedModelSelection = {
         model: reference.id,
         reasoning: reference.reasoning ?? "provider-default",
@@ -164,7 +170,7 @@ async function resolveParentModelResolver(
       try {
         const { choice, live } = await resolveEveDynamicModel(
           result as PublicAgentDynamicModelResult,
-          bundle,
+          { modelMetadata },
           {
             contextWindowTokens: reference.contextWindowTokens,
             id: reference.id,
@@ -187,21 +193,17 @@ async function resolveParentModelResolver(
 }
 
 function loadAgentToolModelResolver(
-  bundle: CompiledBundle,
+  tools: readonly ResolvedToolDefinition[],
   reference: RuntimeModelReference,
 ): AgentToolModelResolver {
   const source = reference.source;
-  const targetNodeId = reference.sourceNodeId ?? bundle.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID;
-  const matchTool = (tool: CompiledBundle["resolvedAgent"]["tools"][number]) =>
-    source !== undefined &&
-    tool.sourceId === source.sourceId &&
-    tool.exportName === source.exportName &&
-    tool.logicalPath === source.logicalPath;
-  const models =
-    (reference.sourceNodeId === undefined || reference.sourceNodeId === bundle.nodeId
-      ? bundle.resolvedAgent.tools.find(matchTool)?.agentToolModels
-      : undefined) ??
-    bundle.graph?.nodesByNodeId.get(targetNodeId)?.agent.tools.find(matchTool)?.agentToolModels;
+  const models = tools.find(
+    (tool) =>
+      source !== undefined &&
+      tool.sourceId === source.sourceId &&
+      tool.exportName === source.exportName &&
+      tool.logicalPath === source.logicalPath,
+  )?.agentToolModels;
   if (models?.kind !== "resolver") {
     throw new Error(
       `The agent({ models }) resolver this session chose for "${reference.id}" is no longer a resolver function in "${source?.logicalPath ?? "the agent tool"}".`,
@@ -268,22 +270,6 @@ export function dynamicModelSlotLayer(
         return (kept?.live as ModelChoice | undefined) ?? { reference: value.reference };
       },
     },
-  );
-}
-
-export async function loadDynamicModelLayer(
-  bundle: CompiledBundle,
-): Promise<HarnessLayer | undefined> {
-  const dynamicModel = bundle.turnAgent.dynamicModel;
-  if (dynamicModel === undefined) return undefined;
-  const definition = await loadDynamicRuntimeModelDefinition({
-    dynamicModel,
-    scope: { graph: bundle.graph, nodeId: bundle.nodeId },
-  });
-  return dynamicModelSlotLayer(
-    { id: "model:agent", label: `${dynamicModel.logicalPath}#model` },
-    authoredEvaluate(dynamicEvaluate(definition)),
-    (result) => resolveEveDynamicModel(result, bundle),
   );
 }
 

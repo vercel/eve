@@ -1,5 +1,4 @@
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";
 import type {
   OpenedSubscription,
@@ -14,7 +13,7 @@ export interface SubscriptionOwners {
   ): Promise<{ binding: SubscriptionBinding; opened: OpenedSubscription | undefined } | undefined>;
   start(
     binding: SubscriptionBinding,
-    target: SubscriptionRuntimeTarget | CompiledBundle,
+    target: SubscriptionRuntimeTarget,
     signal?: AbortSignal,
   ): Promise<OpenedSubscription | undefined>;
   retire(bindingId: string): Promise<boolean>;

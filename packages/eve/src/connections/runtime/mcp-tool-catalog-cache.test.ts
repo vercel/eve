@@ -13,11 +13,11 @@ import { EMPTY_STACK } from "#definitions/harness/stack.js";
 import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
 import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { createConnectionInstanceId } from "#connections/runtime/instance-identity.js";
@@ -65,11 +65,24 @@ function makeAgent(
 ): SessionAgent {
   const id = overrides.id ?? "root-agent";
   const source: RuntimeCompiledArtifactsSource = overrides.source ?? { kind: "bundled" };
-  return fromCompiledBundle({
-    compiledArtifactsSource: source,
-    nodeId: overrides.nodeId,
-    turnAgent: { id },
-  } as never);
+  return createSessionAgent({
+    adapters: undefined as never,
+    connections: () => undefined,
+    delegates: () => ({}),
+    harness: async () => EMPTY_STACK,
+    id: () => id,
+    nodeId: () => overrides.nodeId,
+    reference: () => ({
+      kind: "bundle",
+      ...(overrides.nodeId !== undefined && { nodeId: overrides.nodeId }),
+      source,
+    }),
+    revision: async () => "test",
+    roster: () => undefined as never,
+    sandbox: async () => undefined,
+    settings: () => ({}),
+    source,
+  });
 }
 
 const DEFAULT_AGENT = makeAgent();

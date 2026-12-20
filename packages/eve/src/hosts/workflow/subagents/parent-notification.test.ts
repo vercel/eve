@@ -4,9 +4,9 @@ import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 import { ContextContainer } from "#context/container.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
 import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
 import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
-import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
 import {
   bindTurnCallerContext,
   NOT_PENDING_RETRY_DELAYS_MS,
@@ -20,8 +20,9 @@ import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { requestPublicDestination } from "#execution/public-destination.js";
 
-vi.mock("#execution/session/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: vi.fn(),
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: vi.fn(),
 }));
 
 vi.mock("#compiled/@workflow/core/runtime.js", () => ({
@@ -44,17 +45,26 @@ const ZERO_USAGE = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 0, ou
 function createSerializedContext(
   adapterState: Record<string, unknown> = {},
 ): Record<string, unknown> {
-  const bundle = {
-    adapterRegistry: {
+  const source = { kind: "bundled" as const };
+  const agent = createSessionAgent({
+    adapters: {
       adaptersByKind: new Map([[SUBAGENT_ADAPTER_KIND, SUBAGENT_ADAPTER]]),
-    },
-    compiledArtifactsSource: { kind: "test" },
-    nodeId: undefined,
-  } as never;
-  vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle);
+    } as never,
+    connections: () => undefined,
+    delegates: () => ({}),
+    harness: async () => ({ activeStages: 0, layers: [], naked: false }),
+    id: () => "test-agent",
+    reference: () => ({ kind: "bundle", source }),
+    revision: async () => "test",
+    roster: () => undefined as never,
+    sandbox: async () => undefined,
+    settings: () => ({}),
+    source,
+  });
+  vi.mocked(resolveSessionAgentFromSource).mockResolvedValue(agent);
 
   const ctx = new ContextContainer();
-  ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+  ctx.set(SessionAgentKey, agent);
   ctx.set(SessionIdKey, "child-session");
   ctx.set(ChannelKey, {
     ...SUBAGENT_ADAPTER,

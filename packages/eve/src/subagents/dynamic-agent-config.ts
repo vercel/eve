@@ -8,7 +8,7 @@ import type {
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { currentModel } from "#definitions/harness/stack.js";
 import { inheritsParentModel } from "#subagents/inherit-parent-model.js";
-import { compiledBundleOf } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { resolveRuntimeModelSelection } from "#models/resolve-model.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
 import {
@@ -141,7 +141,7 @@ function parentProviderModel(
   parentNodeId?: string,
 ): DynamicSubagentModelReference | undefined {
   if (!inheritsParentModel(definition)) return undefined;
-  const parent = currentModel(state) ?? parentModel ?? compiledBundleOf(state)?.turnAgent.model;
+  const parent = currentModel(state) ?? parentModel;
   if (parent?.source === undefined) return undefined;
   const { liveModelId: _liveModelId, reasoning: _reasoning, ...reference } = parent;
   return {
@@ -149,7 +149,7 @@ function parentProviderModel(
     sourceNodeId:
       reference.sourceNodeId ??
       parentNodeId ??
-      compiledBundleOf(state)?.nodeId ??
+      state.get(SessionAgentKey)?.nodeId ??
       ROOT_COMPILED_AGENT_NODE_ID,
   };
 }
@@ -160,6 +160,6 @@ function parentContextWindow(
   parentModel?: RuntimeModelReference,
 ): number | undefined {
   if (typeof model !== "string") return undefined;
-  const parent = currentModel(state) ?? parentModel ?? compiledBundleOf(state)?.turnAgent.model;
+  const parent = currentModel(state) ?? parentModel;
   return parent?.id === model ? parent.contextWindowTokens : undefined;
 }

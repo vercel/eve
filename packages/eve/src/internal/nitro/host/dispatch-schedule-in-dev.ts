@@ -37,7 +37,7 @@ export async function dispatchScheduleInDev(input: {
   }
 
   const inProcess = input.artifactsConfig.inProcess;
-  if (inProcess !== undefined && inProcess.getAgent().compiled === undefined) {
+  if (inProcess !== undefined && inProcess.getAgent().source === undefined) {
     const agent = inProcess.getAgent();
     const schedules = resolveSchedulesFromConfig(agent.config?.schedules, agent.name ?? agent.id);
     const registrations = createScheduleRegistrations(schedules);

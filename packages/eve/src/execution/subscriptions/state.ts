@@ -2,7 +2,7 @@ import type { SpanContext } from "#compiled/@opentelemetry/api/index.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { SessionTraceSeed } from "#context/keys.js";
 import { ANONYMOUS_PRINCIPAL } from "#execution/session/principal.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type {
   ManagedEventSubscribeInput,
   ManagedEventSubscription,

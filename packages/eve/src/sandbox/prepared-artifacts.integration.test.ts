@@ -3,8 +3,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { withBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { withBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
 import {
   loadSandboxPreparedArtifact,
   writeSandboxPreparedArtifactsManifest,

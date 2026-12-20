@@ -9,10 +9,13 @@ import {
   lookupCatalogModelByProviderModelId,
   lookupCatalogModelBySlug,
   modelCatalogResponseSchema,
+  modelMetadataSchema,
   type ModelCatalog,
   type ModelCatalogEntry,
   type ModelMetadata,
 } from "#internal/model-catalog.js";
+
+export { modelMetadataSchema, type ModelMetadata };
 
 const MODEL_CATALOG_CACHE_KIND = "eve-model-catalog-cache";
 const MODEL_CATALOG_CACHE_VERSION = 2;

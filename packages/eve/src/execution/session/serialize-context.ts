@@ -52,11 +52,14 @@ export async function deserializeContext(
   const reference = readAgentReference(data);
   if (reference !== undefined) {
     const agent = await resolveSessionAgent(reference);
-    if (agent.compiled !== undefined && data[STATE_LAYOUT_KEY] === undefined) {
-      data = await adoptLegacyStateLayout(data, agent.compiled);
+    if (
+      (agent.hostMetadata !== undefined || agent.source !== undefined) &&
+      data[STATE_LAYOUT_KEY] === undefined
+    ) {
+      data = await adoptLegacyStateLayout(data, agent);
     }
     ctx.set(SessionAgentKey, agent);
-    const defaultModelId = agent.compiled?.turnAgent?.model?.id;
+    const defaultModelId = typeof agent.config?.model === "string" ? agent.config.model : undefined;
     ctx.setVirtualContext(AgentIdentityKey, {
       ...(defaultModelId !== undefined && { defaultModelId }),
       id: agent.id,

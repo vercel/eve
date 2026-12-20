@@ -2,7 +2,7 @@ import { cp, mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { loadSandboxPreparedArtifactsManifest } from "#sandbox/prepared-artifacts.js";
 import { resolveLocalProviderTemplateRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
 import { isObject } from "#shared/guards.js";

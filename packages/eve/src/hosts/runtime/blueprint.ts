@@ -166,7 +166,7 @@ export type InlineAgentFields = {
   readonly id?: string;
   /** Optional agent name used for schedule queues, traces, and logs. */
   readonly name?: string;
-  /** Optional short description of the agent. */
+  /** Optional description for the agent. */
   readonly description?: string;
   /** Optional list of default or authored tool names disabled on this agent. */
   readonly disabledTools?: readonly string[];
@@ -180,6 +180,8 @@ export type InlineAgentFields = {
     readonly workflow?: {
       readonly modelCallsPerStep?: number;
       readonly retention?: AgentWorkflowRetentionDefinition;
+      readonly vm?: import("#shared/agent-definition.js").AgentWorkflowVmDefinition;
+      readonly world?: import("#shared/agent-definition.js").AgentWorkflowWorldDefinition;
     };
   };
   /** Optional harness mounted on this agent. */

@@ -1,23 +1,29 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { resolveAgentApproval } from "#approval/resolve-approval.js";
+import type { Approval } from "#approval/definition.js";
 import { createRuntimeAdapterRegistry } from "#channel/registry.js";
-import { resolveConnectionValue } from "#compiler/resolve/resources.js";
 import { settingsOf } from "#compiler/stack/compiled-stack.js";
 import type {
   ResolvedChannelDefinition,
   ResolvedConnectionDefinition,
   ResolvedRuntimeDelegationNode,
 } from "#compiler/types.js";
+import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { createSessionAgent } from "#definitions/session-agent.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { agentConfigRoster, createDirectChildRuntime } from "#execution/agent-sessions/roster.js";
-import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent, SessionAgentReference } from "#execution/session/session-agent.js";
 import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
+import type { ModelMetadata } from "#compiler/model-catalog.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
+import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import type { DynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config.js";
 import {
   createRuntimeSubagentRegistry,
@@ -36,11 +42,39 @@ import { normalizeInlineSandbox } from "./inline-sandbox.js";
 
 export interface SessionAgentFromConfigOptions {
   readonly appRoot?: string;
+  readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
+  readonly hostMetadata?: HostBuildMetadata;
   readonly id?: string;
+  readonly isTargetConfig?: boolean;
+  readonly modelMetadata?: () => Promise<ModelMetadata>;
   readonly name?: string;
   readonly nodeId?: string;
+  readonly preparedArtifacts?: () => SandboxPreparedArtifactsManifest | null;
   readonly revision?: string;
+  readonly rootApproval?: Approval;
+  readonly rootSessionUsage?: NonNullable<RuntimeAgentDefinition["limits"]>["sessionUsage"];
   readonly runtimeReferenceId?: string;
+}
+
+function findConfigForNodeId(
+  root: RuntimeAgentDefinition,
+  nodeId: string | undefined,
+): RuntimeAgentDefinition {
+  if (nodeId === undefined || nodeId === ROOT_RUNTIME_AGENT_NODE_ID || nodeId === "root") {
+    return root;
+  }
+  const segments = nodeId.includes("::")
+    ? nodeId.split("::").map((part) => part.replace(/^subagents\//, "").replace(/^subagent:/, ""))
+    : nodeId.split("/").filter((part, index) => !(index % 2 === 0 && part === "subagents"));
+  let current = flattenAgentConfigExtensions(root);
+  for (const segment of segments) {
+    const next = current.subagents?.[segment];
+    if (next === undefined || isDynamicSentinel(next) || isRemoteAgentDefinition(next)) {
+      throw new Error(`Subagent node "${nodeId}" could not be found in agent config.`);
+    }
+    current = flattenAgentConfigExtensions(next);
+  }
+  return current;
 }
 
 function buildSubagentRegistry(
@@ -111,7 +145,27 @@ export function sessionAgentFromConfig(
   rawConfig: RuntimeAgentDefinition,
   options: SessionAgentFromConfigOptions = {},
 ): SessionAgent {
-  const def = flattenAgentConfigExtensions(rawConfig);
+  const rootDef = flattenAgentConfigExtensions(rawConfig);
+  const targetConfig =
+    options.nodeId !== undefined && options.isTargetConfig !== true
+      ? findConfigForNodeId(rootDef, options.nodeId)
+      : rootDef;
+  const effectiveApproval = resolveAgentApproval(
+    options.rootApproval ?? rootDef.approval,
+    options.nodeId !== undefined ? targetConfig.approval : undefined,
+  );
+  const effectiveSessionUsage =
+    targetConfig.limits?.sessionUsage !== undefined
+      ? targetConfig.limits.sessionUsage
+      : (options.rootSessionUsage ?? rootDef.limits?.sessionUsage);
+  const def: RuntimeAgentDefinition = {
+    ...targetConfig,
+    ...(effectiveApproval !== undefined && { approval: effectiveApproval }),
+    ...(effectiveSessionUsage !== undefined &&
+      effectiveSessionUsage !== targetConfig.limits?.sessionUsage && {
+        limits: { ...targetConfig.limits, sessionUsage: effectiveSessionUsage },
+      }),
+  };
   const name = options.name ?? def.name ?? options.id ?? def.id ?? "agent";
   const instanceId = crypto.randomUUID();
   const id = options.id ?? def.id ?? `config:${name}:${instanceId}`;
@@ -149,24 +203,37 @@ export function sessionAgentFromConfig(
     childNodeId: string,
     dynamicConfig?: DynamicSubagentAgentConfig,
   ): SessionAgent | undefined => {
+    if (childNodeId === ROOT_RUNTIME_AGENT_NODE_ID || childNodeId === resolvedNodeId) {
+      return agent;
+    }
     const existing = childAgentCache.get(childNodeId);
     if (existing !== undefined) return existing;
     const childDef = childConfigs.get(childNodeId);
     const childName = childNodeId.split("/").at(-1) ?? "subagent";
     if (childDef !== undefined) {
-      const child = sessionAgentFromConfig(childDef, {
+      const child = sessionAgentFromConfig(rawConfig, {
         appRoot: options.appRoot,
+        ...(options.compiledArtifactsSource !== undefined && {
+          compiledArtifactsSource: options.compiledArtifactsSource,
+        }),
+        ...(options.hostMetadata !== undefined && { hostMetadata: options.hostMetadata }),
         id: `${id}:${childNodeId}`,
+        ...(options.modelMetadata !== undefined && { modelMetadata: options.modelMetadata }),
         name: childDef.name ?? childName,
         nodeId: childNodeId,
+        ...(options.preparedArtifacts !== undefined && {
+          preparedArtifacts: options.preparedArtifacts,
+        }),
         revision,
+        rootApproval: effectiveApproval,
+        ...(effectiveSessionUsage !== undefined && { rootSessionUsage: effectiveSessionUsage }),
       });
       childAgentCache.set(childNodeId, child);
       return child;
     }
     if (dynamicConfig !== undefined) {
       const dynamicDef: RuntimeAgentDefinition = {
-        ...(def.approval !== undefined && { approval: def.approval }),
+        ...(effectiveApproval !== undefined && { approval: effectiveApproval }),
         ...(dynamicConfig.compaction !== undefined && {
           compaction: {
             ...(dynamicConfig.compaction.model !== undefined && {
@@ -188,10 +255,21 @@ export function sessionAgentFromConfig(
       };
       return sessionAgentFromConfig(dynamicDef, {
         appRoot: options.appRoot,
+        ...(options.compiledArtifactsSource !== undefined && {
+          compiledArtifactsSource: options.compiledArtifactsSource,
+        }),
+        ...(options.hostMetadata !== undefined && { hostMetadata: options.hostMetadata }),
         id: `${id}:${childNodeId}`,
+        isTargetConfig: true,
+        ...(options.modelMetadata !== undefined && { modelMetadata: options.modelMetadata }),
         name: childName,
         nodeId: childNodeId,
+        ...(options.preparedArtifacts !== undefined && {
+          preparedArtifacts: options.preparedArtifacts,
+        }),
         revision,
+        rootApproval: effectiveApproval,
+        ...(effectiveSessionUsage !== undefined && { rootSessionUsage: effectiveSessionUsage }),
       });
     }
     return undefined;
@@ -208,11 +286,23 @@ export function sessionAgentFromConfig(
     ReturnType<NonNullable<typeof sandboxInfo>["prepare"]>
   > | null = null;
 
+  const durableSource =
+    options.compiledArtifactsSource !== undefined &&
+    options.compiledArtifactsSource.kind !== "memory"
+      ? options.compiledArtifactsSource
+      : undefined;
   const referenceId =
     options.runtimeReferenceId ?? `config:${id}:${nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID}`;
+  const reference: SessionAgentReference =
+    options.runtimeReferenceId !== undefined
+      ? { id: options.runtimeReferenceId, kind: "runtime" }
+      : durableSource !== undefined
+        ? { kind: "bundle", ...(nodeId !== undefined && { nodeId }), source: durableSource }
+        : { id: referenceId, kind: "runtime" };
 
-  return createSessionAgent({
+  const agent = createSessionAgent({
     adapters,
+    ...(options.appRoot !== undefined && { appRoot: options.appRoot }),
     channels: () => channels,
     config: def,
     connections: () => (hasConnections ? staticConnections : undefined),
@@ -232,17 +322,28 @@ export function sessionAgentFromConfig(
       const core = createCoreAgent(toServerCoreAgentInput(def, name, undefined, nodeId));
       return core.harness;
     },
+    ...(options.hostMetadata !== undefined && { hostMetadata: options.hostMetadata }),
     id: () => id,
+    ...(options.modelMetadata !== undefined && { modelMetadata: options.modelMetadata }),
     name: () => def.name ?? options.name ?? name,
     nodeId: () => nodeId,
-    reference: () => ({ id: referenceId, kind: "runtime" }),
+    reference: () => reference,
     resolveModel: (ref) => resolveRuntimeModelReference(ref),
     revision: async () => revision,
     roster: (dynamicSelections) =>
       agentConfigRoster(
         {
+          ...(options.modelMetadata !== undefined && { modelMetadata: options.modelMetadata }),
           nodeId,
-          resolveChildRuntime: createDirectChildRuntime(resolveChildAgent),
+          resolveChildRuntime:
+            durableSource !== undefined
+              ? (target, overrides) => ({
+                  agentSessionRuntimeOverrides: overrides,
+                  compiledArtifactsSource: durableSource,
+                  dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+                  nodeId: target.action.nodeId,
+                })
+              : createDirectChildRuntime(resolveChildAgent),
           subagentRegistry,
         },
         dynamicSelections,
@@ -253,10 +354,13 @@ export function sessionAgentFromConfig(
         registry: sandboxInfo.registry,
         template: {
           appRoot: sandboxAppRoot,
+          ...(options.compiledArtifactsSource !== undefined && {
+            compiledArtifactsSource: options.compiledArtifactsSource,
+          }),
           prepareSandboxes: async () => {
             preparedSandboxManifest = await sandboxInfo.prepare();
           },
-          preparedArtifacts: () => preparedSandboxManifest,
+          preparedArtifacts: () => options.preparedArtifacts?.() ?? preparedSandboxManifest,
         },
       };
     },
@@ -269,6 +373,11 @@ export function sessionAgentFromConfig(
         retention: def.experimental?.workflow?.retention,
         sessionTimeoutMs: def.limits?.sessionTimeoutMs,
         sessionUsage: () => def.limits?.sessionUsage,
+        workflowVm: def.experimental?.workflow?.vm ?? rootDef.experimental?.workflow?.vm,
       }),
+    ...(options.compiledArtifactsSource !== undefined && {
+      source: options.compiledArtifactsSource,
+    }),
   });
+  return agent;
 }

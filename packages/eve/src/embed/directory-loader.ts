@@ -58,7 +58,7 @@ function slugOf(logicalPath: string): string {
   return ext.length > 0 ? base.slice(0, -ext.length) : base;
 }
 
-async function readSkillPackageFiles(
+export async function readSkillPackageFiles(
   rootPath: string,
   relDir = "",
 ): Promise<Record<string, Uint8Array>> {

@@ -3,8 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { z } from "#compiled/zod/index.js";
 import { githubChannel } from "#channels/github/index.js";
-import { createAgentNodeBundle } from "#compiler/resolve/graph.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ContextContainer } from "#context/container.js";
 import { AuthKey, SessionIdKey, ToolStubsKey } from "#context/keys.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -190,15 +188,14 @@ describe("createInProcessSubscriptionOwners TTL clamping", () => {
       credentials: { appSlug: "test", installationToken: "test" },
       experimental: { subscriptions: { events: ["status"], onEvent: () => null } },
     });
-    const { graph } = await compileFromMemory({ channels: { github }, model: "openai/gpt-5.4" });
-    const bundle = createAgentNodeBundle(graph);
-    const offered = offeredSubscriptions(bundle.resolvedAgent.channels);
+    const { agent } = await compileFromMemory({ channels: { github }, model: "openai/gpt-5.4" });
+    const offered = offeredSubscriptions(agent.channels?.() ?? []);
     const local = createInProcessSubscriptionOwners();
     const restore = registerInProcessSubscriptions(local.owners);
     try {
       const ctx = new ContextContainer();
       ctx.setVirtualContext(SessionIdKey, "session_1");
-      ctx.setVirtualContext(SessionAgentKey, fromCompiledBundle(bundle));
+      ctx.setVirtualContext(SessionAgentKey, agent);
       const oneYearMs = 365 * 24 * 60 * 60 * 1_000;
       const result = await subscribeToChannel(
         offered,

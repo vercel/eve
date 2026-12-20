@@ -6,8 +6,8 @@ import {
   renderInstructionsBlock,
   type StaticInstructionEntry,
 } from "#compiler/stack/compose-prompt.js";
-import { compiledBundleOf, type CompiledBundle } from "#execution/session/session-agent-key.js";
 import type { ResolvedDynamicDefinition } from "#compiler/types.js";
+import type { RuntimeTurnAgent } from "#models/bootstrap.js";
 import { createWorkspacePromptSection } from "#execution/workspace/spec.js";
 import { WORKSPACE_ROOT } from "#sandbox/workspace-types.js";
 import { normalizeInstructionsDefinition } from "#internal/authored-guards.js";
@@ -74,12 +74,9 @@ export function instructionsLayerFor(
           ),
         ),
       ),
-    resolveSystem: async (run, below) => {
+    resolveSystem: async (_run, below) => {
       const lower = await below();
-      const block =
-        instructions !== undefined
-          ? closedSystemBlock
-          : agentInstructionsOf(compiledBundleOf(run.container)?.resolvedAgent.instructions);
+      const block = closedSystemBlock;
       return [
         ...lower,
         section("eve.instructions", block === undefined ? "" : renderInstructionsBlock(block), {
@@ -98,7 +95,7 @@ export function instructionsLayerFor(
 export interface WorkspaceHarnessOptions {
   readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
-  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
+  readonly workspaceSpec?: RuntimeTurnAgent["workspaceSpec"];
 }
 
 export function createWorkspaceHarness(options?: WorkspaceHarnessOptions): Harness {
@@ -197,7 +194,7 @@ function userInstruction(content: string | undefined, digest: string): Announcem
 }
 
 export function staticUserInstructions(
-  container: Pick<AlsContext, "get">,
+  _container: Pick<AlsContext, "get">,
   stack?: HarnessStack,
 ): readonly StaticUserInstruction[] {
   if (stack !== undefined) {
@@ -206,5 +203,5 @@ export function staticUserInstructions(
       return bound;
     }
   }
-  return extractStaticUserInstructions(compiledBundleOf(container)?.resolvedAgent.instructions);
+  return [];
 }

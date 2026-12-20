@@ -202,26 +202,16 @@ export async function startInProcessDev(
   });
 
   const readAgentInfo = async (): Promise<AgentInfoResult | undefined> => {
-    const agent = watched.agent;
-    const compiled = agent.compiled;
+    if (watched.agent.config === undefined) return undefined;
     try {
-      const { createAgentInfoPayload, createConfigAgentInfoPayload } =
-        await import("#internal/nitro/routes/info.js");
-      if (compiled !== undefined) {
-        return await createAgentInfoPayload({
-          appRoot: options.appRoot,
-          inProcess: {
-            getAgent: () => watched.agent,
-            runtime: undefined as never,
-          },
-          kind: "development",
-        });
-      }
-      return await createConfigAgentInfoPayload({
-        agent,
-        agentRoot,
+      const { createAgentInfoPayload } = await import("#internal/nitro/routes/info.js");
+      return await createAgentInfoPayload({
         appRoot: options.appRoot,
-        mode: "development",
+        inProcess: {
+          getAgent: () => watched.agent,
+          runtime: undefined as never,
+        },
+        kind: "development",
       });
     } catch {
       return undefined;
@@ -582,12 +572,10 @@ export function createInProcessDevelopmentServer(
               { PollingQueueClient },
               { createScheduleCollectionConsumer },
               { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
-              { declared },
             ] = await Promise.all([
               import("#compiled/@vercel/queue/index.js"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#schedules/internal/consumer-route.js"),
-              import("#compiler/types.js"),
             ]);
             assertOpen();
             const endpoint = new URL(queueBaseUrl);
@@ -609,22 +597,15 @@ export function createInProcessDevelopmentServer(
             let pollerTimer: ReturnType<typeof setTimeout> | undefined;
             const pollOnce = async () => {
               try {
-                const currentAgent = dev.watched.agent;
-                const bundle = currentAgent.compiled;
-                if (!closedPoller) {
-                  const agentName =
-                    bundle?.resolvedAgent.config?.name ?? currentAgent.name ?? currentAgent.id;
-                  const scheduleCollections =
-                    bundle !== undefined
-                      ? declared(bundle.resolvedAgent, "schedules").map((c) => ({
-                          providerKind: c.definition.provider.kind,
-                        }))
-                      : (await import("#schedules/tools/layers.js"))
-                          .resolveInlineScheduleCollections(
-                            currentAgent.config?.schedules,
-                            agentName,
-                          )
-                          .map((c) => ({ providerKind: c.definition.provider.kind }));
+                const current = dev.watched.agent;
+                if (!closedPoller && current.config !== undefined) {
+                  const { resolveInlineScheduleCollections } =
+                    await import("#schedules/tools/layers.js");
+                  const scheduleCollections = resolveInlineScheduleCollections(
+                    current.config.schedules,
+                    current.name ?? current.id,
+                  ).map((c) => ({ providerKind: c.definition.provider.kind }));
+                  const agentName = current.name ?? current.config.name;
                   if (
                     agentName !== undefined &&
                     hasVercelScheduleCollections({ scheduleCollections })

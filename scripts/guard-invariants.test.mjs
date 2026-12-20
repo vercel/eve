@@ -691,7 +691,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
       undefined,
     ],
     ["execution/example.ts", 'import "#memory/index.js";', 87],
-    ["compiler/stack/compiled-agent.ts", 'import "#memory/definition.js";', undefined],
+    ["compiler/stack/compiled-stack.ts", 'import "#memory/definition.js";', undefined],
     ["public/memory/index.ts", 'import "#memory/index.js";', undefined],
     ["execution/example.ts", 'import "#framework/host-inventory.js";', 87],
     ["compiler/channel-route-plan.ts", 'import "#framework/host-inventory.js";', undefined],

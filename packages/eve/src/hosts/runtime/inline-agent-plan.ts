@@ -3,16 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  getChannelBuildMetadata,
   isCompiledChannel,
   setChannelInstrumentationKind,
   type CompiledChannel,
 } from "#channel/compiled-channel.js";
 import { HTTP_ADAPTER_KIND } from "#channel/http.js";
 import { isHttpRouteDefinition, isWebSocketRouteDefinition } from "#channel/routes.js";
+import { extractVercelConnectMetadata } from "#shared/vercel-connect-metadata.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
-import { resolveConnectionValue } from "#compiler/resolve/resources.js";
-import { memoryLayer, memoryToolsLayer } from "#compiler/stack/compiled-agent.js";
-import { compactionModelLayer, dynamicModelSlotLayer } from "#compiler/stack/compiled-stack.js";
+import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import {
+  compactionModelLayer,
+  dynamicModelSlotLayer,
+  memoryLayer,
+  memoryToolsLayer,
+} from "#compiler/stack/compiled-stack.js";
 import { connectionLayer, connectionsLayer } from "#compiler/stack/connections.js";
 import { hookLayer } from "#compiler/stack/hooks.js";
 import { toolLayerFor } from "#compiler/stack/tools.js";
@@ -53,7 +59,17 @@ import {
 } from "#execution/instructions/layer.js";
 import { skillLayer } from "#execution/skills/layer.js";
 import { subagentLayerFor } from "#execution/subagents/layer.js";
-import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
+import {
+  createPreparedWorkflowToolHarnessDefinition,
+  createWorkflowToolHarnessDefinition,
+} from "#execution/tools/workflow/harness-definition.js";
+import { programFields } from "#execution/code-mode/harness.js";
+import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
+import { isFrameworkTool } from "#tools/provided/framework-tool.js";
+import {
+  createWorkflowProgramExecuteInput,
+  readWorkflowProgramOptions,
+} from "#tools/workflow-program-input.js";
 import {
   createSubscriptionsHarness,
   createSubscriptionsSearchSource,
@@ -82,7 +98,16 @@ import { definedFields } from "#shared/objects.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
 import type { NamedSkillDefinition, SkillPackageDefinition } from "#shared/skill-definition.js";
+import { readToolBehavior } from "#tools/behavior.js";
 import { lowerPortableTool } from "#tools/core-default-tools.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+import {
+  serializeInputSchema,
+  serializeOutputSchema,
+  toInputSchema,
+  toOutputSchema,
+  type ToolSchemaSource,
+} from "#tools/schema.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import {
   isWebSearchToolDefinition,
@@ -261,7 +286,9 @@ export function resolveChannelsFromConfig(
 ): readonly ResolvedChannelDefinition[] {
   if (channels === undefined) return [];
   const out: ResolvedChannelDefinition[] = [];
-  for (const [channelName, input] of Object.entries(channels)) {
+  for (const [channelName, rawInput] of Object.entries(channels)) {
+    const input =
+      typeof rawInput === "function" ? (rawInput as () => RuntimeChannelInput)() : rawInput;
     const compiled: CompiledChannel<any, any, any> = isCompiledChannel(input)
       ? input
       : (defineChannel(input as ChannelDefinition<any, any, any, any>) as CompiledChannel<
@@ -277,14 +304,21 @@ export function resolveChannelsFromConfig(
             kind: channelKind,
           })
         : compiled.adapter;
+    const buildMeta = getChannelBuildMetadata(compiled, channelName);
+    const rawConnect =
+      (compiled as { readonly vercelConnect?: unknown }).vercelConnect ??
+      (buildMeta as { readonly vercelConnect?: unknown } | undefined)?.vercelConnect;
+    const vercelConnect = extractVercelConnectMetadata(rawConnect);
     const base = {
       ...inlineMeta(agentName, "channel", channelName, `channels/${channelName}.ts`),
       adapter,
       adapterKind: adapter?.kind ?? channelKind,
       definition: compiled,
+      ...(buildMeta?.manifest !== undefined && { manifest: buildMeta.manifest }),
       name: channelName,
       ...(compiled.receive !== undefined && { receive: compiled.receive }),
       ...(compiled.turnPolicy !== undefined && { turnPolicy: compiled.turnPolicy }),
+      ...(vercelConnect !== undefined && { vercelConnect }),
     };
     const routes = compiled.routes ?? [];
     if (routes.length === 0) {
@@ -302,7 +336,8 @@ export function resolveChannelsFromConfig(
         route.method !== "WEBSOCKET" && isHttpRouteDefinition(route) ? route : undefined;
       const wsRoute =
         route.method === "WEBSOCKET" && isWebSocketRouteDefinition(route) ? route : undefined;
-      const cors = compiled.cors;
+      const cors =
+        (route as { readonly cors?: ResolvedChannelDefinition["cors"] }).cors ?? compiled.cors;
       out.push({
         ...base,
         ...(cors !== undefined && { cors }),
@@ -550,6 +585,109 @@ function buildInlineModelLayers(def: AgentDefinition, agentName: string): readon
   return layers;
 }
 
+function lowerSelfAgentFrameworkTool(
+  toolName: string,
+  entry: unknown,
+  nodeId: string,
+  deferSelfAgent: boolean,
+): ToolEntry["definition"] | undefined {
+  if (!isObject(entry)) return undefined;
+  const behavior = readToolBehavior(entry);
+  if (behavior?.handling?.kind !== "dispatch" || behavior.handling.action !== "self-agent") {
+    return undefined;
+  }
+  const description = Reflect.get(entry, "description");
+  const deferred = Reflect.get(entry, "deferred") as boolean | undefined;
+  const inputSchema = Reflect.get(entry, "inputSchema") as ToolSchemaSource | undefined;
+  const outputSchema = Reflect.get(entry, "outputSchema") as ToolSchemaSource | undefined;
+  const normalizedNodeId = nodeId.startsWith("inline:") ? ROOT_RUNTIME_AGENT_NODE_ID : nodeId;
+  return createPreparedWorkflowToolHarnessDefinition({
+    behavior: {
+      availability: behavior.availability,
+      handling: {
+        kind: "dispatch",
+        target: {
+          kind: "self-agent-call",
+          nodeId: normalizedNodeId,
+          subagentName: AGENT_TOOL_NAME,
+        },
+      },
+    },
+    deferred: deferred ?? (deferSelfAgent || undefined),
+    description: typeof description === "string" ? description : `Self-agent tool ${toolName}.`,
+    inputSchema: serializeInputSchema(inputSchema) ?? null,
+    kind: "authored-tool",
+    logicalPath: `tools/${toolName}.ts`,
+    name: toolName,
+    outputSchema: outputSchema !== undefined ? serializeOutputSchema(outputSchema) : undefined,
+    owner: { feature: "eve:defaults", kind: "framework" },
+    rootOnly: true,
+    sourceId: `framework:tools/${toolName}.ts`,
+  });
+}
+
+function lowerCompiledWorkflowTool(
+  toolName: string,
+  entry: unknown,
+): ToolEntry["definition"] | undefined {
+  if (!isObject(entry) || !isWorkflowToolDefinition(entry)) return undefined;
+  const ep = readWorkflowToolEntryPoints(entry)[0];
+  const fn = ep ? Reflect.get(entry, ep) : undefined;
+  if (!ep || typeof fn !== "function") return undefined;
+  const workflowId = readWorkflowFunctionId(fn);
+  if (workflowId === undefined) return undefined;
+  const approval = Reflect.get(entry, "approval") as
+    | ToolEntry["definition"]["approval"]
+    | undefined;
+  const availableInSubagents = Reflect.get(entry, "availableInSubagents") as boolean | undefined;
+  const deferred = Reflect.get(entry, "deferred");
+  const description = Reflect.get(entry, "description");
+  const endsTurn = Reflect.get(entry, "endsTurn") as ToolEntry["definition"]["endsTurn"];
+  const inputSchema = Reflect.get(entry, "inputSchema") as ToolSchemaSource | undefined;
+  const label = Reflect.get(entry, "label") as ToolEntry["definition"]["label"] | undefined;
+  const outputSchema = Reflect.get(entry, "outputSchema") as ToolSchemaSource | undefined;
+  const toModelOutput = Reflect.get(entry, "toModelOutput") as
+    | ToolEntry["definition"]["toModelOutput"]
+    | undefined;
+  const workflowProgram = readWorkflowProgramOptions(entry);
+  const rootOnly = availableInSubagents === false ? true : undefined;
+  return createWorkflowToolHarnessDefinition({
+    definition: {
+      ...(approval !== undefined && { approval }),
+      ...(availableInSubagents !== undefined && { availableInSubagents }),
+      behavior: {
+        availability: rootOnly === true ? ["root-session"] : [],
+        handling: {
+          kind: "dispatch",
+          target: {
+            entryPoint: ep,
+            kind: "workflow-tool-call",
+            workflowId,
+          },
+        },
+      },
+      ...(deferred === true && { deferred: true }),
+      description: typeof description === "string" ? description : `Workflow tool ${toolName}.`,
+      ...(endsTurn !== undefined && { endsTurn }),
+      ...(isFrameworkTool(entry) && { frameworkTool: true }),
+      inputSchema:
+        inputSchema === undefined
+          ? UNSPECIFIED_INPUT_SCHEMA
+          : (toInputSchema(inputSchema) ?? UNSPECIFIED_INPUT_SCHEMA),
+      ...(label !== undefined && { label }),
+      name: toolName,
+      ...(outputSchema !== undefined && { outputSchema: toOutputSchema(outputSchema) }),
+      ...(rootOnly === true && { rootOnly: true }),
+      ...(toModelOutput !== undefined && { toModelOutput }),
+      ...programFields(workflowProgram),
+    },
+    ...(workflowProgram !== undefined && {
+      executeInput: (input: unknown) => createWorkflowProgramExecuteInput(workflowProgram, input),
+    }),
+    workflowId,
+  });
+}
+
 function lowerServerWorkflowTool(
   toolName: string,
   entry: unknown,
@@ -559,8 +697,10 @@ function lowerServerWorkflowTool(
   const fn = ep ? Reflect.get(entry, ep) : undefined;
   if (!ep || typeof fn !== "function") return undefined;
   const approval = Reflect.get(entry, "approval") as ToolDefinition["approval"] | undefined;
+  const availableInSubagents = Reflect.get(entry, "availableInSubagents") as boolean | undefined;
   const deferred = Reflect.get(entry, "deferred");
   const description = Reflect.get(entry, "description");
+  const endsTurn = Reflect.get(entry, "endsTurn") as ToolDefinition["endsTurn"];
   const inputSchema = Reflect.get(entry, "inputSchema") as ToolDefinition["inputSchema"];
   const label = Reflect.get(entry, "label") as ToolDefinition["label"] | undefined;
   const outputSchema = Reflect.get(entry, "outputSchema") as
@@ -571,8 +711,10 @@ function lowerServerWorkflowTool(
     | undefined;
   return {
     ...(approval !== undefined && { approval }),
+    ...(availableInSubagents !== undefined && { availableInSubagents }),
     ...(deferred === true && { deferred: true }),
     description: typeof description === "string" ? description : `Workflow tool ${toolName}.`,
+    ...(endsTurn !== undefined && { endsTurn }),
     inputSchema,
     ...(label !== undefined && { label }),
     ...(outputSchema !== undefined && { outputSchema }),
@@ -594,6 +736,7 @@ function createServerLoweringHooks(
   lifecycle: RuntimeStepLifecycle | undefined,
   resolveModelOverride?: CoreAgentInput["resolveModel"],
 ): LowerAgentNodeHooks {
+  const durableWorkflow = lifecycle === undefined;
   return {
     prepareNode({
       def: rawDef,
@@ -621,6 +764,7 @@ function createServerLoweringHooks(
       const staticTools: Record<string, ToolDefinition<any, any>> = {};
       const dynamicTools: HarnessLayer[] = [];
       const webSearchEntries: [string, ToolEntry["definition"]][] = [];
+      const compiledWorkflowEntries: [string, ToolEntry["definition"]][] = [];
 
       for (const [toolName, entry] of Object.entries(rawTools)) {
         if (entry === undefined) continue;
@@ -653,18 +797,42 @@ function createServerLoweringHooks(
             },
           ]);
         } else {
-          const workflowLowered = lowerServerWorkflowTool(toolName, entry);
-          if (workflowLowered !== undefined) {
-            staticTools[toolName] = workflowLowered;
+          const selfAgentTool = lowerSelfAgentFrameworkTool(
+            toolName,
+            entry,
+            resolvedNodeId,
+            Object.keys(def.subagents ?? {}).length > 0,
+          );
+          if (selfAgentTool !== undefined) {
+            if (durableWorkflow) {
+              compiledWorkflowEntries.push([toolName, selfAgentTool]);
+            }
           } else {
-            const portable = lowerPortableTool(toolName, entry);
-            staticTools[toolName] = portable ?? (entry as ToolDefinition<any, any>);
+            const compiledWorkflow = durableWorkflow
+              ? lowerCompiledWorkflowTool(toolName, entry)
+              : undefined;
+            if (compiledWorkflow !== undefined) {
+              compiledWorkflowEntries.push([toolName, compiledWorkflow]);
+            } else {
+              const workflowLowered = lowerServerWorkflowTool(toolName, entry);
+              if (workflowLowered !== undefined) {
+                staticTools[toolName] = workflowLowered;
+              } else {
+                const portable = lowerPortableTool(toolName, entry);
+                staticTools[toolName] = portable ?? (entry as ToolDefinition<any, any>);
+              }
+            }
           }
         }
       }
 
+      const staticToolNames = new Set([
+        ...Object.keys(staticTools),
+        ...compiledWorkflowEntries.map(([toolName]) => toolName),
+      ]);
+      const extraStaticToolEntries = [...webSearchEntries, ...compiledWorkflowEntries];
       const webSearchLayer: HarnessLayer | undefined =
-        webSearchEntries.length === 0
+        extraStaticToolEntries.length === 0
           ? undefined
           : {
               id: `inline:${name}:web-search`,
@@ -672,7 +840,7 @@ function createServerLoweringHooks(
               resolveTools: async (_run, below) => {
                 const lower = await below();
                 const entries = new Map(lower.entries);
-                for (const [toolName, definition] of webSearchEntries) {
+                for (const [toolName, definition] of extraStaticToolEntries) {
                   entries.set(toolName, { definition, source: "tool" });
                 }
                 return { ...lower, entries };
@@ -712,7 +880,7 @@ function createServerLoweringHooks(
       const scheduleLayers = scheduleToolsLayers(
         scheduleCollections.filter((c) => c.offersTools === true),
         {
-          staticToolNames: new Set(Object.keys(staticTools)),
+          staticToolNames,
         },
       );
 
@@ -735,7 +903,7 @@ function createServerLoweringHooks(
               {
                 modelMetadata: loadInlineModelMetadata,
                 nodeId: resolvedNodeId,
-                staticToolNames: new Set(Object.keys(staticTools)),
+                staticToolNames,
               },
             ),
           );

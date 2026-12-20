@@ -10,7 +10,7 @@ import {
   type AuthoredSkillsSnapshot,
 } from "#execution/skills/harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
-import type { CompiledBundle } from "#execution/session/session-agent-key.js";
+import type { RuntimeTurnAgent } from "#models/bootstrap.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import { createWorkspaceHarness } from "#execution/instructions/layer.js";
 
@@ -23,7 +23,7 @@ export interface DefaultRuntimeHarnessOptions {
   readonly sandboxProvider?: string;
   readonly skipTaskTools?: boolean;
   readonly trackDynamicTools?: boolean;
-  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
+  readonly workspaceSpec?: RuntimeTurnAgent["workspaceSpec"];
 }
 
 export function createRuntimeDirectoryHarness(

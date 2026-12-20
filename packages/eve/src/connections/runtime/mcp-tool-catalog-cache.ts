@@ -4,7 +4,7 @@ import { type AlsContext, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { dynamicConnectionVersions, readDefinitionsState } from "#definitions/cached-slot.js";
-import { getRuntimeCompiledArtifactsCacheKey } from "#compiler/resolve/compiled-artifacts-source.js";
+import { getRuntimeCompiledArtifactsCacheKey } from "#execution/session/runtime-artifacts-source.js";
 import { hasConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { holdCallerIdentity } from "#connections/runtime/identity-hold.js";
 import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
@@ -237,15 +237,6 @@ function resolveAgentScope(ctx: AlsContext): unknown {
   const agent = ctx.get(SessionAgentKey);
   if (agent !== undefined) {
     const nodeId = runtimeNodeId(agent);
-    const compiled = agent.compiled;
-    if (compiled !== undefined) {
-      const source = compiled.compiledArtifactsSource;
-      const bundleKey =
-        source === undefined
-          ? null
-          : [getRuntimeCompiledArtifactsCacheKey(source), source.sandboxScope ?? null];
-      return ["bundle", bundleKey, compiled.turnAgent?.id ?? null, nodeId];
-    }
     const ref = agent.reference;
     if (ref === undefined) return undefined;
     if (ref.kind === "bundle") {

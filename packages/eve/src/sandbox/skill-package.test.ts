@@ -27,11 +27,10 @@ describe("normalizeSkillPackage", () => {
       "assets/query.json",
       "references/checklist.md",
     ]);
-    expect(packageDefinition.files[0]?.content).toEqual(
-      new TextEncoder().encode("Use primary sources.\n"),
-    );
+    const enc = new TextEncoder();
+    expect(packageDefinition.files[0]?.content).toEqual(enc.encode("Use primary sources.\n"));
     expect(packageDefinition.files[1]?.content).toEqual(new Uint8Array([1, 2, 3]));
-    expect(packageDefinition.files[2]?.content).toEqual(new TextEncoder().encode("# Checklist\n"));
+    expect(packageDefinition.files[2]?.content).toEqual(enc.encode("# Checklist\n"));
   });
 
   it("rejects unsafe names and package-relative paths", () => {

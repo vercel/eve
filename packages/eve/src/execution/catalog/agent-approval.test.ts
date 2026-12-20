@@ -13,7 +13,6 @@ import {
   workflowTool,
 } from "#testing/catalog-fixtures.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#compiler/resolve/graph.js";
 import { always } from "#tools/approval/policies.js";
 
 async function session(input: Parameters<typeof catalogContext>[0]) {
@@ -131,36 +130,23 @@ describe("agent approval in the step catalog", () => {
 });
 
 describe("resolveAgentApproval", () => {
-  const bundle = (root?: ApprovalPolicy, own?: ApprovalPolicy, nodeId?: string) =>
-    ({
-      graph: {
-        nodesByNodeId: new Map([
-          [ROOT_RUNTIME_AGENT_NODE_ID, { agent: { config: { approval: root } } }],
-        ]),
-      },
-      nodeId,
-      resolvedAgent: { config: { approval: own } },
-    }) as never;
   const status = (policy: ApprovalPolicy | undefined) => policy?.({} as never);
-  const CHILD_NODE = "subagents/reviewer";
 
   it("runs the root's policy once in the root session", () => {
     const root: ApprovalPolicy = () => "user-approval";
-    expect(resolveAgentApproval(bundle(root, () => "user-approval"))).toBe(root);
+    expect(resolveAgentApproval(root)).toBe(root);
   });
 
   it("applies the root's policy in a subagent session without its own", async () => {
     const root: ApprovalPolicy = () => "user-approval";
-    expect(resolveAgentApproval(bundle(root, undefined, CHILD_NODE))).toBe(root);
+    expect(resolveAgentApproval(root, undefined)).toBe(root);
   });
 
   it("doesn't let a subagent's own policy loosen the root's", async () => {
     const root: ApprovalPolicy = () => "user-approval";
-    expect(await status(resolveAgentApproval(bundle(root, () => "approved", CHILD_NODE)))).toBe(
-      "user-approval",
-    );
-    expect(
-      await status(resolveAgentApproval(bundle(root, () => ({ type: "denied" }), CHILD_NODE))),
-    ).toEqual({ type: "denied" });
+    expect(await status(resolveAgentApproval(root, () => "approved"))).toBe("user-approval");
+    expect(await status(resolveAgentApproval(root, () => ({ type: "denied" })))).toEqual({
+      type: "denied",
+    });
   });
 });

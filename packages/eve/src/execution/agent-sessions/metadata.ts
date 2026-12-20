@@ -1,23 +1,27 @@
+import type { ContextReader } from "#context/key.js";
 import { ParentSessionKey } from "#context/keys.js";
 import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
-import type { ContextReader } from "#context/key.js";
-import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import type { RuntimeSubagentRegistry } from "#subagents/registry.js";
 import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
 export function compiledDelegates(
-  bundle: CompiledBundle,
+  source: {
+    readonly description?: string;
+    readonly nodeId?: string;
+    readonly subagentRegistry: RuntimeSubagentRegistry;
+  },
   ctx: ContextReader,
 ): Readonly<Record<string, WorkflowAgentMetadata>> {
   const agents = new Map<string, WorkflowAgentMetadata>();
 
-  if (bundle.nodeId === undefined && ctx.get(ParentSessionKey) === undefined) {
+  if (source.nodeId === undefined && ctx.get(ParentSessionKey) === undefined) {
     agents.set(AGENT_TOOL_NAME, {
-      description: bundle.resolvedAgent.config?.description ?? "",
+      description: source.description ?? "",
     });
   }
 
-  for (const [name, registered] of bundle.subagentRegistry.subagentsByName ?? []) {
+  for (const [name, registered] of source.subagentRegistry.subagentsByName ?? []) {
     const description = registered.definition.description;
     if (description !== undefined) agents.set(name, { description });
   }

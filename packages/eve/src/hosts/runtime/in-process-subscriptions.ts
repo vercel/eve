@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { SessionAgentKey, type CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { openIdempotencyKey } from "#execution/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import { resolveChannelScopes } from "#execution/subscriptions/resolve.js";
 import {
   SubscriptionRuntimeTargetKey,
-  toSubscriptionRuntimeTarget,
   type SubscriptionRuntimeTarget,
 } from "#execution/subscriptions/runtime-target.js";
 import { subscriptionSource } from "#execution/subscriptions/sources/index.js";
@@ -130,10 +129,9 @@ export function createInProcessSubscriptionOwners(): {
           .filter((e) => e.binding.sessionId === sid)
           .map((e) => owners.retire(e.binding.id)),
       )),
-    async start(binding, targetOrBundle: SubscriptionRuntimeTarget | CompiledBundle) {
+    async start(binding, target: SubscriptionRuntimeTarget) {
       const existing = entries.get(binding.id);
       if (existing) return existing.opened;
-      const target = toSubscriptionRuntimeTarget(targetOrBundle);
       const out = await withCtx(binding, target, (ctx) =>
         subscriptionSource(binding.source.kind).open({
           binding,

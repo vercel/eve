@@ -5,9 +5,9 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
-import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
@@ -45,7 +45,6 @@ import { defineRouteTool } from "#execution/catalog/route-tool.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { harnessContext } from "#definitions/harness/context.js";
 import {
-  catalogBundle,
   connectionRegistry,
   connectionTool,
   fakeConnection,
@@ -979,17 +978,20 @@ describe("fromPublicTools and mergeProvidedTools", () => {
         principalType: "user",
       });
       ctx.set(SessionIdKey, "harness-connections-session");
-      const bundle = catalogBundle({
-        connections: [linear.definition, github.definition],
+      const agent = sessionAgentFromConfig({
+        harness,
+        id: "test-agent",
+        model: "openai/gpt-5.4",
+        name: "test-agent",
       });
-      ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+      ctx.set(SessionAgentKey, agent);
       ctx.set(ConnectionRegistryKey, connectionRegistry([linear, github]));
       enterSessionProjection(ctx, undefined);
       const catalog = await nativeCatalog({
         agentTools: toolMap(inlineTool("read"), inlineTool("deferred_note", { deferred: true })),
         ctx,
         endsTurn: true,
-        harness: buildAgentStack({ ...(await agentContentsOf(bundle)), harness }),
+        harness: await agent.harness(),
         session: {},
       });
       return { catalog, run: <T>(fn: () => T) => contextStorage.run(ctx, fn) };

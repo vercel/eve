@@ -1,21 +1,26 @@
+import type { ApprovalPolicy } from "#approval/definition.js";
+import type { SandboxEnvironment, SandboxSelector } from "#context/sandbox-environment.js";
 import type {
-  AgentExtensionEntry,
-  AgentExtensionSpec,
-  AgentInstructionSpec,
-  AgentNodeSpec,
-  AgentSandboxSpec,
-  AgentSkillSpec,
-  AgentSpec,
-  AgentSubagentSpec,
-  AgentToolSpec,
-} from "#compiler/agent-graph/spec.js";
-import type { DynamicSubagentResult } from "#definitions/authoring/agent.js";
+  AgentBuildDefinition,
+  AgentCompactionDefinition,
+  AgentExperimentalDefinition,
+  AgentLimitsDefinition,
+  AgentModelDefinition,
+  AgentReasoningDefinition,
+  AgentWorkflowDefinition,
+  DynamicSubagentResult,
+} from "#definitions/authoring/agent.js";
 import type {
   ExtensionHandle,
   MountedExtension,
   NoConfigExtensionHandle,
 } from "#definitions/authoring/extension.js";
+import type {
+  DynamicInstructionsResult,
+  InstructionsDefinition,
+} from "#definitions/authoring/instructions.js";
 import type { RemoteAgentDefinition } from "#definitions/authoring/remote-agent.js";
+import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
 import { isDynamicSentinel, type DynamicSentinel } from "#dynamic/definition.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import type {
@@ -25,16 +30,49 @@ import type {
   RuntimeAgentDefinition,
 } from "#hosts/runtime/blueprint.js";
 import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
+import type { AgentToolExposure } from "#shared/agent-definition.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import type { WorkflowToolDefinition } from "#tools/workflow-definition.js";
 
-export type {
-  AgentInstructionSpec as CreateAgentInstructionEntry,
-  AgentSandboxSpec as CreateAgentSandboxInput,
-  AgentSkillSpec as CreateAgentSkillEntry,
-  AgentToolSpec as CreateAgentToolEntry,
-};
+export type CreateAgentInstructionEntry =
+  | string
+  | InstructionsDefinition
+  | DynamicSentinel<DynamicInstructionsResult>;
 
-export interface CreateAgentExtensionSpec extends Omit<AgentExtensionSpec, "subagents"> {
+type CreateAgentInstructionsSpec =
+  | CreateAgentInstructionEntry
+  | readonly CreateAgentInstructionEntry[]
+  | Readonly<Record<string, CreateAgentInstructionEntry>>;
+
+export type CreateAgentSkillEntry =
+  | SkillDefinition
+  | {
+      readonly description: string;
+      readonly content: string;
+      readonly metadata?: Readonly<Record<string, string>>;
+    }
+  | DynamicSentinel<DynamicSkillResult>;
+
+export type CreateAgentToolEntry =
+  | { readonly description: string }
+  | WorkflowToolDefinition
+  | DynamicSentinel<unknown>
+  | unknown;
+
+export type CreateAgentSandboxInput =
+  | SandboxEnvironment
+  | SandboxSelector
+  | { readonly environment?: SandboxEnvironment; readonly default: SandboxSelector }
+  | ((...args: never[]) => unknown);
+
+export interface CreateAgentExtensionSpec {
+  readonly instructions?: CreateAgentInstructionsSpec;
+  readonly tools?: Readonly<Record<string, CreateAgentToolEntry>>;
+  readonly skills?: Readonly<Record<string, CreateAgentSkillEntry>>;
+  readonly hooks?: Readonly<Record<string, unknown>>;
+  readonly connections?: Readonly<Record<string, unknown>>;
+  readonly channels?: Readonly<Record<string, unknown>>;
+  readonly schedules?: Readonly<Record<string, unknown>>;
   readonly subagents?: Readonly<Record<string, CreateSubagentEntry>>;
 }
 
@@ -44,13 +82,35 @@ export type CreateAgentExtensionEntry =
   | NoConfigExtensionHandle
   | CreateAgentExtensionSpec;
 
-export interface CreateSubagentInput extends Omit<
-  AgentNodeSpec,
-  "description" | "extensions" | "subagents"
-> {
-  readonly description: string;
+interface CreateAgentNodeFields {
+  readonly name?: string;
+  readonly description?: string;
+  readonly model: AgentModelDefinition;
+  readonly modelContextWindowTokens?: number;
+  readonly reasoning?: AgentReasoningDefinition;
+  readonly limits?: AgentLimitsDefinition;
+  readonly compaction?: AgentCompactionDefinition;
+  readonly workflow?: AgentWorkflowDefinition;
+  readonly experimental?: AgentExperimentalDefinition;
+  readonly approval?: ApprovalPolicy;
+  readonly build?: AgentBuildDefinition;
+  readonly defaultTools?: boolean;
+  readonly tool?: AgentToolExposure;
+  readonly instructions?: CreateAgentInstructionsSpec;
+  readonly tools?: Readonly<Record<string, CreateAgentToolEntry>>;
+  readonly skills?: Readonly<Record<string, CreateAgentSkillEntry>>;
+  readonly hooks?: Readonly<Record<string, unknown>>;
+  readonly connections?: Readonly<Record<string, unknown>>;
+  readonly channels?: Readonly<Record<string, unknown>>;
+  readonly schedules?: Readonly<Record<string, unknown>>;
+  readonly memory?: unknown;
+  readonly sandbox?: CreateAgentSandboxInput;
   readonly extensions?: Readonly<Record<string, CreateAgentExtensionEntry>>;
   readonly subagents?: Readonly<Record<string, CreateSubagentEntry>>;
+}
+
+export interface CreateSubagentInput extends Omit<CreateAgentNodeFields, "description"> {
+  readonly description: string;
 }
 
 export type CreateSubagentEntry =
@@ -58,69 +118,14 @@ export type CreateSubagentEntry =
   | RemoteAgentDefinition
   | DynamicSentinel<DynamicSubagentResult>;
 
-export interface CreateAgentInput extends Omit<AgentNodeSpec, "extensions" | "subagents"> {
+export interface CreateAgentInput extends CreateAgentNodeFields {
   readonly appRoot?: string;
-  readonly extensions?: Readonly<Record<string, CreateAgentExtensionEntry>>;
-  readonly subagents?: Readonly<Record<string, CreateSubagentEntry>>;
 }
 
 const MOUNTED_EXTENSION = Symbol.for("eve.mounted-extension");
 
-function toSubagents(
-  subagents: Readonly<Record<string, CreateSubagentEntry>>,
-): Record<string, AgentSubagentSpec> {
-  const converted: Record<string, AgentSubagentSpec> = {};
-  for (const [name, entry] of Object.entries(subagents)) {
-    if (isRemoteAgentDefinition(entry)) {
-      converted[name] = { definition: entry, kind: "remote" };
-    } else if (isDynamicSentinel(entry)) {
-      converted[name] = { kind: "dynamic", resolver: entry };
-    } else {
-      converted[name] = { kind: "local", spec: toNodeSpec(entry) };
-    }
-  }
-  return converted;
-}
-
-function toExtensions(
-  extensions: Readonly<Record<string, CreateAgentExtensionEntry>>,
-): Record<string, AgentExtensionEntry> {
-  const converted: Record<string, AgentExtensionEntry> = {};
-  for (const [namespace, entry] of Object.entries(extensions)) {
-    if (
-      typeof entry === "object" &&
-      entry !== null &&
-      Reflect.get(entry, MOUNTED_EXTENSION) !== true &&
-      "subagents" in entry &&
-      entry.subagents !== undefined
-    ) {
-      converted[namespace] = { ...entry, subagents: toSubagents(entry.subagents) };
-    } else {
-      converted[namespace] = entry as AgentExtensionEntry;
-    }
-  }
-  return converted;
-}
-
-function toNodeSpec(input: Omit<CreateAgentInput, "appRoot">): AgentNodeSpec {
-  const { extensions, subagents, ...rest } = input;
-  return {
-    ...rest,
-    ...(extensions !== undefined && { extensions: toExtensions(extensions) }),
-    ...(subagents !== undefined && { subagents: toSubagents(subagents) }),
-  };
-}
-
-export function toAgentSpec(input: CreateAgentInput): AgentSpec {
-  const { appRoot, ...root } = input;
-  return {
-    ...(appRoot !== undefined && { appRoot }),
-    root: toNodeSpec(root),
-  };
-}
-
 function normalizeSandbox(
-  sandbox: AgentSandboxSpec | undefined,
+  sandbox: CreateAgentSandboxInput | undefined,
 ): InlineSandboxDefinition | undefined {
   if (sandbox === undefined) return undefined;
   if (typeof sandbox === "object" && sandbox !== null && "default" in sandbox) {

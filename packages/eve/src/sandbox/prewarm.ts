@@ -21,22 +21,22 @@ import type {
 import {
   createDiskRuntimeCompiledArtifactsSource,
   getRuntimeCompiledArtifactsSandboxAppRoot,
+  loadStaticAgentEntry,
+  resolveRuntimeCompilerArtifactPaths,
   type RuntimeCompiledArtifactsSource,
   type RuntimeDiskCompiledArtifactsSource,
   type RuntimeMemoryCompiledArtifactsSource,
-} from "#compiler/resolve/compiled-artifacts-source.js";
-import {
-  getResolvedRuntimeAgentNode,
-  type ResolvedAgentGraphBundle,
-  ROOT_RUNTIME_AGENT_NODE_ID,
-} from "#compiler/resolve/graph.js";
-import {
-  loadBundledAgentEntry,
-  resolveRuntimeCompilerArtifactPaths,
-} from "#compiler/resolve/bundled-artifacts.js";
+} from "#execution/session/runtime-artifacts-source.js";
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { flattenAgentConfigExtensions } from "#hosts/runtime/inline-agent-plan.js";
+import { normalizeInlineSandbox } from "#hosts/runtime/inline-sandbox.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import { configSubagentNodeId } from "#hosts/runtime/inline-agent-plan.js";
+import { createCompiledSubagentNodeId, type HostBuildMetadata } from "#shared/host-metadata.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
-import type { RuntimeRegisteredSandbox } from "#sandbox/registry.js";
 import type { SandboxPreparedArtifactEntry } from "#shared/sandbox-prepared-artifacts.js";
 import { writeSandboxPreparedArtifactsManifest } from "#sandbox/prepared-artifacts.js";
 import { materializeWorkspaceDirectory } from "#execution/workspace/seed-files.js";
@@ -45,7 +45,8 @@ import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import { resolveSandboxSkillRoot } from "#sandbox/skill-paths.js";
 import { normalizeSkillPackage, skillPackageRevision } from "#sandbox/skill-package.js";
-import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#compiler/types.js";
+import type { NamedSkillDefinition } from "#shared/skill-definition.js";
+import type { WorkspaceResourceRoot } from "#compiler/types.js";
 
 export interface SandboxPreparedArtifactStore {
   write(input: {
@@ -69,12 +70,11 @@ interface PrewarmTarget {
   readonly sourceRevision: string;
 }
 
-interface NodeSandbox extends RuntimeRegisteredSandbox {
-  readonly definition: Extract<
-    RuntimeRegisteredSandbox["definition"],
-    { readonly kind: "independent" }
-  >;
+interface PrewarmNodeEntry {
+  readonly agentRoot?: string;
+  readonly config: RuntimeAgentDefinition;
   readonly nodeId: string;
+  readonly workspaceResourceRoot: WorkspaceResourceRoot;
 }
 
 type SandboxProviderPrepareDispatch = (input: {
@@ -83,10 +83,11 @@ type SandboxProviderPrepareDispatch = (input: {
 }) => Promise<SandboxJson>;
 
 interface PrewarmSandboxesInput {
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly appRoot: string;
   readonly compileDirectoryPath: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata?: HostBuildMetadata;
   readonly log?: (message: string) => void;
   readonly dispatch?: SandboxProviderPrepareDispatch;
   readonly preparedArtifactStore?: SandboxPreparedArtifactStore;
@@ -154,16 +155,10 @@ async function prewarmSandboxes(input: PrewarmSandboxesInput): Promise<void> {
 }
 
 export async function prewarmAppSandboxes(input: {
+  readonly agentConfig?: RuntimeAgentDefinition;
   readonly appRoot: string;
   readonly compiledArtifactsSource?: RuntimeCompiledArtifactsSource;
-  readonly loadAgentGraph?: (
-    input: Readonly<{
-      compiledArtifactsSource:
-        | RuntimeDiskCompiledArtifactsSource
-        | RuntimeMemoryCompiledArtifactsSource;
-      moduleGraph?: AuthoredModuleGraph;
-    }>,
-  ) => Promise<ResolvedAgentGraphBundle>;
+  readonly hostMetadata?: HostBuildMetadata;
   readonly log?: (message: string) => void;
   readonly moduleGraph?: AuthoredModuleGraph;
   readonly dispatch?: SandboxProviderPrepareDispatch;
@@ -174,53 +169,67 @@ export async function prewarmAppSandboxes(input: {
   if (compiledArtifactsSource.kind !== "disk" && compiledArtifactsSource.kind !== "memory") {
     throw new Error("prewarmAppSandboxes requires disk- or memory-backed compiled artifacts.");
   }
-  const graph = await (input.loadAgentGraph ?? loadGraphFromArtifacts)({
-    compiledArtifactsSource,
-    moduleGraph: input.moduleGraph,
-  });
+  const loaded =
+    input.agentConfig !== undefined
+      ? { agentConfig: input.agentConfig, hostMetadata: input.hostMetadata }
+      : await loadAgentConfigFromArtifacts({ compiledArtifactsSource });
 
   await prewarmSandboxes({
+    agentConfig: loaded.agentConfig,
     appRoot: getRuntimeCompiledArtifactsSandboxAppRoot(compiledArtifactsSource) ?? input.appRoot,
     compileDirectoryPath: resolveRuntimeCompilerArtifactPaths(compiledArtifactsSource.appRoot)
       .compileDirectoryPath,
     compiledArtifactsSource,
     dispatch: input.dispatch,
-    graph,
+    hostMetadata: loaded.hostMetadata,
     log: input.log,
     preparedArtifactStore: input.preparedArtifactStore,
   });
 }
 
 async function collectPrewarmTargets(input: {
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly appRoot: string;
   readonly compileDirectoryPath: string;
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
-  readonly graph: ResolvedAgentGraphBundle;
+  readonly hostMetadata?: HostBuildMetadata;
 }): Promise<readonly PrewarmTarget[]> {
   const targets: PrewarmTarget[] = [];
 
   await Promise.all(
-    collectNodeSandboxes(input.graph).map(async ({ definition, nodeId, workspaceResourceRoot }) => {
-      const agent = getResolvedRuntimeAgentNode(input.graph, nodeId).agent;
-      const sandboxRoot = join(
-        resolve(input.appRoot, relative(agent.metadata.appRoot, agent.metadata.agentRoot)),
-        "sandbox",
-      );
-      const provider = getSandboxEnvironmentRuntime(definition.environment);
-      const resources = await loadSandboxProviderResources({
-        compileDirectoryPath: input.compileDirectoryPath,
-        skills: agent.skills,
-        workspaceResourceRoot,
-      });
-      targets.push({
-        files: createSandboxProviderFiles(sandboxRoot),
-        label: formatLabel(nodeId),
-        nodeId,
-        provider,
-        resources,
-        sourceRevision: definition.revisionHash,
-      });
-    }),
+    collectNodeConfigs(input.agentConfig, input.hostMetadata).map(
+      async ({ agentRoot, config, nodeId, workspaceResourceRoot }) => {
+        if (config.sandbox === undefined) return;
+        const normalized = normalizeInlineSandbox(
+          config.sandbox,
+          config.name ?? "agent",
+          nodeId,
+          input.appRoot,
+        );
+        const definition = normalized.registry.sandbox.definition;
+        if (definition.kind === "parent") return;
+        const sandboxRoot = join(
+          agentRoot !== undefined && input.hostMetadata !== undefined
+            ? resolve(input.appRoot, relative(input.hostMetadata.appRoot, agentRoot))
+            : join(input.appRoot, "agent"),
+          "sandbox",
+        );
+        const provider = getSandboxEnvironmentRuntime(definition.environment);
+        const resources = await loadSandboxProviderResources({
+          compileDirectoryPath: input.compileDirectoryPath,
+          skills: extractStaticSkills(config),
+          workspaceResourceRoot,
+        });
+        targets.push({
+          files: createSandboxProviderFiles(sandboxRoot),
+          label: formatLabel(nodeId),
+          nodeId,
+          provider,
+          resources,
+          sourceRevision: definition.revisionHash,
+        });
+      },
+    ),
   );
 
   return targets.sort((left, right) => left.label.localeCompare(right.label));
@@ -228,7 +237,7 @@ async function collectPrewarmTargets(input: {
 
 async function loadSandboxProviderResources(input: {
   readonly compileDirectoryPath: string;
-  readonly skills: readonly ResolvedSkillDefinition[] | undefined;
+  readonly skills: readonly NamedSkillDefinition[] | undefined;
   readonly workspaceResourceRoot: WorkspaceResourceRoot;
 }): Promise<SandboxTemplateResources> {
   const { contentHash, logicalPath } = input.workspaceResourceRoot;
@@ -382,35 +391,85 @@ function describeIdentityValue(value: unknown): string {
   return typeof value === "number" ? String(value) : `a ${typeof value}`;
 }
 
-async function loadGraphFromArtifacts(input: {
+async function loadAgentConfigFromArtifacts(input: {
   readonly compiledArtifactsSource:
     | RuntimeDiskCompiledArtifactsSource
     | RuntimeMemoryCompiledArtifactsSource;
-  readonly moduleGraph?: AuthoredModuleGraph;
-}): Promise<ResolvedAgentGraphBundle> {
+}): Promise<{
+  readonly agentConfig: RuntimeAgentDefinition;
+  readonly hostMetadata?: HostBuildMetadata;
+}> {
   if (input.compiledArtifactsSource.kind === "memory") {
-    return input.compiledArtifactsSource.graph;
+    return {
+      agentConfig: input.compiledArtifactsSource.agentConfig,
+      hostMetadata: input.compiledArtifactsSource.hostMetadata,
+    };
   }
   const { appRoot } = input.compiledArtifactsSource;
-  const entry = await loadBundledAgentEntry({
+  const entry = await loadStaticAgentEntry({
     compiledArtifactsSource: input.compiledArtifactsSource,
     importAgentEntry: (agentEntryPath) => loadAuthoredModuleNamespace(agentEntryPath, { appRoot }),
   });
-  return await entry.buildGraph();
+  return { agentConfig: entry.agentConfig, hostMetadata: entry.hostMetadata };
 }
 
-function collectNodeSandboxes(graph: ResolvedAgentGraphBundle): readonly NodeSandbox[] {
-  return [...graph.nodesByNodeId.entries()].flatMap(([nodeId, node]) => {
-    const registered = node.sandboxRegistry.sandbox;
-    if (registered.definition.kind === "parent") return [];
-    return [
-      {
-        ...registered,
-        definition: registered.definition,
-        nodeId,
+function collectNodeConfigs(
+  rootConfig: RuntimeAgentDefinition,
+  hostMetadata?: HostBuildMetadata,
+): readonly PrewarmNodeEntry[] {
+  const entries: PrewarmNodeEntry[] = [];
+  const walk = (
+    cfg: RuntimeAgentDefinition,
+    runtimeNodeId: string,
+    compiledNodeId: string,
+  ): void => {
+    const flat = flattenAgentConfigExtensions(cfg);
+    const metaNode = hostMetadata?.nodes[compiledNodeId] ?? hostMetadata?.nodes[runtimeNodeId];
+    entries.push({
+      ...(metaNode !== undefined && { agentRoot: metaNode.agentRoot }),
+      config: flat,
+      nodeId: runtimeNodeId,
+      workspaceResourceRoot: metaNode?.workspaceResourceRoot ?? {
+        logicalPath: "",
+        rootEntries: [],
       },
-    ];
-  });
+    });
+    for (const [subName, sub] of Object.entries(flat.subagents ?? {})) {
+      if (isDynamicSentinel(sub) || isRemoteAgentDefinition(sub)) continue;
+      walk(
+        sub,
+        configSubagentNodeId(runtimeNodeId, subName),
+        createCompiledSubagentNodeId(compiledNodeId, `subagents/${subName}`),
+      );
+    }
+  };
+  walk(rootConfig, ROOT_RUNTIME_AGENT_NODE_ID, ROOT_RUNTIME_AGENT_NODE_ID);
+  return entries;
+}
+
+function extractStaticSkills(config: RuntimeAgentDefinition): readonly NamedSkillDefinition[] {
+  const out: NamedSkillDefinition[] = [];
+  for (const [key, entry] of Object.entries(config.skills ?? {})) {
+    if (isDynamicSentinel(entry) || typeof entry !== "object" || entry === null) continue;
+    const rec = entry as {
+      readonly content?: string;
+      readonly description?: string;
+      readonly files?: Readonly<Record<string, Uint8Array | string>>;
+      readonly license?: string;
+      readonly metadata?: Readonly<Record<string, string>>;
+      readonly name?: string;
+    };
+    if (typeof rec.description !== "string") continue;
+    out.push({
+      content: typeof rec.content === "string" ? rec.content : "",
+      description: rec.description,
+      ...(rec.files !== undefined && { files: rec.files }),
+      ...(rec.license !== undefined && { license: rec.license }),
+      ...(rec.metadata !== undefined && { metadata: rec.metadata }),
+      name: typeof rec.name === "string" ? rec.name : key,
+    });
+  }
+  return out;
 }
 
 function formatLabel(nodeId: string): string {

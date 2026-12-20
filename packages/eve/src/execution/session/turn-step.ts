@@ -9,7 +9,6 @@ import {
 import { mergeCoreHost } from "#context/core-host.js";
 import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
-import { assertDynamicSubagentConfigSelected } from "#subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
 import { bindTurnCallerContext } from "#hosts/workflow/subagents/parent-notification.js";
@@ -51,7 +50,7 @@ import {
   TaskOutputObserverKey,
   SteeredByKey,
 } from "#context/keys.js";
-import { ChannelKey, compiledBundleOf } from "#execution/session/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
@@ -125,7 +124,6 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
-import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import {
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
@@ -143,12 +141,7 @@ import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import {
-  buildRuntimeIdentity,
-  createNodeHarnessTools,
-  createRuntimeModelResolver,
-  type CreateRuntime,
-} from "#execution/node-step.js";
+import { buildRuntimeIdentity, type CreateRuntime } from "#execution/node-step.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { hydrateDurableSession } from "#execution/session.js";
@@ -309,13 +302,6 @@ async function runSessionStepBody(
   enterSessionProjectionAt(ctx, foldOrphanedLines(checkpointProjection, orphaned));
   const adapter = ctx.require(ChannelKey);
   const agent = sessionAgent(ctx);
-  const bundle = compiledBundleOf(ctx);
-  if (bundle !== undefined) {
-    assertDynamicSubagentConfigSelected(
-      bundle.turnAgent.configResolver,
-      input.serializedContext["eve.dynamicSubagentAgentConfig"],
-    );
-  }
 
   if (host.callbackBaseUrl !== undefined) ctx.set(CallbackBaseUrlKey, host.callbackBaseUrl);
 
@@ -721,20 +707,9 @@ async function runSessionStepBody(
 
     const modelCallsPerStep = agent.settings.modelCallsPerStep ?? 1;
     const capabilities = turnCapabilities(ctx.get(CapabilitiesKey), readSessionSchedule(ctx));
-    const resolveModel =
-      agent.resolveModel ??
-      (bundle !== undefined
-        ? createRuntimeModelResolver({ graph: bundle.graph, nodeId: bundle.nodeId })
-        : (ref) => resolveRuntimeModelReference(ref));
+    const resolveModel = agent.resolveModel ?? ((ref) => resolveRuntimeModelReference(ref));
     const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);
-    const baseHarness = await agent.harness();
-    const harness =
-      bundle !== undefined
-        ? withCompiledStaticTools(
-            baseHarness,
-            createNodeHarnessTools({ node: { ...bundle.graph.root, turnAgent: bundle.turnAgent } }),
-          )
-        : baseHarness;
+    const harness = await agent.harness();
 
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,

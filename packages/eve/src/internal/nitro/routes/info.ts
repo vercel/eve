@@ -21,9 +21,9 @@ import {
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
 import { getDefaultCodexTokenBroker } from "#models/openai/chatgpt/token-broker.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { isDynamicModelDefinition, type ModelRouting } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
@@ -36,12 +36,11 @@ export async function createAgentInfoPayload(
 ) {
   const data = await loadAgentInfoData({ compiledArtifactsSource });
 
-  const rootConfig = data.graph.root.agent.config;
-  const routing =
-    rootConfig?.dynamicModel === undefined
-      ? (data.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modelRouting ??
-        rootConfig?.modelRouting)
-      : undefined;
+  const rootConfig = data.agentConfig;
+  const routing = isDynamicModelDefinition(rootConfig.model)
+    ? undefined
+    : (data.hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]?.modelRouting ??
+      classifyModelRouting(rootConfig.model as never, rootConfig.modelOptions?.providerOptions));
   const baseOptions = {
     mode: input.kind,
     gatewayCredentials:
