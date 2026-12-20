@@ -116,6 +116,15 @@ describe("resolveInitTarget", () => {
     );
   });
 
+  it("still detects a flat-layout eve project that keeps its prompt in instructions/", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-instructions-dir-");
+    await mkdir(join(projectPath, "instructions"), { recursive: true });
+    await writeFile(join(projectPath, "instructions", "01-intro.md"), "You are helpful.\n");
+    await writeFile(join(projectPath, "package.json"), "{}\n");
+
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("An eve project already exists");
+  });
+
   it("lists arbitrary content with a runnable init hint and caps long entry lists", async () => {
     const projectPath = await createScratchDirectory("eve-init-target-content-");
     await writeFile(join(projectPath, "README.md"), "# Existing\n");

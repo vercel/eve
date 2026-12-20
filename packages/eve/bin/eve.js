@@ -199,7 +199,7 @@ function assertSupportedNodeVersion(
   if (comparators === undefined) {
     throw new Error(`eve declares an invalid Node.js engine range: "${requiredRange}".`);
   }
-  if (bunVersion !== undefined && argv[0] === "dev") {
+  if (bunVersion !== undefined && argv[0] !== "build" && argv[0] !== "start") {
     throw new Error(
       [
         `eve requires Node.js ${requiredRange}.`,

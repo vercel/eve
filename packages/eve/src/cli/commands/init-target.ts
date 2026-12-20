@@ -52,6 +52,7 @@ function isEnvironmentOnly(entries: readonly string[]): boolean {
 
 const DEFINITIVE_AGENT_ROOT_KINDS = new Set([
   "agent-config-module",
+  "instructions-directory",
   "instructions-markdown",
   "instructions-module",
   "system-markdown",
