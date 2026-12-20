@@ -26,6 +26,8 @@
         "eve-code",
         "@eve/agent-desktop",
         "@eve/agent-browser",
+        "@eve/channel-photon",
+        "@eve/quickjs",
         "gadget-extension",
         "gizmo-extension",
         "js-only-extension",

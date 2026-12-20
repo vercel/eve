@@ -53,6 +53,7 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     quickjsAssetsDir === undefined
       ? createWorkflowQuickJSStubPlugin()
       : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
+    createWorkflowWorldFactoryStubPlugin(),
     createSideEffectModulesPlugin(input.appRoot, [
       ...stepTargets,
       stepsPath,
@@ -266,6 +267,36 @@ function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
       filter: { id: exactRegex(WORKFLOW_QUICKJS_STUB_ID) },
       handler() {
         return WORKFLOW_QUICKJS_STUB_SOURCE;
+      },
+    },
+  };
+}
+
+const WORKFLOW_WORLD_FACTORY_STUB_ID = "#eve/workflow-world-factory-stub.mjs";
+
+const WORKFLOW_WORLD_FACTORY_STUB_SOURCE = [
+  'export function createWorld() { throw new Error("Unsupported in eve: @workflow/core createWorld()"); }',
+].join("\n");
+
+function createWorkflowWorldFactoryStubPlugin(): NitroBuildPlugin {
+  return {
+    name: "eve:workflow-world-factory-stub",
+    resolveId: {
+      filter: { id: /^@workflow\/world-(?:local|vercel)$/ },
+      handler(_id: string, importer?: string) {
+        if (
+          importer !== undefined &&
+          /\/node_modules\/.*@workflow\/core\//.test(normalizePath(importer))
+        ) {
+          return WORKFLOW_WORLD_FACTORY_STUB_ID;
+        }
+        return null;
+      },
+    },
+    load: {
+      filter: { id: exactRegex(WORKFLOW_WORLD_FACTORY_STUB_ID) },
+      handler() {
+        return WORKFLOW_WORLD_FACTORY_STUB_SOURCE;
       },
     },
   };
