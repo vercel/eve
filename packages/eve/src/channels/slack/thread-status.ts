@@ -35,6 +35,8 @@ export interface StatusSpec {
   readonly text: string | null;
   readonly session?: SlackSessionStatus | null;
   readonly force?: boolean;
+  readonly defaultText?: string | null;
+  readonly paused?: true;
 }
 
 interface StatusInput {
@@ -170,13 +172,24 @@ function armStatusKeepalive(channel: SlackEventContext): void {
     if (active == null || active.atMs <= 0 || active.text.length === 0) return;
     const session = channel.state.agentSessionStatus?.status === "processing" ? "processing" : null;
     startPump(channel, queue, {
-      next: () => ({ force: true, session, text: active.text }),
+      next: () => ({
+        defaultText: active.defaultText ?? active.text,
+        force: true,
+        ...(active.paused && { paused: true }),
+        session,
+        text: active.text,
+      }),
       reject: () => undefined,
       resolve: () => undefined,
     });
   }, STATUS_KEEPALIVE_INTERVAL_MS);
   timer.unref?.();
   queue.keepaliveTimer = timer;
+}
+
+export function touchStatusActivity(channel: SlackEventContext, atMs: number = Date.now()): void {
+  if (channel.state.quietStatus === true) return;
+  statusQueueFor(channel.state).lastActivityAtMs = atMs;
 }
 
 export function lastStatusActivityAtMs(channel: SlackEventContext): number | undefined {
@@ -206,19 +219,26 @@ function startPump(channel: SlackEventContext, queue: StatusQueue, initial: Pend
           const spec = current.next();
           if (spec !== null) {
             const rawText =
-              current.defaultText === undefined
-                ? (current.rawSpec?.().text ?? spec.text)
-                : current.defaultText;
+              spec.defaultText !== undefined
+                ? spec.defaultText
+                : current.defaultText === undefined
+                  ? (current.rawSpec?.().text ?? spec.text)
+                  : current.defaultText;
             if (spec.session === undefined) {
               await writeStatus(channel, spec.text ?? "", {
                 defaultText: rawText,
                 force: spec.force,
+                ...(spec.paused && { paused: true }),
               });
             } else {
               await writeResolvedStatus(
                 channel,
                 { session: spec.session, text: spec.text },
-                { defaultText: rawText, force: spec.force },
+                {
+                  defaultText: rawText,
+                  force: spec.force,
+                  ...(spec.paused && { paused: true }),
+                },
               );
             }
           }
@@ -300,7 +320,6 @@ export function refreshStatusBehindTurn(
   const makeRefresh = (pending?: PendingStatus) => () => {
     const raw = pending?.rawSpec?.();
     const baseText = raw === undefined ? threadDefaultText(channel) : raw.text;
-    if (pending !== undefined) pending.defaultText = baseText;
     const resolved = resolveSlackStatus(
       resolve,
       { channel, phase: "working", turnId, view },
@@ -309,6 +328,7 @@ export function refreshStatusBehindTurn(
     if (resolved === undefined) return null;
     const nextSpec: StatusSpec = {
       ...resolved,
+      ...(baseText !== null && { defaultText: baseText }),
       ...(raw?.force !== undefined && { force: raw.force }),
     };
     if (raw === undefined && !statusNeedsWrite(channel, resolved)) return null;
@@ -326,15 +346,16 @@ export function refreshStatusBehindTurn(
     });
     return;
   }
+  const baseText = threadDefaultText(channel);
   const resolved = resolveSlackStatus(
     resolve,
     { channel, phase: "working", turnId, view },
-    threadDefaultText(channel),
+    baseText,
   );
   if (resolved !== undefined && statusNeedsWrite(channel, resolved)) {
     showStatusBehindTurn(ctx, () => resolved, {
       bumpActivity: false,
-      defaultText: threadDefaultText(channel),
+      defaultText: baseText,
     });
   }
 }
@@ -473,7 +494,11 @@ async function updateSessionStatus(
 async function writeStatus(
   channel: SlackEventContext,
   text: string,
-  options?: { readonly defaultText?: string | null; readonly force?: boolean },
+  options?: {
+    readonly defaultText?: string | null;
+    readonly force?: boolean;
+    readonly paused?: true;
+  },
 ): Promise<void> {
   if (channel.state.quietStatus === true) return;
   await writeResolvedStatus(channel, { session: "processing", text }, options);
@@ -482,7 +507,11 @@ async function writeStatus(
 async function writeResolvedStatus(
   channel: SlackEventContext,
   resolved: SlackStatus,
-  options?: { readonly defaultText?: string | null; readonly force?: boolean },
+  options?: {
+    readonly defaultText?: string | null;
+    readonly force?: boolean;
+    readonly paused?: true;
+  },
 ): Promise<void> {
   const now = Date.now();
   const plan = planStatusWrite(channel, resolved, now, options?.force === true);
@@ -502,6 +531,7 @@ async function writeResolvedStatus(
         channel.state.threadStatus = {
           atMs: now,
           ...(rawText !== undefined && rawText !== null && { defaultText: rawText }),
+          ...(options?.paused && { paused: true }),
           text: status,
         };
       }),
@@ -524,12 +554,23 @@ async function writeResolvedStatus(
 
 export async function restoreStatus(
   channel: SlackEventContext,
-  resolved?: SlackStatus,
-  defaultText?: string | null,
+  hook?: {
+    readonly resolve: SlackStatusChain;
+    readonly turnId: string;
+    readonly view: SessionView;
+  },
 ): Promise<void> {
   await statusWritesSettled(channel);
-  if (resolved !== undefined) {
-    await writeResolvedStatus(channel, resolved, { defaultText, force: true });
+  if (hook !== undefined) {
+    const defaultText = threadDefaultText(channel);
+    const resolved = resolveSlackStatus(
+      hook.resolve,
+      { channel, phase: "working", turnId: hook.turnId, view: hook.view },
+      defaultText,
+    );
+    if (resolved !== undefined) {
+      await writeResolvedStatus(channel, resolved, { defaultText, force: true });
+    }
     return;
   }
   const current = channel.state.threadStatus;

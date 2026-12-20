@@ -21,12 +21,7 @@ import { slackThreadTsParam } from "#channels/slack/code-channel.js";
 import { truncateMessageText } from "#channels/slack/limits.js";
 import type { SlackCardMessage, SlackStatusChain } from "#channels/slack/renderers.js";
 import { checkThreadRootGone } from "#channels/slack/reply-delivery.js";
-import {
-  refreshStatusBehindTurn,
-  resolveSlackStatus,
-  restoreStatus,
-  threadDefaultText,
-} from "#channels/slack/thread-status.js";
+import { refreshStatusBehindTurn, restoreStatus } from "#channels/slack/thread-status.js";
 import type {
   SlackChannelInternalEvents,
   SlackChannelState,
@@ -431,13 +426,10 @@ async function writeChangedCard(
     tables.turns[turnId]?.status === "running" &&
     waiting(tables, turnId)?.on !== "interaction"
   ) {
-    const defaultText = threadDefaultText(channel);
-    const resolved = resolveSlackStatus(
-      status,
-      { channel, phase: "working", turnId, view: view.view },
-      defaultText,
+    await restoreStatus(
+      channel,
+      status === undefined ? undefined : { resolve: status, turnId, view: view.view },
     );
-    await restoreStatus(channel, resolved, defaultText);
   }
 }
 

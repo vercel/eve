@@ -82,6 +82,9 @@ function rebuildSlackContext(
     onPosted() {
       state.postedInThread = true;
     },
+    onSessionStatus(status) {
+      state.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
+    },
   });
   return { thread, slack, state };
 }

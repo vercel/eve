@@ -61,6 +61,7 @@ import {
   statusWritesSettled,
   stopStatusKeepalive,
   threadDefaultText,
+  touchStatusActivity,
 } from "#channels/slack/thread-status.js";
 import {
   heldWithin,
@@ -575,6 +576,13 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       const turnId = event.scope?.turnId ?? ctx.session?.turn?.id ?? "";
       if ("turnId" in owner) {
         const text = narration ?? callLabel(data);
+        if (
+          status !== undefined &&
+          resolveSlackStatus(status, { channel, phase: "working", turnId, view: ctx.view }, text)
+            ?.text !== null
+        ) {
+          touchStatusActivity(channel);
+        }
         queueStatus(ctx, status, turnId, () => ({ text }));
         return;
       }
@@ -587,6 +595,13 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
           : { count: counts ? 1 : 0, label: narration ?? label, narrated: narration != null };
       stream.calls = calls;
       const text = calls.narrated ? calls.label : withMoreCalls(calls.label, calls.count);
+      if (
+        status !== undefined &&
+        resolveSlackStatus(status, { channel, phase: "working", turnId, view: ctx.view }, text)
+          ?.text !== null
+      ) {
+        touchStatusActivity(channel);
+      }
       queueStatus(ctx, status, turnId, () => ({ text }));
     },
 
