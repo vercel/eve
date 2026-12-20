@@ -19,6 +19,7 @@ export {
 export { defineRouteTool } from "#execution/catalog/route-tool.js";
 export {
   buildDirectoryHarness,
+  createDirectoryPruneHarness,
   type DirectoryHarnessOptions,
   type DirectorySearchResult,
   type SearchableSource,
@@ -36,14 +37,16 @@ export {
   type SubscriptionsSearchSourceOptions,
 } from "#execution/subscriptions/harness.js";
 export {
+  CompactionOverflowError,
   defineInternalHarness,
   type AttachmentRenderDecision,
   type AttachmentView,
-  type HarnessProjectToolOutputContext,
-  type HarnessToolOutputOutcome,
+  type HarnessMount,
+  type HarnessToolResultContext,
+  type HarnessToolResultOutcome,
   type HarnessToolScheduleContext,
+  type InstructionsInput,
   type InternalHarnessDefinition,
-  type InternalHarnessRequestContext,
   type LengthCallAdmissionResult,
   type RenderAttachment,
   type RequestAttachments,
@@ -52,6 +55,30 @@ export {
   type ToolCallScheduleResult,
   type ToolOutputFileStorageControl,
 } from "#shared/harness-definition.js";
+export type { EveModelMessage } from "#shared/eve-message.js";
+export {
+  createPromptCacheHarness,
+  defaultPromptCacheHarness,
+  type PromptCacheHarnessOptions,
+} from "#execution/core/cache-aware-waits.js";
+export {
+  createCompactionHarness,
+  type CompactionHarnessOptions,
+} from "#execution/compaction/strategies/default.js";
+export { withoutInjected } from "#execution/compaction/strategies/injected.js";
+export {
+  nativeCompaction,
+  type NativeCompactionOptions,
+} from "#execution/compaction/strategies/native.js";
+export {
+  referenceCompaction,
+  type ReferenceCompactionOptions,
+} from "#execution/compaction/strategies/reference.js";
+export {
+  textCompaction,
+  type TextCompactionOptions,
+} from "#execution/compaction/strategies/text.js";
+export type { CheckpointPlacement } from "#execution/compaction/strategies/default-engine.js";
 export { codeModeHarness, type CodeModeHarnessOptions } from "#execution/code-mode/harness.js";
 export { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
 export {

@@ -74,7 +74,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "BeqSgTMBRoAivfIqs23ZBo"
+      "shape": "vJgO2-K3ACRpQj5AbMtyI3"
     },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
@@ -106,45 +106,8 @@
         "turn.started": 14,
         "usage.recorded": 19
       },
-      "memos": {
-        "memory:team:recall": {
-          "vgwb_PJlsAJUva0VtMYUPM": {
-            "cleared": null,
-            "result": {
-              "messages": [
-                {
-                  "content": "Alice prefers short answers.",
-                  "id": "pref"
-                }
-              ]
-            },
-            "scope": "memscope1_gB-Q20CyNj9UuMAvVK83ig3tR6Vx16U8XYPz8OFlIgc",
-            "turnId": "turn_1"
-          }
-        }
-      },
       "revision": "bundled",
       "slots": {
-        "memory:team:recall": {
-          "digest": "Bkto1d_kzgtwR6ziXBprB-",
-          "since": 1,
-          "value": {
-            "batches": [
-              {
-                "delimited": true,
-                "messages": [
-                  {
-                    "content": "Alice prefers short answers.",
-                    "id": "memitem1_l_0g5ejyTqm90lIwFg1_WAIPpUfKBNzG7A8WBk9IgH8"
-                  }
-                ],
-                "turnId": "turn_0"
-              }
-            ],
-            "cleared": null,
-            "scope": "memscope1_gB-Q20CyNj9UuMAvVK83ig3tR6Vx16U8XYPz8OFlIgc"
-          }
-        },
         "model:agent": {
           "digest": "1qJ47UPfGIJVLn1ESASMhk",
           "live": true,
@@ -167,6 +130,28 @@
     "eve.turnDeliveryIds": [
       "<uuid1>"
     ],
+    "eve/memory:team:recall": {
+      "batches": [
+        {
+          "delimited": true,
+          "messages": [
+            {
+              "content": "Alice prefers short answers.",
+              "id": "memitem1_l_0g5ejyTqm90lIwFg1_WAIPpUfKBNzG7A8WBk9IgH8"
+            }
+          ],
+          "turnId": "turn_0"
+        }
+      ],
+      "callerScoped": false,
+      "cleared": null,
+      "compacted": null,
+      "configKey": "bundled:layout-memory:fn:replace",
+      "principal": null,
+      "scope": "memscope1_gB-Q20CyNj9UuMAvVK83ig3tR6Vx16U8XYPz8OFlIgc",
+      "steeredBy": "",
+      "turn": 14
+    },
     "eve/tasks-offered": {
       "statusAnnounced": false,
       "toolsOffered": true

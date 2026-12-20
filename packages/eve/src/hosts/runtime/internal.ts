@@ -39,6 +39,7 @@ export interface RuntimeStepDeliveryInput {
   readonly history?: readonly SessionHistoryMessage[];
   readonly inputText?: string;
   readonly message?: MessageContent;
+  readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;

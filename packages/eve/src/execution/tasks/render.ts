@@ -1,15 +1,16 @@
 import type { AwaitingTask, TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
+import {
+  TASK_CANCEL_DESCRIPTION,
+  TASK_CANCEL_TOOL_NAME,
+  TASK_WAIT_TIMEOUT_DESCRIPTION,
+  TASK_WAIT_TOOL_NAME,
+} from "#protocol/task-tools.js";
 import { formatDuration } from "#shared/format-duration.js";
 
+export { TASK_CANCEL_DESCRIPTION, TASK_WAIT_TIMEOUT_DESCRIPTION };
+
 export const TASK_WAIT_DESCRIPTION = `Wait silently until a running task produces a <task_result>, a new message arrives, or timeoutSeconds pass (never stops a task). Call sparingly—only when withholding a reply while waiting; otherwise reply now and results still arrive automatically.`;
-
-export const TASK_WAIT_TIMEOUT_DESCRIPTION =
-  "Optional max wait in seconds (default 1800, no upper limit). Omit unless waiting >30m; don't poll with short timeouts.";
-
-export const TASK_CANCEL_DESCRIPTION =
-  "Stop a task's current work (any already-finished result still arrives). Ends agent/one-shot tasks; resumable tasks stay callable by taskId.";
 
 const TASK_ID_SOURCE = 'from its "Started task" receipt or [Tasks] note';
 

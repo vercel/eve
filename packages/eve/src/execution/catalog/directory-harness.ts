@@ -1,6 +1,5 @@
 import { activeAlsContext, readActiveContextKey } from "#context/container.js";
 import { HistoryStateKey } from "#context/keys.js";
-import { withToolFinalizer } from "#definitions/harness/stack.js";
 import { FRAMEWORK_TOOL } from "#execution/core/tool-registration.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
@@ -58,6 +57,7 @@ export interface SearchableSource {
 }
 
 export interface DirectoryHarnessOptions {
+  readonly prune?: boolean;
   readonly searchToolName?: string;
   readonly callToolName?: string;
   readonly includeCallTool?: boolean;
@@ -119,7 +119,7 @@ export function announcementsFromDirectory(
   const reachableNames = new Set<string>();
   for (const entry of directory.entries) {
     reachableNames.add(namespaceOf(entry.name));
-    if (entry.visibility !== "hidden") continue;
+    if (entry.visibility !== "deferred") continue;
     const isAgent =
       entry.source?.startsWith("subagent:") === true || entry.source?.startsWith("agent:") === true;
     if (isAgent) deferredAgents.push(entry.name);
@@ -285,6 +285,9 @@ function placeBeforeOwnerTools(
   return out;
 }
 
+const sharedGeneratedSearchDescriptions = new Set<string>();
+const customSourceSearchTools = new WeakSet<HarnessTool>();
+
 export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harness {
   const searchToolName = options?.searchToolName ?? SEARCH_TOOL_NAME;
   const callToolName = options?.callToolName ?? CALL_TOOL_NAME;
@@ -322,7 +325,7 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
     available: readonly SearchableSource[],
   ) => {
     const hasHidden = entries.some(
-      (t) => t.name !== searchToolName && t.name !== callToolName && t.visibility === "hidden",
+      (t) => t.name !== searchToolName && t.name !== callToolName && t.visibility === "deferred",
     );
     const hasConnections =
       namespaces.some((ns) => ns.kind === "connection") ||
@@ -352,7 +355,7 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
     };
   };
 
-  const generatedSearchDescriptions = new Set<string>();
+  const generatedSearchDescriptions = sharedGeneratedSearchDescriptions;
   const defaultSearchReach: SearchReach = {
     callToolName,
     connections: false,
@@ -361,52 +364,13 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
     tools: true,
   };
   generatedSearchDescriptions.add(searchDescription(defaultSearchReach));
-  const generatedCallDescriptions = new Set<string>([
-    callToolDescription(searchToolName, false),
-    callToolDescription(searchToolName, true),
-  ]);
 
-  const searchTool = withToolFinalizer(
-    createDirectorySearchTool(defaultSearchReach, sources, searchToolName),
-    (finalCtx, tool) => {
-      const state = offeringsFor(
-        Object.values(finalCtx.tools),
-        finalCtx.namespaces,
-        availableSourcesFor(finalCtx.tools),
-      );
-      if (!state.offerSearch) return false;
-      generatedSearchDescriptions.add(state.nextSearchDescription);
-      if (
-        tool.description !== state.nextSearchDescription &&
-        generatedSearchDescriptions.has(tool.description)
-      ) {
-        return { description: state.nextSearchDescription };
-      }
-      return true;
-    },
-  );
+  const searchTool = createDirectorySearchTool(defaultSearchReach, sources, searchToolName);
   const callTool = includeCallTool
-    ? withToolFinalizer(
-        defineCatalogCallTool(false, searchToolName, callToolName),
-        (finalCtx, tool) => {
-          const state = offeringsFor(
-            Object.values(finalCtx.tools),
-            finalCtx.namespaces,
-            availableSourcesFor(finalCtx.tools),
-          );
-          if (!state.offerTools) return false;
-          if (
-            tool.description !== state.nextCallDescription &&
-            generatedCallDescriptions.has(tool.description)
-          ) {
-            return { description: state.nextCallDescription };
-          }
-          return true;
-        },
-      )
+    ? defineCatalogCallTool(false, searchToolName, callToolName)
     : undefined;
 
-  return defineHarness({
+  const inner = defineHarness({
     call: (ctx, below) =>
       commitAfterTurnCall(ctx, below, () => {
         if (!Object.hasOwn(ctx.request.tools, searchToolName)) return;
@@ -433,7 +397,7 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
           }));
         }
       }),
-    provideTools: {
+    tools: {
       [searchToolName]: searchTool,
       ...(callTool !== undefined && { [callToolName]: callTool }),
     },
@@ -451,7 +415,7 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
       }
       return req;
     },
-    async tools(ctx, below) {
+    async selectTools(ctx, below) {
       const lower = { ...(await below()) };
       const state = offeringsFor(Object.values(lower), ctx.namespaces, availableSourcesFor(lower));
       generatedSearchDescriptions.add(state.nextSearchDescription);
@@ -472,6 +436,101 @@ export function buildDirectoryHarness(options?: DirectoryHarnessOptions): Harnes
         [searchToolName, ...(includeCallTool ? [callToolName] : [])],
         ownerToolNames,
       );
+    },
+  });
+  return options?.prune === true
+    ? defineHarness({ use: [createDirectoryPruneHarness(options), inner] })
+    : inner;
+}
+
+export function createDirectoryPruneHarness(options: DirectoryHarnessOptions = {}): Harness {
+  const searchToolName = options.searchToolName ?? SEARCH_TOOL_NAME;
+  const callToolName = options.callToolName ?? CALL_TOOL_NAME;
+  const includeCallTool = options.includeCallTool !== false;
+  const sources = options.sources ?? [];
+  const offered = createStickyState(
+    options.stickyStateKey ?? DEFAULT_STICKY_STATE_KEY,
+    emptyOfferedState,
+  );
+  sharedGeneratedSearchDescriptions.add(
+    searchDescription({
+      callToolName,
+      connections: false,
+      skills: false,
+      subscriptions: false,
+      tools: true,
+    }),
+  );
+  const generatedSearchDescriptions = sharedGeneratedSearchDescriptions;
+  const generatedCallDescriptions = new Set<string>([
+    callToolDescription(searchToolName, false),
+    callToolDescription(searchToolName, true),
+  ]);
+
+  const availableSourcesFor = (tools: Readonly<Record<string, HarnessTool>>) =>
+    sources.filter(
+      (source) =>
+        (source.ownerTool === undefined || Object.hasOwn(tools, source.ownerTool)) &&
+        (source.hasEntries === undefined || source.hasEntries({ tools })),
+    );
+
+  return defineHarness({
+    async selectTools(ctx, below) {
+      const lower = await below();
+      const existingSearch = lower[searchToolName];
+      const existingCall = includeCallTool ? lower[callToolName] : undefined;
+      if (existingSearch === undefined && existingCall === undefined) return lower;
+      const entries = Object.values(lower);
+      const available = availableSourcesFor(lower);
+      const hasHidden = entries.some(
+        (t) => t.name !== searchToolName && t.name !== callToolName && t.visibility === "deferred",
+      );
+      const hasConnections =
+        ctx.namespaces.some((ns) => ns.kind === "connection") ||
+        entries.some((t) => t.source?.startsWith("connection:") === true);
+      const hasLazySources = ctx.namespaces.length > 0;
+      const prev = offered.read();
+      const offerTools = hasHidden || hasConnections || hasLazySources || prev.tools;
+      const hasCustomSearch =
+        existingSearch !== undefined && customSourceSearchTools.has(existingSearch);
+      const offerSearch = offerTools || available.length > 0 || prev.search || hasCustomSearch;
+      const offerConnections = hasConnections || prev.connections;
+      const activeKinds = new Set([...offeredKindsOf(prev), ...available.map((s) => s.kind)]);
+      const offerSkills = activeKinds.has("skill");
+      const offerSubscriptions = activeKinds.has("subscription");
+      const nextSearchDescription = searchDescription({
+        callToolName,
+        connections: offerConnections,
+        skills: offerSkills,
+        subscriptions: offerSubscriptions,
+        tools: offerTools || (!offerSkills && !offerSubscriptions),
+      });
+      const nextCallDescription = callToolDescription(searchToolName, offerConnections);
+      generatedSearchDescriptions.add(nextSearchDescription);
+
+      let next: Record<string, HarnessTool> | undefined;
+      const ensure = () => (next ??= { ...lower });
+      if (existingSearch !== undefined) {
+        if (!offerSearch) {
+          delete ensure()[searchToolName];
+        } else if (
+          existingSearch.description !== nextSearchDescription &&
+          generatedSearchDescriptions.has(existingSearch.description)
+        ) {
+          ensure()[searchToolName] = { ...existingSearch, description: nextSearchDescription };
+        }
+      }
+      if (existingCall !== undefined) {
+        if (!offerTools) {
+          delete ensure()[callToolName];
+        } else if (
+          existingCall.description !== nextCallDescription &&
+          generatedCallDescriptions.has(existingCall.description)
+        ) {
+          ensure()[callToolName] = { ...existingCall, description: nextCallDescription };
+        }
+      }
+      return next ?? lower;
     },
   });
 }

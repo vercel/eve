@@ -1,5 +1,8 @@
 import { sandboxAttachmentsHarness } from "#execution/attachments/harness.js";
-import { buildDirectoryHarness } from "#execution/catalog/directory-harness.js";
+import {
+  buildDirectoryHarness,
+  createDirectoryPruneHarness,
+} from "#execution/catalog/directory-harness.js";
 import {
   createSkillsHarness,
   createSkillsSearchSource,
@@ -24,6 +27,7 @@ export interface DefaultRuntimeHarnessOptions {
   ) => SubscriptionAccessSnapshot;
   readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
+  readonly skipTaskTools?: boolean;
   readonly trackDynamicTools?: boolean;
   readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
 }
@@ -35,6 +39,30 @@ export function createRuntimeDirectoryHarness(
   >,
 ): Harness {
   return buildDirectoryHarness({
+    prune: false,
+    sources: [
+      createSkillsSearchSource(
+        options?.readSkills !== undefined ? { readSkills: options.readSkills } : undefined,
+      ),
+      createSubscriptionsSearchSource(
+        options?.readSubscriptions !== undefined
+          ? { access: options.readSubscriptions }
+          : undefined,
+      ),
+    ],
+    ...(options?.trackDynamicTools !== undefined && {
+      trackDynamicTools: options.trackDynamicTools,
+    }),
+  });
+}
+
+export function createRuntimeDirectoryPruneHarness(
+  options?: Pick<
+    DefaultRuntimeHarnessOptions,
+    "readSkills" | "readSubscriptions" | "trackDynamicTools"
+  >,
+): Harness {
+  return createDirectoryPruneHarness({
     sources: [
       createSkillsSearchSource(
         options?.readSkills !== undefined ? { readSkills: options.readSkills } : undefined,
@@ -59,6 +87,7 @@ export function createRuntimeCapabilityHarness(
     | "readSubscriptions"
     | "resolveHostCwd"
     | "sandboxProvider"
+    | "skipTaskTools"
     | "workspaceSpec"
   >,
 ): Harness {
@@ -76,6 +105,7 @@ export function createRuntimeCapabilityHarness(
         ...(options?.hasDynamicSubagents !== undefined && {
           hasDynamicSubagents: options.hasDynamicSubagents,
         }),
+        ...(options?.skipTaskTools === true && { skipTaskTools: true }),
       }),
       sandboxAttachmentsHarness,
       createWorkspaceHarness({

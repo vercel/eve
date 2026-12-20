@@ -20,13 +20,29 @@ export interface ModelCallError extends Error {
   readonly reason: ModelErrorReason;
 }
 
+const MODEL_ERROR_REASON_KINDS: ReadonlySet<string> = /*#__PURE__*/ new Set<
+  ModelErrorReason["kind"]
+>([
+  "rate_limit",
+  "transient",
+  "context_overflow",
+  "empty_response",
+  "content_filtered",
+  "auth",
+  "request_rejected",
+  "unknown",
+]);
+
 export function isModelCallError(error: unknown): error is ModelCallError {
+  const reasonKind = (error as { readonly reason?: { readonly kind?: unknown } } | null)?.reason
+    ?.kind;
   return (
     typeof error === "object" &&
     error !== null &&
     (error as { readonly kind?: unknown }).kind === "eve.model_error" &&
     typeof (error as { readonly retryable?: unknown }).retryable === "boolean" &&
-    typeof (error as { readonly reason?: { readonly kind?: unknown } }).reason?.kind === "string"
+    typeof reasonKind === "string" &&
+    MODEL_ERROR_REASON_KINDS.has(reasonKind)
   );
 }
 

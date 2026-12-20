@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defineTool } from "#embed/bare-core-agent.js";
-import { cacheAwareWaitsHarness } from "#execution/core/cache-aware-waits.js";
+import { createPromptCacheHarness } from "#execution/core/cache-aware-waits.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -151,7 +151,7 @@ describe("harness request announcements and cacheAwareWaitsHarness", () => {
               },
             };
           },
-          use: [cacheAwareWaitsHarness],
+          use: [createPromptCacheHarness({ shapePromptCache: false })],
         }),
         model: gatewayAnthropic.model,
       },
@@ -268,7 +268,7 @@ describe("harness request announcements and cacheAwareWaitsHarness", () => {
               promptCache: mode === "off" ? { mode: "off" } : { mode: "auto", ttl: "1h" },
             };
           },
-          use: [cacheAwareWaitsHarness],
+          use: [createPromptCacheHarness({ shapePromptCache: false })],
         }),
         instructions: "System rules.",
         model: failingAnthropic.model,

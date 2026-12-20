@@ -1,6 +1,5 @@
 import type { Approval } from "#approval/definition.js";
 import {
-  CORE_SUBAGENT_TOOL_NAME,
   CORE_TASK_CANCEL_TOOL_NAME,
   CORE_TASK_WAIT_TOOL_NAME,
   type CoreSubagentDefinition,
@@ -8,6 +7,12 @@ import {
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
 import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
 import { withRegistration } from "#execution/core/tool-registration.js";
+import {
+  TASK_CANCEL_DESCRIPTION,
+  TASK_CANCEL_TASK_ID_DESCRIPTION,
+  TASK_WAIT_DESCRIPTION,
+  TASK_WAIT_TIMEOUT_DESCRIPTION,
+} from "#protocol/task-tools.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { defineHarness, type Harness, type HarnessDefinition } from "#shared/harness-definition.js";
 import type { ToolDefinition } from "#tools/definition.js";
@@ -17,12 +22,10 @@ export function assertNoSubagentToolCollision(
   subagents: Readonly<Record<string, CoreSubagentDefinition>> | undefined,
   existingTools: ReadonlySet<string>,
 ): void {
-  if (subagents === undefined || Object.keys(subagents).length === 0) return;
-  for (const name of [
-    CORE_SUBAGENT_TOOL_NAME,
-    CORE_TASK_WAIT_TOOL_NAME,
-    CORE_TASK_CANCEL_TOOL_NAME,
-  ]) {
+  if (subagents === undefined) return;
+  const targets = Object.keys(subagents);
+  if (targets.length === 0) return;
+  for (const name of [...targets, CORE_TASK_WAIT_TOOL_NAME, CORE_TASK_CANCEL_TOOL_NAME]) {
     if (existingTools.has(name)) {
       throw new Error(`Core agent "${id}" cannot define both tool "${name}" and subagents.`);
     }
@@ -34,9 +37,40 @@ export function subagentToolsHarness(
   builder?: StackContinuationBuilder,
   parentApproval?: Approval,
 ): Harness {
-  const targets = Object.keys(subagents);
-  if (targets.length === 0) return defineHarness({});
-  const taskInput = builtinJsonSchema(objectSchema({ taskId: { type: "string" } }, ["taskId"]));
+  const entries = Object.entries(subagents);
+  if (entries.length === 0) return defineHarness({});
+  const subagentInput = builtinJsonSchema(
+    objectSchema(
+      {
+        background: { type: "boolean" },
+        prompt: { type: "string" },
+      },
+      ["prompt"],
+    ),
+  );
+  const taskWaitInput = builtinJsonSchema({
+    additionalProperties: false,
+    properties: {
+      timeoutSeconds: {
+        description: TASK_WAIT_TIMEOUT_DESCRIPTION,
+        minimum: 1,
+        type: "integer",
+      },
+    },
+    type: "object",
+  });
+  const taskCancelInput = builtinJsonSchema({
+    additionalProperties: false,
+    properties: {
+      taskId: {
+        description: TASK_CANCEL_TASK_ID_DESCRIPTION,
+        minLength: 1,
+        type: "string",
+      },
+    },
+    required: ["taskId"],
+    type: "object",
+  });
   const mark = <T extends object>(tool: T, isAgent?: true) =>
     Object.assign(tool, {
       [TOOL_BRAND]: true,
@@ -51,30 +85,27 @@ export function subagentToolsHarness(
         })),
     }) as T & ToolDefinition<any, any>;
   const definition: HarnessDefinition = {
-    provideTools: {
-      [CORE_SUBAGENT_TOOL_NAME]: mark(
-        {
-          description: `Delegate to a subagent. Set background to start it as a task and keep working.\n${targets.map((n) => `- ${n}: ${subagents[n]!.description}`).join("\n")}`,
-          inputSchema: builtinJsonSchema(
-            objectSchema(
-              {
-                background: { type: "boolean" },
-                prompt: { type: "string" },
-                target: { enum: [...targets], type: "string" },
-              },
-              ["prompt", "target"],
-            ),
+    tools: {
+      ...Object.fromEntries(
+        entries.map(([name, spec]) => [
+          name,
+          mark(
+            {
+              ...(spec.deferred === true && { deferred: true }),
+              description: spec.description || `Delegate a task to the "${name}" subagent.`,
+              inputSchema: subagentInput,
+            },
+            true,
           ),
-        },
-        true,
+        ]),
       ),
       [CORE_TASK_WAIT_TOOL_NAME]: mark({
-        description: "Wait for a background task and return its result.",
-        inputSchema: taskInput,
+        description: TASK_WAIT_DESCRIPTION,
+        inputSchema: taskWaitInput,
       }),
       [CORE_TASK_CANCEL_TOOL_NAME]: mark({
-        description: "Cancel a background task.",
-        inputSchema: taskInput,
+        description: TASK_CANCEL_DESCRIPTION,
+        inputSchema: taskCancelInput,
       }),
     },
   };

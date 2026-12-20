@@ -1030,7 +1030,6 @@ describe("eager inline tool execution (real AI SDK)", () => {
       ctx,
       doStream,
       harness: defineHarness({
-        extends: false,
         async call(callCtx, below) {
           try {
             return await below();
@@ -1077,7 +1076,6 @@ describe("eager inline tool execution (real AI SDK)", () => {
       ctx,
       doStream,
       harness: defineHarness({
-        extends: false,
         async call(callCtx, below) {
           const staleSnapshot = [...(callCtx.request.messages ?? [])];
           try {

@@ -308,6 +308,7 @@ export interface RunInput {
     readonly message?: MessageContent;
     readonly context?: readonly string[];
     readonly history?: readonly SessionHistoryMessage[];
+    readonly metadata?: JsonObject;
     readonly outputSchema?: JsonObject;
     readonly state?: unknown;
   };

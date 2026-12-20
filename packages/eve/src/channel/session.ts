@@ -63,6 +63,7 @@ const SESSION_SEND_OPTION_FIELDS: Record<keyof SessionSendOptions, true> = {
   context: true,
   history: true,
   idempotencyKey: true,
+  metadata: true,
   outputSchema: true,
   title: true,
   turnPolicy: true,
@@ -133,10 +134,12 @@ export function createSession(
         context?: readonly string[];
         history?: readonly SessionHistoryMessage[];
         message: MessageContent | undefined;
+        metadata?: JsonObject;
         outputSchema?: JsonObject;
       }>({ message: serializeFilePartsInMessage(message) }, readClientContext(options));
       if (options.context !== undefined) payload.context = options.context;
       if (history !== undefined) payload.history = history;
+      if (options.metadata !== undefined) payload.metadata = options.metadata;
       if (options.outputSchema !== undefined) payload.outputSchema = options.outputSchema;
       const commandWithoutCaller = {
         idempotencyKey: options.idempotencyKey,

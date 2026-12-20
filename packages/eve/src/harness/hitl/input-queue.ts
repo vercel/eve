@@ -16,11 +16,14 @@ export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStep
     context?: HarnessStepInput["context"];
     history?: HarnessStepInput["history"];
     message?: HarnessStepInput["message"];
+    metadata?: HarnessStepInput["metadata"];
     uploadPolicy?: HarnessStepInput["uploadPolicy"];
   } = {};
   if ((input.context?.length ?? 0) > 0) result.context = input.context;
   if ((input.history?.length ?? 0) > 0) result.history = input.history;
   if (input.message !== undefined && input.messageConsumed !== true) result.message = input.message;
+  if (input.metadata !== undefined && input.messageConsumed !== true)
+    result.metadata = input.metadata;
   const turnInput = preserveClientContext(result, input);
   if (isEmptyInput(turnInput)) return undefined;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
@@ -47,6 +50,7 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
     answers?: HarnessStepInput["answers"];
     message?: HarnessStepInput["message"];
     messageConsumed?: boolean;
+    metadata?: HarnessStepInput["metadata"];
     outputSchema?: HarnessStepInput["outputSchema"];
     deliveries?: HarnessStepInput["deliveries"];
     uploadPolicy?: HarnessStepInput["uploadPolicy"];
@@ -57,6 +61,7 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
   if ((input.answers?.length ?? 0) > 0) result.answers = input.answers;
   if (input.message !== undefined) result.message = input.message;
   if (input.messageConsumed === true) result.messageConsumed = true;
+  if (input.metadata !== undefined) result.metadata = input.metadata;
   if (input.outputSchema !== undefined) result.outputSchema = input.outputSchema;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
   return preserveClientContext(result, input);

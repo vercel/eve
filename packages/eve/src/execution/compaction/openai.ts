@@ -55,7 +55,7 @@ export const openaiNativeCompaction: NativeCompactionProfile = createNativeCompa
     const last = messages.at(-1);
     if (last === undefined || !holdsRecord(last)) {
       throw new Error(
-        `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request without a compaction record.`,
+        `${ctx.model.provider ?? "unknown"} ${ctx.model.id} answered the compaction request without a compaction record.`,
       );
     }
   },

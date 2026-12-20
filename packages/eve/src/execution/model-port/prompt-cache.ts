@@ -4,14 +4,27 @@ import type {
   AgentPromptCacheDefinition,
   AnthropicPromptCacheTtl,
 } from "#shared/agent-definition.js";
-import type { NativeCompaction } from "#shared/compaction-strategy.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { isObject } from "#shared/guards.js";
-import type { HarnessPromptCacheIntent } from "#shared/harness-definition.js";
+import type {
+  HarnessCompactContext,
+  HarnessPromptCacheIntent,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
 type ProviderOptions = Record<string, JsonObject> | undefined;
 
-export interface NativeCompactionProfile extends NativeCompaction {
+export interface NativeCompactionProfile {
+  readonly isEnabled?: () => Promise<boolean>;
+  compact(
+    ctx: HarnessCompactContext,
+    fraction: number,
+  ): Promise<readonly EveModelMessage[] | undefined>;
+  keepRecord(
+    summarize: (
+      ctx: HarnessCompactContext,
+    ) => Promise<readonly EveModelMessage[] | undefined> | readonly EveModelMessage[] | undefined,
+  ): (ctx: HarnessCompactContext) => Promise<readonly EveModelMessage[] | undefined>;
   readonly isTrigger: (
     providerOptions: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined,
   ) => boolean;

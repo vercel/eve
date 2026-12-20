@@ -2,17 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { NativeCompactionPort } from "#context/core-host.js";
 import { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
-import {
-  compactionContext,
-  toCompactionContext,
-  type StrategyRun,
-} from "#execution/compaction/strategy.js";
+import { compactionContext, type StrategyRun } from "#execution/compaction/step.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
-import { isRecompacting } from "#shared/compaction-strategy.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import type { HarnessContext } from "#shared/harness-definition.js";
+import type { HarnessCompactContext, HarnessContext } from "#shared/harness-definition.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 const eveHistory: EveModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
@@ -108,18 +103,10 @@ describe("compactionContext", () => {
       history: original,
       tokens: 1_234,
     });
-    const adapted = toCompactionContext(unified);
 
     expect(reads).toBe(0);
-    expect(isRecompacting(adapted)).toBe(true);
-    expect(adapted.model).toEqual({
-      contextWindowTokens: 200_000,
-      maxOutputTokens: 8_000,
-      modelId: "gpt-5",
-      provider: "openai.responses",
-    });
-    expect(adapted.session).toEqual({ id: "s" });
-    expect(adapted.history).toEqual([{ content: "hello", kind: "user", role: "user" }]);
+    expect(unified.tuning?.recompacting).toBe(true);
+    expect(unified.history).toEqual([{ content: "hello", kind: "user", role: "user" }]);
     expect(reads).toBe(1);
   });
 
@@ -129,12 +116,13 @@ describe("compactionContext", () => {
     expect(ctx.estimate(eveHistory)).toBeCloseTo(estimateTokens(history) * 1.3);
   });
 
-  it("tells only the context eve built that it is recompacting", async () => {
+  it("exposes recompacting on ctx.tuning", async () => {
     const ctx = await compactionContext(run({ recompacting: true }), { history, tokens: 10 });
 
-    expect(isRecompacting(ctx)).toBe(true);
-    expect(isRecompacting({ ...ctx })).toBe(false);
-    expect(isRecompacting(await compactionContext(run(), { history, tokens: 10 }))).toBe(false);
+    expect(ctx.tuning?.recompacting).toBe(true);
+    expect((await compactionContext(run(), { history, tokens: 10 })).tuning?.recompacting).toBe(
+      false,
+    );
   });
 
   it.each([
@@ -233,56 +221,6 @@ describe("compactionContext", () => {
     ]);
   });
 
-  it("bridges legacy CompactionCallRequest system and promptCache without leaking legacy fields", async () => {
-    const calls: Array<{
-      readonly request: Parameters<StrategyRun["call"]>[0];
-      readonly options: Parameters<StrategyRun["call"]>[1];
-    }> = [];
-    const unified = await compactionContext(
-      run({
-        call: async (request, options) => {
-          calls.push({ options, request });
-          return { finishReason: "stop", messages: [], text: "ok" };
-        },
-      }),
-      { history, tokens: 10 },
-    );
-    const adapted = toCompactionContext(unified);
-
-    await adapted.call({ messages: history, tools: "turn" });
-    await adapted.call({ messages: history, promptCache: "none", tools: "turn" });
-    await adapted.call({ messages: history, promptCache: "turn", tools: "turn" });
-    await adapted.call({ messages: history, system: "" });
-    await adapted.call({ messages: history, system: "Summarize." });
-
-    expect(calls).toEqual([
-      {
-        options: { promptCache: "none" },
-        request: { messages: eveHistory, tools: "turn" },
-      },
-      {
-        options: { promptCache: "none" },
-        request: { messages: eveHistory, tools: "turn" },
-      },
-      {
-        options: { promptCache: "turn" },
-        request: { messages: eveHistory, tools: "turn" },
-      },
-      {
-        options: { promptCache: "none" },
-        request: { instructions: [], messages: eveHistory },
-      },
-      {
-        options: { promptCache: "none" },
-        request: { instructions: "Summarize.", messages: eveHistory },
-      },
-    ]);
-    for (const { request } of calls) {
-      expect(request).not.toHaveProperty("system");
-      expect(request).not.toHaveProperty("promptCache");
-    }
-  });
-
   it("exposes ctx.native from StrategyRun.nativeCompaction without coreHost and runs defaultCompactionHarness fallback", async () => {
     const compactMock = vi.fn(async () => [
       { content: "native compacted", role: "assistant" as const },
@@ -290,12 +228,13 @@ describe("compactionContext", () => {
     const preserveMock = vi.fn(
       (
         summarize: (
-          ctx: import("#shared/compaction-strategy.js").CompactionContext,
-        ) => Promise<
-          readonly import("#shared/history-message.js").StoredHistoryMessage[] | undefined
-        >,
+          ctx: HarnessCompactContext,
+        ) =>
+          | Promise<readonly EveModelMessage[] | undefined>
+          | readonly EveModelMessage[]
+          | undefined,
       ) =>
-        async (ctx: import("#shared/compaction-strategy.js").CompactionContext) => {
+        async (ctx: HarnessCompactContext) => {
           const rest = await summarize(ctx);
           return rest === undefined
             ? undefined

@@ -8,7 +8,7 @@ import {
   readTaskTable,
   writeTaskTable,
 } from "#execution/core/background-tasks.js";
-import { structuredOutputHarness } from "#execution/core/structured-output-harness.js";
+import { createStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { TASKS_NOTE_LABEL } from "#execution/tasks/render.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -21,7 +21,7 @@ import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import {
   defineHarness,
-  type Harness,
+  type HarnessMount,
   type HarnessTasksSnapshot,
 } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -40,7 +40,7 @@ async function seedSessionRecord(store: SessionStorage, sessionId: string, toolN
   return created;
 }
 
-function createAgentPlanStack(harness?: Harness) {
+function createAgentPlanStack(harness?: HarnessMount) {
   return buildAgentStack({
     connections: { dynamic: [] },
     ...(harness !== undefined && { harness }),
@@ -66,7 +66,7 @@ function promptText(prompt: readonly { readonly content?: unknown }[]): string {
 }
 
 describe("ctx.tasks & backgroundTasksHarness", () => {
-  it("populates read-only ctx.tasks in instructions, request, and next, and guards structuredOutputHarness while tasks are working", async () => {
+  it("populates read-only ctx.tasks in instructions, request, and next, and guards createStructuredOutputHarness while tasks are working", async () => {
     const store = memory();
     const sessionId = "tasks-snapshot-1";
     const created = createTask(readTaskTable(undefined), {
@@ -113,7 +113,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
     const scripted = createScriptedModel(["Working on it..."]);
     const session = createCoreSession({
       agent: {
-        harness: defineHarness({ use: [observer, structuredOutputHarness(schema)] }),
+        harness: defineHarness({ use: [observer, createStructuredOutputHarness(schema)] }),
         model: scripted.model,
         name: "tasks-observer",
       },
@@ -244,7 +244,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
     await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
 
     const defaultStack = defaultTasksHarnessStack();
-    const nakedStack = createAgentPlanStack(defineHarness({ extends: false }));
+    const nakedStack = createAgentPlanStack(false);
     expect(defaultStack.layers.length).toBeGreaterThan(nakedStack.layers.length);
     expect(nakedStack.naked).toBe(true);
 
@@ -252,7 +252,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
     const session = createCoreSession({
       agent: {
         defaultTools: false,
-        harness: defineHarness({ extends: false }),
+        harness: false,
         model: scripted.model,
         name: "naked-task-floor",
         tools: {

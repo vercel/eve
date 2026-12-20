@@ -1,3 +1,4 @@
+import type { JsonObject } from "#shared/json.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -96,7 +97,9 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
 } & ChannelEventHandlers<TCtx>;
 
 export function defaultDeliverResult(
-  payload: Pick<ChannelDelivery, "message" | "answers" | "context" | "outputSchema">,
+  payload: Pick<ChannelDelivery, "message" | "answers" | "context" | "outputSchema"> & {
+    readonly metadata?: JsonObject;
+  },
 ): StepInput | undefined {
   if (payload.message !== undefined) {
     return attachClientContext(
@@ -105,6 +108,7 @@ export function defaultDeliverResult(
           answers: payload.answers,
           message: payload.message,
           context: payload.context,
+          ...(payload.metadata !== undefined && { metadata: payload.metadata }),
           outputSchema: payload.outputSchema,
         },
         readInputText(payload),

@@ -555,25 +555,25 @@ describe("disabled provider tool option stripping", () => {
   it("strips web_search_call.action.sources when a user request hook removes web_search, even with extends: false", async () => {
     for (const extend of [undefined, false] as const) {
       const scripted = createScriptedModel(["Done."]);
+      const baseHarness = defineHarness({
+        request: async (_ctx, below) => {
+          const req = await below();
+          const { web_search: _dropped, ...tools } = req.tools;
+          return {
+            ...req,
+            providerOptions: {
+              ...req.providerOptions,
+              openai: {
+                include: ["web_search_call.action.sources", "reasoning.encrypted_content"],
+              },
+            },
+            tools,
+          };
+        },
+      });
       const session = createCoreSession({
         agent: {
-          harness: defineHarness({
-            ...(extend === false && { extends: false as const }),
-            request: async (_ctx, below) => {
-              const req = await below();
-              const { web_search: _dropped, ...tools } = req.tools;
-              return {
-                ...req,
-                providerOptions: {
-                  ...req.providerOptions,
-                  openai: {
-                    include: ["web_search_call.action.sources", "reasoning.encrypted_content"],
-                  },
-                },
-                tools,
-              };
-            },
-          }),
+          harness: extend === false ? { replace: baseHarness } : baseHarness,
           model: scripted.model,
           tools: {
             web_search: defineTool({
@@ -615,7 +615,7 @@ describe("Gateway auto-caching single ownership", () => {
     const nakedScripted = createScriptedModel(["Done."], gatewayModelOptions);
     const nakedSession = createCoreSession({
       agent: {
-        harness: defineHarness({ extends: false }),
+        harness: false,
         model: nakedScripted.model,
       },
       storage: memory(),
@@ -656,7 +656,7 @@ describe("Gateway auto-caching single ownership", () => {
     });
     const anthropicSession = createCoreSession({
       agent: {
-        harness: defineHarness({ extends: false }),
+        harness: false,
         instructions: "System rules.",
         model: anthropicScripted.model,
       },
@@ -674,7 +674,7 @@ describe("Gateway auto-caching single ownership", () => {
     });
     const openaiSession = createCoreSession({
       agent: {
-        harness: defineHarness({ extends: false }),
+        harness: false,
         model: openaiScripted.model,
       },
       storage: memory(),

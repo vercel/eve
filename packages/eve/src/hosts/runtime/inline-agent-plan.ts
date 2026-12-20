@@ -23,14 +23,13 @@ import {
   type InstructionsDefinition,
 } from "#definitions/authoring/instructions.js";
 import { authoredEvaluate } from "#definitions/cached-slot.js";
-import { stackOf, type HarnessLayer, type ModelChoice } from "#definitions/harness/stack.js";
+import type { HarnessLayer, ModelChoice } from "#definitions/harness/stack.js";
 import { dynamicEvaluate, isDynamicSentinel } from "#dynamic/definition.js";
 import {
   bindCoreAgentStepLifecycle,
   type CoreAgentInput,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
-import { adaptCompactionStrategy } from "#execution/compaction/strategy.js";
 import { isDefinedModel } from "#models/definition.js";
 import {
   isRuntimeLanguageModel,
@@ -53,7 +52,6 @@ import {
   type PublicAgentModelSelectionDefinition,
   type RuntimeModelReference,
 } from "#shared/agent-definition.js";
-import { defineHarness } from "#shared/harness-definition.js";
 import { definedFields } from "#shared/objects.js";
 import type { SandboxAccess } from "#shared/sandbox-session.js";
 import type { NamedSkillDefinition, SkillPackageDefinition } from "#shared/skill-definition.js";
@@ -358,29 +356,11 @@ function lowerInlineNode(
   }
   const hasConnections = staticConnections.length > 0 || dynamicConnectionLayers.length > 0;
 
-  const compactionHarness = def.experimental?.compaction
-    ? defineHarness({ compact: adaptCompactionStrategy(def.experimental.compaction) })
-    : undefined;
-  if (
-    def.harness &&
-    compactionHarness &&
-    stackOf([{ harness: def.harness, label: "inline" }]).naked
-  ) {
-    throw new Error(
-      `defineAgent(${JSON.stringify(name)}): cannot combine "experimental.compaction" with a harness that sets \`extends: false\`. Configure compaction directly in the harness \`compact\` stage instead.`,
-    );
-  }
-  const userHarness = !def.harness
-    ? compactionHarness
-    : !compactionHarness
-      ? def.harness
-      : defineHarness({ use: [def.harness, compactionHarness] });
-
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
     definedFields<AgentPlan>({
       agentApproval: effectiveApproval,
       connections: { dynamic: dynamicConnectionLayers, hasAny: hasConnections },
-      harness: userHarness,
+      harness: def.harness,
       hooks: (def.hooks ?? []).map((hook, i) => {
         assertHookForm(hook, `defineAgent().hooks[${i}]`);
         const resolved: ResolvedHookDefinition = {
@@ -415,6 +395,11 @@ function lowerInlineNode(
       subagents: [],
       tools: { dynamic: [] },
     }),
+    def.subagents !== undefined &&
+      Object.values(def.subagents).some((s) => s.tool !== false) &&
+      def.tool !== false
+      ? { skipTaskTools: true }
+      : undefined,
   );
 
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];

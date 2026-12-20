@@ -136,12 +136,6 @@ describe("usage a session's code records", () => {
     const agent = await createAgent({
       appRoot: "/virtual/eve-memory-app",
       defaultTools: false,
-      experimental: {
-        compaction: async () => {
-          await recordUsage({ inputTokens: 6, outputTokens: 1 });
-          return undefined;
-        },
-      },
       hooks: {
         audit: defineHook({
           events: {
@@ -216,7 +210,7 @@ describe("usage a session's code records", () => {
         data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 5 }) },
       }),
     );
-    for (const inputTokens of [2, 3, 6]) {
+    for (const inputTokens of [2, 3]) {
       expect(auxiliary).toContainEqual(
         expect.objectContaining({
           data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens }) },
@@ -228,6 +222,10 @@ describe("usage a session's code records", () => {
     const coreSession = createCoreSession({
       agent: {
         harness: defineHarness({
+          compact: async () => {
+            await recordUsage({ inputTokens: 6, outputTokens: 1 });
+            return undefined;
+          },
           instructions: async (_ctx, below) => {
             await recordUsage({ inputTokens: 4, outputTokens: 1 });
             return await below();
@@ -252,11 +250,13 @@ describe("usage a session's code records", () => {
     } finally {
       coreSession.close();
     }
-    expect(coreEvents).toContainEqual(
-      expect.objectContaining({
-        data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens: 4 }) },
-        type: "usage.recorded",
-      }),
-    );
+    for (const inputTokens of [4, 6]) {
+      expect(coreEvents).toContainEqual(
+        expect.objectContaining({
+          data: { kind: "auxiliary", usage: expect.objectContaining({ inputTokens }) },
+          type: "usage.recorded",
+        }),
+      );
+    }
   });
 });

@@ -96,7 +96,7 @@ export function createConnectionLazySource(
     name: fullName,
     ...(meta.outputSchema !== undefined && { outputSchema: meta.outputSchema as JsonObject }),
     source: `connection:${connName}`,
-    visibility: "hidden",
+    visibility: "deferred",
   });
   return {
     describe: async (name) => {
@@ -186,10 +186,8 @@ export function buildStepCatalog(input: CatalogInput): StepCatalog {
   const { agentApproval, connections } = input.table;
   const registry = input.ctx.get(ConnectionRegistryKey);
   const versions = dynamicConnectionVersions(input.ctx);
-  const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition => {
-    const stubScope = input.ctx.get(ToolStubsKey);
-    return stubScope === undefined ? definition : withToolStub(definition, stubScope);
-  };
+  const wrapIfStubbed = (definition: HarnessToolDefinition): HarnessToolDefinition =>
+    withToolStub(definition, input.ctx.get(ToolStubsKey));
   const denyOnly = agentApproval === undefined ? undefined : denyOnlyApproval(agentApproval);
   const entries = new Map(
     (() => {

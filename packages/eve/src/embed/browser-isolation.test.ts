@@ -324,10 +324,9 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
                 input: JSON.stringify({
                   background: true,
                   prompt: "do background work",
-                  target: "worker",
                 }),
                 toolCallId: "sub-1",
-                toolName: "agent",
+                toolName: "worker",
                 type: "tool-call",
               },
               {
@@ -342,9 +341,9 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
           return {
             stream: streamFromChunks([
               {
-                input: JSON.stringify({ taskId: "sub-1" }),
+                input: "{}",
                 toolCallId: "wait-1",
-                toolName: "task_wait",
+                toolName: "eve__task_wait",
                 type: "tool-call",
               },
               {

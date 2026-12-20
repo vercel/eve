@@ -68,7 +68,7 @@ async function settleHistory(
       messages,
       observeOutput,
       outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
-      ...(hasStage(step.config.harness, "projectToolOutput") && {
+      ...(hasStage(step.config.harness, "toolResult") && {
         projectOutput: async (input) =>
           (
             await projectModelOutput(
@@ -208,8 +208,7 @@ export function withClientContext(
 function isAnnouncement(message: HarnessModelMessage): boolean {
   return (
     message.role === "user" &&
-    (message.kind === "context.state" || message.kind === "context.instruction") &&
-    turnAnchorOf(message) === undefined
+    (message.kind === "context.state" || message.kind === "context.instruction")
   );
 }
 

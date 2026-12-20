@@ -169,6 +169,7 @@ export function createChannelAddress<TState = undefined>(input: {
             context: payload.context,
             history: payload.history,
             message: serializeFilePartsInMessage(payload.message) ?? "",
+            ...(payload.metadata !== undefined && { metadata: payload.metadata }),
             outputSchema: payload.outputSchema,
             state: payload.state,
           },

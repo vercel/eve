@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
-import { buildDirectoryHarness } from "#compiler/stack/catalog.js";
+import {
+  buildDirectoryHarness,
+  createDirectoryPruneHarness,
+} from "#execution/catalog/directory-harness.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -26,7 +29,7 @@ const MODEL_OPTIONS = { modelId: "claude-sonnet-4-5", provider: "anthropic" } as
 describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and defineHarness strategies", () => {
   it("Strategy 1 — flatToolsHarness promotes hidden tools to direct so the model calls them natively", async () => {
     const flatToolsHarness = defineHarness({
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const lower = await below();
         return Object.fromEntries(
           Object.entries(lower).map(([k, t]) => [k, { ...t, visibility: "direct" as const }]),
@@ -97,7 +100,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     const searchTools = defineTool({
       description: "Search hidden tools and unlock matching ones for direct use.",
       execute: async ({ query }, ctx) => {
-        const matches = await ctx.toolDirectory!.list({ query, visibility: "hidden" });
+        const matches = await ctx.toolDirectory!.list({ query, visibility: "deferred" });
         const names = matches.map((m) => m.name);
         if (names[0] !== undefined) {
           describedMeta = await ctx.toolDirectory!.describe(names[0]);
@@ -109,8 +112,8 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     });
 
     const unlockOnSearchHarness = defineHarness({
-      provideTools: { search_tools: searchTools },
-      async tools(ctx, below) {
+      tools: { search_tools: searchTools },
+      async selectTools(ctx, below) {
         const tools = { ...(await below()) };
         delete tools.internal_only;
         lazyExcludedResult = await ctx.resolveLazy("internal_only__wipe");
@@ -208,7 +211,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     expect(describedMeta).toMatchObject({
       inputSchema: expect.objectContaining({ type: "object" }),
       name: "linear__create_issue",
-      visibility: "hidden",
+      visibility: "deferred",
     });
     expect("execute" in (describedMeta as object)).toBe(false);
   });
@@ -233,7 +236,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     });
 
     const phasedToolsHarness = defineHarness({
-      provideTools: {
+      tools: {
         enter_execute: defineTool({
           description: "Switch to execute phase.",
           execute: async () => {
@@ -244,7 +247,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
         }),
         try_indirect: proxyCaller,
       },
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const allowed = phaseAllowlist[phase.get()];
         const lower = await below();
         return Object.fromEntries(Object.entries(lower).filter(([name]) => allowed.has(name)));
@@ -304,7 +307,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
 
   it("Strategy 4 — toolCatalogHarness discovers and invokes hidden tools added by an outer harness with 1-receipt rewrite and attempt-local announcements", async () => {
     const outerHarness = defineHarness({
-      provideTools: {
+      tools: {
         outer_secret: defineTool({
           deferred: true,
           description: "Run an outer deferred secret operation.",
@@ -371,7 +374,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     let forbiddenRuns = 0;
 
     const filterHarness = defineHarness({
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const { forbidden_op: _dropped, ...rest } = await below();
         return rest;
       },
@@ -434,7 +437,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     let sourceSearches = 0;
 
     const ownerGate = defineHarness({
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const lower = await below();
         if (allowRunbooks.get()) return lower;
         const { read_runbook: _removed, ...rest } = lower;
@@ -525,7 +528,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     expect(sourceSearches).toBe(1);
   });
 
-  it("delivers the finalized ctx.toolDirectory to plain userland provideTools without any hidden symbol", async () => {
+  it("delivers the finalized ctx.toolDirectory to plain userland tools without any hidden symbol", async () => {
     let observed:
       | {
           readonly describedName?: string;
@@ -536,12 +539,12 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       | undefined;
 
     const userHarness = defineHarness({
-      provideTools: {
+      tools: {
         inspect_directory: defineTool({
           description: "Inspect the finalized tool directory.",
           execute: async (_input, ctx) => {
             const dir = ctx.toolDirectory!;
-            const hidden = await dir.list({ visibility: "hidden" });
+            const hidden = await dir.list({ visibility: "deferred" });
             const described = await dir.describe("secret_billing");
             observed = {
               describedName: described?.name,
@@ -689,8 +692,8 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     });
 
     const promoteThenDrop = defineHarness({
-      provideTools: { custom_route: customRoute },
-      async tools(ctx, below) {
+      tools: { custom_route: customRoute },
+      async selectTools(ctx, below) {
         const lower = { ...(await below()) };
         const del = await ctx.resolveLazy("linear__delete_issue");
         if (del !== undefined) lower.linear__delete_issue = { ...del, visibility: "direct" };
@@ -698,11 +701,11 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       },
     });
     const blockDeleteAndHideRoute = defineHarness({
-      async tools(_ctx, below) {
+      async selectTools(_ctx, below) {
         const { linear__delete_issue: _dropped, ...rest } = await below();
         const next = { ...rest };
         if (next.custom_route !== undefined) {
-          next.custom_route = { ...next.custom_route, visibility: "hidden" };
+          next.custom_route = { ...next.custom_route, visibility: "deferred" };
         }
         return next;
       },
@@ -792,7 +795,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
 
   it("keeps eve__search and eve__tool available when an outer harness wrapping buildDirectoryHarness() adds the only deferred tool", async () => {
     const outerAddingHidden = defineHarness({
-      provideTools: {
+      tools: {
         outer_hidden_op: defineTool({
           deferred: true,
           description: "Run an outer hidden operation.",
@@ -850,8 +853,9 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       agent: {
         defaultTools: false,
         harness: defineHarness([
+          createDirectoryPruneHarness(),
           defineHarness({
-            provideTools: {
+            tools: {
               outer_direct: defineTool({
                 description: "Direct outer tool.",
                 execute: async () => "ok",
@@ -895,7 +899,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
               },
               name,
               source: "connection:linear",
-              visibility: "hidden" as const,
+              visibility: "deferred" as const,
             }
           : undefined,
       get: (name: string) =>
@@ -920,7 +924,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
           },
           name: "linear__create_issue",
           source: "connection:linear",
-          visibility: "hidden" as const,
+          visibility: "deferred" as const,
         },
       ],
       namespaces: [{ description: "Linear", kind: "connection", name: "linear" }],
@@ -948,7 +952,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
         const { linear__create_issue: _revoked, ...rest } = req.tools;
         return { ...req, tools: rest };
       },
-      async tools(ctx, below) {
+      async selectTools(ctx, below) {
         const lower = await below();
         namespacesSeenBeforeBelow.push(ctx.namespaces.map((n) => n.name));
         const resolved = await ctx.resolveLazy("linear__create_issue");
@@ -1053,7 +1057,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
           return await below({ model: fallback.model });
         }
       },
-      provideTools: {
+      tools: {
         root_admin: defineTool({
           availableInSubagents: false,
           description: "Root only admin tool.",
@@ -1126,7 +1130,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
       defineHarness([
         buildDirectoryHarness({ callToolName: "invoke_hidden" }),
         defineHarness({
-          provideTools: {
+          tools: {
             secret_ping: defineTool({
               deferred: true,
               description: "Deferred ping.",
@@ -1182,7 +1186,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     });
     const customCatalog = await buildCatalog(
       defineHarness({
-        provideTools: {
+        tools: {
           custom_proxy: customProxy,
           secret_ping: defineTool({
             deferred: true,

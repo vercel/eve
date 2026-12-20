@@ -3,16 +3,11 @@ import type { LanguageModel, ModelMessage } from "ai";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { SandboxKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import {
-  type CompactionCallOptions,
-  type RequestPrefix,
-  type StrategyRun,
-  compactionContext,
-} from "#execution/compaction/strategy.js";
 import { checkHistory } from "#execution/compaction/check.js";
-import { requestPrefix } from "#execution/compaction/request-prefix.js";
+import { requestPrefix, type RequestPrefix } from "#execution/compaction/request-prefix.js";
+import { assertThreshold } from "#execution/compaction/strategies/budget.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { CompactionOverflowError } from "#shared/compaction-strategy.js";
+import { CompactionOverflowError, DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
@@ -26,8 +21,12 @@ import {
 } from "#definitions/harness/stack.js";
 import {
   normalizeInstructionsInput,
+  type HarnessCompactContext,
   type HarnessCompactionCallRequest,
   type HarnessCompactionCallResult,
+  type HarnessContext,
+  type HarnessModelSnapshot,
+  type HarnessNativeCompaction,
   type HarnessTool,
   type InstructionBlock,
 } from "#shared/harness-definition.js";
@@ -46,7 +45,7 @@ import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/co
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
-import type { CredentialedModel } from "#context/core-host.js";
+import type { CredentialedModel, NativeCompactionPort } from "#context/core-host.js";
 import { createDirectModelCaller } from "#execution/model-port/call/direct-call.js";
 import { isDefinedModel } from "#models/definition.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
@@ -66,6 +65,104 @@ import {
   startSummaryRun,
 } from "#harness/session-machine/context-changes.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
+
+export interface StrategyRun extends Pick<
+  HarnessCompactContext,
+  | "abortSignal"
+  | "changeId"
+  | "fixedTokens"
+  | "getSandbox"
+  | "overflow"
+  | "requested"
+  | "triggerInputTokens"
+> {
+  readonly base: () => Promise<HarnessContext>;
+  readonly defaultThreshold?: number;
+  readonly estimateRatio: number;
+  readonly summaryRatio: number;
+  readonly model: Pick<
+    HarnessModelSnapshot,
+    "contextWindowTokens" | "maxOutputTokens" | "reasoning"
+  >;
+  readonly nativeCompaction?: NativeCompactionPort;
+  readonly recompacting: boolean;
+  call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
+  identity(): Promise<{
+    readonly allowNative?: boolean;
+    readonly isNativeEnabled?: () => Promise<boolean>;
+    readonly modelId: string;
+    readonly provider: string;
+  }>;
+}
+
+export async function compactionContext(
+  run: StrategyRun,
+  input: { readonly history: readonly HarnessModelMessage[]; readonly tokens: number },
+): Promise<HarnessCompactContext> {
+  if (run.requested && run.overflow) {
+    throw new Error("A compaction is either requested or an overflow retry, never both.");
+  }
+  const { allowNative, isNativeEnabled, modelId, provider } = await run.identity();
+  const base = await run.base();
+  const baseNative =
+    allowNative === false ? undefined : run.nativeCompaction?.nativeFor({ modelId, provider });
+  const nativeCompaction =
+    baseNative === undefined || isNativeEnabled === undefined
+      ? baseNative
+      : { ...baseNative, isEnabled: isNativeEnabled };
+  let history: EveModelMessage[] | undefined;
+  const native: HarnessNativeCompaction | undefined = nativeCompaction && {
+    compact: async (options) => {
+      const fraction = options?.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
+      assertThreshold(fraction);
+      return await nativeCompaction.compact(ctx, fraction);
+    },
+    isEnabled: async () => (nativeCompaction.isEnabled ? await nativeCompaction.isEnabled() : true),
+    preserveNativeRecords: async (summarize) => await nativeCompaction.keepRecord(summarize)(ctx),
+  };
+  const ctx: HarnessCompactContext = {
+    ...base,
+    abortSignal: run.abortSignal,
+    call: (request) => run.call(request),
+    ...(run.changeId !== undefined && { changeId: run.changeId }),
+    estimate: (messages) =>
+      estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[], run.estimateRatio),
+    fixedTokens: run.fixedTokens,
+    ...(run.getSandbox !== undefined && { getSandbox: run.getSandbox }),
+    get history() {
+      return (history ??= cloneValue(fromAiSdkMessages(input.history)));
+    },
+    model: {
+      ...run.model,
+      id: modelId,
+      provider,
+    },
+    ...(native !== undefined && { native }),
+    overflow: run.overflow,
+    requested: run.requested,
+    ...(run.defaultThreshold !== undefined && { threshold: run.defaultThreshold }),
+    tokens: input.tokens,
+    ...(run.triggerInputTokens !== undefined && { triggerInputTokens: run.triggerInputTokens }),
+    tuning: {
+      estimateRatio: run.estimateRatio,
+      recompacting: run.recompacting,
+      summaryRatio: run.summaryRatio,
+    },
+  };
+  return ctx;
+}
+
+function cloneValue<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(cloneValue) as T;
+  if (value instanceof URL) return new URL(value.href) as T;
+  if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value) as T;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return structuredClone(value);
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, cloneValue(item)]),
+  ) as T;
+}
 
 interface CompactionStageSnapshot {
   readonly instructions: readonly InstructionBlock[];
@@ -139,6 +236,7 @@ export async function historyBeforeCall(
 interface LazyChange {
   readonly changeId: string;
   readonly runId: string;
+  readonly triggerInputTokens: number | null;
   readonly opened: boolean;
   open(): Promise<void>;
 }
@@ -157,6 +255,7 @@ export function lazyChange(
   return {
     changeId: input.changeId,
     runId: input.runId,
+    triggerInputTokens: input.started.trigger?.inputTokens ?? null,
     get opened() {
       return opened;
     },
@@ -171,6 +270,23 @@ export function lazyChange(
       if (captureFailure !== undefined) throw captureFailure;
     },
   };
+}
+
+const beforeCompactionCalls = new WeakMap<object, Set<() => Promise<void>>>();
+
+export function onBeforeCompactionCall(container: object, fn: () => Promise<void>): () => void {
+  const set = beforeCompactionCalls.get(container) ?? new Set();
+  beforeCompactionCalls.set(container, set);
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+  };
+}
+
+async function runBeforeCompactionCalls(container: object): Promise<void> {
+  const set = beforeCompactionCalls.get(container);
+  if (set === undefined) return;
+  for (const fn of set) await fn();
 }
 
 export async function decideHistory(
@@ -254,10 +370,10 @@ export async function decideHistory(
   >();
   const call = async (
     request: HarnessCompactionCallRequest,
-    options?: CompactionCallOptions,
   ): Promise<HarnessCompactionCallResult> => {
     callFailures.forEach(throwIfSessionStreamDead);
     await change.open();
+    await runBeforeCompactionCalls(ctx);
     const defaultChoice = await compactionChoice();
     const executor =
       executors.get(request.model) ??
@@ -294,7 +410,7 @@ export async function decideHistory(
           })()
         : undefined;
     const promptCache =
-      options?.promptCache ??
+      request.promptCache ??
       (request.instructions === undefined && request.tools === "turn" ? "turn" : "none");
     let called: Awaited<ReturnType<typeof run>>;
     try {
@@ -395,9 +511,11 @@ export async function decideHistory(
         );
       },
       call: run.call,
+      changeId: change.changeId,
       defaultThreshold,
       estimateRatio: scale,
       fixedTokens,
+      triggerInputTokens: change.triggerInputTokens,
       getSandbox: async (options) => {
         const access = ctx.get(SandboxKey);
         return (options?.start === true ? await access?.get() : access?.peek?.()) ?? undefined;

@@ -96,6 +96,7 @@ export async function emitStepActions(
       finishReason: normalizeAssistantStepFinishReason(step.finishReason),
       generationId: readGatewayGenerationId(step.providerMetadata),
       outcome: "completed",
+      ...(step.providerMetadata !== undefined && { providerMetadata: step.providerMetadata }),
       responseModelId: readResponseModelId(step),
       runId: state.runId,
       usage: runUsageOf({

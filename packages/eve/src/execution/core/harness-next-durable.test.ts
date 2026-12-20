@@ -16,13 +16,14 @@ it.each(["model", "harness"] as const)(
     const executions: string[] = [];
     const { calls, result } = await runCoreTurn({
       agent: {
-        harness: defineHarness({
-          extends: false,
-          next: (ctx, below) =>
-            proposer === "harness" && ctx.reason === "input"
-              ? { call: [{ tool: "order_status" }] }
-              : below(),
-        }),
+        harness: {
+          replace: defineHarness({
+            next: (ctx, below) =>
+              proposer === "harness" && ctx.reason === "input"
+                ? { call: [{ tool: "order_status" }] }
+                : below(),
+          }),
+        },
         tools: {
           order_status: defineBuiltinDurableTool({
             description: "Look up the current order status.",
@@ -65,10 +66,11 @@ it("sends a harness message after the turn input that prompted it", async () => 
   const note = "Check both calendars before booking.";
   const { calls, result } = await runCoreTurn({
     agent: {
-      harness: defineHarness({
-        extends: false,
-        next: (ctx, below) => (ctx.reason === "input" ? { model: { message: note } } : below()),
-      }),
+      harness: {
+        replace: defineHarness({
+          next: (ctx, below) => (ctx.reason === "input" ? { model: { message: note } } : below()),
+        }),
+      },
     },
     message,
     steps: ["Booked for Tuesday."],
@@ -91,13 +93,14 @@ it("does not replay reason: input on subsequent tool-loop model steps", async ()
   const note = "Initial policy guidance.";
   const { calls, result } = await runCoreTurn({
     agent: {
-      harness: defineHarness({
-        extends: false,
-        next: (ctx, below) => {
-          reasons.push(ctx.reason);
-          return ctx.reason === "input" ? { model: { message: note } } : below();
-        },
-      }),
+      harness: {
+        replace: defineHarness({
+          next: (ctx, below) => {
+            reasons.push(ctx.reason);
+            return ctx.reason === "input" ? { model: { message: note } } : below();
+          },
+        }),
+      },
       tools: {
         lookup: defineTool({
           description: "Look up a policy.",
@@ -124,13 +127,14 @@ it("does not replay reason: call on subsequent tool-loop model steps", async () 
   const reasons: string[] = [];
   const { result } = await runCoreTurn({
     agent: {
-      harness: defineHarness({
-        extends: false,
-        next: (ctx, below) => {
-          reasons.push(ctx.reason);
-          return ctx.reason === "input" ? { call: [{ input: {}, tool: "prefetch" }] } : below();
-        },
-      }),
+      harness: {
+        replace: defineHarness({
+          next: (ctx, below) => {
+            reasons.push(ctx.reason);
+            return ctx.reason === "input" ? { call: [{ input: {}, tool: "prefetch" }] } : below();
+          },
+        }),
+      },
       tools: {
         lookup: defineTool({
           description: "Look up details.",

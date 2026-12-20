@@ -1,9 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { defineHarness, defineInternalHarness, HARNESS_STAGE } from "#shared/harness-definition.js";
+import {
+  activeStagesOf,
+  defineHarness,
+  defineInternalHarness,
+  HARNESS_STAGE,
+  isModelCallError,
+  resolveHarnessMount,
+  type HarnessAction,
+  type HarnessStage,
+} from "#shared/harness-definition.js";
 
 describe("defineHarness internal stage gate", () => {
-  it.each(["projectToolOutput", "scheduleToolCalls", "admitLengthCalls"] as const)(
+  it.each(["scheduleToolCalls", "admitLengthCalls"] as const)(
     "rejects internal stage %s in public defineHarness()",
     (stage) => {
       const layer = { [stage]: () => undefined };
@@ -13,31 +22,38 @@ describe("defineHarness internal stage gate", () => {
     },
   );
 
+  it("accepts public toolResult stage in defineHarness()", () => {
+    const layer = defineHarness({
+      toolResult: async (_ctx, below) => await below(),
+    });
+    expect(activeStagesOf(layer) & HARNESS_STAGE.toolResult).toBe(HARNESS_STAGE.toolResult);
+  });
+
   it("accepts scheduleToolCalls and admitLengthCalls in defineInternalHarness() and sets stage bitmasks", () => {
     const scheduling = defineInternalHarness({
       scheduleToolCalls: () => [],
     });
-    expect(scheduling.activeStages & HARNESS_STAGE.scheduleToolCalls).toBe(
+    expect(activeStagesOf(scheduling) & HARNESS_STAGE.scheduleToolCalls).toBe(
       HARNESS_STAGE.scheduleToolCalls,
     );
-    expect(scheduling.activeStages & HARNESS_STAGE.admitLengthCalls).toBe(0);
+    expect(activeStagesOf(scheduling) & HARNESS_STAGE.admitLengthCalls).toBe(0);
 
     const admission = defineInternalHarness({
       admitLengthCalls: () => true,
     });
-    expect(admission.activeStages & HARNESS_STAGE.admitLengthCalls).toBe(
+    expect(activeStagesOf(admission) & HARNESS_STAGE.admitLengthCalls).toBe(
       HARNESS_STAGE.admitLengthCalls,
     );
-    expect(admission.activeStages & HARNESS_STAGE.scheduleToolCalls).toBe(0);
+    expect(activeStagesOf(admission) & HARNESS_STAGE.scheduleToolCalls).toBe(0);
 
     const combined = defineInternalHarness({
       admitLengthCalls: (_ctx, calls) => calls.map((call) => call.toolCallId),
       scheduleToolCalls: (_ctx, calls) => calls.map(() => ({ eager: false, lock: "file:/a.ts" })),
     });
-    expect(combined.activeStages & HARNESS_STAGE.scheduleToolCalls).toBe(
+    expect(activeStagesOf(combined) & HARNESS_STAGE.scheduleToolCalls).toBe(
       HARNESS_STAGE.scheduleToolCalls,
     );
-    expect(combined.activeStages & HARNESS_STAGE.admitLengthCalls).toBe(
+    expect(activeStagesOf(combined) & HARNESS_STAGE.admitLengthCalls).toBe(
       HARNESS_STAGE.admitLengthCalls,
     );
   });
@@ -54,5 +70,50 @@ describe("defineHarness internal stage gate", () => {
         admitLengthCalls: true as never,
       }),
     ).toThrow(/Harness layer "admitLengthCalls" must be of type function/);
+  });
+
+  it("unpacks HarnessMount forms and validates known ModelErrorReason kinds", () => {
+    const custom = defineHarness({ instructions: "Custom." });
+    expect(resolveHarnessMount(undefined)).toEqual({
+      harness: undefined,
+      replaceDefaults: false,
+    });
+    expect(resolveHarnessMount(false)).toEqual({
+      harness: undefined,
+      replaceDefaults: true,
+    });
+    expect(resolveHarnessMount(custom)).toEqual({
+      harness: custom,
+      replaceDefaults: false,
+    });
+    expect(resolveHarnessMount({ replace: custom })).toEqual({
+      harness: custom,
+      replaceDefaults: true,
+    });
+    expect(() => resolveHarnessMount({ replace: {} } as never)).toThrow(/harness mount/i);
+
+    expect(
+      isModelCallError({
+        kind: "eve.model_error",
+        reason: { kind: "rate_limit" },
+        retryable: true,
+      }),
+    ).toBe(true);
+    expect(
+      isModelCallError({
+        kind: "eve.model_error",
+        reason: { kind: "bogus_reason" },
+        retryable: true,
+      }),
+    ).toBe(false);
+
+    const validAction: HarnessAction = { settle: "done" };
+    expect(validAction.settle).toBe("done");
+    // @ts-expect-error HarnessAction branches are mutually exclusive.
+    const invalidAction: HarnessAction = { fail: "y", settle: "x" };
+    expect(invalidAction).toBeDefined();
+    // @ts-expect-error Internal stages are excluded from public HarnessStage.
+    const internalStage: HarnessStage = "scheduleToolCalls";
+    expect(internalStage).toBe("scheduleToolCalls");
   });
 });

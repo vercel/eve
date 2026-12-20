@@ -201,7 +201,7 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
     expect(t1.reply).toBe("Wrote notes.txt.");
     expect(fixture.starts).toEqual(["sb_1"]);
     expect(scripted.calls[0]?.tools?.map((t) => t.name)).toEqual(
-      expect.arrayContaining(["bash", "read_file", "write_file", "edit_file", "glob", "grep"]),
+      expect.arrayContaining(["bash", "read_file", "write_file", "edit_file"]),
     );
 
     const t2 = await (await rt.session("sb-mem").send("Read and cat notes.txt")).result();
@@ -710,8 +710,8 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
           {
             toolCall: {
               id: "sub-mem-1",
-              input: { prompt: "Remember", target: "helper" },
-              name: "agent",
+              input: { prompt: "Remember" },
+              name: "helper",
             },
           },
           "Done.",

@@ -156,8 +156,8 @@ describe("agentRouter", () => {
         {
           toolCall: {
             id: "route-1",
-            input: { prompt: "Return the root-copy marker.", target: "worker" },
-            name: "agent",
+            input: { prompt: "Return the root-copy marker."},
+            name: "worker",
           },
         },
         "AGENT-ROUTER-ROOT-COPY-OK",
