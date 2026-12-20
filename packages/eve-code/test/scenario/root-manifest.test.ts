@@ -60,8 +60,8 @@ test("built extension adds no grep tool or GitHub contributions to the root agen
     assert.ok(!toolNames.includes("code__grep"));
     assert.ok(!Object.keys(rootSlots.skills).includes("code__pr"));
     const instructionIds = rootSlots.instructions.map((entry) => entry.sourceId);
-    assert.ok(instructionIds.some((id) => id.includes("code__project")));
-    assert.ok(!instructionIds.some((id) => id.includes("code__github")));
+    assert.ok(instructionIds.some((id) => id.includes("ext:code:instructions/project")));
+    assert.ok(!instructionIds.some((id) => id.includes("ext:code:instructions/github")));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

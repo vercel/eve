@@ -16,6 +16,7 @@ import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
 import { normalizeLogicalPath } from "#discover/filesystem.js";
 import type { AgentSourceManifest } from "#discover/manifest.js";
 import type { ResolvedDiscoveryProject } from "#discover/project.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
 import { readSkillPackageFiles } from "#embed/directory-loader.js";
 import type { RuntimeCompilerArtifactPaths } from "#execution/session/runtime-artifacts-source.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
@@ -896,9 +897,37 @@ export async function collectStaticNodeSlots(input: {
           };
         }
       }
-    } else if (item.kind === "instructions")
-      instructions.push({ kind: "module", sourceId: item.source.sourceId });
-    else if (item.kind === "tool") {
+    } else if (item.kind === "instructions") {
+      const def = ns.default;
+      const staticInstruction =
+        typeof def === "string"
+          ? { content: def, role: "system" as const }
+          : !isDynamicSentinel(def) &&
+              typeof def === "object" &&
+              def !== null &&
+              typeof (def as { readonly content?: unknown }).content === "string"
+            ? {
+                content: (def as { readonly content: string }).content,
+                role:
+                  (def as { readonly role?: unknown }).role === "user"
+                    ? ("user" as const)
+                    : ("system" as const),
+              }
+            : undefined;
+      if (staticInstruction !== undefined) {
+        input.staticResources[staticKey(item.source.sourceId)] = staticInstruction;
+        const binding = input.bindings?.[item.source.sourceId];
+        if (binding !== undefined) {
+          input.bindings![item.source.sourceId] = {
+            ...binding,
+            usage: { compile: true, runtimeEntry: false },
+          };
+        }
+        instructions.push({ kind: "static", sourceId: item.source.sourceId });
+      } else {
+        instructions.push({ kind: "module", sourceId: item.source.sourceId });
+      }
+    } else if (item.kind === "tool") {
       tools[slug] = item.source.sourceId;
       if (item.candidate.owner.kind === "framework") {
         frameworkDefaultTools.push([slug, item.source.sourceId]);

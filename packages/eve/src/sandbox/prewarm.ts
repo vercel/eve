@@ -445,7 +445,17 @@ function collectNodeConfigs(
       },
     });
     for (const [subName, sub] of Object.entries(flat.subagents ?? {})) {
-      if (isDynamicSentinel(sub) || isRemoteAgentDefinition(sub)) continue;
+      if (isRemoteAgentDefinition(sub)) continue;
+      if (isDynamicSentinel(sub)) {
+        const raw: Record<string, unknown> = { ...sub };
+        if (raw.sandbox === undefined && raw.subagents === undefined) continue;
+        walk(
+          raw as RuntimeAgentDefinition,
+          configSubagentNodeId(runtimeNodeId, subName),
+          createCompiledSubagentNodeId(compiledNodeId, `subagents/${subName}`),
+        );
+        continue;
+      }
       walk(
         sub,
         configSubagentNodeId(runtimeNodeId, subName),
