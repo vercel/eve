@@ -4,6 +4,7 @@ import type { ContextContainer } from "#context/container.js";
 import { getAdapterKind } from "#channel/adapter.js";
 import { serializeFilePartsInMessage } from "#channel/send-input.js";
 import {
+  AgentIdentityKey,
   AuthKey,
   ChannelDeliveryKey,
   ChannelInstrumentationKey,
@@ -291,6 +292,8 @@ function actsFor(ctx: ContextContainer, auth: DeliverHookPayload["auth"]): strin
 
 function agentOf(ctx: ContextContainer, bound?: HookContext["agent"]): HookContext["agent"] {
   if (bound !== undefined) return bound;
+  const identity = ctx.get(AgentIdentityKey);
+  if (identity !== undefined) return { name: identity.id, nodeId: identity.nodeId };
   const agent = sessionAgent(ctx);
   return { name: agent.id, nodeId: agent.nodeId };
 }

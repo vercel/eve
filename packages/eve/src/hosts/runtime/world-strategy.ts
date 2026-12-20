@@ -1,16 +1,12 @@
-import { composeModelResolver } from "#embed/core-agent.js";
-import { SUBAGENT_SESSION_MARKER, withSubagentTasks } from "#embed/core-subagents.js";
+import { SUBAGENT_SESSION_MARKER } from "#embed/core-subagents.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
 import { wrapWorldCipherBlobs, type WorldEncryption } from "#hosts/storage/encryption.js";
 import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
-import { compiledAgentActorBindings } from "./session-agent-actor.js";
 import {
-  createWorldActorRuntime,
   isWakeInput,
   scanWorldAlarmEntries,
-  type WorldActorRuntime,
   type WorldQueueMeta,
 } from "#hosts/world/world-actor.js";
 import {
@@ -33,7 +29,6 @@ import type { RuntimeBlobBackend, StoredBlobRecord } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
 import { sanitizeMediaType } from "./http-security.js";
 import {
-  getLoadedAgentInternals,
   registerSessionStrategy,
   type RuntimeBackend,
   type RuntimeLineStreamOptions,
@@ -106,28 +101,12 @@ async function buildWorldRuntime(
   options: WorldAgentOptions,
   init: StrategyInit,
 ): Promise<WorldAgentRuntime> {
-  const loaded = getLoadedAgentInternals(agentInput);
-  if (loaded !== undefined) {
-    const bindings = await compiledAgentActorBindings(loaded.sessionAgent, init.hostPorts);
-    const base: WorldActorRuntime = createWorldActorRuntime({
-      ...options,
-      ...bindings,
-      resolveModel: composeModelResolver(loaded.resolveModel, init.resolveModel),
-    });
-    return withSubagentTasks(base, {
-      now: options.now,
-      rootOf: async (id) => id,
-      tasksOf: async () => [],
-    });
-  }
-  return createWorldAgentRuntime(
-    (init.toCoreAgent ?? toCoreAgentInput)(agentInput, options.agentKey),
-    {
-      ...options,
-      hostPorts: init.hostPorts,
-      resolveModel: init.resolveModel,
-    },
-  );
+  const coreInput = await (init.toCoreAgent ?? toCoreAgentInput)(agentInput, options.agentKey);
+  return createWorldAgentRuntime(coreInput, {
+    ...options,
+    hostPorts: init.hostPorts,
+    resolveModel: init.resolveModel,
+  });
 }
 
 function vercelTriggerConsumerGroup(functionPattern: string): string {

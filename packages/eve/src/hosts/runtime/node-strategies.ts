@@ -377,10 +377,14 @@ export async function loadAgent(
   const { loadAgent: loadCompiledAgent, resolveRuntimeModelReference } =
     await loadNodeAgentModules();
   const sessionAgent = await loadCompiledAgent(dir, { appRoot: options.appRoot });
+  const graph = sessionAgent.compiled?.agentGraph;
+  if (graph === undefined) {
+    throw new Error(`Loaded agent "${sessionAgent.id}" is missing its compiled AgentGraph.`);
+  }
   return registerLoadedAgent({
+    graph,
     id: sessionAgent.id,
     name: sessionAgent.name,
     resolveModel: (reference) => resolveRuntimeModelReference(reference),
-    sessionAgent,
   });
 }
