@@ -1,4 +1,4 @@
-// @linux-only: in-process local/remote subagent delegation, messaging, HITL relay, and workflow-limit evals
+// @linux-only: in-process loopback remote-agent delegation, principal forwarding, HITL/auth relay, and model-selecting agent tool evals
 import { describe, expect, it, vi } from "vitest";
 import { z } from "#compiled/zod/index.js";
 
@@ -18,13 +18,10 @@ import {
   defineInteractiveAuthorization,
 } from "#public/connections/index.js";
 import { always } from "#public/tools/approval/index.js";
-import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
-import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
 import { traceTestPhases } from "#testing/test-phase-trace.js";
 import { defineTool } from "#tools/definition.js";
 import { agent as agentTool } from "#tools/framework/agent-entry.js";
 import { askQuestion } from "#tools/provided/ask-question.js";
-import { workflow } from "#tools/provided/workflow.js";
 
 const ROUTER_AUTH = "Bearer e2e-subagents-router";
 const BOB_AUTH = "Bearer e2e-subagents-bob";
@@ -104,14 +101,12 @@ function fixtureUser(principalId: string): SessionAuthContext {
   };
 }
 
-describe("agent-subagents deterministic defineEval suite (in-process over createAgent)", () => {
-  it("covers local/remote delegation, continuation, descendant budget, model-selecting agent, principal forwarding, remote HITL relay, and workflow subagent limit", async ({
+describe("remote-agent and model-selecting agent tool evals (in-process over createAgent)", () => {
+  it("covers remote continuation/cancel, model-selecting agent, principal forwarding, remote HITL relay, and remote auth", async ({
     signal,
   }) => {
-    const trace = traceTestPhases("subagents deterministic evals", signal);
+    const trace = traceTestPhases("remote subagents evals", signal);
     let loopbackUrl = "";
-    let inLocalDelegation = false;
-    let detachEvalAbort: (() => void) | undefined;
 
     const remoteAuth = defineInteractiveAuthorization<{ marker: string }>({
       completeAuthorization: async ({ callback, resume }) => {
@@ -142,10 +137,6 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
 
         if (message.includes("ECHO_MARKER:")) {
           return `ROOT_ECHO:${message.split("ECHO_MARKER:")[1]!.trim()}`;
-        }
-        if (message.includes("CHECK_ROOT_ONLY_CHILD")) {
-          const hasAgentTool = request.tools.some((t) => t.name === "agent");
-          return hasAgentTool ? "UNEXPECTED_RECURSIVE_AGENT_TOOL" : "ROOT_ONLY_VERIFIED";
         }
         if (message.includes("NOTEBOOK_STORE:")) {
           const fact = message.split("NOTEBOOK_STORE:")[1]!.trim();
@@ -203,64 +194,6 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
             toolCalls: [{ input: { message: "RUN_NESTED_GATE" }, name: "nested-worker" }],
           };
         }
-
-        if (message.includes("DELEGATE_LOCAL_ECHO:")) {
-          const marker = message.split("DELEGATE_LOCAL_ECHO:")[1]!.trim();
-          const res = latestTaskResult(request, "echo-marker");
-          if (inLocalDelegation)
-            trace.mark(res === undefined ? "root model call" : "root model saw child result");
-          if (res !== undefined) return res;
-          if (request.toolResults.some((r) => r.name === "echo-marker")) {
-            return TASK_WAIT_CALL;
-          }
-          if (inLocalDelegation) trace.mark("root model requested delegation tool");
-          return {
-            toolCalls: [{ input: { message: `Return ${marker}` }, name: "echo-marker" }],
-          };
-        }
-        if (message.includes("DELEGATE_ROOT_COPY")) {
-          const res = latestTaskResult(request, "agent");
-          if (res !== undefined) return res;
-          if (request.toolResults.some((r) => r.name === "agent")) {
-            return TASK_WAIT_CALL;
-          }
-          return {
-            toolCalls: [{ input: { message: "CHECK_ROOT_ONLY_CHILD" }, name: "agent" }],
-          };
-        }
-        if (message.includes("LOCAL_KEEPER_SAVE:")) {
-          const fact = message.split("LOCAL_KEEPER_SAVE:")[1]!.trim();
-          const res = latestTaskResult(request, "notebook-keeper");
-          if (res !== undefined) return res;
-          if (request.toolResults.some((r) => r.name === "notebook-keeper")) {
-            return TASK_WAIT_CALL;
-          }
-          return {
-            toolCalls: [{ input: { message: `NOTEBOOK_STORE:${fact}` }, name: "notebook-keeper" }],
-          };
-        }
-        if (message.includes("LOCAL_KEEPER_BATCH")) {
-          const batch = request.toolResults.find((result) => result.name === "batch");
-          if (batch !== undefined) return JSON.stringify(batch.output);
-          const js = `
-            const [note] = await Promise.allSettled([ctx.agent("notebook-keeper", { message: "NOTEBOOK_RECALL" })]);
-            return note.status;
-          `;
-          return { toolCalls: [{ input: { js }, name: "batch" }] };
-        }
-        if (message.includes("LOCAL_KEEPER_RECALL")) {
-          const taskId = startedTaskId(request, "notebook-keeper");
-          const recalled = request.messages.find(
-            (m) => m.role === "user" && m.text.includes("RECALLED:"),
-          );
-          if (recalled !== undefined) return recalled.text;
-          if (request.toolResults.filter((r) => r.name === "notebook-keeper").length >= 2) {
-            return TASK_WAIT_CALL;
-          }
-          return {
-            toolCalls: [{ input: { message: "NOTEBOOK_RECALL", taskId }, name: "notebook-keeper" }],
-          };
-        }
         if (message.includes("REMOTE_KEEPER_SAVE:")) {
           const fact = message.split("REMOTE_KEEPER_SAVE:")[1]!.trim();
           const res = latestTaskResult(request, "remote-loopback");
@@ -291,16 +224,6 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
             return { toolCalls: [{ input: { taskId }, name: "eve__task_cancel" }] };
           }
           return "REMOTE_CANCELLED_OK";
-        }
-        if (message.includes("DELEGATE_LIMITED_WORKER")) {
-          const res = latestTaskResult(request, "limited-worker");
-          if (res !== undefined) return res;
-          if (request.toolResults.some((r) => r.name === "limited-worker")) {
-            return TASK_WAIT_CALL;
-          }
-          return {
-            toolCalls: [{ input: { message: "Do two steps." }, name: "limited-worker" }],
-          };
         }
         if (message.includes("MODEL_SELECTING_PROBE")) {
           if (hasInputProperty(request.tools, "agent", "model")) {
@@ -408,28 +331,6 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
             toolCalls: [{ input: { message: "REMOTE_QUESTION_PROBE" }, name: "remote-loopback" }],
           };
         }
-        if (message.includes("WORKFLOW_LIMIT_PROBE")) {
-          const res = latestTaskResult(request, "workflow");
-          if (res !== undefined) return res;
-          if (request.toolResults.some((r) => r.name === "workflow")) {
-            return TASK_WAIT_CALL;
-          }
-          return {
-            toolCalls: [
-              {
-                input: {
-                  js: [
-                    'const a = await ctx.agent("echo-marker", { message: "one" });',
-                    'const b = await ctx.agent("echo-marker", { message: "two" });',
-                    'try { await ctx.agent("echo-marker", { message: "three" }); return { a, b, third: "allowed" }; }',
-                    "catch (err) { return { a, b, thirdError: err instanceof Error ? err.message : String(err) }; }",
-                  ].join("\n"),
-                },
-                name: "workflow",
-              },
-            ],
-          };
-        }
 
         return `ROOT_OK:${message}`;
       },
@@ -471,48 +372,11 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           trustedForwarders: (forwarder) => forwarder.principalId === "router-app",
         }),
       },
-      instructions: "Delegate and coordinate subagents.",
+      instructions: "Delegate and coordinate remote subagents.",
       model: rootModel,
       modelContextWindowTokens: 128_000,
       name: "subagents-evals-in-process",
-      sandbox: JustBashSandbox.environment(),
       subagents: {
-        "echo-marker": {
-          description: "Echoes a requested marker.",
-          instructions: "Echo markers.",
-          model: mockModel((req) => {
-            if (inLocalDelegation) trace.mark("delegation tool reached the child model");
-            return `CHILD_ECHO:${req.lastUserMessage ?? ""}`;
-          }),
-          modelContextWindowTokens: 128_000,
-        },
-        "limited-worker": {
-          description: "Worker with a low session usage limit.",
-          instructions: "Execute step one then step two.",
-          limits: {
-            sessionUsage: ({ window }) => window.inputTokens >= 1,
-          },
-          model: mockModel({
-            modelId: "limited-worker-model",
-            respond(req) {
-              if (req.toolResults.some((r) => r.name === "complete-step")) {
-                return { text: "LIMITED_WORKER_DONE", usage: { inputTokens: 10, outputTokens: 5 } };
-              }
-              return {
-                toolCalls: [{ input: {}, name: "complete-step" }],
-                usage: { inputTokens: 10, outputTokens: 5 },
-              };
-            },
-          }),
-          modelContextWindowTokens: 128_000,
-          tools: {
-            "complete-step": defineTool({
-              description: "Completes one step.",
-              execute: async () => ({ step: 1 }),
-              inputSchema: z.object({}),
-            }),
-          },
-        },
         "nested-worker": {
           description: "Nested approval worker.",
           instructions: "Call nested gate.",
@@ -532,19 +396,6 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
             }),
           },
         },
-        "notebook-keeper": {
-          description: "Stores and recalls notebook facts across turns.",
-          instructions: "Store and recall facts.",
-          model: mockModel((req) => {
-            const msg = req.lastUserMessage ?? "";
-            if (msg.includes("NOTEBOOK_STORE:")) {
-              return `STORED:${msg.split("NOTEBOOK_STORE:")[1]!.trim()}`;
-            }
-            const stored = req.messages.find((m) => m.text.includes("NOTEBOOK_STORE:"));
-            return `RECALLED:${stored?.text.split("NOTEBOOK_STORE:")[1]?.trim() ?? "MISSING"}`;
-          }),
-          modelContextWindowTokens: 128_000,
-        },
         "remote-loopback": defineDynamicSubagent(() =>
           defineRemoteAgent({
             description: "Remote loopback agent.",
@@ -563,7 +414,6 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
       },
       tools: {
         ask_question: askQuestion,
-        batch: workflow({ mode: "execute", tools: true, exclude: ["notebook-keeper"] }),
         direct_approval_gate: defineTool({
           approval: always(),
           description: "Direct approval gate.",
@@ -598,73 +448,19 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           }),
           inputSchema: z.object({}),
         }),
-        workflow: workflow({ maxSubagents: 2 }),
       },
     });
 
     vi.stubEnv("NODE_ENV", "development");
-    const restoreSandboxLoader = installWorkflowSandboxLoader(
-      () => import("#compiled/run/index.js"),
-    );
-    const restoreEnvironment = () => {
-      restoreSandboxLoader();
-      vi.unstubAllEnvs();
-    };
     const harness = await trace
       .run("eval server setup", () => createInProcessEvalHarness(agent))
       .catch((error) => {
-        restoreEnvironment();
+        vi.unstubAllEnvs();
         throw error;
       });
     loopbackUrl = harness.url;
     try {
       const cases = [
-        {
-          evaluation: defineEval({
-            description: "Local subagent delegation returns child output verbatim.",
-            async test(t) {
-              detachEvalAbort = trace.snapshotOnAbort(
-                t.abortSignal,
-                "eval deadline: cleanup pending",
-              );
-              const turn = (
-                await trace.run("local delegation:session admission and turn result", () =>
-                  t.send("DELEGATE_LOCAL_ECHO:TOKEN-7K2M"),
-                )
-              ).expectOk();
-              turn.messageIncludes("TOKEN-7K2M");
-              turn.event("child.opened", { count: 1, data: { name: "echo-marker" } });
-            },
-          }),
-          id: "subagents/local-delegation",
-        },
-        {
-          evaluation: defineEval({
-            description: "Built-in recursive agent tool is exposed only to the root session.",
-            async test(t) {
-              const turn = (await t.send("DELEGATE_ROOT_COPY")).expectOk();
-              turn.messageIncludes("ROOT_ONLY_VERIFIED");
-            },
-          }),
-          id: "subagents/recursive-root-only",
-        },
-        {
-          evaluation: defineEval({
-            description:
-              "A specialist excluded from a program still recalls a fact on direct taskId follow-up.",
-            async test(t) {
-              const session = await t.session();
-              const first = (await session.send("LOCAL_KEEPER_SAVE:MAPLE-91")).expectOk();
-              first.messageIncludes("STORED:MAPLE-91");
-              const batch = (await session.send("LOCAL_KEEPER_BATCH")).expectOk();
-              batch.calledTool("batch", { output: { result: "rejected", calls: {} } });
-              batch.notEvent("child.opened");
-              const second = (await session.send("LOCAL_KEEPER_RECALL")).expectOk();
-              second.messageIncludes("RECALLED:MAPLE-91");
-            },
-          }),
-          id: "subagents/agent-messaging-local",
-        },
         {
           evaluation: defineEval({
             description:
@@ -680,29 +476,6 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
             },
           }),
           id: "subagents/agent-messaging-and-continuation-remote",
-        },
-        {
-          evaluation: defineEval({
-            description:
-              "Descendant session-limit prompt relays to root; approve resumes child and stop leaves root reusable.",
-            async test(t) {
-              const s1 = await t.session();
-              const held1 = await s1.send("DELEGATE_LIMITED_WORKER");
-              const req1 = held1.session.requireInteraction({ kind: "budget" });
-              const resumed = (
-                await s1.respond([{ interactionId: req1.interactionId, optionId: "approve" }])
-              ).expectOk();
-              resumed.messageIncludes("LIMITED_WORKER_DONE");
-
-              const s2 = await t.session();
-              const held2 = await s2.send("DELEGATE_LIMITED_WORKER");
-              const req2 = held2.session.requireInteraction({ kind: "budget" });
-              await s2.respond([{ interactionId: req2.interactionId, optionId: "deny" }]);
-              const afterStop = (await s2.send("Root still works.")).expectOk();
-              afterStop.messageIncludes("ROOT_OK:Root still works.");
-            },
-          }),
-          id: "subagents/descendant-session-limit",
         },
         {
           evaluation: defineEval({
@@ -823,40 +596,22 @@ describe("agent-subagents deterministic defineEval suite (in-process over create
           }),
           id: "subagents/remote-direct-authorization",
         },
-        {
-          evaluation: defineEval({
-            description:
-              "workflow({ maxSubagents: 2 }) enforces the subagent limit with WORKFLOW_PROGRAM_SUBAGENT_LIMIT_REACHED.",
-            async test(t) {
-              const turn = (await t.send("WORKFLOW_LIMIT_PROBE")).expectOk();
-              turn.messageIncludes("WORKFLOW_PROGRAM_SUBAGENT_LIMIT_REACHED");
-            },
-          }),
-          id: "subagents/workflow-subagent-limit",
-        },
       ];
 
       for (const { evaluation, id } of cases) {
-        inLocalDelegation = id === "subagents/local-delegation";
-        try {
-          const res = await trace.run(id, () =>
-            harness.run({ ...evaluation, id }, { timeoutMs: 60_000 }),
-          );
-          expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
-          expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
-            "passed",
-          );
-        } finally {
-          inLocalDelegation = false;
-          detachEvalAbort?.();
-          detachEvalAbort = undefined;
-        }
+        const res = await trace.run(id, () =>
+          harness.run({ ...evaluation, id }, { timeoutMs: 60_000 }),
+        );
+        expect(res.error, `${id} failed: ${res.error}`).toBeUndefined();
+        expect(res.verdict, `${id} verdict: assertions=${JSON.stringify(res.assertions)}`).toBe(
+          "passed",
+        );
       }
     } finally {
       try {
         await trace.run("eval server cleanup", () => harness.close());
       } finally {
-        restoreEnvironment();
+        vi.unstubAllEnvs();
       }
     }
   }, 120_000);
