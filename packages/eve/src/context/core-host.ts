@@ -28,6 +28,7 @@ import type {
 } from "#shared/authorization-errors.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
+import type { RenderAttachment } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -76,6 +77,7 @@ export interface AttachmentStager {
   hydrateSandboxAttachments(
     messages: readonly ModelMessage[],
     ctx: ContextAccessor,
+    render?: RenderAttachment,
   ): Promise<ModelMessage[]>;
   stageAttachmentsToSandbox(
     message: string | UserContent,
@@ -88,6 +90,7 @@ export interface AttachmentStager {
   stageToolResultMedia<T extends ModelMessage>(
     messages: readonly T[],
     ctx: ContextAccessor,
+    options?: { readonly mode?: "sandbox" | "inline" },
   ): Promise<T[]>;
 }
 

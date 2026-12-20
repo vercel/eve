@@ -11,6 +11,7 @@ import {
   normalizeToolModelOutput,
   toolModelOutputContext,
 } from "#execution/tool-port/tool-model-output.js";
+import { authoredToolOutputs } from "#execution/tool-port/tool-call-io.js";
 import { startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { HarnessToolLookup } from "#harness/types.js";
@@ -153,7 +154,7 @@ async function projectToolResultOutput(
   ) {
     return toToolResultOutput(result);
   }
-  return normalizeToolModelOutput({
+  const projected = normalizeToolModelOutput({
     output: await definition.toModelOutput(
       result.output,
       toolModelOutputContext(ctx, result.toolName, result.callId),
@@ -161,6 +162,8 @@ async function projectToolResultOutput(
     toolCallId: result.callId,
     toolName: result.toolName,
   });
+  authoredToolOutputs.add(projected);
+  return projected;
 }
 
 function toToolResultOutput(result: RuntimeActionResult): ToolResultPart["output"] {
