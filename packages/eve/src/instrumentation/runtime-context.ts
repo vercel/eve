@@ -84,18 +84,24 @@ function buildInstrumentationModelStartedInput(
 ): InstrumentationModelStartedInput {
   const context = input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
   const projection = context.channel;
+  let cachedModelInput: InstrumentationModelStartedInput["modelInput"] | undefined;
 
   return {
     channel: {
       kind: normalizeInstrumentationChannelKind(projection?.kind),
       metadata: snapshotForInstrumentation(projection?.metadata, "channel.metadata") ?? {},
     } as InstrumentationChannel,
-    modelInput: input.capturesContent
-      ? (snapshotForInstrumentation(input.modelInput, "modelInput") ?? {
-          instructions: undefined,
-          messages: [],
-        })
-      : { instructions: undefined, messages: [] },
+    get modelInput() {
+      if (cachedModelInput === undefined) {
+        cachedModelInput = input.capturesContent
+          ? (snapshotModelInput(input.modelInput) ?? {
+              instructions: undefined,
+              messages: [],
+            })
+          : { instructions: undefined, messages: [] };
+      }
+      return cachedModelInput;
+    },
     session: {
       auth: projectSessionAuth(context),
       id: input.session.sessionId,
@@ -170,6 +176,59 @@ function projectSessionAuth(context: InstrumentationRuntimeContextSnapshot): {
     current: snapshotForInstrumentation(context.currentAuth, "session.auth.current") ?? null,
     initiator: snapshotForInstrumentation(context.initiatorAuth, "session.auth.initiator") ?? null,
   };
+}
+
+function encodeBytesBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(binary);
+}
+
+function projectModelInputValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || value === undefined || typeof value !== "object") return value;
+  if (value instanceof URL) return value.href;
+  if (value instanceof Uint8Array) return encodeBytesBase64(value);
+  if (value instanceof ArrayBuffer) return encodeBytesBase64(new Uint8Array(value));
+  if (ArrayBuffer.isView(value)) {
+    return encodeBytesBase64(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+  }
+  if (seen.has(value)) throw new TypeError("Circular reference in modelInput");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((entry) => projectModelInputValue(entry, seen));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry !== undefined) {
+        out[key] = projectModelInputValue(entry, seen);
+      }
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function snapshotModelInput<T>(value: T): T | undefined {
+  if (value === undefined) return undefined;
+  try {
+    return snapshotForInstrumentation(
+      projectModelInputValue(value, new WeakSet()) as T,
+      "modelInput",
+    );
+  } catch (error) {
+    log.warn("dropping non-serializable instrumentation snapshot", {
+      error: formatError(error),
+      source: "modelInput",
+    });
+    return undefined;
+  }
 }
 
 function snapshotForInstrumentation<T>(value: T, source: string): T | undefined {

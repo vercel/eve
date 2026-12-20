@@ -12,6 +12,7 @@ import { defineChannel, disableRoute } from "#definitions/authoring/channel.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineParentSandbox, defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { normalizeHookHandlers } from "#internal/authored-definition/hook.js";
 import { defineMemory } from "#memory/index.js";
 import {
   assertScheduleCollectionNameAvailable,
@@ -93,6 +94,39 @@ function createFakeSandboxEnvironment() {
     name: "test-sandbox",
   }).environment();
 }
+
+describe("normalizeHookHandlers", () => {
+  it.each(["turn.setled", "made.up.name", "committed", "toString"])(
+    "rejects unknown event key %s alongside valid handlers",
+    (unknownKey) => {
+      expect(() =>
+        normalizeHookHandlers(
+          {
+            events: {
+              "session.started": () => undefined,
+              [unknownKey]: () => undefined,
+            },
+          },
+          { exportName: "default", logicalPath: "agent/hooks/audit.ts" },
+        ),
+      ).toThrow(`Hook "agent/hooks/audit.ts" handles unknown event "${unknownKey}".`);
+    },
+  );
+
+  it("rejects an unknown event key even when its handler is undefined", () => {
+    expect(() =>
+      normalizeHookHandlers(
+        {
+          events: {
+            "session.started": undefined,
+            "turn.setled": undefined,
+          },
+        },
+        { exportName: "default", logicalPath: "agent/hooks/audit.ts" },
+      ),
+    ).toThrow('Hook "agent/hooks/audit.ts" handles unknown event "turn.setled".');
+  });
+});
 
 describe("resolveChannelValue", () => {
   it("clones the adapter instead of mutating the authored channel singleton across repeated resolutions", () => {

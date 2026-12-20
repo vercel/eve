@@ -83,6 +83,18 @@ describe("resolveInitTarget", () => {
     });
   });
 
+  it("does not misclassify a Next.js project with a bare hooks/ directory as an existing eve project", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-nextjs-hooks-");
+    await mkdir(join(projectPath, "hooks"));
+    await writeFile(join(projectPath, "hooks", "use-auth.ts"), "export {};\n");
+    await writeFile(join(projectPath, "package.json"), "{}\n");
+
+    await expect(resolveTarget(projectPath, ".")).resolves.toEqual({
+      kind: "existing",
+      projectPath,
+    });
+  });
+
   it("stops when the target is already an eve project", async () => {
     const projectPath = await createScratchDirectory("eve-init-target-eve-");
     await mkdir(join(projectPath, "agent"));

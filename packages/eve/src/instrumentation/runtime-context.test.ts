@@ -287,5 +287,87 @@ describe("buildTelemetryRuntimeContext", () => {
       expect(build({ providerResolvers: undefined })).toBeUndefined();
       expect(build({ providerResolvers: [] })).toBeUndefined();
     });
+
+    it("projects URL, Uint8Array, and ArrayBuffer parts in modelInput lazily without logging warnings", () => {
+      const logs = captureLogRecords();
+      let seenModelInput: unknown;
+      const bytes = new Uint8Array([1, 2, 3, 4]);
+      const buf = new Uint8Array([5, 6]).buffer;
+      const url = new URL("https://example.com/a.png");
+
+      build({
+        capturesContent: true,
+        modelInput: {
+          instructions: "Check files",
+          messages: [
+            {
+              content: [
+                { data: bytes, mediaType: "image/png", type: "file" },
+                { data: buf, mediaType: "application/octet-stream", type: "file" },
+              ],
+              role: "user",
+            },
+            {
+              content: [
+                {
+                  output: { data: { type: "url", url }, type: "file" },
+                  toolCallId: "c1",
+                  toolName: "show_image",
+                  type: "tool-result",
+                },
+              ],
+              role: "tool",
+            },
+          ] as never,
+        },
+        providerResolvers: [
+          (input) => {
+            seenModelInput = input.modelInput;
+            return { ok: true };
+          },
+        ],
+      });
+
+      expect(logs.records).toEqual([]);
+      expect(seenModelInput).toEqual({
+        instructions: "Check files",
+        messages: [
+          {
+            content: [
+              { data: Buffer.from(bytes).toString("base64"), mediaType: "image/png", type: "file" },
+              {
+                data: Buffer.from(buf).toString("base64"),
+                mediaType: "application/octet-stream",
+                type: "file",
+              },
+            ],
+            role: "user",
+          },
+          {
+            content: [
+              {
+                output: {
+                  data: { type: "url", url: "https://example.com/a.png" },
+                  type: "file",
+                },
+                toolCallId: "c1",
+                toolName: "show_image",
+                type: "tool-result",
+              },
+            ],
+            role: "tool",
+          },
+        ],
+      });
+
+      const cyclic: Record<string, unknown> = {};
+      cyclic.self = cyclic;
+      build({
+        capturesContent: true,
+        modelInput: { instructions: undefined, messages: [cyclic] as never },
+        providerResolvers: [() => ({ untouched: true })],
+      });
+      expect(logs.records).toEqual([]);
+    });
   });
 });

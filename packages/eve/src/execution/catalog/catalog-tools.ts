@@ -58,10 +58,10 @@ export function dynamicCallRoute(
         },
         input: {
           type: "object",
-          description: "Arguments matching the tool's signature. Defaults to {}.",
+          description: "Arguments matching the tool's signature. Use {} when it takes none.",
         },
       },
-      required: ["name"],
+      required: ["name", "input"],
       additionalProperties: false,
     },
     prewarmTargetField: "name",

@@ -46,6 +46,7 @@ export interface DevelopmentServerOptions {
 
 export interface ProductionServerHandle {
   close(): Promise<void>;
+  forceClose?(): void;
   url: string;
   wait(): Promise<void>;
 }

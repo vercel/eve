@@ -23,6 +23,7 @@ export class EvalSessionManager {
   readonly #collector: AssertionCollector;
   readonly #onSessionStart: ((event: EvalSessionStartedEvent) => void) | undefined;
   readonly #sessions: EvalSessionDriver[] = [];
+  readonly #createdSessions: EvalSessionDriver[] = [];
   readonly #stubbedSessions: {
     readonly sessionId: string;
     readonly ruleIds: readonly string[];
@@ -58,7 +59,7 @@ export class EvalSessionManager {
         headers: options.headers,
         ruleIds: options.stubs.map((rule) => rule.id),
       });
-    const driver = this.#register(session);
+    const driver = this.#register(session, { created: true });
     driver.recordSend("prewarm", created);
     return driver;
   }
@@ -138,7 +139,7 @@ export class EvalSessionManager {
       message,
       signal: options.signal ?? this.#signal,
     });
-    const driver = this.#register(session);
+    const driver = this.#register(session, { created: true });
     driver.recordSend("create", getDeliveryReceipt(delivery));
     return await driver
       .consume(delivery.stream({ signal: options.signal ?? this.#signal }), message, {
@@ -163,14 +164,20 @@ export class EvalSessionManager {
     return this.#sessions.length > 0;
   }
   /** @internal */
-  async cleanup(signal: AbortSignal): Promise<readonly PromiseSettledResult<void>[]> {
-    return await cleanupEvalSessions(this.#sessions, signal);
+  async cleanup(
+    signal: AbortSignal,
+    options?: { readonly reason?: string },
+  ): Promise<readonly PromiseSettledResult<void>[]> {
+    return await cleanupEvalSessions(this.#createdSessions, signal, options?.reason);
   }
 
-  #register(session: ClientSession, history?: readonly SessionStreamEvent[]): EvalSessionDriver {
+  #register(
+    session: ClientSession,
+    options?: { readonly created?: boolean; readonly history?: readonly SessionStreamEvent[] },
+  ): EvalSessionDriver {
     const driver = new EvalSessionDriver({
       collector: this.#collector,
-      history,
+      history: options?.history,
       onSessionStart: this.#onSessionStart,
       onTurn: (completed) => {
         this.#lastTurnSession = completed;
@@ -180,6 +187,7 @@ export class EvalSessionManager {
       signal: this.#signal,
     });
     this.#sessions.push(driver);
+    if (options?.created === true) this.#createdSessions.push(driver);
     return driver;
   }
 
@@ -192,9 +200,9 @@ export class EvalSessionManager {
       .filter((driver) => driver.id === sessionId)
       .flatMap((driver) => driver.events)
       .filter((event) => event.meta.position.line < startIndex);
-    return this.#register(
-      this.#client.sessions.attach(sessionId, { streamIndex: startIndex }),
+    return this.#register(this.#client.sessions.attach(sessionId, { streamIndex: startIndex }), {
+      created: false,
       history,
-    );
+    });
   }
 }

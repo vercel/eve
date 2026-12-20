@@ -96,11 +96,10 @@ describe("eve CLI bootstrap", () => {
     expect(importModule).not.toHaveBeenCalled();
   });
 
-  it("fails before bootstrapping when Bun runs the CLI", async () => {
+  it("fails before bootstrapping when Bun runs dev, but allows build and start on Bun", async () => {
     const exists = vi.fn(async () => true);
-    const importModule = vi.fn(async () => ({
-      runCli: vi.fn(async () => {}),
-    }));
+    const runCli = vi.fn(async () => {});
+    const importModule = vi.fn(async () => ({ runCli }));
 
     await expect(
       runEveCli(["dev"], bootstrapOptions, {
@@ -116,6 +115,18 @@ describe("eve CLI bootstrap", () => {
 
     expect(exists).not.toHaveBeenCalled();
     expect(importModule).not.toHaveBeenCalled();
+
+    for (const cmd of ["build", "start"]) {
+      await runEveCli([cmd], bootstrapOptions, {
+        bunVersion: "1.4.5",
+        exists,
+        getLatestBuildInputMtimeMs: async () => 100,
+        getPathMtimeMs: async () => 200,
+        importModule,
+        nodeVersion: "v24.3.0",
+      });
+      expect(runCli).toHaveBeenCalledWith([cmd]);
+    }
   });
 
   it("imports the compiled CLI when build output already exists", async () => {

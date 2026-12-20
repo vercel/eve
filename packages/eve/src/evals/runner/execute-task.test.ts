@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { deriveRunFacts } from "#evals/runner/derive-run-facts.js";
 import { emptySessionView, foldEvents } from "#protocol/session-projection/public-view.js";
-import { combineDerivedFacts } from "#evals/runner/execute-task.js";
+import { combineDerivedFacts, executeTask } from "#evals/runner/execute-task.js";
 import type { EveEvalSessionResult } from "#evals/types.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 
@@ -178,5 +178,59 @@ describe("combineDerivedFacts", () => {
       outputTokens: 2,
     });
     expect(usage !== undefined && "costUsd" in usage).toBe(false);
+  });
+});
+
+describe("executeTask session cleanup", () => {
+  it("ends eval-created sessions on normal completion and early failure while leaving attached sessions open", async () => {
+    const ended: Array<{ readonly id: string; readonly reason?: string }> = [];
+    const makeSession = (id: string) => ({
+      end: vi.fn(async (opts?: { readonly reason?: string }) => {
+        ended.push({ id, reason: opts?.reason });
+      }),
+      state: { sessionId: id },
+    });
+    const client = {
+      sessions: {
+        attach: vi.fn((id: string) => makeSession(id)),
+        create: vi.fn(async () => ({ session: makeSession("created-1") })),
+      },
+    } as never;
+    const target = {
+      capabilities: {},
+      url: "http://127.0.0.1:3000",
+    } as never;
+
+    const ok = await executeTask({
+      client,
+      evaluation: {
+        id: "normal-finish",
+        test: async (t: {
+          session(): Promise<unknown>;
+          target: { attach(id: string): unknown };
+        }) => {
+          await t.session();
+          t.target.attach("external-1");
+        },
+      } as never,
+      target,
+    });
+    expect(ok.error).toBeUndefined();
+    expect(ended).toEqual([{ id: "created-1", reason: "Eval finished" }]);
+
+    ended.length = 0;
+    const failed = await executeTask({
+      client,
+      evaluation: {
+        id: "early-failure",
+        test: async (t: { session(): Promise<unknown> }) => {
+          await t.session();
+          throw new Error("assertion boom");
+        },
+      } as never,
+      target,
+    });
+    expect(failed.error).toBe("assertion boom");
+    expect(ended).toEqual([{ id: "created-1", reason: "Eval finished" }]);
   });
 });

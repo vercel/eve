@@ -53,7 +53,19 @@ describe("askQuestion", () => {
     ).toBe(false);
     expect(
       accepts({
-        options: colorQuestion.options.map((option, index) => ({ ...option, id: `${index}` })),
+        options: colorQuestion.options.map((option, index) => ({ ...option, id: `opt_${index}` })),
+        question: colorQuestion.question,
+      }),
+    ).toBe(true);
+    expect(
+      accepts({
+        options: colorQuestion.options.map((option) => ({ ...option, id: "dup" })),
+        question: colorQuestion.question,
+      }),
+    ).toBe(false);
+    expect(
+      accepts({
+        options: colorQuestion.options.map((option) => ({ ...option, extra: "nope" })),
         question: colorQuestion.question,
       }),
     ).toBe(false);
@@ -82,6 +94,23 @@ describe("toAskQuestionRequest", () => {
       allowFreeform: true,
       display: "text",
       prompt: "What should we call it?",
+    });
+    expect(
+      toAskQuestionRequest({
+        options: [
+          { description: "Rewrite.", id: "rewrite", label: "Rewrite the plan" },
+          { description: "Keep.", label: "Keep as is" },
+        ],
+        question: "How should we proceed?",
+      }),
+    ).toEqual({
+      allowFreeform: true,
+      display: "select",
+      options: [
+        { description: "Rewrite.", id: "rewrite", label: "Rewrite the plan" },
+        { description: "Keep.", id: "Keep as is", label: "Keep as is" },
+      ],
+      prompt: "How should we proceed?",
     });
   });
 });

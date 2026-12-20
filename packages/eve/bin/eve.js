@@ -193,12 +193,13 @@ function assertSupportedNodeVersion(
   version = process.version,
   requiredRange = packageNodeEngine,
   bunVersion = process.versions.bun,
+  argv = [],
 ) {
   const comparators = parseEngineRange(requiredRange);
   if (comparators === undefined) {
     throw new Error(`eve declares an invalid Node.js engine range: "${requiredRange}".`);
   }
-  if (bunVersion !== undefined) {
+  if (bunVersion !== undefined && argv[0] === "dev") {
     throw new Error(
       [
         `eve requires Node.js ${requiredRange}.`,
@@ -381,6 +382,7 @@ export async function runEveCli(argv = process.argv.slice(2), overrides = {}, de
     dependencies.nodeVersion,
     dependencies.nodeEngineRequirement,
     dependencies.bunVersion,
+    argv,
   );
 
   const cliEntrypointPath = await ensureBuiltCli(options, dependencies);
