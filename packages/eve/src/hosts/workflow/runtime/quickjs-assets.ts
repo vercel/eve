@@ -51,7 +51,7 @@ function createVerifiedLoader(
   expectedDigests: Readonly<Record<string, string>>,
 ): QuickJSAssetLoader {
   return async (name: string) => {
-    const expected = expectedDigests[name];
+    const expected = Object.hasOwn(expectedDigests, name) ? expectedDigests[name] : undefined;
     if (expected === undefined) {
       throw new Error(`Unexpected QuickJS asset "${name}" requested.`);
     }
@@ -64,6 +64,16 @@ function createVerifiedLoader(
     }
     return bytes;
   };
+}
+
+async function resolveVerifiedQuickJSLoader(
+  appRoot: string | undefined,
+  expectedDigests: Readonly<Record<string, string>>,
+): Promise<QuickJSAssetLoader | undefined> {
+  const companionLoader = await resolveCompanionQuickJSAssetLoader(appRoot);
+  return companionLoader === undefined
+    ? undefined
+    : createVerifiedLoader(companionLoader, expectedDigests);
 }
 
 function wrapMissingQuickJSAssetsError(error: unknown): Error {
@@ -86,11 +96,7 @@ function wrapMissingQuickJSAssetsError(error: unknown): Error {
 export async function readQuickJSFlowAssets(appRoot?: string): Promise<Record<string, Uint8Array>> {
   const { quickjsAssetDigests, readQuickJSAssets } =
     await import("@workflow/core/runtime/quickjs-assets");
-  const companionLoader = await resolveCompanionQuickJSAssetLoader(appRoot);
-  const loader =
-    companionLoader === undefined
-      ? undefined
-      : createVerifiedLoader(companionLoader, quickjsAssetDigests);
+  const loader = await resolveVerifiedQuickJSLoader(appRoot, quickjsAssetDigests);
   try {
     return await readQuickJSAssets(loader);
   } catch (error) {
@@ -104,11 +110,7 @@ export async function createQuickJSFlowBaseline(workflowCode: string, appRoot?: 
       import("@workflow/core/runtime/quickjs-assets"),
       import("@workflow/core/runtime/quickjs-baseline"),
     ]);
-  const companionLoader = await resolveCompanionQuickJSAssetLoader(appRoot);
-  const loader =
-    companionLoader === undefined
-      ? undefined
-      : createVerifiedLoader(companionLoader, quickjsAssetDigests);
+  const loader = await resolveVerifiedQuickJSLoader(appRoot, quickjsAssetDigests);
   try {
     const built = await createPrebuiltQuickJSBaseline(workflowCode, loader);
     return built === undefined ? undefined : { assetName: QUICKJS_BASELINE_ASSET, built };

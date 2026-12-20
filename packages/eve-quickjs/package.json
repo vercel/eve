@@ -38,6 +38,7 @@
   },
   "scripts": {
     "build": "node ./scripts/sync-assets.mjs && tsc -p tsconfig.build.json && node ../../scripts/copy-package-license.mjs .",
+    "prepack": "pnpm run build",
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "typecheck": "tsc -p tsconfig.json"
   },

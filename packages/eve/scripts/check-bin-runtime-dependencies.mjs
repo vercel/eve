@@ -4,7 +4,13 @@ import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { loadRolldownParseAst } from "./rolldown.mjs";
+import {
+  collectModuleSpecifiers,
+  isBareSpecifier,
+  loadRolldownParseAst,
+  parsePackageName,
+  ZERO_ZOD_BROWSER_ENTRY_STEMS,
+} from "./rolldown.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
@@ -21,24 +27,6 @@ const distSrcRoot = join(distRoot, "src");
 const distVendorRoot = join(distRoot, "vendor");
 const { parseAst } = await loadRolldownParseAst();
 
-function packageName(specifier) {
-  if (specifier.startsWith("@")) {
-    return specifier.split("/").slice(0, 2).join("/");
-  }
-  return specifier.split("/", 1)[0];
-}
-
-function isBarePackageImport(specifier) {
-  return (
-    specifier.length > 0 &&
-    !specifier.startsWith(".") &&
-    !specifier.startsWith("/") &&
-    !specifier.startsWith("#") &&
-    !specifier.includes(":") &&
-    !isBuiltin(specifier)
-  );
-}
-
 async function* walkJavaScriptFiles(directory) {
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
@@ -48,40 +36,6 @@ async function* walkJavaScriptFiles(directory) {
       yield path;
     }
   }
-}
-
-function collectSpecifiers(ast) {
-  const specifiers = [];
-  for (const statement of ast.body ?? []) {
-    if (
-      (statement.type === "ImportDeclaration" ||
-        statement.type === "ExportAllDeclaration" ||
-        statement.type === "ExportNamedDeclaration") &&
-      typeof statement.source?.value === "string"
-    ) {
-      specifiers.push(statement.source.value);
-    }
-  }
-  const visit = (node) => {
-    if (node === null || node === undefined || typeof node !== "object") return;
-    if (Array.isArray(node)) {
-      for (const item of node) visit(item);
-      return;
-    }
-    if (
-      node.type === "ImportExpression" &&
-      node.source?.type === "Literal" &&
-      typeof node.source.value === "string"
-    ) {
-      specifiers.push(node.source.value);
-    }
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
-      visit(value);
-    }
-  };
-  visit(ast.body ?? []);
-  return specifiers;
 }
 
 const violations = [];
@@ -94,9 +48,9 @@ for await (const path of walkJavaScriptFiles(binRoot)) {
     relative(packageRoot, path),
   );
 
-  for (const specifier of collectSpecifiers(ast)) {
-    if (!isBarePackageImport(specifier)) continue;
-    const dependency = packageName(specifier);
+  for (const specifier of collectModuleSpecifiers(ast)) {
+    if (!isBareSpecifier(specifier)) continue;
+    const dependency = parsePackageName(specifier);
     if (!runtimeDependencies.has(dependency)) {
       violations.push(
         `${relative(packageRoot, path)} imports "${specifier}", but "${dependency}" is not declared in package.json dependencies.`,
@@ -113,7 +67,7 @@ if (existsSync(distRoot)) {
     }
     const source = await readFile(path, "utf8");
     const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, relPath);
-    for (const specifier of collectSpecifiers(ast)) {
+    for (const specifier of collectModuleSpecifiers(ast)) {
       if (specifier.startsWith("#compiled/")) {
         violations.push(`${relPath} contains banned #compiled/* import "${specifier}".`);
         continue;
@@ -128,8 +82,8 @@ if (existsSync(distRoot)) {
         }
         continue;
       }
-      if (!isBarePackageImport(specifier)) continue;
-      const dependency = packageName(specifier);
+      if (!isBareSpecifier(specifier)) continue;
+      const dependency = parsePackageName(specifier);
       if (!allowedDistPackages.has(dependency)) {
         violations.push(
           `${relPath} imports "${specifier}", but "${dependency}" is not in package.json dependencies or peerDependencies.`,
@@ -138,14 +92,7 @@ if (existsSync(distRoot)) {
     }
   }
 
-  const ZERO_ZOD_BROWSER_ENTRIES = [
-    "client/index.js",
-    "client/errors.js",
-    "public/react/index.js",
-    "public/vue/index.js",
-    "public/svelte/index.js",
-    "public/solid/index.js",
-  ];
+  const ZERO_ZOD_BROWSER_ENTRIES = ZERO_ZOD_BROWSER_ENTRY_STEMS.map((stem) => `${stem}.js`);
   const ZERO_VENDOR_BROWSER_ENTRIES = [
     ...ZERO_ZOD_BROWSER_ENTRIES,
     "public/experimental/agent/browser.js",
@@ -164,7 +111,7 @@ if (existsSync(distRoot)) {
       const source = await readFile(file, "utf8");
       const rel = relative(packageRoot, file).replaceAll("\\", "/");
       const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, rel);
-      for (const specifier of collectSpecifiers(ast)) {
+      for (const specifier of collectModuleSpecifiers(ast)) {
         if (specifier.startsWith("node:") || isBuiltin(specifier)) {
           violations.push(
             `Browser entrypoint "${entryRel}" reaches Node builtin "${specifier}" via ${rel}.`,

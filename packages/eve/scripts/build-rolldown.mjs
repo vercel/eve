@@ -4,8 +4,15 @@ import { isBuiltin } from "node:module";
 import { dirname, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildWithRolldown, loadRolldownParseAst } from "./rolldown.mjs";
-import { parsePackageName, runPass2VendorBuild, specifierToFacadeId } from "./build-vendor.mjs";
+import {
+  buildWithRolldown,
+  isBareSpecifier,
+  loadRolldownParseAst,
+  parsePackageName,
+  staticStringLiteralValue,
+  walkAst,
+} from "./rolldown.mjs";
+import { runPass2VendorBuild, specifierToFacadeId } from "./build-vendor.mjs";
 import vendorPolicy from "../vendor.policy.mjs";
 import { createAuthoredAssetImportPlugin } from "../src/internal/authored-asset-import-plugin.ts";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
@@ -118,25 +125,14 @@ const EXCLUDED_DIRECTORIES = new Set(["testing"]);
 const DIRECT_EXTERNAL_PACKAGES = new Set([...vendorPolicy.dependencies, ...vendorPolicy.peers]);
 const VENDORED_PACKAGES = new Set(vendorPolicy.vendored);
 
-function isBareSpecifier(source) {
-  return (
-    source.length > 0 &&
-    !source.startsWith(".") &&
-    !source.startsWith("/") &&
-    !source.startsWith("#") &&
-    !source.startsWith("\0") &&
-    !source.includes(":") &&
-    !isBuiltin(source)
-  );
-}
-
-const DIST_HASH_IMPORT_OVERRIDES = new Map([
-  ["#hosts/workflow/default-world-modules.js", "hosts/workflow/default-world-modules.dist.js"],
-  [
-    "#framework/adapters/next/with-eve-loader.js",
-    "framework/adapters/next/with-eve-loader.dist.js",
-  ],
-]);
+const DIST_HASH_IMPORT_OVERRIDES = new Map(
+  Object.entries(PACKAGE_JSON.imports ?? {}).flatMap(([key, value]) => {
+    if (!key.startsWith("#") || key.includes("*")) return [];
+    const target = typeof value === "string" ? value : value?.default;
+    if (typeof target !== "string" || !target.startsWith("./dist/src/")) return [];
+    return [[key, target.slice("./dist/src/".length)]];
+  }),
+);
 
 function resolveInternalHashTarget(source) {
   const override = DIST_HASH_IMPORT_OVERRIDES.get(source);
@@ -171,50 +167,25 @@ function getOrCreateUsage(collectedFacades, specifier) {
   return usage;
 }
 
-function walkDynamicImports(node, onSource) {
-  if (node === null || node === undefined || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const item of node) walkDynamicImports(item, onSource);
-    return;
-  }
-  if (
-    node.type === "ImportExpression" &&
-    node.source?.type === "Literal" &&
-    typeof node.source.value === "string"
-  ) {
-    onSource(node.source.value);
-  }
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
-    walkDynamicImports(value, onSource);
-  }
+function relativeDistTarget(importer, targetAbsPath) {
+  const cleanImporter = importer.split(/[?#]/u, 1)[0];
+  const relFromSrc = relative(SRC_ABS_DIR, cleanImporter);
+  if (relFromSrc.startsWith("..")) return undefined;
+  const emittedFilePath = join(DIST_SRC_ABS_DIR, relFromSrc.replace(/\.(?:[cm]?ts|tsx)$/u, ".js"));
+  const rel = relative(dirname(emittedFilePath), targetAbsPath).replaceAll("\\", "/");
+  return rel.startsWith(".") ? rel : `./${rel}`;
 }
 
 function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier, parseAst) {
   return {
     name: "eve:pass1-vendor-collector",
-    resolveId(source, importer) {
+    resolveId(source, importer, options) {
       if (importer === undefined) return null;
       if (source.startsWith("#") && typeof importer === "string") {
         const targetSubpath = resolveInternalHashTarget(source);
         if (targetSubpath !== undefined) {
-          const cleanImporter = importer.split(/[?#]/u, 1)[0];
-          const relFromSrc = relative(SRC_ABS_DIR, cleanImporter);
-          if (!relFromSrc.startsWith("..")) {
-            const emittedFilePath = join(
-              DIST_SRC_ABS_DIR,
-              relFromSrc.replace(/\.(?:[cm]?ts|tsx)$/u, ".js"),
-            );
-            const targetPath = join(DIST_SRC_ABS_DIR, targetSubpath);
-            const relativeTarget = relative(dirname(emittedFilePath), targetPath).replaceAll(
-              "\\",
-              "/",
-            );
-            return {
-              id: relativeTarget.startsWith(".") ? relativeTarget : `./${relativeTarget}`,
-              external: true,
-            };
-          }
+          const id = relativeDistTarget(importer, join(DIST_SRC_ABS_DIR, targetSubpath));
+          if (id !== undefined) return { id, external: true };
         }
         return null;
       }
@@ -230,17 +201,6 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
       if (typeof importer !== "string") {
         throw new Error(`Cannot rewrite bare vendor import "${source}" without an importer path.`);
       }
-      const cleanImporter = importer.split(/[?#]/u, 1)[0];
-      const relFromSrc = relative(SRC_ABS_DIR, cleanImporter);
-      if (relFromSrc.startsWith("..")) {
-        throw new Error(
-          `Unexpected importer "${importer}" outside src/ importing vendored "${source}".`,
-        );
-      }
-      const emittedFilePath = join(
-        DIST_SRC_ABS_DIR,
-        relFromSrc.replace(/\.(?:[cm]?ts|tsx)$/u, ".js"),
-      );
       const facadeId = specifierToFacadeId(source, vendorPolicy.extraEntries);
       const existingSpec = facadeIdToSpecifier.get(facadeId);
       if (existingSpec !== undefined && existingSpec !== source) {
@@ -249,10 +209,17 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
         );
       }
       facadeIdToSpecifier.set(facadeId, source);
-      getOrCreateUsage(collectedFacades, source);
-      const targetPath = join(DIST_VENDOR_ABS_DIR, `${facadeId}.js`);
-      const relativeTarget = relative(dirname(emittedFilePath), targetPath).replaceAll("\\", "/");
-      return { id: relativeTarget, external: true };
+      const usage = getOrCreateUsage(collectedFacades, source);
+      if (options?.kind === "dynamic-import") {
+        usage.wildcard = true;
+      }
+      const id = relativeDistTarget(importer, join(DIST_VENDOR_ABS_DIR, `${facadeId}.js`));
+      if (id === undefined) {
+        throw new Error(
+          `Unexpected importer "${importer}" outside src/ importing vendored "${source}".`,
+        );
+      }
+      return { id, external: true };
     },
     generateBundle(_outputOptions, bundle) {
       for (const output of Object.values(bundle)) {
@@ -269,6 +236,13 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
           const facadeId = relToVendor.slice(0, -".js".length);
           return facadeIdToSpecifier.get(facadeId);
         };
+
+        for (const dynImport of output.dynamicImports ?? []) {
+          const spec = resolveVendorSpecifier(dynImport);
+          if (spec !== undefined) {
+            getOrCreateUsage(collectedFacades, spec).wildcard = true;
+          }
+        }
 
         for (const stmt of ast.body ?? []) {
           if (stmt.type === "ImportDeclaration") {
@@ -310,10 +284,13 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
           }
         }
 
-        walkDynamicImports(ast.body ?? [], (rawSource) => {
+        walkAst(ast.body ?? [], (node) => {
+          if (node.type !== "ImportExpression") return;
+          const rawSource = staticStringLiteralValue(node.source);
           const spec = resolveVendorSpecifier(rawSource);
-          if (spec === undefined) return;
-          getOrCreateUsage(collectedFacades, spec).wildcard = true;
+          if (spec !== undefined) {
+            getOrCreateUsage(collectedFacades, spec).wildcard = true;
+          }
         });
       }
     },

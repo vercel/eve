@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { createRequire, isBuiltin } from "node:module";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -66,12 +66,6 @@ describe("dist/vendor build assets", () => {
     const notices = await readFile(join(DIST_ROOT, "THIRD_PARTY_NOTICES.txt"), "utf8");
     expect(notices).toContain("THIRD-PARTY SOFTWARE NOTICES AND INFORMATION");
     expect(existsSync(join(DIST_VENDOR_ROOT, "windows.ps1"))).toBe(true);
-  });
-
-  it("leaves Zod's process-global configuration to the app", async () => {
-    const { z } = await import("zod");
-    const schema = z.object({ id: z.string() });
-    expect(schema.parse({ id: "ok" })).toEqual({ id: "ok" });
   });
 
   it("shares the OpenTelemetry provider registered through @vercel/otel", async () => {
@@ -188,7 +182,7 @@ describe("dist/vendor build assets", () => {
     expect(JSON.parse(stdout)).toEqual(["cjs-cached", "esm-cached", "cjs-late", "esm-late"]);
   });
 
-  it("vendors workflow worlds and supports synchronous require() via vendor-world wrappers", async () => {
+  it("vendors workflow worlds and supports synchronous require() without top-level await", async () => {
     const [localWorld, vercelWorld] = await Promise.all([
       readFile(join(DIST_VENDOR_ROOT, "workflow-world-local.js"), "utf8"),
       readFile(join(DIST_VENDOR_ROOT, "workflow-world-vercel.js"), "utf8"),
@@ -196,20 +190,66 @@ describe("dist/vendor build assets", () => {
     expect(localWorld.length).toBeGreaterThan(0);
     expect(vercelWorld.length).toBeGreaterThan(0);
 
-    const localWrapper = require(
-      join(DIST_SOURCE_ROOT, "hosts", "workflow", "vendor-world-local.js"),
-    ) as { readonly createWorld?: unknown };
-    const vercelWrapper = require(
-      join(DIST_SOURCE_ROOT, "hosts", "workflow", "vendor-world-vercel.js"),
-    ) as { readonly createWorld?: unknown };
+    const localWrapper = require(join(DIST_SOURCE_ROOT, "hosts", "workflow", "world-local.js")) as {
+      readonly createWorld?: unknown;
+    };
+    const vercelFacade = require(join(DIST_VENDOR_ROOT, "workflow-world-vercel.js")) as {
+      readonly createWorld?: unknown;
+    };
     expect(typeof localWrapper.createWorld).toBe("function");
-    expect(typeof vercelWrapper.createWorld).toBe("function");
+    expect(typeof vercelFacade.createWorld).toBe("function");
   });
 
-  it("keeps browser client entrypoints free of Zod, dist/vendor, and Node builtins", async () => {
-    const clientEntry = await readFile(join(DIST_SOURCE_ROOT, "client", "index.js"), "utf8");
-    expect(clientEntry).not.toMatch(/["']zod(?:\/|["'])/u);
-    expect(clientEntry).not.toContain("/vendor/");
-    expect(clientEntry).not.toContain("node:");
+  it("keeps all browser client entrypoint closures free of Zod, dist/vendor, and Node builtins", async () => {
+    const { collectModuleSpecifiers, loadRolldownParseAst, ZERO_ZOD_BROWSER_ENTRY_STEMS } =
+      (await import(pathToFileURL(join(EVE_PACKAGE_ROOT, "scripts", "rolldown.mjs")).href)) as {
+        readonly ZERO_ZOD_BROWSER_ENTRY_STEMS: readonly string[];
+        readonly collectModuleSpecifiers: (ast: unknown) => readonly string[];
+        readonly loadRolldownParseAst: () => Promise<{
+          readonly parseAst: (
+            code: string,
+            options: {
+              readonly astType: string;
+              readonly lang: string;
+              readonly sourceType: string;
+            },
+            filename: string,
+          ) => unknown;
+        }>;
+      };
+    const { parseAst } = await loadRolldownParseAst();
+    const violations: string[] = [];
+
+    for (const stem of ZERO_ZOD_BROWSER_ENTRY_STEMS) {
+      const entry = join(DIST_SOURCE_ROOT, `${stem}.js`);
+      const visited = new Set<string>();
+      const queue = [entry];
+      while (queue.length > 0) {
+        const file = queue.pop()!;
+        if (visited.has(file) || !existsSync(file)) continue;
+        visited.add(file);
+        const source = await readFile(file, "utf8");
+        const rel = relative(EVE_PACKAGE_ROOT, file).replaceAll("\\", "/");
+        const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, rel);
+        for (const spec of collectModuleSpecifiers(ast)) {
+          if (spec.startsWith("node:") || isBuiltin(spec)) {
+            violations.push(`${stem}: reaches Node builtin ${spec} via ${rel}`);
+          } else if (spec === "zod" || spec.startsWith("zod/")) {
+            violations.push(`${stem}: reaches Zod ${spec} via ${rel}`);
+          } else if (spec.startsWith(".")) {
+            const target = resolve(dirname(file), spec.split(/[?#]/u, 1)[0]!);
+            const relVendor = relative(DIST_VENDOR_ROOT, target).replaceAll("\\", "/");
+            if (!relVendor.startsWith("..")) {
+              violations.push(`${stem}: reaches dist/vendor/${relVendor} via ${rel}`);
+            } else if (!visited.has(target)) {
+              queue.push(target);
+            }
+          }
+        }
+      }
+      expect(visited.size).toBeGreaterThan(0);
+    }
+
+    expect(violations).toEqual([]);
   });
 });

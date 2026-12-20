@@ -167,7 +167,7 @@ export interface PhotonIMessageChannel extends ChatSdkChannel {
 /**
  * Creates an eve channel for Photon-powered iMessage.
  *
- * @deprecated Use `@eve/channel-photon` instead. `eve/channels/photon` will be removed in eve 2.0.
+ * @deprecated Install `@eve/channel-photon` alongside `chat` (`pnpm add @eve/channel-photon chat`) and import `photonIMessageChannel` from `@eve/channel-photon` instead. `eve/channels/photon` will be removed in eve 2.0.
  *
  * @example
  * ```ts

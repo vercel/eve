@@ -4,6 +4,9 @@
   "tasks": {
     "build": {
       "outputs": ["dist/**", "assets/**"]
+    },
+    "test:unit": {
+      "dependsOn": ["build"]
     }
   }
 }

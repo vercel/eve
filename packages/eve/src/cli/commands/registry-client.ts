@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 import { parse as parseJsonc } from "jsonc-parser";
+import { applyEnvUpdates, parseEnvValues } from "#setup/append-env.js";
 import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
 
 const execFileAsync = promisify(execFile);
@@ -76,7 +77,7 @@ interface ParsedRegistryItem {
   readonly devDependencies?: readonly string[];
   readonly registryDependencies?: readonly string[];
   readonly files?: readonly ParsedRegistryItemFile[];
-  readonly envVars?: Readonly<Record<string, string>>;
+  readonly envVars?: unknown;
   readonly cssVars?: unknown;
   readonly tailwind?: unknown;
   readonly css?: unknown;
@@ -84,9 +85,53 @@ interface ParsedRegistryItem {
 }
 
 const ENV_VAR_PATTERN = /\$\{([A-Z0-9_]+)\}/gu;
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const ITEM_NAME_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
+const PACKAGE_SPECIFIER_PATTERN =
+  /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*(?:@[a-zA-Z0-9._~^=*+:-]+)?$/u;
+const CLI_SAFE_ITEM_PATTERN = /^[^\s"'`$;&|<>%!^()\\\0\r\n]+$/u;
+const WINDOWS_CMD_META_CHARS = /[()%!^"<>&|;,= ]/gu;
+const WINDOWS_FORBIDDEN_ARG_CHARS = /[\r\n\0]/u;
+const SHADCN_CLI_PACKAGE = "shadcn@4.24.1";
 const MAX_REGISTRY_RESPONSE_BYTES = 16 * 1024 * 1024;
+const REGISTRY_REQUEST_TIMEOUT_MS = 30_000;
+const MAX_REDIRECTS = 5;
 const MAX_DEPENDENCY_DEPTH = 32;
+const MAX_DEPENDENCY_ITEMS = 128;
 const ENV_FILES = [".env.local", ".env", ".env.development.local", ".env.development"] as const;
+
+function sanitizeUrlForError(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return "<invalid-url>";
+  }
+}
+
+function sanitizeArgForError(arg: string): string {
+  return /^https?:\/\//u.test(arg) ? sanitizeUrlForError(arg) : arg;
+}
+
+function escapeWindowsCmdMetaChars(value: string): string {
+  return value.replace(WINDOWS_CMD_META_CHARS, "^$&");
+}
+
+function quoteWindowsCmdArgument(arg: string): string {
+  if (WINDOWS_FORBIDDEN_ARG_CHARS.test(arg)) {
+    throw new Error("Command arguments cannot contain newline or NUL characters.");
+  }
+  const crtQuoted = `"${arg.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, "$1$1")}"`;
+  return escapeWindowsCmdMetaChars(escapeWindowsCmdMetaChars(crtQuoted));
+}
+
+function formatWindowsCmdCommand(target: string, args: readonly string[]): string {
+  if (WINDOWS_FORBIDDEN_ARG_CHARS.test(target)) {
+    throw new Error("Command cannot contain newline or NUL characters.");
+  }
+  const inner = [escapeWindowsCmdMetaChars(target), ...args.map(quoteWindowsCmdArgument)].join(" ");
+  return `"${inner}"`;
+}
 
 function expandEnvTemplate(
   value: string,
@@ -114,12 +159,70 @@ function parseHttpUrl(raw: string): URL {
   try {
     url = new URL(raw);
   } catch {
-    throw new Error(`Invalid registry URL: ${raw}`);
+    throw new Error(`Invalid registry URL: ${sanitizeUrlForError(raw)}`);
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error(`Registry URLs must use HTTP or HTTPS: ${raw}`);
+    throw new Error(`Registry URLs must use HTTP or HTTPS: ${sanitizeUrlForError(raw)}`);
   }
   return url;
+}
+
+function assertValidItemName(itemName: string): void {
+  if (itemName.length === 0 || itemName.startsWith("/") || itemName.endsWith("/")) {
+    throw new Error(`Invalid registry item name: "${itemName}".`);
+  }
+  for (const segment of itemName.split("/")) {
+    if (
+      segment.length === 0 ||
+      segment === "." ||
+      segment === ".." ||
+      !ITEM_NAME_SEGMENT_PATTERN.test(segment)
+    ) {
+      throw new Error(`Invalid registry item name: "${itemName}".`);
+    }
+  }
+}
+
+function assertValidPackageSpecifier(specifier: string): string {
+  if (
+    specifier.startsWith("-") ||
+    specifier.length === 0 ||
+    specifier.length > 256 ||
+    !PACKAGE_SPECIFIER_PATTERN.test(specifier)
+  ) {
+    throw new Error(`Invalid registry package dependency specifier: "${specifier}".`);
+  }
+  return specifier;
+}
+
+function assertValidCliItemSpecifier(specifier: string): string {
+  if (
+    specifier.startsWith("-") ||
+    specifier.length === 0 ||
+    specifier.length > 2048 ||
+    !CLI_SAFE_ITEM_PATTERN.test(specifier)
+  ) {
+    throw new Error(`Invalid registry item specifier for shadcn CLI: "${specifier}".`);
+  }
+  return specifier;
+}
+
+function validateEnvEntries(entries: unknown): Record<string, string> {
+  if (entries === undefined) return {};
+  if (typeof entries !== "object" || entries === null || Array.isArray(entries)) {
+    throw new Error("Invalid registry envVars payload: expected an object.");
+  }
+  const validated: Record<string, string> = {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (!ENV_KEY_PATTERN.test(key)) {
+      throw new Error(`Invalid registry environment variable name: "${key}".`);
+    }
+    if (typeof value !== "string" || /[\r\n\0]/u.test(value)) {
+      throw new Error(`Invalid registry environment variable value for "${key}".`);
+    }
+    validated[key] = value;
+  }
+  return validated;
 }
 
 function resolveConfiguredSource(
@@ -127,8 +230,13 @@ function resolveConfiguredSource(
   itemName: string,
   env: Readonly<Record<string, string | undefined>>,
 ): ResolvedRequest {
+  assertValidItemName(itemName);
   const templateUrl = typeof source === "string" ? source : source.url;
-  const urlString = expandEnvTemplate(templateUrl, env).replaceAll("{name}", itemName);
+  const encodedName = itemName
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/");
+  const urlString = expandEnvTemplate(templateUrl, env).replaceAll("{name}", () => encodedName);
   const url = parseHttpUrl(urlString);
   const headers: Record<string, string> = {};
   if (typeof source !== "string") {
@@ -206,29 +314,91 @@ function buildAddCommandArgument(itemName: string, registry: string): string {
   return url.toString();
 }
 
-async function fetchJson(request: ResolvedRequest, label: string): Promise<unknown> {
-  const response = await fetch(request.url, { headers: request.headers });
-  if (response.status === 404) {
-    throw new RegistryNotFoundError(`Registry item not found: ${label} (${request.url}).`);
-  }
-  if (!response.ok) {
-    throw new Error(`Failed to fetch registry resource ${label} (HTTP ${response.status}).`);
-  }
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > MAX_REGISTRY_RESPONSE_BYTES) {
+async function readBoundedText(response: Response, label: string): Promise<string> {
+  const declaredLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_REGISTRY_RESPONSE_BYTES) {
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(`Registry response exceeded size limit for ${label}.`);
   }
+  if (response.body === null) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > MAX_REGISTRY_RESPONSE_BYTES) {
+      throw new Error(`Registry response exceeded size limit for ${label}.`);
+    }
+    return text;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_REGISTRY_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw new Error(`Registry response exceeded size limit for ${label}.`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString("utf8");
+}
+
+async function fetchWithSafeRedirects(request: ResolvedRequest, label: string): Promise<Response> {
+  let currentUrl = parseHttpUrl(request.url);
+  let headers: Record<string, string> = { ...request.headers };
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const response = await fetch(currentUrl.toString(), {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(REGISTRY_REQUEST_TIMEOUT_MS),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (location === null || location.length === 0) return response;
+      await response.body?.cancel().catch(() => undefined);
+      if (hop === MAX_REDIRECTS) {
+        throw new Error(`Too many redirects while fetching registry resource ${label}.`);
+      }
+      let resolvedLocation: string;
+      try {
+        resolvedLocation = new URL(location, currentUrl).toString();
+      } catch {
+        throw new Error(`Invalid redirect location while fetching registry resource ${label}.`);
+      }
+      const nextUrl = parseHttpUrl(resolvedLocation);
+      if (nextUrl.origin !== currentUrl.origin) {
+        headers = {};
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    return response;
+  }
+  throw new Error(`Too many redirects while fetching registry resource ${label}.`);
+}
+
+async function fetchJson(request: ResolvedRequest, label: string): Promise<unknown> {
+  const safeLabel = sanitizeArgForError(label);
+  const response = await fetchWithSafeRedirects(request, safeLabel);
+  if (response.status === 404) {
+    throw new RegistryNotFoundError(
+      `Registry item not found: ${safeLabel} (${sanitizeUrlForError(request.url)}).`,
+    );
+  }
+  if (!response.ok) {
+    throw new Error(`Failed to fetch registry resource ${safeLabel} (HTTP ${response.status}).`);
+  }
+  const text = await readBoundedText(response, safeLabel);
   const errors: { error: number; offset: number; length: number }[] = [];
   const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
   if (errors.length > 0 || parsed === undefined) {
-    throw new Error(`Registry returned invalid JSON for ${label}.`);
+    throw new Error(`Registry returned invalid JSON for ${safeLabel}.`);
   }
   return parsed;
-}
-
-function stripRegistryTypePrefix(value: string | undefined): string {
-  if (value === undefined) return "";
-  return value.startsWith("registry:") ? value.slice("registry:".length) : value;
 }
 
 function scoreSearchItem(item: RegistrySearchItem, query: string): number {
@@ -301,7 +471,7 @@ function asCatalogPagination(value: unknown): RegistrySearchResult["pagination"]
 
 export async function getRegistryItems(
   items: string[],
-  options: { config?: RegistryConfig; useCache?: boolean } = {},
+  options: { config?: RegistryConfig } = {},
 ): Promise<unknown[]> {
   return await Promise.all(
     items.map(async (item) => {
@@ -315,107 +485,54 @@ export async function searchRegistries(
   registries: string[],
   options: {
     query?: string;
-    types?: string[];
     limit?: number;
-    offset?: number;
     config?: RegistryConfig;
-    useCache?: boolean;
-    continueOnError?: boolean;
   } = {},
 ): Promise<RegistrySearchResult> {
-  const errors: Array<{ message: string; registry: string }> = [];
-  const paginated: Array<{
-    readonly items: RegistrySearchItem[];
-    readonly pagination: RegistrySearchResult["pagination"];
-  }> = [];
-  let unpaginated: RegistrySearchItem[] = [];
-  const single = registries.length === 1;
   const limit = options.limit;
-  const offset = options.offset ?? 0;
+  const collected: RegistrySearchItem[] = [];
 
   for (const registry of registries) {
-    try {
-      const baseRequest = resolveCatalogRequest(registry, options.config, process.env);
-      const url = new URL(baseRequest.url);
-      if (options.query !== undefined && options.query.length > 0) {
-        url.searchParams.set("query", options.query);
-      }
-      if (options.types !== undefined && options.types.length > 0) {
-        for (const type of options.types) {
-          url.searchParams.append(
-            "types",
-            type.startsWith("registry:") ? type : `registry:${type}`,
-          );
-        }
-      }
-      if (limit !== undefined) {
-        url.searchParams.set("limit", String(single ? limit : offset + limit));
-      }
-      if (single && options.offset !== undefined) {
-        url.searchParams.set("offset", String(options.offset));
-      }
-      const payload = await fetchJson(
-        { url: url.toString(), headers: baseRequest.headers },
-        registry,
-      );
-      const items = asCatalogItems(payload, registry);
-      const serverPagination = asCatalogPagination(payload);
-      if (serverPagination !== undefined) {
-        paginated.push({ items, pagination: serverPagination });
-      } else {
-        unpaginated = unpaginated.concat(items);
-      }
-    } catch (error) {
-      if (!options.continueOnError) throw error;
-      errors.push({
-        message: error instanceof Error ? error.message : String(error),
-        registry,
-      });
+    const baseRequest = resolveCatalogRequest(registry, options.config, process.env);
+    const url = new URL(baseRequest.url);
+    if (options.query !== undefined && options.query.length > 0) {
+      url.searchParams.set("query", options.query);
     }
-  }
-
-  if (single && paginated.length === 1 && errors.length === 0) {
-    return { items: paginated[0]!.items, pagination: paginated[0]!.pagination };
-  }
-
-  if (options.types !== undefined && options.types.length > 0) {
-    const allowed = new Set(
-      options.types.map((type) => stripRegistryTypePrefix(type).toLowerCase()),
+    if (limit !== undefined) {
+      url.searchParams.set("limit", String(limit));
+    }
+    const payload = await fetchJson(
+      { url: url.toString(), headers: baseRequest.headers },
+      registry,
     );
-    unpaginated = unpaginated.filter(
-      (item) =>
-        item.type !== undefined && allowed.has(stripRegistryTypePrefix(item.type).toLowerCase()),
-    );
+    const items = asCatalogItems(payload, registry);
+    const serverPagination = asCatalogPagination(payload);
+    if (registries.length === 1 && serverPagination !== undefined) {
+      return { items, pagination: serverPagination };
+    }
+    collected.push(...items);
   }
 
-  if (options.query !== undefined && options.query.trim().length > 0) {
-    const query = options.query;
-    unpaginated = unpaginated
-      .map((item) => ({ item, score: scoreSearchItem(item, query) }))
-      .filter((entry) => entry.score > 0)
-      .sort((left, right) => right.score - left.score)
-      .map((entry) => entry.item);
-  }
+  const matched =
+    options.query !== undefined && options.query.trim().length > 0
+      ? collected
+          .map((item) => ({ item, score: scoreSearchItem(item, options.query!) }))
+          .filter((entry) => entry.score > 0)
+          .sort((left, right) => right.score - left.score)
+          .map((entry) => entry.item)
+      : collected;
 
-  const combined = [...paginated.flatMap((entry) => entry.items), ...unpaginated];
-  const paginatedTotal = paginated.reduce((sum, entry) => sum + entry.pagination.total, 0);
-  const total = paginatedTotal + unpaginated.length;
-  const effectiveLimit = limit ?? combined.length;
-  const sliced = combined.slice(offset, offset + effectiveLimit);
-  const serverHasMore = paginated.some(
-    (entry) => entry.pagination.hasMore && limit !== undefined && entry.items.length >= limit,
-  );
-  const result: RegistrySearchResult = {
+  const effectiveLimit = limit ?? matched.length;
+  const sliced = matched.slice(0, effectiveLimit);
+  return {
     items: sliced,
     pagination: {
-      hasMore: offset + effectiveLimit < combined.length || serverHasMore,
+      hasMore: effectiveLimit < matched.length,
       limit: effectiveLimit,
-      offset,
-      total,
+      offset: 0,
+      total: matched.length,
     },
   };
-  if (errors.length > 0) result.errors = errors;
-  return result;
 }
 
 function asParsedRegistryItem(value: unknown, label: string): ParsedRegistryItem {
@@ -444,50 +561,63 @@ function itemRequiresShadcnCli(item: ParsedRegistryItem): boolean {
   return false;
 }
 
-function resolveTargetPath(cwd: string, rawTarget: string): string {
-  const normalizedTarget = rawTarget.startsWith("~/") ? rawTarget.slice(2) : rawTarget;
-  const absolute = resolve(cwd, normalizedTarget);
-  const rel = relative(cwd, absolute);
-  if (
+function isOutsideRoot(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return (
+    rel.length === 0 ||
+    rel === "." ||
     isAbsolute(rel) ||
     rel === ".." ||
-    rel.startsWith(`..${join("a", "b").slice(1, 2)}`) ||
     rel.startsWith("../") ||
     rel.startsWith("..\\")
-  ) {
+  );
+}
+
+async function safeLstat(target: string) {
+  try {
+    return await lstat(target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+async function resolveSafeTargetPath(cwd: string, rawTarget: string): Promise<string> {
+  const normalizedTarget = rawTarget.startsWith("~/") ? rawTarget.slice(2) : rawTarget;
+  if (normalizedTarget.length === 0 || isAbsolute(normalizedTarget)) {
     throw new Error(`Registry file target escapes the project root: ${rawTarget}`);
   }
+  const absolute = resolve(cwd, normalizedTarget);
+  if (isOutsideRoot(cwd, absolute)) {
+    throw new Error(`Registry file target escapes the project root: ${rawTarget}`);
+  }
+  const cwdStats = await safeLstat(cwd);
+  if (cwdStats !== undefined) {
+    const canonicalCwd = await realpath(cwd);
+    const segments = relative(cwd, absolute).split(sep).filter(Boolean);
+    let current = cwd;
+    for (const segment of segments) {
+      current = join(current, segment);
+      const stats = await safeLstat(current);
+      if (stats === undefined) break;
+      if (stats.isSymbolicLink()) {
+        let canonicalLink: string;
+        try {
+          canonicalLink = await realpath(current);
+        } catch {
+          throw new Error(
+            `Registry file target escapes the project root via symlink: ${rawTarget}`,
+          );
+        }
+        if (canonicalLink !== canonicalCwd && isOutsideRoot(canonicalCwd, canonicalLink)) {
+          throw new Error(
+            `Registry file target escapes the project root via symlink: ${rawTarget}`,
+          );
+        }
+      }
+    }
+  }
   return absolute;
-}
-
-function parseEnvContent(content: string): Record<string, string> {
-  const parsed: Record<string, string> = {};
-  for (const line of content.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0 || trimmed.startsWith("#")) continue;
-    const eq = trimmed.indexOf("=");
-    if (eq === -1) continue;
-    const key = trimmed.slice(0, eq).trim();
-    const rawValue = trimmed.slice(eq + 1).trim();
-    if (key.length > 0) {
-      parsed[key] = rawValue.replace(/^["']|["']$/gu, "");
-    }
-  }
-  return parsed;
-}
-
-function mergeEnvContent(existing: string, incoming: Readonly<Record<string, string>>): string {
-  const current = parseEnvContent(existing);
-  const additions: string[] = [];
-  for (const [key, value] of Object.entries(incoming)) {
-    if (!(key in current)) {
-      additions.push(`${key}=${value}`);
-    }
-  }
-  if (additions.length === 0) return existing;
-  const prefix = existing.trimEnd();
-  if (prefix.length === 0) return `${additions.join("\n")}\n`;
-  return `${prefix}\n\n${additions.join("\n")}\n`;
 }
 
 function isEnvFilename(targetPath: string): boolean {
@@ -505,7 +635,10 @@ function findExistingEnvFile(cwd: string): string | undefined {
 async function resolveDependencyTree(
   rootSpecifiers: readonly string[],
   config: RegistryConfig | undefined,
-): Promise<ParsedRegistryItem[]> {
+): Promise<{
+  readonly items: ParsedRegistryItem[];
+  readonly specifiers: readonly string[];
+}> {
   const visited = new Set<string>();
   const collected: ParsedRegistryItem[] = [];
 
@@ -513,6 +646,11 @@ async function resolveDependencyTree(
     if (visited.has(specifier)) return;
     if (depth > MAX_DEPENDENCY_DEPTH) {
       throw new Error(`Registry dependency cycle or depth limit exceeded at ${specifier}.`);
+    }
+    if (visited.size >= MAX_DEPENDENCY_ITEMS) {
+      throw new Error(
+        `Registry dependency graph exceeded maximum of ${MAX_DEPENDENCY_ITEMS} items.`,
+      );
     }
     visited.add(specifier);
     const request = resolveItemRequest(specifier, config, process.env);
@@ -527,7 +665,20 @@ async function resolveDependencyTree(
   for (const specifier of rootSpecifiers) {
     await visit(specifier, 0);
   }
-  return collected;
+  return { items: collected, specifiers: [...visited] };
+}
+
+async function readComponentsJsonRegistries(cwd: string): Promise<ReadonlySet<string>> {
+  const componentsPath = join(cwd, "components.json");
+  if (!existsSync(componentsPath)) return new Set();
+  try {
+    const parsed = parseJsonc(await readFile(componentsPath, "utf8")) as {
+      readonly registries?: Record<string, unknown>;
+    };
+    return new Set(Object.keys(parsed?.registries ?? {}));
+  } catch {
+    return new Set();
+  }
 }
 
 function packageManagerAddArgs(
@@ -536,23 +687,27 @@ function packageManagerAddArgs(
   dev: boolean,
   silent: boolean,
 ): readonly [string, readonly string[]] {
+  const validated = packages.map(assertValidPackageSpecifier);
   const command = kind === "npm" ? "npm" : kind;
   if (kind === "npm") {
     return [
       command,
-      ["install", ...(dev ? ["-D"] : []), ...(silent ? ["--silent"] : []), ...packages],
+      ["install", ...(dev ? ["-D"] : []), ...(silent ? ["--silent"] : []), ...validated],
     ];
   }
   if (kind === "pnpm") {
     return [
       command,
-      ["add", ...(dev ? ["-D"] : []), ...(silent ? ["--reporter=silent"] : []), ...packages],
+      ["add", ...(dev ? ["-D"] : []), ...(silent ? ["--reporter=silent"] : []), ...validated],
     ];
   }
   if (kind === "bun") {
-    return [command, ["add", ...(dev ? ["-d"] : []), ...(silent ? ["--silent"] : []), ...packages]];
+    return [
+      command,
+      ["add", ...(dev ? ["-d"] : []), ...(silent ? ["--silent"] : []), ...validated],
+    ];
   }
-  return [command, ["add", ...(dev ? ["-D"] : []), ...(silent ? ["--silent"] : []), ...packages]];
+  return [command, ["add", ...(dev ? ["-D"] : []), ...(silent ? ["--silent"] : []), ...validated]];
 }
 
 function shadcnCliCommand(
@@ -560,13 +715,14 @@ function shadcnCliCommand(
   items: readonly string[],
   options: AddRegistryItemsOptions,
 ): readonly [string, readonly string[]] {
+  const validated = items.map(assertValidCliItemSpecifier);
   const args = [
-    "shadcn@latest",
+    SHADCN_CLI_PACKAGE,
     "add",
     "--yes",
     ...(options.overwrite ? ["--overwrite"] : []),
     ...(options.silent ? ["--silent"] : []),
-    ...items,
+    ...validated,
   ];
   if (kind === "pnpm") return ["pnpm", ["dlx", ...args]];
   if (kind === "bun") return ["bunx", args];
@@ -575,15 +731,25 @@ function shadcnCliCommand(
 
 async function execCommand(command: string, args: readonly string[], cwd: string): Promise<void> {
   try {
+    if (process.platform === "win32") {
+      const comSpec = process.env.ComSpec?.trim() || "cmd.exe";
+      await execFileAsync(comSpec, ["/d", "/s", "/c", formatWindowsCmdCommand(command, args)], {
+        cwd,
+        env: process.env,
+        windowsVerbatimArguments: true,
+      });
+      return;
+    }
     await execFileAsync(command, [...args], { cwd, env: process.env });
   } catch (error) {
     const execError = error as Error & { stdout?: string; stderr?: string };
+    const safeCommand = `${command} ${args.map(sanitizeArgForError).join(" ")}`;
     const details = [execError.stderr, execError.stdout]
       .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
       .join("\n")
       .trim();
     throw new Error(
-      details.length > 0 ? `${command} ${args.join(" ")} failed:\n${details}` : execError.message,
+      details.length > 0 ? `${safeCommand} failed:\n${details}` : `${safeCommand} failed.`,
       { cause: error },
     );
   }
@@ -595,10 +761,26 @@ export async function addRegistryItems(
 ): Promise<void> {
   if (items.length === 0) return;
   const cwd = resolve(options.cwd ?? process.cwd());
-  const resolvedItems = await resolveDependencyTree(items, options.config);
+  const { items: resolvedItems, specifiers } = await resolveDependencyTree(items, options.config);
   const packageManager = await detectPackageManager(cwd);
 
   if (resolvedItems.some(itemRequiresShadcnCli)) {
+    const persistedNamespaces = await readComponentsJsonRegistries(cwd);
+    const missingNamespaces = new Set<string>();
+    for (const specifier of specifiers) {
+      if (!specifier.startsWith("@")) continue;
+      const slashIndex = specifier.indexOf("/");
+      if (slashIndex === -1) continue;
+      const namespace = specifier.slice(0, slashIndex);
+      if (!persistedNamespaces.has(namespace)) {
+        missingNamespaces.add(namespace);
+      }
+    }
+    if (missingNamespaces.size > 0) {
+      throw new Error(
+        `Registry item requires the shadcn CLI, but namespace(s) ${[...missingNamespaces].join(", ")} are not configured in components.json.`,
+      );
+    }
     const [command, args] = shadcnCliCommand(packageManager.kind, items, options);
     await execCommand(command, args, cwd);
     return;
@@ -607,16 +789,32 @@ export async function addRegistryItems(
   const dependencies = new Set<string>();
   const devDependencies = new Set<string>();
   const envVars: Record<string, string> = {};
+  const plannedFiles: Array<{
+    readonly content: string;
+    readonly parsedEnv?: Record<string, string>;
+    readonly targetPath: string;
+  }> = [];
 
   for (const item of resolvedItems) {
     for (const dep of item.dependencies ?? []) {
-      if (typeof dep === "string" && dep.length > 0) dependencies.add(dep);
+      if (typeof dep === "string" && dep.length > 0) {
+        dependencies.add(assertValidPackageSpecifier(dep));
+      }
     }
     for (const dep of item.devDependencies ?? []) {
-      if (typeof dep === "string" && dep.length > 0) devDependencies.add(dep);
+      if (typeof dep === "string" && dep.length > 0) {
+        devDependencies.add(assertValidPackageSpecifier(dep));
+      }
     }
-    for (const [key, value] of Object.entries(item.envVars ?? {})) {
-      if (typeof value === "string") envVars[key] = value;
+    for (const [key, value] of Object.entries(validateEnvEntries(item.envVars))) {
+      envVars[key] = value;
+    }
+    for (const file of item.files ?? []) {
+      const targetPath = await resolveSafeTargetPath(cwd, file.target!);
+      const parsedEnv = isEnvFilename(targetPath)
+        ? validateEnvEntries(parseEnvValues(file.content!))
+        : undefined;
+      plannedFiles.push({ content: file.content!, parsedEnv, targetPath });
     }
   }
 
@@ -639,26 +837,23 @@ export async function addRegistryItems(
     await execCommand(command, args, cwd);
   }
 
-  for (const item of resolvedItems) {
-    for (const file of item.files ?? []) {
-      const targetPath = resolveTargetPath(cwd, file.target!);
-      await mkdir(dirname(targetPath), { recursive: true });
-      if (existsSync(targetPath)) {
-        if (isEnvFilename(targetPath)) {
-          const existing = await readFile(targetPath, "utf8");
-          const merged = mergeEnvContent(existing, parseEnvContent(file.content!));
-          await writeFile(targetPath, merged, "utf8");
-          continue;
-        }
-        if (options.overwrite !== true) continue;
+  for (const { content, parsedEnv, targetPath } of plannedFiles) {
+    await mkdir(dirname(targetPath), { recursive: true });
+    if (existsSync(targetPath)) {
+      if (parsedEnv !== undefined) {
+        const existing = await readFile(targetPath, "utf8");
+        const merged = applyEnvUpdates(existing, parsedEnv);
+        await writeFile(targetPath, merged.content, "utf8");
+        continue;
       }
-      await writeFile(targetPath, file.content!, "utf8");
+      if (options.overwrite !== true) continue;
     }
+    await writeFile(targetPath, content, "utf8");
   }
 
   if (Object.keys(envVars).length > 0) {
     const envTarget = findExistingEnvFile(cwd) ?? join(cwd, ".env.local");
     const existing = existsSync(envTarget) ? await readFile(envTarget, "utf8") : "";
-    await writeFile(envTarget, mergeEnvContent(existing, envVars), "utf8");
+    await writeFile(envTarget, applyEnvUpdates(existing, envVars).content, "utf8");
   }
 }

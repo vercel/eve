@@ -20,7 +20,7 @@ if (typeof packageNodeEngine !== "string") {
 }
 
 function parseNodeVersionTuple(raw) {
-  const match = /^v?(\d+)\.(\d+)\.(\d+)$/u.exec(raw.trim());
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/u.exec(raw.trim());
   if (match === null) return undefined;
   return [Number(match[1]), Number(match[2]), Number(match[3])];
 }
@@ -103,21 +103,29 @@ async function getPathMtimeMs(path) {
   }
 }
 
-async function getLatestDirectoryMtimeMs(path) {
+function isIgnoredBuildInput(name, isDirectory, isSrcRootChild) {
+  if (isDirectory) return isSrcRootChild && name === "testing";
+  return /\.test\.tsx?$/u.test(name) || name.endsWith(".fixtures.ts");
+}
+
+async function getLatestDirectoryMtimeMs(path, isSrcRoot = false) {
   const stats = await stat(path);
-  let latestMtimeMs = stats.mtimeMs;
 
   if (!stats.isDirectory()) {
-    return latestMtimeMs;
+    return stats.mtimeMs;
   }
 
+  let latestMtimeMs = 0;
   const entries = await readdir(path, {
     withFileTypes: true,
   });
 
   for (const entry of entries) {
+    if (isIgnoredBuildInput(entry.name, entry.isDirectory(), isSrcRoot)) {
+      continue;
+    }
     const entryPath = resolve(path, entry.name);
-    const entryLatestMtimeMs = await getLatestDirectoryMtimeMs(entryPath);
+    const entryLatestMtimeMs = await getLatestDirectoryMtimeMs(entryPath, false);
 
     if (entryLatestMtimeMs > latestMtimeMs) {
       latestMtimeMs = entryLatestMtimeMs;
@@ -138,7 +146,7 @@ async function getLatestBuildInputMtimeMs({ packageRoot }) {
       continue;
     }
 
-    const latestPathMtimeMs = await getLatestDirectoryMtimeMs(path);
+    const latestPathMtimeMs = await getLatestDirectoryMtimeMs(path, relativePath === "src");
 
     if (latestPathMtimeMs > latestMtimeMs) {
       latestMtimeMs = latestPathMtimeMs;

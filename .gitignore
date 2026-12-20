@@ -30,7 +30,9 @@ test-results/
 # Package lifecycle artifacts (copied from the repo root at prepack)
 packages/eve-quickjs/assets/
 packages/eve-quickjs/LICENSE
+packages/eve-quickjs/NOTICE
 packages/eve-channel-photon/LICENSE
+packages/eve-channel-photon/NOTICE
 packages/eve/docs/
 packages/eve/LICENSE
 packages/eve/NOTICE

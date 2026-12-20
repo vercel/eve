@@ -24,3 +24,7 @@ export {
   createWorkflowCallbackUrl,
   resolveWorkflowCallbackBaseUrl,
 } from "#execution/workflow-callback-url.js";
+export type { ChannelInboundResult } from "#channel/inbound-result.js";
+export type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
+export { assertWithinLimit, overLimit, readLimitedBytes } from "#attachments/limited-read.js";
+export { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";

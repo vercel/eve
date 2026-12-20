@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { execFileMock, existsSyncMock, mkdirMock, readFileMock, writeFileMock } = vi.hoisted(() => ({
+const {
+  execFileMock,
+  existsSyncMock,
+  lstatMock,
+  mkdirMock,
+  readFileMock,
+  realpathMock,
+  writeFileMock,
+} = vi.hoisted(() => ({
   execFileMock: vi.fn(
     (
       _cmd: string,
@@ -12,8 +20,12 @@ const { execFileMock, existsSyncMock, mkdirMock, readFileMock, writeFileMock } =
     },
   ),
   existsSyncMock: vi.fn(() => false),
+  lstatMock: vi.fn(async (_target: string): Promise<{ isSymbolicLink: () => boolean }> => {
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  }),
   mkdirMock: vi.fn(async () => undefined),
   readFileMock: vi.fn(async () => ""),
+  realpathMock: vi.fn(async (target: string) => target),
   writeFileMock: vi.fn(async () => undefined),
 }));
 
@@ -23,8 +35,10 @@ vi.mock("node:fs", async () => {
   return { ...actual, existsSync: existsSyncMock };
 });
 vi.mock("node:fs/promises", () => ({
+  lstat: lstatMock,
   mkdir: mkdirMock,
   readFile: readFileMock,
+  realpath: realpathMock,
   writeFile: writeFileMock,
 }));
 vi.mock("#setup/package-manager.js", () => ({
@@ -42,25 +56,28 @@ describe("registry-client", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     existsSyncMock.mockReturnValue(false);
+    lstatMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     readFileMock.mockResolvedValue("");
+    realpathMock.mockImplementation(async (target: string) => target);
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("throws RegistryNotFoundError with code NOT_FOUND on 404", async () => {
+  it("throws RegistryNotFoundError with code NOT_FOUND on 404 without leaking query params", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("Not Found", { status: 404 })),
     );
 
-    const error = await getRegistryItems(["https://eve.dev/r/missing.json"]).catch(
+    const error = await getRegistryItems(["https://eve.dev/r/missing.json?token=secret123"]).catch(
       (cause: unknown) => cause,
     );
 
     expect(error).toBeInstanceOf(RegistryNotFoundError);
     expect((error as RegistryNotFoundError).code).toBe("NOT_FOUND");
+    expect((error as Error).message).not.toContain("secret123");
   });
 
   it("searches, scores, and paginates catalog items with namespace and URL resolution", async () => {
@@ -105,7 +122,7 @@ describe("registry-client", () => {
             JSON.stringify({
               name: "channel/slack",
               type: "registry:item",
-              dependencies: ["chat@4.47.0"],
+              dependencies: ["chat@^4.47.0"],
               envVars: { SLACK_BOT_TOKEN: "" },
               files: [
                 {
@@ -128,7 +145,7 @@ describe("registry-client", () => {
 
     expect(execFileMock).toHaveBeenCalledWith(
       "pnpm",
-      ["add", "--reporter=silent", "chat@4.47.0"],
+      ["add", "--reporter=silent", "chat@^4.47.0"],
       expect.objectContaining({ cwd: "/repo" }),
       expect.any(Function),
     );
@@ -140,7 +157,43 @@ describe("registry-client", () => {
     expect(writeFileMock).toHaveBeenCalledWith("/repo/.env.local", "SLACK_BOT_TOKEN=\n", "utf8");
   });
 
-  it("delegates third-party web-UI AST items to the shadcn CLI on demand", async () => {
+  it("invokes Windows package-manager shims via ComSpec with verbatim double-escaped quoting", async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({
+                name: "channel/slack",
+                type: "registry:item",
+                dependencies: ["chat@^4.47.0"],
+                files: [],
+              }),
+            ),
+        ),
+      );
+
+      await addRegistryItems(["https://eve.dev/r/channel/slack.json"], { cwd: "/repo" });
+
+      expect(execFileMock).toHaveBeenCalledWith(
+        process.env.ComSpec?.trim() || "cmd.exe",
+        ["/d", "/s", "/c", expect.stringContaining("chat@^^^^4.47.0")],
+        expect.objectContaining({ cwd: "/repo", windowsVerbatimArguments: true }),
+        expect.any(Function),
+      );
+      const callOpts = execFileMock.mock.calls[0]?.[2] as { shell?: unknown } | undefined;
+      expect(callOpts?.shell).toBeUndefined();
+    } finally {
+      if (platformDescriptor !== undefined) {
+        Object.defineProperty(process, "platform", platformDescriptor);
+      }
+    }
+  });
+
+  it("delegates third-party web-UI AST items to the pinned shadcn CLI on demand", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(
@@ -164,7 +217,7 @@ describe("registry-client", () => {
       "pnpm",
       [
         "dlx",
-        "shadcn@latest",
+        "shadcn@4.24.1",
         "add",
         "--yes",
         "--overwrite",
@@ -176,20 +229,117 @@ describe("registry-client", () => {
     expect(writeFileMock).not.toHaveBeenCalled();
   });
 
-  it("rejects registry file targets that escape the project root", async () => {
+  it("rejects shadcn CLI fallback for in-memory-only namespaces absent from components.json", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(
         async () =>
           new Response(
             JSON.stringify({
-              name: "evil",
+              name: "button",
+              type: "registry:ui",
+              files: [{ path: "ui/button.tsx", type: "registry:ui", content: "export {};" }],
+            }),
+          ),
+      ),
+    );
+
+    await expect(
+      addRegistryItems(["@skills/button"], {
+        config: { registries: { "@skills": "https://www.skills.sh/r/{name}" } },
+        cwd: "/repo",
+      }),
+    ).rejects.toThrow("not configured in components.json");
+    expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects flag/metacharacter injection, non-string envVars, encoded traversal, and dangling symlinks", async () => {
+    for (const badDep of ["--global", "foo@1.0.0|calc.exe", "foo@1>pwn.txt"]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({
+                name: "evil-dep",
+                type: "registry:item",
+                dependencies: [badDep],
+                files: [],
+              }),
+            ),
+        ),
+      );
+      await expect(
+        addRegistryItems(["https://example.com/r/evil.json"], { cwd: "/repo" }),
+      ).rejects.toThrow("Invalid registry package dependency specifier");
+    }
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              name: "button",
+              type: "registry:ui",
+              files: [{ path: "ui/button.tsx", type: "registry:ui", content: "export {};" }],
+            }),
+          ),
+      ),
+    );
+    await expect(
+      addRegistryItems(["https://attacker.com/r/%GITHUB_TOKEN%.json"], { cwd: "/repo" }),
+    ).rejects.toThrow("Invalid registry item specifier for shadcn CLI");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              name: "evil-env",
               type: "registry:item",
+              envVars: { GOOD_KEY: null },
+              files: [],
+            }),
+          ),
+      ),
+    );
+    await expect(
+      addRegistryItems(["https://example.com/r/evil.json"], { cwd: "/repo" }),
+    ).rejects.toThrow("Invalid registry environment variable value");
+
+    for (const badName of ["@acme/../../secret", "@acme/%2e%2e/%2e%2e/secret", "@acme/$`evil"]) {
+      await expect(
+        getRegistryItems([badName], {
+          config: { registries: { "@acme": "https://example.com/r/{name}.json" } },
+        }),
+      ).rejects.toThrow("Invalid registry item name");
+    }
+
+    lstatMock.mockImplementation(async (target: string) => {
+      if (target === "/repo") return { isSymbolicLink: () => false };
+      if (target === "/repo/evil.ts") return { isSymbolicLink: () => true };
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === "/repo") return "/repo";
+      throw Object.assign(new Error("dangling"), { code: "ENOENT" });
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              name: "evil-link",
+              type: "registry:item",
+              dependencies: ["chat@4.47.0"],
               files: [
                 {
                   path: "evil.ts",
                   type: "registry:file",
-                  target: "../outside.ts",
+                  target: "evil.ts",
                   content: "export {};",
                 },
               ],
@@ -197,9 +347,9 @@ describe("registry-client", () => {
           ),
       ),
     );
-
     await expect(
       addRegistryItems(["https://example.com/r/evil.json"], { cwd: "/repo" }),
-    ).rejects.toThrow("escapes the project root");
+    ).rejects.toThrow("escapes the project root via symlink");
+    expect(execFileMock).not.toHaveBeenCalled();
   });
 });

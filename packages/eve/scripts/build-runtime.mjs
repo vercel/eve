@@ -31,8 +31,6 @@ if (!(await hasBuildPrerequisites())) {
   await syncExtensions();
 }
 
-await rm(new URL("../dist", import.meta.url), { recursive: true, force: true });
-
 const results = await Promise.allSettled([
   run(["--conditions=eve-source", "./scripts/build-rolldown.mjs"]),
   copyRawDocs(),

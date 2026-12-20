@@ -62,13 +62,6 @@ export default {
     "semver",
   ],
   neutralEntries: ["@workflow/errors"],
-  wildcardFacades: [
-    "@workflow/errors",
-    "@workflow/core/private",
-    "@workflow/core/runtime",
-    "@workflow/world-local",
-    "@workflow/world-vercel",
-  ],
   extraEntries: [
     { id: "workflow-errors", input: "@workflow/errors" },
     { id: "workflow-errors-ansi", input: "@workflow/errors/ansi" },
@@ -83,9 +76,9 @@ export default {
     {
       kind: "throw-on-import",
       importer: "*",
-      specifiers: ["bufferutil", "utf-8-validate", "fsevents"],
+      specifiers: ["bufferutil", "utf-8-validate", "fsevents", "ffmpeg-static"],
       issue: "https://github.com/websockets/ws/issues/2230",
-      sunset: "when ws and chokidar drop optional native CJS fallbacks",
+      sunset: "when ws, chokidar, and Photon drop optional native fallbacks",
     },
     {
       kind: "throw-on-call",
@@ -104,7 +97,6 @@ export default {
       sunset: "when @vercel/blob uses globalThis.fetch on Node 24+",
     },
   ],
-  pinToEntry: ["just-secrets"],
   assets: [
     {
       from: "just-secrets",

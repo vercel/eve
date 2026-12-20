@@ -1,6 +1,7 @@
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
 import { getWritable } from "@workflow/core";
 import {
+  getInProcessToolStubSession,
   readInProcessMatchedStubRules,
   readInProcessStubFailure,
 } from "#tool-stubs/in-process-state.js";
@@ -98,6 +99,8 @@ function isMissingWorkflowWorld(error: unknown): boolean {
 }
 
 export async function readStubFailure(sessionId: string): Promise<string | undefined> {
+  const inProcess = getInProcessToolStubSession(sessionId);
+  if (inProcess !== undefined) return inProcess.failure;
   try {
     const run = getRun(sessionId);
     const stream = run.getReadable<string>({ namespace: STUB_FAILURE_NAMESPACE });

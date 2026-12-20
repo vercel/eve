@@ -9,25 +9,20 @@ export type ValidatedAnswer = Answer & { readonly [validatedAnswerBrand]: true }
 
 const ANSWER_KEYS = new Set(["interactionId", "optionId", "text"]);
 
-function parseSingleAnswer(value: unknown, index?: number): ValidatedAnswer {
-  const prefix = index === undefined ? "Invalid answer" : `Invalid answer at index ${index}`;
+function validateAnswer(value: unknown): ValidatedAnswer | string {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError(`${prefix}: expected an object.`);
+    return "expected an object.";
   }
   const record = value as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (!ANSWER_KEYS.has(key)) {
-      throw new TypeError(`${prefix}: unrecognized key "${key}".`);
-    }
+    if (!ANSWER_KEYS.has(key)) return `unrecognized key "${key}".`;
   }
-  if (typeof record.interactionId !== "string") {
-    throw new TypeError(`${prefix}: interactionId must be a string.`);
-  }
+  if (typeof record.interactionId !== "string") return "interactionId must be a string.";
   if (record.optionId !== undefined && typeof record.optionId !== "string") {
-    throw new TypeError(`${prefix}: optionId must be a string.`);
+    return "optionId must be a string.";
   }
   if (record.text !== undefined && typeof record.text !== "string") {
-    throw new TypeError(`${prefix}: text must be a string.`);
+    return "text must be a string.";
   }
   const parsed: { interactionId: string; optionId?: string; text?: string } = {
     interactionId: record.interactionId,
@@ -35,6 +30,15 @@ function parseSingleAnswer(value: unknown, index?: number): ValidatedAnswer {
   if (record.optionId !== undefined) parsed.optionId = record.optionId;
   if (record.text !== undefined) parsed.text = record.text;
   return parsed as ValidatedAnswer;
+}
+
+function parseSingleAnswer(value: unknown, index?: number): ValidatedAnswer {
+  const result = validateAnswer(value);
+  if (typeof result === "string") {
+    const prefix = index === undefined ? "Invalid answer" : `Invalid answer at index ${index}`;
+    throw new TypeError(`${prefix}: ${result}`);
+  }
+  return result;
 }
 
 /** Parses one answer and preserves schema validation in its static type. */
@@ -73,17 +77,7 @@ export type StrictAnswers<TAnswers extends readonly Answer[]> = TAnswers & {
 
 /** Returns true when a value matches the answer contract. */
 export function isAnswer(value: unknown): value is ValidatedAnswer {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const record = value as Record<string, unknown>;
-  for (const key of Object.keys(record)) {
-    if (!ANSWER_KEYS.has(key)) return false;
-  }
-  if (typeof record.interactionId !== "string") return false;
-  if (record.optionId !== undefined && typeof record.optionId !== "string") return false;
-  if (record.text !== undefined && typeof record.text !== "string") return false;
-  return true;
+  return typeof validateAnswer(value) !== "string";
 }
 
 export { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";

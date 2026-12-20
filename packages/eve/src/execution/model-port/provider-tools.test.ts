@@ -6,7 +6,6 @@ import { google } from "@ai-sdk/google";
 import { openai } from "@ai-sdk/openai";
 import { MockLanguageModelV4 } from "ai/test";
 
-import { builtinProviderTools } from "#execution/model-port/builtin-provider-tools.js";
 import { resolveModelProfile } from "#execution/model-port/model-profile.js";
 import {
   resolveFrameworkToolFromUpstreamType,
@@ -88,69 +87,27 @@ describe("resolveWebSearchBackend", () => {
     },
   );
 
-  it("uses Anthropic web_search_20250305 matching @ai-sdk/anthropic", async () => {
-    const tool = await resolveWebSearchProviderTool("anthropic");
-    const upstream = anthropic.tools.webSearch_20250305();
+  it.each([
+    ["anthropic", () => anthropic.tools.webSearch_20250305(), WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA],
+    ["openai", () => openai.tools.webSearch({}), WEB_SEARCH_OPENAI_OUTPUT_SCHEMA],
+    ["google", () => google.tools.googleSearch({}), WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA],
+  ] as const)(
+    "matches %s web search provider tool descriptor against its upstream SDK",
+    async (backend, buildUpstream, expectedOutputSchema) => {
+      const tool = await resolveWebSearchProviderTool(backend);
+      const upstream = buildUpstream();
 
-    expect(tool).toMatchObject({
-      type: upstream.type,
-      isProviderExecuted: upstream.isProviderExecuted,
-      id: upstream.id,
-      args: upstream.args,
-      supportsDeferredResults: upstream.supportsDeferredResults,
-    });
-    expect(await resolveInputJsonSchema(tool)).toEqual(await resolveInputJsonSchema(upstream));
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA);
-  });
-
-  it("uses OpenAI web_search matching @ai-sdk/openai", async () => {
-    const tool = await resolveWebSearchProviderTool("openai");
-    const upstream = openai.tools.webSearch({});
-
-    expect(tool).toMatchObject({
-      type: upstream.type,
-      isProviderExecuted: upstream.isProviderExecuted,
-      id: upstream.id,
-      args: upstream.args,
-      supportsDeferredResults: upstream.supportsDeferredResults,
-    });
-    expect(await resolveInputJsonSchema(tool)).toEqual(await resolveInputJsonSchema(upstream));
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_OPENAI_OUTPUT_SCHEMA);
-  });
-
-  it("uses Google google_search matching @ai-sdk/google", async () => {
-    const tool = await resolveWebSearchProviderTool("google");
-    const upstream = google.tools.googleSearch({});
-
-    expect(tool).toMatchObject({
-      type: upstream.type,
-      isProviderExecuted: upstream.isProviderExecuted,
-      id: upstream.id,
-      args: upstream.args,
-      supportsDeferredResults: upstream.supportsDeferredResults,
-    });
-    expect(await resolveInputJsonSchema(tool)).toEqual(await resolveInputJsonSchema(upstream));
-    expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA);
-  });
-
-  it("matches every built-in provider tool descriptor against its upstream SDK", async () => {
-    const pairs = [
-      [await builtinProviderTools.openai(), openai.tools.webSearch({})],
-      [await builtinProviderTools.anthropic(), anthropic.tools.webSearch_20250305()],
-      [await builtinProviderTools.google(), google.tools.googleSearch({})],
-    ] as const;
-
-    for (const [actual, upstream] of pairs) {
-      expect(actual).toMatchObject({
+      expect(tool).toMatchObject({
         type: upstream.type,
         isProviderExecuted: upstream.isProviderExecuted,
         id: upstream.id,
         args: upstream.args,
         supportsDeferredResults: upstream.supportsDeferredResults,
       });
-      expect(await resolveInputJsonSchema(actual)).toEqual(await resolveInputJsonSchema(upstream));
-    }
-  });
+      expect(await resolveInputJsonSchema(tool)).toEqual(await resolveInputJsonSchema(upstream));
+      expect(getOutputJsonSchema(tool)).toEqual(expectedOutputSchema);
+    },
+  );
 
   it("uses gateway exaSearch for the Exa backend", async () => {
     const tool = await resolveWebSearchProviderTool("exa");

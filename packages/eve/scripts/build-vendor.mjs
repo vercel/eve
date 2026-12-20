@@ -4,21 +4,18 @@ import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { buildWithRolldown, loadRolldownParseAst } from "./rolldown.mjs";
+import {
+  buildWithRolldown,
+  isBareSpecifier,
+  loadRolldownParseAst,
+  parsePackageName,
+} from "./rolldown.mjs";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
 
 const VIRTUAL_FACADE_PREFIX = "\0eve-vendor-facade:";
 const ESM_INTEROP_PREFIX = "\0eve-vendor-esm-interop:";
 const REPLACE_PREFIX = "\0eve-vendor-replace:";
 const NEUTRAL_REF_PREFIX = "__EVE_NEUTRAL_VENDOR_REF__/";
-
-export function parsePackageName(specifier) {
-  if (specifier.startsWith("@")) {
-    const parts = specifier.split("/");
-    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
-  }
-  return specifier.split("/", 1)[0];
-}
 
 export function specifierToFacadeId(specifier, extraEntries = []) {
   for (const entry of extraEntries) {
@@ -30,18 +27,6 @@ export function specifierToFacadeId(specifier, extraEntries = []) {
   if (subpath.length === 0) return normalizedPkg;
   const normalizedSub = subpath.replace(/\.js$/u, "").replaceAll("/", "-");
   return `${normalizedPkg}--${normalizedSub}`;
-}
-
-function isBareSpecifier(specifier) {
-  return (
-    specifier.length > 0 &&
-    !specifier.startsWith(".") &&
-    !specifier.startsWith("/") &&
-    !specifier.startsWith("#") &&
-    !specifier.startsWith("\0") &&
-    !specifier.includes(":") &&
-    !isBuiltin(specifier)
-  );
 }
 
 function matchesPackageOrSubpath(specifier, packageSet) {
@@ -117,7 +102,7 @@ function tokenizeSpdx(expression) {
   return tokens;
 }
 
-export function isSpdxExpressionAllowed(expression, allowedLicenses) {
+function isSpdxExpressionAllowed(expression, allowedLicenses) {
   const tokens = tokenizeSpdx(expression);
   if (tokens.length === 0) return false;
   let pos = 0;
@@ -213,32 +198,12 @@ function moduleHasDefaultExport(filePath, parseAst, visited = new Set()) {
         const exportedName = spec.exported?.name ?? spec.exported?.value;
         if (exportedName === "default") return true;
       }
-    } else if (node.type === "ExportAllDeclaration") {
-      hasEsmSyntax = true;
-      const target = node.source?.value;
-      if (typeof target === "string" && target.startsWith(".")) {
-        const resolved = resolve(dirname(filePath), target);
-        if (moduleHasDefaultExport(resolved, parseAst, visited)) return true;
-      }
-    } else if (node.type === "ImportDeclaration") {
+    } else if (node.type === "ExportAllDeclaration" || node.type === "ImportDeclaration") {
       hasEsmSyntax = true;
     }
   }
   if (!hasEsmSyntax) return true;
   return false;
-}
-
-function resolvePackageVersion(pkgName, packageRoot) {
-  const entry = resolvePackageEntryFile(pkgName, packageRoot);
-  if (entry !== undefined) {
-    const info = findOwningPackageInfo(entry);
-    if (info !== undefined && info.name === pkgName) return info.version;
-  }
-  const direct = join(packageRoot, "node_modules", pkgName, "package.json");
-  if (existsSync(direct)) {
-    return JSON.parse(readFileSync(direct, "utf8")).version;
-  }
-  throw new Error(`Failed to resolve installed version for ${pkgName} from ${packageRoot}.`);
 }
 
 function readPackageLicenseText(pkgRoot) {
@@ -309,6 +274,15 @@ function createPolicyReplacePlugin(policy, packageRoot) {
   };
 }
 
+function createWildcardFacadeSource(specifier, packageRoot, parseAst) {
+  const entryFile = resolvePackageEntryFile(specifier, packageRoot);
+  const lines = [`export * from ${JSON.stringify(specifier)};`];
+  if (moduleHasDefaultExport(entryFile, parseAst)) {
+    lines.push(`export { default } from ${JSON.stringify(specifier)};`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 function createExternalContractPlugin(externalPackages, packageRoot, parseAst) {
   const interopSources = new Map();
   return {
@@ -322,13 +296,7 @@ function createExternalContractPlugin(externalPackages, packageRoot, parseAst) {
       if (options.kind === "require-call") {
         const id = `${ESM_INTEROP_PREFIX}${source}`;
         if (!interopSources.has(id)) {
-          const entryFile = resolvePackageEntryFile(source, packageRoot);
-          const hasDefault = moduleHasDefaultExport(entryFile, parseAst);
-          const lines = [`export * from ${JSON.stringify(source)};`];
-          if (hasDefault) {
-            lines.push(`export { default } from ${JSON.stringify(source)};`);
-          }
-          interopSources.set(id, `${lines.join("\n")}\n`);
+          interopSources.set(id, createWildcardFacadeSource(source, packageRoot, parseAst));
         }
         return id;
       }
@@ -365,14 +333,8 @@ function createNeutralCrossReferencePlugin(neutralSpecifiers, extraEntries) {
 }
 
 function createFacadeSource(specifier, usage, packageRoot, parseAst) {
-  const entryFile = resolvePackageEntryFile(specifier, packageRoot);
-  const hasDefault = moduleHasDefaultExport(entryFile, parseAst);
   if (usage.wildcard) {
-    const lines = [`export * from ${JSON.stringify(specifier)};`];
-    if (hasDefault) {
-      lines.push(`export { default } from ${JSON.stringify(specifier)};`);
-    }
-    return `${lines.join("\n")}\n`;
+    return createWildcardFacadeSource(specifier, packageRoot, parseAst);
   }
   const lines = [];
   const sortedNames = [...usage.named].sort();
@@ -386,10 +348,7 @@ function createFacadeSource(specifier, usage, packageRoot, parseAst) {
     lines.push(`import ${JSON.stringify(specifier)};`);
   }
   if (lines.length === 0) {
-    lines.push(`export * from ${JSON.stringify(specifier)};`);
-    if (hasDefault) {
-      lines.push(`export { default } from ${JSON.stringify(specifier)};`);
-    }
+    return createWildcardFacadeSource(specifier, packageRoot, parseAst);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -569,7 +528,6 @@ export async function runPass2VendorBuild({
 
   const externalPackages = new Set([...(policy.dependencies ?? []), ...(policy.peers ?? [])]);
   const neutralPackages = new Set(policy.neutralEntries ?? []);
-  const wildcardSet = new Set(policy.wildcardFacades ?? []);
   const extraEntries = policy.extraEntries ?? [];
 
   const allSpecifiers = new Map();
@@ -578,7 +536,7 @@ export async function runPass2VendorBuild({
       hasDefault: usage.hasDefault,
       named: new Set(usage.named),
       sideEffect: usage.sideEffect,
-      wildcard: usage.wildcard || wildcardSet.has(specifier),
+      wildcard: usage.wildcard,
     });
   }
   for (const extra of extraEntries) {

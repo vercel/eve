@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { defaultPhotonAuth, photonIMessageChannel } from "./index.js";
+import { createPhotonIMessageAdapter, defaultPhotonAuth, photonIMessageChannel } from "./index.js";
 
 describe("@eve/channel-photon", () => {
   it("projects author identity in defaultPhotonAuth", () => {
@@ -24,12 +24,25 @@ describe("@eve/channel-photon", () => {
     });
   });
 
-  it("constructs an eve channel synchronously via @photon-ai/chat-adapter-imessage", () => {
-    const channel = photonIMessageChannel({
+  it("constructs an eve channel synchronously with default OIDC webhook verification and tapbackTool", () => {
+    const adapter = createPhotonIMessageAdapter({
       credentials: () => ({ projectId: "test-project", projectSecret: "test-secret" }),
-      webhookSecret: "test-secret",
+    });
+    expect(adapter).toBeDefined();
+
+    let capturedAdapter: unknown;
+    const channel = photonIMessageChannel({
+      adapter: (base) => {
+        capturedAdapter = base;
+        return base;
+      },
+      credentials: () => ({ projectId: "test-project", projectSecret: "test-secret" }),
     });
     expect(channel).toBeDefined();
     expect(channel.routes.length).toBeGreaterThan(0);
+    expect(typeof (capturedAdapter as { rehydrateAttachment?: unknown }).rehydrateAttachment).toBe(
+      "function",
+    );
+    expect(channel.tapbackTool()).toBeDefined();
   });
 });

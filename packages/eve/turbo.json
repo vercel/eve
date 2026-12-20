@@ -300,7 +300,7 @@
     },
     "test:build": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["build", "@eve/quickjs#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -311,7 +311,7 @@
     },
     "test:build:fixtures": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["build", "@eve/quickjs#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -323,7 +323,7 @@
     },
     "test:build:1": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["build", "@eve/quickjs#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -335,7 +335,7 @@
     },
     "test:build:2": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["build", "@eve/quickjs#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -347,7 +347,7 @@
     },
     "test:build:3": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["build", "@eve/quickjs#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",
@@ -359,7 +359,7 @@
     },
     "test:build:4": {
       "cache": false,
-      "dependsOn": ["build"],
+      "dependsOn": ["build", "@eve/quickjs#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/**",

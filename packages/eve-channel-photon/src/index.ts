@@ -12,40 +12,43 @@ import type {
   Thread,
   WebhookOptions,
 } from "chat";
-import type { TurnPolicy } from "eve/channels";
+import type { ToolDefinition } from "eve/tools";
 import {
   chatSdkChannel,
-  messageContentOf,
   type ChatSdkChannel,
   type ChatSdkChannelBridge,
   type ChatSdkChannelEvents,
-  type ChatSdkSendOptions,
 } from "eve/channels/chat-sdk";
-import type { SessionAuthContext } from "eve/context";
+import type { ChannelInboundResult, SessionAuthContext, TurnPolicy } from "eve/internal/channels";
+import {
+  dispatchIMessageTapbacks,
+  formatReplyContext,
+  IMESSAGE_TAPBACKS,
+  iMessageTapbackTool,
+  sameEnvironmentVercelOidc,
+  type IMessageTapback,
+  type IMessageTapbackContext,
+  type IMessageTapbackResult,
+  type IMessageTapbackToolInput,
+  type IMessageTapbackType,
+} from "eve/internal/channels/imessage";
 
-/** Thread identifier used by Photon iMessage adapters. */
-export interface PhotonThreadId {
+import { addPhotonAttachmentDownloads, addPhotonAttachmentRehydration } from "./attachments.js";
+import { photonInboundContent, photonQuotedMessage } from "./inboundContent.js";
+
+export {
+  IMESSAGE_TAPBACKS,
+  type IMessageTapback,
+  type IMessageTapbackContext,
+  type IMessageTapbackResult,
+  type IMessageTapbackToolInput,
+  type IMessageTapbackType,
+};
+
+interface PhotonThreadId {
   chatGuid: string;
   phone?: string;
 }
-
-/** A Photon project's ID and secret. */
-export interface PhotonProjectCredentials {
-  readonly projectId: string;
-  readonly projectSecret: string;
-}
-
-/** Lazily resolves the Photon project credentials used by {@link photonIMessageChannel}. */
-export type PhotonIMessageChannelCredentials = () =>
-  | PhotonProjectCredentials
-  | Promise<PhotonProjectCredentials>;
-
-/**
- * Verifies a webhook forwarded by a trusted provider such as Vercel Connect, given the request
- * and its raw body. Return a falsy value or throw to reject the request; return a string to
- * replace the body parsed by the adapter.
- */
-export type PhotonIMessageWebhookVerifier = (request: Request, rawBody: string) => unknown;
 
 /** The Chat SDK adapter built for Photon iMessage. */
 export interface PhotonIMessageAdapter extends Adapter<PhotonThreadId, unknown> {
@@ -90,6 +93,24 @@ export interface PhotonIMessageAdapter extends Adapter<PhotonThreadId, unknown> 
   rehydrateAttachment?: (attachment: Attachment) => Attachment;
 }
 
+/** A Photon project's ID and secret. */
+export interface PhotonProjectCredentials {
+  readonly projectId: string;
+  readonly projectSecret: string;
+}
+
+/** Lazily resolves the Photon project credentials used by {@link photonIMessageChannel}. */
+export type PhotonIMessageChannelCredentials = () =>
+  | PhotonProjectCredentials
+  | Promise<PhotonProjectCredentials>;
+
+/**
+ * Verifies a webhook forwarded by a trusted provider such as Vercel Connect, given the request
+ * and its raw body. Return a falsy value or throw to reject the request; return a string to
+ * replace the body eve parses.
+ */
+export type PhotonIMessageWebhookVerifier = (request: Request, rawBody: string) => unknown;
+
 /** Context passed to {@link PhotonIMessageChannelConfig.onMessage}. */
 export interface PhotonInboundMessageContext {
   /** Low-level Chat SDK thread for iMessage-specific operations. */
@@ -97,19 +118,11 @@ export interface PhotonInboundMessageContext {
 }
 
 /** Result of {@link PhotonIMessageChannelConfig.onMessage}. Return `null` to drop the message. */
-export type PhotonInboundResult = {
-  readonly auth: SessionAuthContext | null;
-  readonly context?: readonly string[];
-  readonly history?: ChatSdkSendOptions["history"];
-  /** Overrides the workflow run title without changing the message sent to the model. */
-  readonly title?: string;
-  /** How this one message treats a running turn, replacing the channel's `turnPolicy` as a whole. */
-  readonly turnPolicy?: TurnPolicy;
-} | null;
+export type PhotonInboundResult = ChannelInboundResult;
 
 /** Configuration for {@link photonIMessageChannel}. */
 export interface PhotonIMessageChannelConfig {
-  /** Hook to wrap or customize the underlying Photon Chat SDK adapter. */
+  /** Replaces or wraps the base Photon iMessage adapter. */
   readonly adapter?: (base: PhotonIMessageAdapter) => PhotonIMessageAdapter;
   /** Lazy Photon project credentials, such as `connectPhotonCredentials(...)`. */
   readonly credentials: PhotonIMessageChannelCredentials;
@@ -120,12 +133,14 @@ export interface PhotonIMessageChannelConfig {
     ctx: PhotonInboundMessageContext,
     message: Message,
   ) => PhotonInboundResult | Promise<PhotonInboundResult>;
+  /** Inbound tapback policy. Tapbacks are ignored by default. */
+  readonly onTapback?: (
+    ctx: IMessageTapbackContext,
+    tapback: IMessageTapback,
+  ) => IMessageTapbackResult | Promise<IMessageTapbackResult>;
   /** Override the default webhook route (`/eve/v1/photon`). */
   readonly route?: string;
-  /**
-   * Chat SDK state adapter for thread subscriptions, locks, and duplicate checks.
-   * Defaults to in-memory state.
-   */
+  /** Chat SDK state adapter. Defaults to in-memory state. */
   readonly state?: StateAdapter;
   /** Policy for accepted messages that arrive while a turn is active. */
   readonly turnPolicy?: TurnPolicy;
@@ -133,16 +148,20 @@ export interface PhotonIMessageChannelConfig {
   readonly userName?: string;
   /** Photon webhook signing secret. Falls back to `IMESSAGE_WEBHOOK_SECRET`. */
   readonly webhookSecret?: string;
-  /** Trusted webhook verifier. Takes precedence over `webhookSecret`. */
+  /** Trusted webhook verifier. Takes precedence over `webhookSecret`. Defaults to Vercel OIDC. */
   readonly webhookVerifier?: PhotonIMessageWebhookVerifier;
 }
 
 /** First-class eve channel backed by Photon iMessage. */
-export type PhotonIMessageChannel = ChatSdkChannel;
+export interface PhotonIMessageChannel extends ChatSdkChannel {
+  /** Returns a tool that lets the model react to the latest message with a tapback. */
+  tapbackTool(): ToolDefinition<IMessageTapbackToolInput, string>;
+}
 
 /**
  * Constructs a synchronous Photon iMessage Chat SDK adapter directly from
- * `@photon-ai/chat-adapter-imessage`.
+ * `@photon-ai/chat-adapter-imessage`, defaulting to same-environment Vercel OIDC
+ * verification when neither `webhookVerifier` nor `webhookSecret` is provided.
  */
 export function createPhotonIMessageAdapter(config: {
   readonly credentials: PhotonIMessageChannelCredentials;
@@ -150,15 +169,14 @@ export function createPhotonIMessageAdapter(config: {
   readonly webhookVerifier?: PhotonIMessageWebhookVerifier;
 }): PhotonIMessageAdapter {
   const webhookSecret = config.webhookSecret ?? process.env.IMESSAGE_WEBHOOK_SECRET;
-  const options: NonNullable<Parameters<typeof createiMessageAdapter>[0]> = {
+  return createiMessageAdapter({
     credentials: config.credentials,
-  };
-  if (config.webhookVerifier !== undefined) {
-    options.webhookVerifier = config.webhookVerifier;
-  } else if (webhookSecret !== undefined) {
-    options.webhookSecret = webhookSecret;
-  }
-  return createiMessageAdapter(options);
+    ...(config.webhookVerifier
+      ? { webhookVerifier: config.webhookVerifier }
+      : webhookSecret
+        ? { webhookSecret }
+        : { webhookVerifier: sameEnvironmentVercelOidc() }),
+  });
 }
 
 /** Default Photon auth projection for inbound Chat SDK message authors. */
@@ -185,6 +203,7 @@ export function photonIMessageChannel(config: PhotonIMessageChannelConfig): Phot
     webhookVerifier: config.webhookVerifier,
   });
   const imessage = config.adapter?.(base) ?? base;
+  addPhotonAttachmentRehydration(imessage);
   const bridge = chatSdkChannel({
     adapters: { imessage },
     concurrency: "concurrent",
@@ -203,8 +222,35 @@ export function photonIMessageChannel(config: PhotonIMessageChannelConfig): Phot
   bridge.bot.onNewMessage(/[\s\S]*/, async (thread: Thread, message: Message) => {
     await dispatchMessage(bridge, onMessage, thread, message);
   });
+  if (config.onTapback) {
+    dispatchIMessageTapbacks(bridge, config.onTapback, (raw) => (raw as { id?: string }).id);
+  }
 
-  return bridge.channel;
+  const channel: PhotonIMessageChannel = Object.assign(bridge.channel, {
+    tapbackTool: () =>
+      iMessageTapbackTool({
+        adapterName: "imessage",
+        bot: bridge.bot,
+        channel,
+        channelLabel: "Photon iMessage",
+        sendEmoji: sendPhotonEmojiTapback,
+      }),
+  });
+  return channel;
+}
+
+async function sendPhotonEmojiTapback(
+  adapter: Adapter,
+  threadId: string,
+  messageId: string,
+  emoji: string,
+): Promise<void> {
+  const message = await adapter.fetchMessage?.(threadId, messageId);
+  const target = message?.raw as { react?: (emoji: string) => Promise<unknown> } | undefined;
+  if (typeof target?.react !== "function") {
+    throw new Error("Photon could not find the message to react to.");
+  }
+  await target.react(emoji);
 }
 
 async function defaultOnMessage(
@@ -226,28 +272,20 @@ async function dispatchMessage(
   try {
     await adapter.markRead(thread.id, message.id);
   } catch {}
-  const content = messageContentOf(message);
-  if (typeof content === "string" ? content.trim().length === 0 : content.length === 0) {
-    return;
-  }
-  const sendOptions: ChatSdkSendOptions =
-    result.turnPolicy === undefined
-      ? {
-          auth: result.auth,
-          context: result.context ? [...result.context] : undefined,
-          history: result.history,
-          idempotencyKey: message.id,
-          thread,
-          title: result.title,
-        }
-      : {
-          auth: result.auth,
-          context: result.context ? [...result.context] : undefined,
-          history: result.history,
-          idempotencyKey: message.id,
-          thread,
-          title: result.title,
-          turnPolicy: result.turnPolicy,
-        };
-  await bridge.send(content, sendOptions);
+  await addPhotonAttachmentDownloads(message, adapter);
+  const content = photonInboundContent(message);
+  if (content === undefined) return;
+  const quoted = photonQuotedMessage(message);
+  await bridge.send(content, {
+    idempotencyKey: message.id,
+    auth: result.auth,
+    context: [
+      ...(result.context ?? []),
+      ...(quoted ? [formatReplyContext(quoted, message.text)] : []),
+    ],
+    history: result.history,
+    thread,
+    title: result.title,
+    ...(result.turnPolicy !== undefined && { turnPolicy: result.turnPolicy }),
+  });
 }
