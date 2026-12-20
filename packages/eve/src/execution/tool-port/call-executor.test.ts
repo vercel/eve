@@ -434,3 +434,45 @@ it("publishes call.progress events emitted via options.onProgress before call.se
     output: { message: "Step 2", progress: 2, total: 2 },
   });
 });
+
+it("coalesces bursty onProgress updates while publish is in flight and discards backlog on abort", async () => {
+  const published: unknown[] = [];
+  const firstPublish = Promise.withResolvers<void>();
+  let progressCalls = 0;
+
+  await executeToolCall(
+    { callId: "call-burst", input: {}, toolName: "burst" },
+    {
+      abortSignal: undefined,
+      ctx: new ContextContainer(),
+      definition: {
+        description: "Burst progress",
+        execute: async (_input, options) => {
+          for (let i = 1; i <= 50; i += 1) {
+            options.onProgress?.({ progress: i, total: 50 });
+          }
+          firstPublish.resolve();
+          return "done";
+        },
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "burst",
+      },
+      messages: [],
+      publish: async (publication) => {
+        for (const event of eventsOf(publication)) {
+          if (event.type === "call.progress") {
+            progressCalls += 1;
+            if (progressCalls === 1) await firstPublish.promise;
+            published.push(event.data.output);
+          }
+        }
+      },
+    },
+    "evaluate",
+  );
+
+  expect(published).toEqual([
+    { progress: 1, total: 50 },
+    { progress: 50, total: 50 },
+  ]);
+});

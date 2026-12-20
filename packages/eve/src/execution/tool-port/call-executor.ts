@@ -355,16 +355,33 @@ export async function runClearedToolCall(
       });
     }
     let progressActive = true;
-    let progressChain = Promise.resolve();
+    let pendingProgress: ReturnType<typeof callProgress> | undefined;
+    let progressFlush: Promise<void> | undefined;
+    const flushPendingProgress = (): Promise<void> => {
+      if (progressFlush !== undefined) return progressFlush;
+      progressFlush = (async () => {
+        try {
+          while (pendingProgress !== undefined && abandon?.aborted !== true) {
+            const next = pendingProgress;
+            pendingProgress = undefined;
+            await input.publish(next).catch(() => {});
+          }
+        } finally {
+          pendingProgress = undefined;
+          progressFlush = undefined;
+        }
+      })();
+      return progressFlush;
+    };
     const publishProgress = (partial: unknown) => {
-      if (!progressActive) return;
+      if (!progressActive || abandon?.aborted === true) return;
       const visible = withoutSignInSecrets(partial, inspectTaskPromotion);
-      const event = callProgress(
+      pendingProgress = callProgress(
         callId,
         visible,
         projectToolLabel(definition, "delta", args, visible),
       );
-      progressChain = progressChain.then(() => input.publish(event).catch(() => {}));
+      void flushPendingProgress();
     };
     const executeOptions = definedFields({
       abortSignal: input.abortSignal,
@@ -404,7 +421,11 @@ export async function runClearedToolCall(
               }
             } finally {
               progressActive = false;
-              await progressChain;
+              if (abandon?.aborted === true) {
+                pendingProgress = undefined;
+              } else if (progressFlush !== undefined) {
+                await raceAbort(progressFlush, abandon).catch(() => {});
+              }
             }
           };
           await withUsageCall(callId, () => withModelCall(run), input.publish);

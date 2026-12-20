@@ -482,7 +482,7 @@ export class McpConnectionClient implements ConnectionClient {
         if (invalidate) {
           await this.#catalogCache?.invalidate(this.#connection);
         }
-        return await this.#fetchTools({ writeCache: true });
+        return await this.#fetchTools({ epoch, writeCache: true });
       })(),
     };
     this.#toolsPromise = pending;
@@ -497,7 +497,10 @@ export class McpConnectionClient implements ConnectionClient {
     }
   }
 
-  async #fetchTools(options: { readonly writeCache: boolean }): Promise<McpToolCatalog> {
+  async #fetchTools(options: {
+    readonly epoch?: number;
+    readonly writeCache: boolean;
+  }): Promise<McpToolCatalog> {
     try {
       return await this.#retryExpiredSession(() => this.#fetchToolsInner(options), {
         preserveToolsPromise: true,
@@ -525,7 +528,10 @@ export class McpConnectionClient implements ConnectionClient {
     } catch {}
   }
 
-  async #fetchToolsInner(options: { readonly writeCache: boolean }): Promise<McpToolCatalog> {
+  async #fetchToolsInner(options: {
+    readonly epoch?: number;
+    readonly writeCache: boolean;
+  }): Promise<McpToolCatalog> {
     const client = await this.connect();
     const listedTools = await this.#listAllTools(client);
 
@@ -550,9 +556,11 @@ export class McpConnectionClient implements ConnectionClient {
 
     if (
       options.writeCache &&
+      (options.epoch === undefined || this.#catalogEpoch === options.epoch) &&
       this.#catalogCache !== undefined &&
       !hasConnectionApproval() &&
-      !(await isAnonymousAuthorization(this.#connection))
+      !(await isAnonymousAuthorization(this.#connection)) &&
+      (options.epoch === undefined || this.#catalogEpoch === options.epoch)
     ) {
       await this.#catalogCache.write(this.#connection, metadata);
     }

@@ -1773,6 +1773,38 @@ describe("OpenApiConnectionClient", () => {
     await client.getToolMetadata();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
+
+  it("allows explicit developer-authored private-network baseUrl and spec URLs while still blocking redirects to reserved hosts", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(SPEC), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({
+        spec: "https://10.1.2.3/openapi.json",
+        url: "https://10.1.2.3/api",
+      }),
+    );
+    const metadata = await client.getToolMetadata();
+    expect(metadata.length).toBeGreaterThan(0);
+
+    fetchMock.mockImplementationOnce(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://169.254.169.254/latest/meta-data" },
+        }),
+    );
+    const redirecting = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://10.1.2.3/openapi.json", url: "" }),
+    );
+    await expect(redirecting.getToolMetadata()).rejects.toThrow(/blocked host/);
+  });
 });
 
 function securitySpec(scheme: Record<string, unknown>): Record<string, unknown> {

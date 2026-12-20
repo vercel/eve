@@ -206,7 +206,10 @@ export class OpenApiConnectionClient implements ConnectionClient {
       hasExplicit ||
       typeof this.#connection.spec !== "string" ||
       isLoopbackUrl(this.#connection.spec);
-    assertSecureUrl(baseUrl, this.#connection.connectionName, "base", { allowLoopback });
+    assertSecureUrl(baseUrl, this.#connection.connectionName, "base", {
+      allowLoopback,
+      allowPrivateHosts: hasExplicit,
+    });
     return baseUrl;
   }
 
@@ -225,6 +228,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     const sanitizedSpec = formatSanitizedUrl(spec);
     const initialUrl = assertSecureUrl(spec, this.#connection.connectionName, "spec", {
       allowLoopback: true,
+      allowPrivateHosts: true,
     });
     const allowLoopbackRedirects = isLoopbackHostname(initialUrl.hostname);
     const signal = AbortSignal.any([closeSignal, AbortSignal.timeout(SPEC_FETCH_TIMEOUT_MS)]);
@@ -677,7 +681,7 @@ function assertSecureUrl(
   rawUrl: string,
   connectionName: string,
   kind: string,
-  options: { readonly allowLoopback: boolean },
+  options: { readonly allowLoopback: boolean; readonly allowPrivateHosts?: boolean },
 ): URL {
   const url = URL.parse(rawUrl);
   if (url === null) {
@@ -695,7 +699,10 @@ function assertSecureUrl(
       `OpenAPI connection "${connectionName}" must use https for its ${kind} (got "${url.protocol}//${url.host}").`,
     );
   }
-  if (isBlockedDestinationHost(url.hostname, { allowLoopback: options.allowLoopback })) {
+  if (
+    options.allowPrivateHosts !== true &&
+    isBlockedDestinationHost(url.hostname, { allowLoopback: options.allowLoopback })
+  ) {
     throw new Error(
       `OpenAPI connection "${connectionName}" ${kind} URL points to a blocked host ("${url.hostname}").`,
     );

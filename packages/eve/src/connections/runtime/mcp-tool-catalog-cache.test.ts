@@ -936,18 +936,20 @@ describe("McpToolCatalogCache", () => {
       },
     });
 
-    const client = new McpConnectionClient(makeConnection());
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection();
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
     const ctx = makeContext(makeSession());
 
     const initialLoad = runIn(ctx, () => client.getToolMetadata());
-    await Promise.resolve();
+    await vi.waitFor(() => expect(callCount).toBe(1));
     const refreshedLoad = runIn(ctx, () => client.getToolMetadata({ refresh: true }));
+    expect(await refreshedLoad).toEqual(secondTools);
     firstGate.resolve();
 
-    const [initial, refreshed] = await Promise.all([initialLoad, refreshedLoad]);
-    expect(initial).toEqual(firstTools);
-    expect(refreshed).toEqual(secondTools);
+    expect(await initialLoad).toEqual(firstTools);
     expect(callCount).toBe(2);
+    expect(await runIn(ctx, () => cache.read(connection))).toEqual(secondTools);
     await client.close();
   });
 });
