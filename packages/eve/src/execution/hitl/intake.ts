@@ -2,6 +2,7 @@ import { sameResponder } from "#approval/requester-only.js";
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
+import { recordAnswerResponders } from "#execution/core/core-step.js";
 import { clearTurnSteeredBy } from "#context/turn-authority.js";
 import type { ModelMessage } from "ai";
 import { type Clearance } from "#harness/clearance.js";
@@ -208,6 +209,15 @@ export async function admitHumanInput(
         ),
       }
     : check;
+  if (checked.admit.length > 0 && answered?.answers !== undefined) {
+    const admittedIds = new Set(checked.admit);
+    recordAnswerResponders(
+      runtime.ctx,
+      store.view().projection.view,
+      answered.answers.filter((answer) => admittedIds.has(answer.responseId)),
+      answered.auth ?? null,
+    );
+  }
   await store.apply(
     admitAnswers(store.view(), {
       check: checked,
@@ -236,7 +246,9 @@ export async function admitHumanInput(
     input: droppedIncoming ? withoutUnadmittedIncoming(remaining, input, priorQueued) : remaining,
     kind: "run",
     message: consumedMessage ? undefined : (intakeResult.displayMessage ?? deliveredInput?.message),
-    opensTurn: hasTurnInput(deliveredInput) || hasTurnInput(answered),
+    opensTurn: droppedIncoming
+      ? hasTurnInput(priorQueued)
+      : hasTurnInput(deliveredInput) || hasTurnInput(answered),
     steer: steer && !consumedMessage,
   };
 }

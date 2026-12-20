@@ -181,7 +181,11 @@ export async function createDirectModelCaller(
           : agentTag;
 
         const attemptNumber = attemptIndex++;
-        const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+        const activeSnapshot = modelSnapshotOf(
+          active.reference,
+          modelIdentity(active.model),
+          active.profile,
+        )!;
         const shaped = await runRequestStage(
           stack,
           () => ({
@@ -193,6 +197,7 @@ export async function createDirectModelCaller(
               tools: initialTools,
               view: store.view().projection.view,
             }),
+            announce: () => {},
             attempt: attemptNumber + 1,
             model: activeSnapshot,
             purpose: "compaction",
@@ -330,7 +335,7 @@ export async function createDirectModelCaller(
         abortSignal: config.abortSignal,
         estimatedInputTokens,
         hasEmittedOutput: false,
-        model: modelSnapshotOf(baseReference, modelIdentity(model))!,
+        model: modelSnapshotOf(baseReference, modelIdentity(model), profile)!,
         purpose: "compaction",
         request: {
           instructions: initialInstructions,
@@ -359,7 +364,11 @@ export async function createDirectModelCaller(
             config.resolveModel,
             runtime.hostPorts.modelCredentials,
           );
-          const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
+          const activeSnapshot = modelSnapshotOf(
+            active.reference,
+            modelIdentity(active.model),
+            active.profile,
+          )!;
           const destProviderOptions = mergeProviderOptionsShallow(
             providerOptions,
             explicitProviderOptions,
