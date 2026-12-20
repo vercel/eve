@@ -29,6 +29,7 @@ import {
   type AuthorizationChallenge,
 } from "#harness/authorization.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { consumeAuthorizationCallbacks } from "#runtime/auth-ports.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#definitions/authoring/state.js";
@@ -2656,5 +2657,329 @@ describe("createCoreSession unified session surface", () => {
     expect(observedToken).toBe("worker-tok-123");
     expect(await session.pending()).toEqual([]);
     session.close();
+  });
+});
+
+describe("CoreSessionHandle multi-actor and lifecycle controls", () => {
+  it("supports non-blocking deliver({ turnPolicy: 'steer' }) to steer an active turn without awaiting send()", async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const scripted = createScriptedModel(async (options) => {
+      if (JSON.stringify(options.prompt).includes("Switch target to 2025.")) {
+        return "Steered to 2025.";
+      }
+      entered.resolve();
+      await new Promise<void>((resolve, reject) => {
+        if (options.abortSignal?.aborted) {
+          reject(options.abortSignal.reason);
+          return;
+        }
+        options.abortSignal?.addEventListener("abort", () => reject(options.abortSignal!.reason), {
+          once: true,
+        });
+        void release.promise.then(resolve);
+      });
+      return "Stale 2026 draft.";
+    });
+
+    const session = createCoreSession({
+      agent: { model: scripted.model, modelContextWindowTokens: 128_000, name: "deliver-steer" },
+      onEvent(publication) {
+        if (
+          !("type" in publication) &&
+          publication.some(
+            (fact) => fact.type === "turn.settled" && fact.data.outcome === "completed",
+          )
+        ) {
+          settled.resolve();
+        }
+      },
+      sessionId: "deliver-steer-1",
+    });
+
+    try {
+      const first = await session.deliver({ message: "Draft 2026 report." });
+      expect(first.status).toBe("running");
+      expect(first.queuedOnly).toBe(false);
+      expect(first.deliveryId).toBeDefined();
+
+      await entered.promise;
+      const steered = await session.deliver({
+        message: "Switch target to 2025.",
+        turnPolicy: "steer",
+      });
+      expect(steered.status).toBe("running");
+      expect(steered.queuedOnly).toBe(true);
+      expect(steered.deliveryId).toBeDefined();
+
+      await settled.promise;
+      const events: SessionStreamEvent[] = [];
+      for await (const event of session.stream({ follow: false })) events.push(event);
+      expect(ofType(events, "turn.started")).toHaveLength(1);
+      expect(ofType(events, "turn.settled")).toHaveLength(1);
+      expect(ofType(events, "delivery.consumed")).toHaveLength(2);
+      expect(
+        ofType(events, "content.completed")
+          .filter((event) => event.data.kind === "text")
+          .map((event) => event.data.value),
+      ).toEqual(["Steered to 2025."]);
+    } finally {
+      release.resolve();
+      await session.close();
+    }
+  });
+
+  it("supports non-blocking deliver({ turnPolicy: 'queue' }) to run a queued follow-up turn after the active turn settles", async () => {
+    const turn1Entered = Promise.withResolvers<void>();
+    const releaseTurn1 = Promise.withResolvers<void>();
+    const bothSettled = Promise.withResolvers<void>();
+    let settledCount = 0;
+    let turn1Aborted = false;
+
+    const scripted = createScriptedModel(async (options, callIndex) => {
+      if (callIndex === 1) {
+        turn1Entered.resolve();
+        options.abortSignal?.addEventListener(
+          "abort",
+          () => {
+            turn1Aborted = true;
+          },
+          { once: true },
+        );
+        await releaseTurn1.promise;
+        return "Turn 1 complete.";
+      }
+      return "Turn 2 complete.";
+    });
+
+    const session = createCoreSession({
+      agent: { model: scripted.model, modelContextWindowTokens: 128_000, name: "deliver-queue" },
+      onEvent(publication) {
+        if ("type" in publication) return;
+        for (const fact of publication) {
+          if (fact.type === "turn.settled") settledCount += 1;
+        }
+        if (settledCount >= 2) bothSettled.resolve();
+      },
+      sessionId: "deliver-queue-1",
+    });
+
+    try {
+      const first = await session.deliver({ message: "Run turn 1." });
+      expect(first.status).toBe("running");
+      expect(first.queuedOnly).toBe(false);
+
+      await turn1Entered.promise;
+      const queued = await session.deliver({
+        message: "Run turn 2 after turn 1.",
+        turnPolicy: "queue",
+      });
+      expect(queued.status).toBe("running");
+      expect(queued.queuedOnly).toBe(true);
+      expect(turn1Aborted).toBe(false);
+
+      releaseTurn1.resolve();
+      await bothSettled.promise;
+
+      const events: SessionStreamEvent[] = [];
+      for await (const event of session.stream({ follow: false })) events.push(event);
+      expect(ofType(events, "turn.started")).toHaveLength(2);
+      expect(ofType(events, "turn.settled")).toHaveLength(2);
+      expect(
+        ofType(events, "content.completed")
+          .filter((event) => event.data.kind === "text")
+          .map((event) => event.data.value),
+      ).toEqual(["Turn 1 complete.", "Turn 2 complete."]);
+    } finally {
+      releaseTurn1.resolve();
+      await session.close();
+    }
+  });
+
+  it("interrupts an active turn gracefully without closing the session so a second turn succeeds", async () => {
+    const toolEntered = Promise.withResolvers<void>();
+    let toolObservedAbort = false;
+    let onCloseInvoked = false;
+
+    const scripted = createScriptedModel([
+      { toolCall: { id: "hold-1", input: {}, name: "hold" } },
+      "Second turn succeeded.",
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        name: "interrupt-core",
+        tools: {
+          hold: defineTool({
+            description: "Wait until aborted.",
+            execute(_input, ctx) {
+              toolEntered.resolve();
+              return new Promise<string>((_resolve, reject) => {
+                const onAbort = () => {
+                  toolObservedAbort = true;
+                  reject(ctx.abortSignal.reason);
+                };
+                if (ctx.abortSignal.aborted) onAbort();
+                else ctx.abortSignal.addEventListener("abort", onAbort, { once: true });
+              });
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      sessionId: "interrupt-session-1",
+    });
+
+    session.onClose(() => {
+      onCloseInvoked = true;
+    });
+
+    await session.deliver({ message: "Start slow work." });
+    await toolEntered.promise;
+
+    const interrupted = await session.interrupt();
+    expect(interrupted?.cancelled).toBe(true);
+    expect(interrupted?.status).toBe("idle");
+    expect(toolObservedAbort).toBe(true);
+    expect(scripted.callCount()).toBe(1);
+    expect(session.closeSignal.aborted).toBe(false);
+    expect(onCloseInvoked).toBe(false);
+
+    const followUp = await session.send("Run second turn.");
+    expect(followUp.status).toBe("idle");
+    expect(followUp.settledTurn?.output).toBe("Second turn succeeded.");
+    expect(scripted.callCount()).toBe(2);
+
+    await session.close();
+    expect(session.closeSignal.aborted).toBe(true);
+    expect(onCloseInvoked).toBe(true);
+  });
+
+  it("aborts closeSignal once, runs onClose disposers in LIFO order with error isolation and unsubscribe, and is idempotent", async () => {
+    const events: string[] = [];
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel(["ok"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "close-lifecycle",
+      },
+      sessionId: "close-lifecycle-1",
+    });
+
+    expect(session.closeSignal.aborted).toBe(false);
+    session.closeSignal.addEventListener("abort", () => {
+      events.push("signal");
+    });
+
+    session.onClose(async () => {
+      await Promise.resolve();
+      events.push("first-registered");
+    });
+    const unsubRemoved = session.onClose(() => {
+      events.push("removed");
+    });
+    unsubRemoved();
+    unsubRemoved();
+    session.onClose(() => {
+      throw new Error("sync disposer failure");
+    });
+    session.onClose(async () => {
+      await Promise.resolve();
+      throw new Error("async disposer failure");
+    });
+    session.onClose(() => {
+      expect(session.closeSignal.aborted).toBe(true);
+      events.push("last-registered");
+    });
+
+    await Promise.all([session.close(), session.close()]);
+    expect(session.closeSignal.aborted).toBe(true);
+    expect(events).toEqual(["signal", "last-registered", "first-registered"]);
+
+    const late = Promise.withResolvers<void>();
+    const unsubLate = session.onClose(() => {
+      events.push("late");
+      late.resolve();
+    });
+    unsubLate();
+    await late.promise;
+    expect(events).toEqual(["signal", "last-registered", "first-registered", "late"]);
+  });
+
+  it("rolls externalUsage option and recordExternalUsage() into session.usage() and limits.sessionUsage", async () => {
+    const scripted = createScriptedModel([
+      { text: "Turn 1 ok.", usage: { inputTokens: 40, outputTokens: 10 } },
+      { text: "Should not run.", usage: { inputTokens: 10, outputTokens: 5 } },
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        limits: { sessionUsage: ({ total }) => total.inputTokens >= 100 },
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        name: "external-usage-session",
+      },
+      capabilities: { requestInput: false },
+      externalUsage: () => ({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 30,
+        outputTokens: 5,
+      }),
+      sessionId: "external-usage-1",
+    });
+
+    try {
+      const first = await session.send("First message.");
+      expect(first.settledTurn?.output).toBe("Turn 1 ok.");
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 70,
+        outputTokens: 15,
+      });
+
+      session.recordExternalUsage({ costUsd: 0.25, inputTokens: 35, outputTokens: 7 });
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0.25,
+        inputTokens: 105,
+        outputTokens: 22,
+      });
+
+      const blocked = await session.send("Second message.");
+      expect(blocked.exit?.kind).toBe("ended");
+      expect(scripted.callCount()).toBe(1);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("is idempotent when close() is reentered from closeSignal or an onClose disposer", async () => {
+    const store = memory();
+    let closeCount = 0;
+    const session = createCoreSession({
+      agent: { model: createScriptedModel(["ok"]).model },
+      storage: {
+        ...store,
+        close() {
+          closeCount += 1;
+          store.close?.();
+        },
+      },
+    });
+    session.closeSignal.addEventListener("abort", () => {
+      void session.close();
+    });
+    session.onClose(() => {
+      void session.close();
+    });
+
+    await session.close();
+    expect(closeCount).toBe(1);
   });
 });

@@ -65,3 +65,4 @@ export type {
   RouteTarget,
   RouteToolConfig,
 } from "#shared/step-catalog.js";
+export * from "#protocol/session-projection/transcript-blocks.js";
