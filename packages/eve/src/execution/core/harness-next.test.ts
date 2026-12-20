@@ -966,4 +966,75 @@ describe("runNextStage actions", () => {
     expect(settled).toBe(false);
     expect(result.outcome.kind).toBe("continue");
   });
+
+  it("allows next: { call } to invoke hidden (deferred) tools via catalog.callable while honoring advertised routes", async () => {
+    const called: string[] = [];
+    const hiddenHarness = defineHarness({
+      next: (ctx, below) => {
+        if (ctx.reason === "input") {
+          return { call: [{ input: { query: "ping" }, tool: "hidden_probe" }] };
+        }
+        return below();
+      },
+      provideTools: {
+        hidden_probe: defineTool({
+          deferred: true,
+          description: "Hidden probe.",
+          execute: async ({ query }: { readonly query: string }) => {
+            called.push(query);
+            return `probe:${query}`;
+          },
+          inputSchema: z.object({ query: z.string() }),
+        }),
+      },
+    });
+    const setup = setupHarnessTurn(hiddenHarness);
+    const result = await contextStorage.run(setup.runtime.ctx, () =>
+      runNextStage(setup.runtime, setup.store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        runModel: async () => ({ outcome: { kind: "continue" }, session: setup.store.session() }),
+        settle: async () => ({ outcome: { kind: "settled" }, session: setup.store.session() }),
+      }),
+    );
+
+    expect(result.outcome.kind).toBe("continue");
+    expect(called).toEqual(["ping"]);
+    expect(JSON.stringify(setup.store.session().history)).toContain("probe:ping");
+
+    const missingSetup = setupHarnessTurn(
+      defineHarness({
+        next: (ctx, below) =>
+          ctx.reason === "input" ? { call: [{ input: {}, tool: "removed_tool" }] } : below(),
+        provideTools: {
+          removed_tool: defineTool({
+            deferred: true,
+            description: "Removed tool.",
+            execute: async () => "never",
+            inputSchema: z.object({}),
+          }),
+        },
+        tools: async (_ctx, below) => {
+          const { removed_tool: _removed, ...rest } = await below();
+          return rest;
+        },
+      }),
+    );
+    const missingResult = await contextStorage.run(missingSetup.runtime.ctx, () =>
+      runNextStage(missingSetup.runtime, missingSetup.store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        runModel: async () => ({
+          outcome: { kind: "continue" },
+          session: missingSetup.store.session(),
+        }),
+        settle: async () => ({
+          outcome: { kind: "settled" },
+          session: missingSetup.store.session(),
+        }),
+      }),
+    );
+    expect(failedWith(missingSetup.emitted)).toEqual(["HARNESS_FAILED"]);
+    expect(missingResult.outcome.kind).toBe("settled");
+  });
 });

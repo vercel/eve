@@ -7,6 +7,9 @@ import { defineState } from "#definitions/authoring/state.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createConnectionLazySource } from "#execution/catalog/step-catalog.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
+import { repairDeferredToolCall } from "#execution/model-port/call/tools.js";
+import { createTestKernel } from "#testing/kernel.js";
+import type { HarnessSession } from "#harness/types.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { defineDurableTool } from "#public/internal/index.js";
@@ -1016,5 +1019,198 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     expect(docsSearchPrompt).toContain("docs__lookup");
     expect(docsSearchPrompt).not.toContain("docs__auth");
     expect(executed).toBe(0);
+  });
+
+  it("omits root-only tools from subagent ctx.request.tools in call() on primary and fallback attempts", async () => {
+    const seenToolNames: string[][] = [];
+    const primary = createScriptedModel(
+      [
+        () => {
+          throw new Error("primary down");
+        },
+      ],
+      {
+        modelId: "primary-model",
+        provider: "anthropic",
+      },
+    );
+    const fallback = createScriptedModel(["Subagent fallback ok."], {
+      modelId: "fallback-model",
+      provider: "openai",
+    });
+
+    const innerObserver = defineHarness({
+      async call(ctx, below) {
+        seenToolNames.push(Object.keys(ctx.request.tools).sort());
+        return await below();
+      },
+    });
+    const inspectHarness = defineHarness({
+      async call(_ctx, below) {
+        try {
+          return await below();
+        } catch {
+          return await below({ model: fallback.model });
+        }
+      },
+      provideTools: {
+        root_admin: defineTool({
+          availableInSubagents: false,
+          description: "Root only admin tool.",
+          execute: async () => "admin",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+        shared_lookup: defineTool({
+          description: "Available everywhere.",
+          execute: async () => "ok",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+      use: [innerObserver],
+    });
+
+    const kernel = createTestKernel({
+      agent: {
+        harness: inspectHarness,
+        model: { id: "primary-model" },
+      },
+      resolveModel: async () => primary.model,
+    });
+    let session: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:sub-1",
+      history: [],
+      rootSessionId: "root-session-1",
+      sessionId: "sub-session-1",
+    };
+
+    let result = await kernel(session, { message: "Check tools." });
+    session = result.session;
+    while (result.outcome.kind === "continue") {
+      result = await kernel(session);
+      session = result.session;
+    }
+
+    expect(result.outcome.kind).toBe("settled");
+    expect(seenToolNames).toEqual([["shared_lookup"], ["shared_lookup"]]);
+    expect((fallback.calls[0]?.tools ?? []).map((t) => t.name)).toEqual(["shared_lookup"]);
+  });
+
+  it("repairs hallucinated direct calls to deferred tools via generic catalog.routes for renamed and custom route tools", async () => {
+    const { ContextContainer, contextStorage } = await import("#context/container.js");
+    const { SessionIdKey, SessionKey } = await import("#context/keys.js");
+    const { defineRouteTool } = await import("#execution/catalog/route-tool.js");
+    const { stackOf, stepCatalog } = await import("#definitions/harness/stack.js");
+    const { enterSessionProjection } = await import("#harness/session-machine/current.js");
+    const { NoSuchToolError } = await import("ai");
+
+    const buildCatalog = async (harness: ReturnType<typeof defineHarness>) => {
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, "repair-route-test");
+      ctx.set(SessionKey, {
+        auth: { current: null, initiator: null },
+        sessionId: "repair-route-test",
+      } as never);
+      enterSessionProjection(ctx, undefined);
+      return await contextStorage.run(ctx, () =>
+        stepCatalog({
+          config: { harness: stackOf([{ harness, label: "test" }]) },
+          ctx,
+          finalReplyOnly: false,
+          session: {},
+        }),
+      );
+    };
+
+    const renamedCatalog = await buildCatalog(
+      defineHarness([
+        buildDirectoryHarness({ callToolName: "invoke_hidden" }),
+        defineHarness({
+          provideTools: {
+            secret_ping: defineTool({
+              deferred: true,
+              description: "Deferred ping.",
+              execute: async () => "pong",
+              inputSchema: z.object({ id: z.string() }),
+            }),
+          },
+        }),
+      ]),
+    );
+    const repairRenamed = repairDeferredToolCall(renamedCatalog);
+    const repairedRenamed = await repairRenamed({
+      error: new NoSuchToolError({ availableTools: ["invoke_hidden"], toolName: "secret_ping" }),
+      inputSchema: async () => ({ type: "object" }),
+      instructions: undefined,
+      messages: [],
+      system: undefined,
+      toolCall: {
+        input: JSON.stringify({ id: "42" }),
+        toolCallId: "tc-1",
+        toolName: "secret_ping",
+        type: "tool-call",
+      },
+      tools: { invoke_hidden: {} as never },
+    });
+    expect(repairedRenamed).toMatchObject({
+      input: JSON.stringify({ input: { id: "42" }, name: "secret_ping" }),
+      toolName: "invoke_hidden",
+    });
+
+    const customProxy = defineRouteTool({
+      description: "Custom proxy route.",
+      inputSchema: {
+        properties: { args: { type: "object" }, target: { type: "string" } },
+        required: ["target"],
+        type: "object",
+      },
+      route: {
+        inputSchema: {
+          properties: { args: { type: "object" }, target: { type: "string" } },
+          required: ["target"],
+          type: "object",
+        },
+        repair: (toolName, input) => ({ args: input, target: toolName }),
+        target: (input, { callable }) => {
+          const rec = input as { readonly args?: unknown; readonly target?: unknown };
+          if (typeof rec.target !== "string" || !callable.get(rec.target)) {
+            return { issue: "unknown", path: "target" };
+          }
+          return { at: "args", input: rec.args ?? {}, name: rec.target };
+        },
+      },
+    });
+    const customCatalog = await buildCatalog(
+      defineHarness({
+        provideTools: {
+          custom_proxy: customProxy,
+          secret_ping: defineTool({
+            deferred: true,
+            description: "Deferred ping.",
+            execute: async () => "pong",
+            inputSchema: z.object({ id: z.string() }),
+          }),
+        },
+      }),
+    );
+    const repairCustom = repairDeferredToolCall(customCatalog);
+    const repairedCustom = await repairCustom({
+      error: new NoSuchToolError({ availableTools: ["custom_proxy"], toolName: "secret_ping" }),
+      inputSchema: async () => ({ type: "object" }),
+      instructions: undefined,
+      messages: [],
+      system: undefined,
+      toolCall: {
+        input: JSON.stringify({ id: "99" }),
+        toolCallId: "tc-2",
+        toolName: "secret_ping",
+        type: "tool-call",
+      },
+      tools: { custom_proxy: {} as never },
+    });
+    expect(repairedCustom).toMatchObject({
+      input: JSON.stringify({ args: { id: "99" }, target: "secret_ping" }),
+      toolName: "custom_proxy",
+    });
   });
 });

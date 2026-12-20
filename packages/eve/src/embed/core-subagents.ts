@@ -1,3 +1,7 @@
+import {
+  projectAndFinalizeToolOutput,
+  toolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import { settleMirroredInteractions } from "#harness/session-machine/transitions.js";
 import type { ToolResultPart } from "ai";
 
@@ -780,7 +784,17 @@ export function createSubagentDriver(
         await stopChild(child, cid, runtime.ctx);
         usage = positiveUsageOf(await child.getRecord(cid));
       }
-      await settleContinuationCall(runtime, store, callId, found?.toolName, err(CANCELLED), usage);
+      const cancelledOut = err(CANCELLED);
+      const projectedCancel =
+        runtime.config?.harness && runtime.hostPorts
+          ? await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
+              authoredProjection: false,
+              callId,
+              output: cancelledOut,
+              toolName: found?.toolName ?? "",
+            })
+          : cancelledOut;
+      await settleContinuationCall(runtime, store, callId, found?.toolName, projectedCancel, usage);
     },
 
     inspect: (runtime, store) => {
@@ -863,7 +877,16 @@ export function createSubagentDriver(
           row,
         }));
         await mirrorOrWithdraw(openRows, childView);
-        await settleContinuationCall(runtime, store, callId, toolName, output, usage);
+        const projected =
+          runtime.config?.harness && runtime.hostPorts
+            ? await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
+                authoredProjection: false,
+                callId,
+                output,
+                toolName,
+              })
+            : output;
+        await settleContinuationCall(runtime, store, callId, toolName, projected, usage);
         return { outcome: { kind: "continue" }, session: store.session() };
       };
 

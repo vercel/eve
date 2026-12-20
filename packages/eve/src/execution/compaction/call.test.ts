@@ -629,4 +629,220 @@ describe("unified model stage with purpose: compaction", () => {
     expect(namesOf(turnBodies[1])).toEqual(["lookup", "eve__reply"]);
     expect(namesOf(turnBodies[0])).toEqual(["lookup", "eve__reply"]);
   });
+
+  it("propagates dynamic defineModel and providerOptions into defaultCompactionHarness and session.compact() without duplicate credential loads", async () => {
+    const { defineModel } = await import("#models/definition.js");
+    const { credentialedModel } = await import("#execution/model-port/call/credential.js");
+    const { defaultCompactionHarness } = await import("#execution/core/compaction-harness.js");
+
+    const bodies: ResponsesBody[] = [];
+    let tokenCalls = 0;
+    const underlyingModel = openaiWithFetch(bodies, (body) =>
+      body.store === false || JSON.stringify(body).includes("Conversation transcript")
+        ? textReply("Compacted summary.")
+        : textReply("Turn answer."),
+    );
+    const dynamicCredentialedModel = defineModel({
+      auth: {
+        getToken: async () => {
+          tokenCalls += 1;
+          return { token: `tok_${tokenCalls}` };
+        },
+      },
+      authKey: "test-dyn-compact",
+      create: () => underlyingModel as never,
+      id: "openai/gpt-5",
+    });
+
+    const dynamicModelHarness = defineHarness({
+      model: async () => ({
+        model: dynamicCredentialedModel,
+        modelContextWindowTokens: 50_000,
+        modelOptions: {
+          providerOptions: { openai: { user: "dyn-defined-user" } },
+        },
+      }),
+      use: [defaultCompactionHarness],
+    });
+
+    const { harness, tools } = createCoreAgent({
+      compaction: { threshold: 0.5 },
+      defaultTools: false,
+      harness: dynamicModelHarness,
+      instructions: "You help Alice.",
+      model: "openai/gpt-5",
+    });
+
+    const hostPorts = {
+      auth: {
+        modelCredentials: {
+          credentialedModel: (model: unknown) => credentialedModel(model as never),
+          credentialFailureMessage: () => "failed",
+          prepareModelSignIn: () => {
+            throw new Error("unexpected sign-in");
+          },
+        },
+      },
+    };
+
+    const largeSession = () => ({
+      ...fresh(),
+      history: Array.from({ length: 14 }, (_, i) =>
+        i % 2 === 0
+          ? {
+              content: `User turn ${i}: ${"detail ".repeat(1_200)}`,
+              kind: "user" as const,
+              role: "user" as const,
+            }
+          : {
+              content: [{ text: `Reply ${i}: ${"note ".repeat(1_200)}`, type: "text" as const }],
+              role: "assistant" as const,
+            },
+      ),
+    });
+
+    const compactKernel = createTestKernel({
+      agent: { model: { id: "openai/gpt-5" }, thresholdPercent: 0.5 },
+      compactOnly: true,
+      handleEvent: foldingHandler(),
+      harness,
+      hostPorts,
+      resolveModel: async () => {
+        throw new Error("Should not fall back to resolveModel for defineModel.");
+      },
+      tools,
+    });
+
+    const compactSession = await runInContext(
+      async () => (await compactKernel(largeSession(), {})).session,
+      "dyn-define-model-compact",
+    );
+    expect(tokenCalls).toBe(1);
+    expect(bodies.length).toBeGreaterThanOrEqual(1);
+    for (const body of bodies) expect(body).toMatchObject({ user: "dyn-defined-user" });
+    expect(JSON.stringify(compactSession.history)).toContain("Compacted summary.");
+
+    bodies.length = 0;
+    tokenCalls = 0;
+    const turnKernel = createTestKernel({
+      agent: { model: { id: "openai/gpt-5" }, thresholdPercent: 0.5 },
+      handleEvent: foldingHandler(),
+      harness,
+      hostPorts,
+      resolveModel: async () => {
+        throw new Error("Should not fall back to resolveModel for defineModel.");
+      },
+      tools,
+    });
+
+    const turnSession = await runInContext(
+      async () => await turn(turnKernel, largeSession(), "Continue with dynamic defineModel."),
+      "dyn-define-model-turn",
+    );
+    expect(tokenCalls).toBe(1);
+    expect(bodies.length).toBeGreaterThanOrEqual(2);
+    for (const body of bodies) expect(body).toMatchObject({ user: "dyn-defined-user" });
+    expect(JSON.stringify(turnSession.history)).toContain("Compacted summary.");
+  });
+
+  it("propagates dynamicModelSlotLayer providerOptions and merges compaction model middleware providerOptions in session.compact()", async () => {
+    const { dynamicModelSlotLayer } = await import("#compiler/stack/compiled-stack.js");
+    const { defaultCompactionHarness } = await import("#execution/core/compaction-harness.js");
+
+    const bodies: ResponsesBody[] = [];
+    const liveModel = openaiWithFetch(bodies, () => textReply("Merged compaction summary."));
+
+    const dynamicLayer = dynamicModelSlotLayer(
+      { id: "model:agent", label: "agent.ts#model" },
+      async () => ({
+        model: liveModel,
+        modelContextWindowTokens: 50_000,
+        modelOptions: {
+          providerOptions: {
+            gateway: { tags: ["turn-tag"] },
+            openai: { user: "turn-user" },
+          },
+        },
+      }),
+      async () => {
+        const choice = {
+          model: liveModel,
+          reference: {
+            contextWindowTokens: 50_000,
+            id: "openai/gpt-5",
+            providerOptions: {
+              gateway: { tags: ["turn-tag"] },
+              openai: { user: "turn-user" },
+            },
+          },
+        };
+        return { choice, live: choice };
+      },
+    );
+
+    const compactionMiddleware = defineHarness({
+      model: async (ctx, below) => {
+        const base = await below();
+        if (ctx.purpose === "compaction" && base !== undefined) {
+          return {
+            model: (typeof base === "object" && "model" in base ? base.model : base) as never,
+            modelOptions: {
+              providerOptions: {
+                openai: { store: false },
+              },
+            },
+          };
+        }
+        return base;
+      },
+      use: [defaultCompactionHarness],
+    });
+
+    const { harness: baseHarness, tools } = createCoreAgent({
+      compaction: { threshold: 0.5 },
+      defaultTools: false,
+      harness: compactionMiddleware,
+      instructions: "You help Alice.",
+      model: "openai/gpt-5",
+    });
+    const harness = {
+      ...baseHarness,
+      layers: [...baseHarness.layers.filter((l) => l.id !== "core.model"), dynamicLayer],
+    };
+
+    const compactKernel = createTestKernel({
+      agent: { model: { id: "openai/gpt-5" }, thresholdPercent: 0.5 },
+      compactOnly: true,
+      handleEvent: foldingHandler(),
+      harness,
+      resolveModel: async () => {
+        throw new Error("Should reuse live dynamic model without calling resolveModel.");
+      },
+      tools,
+    });
+
+    const longSession = {
+      ...fresh(),
+      history: Array.from({ length: 14 }, (_, i) =>
+        i % 2 === 0
+          ? {
+              content: `User turn ${i}: ${"detail ".repeat(1_200)}`,
+              kind: "user" as const,
+              role: "user" as const,
+            }
+          : {
+              content: [{ text: `Reply ${i}: ${"note ".repeat(1_200)}`, type: "text" as const }],
+              role: "assistant" as const,
+            },
+      ),
+    };
+
+    const compacted = await runInContext(
+      async () => (await compactKernel(longSession, {})).session,
+      "dyn-slot-compact-merge",
+    );
+    expect(bodies.length).toBeGreaterThanOrEqual(1);
+    for (const body of bodies) expect(body).toMatchObject({ store: false, user: "turn-user" });
+    expect(JSON.stringify(compacted.history)).toContain("Merged compaction summary.");
+  });
 });

@@ -352,4 +352,42 @@ describe("compactionContext", () => {
     const fallbackResult = await compactLayer(fallbackCtx, async () => undefined);
     expect(fallbackResult?.[0]).toEqual({ content: "native-record", role: "assistant" });
   });
+
+  it("exposes threshold and tuning on HarnessCompactContext so defaultCompactionHarness works on cloned contexts without INTERNALS WeakMap", async () => {
+    const longHistory = Array.from({ length: 14 }, (_, i) =>
+      i % 2 === 0
+        ? ({ content: `User message ${i} ${"x".repeat(400)}`, kind: "user", role: "user" } as const)
+        : ({ content: `Assistant reply ${i} ${"y".repeat(400)}`, role: "assistant" } as const),
+    );
+    const baseCtx = await compactionContext(
+      run({
+        call: async () => ({
+          finishReason: "stop",
+          messages: [{ content: "cloned summary", role: "assistant" }],
+          text: "cloned summary",
+        }),
+        defaultThreshold: 0.5,
+        estimateRatio: 1.25,
+        recompacting: true,
+        requested: false,
+        summaryRatio: 1.1,
+      }),
+      {
+        history: longHistory,
+        tokens: 110_000,
+      },
+    );
+    expect(baseCtx.threshold).toBe(0.5);
+    expect(baseCtx.tuning).toEqual({
+      estimateRatio: 1.25,
+      recompacting: true,
+      summaryRatio: 1.1,
+    });
+
+    const clonedCtx = { ...baseCtx, history: [...baseCtx.history] };
+    const compactLayer = defaultCompactionHarness.layers[0]!.compact!;
+    const compacted = await compactLayer(clonedCtx, async () => undefined);
+    expect(compacted).toBeDefined();
+    expect(JSON.stringify(compacted)).toContain("cloned summary");
+  });
 });

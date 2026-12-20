@@ -9,6 +9,7 @@ import {
   copyCompactionInternals,
   DEFAULT_COMPACTION_THRESHOLD,
   getSandboxOf,
+  nativeCompactionOf,
   type CompactionContext,
   type CompactionStrategy,
   withCompactionInternals,
@@ -122,10 +123,15 @@ export async function compactionContext(
       ...(native !== undefined && { native }),
       overflow: run.overflow,
       requested: run.requested,
+      ...(run.defaultThreshold !== undefined && { threshold: run.defaultThreshold }),
       tokens: input.tokens,
+      tuning: {
+        estimateRatio: run.estimateRatio,
+        recompacting: run.recompacting,
+        summaryRatio: run.summaryRatio,
+      },
     },
     definedFields({
-      defaultThreshold: run.defaultThreshold,
       estimateRatio: run.estimateRatio,
       getSandbox: run.getSandbox,
       nativeCompaction,
@@ -174,6 +180,18 @@ export function toCompactionContext(ctx: HarnessCompactContext): CompactionConte
     session: { id: ctx.session.id },
     tokens: ctx.tokens,
   };
+  if (ctx.tuning !== undefined) {
+    return withCompactionInternals(
+      adapted,
+      definedFields({
+        estimateRatio: ctx.tuning.estimateRatio,
+        getSandbox,
+        nativeCompaction: nativeCompactionOf(ctx),
+        recompacting: ctx.tuning.recompacting,
+        summaryRatio: ctx.tuning.summaryRatio,
+      }),
+    );
+  }
   return copyCompactionInternals(ctx, adapted);
 }
 

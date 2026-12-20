@@ -13,7 +13,6 @@ import type {
   TypedToolResult,
 } from "ai";
 
-import { PendingSkillLoadKey } from "#context/keys.js";
 import type { SkillLoadResultPart, StepCatalog } from "#shared/step-catalog.js";
 import { createRuntimeToolResultFromValue } from "#harness/action-result-helpers.js";
 import {
@@ -40,7 +39,13 @@ import type { ToolContinuation } from "#kernel/continuation.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
-import { decideApproval, invokeTool, isRunnableTool, type RunnableTool } from "#harness/tools.js";
+import {
+  attachApprovalToolDirectory,
+  decideApproval,
+  invokeTool,
+  isRunnableTool,
+  type RunnableTool,
+} from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import {
   SessionStreamWriteError,
@@ -242,6 +247,7 @@ export async function executeToolCall(
       callId,
       input: args,
       recheck: approval === "recheck",
+      toolDirectory: input.toolDirectory,
     });
     const approved =
       approval === "recheck" && input.view !== undefined
@@ -450,9 +456,8 @@ export async function runClearedToolCall(
     const modelOutput = failed
       ? { type: "error-text" as const, value: failure }
       : await toolCallModelOutput(input.ctx, definition, output, callId);
-    const pendingSkillLoads = input.ctx.get(PendingSkillLoadKey);
-    const skillLoad = modelOutput.type === "text" ? pendingSkillLoads?.get(callId) : undefined;
-    pendingSkillLoads?.delete(callId);
+    const skillLoad =
+      !failed && modelOutput.type === "text" ? definition.skillLoad?.(args) : undefined;
     completed = {
       part: {
         output: modelOutput,
@@ -821,6 +826,8 @@ export async function executeCalls(
     const eagerEntry = options.mode === "evaluate" ? options.eager?.take(callId) : undefined;
     try {
       let outcome: CallOutcome;
+      const toolDirectory =
+        "directory" in options.tools ? (options.tools as StepCatalog).directory : undefined;
       if (eagerEntry !== undefined && isRunnableTool(definition)) {
         const resolution = await eagerEntry.promise;
         if (resolution.kind === "executed") {
@@ -856,8 +863,7 @@ export async function executeCalls(
               definition,
               responder: call.responder,
               searchable,
-              toolDirectory:
-                "directory" in options.tools ? (options.tools as StepCatalog).directory : undefined,
+              toolDirectory,
               trackExecution,
             }),
           },
@@ -867,7 +873,12 @@ export async function executeCalls(
       return {
         ask:
           outcome.awaitsApproval === true
-            ? approvalAsk({ input, toolCallId: callId, toolName }, definition, outcome)
+            ? approvalAsk(
+                { input, toolCallId: callId, toolName },
+                definition,
+                outcome,
+                toolDirectory,
+              )
             : undefined,
         callId,
         outcome,
@@ -1091,11 +1102,12 @@ export async function publishDenial(
 export function approvalRequest(
   call: Pick<TypedToolCall<ToolSet>, "input" | "toolCallId" | "toolName">,
   definition: HarnessToolDefinition | undefined,
+  toolDirectory?: ToolDirectory,
 ): ApprovalAsk {
   const { toolCallId: callId, toolName } = call;
   const input = resolveToolCallInputObject(call.input, { callId, toolName });
   const label = projectToolLabel(definition, "start", input) ?? displayTitle(toolName);
-  const prompt = authoredApprovalPrompt(call, definition);
+  const prompt = authoredApprovalPrompt(call, definition, toolDirectory);
   return {
     call: {
       callId,
@@ -1121,9 +1133,10 @@ export function approvalAsk(
   call: Pick<TypedToolCall<ToolSet>, "input" | "toolCallId" | "toolName">,
   definition: HarnessToolDefinition | undefined,
   decision: Pick<CallOutcome, "callerOnly" | "remember">,
+  toolDirectory?: ToolDirectory,
 ): ApprovalAsk {
   return {
-    ...approvalRequest(call, definition),
+    ...approvalRequest(call, definition, toolDirectory),
     ...(decision.callerOnly === true && { callerOnly: true as const }),
     remember: decision.remember,
   };
@@ -1132,6 +1145,7 @@ export function approvalAsk(
 function authoredApprovalPrompt(
   call: Pick<TypedToolCall<ToolSet>, "input" | "toolCallId" | "toolName">,
   definition: HarnessToolDefinition | undefined,
+  toolDirectory?: ToolDirectory,
 ): string | undefined {
   const approval = definition?.approval;
   if (approval === undefined || typeof approval === "function") return undefined;
@@ -1139,11 +1153,16 @@ function authoredApprovalPrompt(
     typeof call.input === "object" && call.input !== null && !Array.isArray(call.input)
       ? (call.input as Record<string, unknown>)
       : {};
-  const prompt = approval.prompt?.({
-    callId: call.toolCallId,
-    input: snapshotValue(input),
-    toolName: call.toolName,
-  });
+  const prompt = approval.prompt?.(
+    attachApprovalToolDirectory(
+      {
+        callId: call.toolCallId,
+        input: snapshotValue(input),
+        toolName: call.toolName,
+      },
+      toolDirectory,
+    ),
+  );
   if (prompt !== undefined && typeof prompt !== "string") {
     throw new Error(`Tool "${call.toolName}" approval prompt must return a string.`);
   }

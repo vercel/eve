@@ -1,11 +1,4 @@
-import {
-  activeAlsContext,
-  readActiveContextKey,
-  updateActiveVirtualContext,
-  type AlsContext,
-} from "#context/container.js";
-import { ContextKey } from "#context/key.js";
-import { SandboxKey } from "#context/keys.js";
+import type { AlsContext } from "#context/container.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { InstructionsDefinition } from "#definitions/authoring/instructions.js";
 import {
@@ -32,7 +25,6 @@ import {
   type HarnessLayer,
   type HarnessStack,
 } from "#definitions/harness/stack.js";
-import { owningSandboxProviderOf } from "./skills.js";
 
 export type { StaticInstructionEntry } from "./compose-prompt.js";
 
@@ -51,8 +43,6 @@ const SANDBOX_TOOL_NAMES = new Set([
 ]);
 
 const STATIC_WORKSPACE_ROOT_PROVIDERS = new Set(["default", "docker", "just-bash", "vercel"]);
-const WorkspaceHostCwdKey = new ContextKey<string>("eve.step.workspace.hostCwd");
-const cachedHostCwdBySandbox = new WeakMap<object, string>();
 
 function extractStaticUserInstructions(
   entries: readonly StaticInstructionEntry[] | undefined,
@@ -106,21 +96,30 @@ export function instructionsLayerFor(
 }
 
 export interface WorkspaceHarnessOptions {
+  readonly resolveHostCwd?: () => Promise<string | undefined>;
   readonly sandboxProvider?: string;
   readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
 }
 
 export function createWorkspaceHarness(options?: WorkspaceHarnessOptions): Harness {
+  const workspaceText =
+    options?.workspaceSpec === undefined
+      ? undefined
+      : createWorkspacePromptSection(options.workspaceSpec);
+  const provider = options?.sandboxProvider;
   return defineHarness({
     async instructions(ctx, below) {
       const blocks = await below();
-      const als = activeAlsContext();
-      const spec =
-        options?.workspaceSpec ?? (als && compiledBundleOf(als)?.turnAgent?.workspaceSpec);
-      const workspaceText = spec === undefined ? undefined : createWorkspacePromptSection(spec);
       const hasSandboxTool = Object.keys(ctx.tools).some((name) => SANDBOX_TOOL_NAMES.has(name));
-      const provider = options?.sandboxProvider ?? (als && owningSandboxProviderOf(als));
-      const cwd = hasSandboxTool ? await resolveWorkingDirectory(provider) : undefined;
+      const cwd = hasSandboxTool
+        ? provider === undefined
+          ? undefined
+          : STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)
+            ? WORKSPACE_ROOT
+            : provider === "host"
+              ? await options?.resolveHostCwd?.()
+              : undefined
+        : undefined;
       const parts = [
         ...(cwd === undefined ? [] : [`Current working directory: ${cwd}`]),
         ...(workspaceText === undefined ? [] : [workspaceText]),
@@ -132,30 +131,6 @@ export function createWorkspaceHarness(options?: WorkspaceHarnessOptions): Harne
       return blocks.with(0, { ...first, text: `${first.text}\n\n${addition}` });
     },
   });
-}
-
-export const workspaceHarness: Harness = /*#__PURE__*/ createWorkspaceHarness();
-
-async function resolveWorkingDirectory(provider: string | undefined): Promise<string | undefined> {
-  if (provider === undefined) return undefined;
-  if (STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)) return WORKSPACE_ROOT;
-  if (provider !== "host") return undefined;
-  const fromContext = readActiveContextKey(WorkspaceHostCwdKey);
-  if (fromContext !== undefined) return fromContext;
-  const access = readActiveContextKey(SandboxKey);
-  if (access === undefined) return undefined;
-  const cached = cachedHostCwdBySandbox.get(access);
-  if (cached !== undefined) return cached;
-  try {
-    const sandbox = await access.get();
-    if (sandbox == null) return undefined;
-    const cwd = sandbox.resolvePath(".");
-    cachedHostCwdBySandbox.set(access, cwd);
-    updateActiveVirtualContext(WorkspaceHostCwdKey, () => cwd);
-    return cwd;
-  } catch {
-    return undefined;
-  }
 }
 
 export function dynamicInstructionsLayer(

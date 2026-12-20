@@ -125,7 +125,6 @@ export interface NativeCompaction {
 }
 
 interface CompactionInternals {
-  readonly defaultThreshold?: number;
   readonly estimateRatio: number;
   readonly getSandbox?: CompactionContext["getSandbox"];
   readonly nativeCompaction: NativeCompaction | undefined;
@@ -138,7 +137,6 @@ const INTERNALS = new WeakMap<object, CompactionInternals>();
 export function withCompactionInternals<T extends object>(
   ctx: T,
   internals: {
-    readonly defaultThreshold?: number;
     readonly estimateRatio?: number;
     readonly getSandbox?: CompactionContext["getSandbox"];
     readonly nativeCompaction?: NativeCompaction;
@@ -148,9 +146,6 @@ export function withCompactionInternals<T extends object>(
 ): T {
   const estimateRatio = internals.estimateRatio ?? 1;
   INTERNALS.set(ctx, {
-    ...(internals.defaultThreshold !== undefined && {
-      defaultThreshold: internals.defaultThreshold,
-    }),
     estimateRatio,
     ...(internals.getSandbox !== undefined && { getSandbox: internals.getSandbox }),
     nativeCompaction: internals.nativeCompaction,
@@ -168,10 +163,6 @@ export function deriveCompactionContext(
   const internals = INTERNALS.get(ctx);
   if (internals !== undefined) INTERNALS.set(derived, internals);
   return derived;
-}
-
-export function defaultCompactionThresholdOf(ctx: object): number | undefined {
-  return INTERNALS.get(ctx)?.defaultThreshold;
 }
 
 export function getSandboxOf(ctx: object): CompactionContext["getSandbox"] {

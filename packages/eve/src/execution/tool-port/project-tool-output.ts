@@ -12,7 +12,8 @@ import { startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.j
 import type { HarnessToolLookup } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { estimateBase64ByteLength } from "#shared/bytes.js";
+import { estimateBase64ByteLength, utf8ByteLength } from "#shared/bytes.js";
+import type { HarnessToolOutputOutcome } from "#shared/harness-definition.js";
 import { definedFields } from "#shared/objects.js";
 import type { ToolModelOutput, ToolModelOutputPart } from "#tools/model-output.js";
 
@@ -93,11 +94,53 @@ function toContentView(value: readonly Part[]): ToolModelOutput {
   return parts.length ? { type: "content", value: parts } : { type: "text", value: "" };
 }
 
+const outcomeOf = (output: Out | ToolModelOutput): HarnessToolOutputOutcome =>
+  output.type === "execution-denied" ? "denied" : output.type.startsWith("error-") ? "error" : "ok";
+
+function capOversizedText(value: string, toolName: string): string | undefined {
+  if (value.length * 4 <= MAX_INLINE_HISTORY_RESULT_BYTES) return undefined;
+  const bytes = utf8ByteLength(value);
+  if (bytes <= MAX_INLINE_HISTORY_RESULT_BYTES) return undefined;
+  log.warn("tool error output exceeds inline history limit", { bytes, toolName });
+  const suffix = `\n[truncated: tool error output (${bytes} bytes) exceeded the inline history limit]`;
+  const maxBytes = MAX_INLINE_HISTORY_RESULT_BYTES - utf8ByteLength(suffix);
+  let lo = 0;
+  let hi = Math.min(value.length, Math.max(0, maxBytes));
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (utf8ByteLength(value.slice(0, mid)) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  if (
+    lo > 0 &&
+    lo < value.length &&
+    value.charCodeAt(lo - 1) >= 0xd800 &&
+    value.charCodeAt(lo - 1) <= 0xdbff
+  ) {
+    lo -= 1;
+  }
+  return `${value.slice(0, lo)}${suffix}`;
+}
+
+function capInlineErrorOutput(output: Out, toolName: string): Out {
+  if (output.type === "error-text" || output.type === "error-json") {
+    const text = output.type === "error-text" ? output.value : (JSON.stringify(output.value) ?? "");
+    const capped = capOversizedText(text, toolName);
+    return capped === undefined ? output : { type: "error-text", value: capped };
+  }
+  if (output.type === "execution-denied" && output.reason !== undefined) {
+    const capped = capOversizedText(output.reason, toolName);
+    return capped === undefined ? output : { reason: capped, type: "execution-denied" };
+  }
+  return output;
+}
+
 export const projectModelOutput = (
   scope: Pick<ProjectToolOutputScope, "ctx" | "history" | "stack" | "view">,
   input: {
     readonly authoredProjection: boolean;
     readonly callId: string;
+    readonly outcome?: HarnessToolOutputOutcome;
     readonly output: ToolModelOutput;
     readonly toolName: string;
     readonly withStorage?: boolean;
@@ -113,6 +156,7 @@ export const projectModelOutput = (
         ),
         authoredProjection: input.authoredProjection,
         callId: input.callId,
+        outcome: input.outcome ?? outcomeOf(input.output),
         storage: input.withStorage === false ? undefined : storage,
         toolName: input.toolName,
       }),
@@ -130,41 +174,78 @@ export async function projectAndFinalizeToolOutput(
   },
 ): Promise<Out> {
   const { callId, definition, output, toolName } = input;
+  const outcome = outcomeOf(output);
   let current = output;
   let mode: "sandbox" | "inline" = "inline";
   if (
-    !output.type.startsWith("error-") &&
-    output.type !== "execution-denied" &&
     !skipProjectionOutputs.has(output) &&
     toolName !== REPLY_TOOL_NAME &&
     !definition?.frameworkAction &&
     !startsTasks(definition) &&
+    scope.stack !== undefined &&
     hasStage(scope.stack, "projectToolOutput")
   ) {
     const view: ToolModelOutput =
       output.type === "content"
         ? toContentView(output.value)
-        : output.type === "text" || output.type === "json"
+        : output.type === "text" || output.type === "json" || output.type === "error-text"
           ? output
-          : { type: "text", value: "" };
+          : output.type === "error-json"
+            ? { type: "json", value: output.value }
+            : output.type === "execution-denied"
+              ? { type: "text", value: output.reason ?? "" }
+              : { type: "text", value: "" };
     const projected = await projectModelOutput(scope, {
       authoredProjection:
         input.authoredProjection ??
         (authoredToolOutputs.has(output) || definition?.toModelOutput !== undefined),
       callId,
+      outcome,
       output: view,
       toolName,
     });
     mode = projected.inlineFileStorage;
     if (projected.output !== view) {
-      current = normalizeToolModelOutput({
+      const normalized = normalizeToolModelOutput({
         allowSandboxUrls: true,
         output: projected.output,
         toolCallId: callId,
         toolName,
-      }) as Out;
+      });
+      if (output.type === "execution-denied") {
+        if (normalized.type === "text" || normalized.type === "error-text") {
+          current =
+            normalized.value !== "" || output.reason !== undefined
+              ? { reason: normalized.value, type: "execution-denied" }
+              : { type: "execution-denied" };
+        } else if (normalized.type === "json") {
+          current = { reason: JSON.stringify(normalized.value), type: "execution-denied" };
+        } else {
+          const text = normalized.value
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("\n");
+          current =
+            text !== "" || output.reason !== undefined
+              ? { reason: text, type: "execution-denied" }
+              : { type: "execution-denied" };
+        }
+      } else if (output.type === "error-json" || output.type === "error-text") {
+        if (normalized.type === "text" || normalized.type === "error-text") {
+          current = { type: "error-text", value: normalized.value };
+        } else if (normalized.type === "json") {
+          current = { type: "error-json", value: normalized.value };
+        } else {
+          const text = normalized.value
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("\n");
+          current = { type: "error-text", value: text };
+        }
+      } else {
+        current = normalized as Out;
+      }
     }
   }
+  current = capInlineErrorOutput(current, toolName);
   if (current.type !== "content" || !current.value.some(inlineDataOf)) return current;
   const [stagedMsg] = await scope.attachments.stageToolResultMedia(
     [
