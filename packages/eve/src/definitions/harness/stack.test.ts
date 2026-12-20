@@ -7,7 +7,6 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { defineState } from "#definitions/authoring/state.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -18,7 +17,7 @@ import {
   sectionsOf,
   toPublicTools,
 } from "#definitions/harness/context.js";
-import { withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
 import {
   DefinitionFailedError,
   evaluateStepValues,
@@ -215,13 +214,17 @@ describe("defineHarness and stack composition", () => {
     expect(stack.layers).toHaveLength(3);
 
     const ids = buildAgentStack({
-      connections: [],
-      files: { dynamicSubagents: [], hooks: [], memory: [], scheduleTools: [] },
-      harness: stack,
-      instructions: [],
-      model: [],
-      skills: [],
-      tools: [],
+      connections: { dynamic: [], hasAny: true },
+      harness: validNested,
+      hooks: [],
+      id: "agent.ts",
+      instructions: { dynamic: [], static: [] },
+      memory: [],
+      model: { layers: [] },
+      schedules: [],
+      skills: { dynamic: [] },
+      subagents: [],
+      tools: { dynamic: [], staticLayer: staticToolsLayer },
     }).layers.map((layer) => layer.id);
     expect(ids).toContain("eve.instructions");
     expect(ids).not.toContain("eve.workspace");
@@ -242,25 +245,24 @@ describe("defineHarness and stack composition", () => {
     } as never);
     enterSessionProjection(container, undefined);
     const fullStack = buildAgentStack({
-      connections: [],
-      files: { dynamicSubagents: [], hooks: [], memory: [], scheduleTools: [] },
-      harness: stackOf([
-        {
-          harness: defineHarness({
-            extends: false,
-            tools: async (_ctx, below) => {
-              const lower = await below();
-              seenBelow = Object.keys(lower);
-              return lower;
-            },
-          }),
-          label: "agent.ts",
+      connections: { dynamic: [] },
+      harness: defineHarness({
+        extends: false,
+        tools: async (_ctx, below) => {
+          const lower = await below();
+          seenBelow = Object.keys(lower);
+          return lower;
         },
-      ]),
-      instructions: [],
-      model: [],
-      skills: [],
-      tools: [],
+      }),
+      hooks: [],
+      id: "agent.ts",
+      instructions: { dynamic: [] },
+      memory: [],
+      model: { layers: [] },
+      schedules: [],
+      skills: { dynamic: [] },
+      subagents: [],
+      tools: { dynamic: [], staticLayer: staticToolsLayer },
     });
     const draft = harnessStepDraft(
       withCompiledStaticTools(
@@ -989,10 +991,6 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       const bundle = catalogBundle({
         connections: [linear.definition, github.definition],
       });
-      const customStack = stackOf([
-        { harness, label: "agent.ts" },
-        { harness: defaultEveHarness, label: "eve" },
-      ]);
       ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
       ctx.set(ConnectionRegistryKey, connectionRegistry([linear, github]));
       enterSessionProjection(ctx, undefined);
@@ -1000,7 +998,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
         agentTools: toolMap(inlineTool("read"), inlineTool("deferred_note", { deferred: true })),
         ctx,
         endsTurn: true,
-        harness: buildAgentStack({ ...(await agentContentsOf(bundle)), harness: customStack }),
+        harness: buildAgentStack({ ...(await agentContentsOf(bundle)), harness }),
         session: {},
       });
       return { catalog, run: <T>(fn: () => T) => contextStorage.run(ctx, fn) };

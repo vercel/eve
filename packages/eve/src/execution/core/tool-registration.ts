@@ -1,4 +1,4 @@
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { CoreSubagentDefinition } from "#embed/bare-core-agent.js";
 import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
@@ -61,7 +61,7 @@ export type DurableRegistration = {
 export interface DelegateRegistration {
   readonly build?: StackContinuationBuilder;
   readonly delegation: {
-    readonly parentApproval?: ApprovalPolicy;
+    readonly parentApproval?: Approval;
     readonly targets: Readonly<Record<string, CoreSubagentDefinition>>;
   };
   readonly kind: "delegate";
@@ -84,6 +84,7 @@ export interface RegisteredToolEntry {
 export const TOOL_REGISTRATION: unique symbol = /*#__PURE__*/ Symbol.for("eve:tool-registration");
 
 export const registrationOf = (value: object): ToolRegistration | undefined =>
+  (value as { readonly registration?: ToolRegistration }).registration ??
   (value as { readonly [TOOL_REGISTRATION]?: ToolRegistration })[TOOL_REGISTRATION];
 
 export const withRegistration = (
@@ -103,11 +104,12 @@ export const liveRegistrationFields = (
   registration: ToolRegistration | undefined,
 ): {
   readonly [TOOL_REGISTRATION]?: ToolRegistration;
+  readonly registration?: ToolRegistration;
   readonly workflowProgram?: WorkflowProgramOptions;
 } => {
   const workflowProgram = programOf(registration);
   return {
-    ...(registration !== undefined && { [TOOL_REGISTRATION]: registration }),
+    ...(registration !== undefined && { [TOOL_REGISTRATION]: registration, registration }),
     ...(workflowProgram !== undefined && { workflowProgram }),
   };
 };

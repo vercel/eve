@@ -5,6 +5,7 @@ import { createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
   CORE_SUBAGENT_CONTINUATION_KIND,
+  createCoreActorRuntime,
   createCoreSubagentDriver,
   subagentsHarness,
 } from "#embed/core-subagents.js";
@@ -2304,5 +2305,41 @@ describe("durable core subagents", () => {
       settledCalls.some((e) => e.data.callId === "sub-coll-1" && e.data.outcome === "completed"),
     ).toBe(true);
     expect(settledCalls.filter((e) => e.data.outcome === "failed")).toEqual([]);
+  });
+
+  it("joins read-time call metadata onto CorePendingRequest from view.calls without duplicating persisted bytes", async () => {
+    const store = memory();
+    const runtime = createCoreActorRuntime(
+      {
+        defaultTools: false,
+        model: createScriptedModel([
+          { toolCall: { id: "call-approve-1", input: { env: "prod" }, name: "ship" } },
+          "Shipped.",
+        ]).model,
+        name: "pending-call-join",
+        tools: {
+          ship: defineTool({
+            approval: always(),
+            description: "Ship release.",
+            execute: () => ({ shipped: true }),
+            inputSchema: z.object({ env: z.string() }),
+          }),
+        },
+      },
+      { storage: store },
+    );
+
+    const delivered = await runtime.deliver("pending-call-s1", {
+      message: "Ship to prod",
+    });
+    expect(delivered.exit?.kind).toBe("waiting");
+
+    const pending = await runtime.pending("pending-call-s1");
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.call).toMatchObject({
+      callId: "call-approve-1",
+      capability: { name: "ship" },
+      input: { env: "prod" },
+    });
   });
 });

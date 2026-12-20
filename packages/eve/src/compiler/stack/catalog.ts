@@ -1,4 +1,4 @@
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { Approval } from "#approval/definition.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import {
   buildDirectoryHarness,
@@ -25,9 +25,12 @@ import {
 } from "#execution/subscriptions/harness.js";
 import { writeSubscriptionAccess } from "#execution/subscriptions/runtime-access.js";
 import { stackOf, type HarnessLayer, type ToolTable } from "#definitions/harness/stack.js";
+import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
 import type { ResolvedChannelDefinition } from "#runtime/types.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { CatalogChannel } from "#shared/step-catalog.js";
+import { writeWorkspaceRuntime } from "./instructions.js";
+import { owningSandboxProviderOf } from "./skills.js";
 
 export {
   buildDirectoryHarness,
@@ -49,9 +52,11 @@ export {
 };
 
 export interface CatalogFloorOptions {
-  readonly agentApproval?: ApprovalPolicy;
+  readonly agentApproval?: Approval;
   readonly channels?: readonly CatalogChannel[];
   readonly defer?: boolean;
+  readonly sandboxProvider?: string;
+  readonly workspaceSpec?: CompiledBundle["turnAgent"]["workspaceSpec"];
 }
 
 function withCatalogMeta(
@@ -74,6 +79,15 @@ export function catalogFloorLayerFor(options?: CatalogFloorOptions): HarnessLaye
     label: "eve's tool runtime",
     resolveTools: async (run, below) => {
       const table = withCatalogMeta(await below(), options);
+      const sandboxProvider = options?.sandboxProvider ?? owningSandboxProviderOf(run.container);
+      const workspaceSpec =
+        options?.workspaceSpec ?? compiledBundleOf(run.container)?.turnAgent?.workspaceSpec;
+      if (sandboxProvider !== undefined || workspaceSpec !== undefined) {
+        writeWorkspaceRuntime(run.container, {
+          ...(sandboxProvider !== undefined && { sandboxProvider }),
+          ...(workspaceSpec !== undefined && { workspaceSpec }),
+        });
+      }
       const step = run.where.step;
       if (step === undefined) return table;
       const registry = run.container.get(ConnectionRegistryKey);

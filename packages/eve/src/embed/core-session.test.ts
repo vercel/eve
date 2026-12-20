@@ -329,7 +329,9 @@ describe("createCoreSession coherence", () => {
           next(ctx) {
             reasons.push(ctx.reason);
             if (ctx.reason === "input") return { call: [{ tool: "lookup" }] };
-            if (ctx.reason === "call" && ctx.workingTasks.length > 0) return { wait: "tasks" };
+            if (ctx.reason === "call" && (ctx.tasks?.working.length ?? 0) > 0) {
+              return { wait: "tasks" };
+            }
             return { settle: "Review complete." };
           },
         }),
