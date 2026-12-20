@@ -190,8 +190,7 @@ export function assembleCoreAgent(
   if (defaults?.applyDefaults !== undefined) {
     const harnessProvidedToolNames = new Set<string>();
     for (const layer of [...userHarness.layers, ...preLayers, ...postLayers]) {
-      if (layer.staticTools === undefined) continue;
-      for (const name of layer.staticTools.keys()) harnessProvidedToolNames.add(name);
+      for (const name of layer.staticTools?.keys() ?? []) harnessProvidedToolNames.add(name);
     }
     defaults.applyDefaults({ harnessProvidedToolNames, id, toolMap });
   }
@@ -204,7 +203,7 @@ export function assembleCoreAgent(
         : [...instructions];
 
   const staticEntries = new Map<string, ToolEntry>(
-    [...toolMap.entries()].map(([name, definition]) => [name, { definition, source: "eve.tools" }]),
+    [...toolMap].map(([name, definition]) => [name, { definition, source: "eve.tools" }]),
   );
 
   const baseLayers: HarnessLayer[] = [
@@ -215,7 +214,7 @@ export function assembleCoreAgent(
       resolveTools: async (_run, below) => {
         const lower = await below();
         const entries = new Map(lower.entries);
-        for (const [name, entry] of staticEntries.entries()) {
+        for (const [name, entry] of staticEntries) {
           if (!entries.has(name)) entries.set(name, entry);
         }
         return { ...lower, entries };
@@ -243,7 +242,9 @@ export function assembleCoreAgent(
       label: "core#model",
       resolveModel: (run, below) => {
         if (run.where.model?.purpose === "compaction") {
-          const reference = run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model;
+          const reference =
+            run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model ??
+            compaction?.model;
           return reference !== undefined ? { reference } : below();
         }
         if (model === undefined) return below();
@@ -280,9 +281,7 @@ export function assembleCoreAgent(
       ? {
           ...(compaction?.model !== undefined && { compactionModel: compaction.model }),
           ...(reasoning !== undefined && { reasoning }),
-          ...(compaction?.threshold !== undefined && {
-            thresholdPercent: compaction.threshold,
-          }),
+          ...(compaction?.threshold !== undefined && { thresholdPercent: compaction.threshold }),
         }
       : undefined;
   return {
