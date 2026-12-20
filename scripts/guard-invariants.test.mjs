@@ -34,8 +34,10 @@ import {
   checkRule90,
   checkRule94,
   checkRule95,
+  checkRule96WorkflowQuarantine,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
+  WORKFLOW_QUARANTINE_FILES,
 } from "./guard-syntax-rules.mjs";
 
 const api = new API();
@@ -498,24 +500,24 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
     ["execution/tool.ts", 'const snippet = `"use step";`;', false],
     ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
     ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
-    ["execution/tasks/session.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
+    ["execution/session/task-steps.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
     [
-      "execution/tasks/session.ts",
+      "execution/session/task-steps.ts",
       'import "#hosts/workflow/tasks/steps.js"; import("../../hosts/workflow/tasks/steps.js");',
       true,
     ],
-    ["execution/tasks/session.ts", "export {};", true],
+    ["execution/session/task-steps.ts", "export {};", true],
     ["backcompat/v26/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
     ["testing/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
     ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
     [
-      "framework/host-inventory.ts",
-      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/flow-route.js");',
+      "hosts/runtime/workflow-tool-stubs.ts",
+      'import("#hosts/workflow/tool-stub-submission.js"); import("#hosts/workflow/world.js");',
       false,
     ],
     [
-      "framework/host-inventory.ts",
-      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/runtime/workflow-runtime.js");',
+      "hosts/runtime/workflow-tool-stubs.ts",
+      'import("#hosts/workflow/tool-stub-submission.js"); import("#hosts/workflow/world.js"); import("#hosts/workflow/runtime/workflow-runtime.js");',
       true,
     ],
     ["internal/nitro/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
@@ -1008,6 +1010,74 @@ test("rule 95 never reads fixture strings, source files, or non-test scaffolding
       "packages/eve/src/tools/signature.ts",
       `const started = performance.now();
        if (performance.now() - started > 1_000) throw new Error("too slow");`,
+    ),
+    violations,
+  );
+  assert.deepEqual(violations, []);
+});
+
+test("rule 96 blocks #hosts/workflow/* and #hosts/world/* outside the quarantine allowlist", () => {
+  const violations = [];
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/channels/mcp/index.ts",
+      `import { getWorld } from "#hosts/workflow/world.js";
+       const world = await import("#hosts/world/world-port.js");`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/tools/provided/sleep.ts",
+      `import { executeSleepTool } from "#hosts/workflow/tools/provided/sleep-workflow.js";`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/hosts/runtime/workflow-host.ts",
+      `import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+       import("#hosts/world/world-runtime.js");`,
+    ),
+    violations,
+  );
+  assert.deepEqual(
+    violations.map((violation) => [violation.rule, violation.file]),
+    [
+      [96, "packages/eve/src/channels/mcp/index.ts"],
+      [96, "packages/eve/src/channels/mcp/index.ts"],
+      [96, "packages/eve/src/tools/provided/sleep.ts"],
+      [96, "packages/eve/src/hosts/runtime/workflow-host.ts"],
+      [96, "packages/eve/src/hosts/runtime/workflow-host.ts"],
+    ],
+  );
+});
+
+test("rule 96 permits allowlisted quarantine files and dynamic-only imports in the workflow-host bridge", () => {
+  const violations = [];
+  const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");
+  const eveSrc = join(repoRoot, "packages/eve/src");
+  for (const file of WORKFLOW_QUARANTINE_FILES) {
+    assert.ok(existsSync(join(eveSrc, file)), `missing WORKFLOW_QUARANTINE_FILES entry: ${file}`);
+  }
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/hosts/runtime/workflow-host.ts",
+      `export const load = () => import("#hosts/workflow/runtime.js");`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/internal/nitro/routes/runtime-stack.ts",
+      `import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/channels/mcp/mcp.test.ts",
+      `import { getWorld } from "#hosts/workflow/world.js";`,
     ),
     violations,
   );
