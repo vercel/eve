@@ -51,3 +51,27 @@ export function isRootOnlyTool(
     tool.behavior?.availability.includes("root-session") === true
   );
 }
+
+export function isWorkflowTool(definition: HarnessToolDefinition | undefined): boolean {
+  return (
+    definition?.workflowId !== undefined ||
+    definition?.frameworkAction === "task-wait" ||
+    definition?.frameworkAction === "task-cancel"
+  );
+}
+
+export function isProgramTool(definition: HarnessToolDefinition | undefined): boolean {
+  return definition?.workflowProgram?.tools === true;
+}
+
+export function startsTasks(definition: HarnessToolDefinition | undefined): boolean {
+  const handling = definition?.behavior?.handling;
+  if (handling?.kind !== "dispatch") return false;
+  return handling.target.kind !== "workflow-tool-call" || handling.target.entryPoint !== "execute";
+}
+
+export async function cancelPromotedTasks(
+  tasks: readonly { readonly onCancel?: () => Promise<void> | void }[],
+): Promise<void> {
+  await Promise.allSettled(tasks.map((task) => task.onCancel?.()));
+}

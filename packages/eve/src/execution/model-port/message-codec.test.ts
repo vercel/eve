@@ -13,9 +13,11 @@ import { isModelCallError } from "#shared/model-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import {
   decodeStoredMessage,
+  isLegacyAiSdkMessage,
+} from "#backcompat/legacy-message-codec/decode-stored-message.js";
+import {
   fromAiSdkMessage,
   fromAiSdkMessages,
-  isLegacyAiSdkMessage,
   toAiSdkMessage,
   toAiSdkMessages,
 } from "./message-codec.js";

@@ -38,30 +38,25 @@ export function promptCacheAnnouncement(
   };
 }
 
-export const cacheAwareWaitsHarness: Harness = /*#__PURE__*/ defineHarness({
-  request: async (ctx, below) => {
-    const req = await below();
-    if (ctx.purpose === "turn") {
-      ctx.announce((request) =>
-        promptCacheAnnouncement(cacheAwareWaitTtl(ctx.model, request.providerOptions)),
-      );
-    }
-    return req;
-  },
-});
+function createCacheAwareWaitsHarness(experimentalOnly: boolean): Harness {
+  return defineHarness({
+    request: async (ctx, below) => {
+      const req = await below();
+      if (ctx.purpose === "turn") {
+        ctx.announce((request) =>
+          promptCacheAnnouncement(
+            !experimentalOnly || ctx.model.promptCache?.experimentalCacheAwareWaits === true
+              ? cacheAwareWaitTtl(ctx.model, request.providerOptions)
+              : undefined,
+          ),
+        );
+      }
+      return req;
+    },
+  });
+}
 
-export const experimentalCacheAwareWaitsHarness: Harness = /*#__PURE__*/ defineHarness({
-  request: async (ctx, below) => {
-    const req = await below();
-    if (ctx.purpose === "turn") {
-      ctx.announce((request) =>
-        promptCacheAnnouncement(
-          ctx.model.promptCache?.experimentalCacheAwareWaits === true
-            ? cacheAwareWaitTtl(ctx.model, request.providerOptions)
-            : undefined,
-        ),
-      );
-    }
-    return req;
-  },
-});
+export const cacheAwareWaitsHarness: Harness = /*#__PURE__*/ createCacheAwareWaitsHarness(false);
+
+export const experimentalCacheAwareWaitsHarness: Harness =
+  /*#__PURE__*/ createCacheAwareWaitsHarness(true);

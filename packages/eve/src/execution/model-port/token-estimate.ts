@@ -1,13 +1,9 @@
 import {
   estimateMediaTokens,
   readImageDimensions,
+  readSandboxRefMeta,
   type MediaMetadata,
 } from "#shared/attachments/media-metadata.js";
-import {
-  decodeSandboxRef,
-  inlinesSandboxRefAsBytes,
-  isSandboxRefUrl,
-} from "#shared/attachments/sandbox-refs.js";
 import { isDeeplyFrozenData } from "#shared/value-delta.js";
 import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
 
@@ -220,29 +216,26 @@ function estimateFilePartTokens(value: unknown): number | undefined {
   return estimateFileDataTokens(part.data, part.mediaType);
 }
 
+const sandboxRefTokens = (value: unknown) => {
+  const ref = readSandboxRefMeta(value);
+  return ref === undefined
+    ? undefined
+    : { tokens: ref.inlinesAsBytes ? estimateMediaTokens(ref) : undefined };
+};
+
 function estimateFileDataTokens(data: unknown, mediaType: string): number | undefined {
-  if (isSandboxRefUrl(data)) return estimateSandboxRefTokens(data);
+  const directRef = sandboxRefTokens(data);
+  if (directRef !== undefined) return directRef.tokens;
   if (data instanceof URL) return estimateRemoteTokens(mediaType);
   if (isTaggedFileData(data)) {
-    switch (data.type) {
-      case "data":
-        return estimateInlineTokens(data.data, mediaType);
-      case "url":
-        return isSandboxRefUrl(data.url)
-          ? estimateSandboxRefTokens(data.url)
-          : estimateRemoteTokens(mediaType);
-      case "reference":
-        return estimateRemoteTokens(mediaType);
-      default:
-        return undefined;
+    if (data.type === "data") return estimateInlineTokens(data.data, mediaType);
+    if (data.type === "url") {
+      const ref = sandboxRefTokens(data.url);
+      return ref !== undefined ? ref.tokens : estimateRemoteTokens(mediaType);
     }
+    return data.type === "reference" ? estimateRemoteTokens(mediaType) : undefined;
   }
   return estimateInlineTokens(data, mediaType);
-}
-
-function estimateSandboxRefTokens(url: URL): number | undefined {
-  const ref = decodeSandboxRef(url);
-  return inlinesSandboxRefAsBytes(ref) ? estimateMediaTokens(ref) : undefined;
 }
 
 function isTaggedFileData(

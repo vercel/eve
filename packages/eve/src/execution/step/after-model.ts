@@ -1,3 +1,4 @@
+import { coreHost } from "#context/core-host.js";
 import { decideAfterModel } from "#kernel/after-model.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
@@ -14,10 +15,6 @@ import {
 import type { ModelResponse } from "#execution/model-port/call/run.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import type { JsonValue } from "#shared/json.js";
-import {
-  renderFinalOutputWhileWorkingError,
-  workingTaskIds,
-} from "#execution/core/background-tasks.js";
 import {
   failTurnForEffect,
   hasQueuedTurnInput,
@@ -38,7 +35,6 @@ import {
   isInvalidToolCall,
 } from "#execution/tool-port/tool-call-input-errors.js";
 import { runNextStage } from "#execution/core/harness-next.js";
-import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import { createLogger } from "#context/logging.js";
 
@@ -90,11 +86,16 @@ export async function handleStepResult(
       providerExecutedOutcomeIds.add(part.toolCallId);
     }
   }
-  const normalizedProviderHistory = normalizeProviderToolHistory({
-    messages: rawResponseMessages,
-    profile: input.profile,
-    providerExecutedOutcomeIds,
-  });
+  const normalizeHistory =
+    providerExecutedOutcomeIds.size > 0 ? coreHost().normalizeProviderToolHistory : undefined;
+  const normalizedProviderHistory =
+    normalizeHistory !== undefined
+      ? normalizeHistory({
+          messages: rawResponseMessages,
+          profile: input.profile,
+          providerExecutedOutcomeIds,
+        })
+      : { messages: rawResponseMessages, outcomeEndsResponse: false };
   const responseMessages = await runtime.hostPorts.attachments.stageToolResultMedia(
     normalizedProviderHistory.messages,
     runtime.ctx,
@@ -155,12 +156,17 @@ export async function handleStepResult(
 
   const finalOutput =
     store.session().outputSchema === undefined ? undefined : extractFinalOutput(result);
-  const workingTasks = workingTaskIds(store.session());
+  const workingTasks = runtime.config.backgroundTasks?.workingTaskIds(store.session()) ?? [];
   const calledFinalOutput = finalOutput !== undefined;
   const endsTurn = await stepEndsTurn(result, responseMessages, input.endsTurnTools);
   const rejectOutput = calledFinalOutput && workingTasks.length > 0;
   const responseTail: readonly ModelMessage[] = rejectOutput
-    ? rejectFinalOutput(responseMessages, result, workingTasks)
+    ? rejectFinalOutput(
+        responseMessages,
+        result,
+        runtime.config.backgroundTasks?.workingError(workingTasks) ??
+          `Cannot give final reply while tasks are still working: ${workingTasks.join(", ")}.`,
+      )
     : responseMessages;
   const hasOutputSchema = store.session().outputSchema !== undefined;
   const decision = decideAfterModel({
@@ -294,14 +300,14 @@ async function callEndsTurn(
 function rejectFinalOutput(
   responseMessages: readonly ModelMessage[],
   result: HarnessStepResult,
-  workingTasks: readonly string[],
+  message: string,
 ): ModelMessage[] {
   const call = (result.toolCalls ?? []).find((toolCall) => toolCall.toolName === REPLY_TOOL_NAME);
   if (call === undefined) return [...responseMessages];
   const rejection: ToolResultPart = {
     output: {
       type: "error-text",
-      value: renderFinalOutputWhileWorkingError(workingTasks),
+      value: message,
     },
     toolCallId: call.toolCallId,
     toolName: REPLY_TOOL_NAME,

@@ -34,7 +34,6 @@ import { announce } from "#definitions/messages.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { compactedTurnInput, historyBeforeCall } from "#execution/compaction/step.js";
-import { workingTaskIds } from "#execution/core/background-tasks.js";
 import type { AttachmentStager, CredentialedModel } from "#context/core-host.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import type { NextStageSnapshot } from "#execution/core/harness-next.js";
@@ -45,16 +44,11 @@ import {
   toAiSdkMessages,
 } from "#execution/model-port/message-codec.js";
 import {
-  modelIdentity,
-  type ModelProfile,
-  prepareNativeCompactionRequest,
-  resolveModelProfile,
-  unreadableCompactionWarning,
-} from "#execution/model-port/model-profile.js";
-
-import {
   applyLastToolCacheBreakpoint,
   effectiveStepProviderOptions,
+  modelIdentity,
+  type ModelProfile,
+  resolveBaseModelProfile,
 } from "#execution/model-port/prompt-cache.js";
 import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
@@ -133,7 +127,7 @@ import type {
 import type { JsonObject } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
 import { toModelSchema } from "#tools/schema.js";
-import { cancelPromotedTasks } from "#tools/task-handoff.js";
+import { cancelPromotedTasks } from "#harness/execute-tool.js";
 import {
   assertUsableResponse,
   createToolPrewarmer,
@@ -283,11 +277,103 @@ export interface AttemptModelTarget {
   readonly scoped?: CredentialedModel["scoped"];
 }
 
+export function resolveAttemptAttribution(
+  active: AttemptModelTarget,
+  base: AttemptModelTarget,
+  baseHeaders: Record<string, string> | undefined,
+  baseTag: string | undefined,
+  runtimeIdentity: StepRuntime["config"]["runtimeIdentity"],
+  fallbackTag: boolean | undefined,
+): { readonly agentTag: string | undefined; readonly headers: Record<string, string> | undefined } {
+  if (active.model === base.model) return { agentTag: baseTag, headers: baseHeaders };
+  const headers = buildGatewayAttributionHeaders(active.profile, runtimeIdentity);
+  return {
+    agentTag: gatewayAgentTag(active.reference.gatewayAgentTag ?? fallbackTag, headers),
+    headers,
+  };
+}
+
+export async function prepareAndMaterializeShapedAttempt(
+  runtime: StepRuntime,
+  active: AttemptModelTarget,
+  input: {
+    readonly instructions: readonly InstructionBlock[];
+    readonly messages: readonly ModelMessage[];
+    readonly providerOptions: Record<string, JsonObject> | undefined;
+  },
+): Promise<{
+  readonly instructions: ReturnType<typeof modelInstructions>;
+  readonly messages: ModelMessage[];
+  readonly providerOptions: Record<string, JsonObject> | undefined;
+}> {
+  const native = prepareNativeRequest(runtime.hostPorts.nativeCompaction, active.profile, {
+    messages: input.messages,
+    providerOptions: input.providerOptions,
+  });
+  return {
+    instructions: modelInstructions({ instructions: input.instructions, profile: active.profile }),
+    messages: await materializeAttempt(
+      native.messages,
+      active.profile,
+      runtime.ctx,
+      runtime.hostPorts.attachments,
+    ),
+    providerOptions: native.providerOptions,
+  };
+}
+
+export function refreshSwitchedRequest(input: {
+  readonly current: HarnessRequest;
+  readonly explicit: ReadonlySet<string>;
+  readonly explicitProviderOptions?: Readonly<Record<string, JsonObject>>;
+  readonly baseProviderOptions?: Readonly<Record<string, JsonObject>>;
+  readonly defaultInstructions?: HarnessRequest["instructions"];
+  readonly defaultMaxOutputTokens?: HarnessRequest["maxOutputTokens"];
+  readonly defaultReasoning?: HarnessRequest["reasoning"];
+  readonly defaultTools?: HarnessRequest["tools"];
+}): HarnessRequest {
+  const { current, explicit } = input;
+  const providerOptions = mergeProviderOptionsShallow(
+    input.baseProviderOptions,
+    input.explicitProviderOptions,
+  );
+  const reasoning = explicit.has("reasoning") ? current.reasoning : input.defaultReasoning;
+  const maxOutputTokens = explicit.has("maxOutputTokens")
+    ? current.maxOutputTokens
+    : input.defaultMaxOutputTokens;
+  return {
+    instructions: explicit.has("instructions")
+      ? current.instructions
+      : (input.defaultInstructions ?? current.instructions),
+    messages: current.messages,
+    tools: explicit.has("tools") ? current.tools : (input.defaultTools ?? current.tools),
+    ...(reasoning !== undefined && { reasoning }),
+    ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+    ...(providerOptions !== undefined && { providerOptions }),
+  };
+}
+
+export function prepareNativeRequest(
+  nativeCompaction: StepRuntime["hostPorts"]["nativeCompaction"],
+  profile: ModelProfile,
+  request: {
+    readonly messages: readonly ModelMessage[];
+    readonly providerOptions: Record<string, JsonObject> | undefined;
+  },
+): {
+  readonly messages: ModelMessage[];
+  readonly providerOptions: Record<string, JsonObject> | undefined;
+} {
+  if (nativeCompaction !== undefined) return nativeCompaction.prepareNative(profile, request);
+  return { messages: [...request.messages], providerOptions: request.providerOptions };
+}
+
 export async function resolveAttemptModel(
   override: CallAttemptRequest["model"],
   base: AttemptModelTarget,
   resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
   modelCredentials: StepRuntime["hostPorts"]["modelCredentials"],
+  nativeCompaction?: StepRuntime["hostPorts"]["nativeCompaction"],
 ): Promise<AttemptModelTarget> {
   if (override === undefined || override === base.reference.id || override === base.model)
     return base;
@@ -297,7 +383,11 @@ export async function resolveAttemptModel(
   );
   return {
     model: loaded.model,
-    profile: resolveModelProfile(loaded.model),
+    profile: resolveBaseModelProfile(
+      loaded.model,
+      undefined,
+      nativeCompaction?.nativeFor(modelIdentity(loaded.model)),
+    ),
     reference: {
       id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
     },
@@ -377,8 +467,17 @@ export async function runModelStep(
   const requested = await requestRun(runtime, store, prompt);
   if (requested !== undefined) return requested;
 
-  const profile = resolveModelProfile(model, reference.promptCache);
-  const unreadable = unreadableCompactionWarning(profile, prompt.messages, modelIdentity(model));
+  const nativeCompaction = runtime.hostPorts.nativeCompaction;
+  const profile = resolveBaseModelProfile(
+    model,
+    reference.promptCache,
+    nativeCompaction?.nativeFor(modelIdentity(model)),
+  );
+  const unreadable = nativeCompaction?.warnUnreadable(
+    profile,
+    prompt.messages,
+    modelIdentity(model),
+  );
   if (unreadable !== undefined) log.warn(unreadable, { sessionId: store.session().sessionId });
   const attributionHeaders = buildGatewayAttributionHeaders(
     profile,
@@ -509,7 +608,7 @@ export async function runModelStep(
       profile: active.profile,
       selectedTools,
     });
-    const native = prepareNativeCompactionRequest(active.profile, {
+    const native = prepareNativeRequest(nativeCompaction, active.profile, {
       messages:
         override.messages === initialMessages
           ? request.nonSystemMessages
@@ -521,7 +620,7 @@ export async function runModelStep(
       profile: active.profile,
     });
     const envelopeTokens = await estimateRequestEnvelope({
-      history: prepareNativeCompactionRequest(active.profile, {
+      history: prepareNativeRequest(nativeCompaction, active.profile, {
         messages: projectedMessages,
         providerOptions: undefined,
       }).messages,
@@ -778,6 +877,7 @@ export async function runModelStep(
             baseTarget,
             runtime.config.resolveModel,
             runtime.hostPorts.modelCredentials,
+            nativeCompaction,
           );
           const activeSnapshot = modelSnapshotOf(
             active.reference,
@@ -802,10 +902,6 @@ export async function runModelStep(
             runtime.ctx.get(AgentSessionRuntimeOverridesKey)?.reasoning ??
             active.reference.reasoning ??
             agentSettings(runtime).reasoning;
-          const destProviderOptions = mergeProviderOptionsShallow(
-            active.reference.providerOptions as Readonly<Record<string, JsonObject>> | undefined,
-            explicitProviderOptions,
-          );
           if (explicit.has("tools")) {
             for (const [name, tool] of Object.entries(current.tools)) {
               if (!Object.hasOwn(activeDraftTools, name) || tool.name !== name) {
@@ -815,21 +911,17 @@ export async function runModelStep(
               }
             }
           }
-          const refreshed: HarnessRequest = {
-            instructions: explicit.has("instructions")
-              ? current.instructions
-              : activeInitialInstructions,
-            messages: current.messages,
-            tools: explicit.has("tools") ? current.tools : activeDraftTools,
-            ...(explicit.has("reasoning")
-              ? current.reasoning !== undefined && { reasoning: current.reasoning }
-              : destReasoning !== undefined && { reasoning: destReasoning }),
-            ...(explicit.has("maxOutputTokens") &&
-              current.maxOutputTokens !== undefined && {
-                maxOutputTokens: current.maxOutputTokens,
-              }),
-            ...(destProviderOptions !== undefined && { providerOptions: destProviderOptions }),
-          };
+          const refreshed = refreshSwitchedRequest({
+            baseProviderOptions: active.reference.providerOptions as
+              | Readonly<Record<string, JsonObject>>
+              | undefined,
+            current,
+            defaultInstructions: activeInitialInstructions,
+            defaultReasoning: destReasoning,
+            defaultTools: activeDraftTools,
+            explicit,
+            explicitProviderOptions,
+          });
           return {
             model: activeSnapshot,
             request: refreshed,
@@ -1057,25 +1149,15 @@ export async function runModelStep(
         );
       } else {
         requestShaped = true;
-        instructions = modelInstructions({
+        const preparedShaped = await prepareAndMaterializeShapedAttempt(runtime, active, {
           instructions: shaped.instructions,
-          profile: active.profile,
-        });
-        const encoded = toAiSdkMessages(shaped.messages);
-        const nativeShaped = prepareNativeCompactionRequest(active.profile, {
-          messages: encoded,
+          messages: toAiSdkMessages(shaped.messages),
           providerOptions: shaped.providerOptions,
         });
-        callMessages = await materializeAttempt(
-          nativeShaped.messages,
-          active.profile,
-          runtime.ctx,
-          runtime.hostPorts.attachments,
-        );
+        instructions = preparedShaped.instructions;
+        callMessages = preparedShaped.messages;
         effectiveTools = narrowRequestTools(preparedTools, shaped.tools);
-        effectiveProviderOptions = nativeShaped.providerOptions as
-          | Record<string, JsonObject>
-          | undefined;
+        effectiveProviderOptions = preparedShaped.providerOptions;
         effectiveReasoning = shaped.reasoning;
         effectiveMaxOutputTokens = shaped.maxOutputTokens;
       }
@@ -1173,7 +1255,10 @@ export async function runModelStep(
       if (requestShaped || pendingRequest !== undefined) {
         requestEnvelopeTokens = envelopeOf(
           await estimateRequestEnvelope({
-            history: projectedMessages,
+            history: prepareNativeRequest(nativeCompaction, active.profile, {
+              messages: projectedMessages,
+              providerOptions: undefined,
+            }).messages,
             instructions,
             messages: callMessages,
             tools: effectiveTools,
@@ -1203,10 +1288,14 @@ export async function runModelStep(
     const maxOutputTokens =
       typeof effectiveMaxOutputTokens === "number" ? effectiveMaxOutputTokens : undefined;
 
-    const activeHeaders =
-      active.profile === profile
-        ? attributionHeaders
-        : buildGatewayAttributionHeaders(active.profile, runtime.config.runtimeIdentity);
+    const { agentTag: activeAgentTag, headers: activeHeaders } = resolveAttemptAttribution(
+      active,
+      baseTarget,
+      attributionHeaders,
+      gatewayAgentTag(reference.gatewayAgentTag, attributionHeaders),
+      runtime.config.runtimeIdentity,
+      undefined,
+    );
     const auth = runtime.ctx.get(AuthKey) ?? null;
     const session = store.session();
     let modelCallId: string | undefined;
@@ -1249,7 +1338,7 @@ export async function runModelStep(
           },
           prepareStep: async ({ messages }) =>
             prepareStepRequest({
-              agentTag: gatewayAgentTag(active.reference.gatewayAgentTag, activeHeaders),
+              agentTag: activeAgentTag,
               auth,
               ctx: runtime.ctx,
               messages,
@@ -1306,7 +1395,9 @@ export async function runModelStep(
           {
             excludedActionToolNames: new Set([REPLY_TOOL_NAME]),
             finalReplyOnly: runtime.finalReplyOnly,
-            held: runtime.finalReplyOnly && workingTaskIds(store.session()).length > 0,
+            held:
+              runtime.finalReplyOnly &&
+              (runtime.config.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) > 0,
             interruptSignal: generation.signal,
             ...(eager !== undefined && {
               onToolCall: (toolCall, streamPublish) => eager.observe(toolCall, streamPublish),
