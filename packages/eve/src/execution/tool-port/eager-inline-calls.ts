@@ -25,11 +25,17 @@ import {
 } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { HandleEventFn, HarnessToolLookup, PromotedTaskCall } from "#harness/types.js";
+import type {
+  ScheduledToolCallInput,
+  ToolCallScheduleDirective,
+} from "#shared/harness-definition.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
+import { createLockQueue } from "./tool-scheduling.js";
 
 export type EagerCallResolution =
   | { readonly kind: "executed"; readonly outcome: CallOutcome }
   | { readonly kind: "decided"; readonly decision: GateDecision }
+  | { readonly kind: "deferred" }
   | { readonly kind: "aborted" }
   | { readonly kind: "error"; readonly error: unknown };
 
@@ -67,9 +73,13 @@ export function settledEagerCallsToInterrupted(
 }
 
 export interface EagerInlineCalls {
+  readonly lockQueue?: ReturnType<typeof createLockQueue>;
+  has(callId: string): boolean;
   observe(toolCall: TypedToolCall<ToolSet>, streamPublish: HandleEventFn): void;
   take(callId: string): EagerInlineCallEntry | undefined;
+  closeGate(): void;
   hasStarted(): boolean;
+  rejectUnadmitted(admittedIds: ReadonlySet<string>): void;
   settleStarted(fallbackPublish: HandleEventFn): Promise<SettledEagerWork>;
   abort(reason: unknown): Promise<SessionStreamWriteError | undefined>;
 }
@@ -107,10 +117,29 @@ export function createEagerInlineCalls(input: {
   readonly ctx: AlsContext;
   readonly messages: readonly ModelMessage[];
   readonly modelCallId: () => string | undefined;
+  readonly scheduleCall?: (
+    calls: readonly ScheduledToolCallInput[],
+  ) =>
+    | ReadonlyMap<string, ToolCallScheduleDirective>
+    | undefined
+    | Promise<ReadonlyMap<string, ToolCallScheduleDirective> | undefined>;
   readonly telemetry?: TelemetryOptions;
   readonly tools: HarnessToolLookup;
 }): EagerInlineCalls {
   const entries = new Map<string, EagerInlineCallEntry>();
+  const runningPromises = new Map<string, Promise<EagerCallResolution>>();
+  const entryAborts = new Map<string, AbortController>();
+  const entryLocks = new Map<string, string>();
+  const observedCalls: ScheduledToolCallInput[] = [];
+  const deferredLocks = new Set<string>();
+  const deferredCallIds = new Set<string>();
+  const markDeferred = (id: string, lock?: string): { readonly kind: "deferred" } => {
+    if (lock) deferredLocks.add(lock);
+    deferredCallIds.add(id);
+    return { kind: "deferred" };
+  };
+  const lockQueue = input.scheduleCall !== undefined ? createLockQueue() : undefined;
+  let scheduleTail: Promise<void> = Promise.resolve();
   const attemptAbort = new AbortController();
   const gateAbort = new AbortController();
   const executionSignal =
@@ -119,11 +148,24 @@ export function createEagerInlineCalls(input: {
       : AbortSignal.any([input.abortSignal, attemptAbort.signal]);
   const gateSignal = AbortSignal.any([executionSignal, gateAbort.signal]);
   let abandoned = false;
+  let admittedSet: ReadonlySet<string> | undefined;
+  let gateHold: PromiseWithResolvers<void> | undefined;
+  const abortGate = (reason?: unknown) => {
+    if (!gateAbort.signal.aborted) gateAbort.abort(reason);
+  };
+  const releaseHold = () => {
+    gateHold?.resolve();
+    gateHold = undefined;
+  };
   let deadStreamError: SessionStreamWriteError | undefined;
 
-  const isGateClosed = () => {
+  const isGateClosed = (toolCallId?: string) => {
     if (deadStreamError !== undefined) throw deadStreamError;
-    return gateSignal.aborted || abandoned;
+    return (
+      gateSignal.aborted ||
+      abandoned ||
+      (admittedSet !== undefined && toolCallId !== undefined && !admittedSet.has(toolCallId))
+    );
   };
 
   const markStreamDead = (error: unknown): void => {
@@ -131,17 +173,57 @@ export function createEagerInlineCalls(input: {
     if (dead === undefined) return;
     deadStreamError ??= dead;
     abandoned = true;
-    if (!gateAbort.signal.aborted) gateAbort.abort(dead);
+    abortGate(dead);
     if (!attemptAbort.signal.aborted) attemptAbort.abort(dead);
   };
 
   return {
+    ...(lockQueue && { lockQueue }),
+    has: (callId) => entries.has(callId),
     observe(toolCall, streamPublish) {
-      if (abandoned || gateSignal.aborted) return;
-      if (toolCall.providerExecuted === true || isInvalidToolCall(toolCall)) return;
-      if (entries.has(toolCall.toolCallId)) return;
+      if (
+        abandoned ||
+        gateSignal.aborted ||
+        toolCall.providerExecuted ||
+        isInvalidToolCall(toolCall)
+      )
+        return;
+      const callId = toolCall.toolCallId;
+      if (entries.has(callId) || deferredCallIds.has(callId)) return;
+      observedCalls.push({
+        input: toolCall.input,
+        toolCallId: callId,
+        toolName: toolCall.toolName,
+      });
       const definition = input.tools.get(toolCall.toolName);
-      if (!isEagerEligible(definition)) return;
+      if (!isEagerEligible(definition)) {
+        deferredCallIds.add(callId);
+        return;
+      }
+      const callsSnapshot = [...observedCalls];
+      let syncDirectives: ReadonlyMap<string, ToolCallScheduleDirective> | undefined;
+      let asyncDirectives:
+        | Promise<ReadonlyMap<string, ToolCallScheduleDirective> | undefined>
+        | undefined;
+      if (input.scheduleCall) {
+        try {
+          const raw = input.scheduleCall(callsSnapshot);
+          if (raw && typeof raw === "object" && "then" in raw && typeof raw.then === "function") {
+            asyncDirectives = raw;
+            raw.catch(() => {});
+          } else {
+            syncDirectives = raw as ReadonlyMap<string, ToolCallScheduleDirective> | undefined;
+            const d = syncDirectives?.get(callId);
+            if (d?.eager === false || (d?.lock && deferredLocks.has(d.lock))) {
+              markDeferred(callId, d.lock);
+              return;
+            }
+          }
+        } catch {
+          markDeferred(callId);
+          return;
+        }
+      }
 
       const guardedPublish: HandleEventFn = async (publication, publishedMessages) => {
         if (deadStreamError !== undefined) throw deadStreamError;
@@ -154,69 +236,123 @@ export function createEagerInlineCalls(input: {
         }
       };
 
+      const entryAbort = new AbortController();
+      entryAborts.set(callId, entryAbort);
+      const entryGateSignal = AbortSignal.any([gateSignal, entryAbort.signal]);
+      const isEntryAborted = () => isGateClosed(callId) || entryGateSignal.aborted;
+      const toolDirectory =
+        "directory" in input.tools ? (input.tools as StepCatalog).directory : undefined;
       const state = { started: false };
-      const promise = (async (): Promise<EagerCallResolution> => {
-        try {
-          if (isGateClosed()) return { kind: "aborted" };
-          const toolDirectory =
-            "directory" in input.tools ? (input.tools as StepCatalog).directory : undefined;
-          const decision = await raceAbort(
-            decideApproval(definition, {
-              abortSignal: gateSignal,
-              approvalMemory: input.approvalMemory,
-              callId: toolCall.toolCallId,
-              input: toolCall.input,
-              toolDirectory,
-            }),
-            gateSignal,
-          );
-          if (isGateClosed()) return { kind: "aborted" };
-          if (decision.awaitsPerson === true || decision.denied) {
-            return { kind: "decided", decision };
-          }
-          if (decision.clearance === undefined) {
-            throw new Error(`Call "${toolCall.toolCallId}" has no clearance to run.`);
-          }
-          const outcome = await runClearedToolCall(
-            { callId: toolCall.toolCallId, input: toolCall.input, toolName: toolCall.toolName },
-            {
-              abortSignal: executionSignal,
-              allowTaskPromotion: true,
-              beforeExecute: input.beforeExecute,
-              beforeToolStart: input.beforeToolStart,
-              ctx: input.ctx,
-              definition,
-              messages: input.messages,
-              modelCallId: input.modelCallId(),
-              onStarted: () => {
-                state.started = true;
-              },
-              publish: guardedPublish,
-              telemetry: input.telemetry,
-              ...("directory" in input.tools && {
-                toolDirectory: (input.tools as StepCatalog).directory,
-              }),
+      const executeObserved = async (): Promise<EagerCallResolution> => {
+        if (gateHold !== undefined) await gateHold.promise;
+        if (isEntryAborted()) return { kind: "aborted" };
+        const decision = await raceAbort(
+          decideApproval(definition, {
+            abortSignal: entryGateSignal,
+            approvalMemory: input.approvalMemory,
+            callId,
+            input: toolCall.input,
+            toolDirectory,
+          }),
+          entryGateSignal,
+        );
+        if (gateHold !== undefined) await gateHold.promise;
+        if (isEntryAborted()) return { kind: "aborted" };
+        if (decision.awaitsPerson === true || decision.denied) {
+          return { kind: "decided", decision };
+        }
+        if (decision.clearance === undefined) {
+          throw new Error(`Call "${callId}" has no clearance.`);
+        }
+        const outcome = await runClearedToolCall(
+          { callId, input: toolCall.input, toolName: toolCall.toolName },
+          {
+            abortSignal: executionSignal,
+            allowTaskPromotion: true,
+            beforeExecute: input.beforeExecute,
+            beforeToolStart: input.beforeToolStart,
+            ctx: input.ctx,
+            definition,
+            messages: input.messages,
+            modelCallId: input.modelCallId(),
+            onStarted: () => {
+              state.started = true;
             },
-            "evaluate",
-            decision.clearance!,
-          );
-          if (deadStreamError !== undefined) throw deadStreamError;
-          if (!state.started && (executionSignal.aborted || abandoned)) {
-            return { kind: "aborted" };
+            publish: guardedPublish,
+            telemetry: input.telemetry,
+            ...(toolDirectory !== undefined && { toolDirectory }),
+          },
+          "evaluate",
+          decision.clearance!,
+        );
+        if (deadStreamError !== undefined) throw deadStreamError;
+        if (!state.started && (executionSignal.aborted || abandoned)) {
+          return { kind: "aborted" };
+        }
+        return { kind: "executed", outcome };
+      };
+      const priorSchedule = scheduleTail;
+      const releaseSchedule = Promise.withResolvers<void>();
+      scheduleTail = releaseSchedule.promise;
+      const promise = (async (): Promise<EagerCallResolution> => {
+        let queued: Promise<EagerCallResolution> | undefined;
+        try {
+          try {
+            await priorSchedule;
+            let directives: ReadonlyMap<string, ToolCallScheduleDirective> | undefined;
+            if (asyncDirectives !== undefined) {
+              try {
+                directives = await raceAbort(asyncDirectives, entryGateSignal);
+              } catch {
+                if (isEntryAborted()) return { kind: "aborted" };
+                return markDeferred(callId);
+              }
+            } else {
+              directives = syncDirectives;
+            }
+            if (isEntryAborted()) return { kind: "aborted" };
+            const directive = directives?.get(callId);
+            const lock = directive?.lock;
+            const defer = directive?.eager === false;
+            if (defer || (lock && deferredLocks.has(lock))) {
+              return markDeferred(callId, lock);
+            }
+            const priorUnlocked: Promise<EagerCallResolution>[] = [];
+            if (lock && directives !== undefined) {
+              for (const [otherId, otherDirective] of directives) {
+                if (otherId === callId || otherDirective.lock !== lock) continue;
+                if (deferredCallIds.has(otherId)) return markDeferred(callId, lock);
+                if (entryLocks.get(otherId) === lock) continue;
+                const otherPromise = runningPromises.get(otherId);
+                if (otherPromise !== undefined) priorUnlocked.push(otherPromise);
+              }
+            }
+            const runWithPrior = async (): Promise<EagerCallResolution> => {
+              if (priorUnlocked.length > 0) await Promise.allSettled(priorUnlocked);
+              return await executeObserved();
+            };
+            if (lock) entryLocks.set(callId, lock);
+            queued = lockQueue && lock ? lockQueue.run(lock, runWithPrior) : runWithPrior();
+          } finally {
+            releaseSchedule.resolve();
           }
-          return { kind: "executed", outcome };
+          return await queued;
         } catch (error) {
           markStreamDead(error);
           throwIfSessionStreamDead(error);
           if (deadStreamError !== undefined) throw deadStreamError;
-          if ((state.started ? executionSignal.aborted : gateSignal.aborted) || abandoned) {
+          if ((state.started ? executionSignal.aborted : entryGateSignal.aborted) || abandoned) {
             return { kind: "aborted" };
           }
           return { kind: "error", error };
         }
       })();
-      promise.catch(() => {});
-      entries.set(toolCall.toolCallId, {
+      runningPromises.set(callId, promise);
+      const cleanupRunning = () => {
+        if (runningPromises.get(callId) === promise) runningPromises.delete(callId);
+      };
+      promise.then(cleanupRunning, cleanupRunning);
+      entries.set(callId, {
         call: toolCall,
         promise,
         get started() {
@@ -231,15 +367,22 @@ export function createEagerInlineCalls(input: {
       return entry;
     },
 
-    hasStarted() {
-      for (const entry of entries.values()) {
-        if (entry.started) return true;
-      }
-      return false;
+    closeGate() {
+      gateHold ??= Promise.withResolvers<void>();
     },
 
+    hasStarted: () => [...entries.values()].some((e) => e.started),
+
+    rejectUnadmitted(admittedIds) {
+      admittedSet = admittedIds;
+      for (const [id, controller] of entryAborts) {
+        if (!admittedIds.has(id) && !controller.signal.aborted) controller.abort();
+      }
+      releaseHold();
+    },
     async settleStarted(fallbackPublish) {
-      if (!gateAbort.signal.aborted) gateAbort.abort(new Error("Model stream stopped."));
+      abortGate();
+      releaseHold();
       const remaining = [...entries.values()];
       entries.clear();
       if (remaining.length === 0) {
@@ -250,6 +393,12 @@ export function createEagerInlineCalls(input: {
       if (promoted.length > 0) await cancelPromotedTasks(promoted);
       const calls: SettledEagerCall[] = [];
       let hasSignIn = false;
+      const fail = (entry: EagerInlineCallEntry, err: unknown) =>
+        settleFailedCall(
+          { callId: entry.call.toolCallId, toolName: entry.call.toolName },
+          err,
+          fallbackPublish,
+        );
       for (let i = 0; i < remaining.length; i++) {
         const entry = remaining[i]!;
         const result = settled[i]!;
@@ -263,14 +412,7 @@ export function createEagerInlineCalls(input: {
           throwIfSessionStreamDead(failure);
           throwIfTurnAborted(input.abortSignal);
           if (!entry.started) continue;
-          calls.push({
-            call: entry.call,
-            outcome: await settleFailedCall(
-              { callId: entry.call.toolCallId, toolName: entry.call.toolName },
-              failure,
-              fallbackPublish,
-            ),
-          });
+          calls.push({ call: entry.call, outcome: await fail(entry, failure) });
           continue;
         }
         const resolution = (result as PromiseFulfilledResult<EagerCallResolution>).value;
@@ -278,10 +420,9 @@ export function createEagerInlineCalls(input: {
           if (resolution.outcome.promoted !== undefined) {
             calls.push({
               call: entry.call,
-              outcome: await settleFailedCall(
-                { callId: entry.call.toolCallId, toolName: entry.call.toolName },
+              outcome: await fail(
+                entry,
                 "The background task was cancelled because the model response ended early.",
-                fallbackPublish,
               ),
             });
             continue;
@@ -295,10 +436,11 @@ export function createEagerInlineCalls(input: {
 
     async abort(reason) {
       abandoned = true;
+      releaseHold();
       const remaining = [...entries.values()];
       entries.clear();
       if (remaining.length === 0) return deadStreamError;
-      if (!gateAbort.signal.aborted) gateAbort.abort(reason);
+      abortGate(reason);
       if (!attemptAbort.signal.aborted) attemptAbort.abort(reason);
       const settled = await Promise.allSettled(remaining.map((entry) => entry.promise));
       const promoted = collectPromoted(settled);

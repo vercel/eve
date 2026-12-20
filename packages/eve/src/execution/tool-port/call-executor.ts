@@ -73,7 +73,8 @@ import { displayTitle } from "#protocol/session-projection/display-name.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
-import type { ToolDirectory } from "#shared/harness-definition.js";
+import type { ToolCallScheduleDirective, ToolDirectory } from "#shared/harness-definition.js";
+import { createLockQueue, type LockQueue } from "./tool-scheduling.js";
 
 export interface CallResult {
   readonly part: SkillLoadResultPart;
@@ -740,7 +741,9 @@ export interface ExecuteCallsOptions {
   readonly maxResultBytes?: number;
   readonly messages: readonly ModelMessage[];
   readonly modelCallId?: string;
+  readonly lockQueue?: LockQueue;
   readonly publish: HandleEventFn;
+  readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly telemetry?: TelemetryOptions;
   readonly tools: HarnessToolLookup;
   readonly view?: () => Pick<SessionView, "projection">;
@@ -820,12 +823,35 @@ export async function executeCalls(
     const remove = () => pendingExecutions.delete(execution);
     void execution.then(remove, remove);
   };
+  let retainedResultBytes = 0;
+  let budgetError: BatchResultBudgetError | undefined;
+  const lockQueue =
+    options.lockQueue ??
+    options.eager?.lockQueue ??
+    (options.schedule !== undefined && options.schedule.size > 0 ? createLockQueue() : undefined);
+  const lockBarriers = new Map<
+    string,
+    { readonly prior: Promise<void>; readonly release: () => void }
+  >();
+  if (lockQueue !== undefined) {
+    const tailByLock = new Map<string, Promise<void>>();
+    for (const call of calls) {
+      const lock = options.schedule?.get(call.callId)?.lock;
+      if (lock === undefined || lock === "") continue;
+      const prior = tailByLock.get(lock) ?? Promise.resolve();
+      const gate = Promise.withResolvers<void>();
+      tailByLock.set(lock, gate.promise);
+      lockBarriers.set(call.callId, { prior, release: () => gate.resolve() });
+    }
+  }
   const runCall = async (call: ExecutableCall) => {
     const { callId, input, toolName } = call;
     const definition = options.tools.get(toolName);
     const eagerEntry = options.mode === "evaluate" ? options.eager?.take(callId) : undefined;
+    const barrier = lockBarriers.get(callId);
+    const releaseBarrier = () => barrier?.release();
     try {
-      let outcome: CallOutcome;
+      let outcome: CallOutcome | undefined;
       const toolDirectory =
         "directory" in options.tools ? (options.tools as StepCatalog).directory : undefined;
       if (eagerEntry !== undefined && isRunnableTool(definition)) {
@@ -844,31 +870,50 @@ export async function executeCalls(
           }
         } else if (resolution.kind === "error") {
           throw resolution.error;
-        } else {
+        } else if (resolution.kind === "aborted") {
           throwIfTurnAborted(effectiveAbortSignal);
           outcome = {
             settled: [interruptedResult(callId, toolName)],
             toolResults: [],
           };
         }
+      }
+      if (outcome === undefined) {
+        const executeFallback = () => {
+          if (budgetError !== undefined) throw budgetError;
+          if (options.shouldStop?.()) {
+            return Promise.resolve({ settled: [], toolResults: [] });
+          }
+          return executeToolCall(
+            call,
+            {
+              ...options,
+              abortSignal: effectiveAbortSignal,
+              ...definedFields({
+                allowTaskPromotion,
+                beforeResult: call.beforeResult,
+                definition,
+                responder: call.responder,
+                searchable,
+                toolDirectory,
+                trackExecution,
+              }),
+            },
+            options.mode,
+          );
+        };
+        const lock = options.schedule?.get(callId)?.lock;
+        if (lockQueue && lock) {
+          await barrier?.prior;
+          const queued = lockQueue.run(lock, executeFallback);
+          releaseBarrier();
+          outcome = await queued;
+        } else {
+          releaseBarrier();
+          outcome = await executeFallback();
+        }
       } else {
-        outcome = await executeToolCall(
-          call,
-          {
-            ...options,
-            abortSignal: effectiveAbortSignal,
-            ...definedFields({
-              allowTaskPromotion,
-              beforeResult: call.beforeResult,
-              definition,
-              responder: call.responder,
-              searchable,
-              toolDirectory,
-              trackExecution,
-            }),
-          },
-          options.mode,
-        );
+        releaseBarrier();
       }
       return {
         ask:
@@ -884,6 +929,7 @@ export async function executeCalls(
         outcome,
       };
     } catch (error) {
+      releaseBarrier();
       throwIfSessionStreamDead(error);
       throwIfTurnAborted(effectiveAbortSignal);
       if (options.mode === "recheck") throw error;
@@ -893,8 +939,6 @@ export async function executeCalls(
       };
     }
   };
-  let retainedResultBytes = 0;
-  let budgetError: BatchResultBudgetError | undefined;
   const checkBudget = (value: Awaited<ReturnType<typeof runCall>>): boolean => {
     if (maxResultBytes === undefined || budgetError !== undefined) return budgetError === undefined;
     retainedResultBytes += measureBatchOutcomeBytes(value.outcome);
@@ -1044,6 +1088,7 @@ export async function executeInlineCalls(input: {
   readonly modelCallId?: string;
   readonly beforeExecute: () => void;
   readonly eager?: EagerInlineCalls;
+  readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
 }): Promise<InlineCallResults> {
   const calls = input.toolCalls
     .filter(
