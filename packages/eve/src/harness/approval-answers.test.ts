@@ -1,4 +1,3 @@
-// @linux-only: approval answer weighing
 import { jsonSchema } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
@@ -8,29 +7,34 @@ import { contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { queuedInput } from "#harness/session-machine/view.js";
+import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { attachClientContext } from "#shared/client-context.js";
-import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
-import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import {
   createApprovalContext,
   textStreamResult,
   toolCallsStreamResult,
 } from "#testing/approval-resume.js";
+import { filterEventsByType } from "#testing/events.js";
+import { createTestKernel, type TestKernelConfig } from "#testing/kernel.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
-import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
 import { eachEvent, parkedSteps } from "#testing/session-machine.js";
-import type { SessionEvent } from "#protocol/session-event.js";
+import { createProjectionRecorder } from "#testing/session-projection-recorder.js";
 
-function gated(name: string, response?: ApprovalResponsePolicy): HarnessToolDefinition {
-  return {
-    approval:
-      response === undefined ? () => "user-approval" : { request: () => "user-approval", response },
-    description: name,
-    execute: vi.fn(async () => `${name} done`),
-    inputSchema: jsonSchema({ type: "object" }),
-    name,
-  };
-}
+const gated = (name: string, response?: ApprovalResponsePolicy): HarnessToolDefinition => ({
+  approval:
+    response === undefined ? () => "user-approval" : { request: () => "user-approval", response },
+  description: name,
+  execute: vi.fn(async () => `${name} done`),
+  inputSchema: jsonSchema({ type: "object" }),
+  name,
+});
+
+const deployWorkflow = (): HarnessToolDefinition => ({
+  ...gated("deploy"),
+  execute: undefined,
+  workflowId: "workflow//./agent/tools/deploy//execute",
+});
 
 function setup(
   tools: readonly HarnessToolDefinition[],
@@ -77,14 +81,16 @@ function setup(
   ctx.set(SandboxKey, sandbox.access);
   const step = (current: HarnessSession, input?: HarnessStepInput) =>
     contextStorage.run(ctx, () => createTestKernel(config)(current, recorder.admit(input)));
+  const drain = async (current: HarnessSession, input?: HarnessStepInput): Promise<StepResult> => {
+    let result = await step(current, input);
+    while (result.outcome.kind === "continue") result = await step(result.session);
+    return result;
+  };
   const approvalOf = (toolName: string): string => {
-    const opened = events.find(
-      (event) =>
-        event.type === "interaction.opened" &&
-        "callId" in event.data.subject &&
-        event.data.subject.callId === `call-${toolName}`,
+    const opened = filterEventsByType(events, "interaction.opened").find(
+      (event) => "callId" in event.data.subject && event.data.subject.callId === `call-${toolName}`,
     );
-    if (opened?.type !== "interaction.opened") throw new Error(`No approval for ${toolName}.`);
+    if (opened === undefined) throw new Error(`No approval for ${toolName}.`);
     return opened.data.interactionId;
   };
   const answer = (
@@ -93,7 +99,9 @@ function setup(
     options: {
       readonly clientContext?: readonly string[];
       readonly id?: string;
-      readonly principalId?: string;
+      readonly message?: HarnessStepInput["message"];
+      readonly principalId?: string | null;
+      readonly text?: string;
       readonly withDelivery?: boolean;
     } = {},
   ): HarnessStepInput => {
@@ -105,16 +113,21 @@ function setup(
           interactionId: approvalOf(toolName),
           optionId,
           ...(options.principalId !== undefined && {
-            responder: {
-              attributes: {},
-              authenticator: "test",
-              principalId: options.principalId,
-              principalType: "user" as const,
-            },
+            responder:
+              options.principalId === null
+                ? null
+                : {
+                    attributes: {},
+                    authenticator: "test",
+                    principalId: options.principalId,
+                    principalType: "user" as const,
+                  },
           }),
           responseId: `r-${id}`,
+          ...(options.text !== undefined && { text: options.text }),
         },
       ],
+      ...(options.message !== undefined && { message: options.message }),
       ...(options.withDelivery === true && {
         deliveries: [{ deliveryId: `d-${id}`, parts: [] }],
       }),
@@ -123,30 +136,21 @@ function setup(
       ? input
       : attachClientContext(input, options.clientContext);
   };
-  return { answer, approvalOf, events, model, sandbox, session, step };
+  return { answer, approvalOf, drain, events, model, sandbox, session, step };
 }
 
 describe("approval answers (real AI SDK)", () => {
   it("preserves a newer message when runtime results release an older queued message", async () => {
-    const deploy = {
-      ...gated("deploy"),
-      execute: undefined,
-      workflowId: "workflow//./agent/tools/deploy//execute",
-    };
-    const fixture = setup([deploy]);
+    const fixture = setup([deployWorkflow()]);
     const parked = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
-    const running = await fixture.step(parked.session, {
-      answers: [
-        {
-          deliveryId: "d-approve",
-          interactionId: fixture.approvalOf("deploy"),
-          optionId: "approve",
-          responseId: "r-approve",
-        },
-      ],
-      message: "First, check the deployment notes.",
-    });
-    let resumed = await fixture.step(running.session, {
+    const running = await fixture.step(
+      parked.session,
+      fixture.answer("deploy", "approve", {
+        id: "approve",
+        message: "First, check the deployment notes.",
+      }),
+    );
+    const resumed = await fixture.drain(running.session, {
       message: [
         { text: "Then, notify Bob.", type: "text" },
         {
@@ -157,15 +161,9 @@ describe("approval answers (real AI SDK)", () => {
         },
       ],
       runtimeActionResults: [
-        {
-          callId: "call-deploy",
-          kind: "tool-result",
-          output: "deployed",
-          toolName: "deploy",
-        },
+        { callId: "call-deploy", kind: "tool-result", output: "deployed", toolName: "deploy" },
       ],
     });
-    while (resumed.outcome.kind === "continue") resumed = await fixture.step(resumed.session);
 
     const prompt = JSON.stringify(fixture.model.doStreamCalls.at(-1)?.prompt);
     const history = JSON.stringify(resumed.session.history);
@@ -188,16 +186,7 @@ describe("approval answers (real AI SDK)", () => {
     const deploy = gated("deploy", response);
     const fixture = setup([deploy]);
     const parked = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
-    const approve = {
-      answers: [
-        {
-          deliveryId: "d-approve",
-          interactionId: fixture.approvalOf("deploy"),
-          optionId: "approve",
-          responseId: "r-approve",
-        },
-      ],
-    };
+    const approve = fixture.answer("deploy", "approve", { id: "approve" });
 
     const first = await fixture.step(parked.session, approve);
     expect(first.outcome.kind).toBe("continue");
@@ -215,27 +204,15 @@ describe("approval answers (real AI SDK)", () => {
     const fixture = setup([deploy, notify]);
     const parked = await fixture.step(fixture.session, { message: "Deploy, then tell the team." });
 
-    const first = await fixture.step(parked.session, {
-      answers: [
-        {
-          deliveryId: "d-deploy",
-          interactionId: fixture.approvalOf("deploy"),
-          optionId: "approve",
-          responseId: "r-deploy",
-        },
-      ],
-    });
+    const first = await fixture.step(
+      parked.session,
+      fixture.answer("deploy", "approve", { id: "deploy" }),
+    );
     expect(first.outcome.kind).toBe("continue");
-    const result = await fixture.step(first.session, {
-      answers: [
-        {
-          deliveryId: "d-notify",
-          interactionId: fixture.approvalOf("notify"),
-          optionId: "approve",
-          responseId: "r-notify",
-        },
-      ],
-    });
+    const result = await fixture.step(
+      first.session,
+      fixture.answer("notify", "approve", { id: "notify" }),
+    );
 
     expect(response).toHaveBeenCalledOnce();
     expect(deploy.execute).toHaveBeenCalledOnce();
@@ -249,7 +226,7 @@ describe("approval answers (real AI SDK)", () => {
     const notify = gated("notify", response);
     const fixture = setup([deploy, notify]);
     const parked = await fixture.step(fixture.session, { message: "Deploy, then tell the team." });
-    const answer = (responseId: string, toolName: string, principalId: string) => ({
+    const ans = (responseId: string, toolName: string, principalId: string) => ({
       deliveryId: `d-${responseId}`,
       interactionId: fixture.approvalOf(toolName),
       optionId: "approve",
@@ -257,33 +234,31 @@ describe("approval answers (real AI SDK)", () => {
       responseId,
     });
 
-    let result = await fixture.step(parked.session, {
+    const result = await fixture.drain(parked.session, {
       answers: [
-        answer("r-bob-1", "deploy", "bob"),
-        answer("r-bob-2", "deploy", "bob"),
-        answer("r-carol", "deploy", "carol"),
-        answer("r-bob-3", "deploy", "bob"),
-        answer("r-bob-notify", "notify", "bob"),
+        ans("r-bob-1", "deploy", "bob"),
+        ans("r-bob-2", "deploy", "bob"),
+        ans("r-carol", "deploy", "carol"),
+        ans("r-bob-3", "deploy", "bob"),
+        ans("r-bob-notify", "notify", "bob"),
       ],
     });
-    while (result.outcome.kind === "continue") result = await fixture.step(result.session);
 
-    const weighed = response.mock.calls.map(([input]) => [
-      input.request.toolName,
-      input.response.principal?.principalId,
-    ]);
-    expect(weighed).toEqual([
+    expect(
+      response.mock.calls.map(([input]) => [
+        input.request.toolName,
+        input.response.principal?.principalId,
+      ]),
+    ).toEqual([
       ["deploy", "carol"],
       ["deploy", "bob"],
       ["notify", "bob"],
     ]);
-    const settled = fixture.events.flatMap((event) =>
-      event.type === "response.settled" &&
-      (event.data.responseId === "r-bob-1" || event.data.responseId === "r-bob-2")
-        ? [event.data]
-        : [],
-    );
-    expect(settled).toEqual([
+    expect(
+      filterEventsByType(fixture.events, "response.settled")
+        .filter((e) => e.data.responseId === "r-bob-1" || e.data.responseId === "r-bob-2")
+        .map((e) => e.data),
+    ).toEqual([
       { outcome: "withdrawn", reason: "revised", responseId: "r-bob-1" },
       { outcome: "withdrawn", reason: "revised", responseId: "r-bob-2" },
     ]);
@@ -294,39 +269,34 @@ describe("approval answers (real AI SDK)", () => {
 
   it.each([
     {
-      answer: { optionId: "bogus" },
+      optionId: "bogus",
+      principalId: undefined,
       feedback: "Respond to this approval with Approve or Cancel.",
       label: "an answer that is neither Approve nor Cancel",
     },
     {
-      answer: { optionId: "approve", responder: null },
+      optionId: "approve",
+      principalId: null,
       feedback: "Authentication is required to respond to this approval.",
       label: "an unauthenticated Approve of the requester's call",
     },
-  ])("refuses $label and keeps the approval open", async ({ answer, feedback }) => {
+  ])("refuses $label and keeps the approval open", async ({ optionId, principalId, feedback }) => {
     const deploy = gated("deploy");
     const fixture = setup([deploy]);
     const parked = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
 
-    const result = await fixture.step(parked.session, {
-      answers: [
-        {
-          deliveryId: "d-answer",
-          interactionId: fixture.approvalOf("deploy"),
-          responseId: "r-answer",
-          ...answer,
-        },
-      ],
-    });
+    const result = await fixture.step(
+      parked.session,
+      fixture.answer("deploy", optionId, { id: "answer", principalId }),
+    );
 
     expect(deploy.execute).not.toHaveBeenCalled();
-    expect(fixture.events).toContainEqual(
+    expect(filterEventsByType(fixture.events, "response.settled")).toContainEqual(
       expect.objectContaining({
         data: { outcome: "refused", reason: feedback, responseId: "r-answer" },
-        type: "response.settled",
       }),
     );
-    expect(fixture.events.filter((event) => event.type === "interaction.settled")).toEqual([]);
+    expect(filterEventsByType(fixture.events, "interaction.settled")).toEqual([]);
     expect(parkedSteps(result.session)).toHaveLength(1);
   });
 
@@ -338,17 +308,10 @@ describe("approval answers (real AI SDK)", () => {
     const fixture = setup([deploy]);
     const parked = await fixture.step(fixture.session, { message: "Deploy Alice's release." });
 
-    let result = await fixture.step(parked.session, {
-      answers: [
-        {
-          deliveryId: "d-deny",
-          interactionId: fixture.approvalOf("deploy"),
-          optionId: "deny",
-          responseId: "r-deny",
-          text: "use 900 instead of 1250",
-        },
-      ],
-    });
+    let result = await fixture.step(
+      parked.session,
+      fixture.answer("deploy", "deny", { id: "deny", text: "use 900 instead of 1250" }),
+    );
     if (responsePolicy) result = await fixture.step(result.session);
 
     expect(deploy.execute).not.toHaveBeenCalled();
@@ -431,6 +394,7 @@ describe("approval answers (real AI SDK)", () => {
     const notify = gated("notify");
     const fixture = setup([deploy, notify]);
     const parked = await fixture.step(fixture.session, { message: "Deploy and notify." });
+    const waiting = { kind: "waiting", hold: { kind: "request" } };
 
     const refusedSync = await fixture.step(
       parked.session,
@@ -440,7 +404,7 @@ describe("approval answers (real AI SDK)", () => {
         withDelivery: true,
       }),
     );
-    expect(refusedSync.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
+    expect(refusedSync.outcome).toEqual(waiting);
     expect(queuedInput(refusedSync.session.state)).toBeUndefined();
 
     const replayedRefused = await fixture.step(
@@ -451,22 +415,22 @@ describe("approval answers (real AI SDK)", () => {
         withDelivery: true,
       }),
     );
-    expect(replayedRefused.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
+    expect(replayedRefused.outcome).toEqual(waiting);
     expect(queuedInput(replayedRefused.session.state)).toBeUndefined();
 
     const partial = await fixture.step(
       replayedRefused.session,
       fixture.answer("notify", "approve", { clientContext: ["Page: /notify"], id: "notify" }),
     );
-    expect(partial.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
+    expect(partial.outcome).toEqual(waiting);
 
     const refusedAfterPartial = await fixture.step(
       partial.session,
       fixture.answer("deploy", "bogus", { clientContext: ["Page: /stale-2"], id: "bogus-2" }),
     );
-    expect(refusedAfterPartial.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
+    expect(refusedAfterPartial.outcome).toEqual(waiting);
 
-    let refusedPolicy = await fixture.step(
+    const refusedPolicy = await fixture.drain(
       refusedAfterPartial.session,
       fixture.answer("deploy", "approve", {
         clientContext: ["Page: /rejected"],
@@ -474,12 +438,9 @@ describe("approval answers (real AI SDK)", () => {
         principalId: "bob",
       }),
     );
-    while (refusedPolicy.outcome.kind === "continue") {
-      refusedPolicy = await fixture.step(refusedPolicy.session);
-    }
-    expect(refusedPolicy.outcome).toEqual({ kind: "waiting", hold: { kind: "request" } });
+    expect(refusedPolicy.outcome).toEqual(waiting);
 
-    let settled = await fixture.step(
+    const settled = await fixture.drain(
       refusedPolicy.session,
       fixture.answer("deploy", "approve", {
         clientContext: ["Page: /deploy"],
@@ -487,7 +448,6 @@ describe("approval answers (real AI SDK)", () => {
         principalId: "alice",
       }),
     );
-    while (settled.outcome.kind === "continue") settled = await fixture.step(settled.session);
     expect(settled.outcome.kind).not.toBe("continue");
     expect(fixture.model.doStreamCalls).toHaveLength(2);
     const resumedPrompt = JSON.stringify(fixture.model.doStreamCalls[1]?.prompt);
@@ -499,12 +459,7 @@ describe("approval answers (real AI SDK)", () => {
   });
 
   it("parks cleanly when approving a workflow tool with clientContext and passes it once results return", async () => {
-    const deploy = {
-      ...gated("deploy"),
-      execute: undefined,
-      workflowId: "workflow//./agent/tools/deploy//execute",
-    };
-    const fixture = setup([deploy]);
+    const fixture = setup([deployWorkflow()]);
     const parked = await fixture.step(fixture.session, { message: "Deploy release." });
 
     const running = await fixture.step(
@@ -515,12 +470,7 @@ describe("approval answers (real AI SDK)", () => {
 
     const settled = await fixture.step(running.session, {
       runtimeActionResults: [
-        {
-          callId: "call-deploy",
-          kind: "tool-result",
-          output: "deployed",
-          toolName: "deploy",
-        },
+        { callId: "call-deploy", kind: "tool-result", output: "deployed", toolName: "deploy" },
       ],
     });
     expect(settled.outcome.kind).not.toBe("continue");

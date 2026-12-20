@@ -1,25 +1,31 @@
-// @linux-only: Anthropic provider tool replay
 import { createAnthropic } from "@ai-sdk/anthropic";
-import { jsonSchema, type LanguageModel } from "ai";
+import { jsonSchema } from "ai";
 import { describe, expect, it } from "vitest";
 
-import { createTestKernel } from "#testing/kernel.js";
 import type { HarnessSession, StepFn, StepResult } from "#harness/types.js";
+import { createTestKernel } from "#testing/kernel.js";
 
-function sseResponse(events: readonly Readonly<Record<string, unknown>>[]): Response {
-  const payload = events
-    .map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
-    .join("");
-  return new Response(
-    new ReadableStream({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(payload));
-        controller.close();
-      },
-    }),
+const sseResponse = (events: readonly Readonly<Record<string, unknown>>[]) =>
+  new Response(
+    events
+      .map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
+      .join(""),
     { status: 200, headers: { "content-type": "text/event-stream" } },
   );
-}
+
+const messageStart = (id: string, input_tokens: number) => ({
+  type: "message_start",
+  message: {
+    id,
+    type: "message",
+    role: "assistant",
+    model: "claude-sonnet-5-5",
+    content: [],
+    stop_reason: null,
+    stop_sequence: null,
+    usage: { input_tokens, output_tokens: 1 },
+  },
+});
 
 async function untilStopped(runStep: StepFn, result: StepResult): Promise<StepResult> {
   for (let steps = 0; result.outcome.kind === "continue" && steps < 5; steps += 1) {
@@ -33,19 +39,7 @@ describe("Anthropic mixed provider and local tool replay", () => {
     const requestBodies: Array<Record<string, unknown>> = [];
     const responses = [
       sseResponse([
-        {
-          type: "message_start",
-          message: {
-            id: "msg_01",
-            type: "message",
-            role: "assistant",
-            model: "claude-sonnet-5-5",
-            content: [],
-            stop_reason: null,
-            stop_sequence: null,
-            usage: { input_tokens: 100, output_tokens: 1 },
-          },
-        },
+        messageStart("msg_01", 100),
         {
           type: "content_block_start",
           index: 0,
@@ -99,12 +93,7 @@ describe("Anthropic mixed provider and local tool replay", () => {
         {
           type: "content_block_start",
           index: 3,
-          content_block: {
-            type: "tool_use",
-            id: "toolu_bash_01",
-            name: "bash",
-            input: {},
-          },
+          content_block: { type: "tool_use", id: "toolu_bash_01", name: "bash", input: {} },
         },
         {
           type: "content_block_delta",
@@ -120,24 +109,8 @@ describe("Anthropic mixed provider and local tool replay", () => {
         { type: "message_stop" },
       ]),
       sseResponse([
-        {
-          type: "message_start",
-          message: {
-            id: "msg_02",
-            type: "message",
-            role: "assistant",
-            model: "claude-sonnet-5-5",
-            content: [],
-            stop_reason: null,
-            stop_sequence: null,
-            usage: { input_tokens: 200, output_tokens: 1 },
-          },
-        },
-        {
-          type: "content_block_start",
-          index: 0,
-          content_block: { type: "text", text: "" },
-        },
+        messageStart("msg_02", 200),
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
         {
           type: "content_block_delta",
           index: 0,
@@ -153,7 +126,7 @@ describe("Anthropic mixed provider and local tool replay", () => {
       ]),
     ];
 
-    const anthropic = createAnthropic({
+    const model = createAnthropic({
       apiKey: "test-key",
       fetch: async (_url, init) => {
         requestBodies.push(JSON.parse(String(init?.body)));
@@ -161,12 +134,11 @@ describe("Anthropic mixed provider and local tool replay", () => {
         if (next === undefined) throw new Error("Unexpected Anthropic request.");
         return next;
       },
-    });
-    const model = anthropic("claude-sonnet-5-5");
+    })("claude-sonnet-5-5");
 
     const runStep = createTestKernel({
       agent: { model: { id: "anthropic/claude-sonnet-5-5" } },
-      resolveModel: async (): Promise<LanguageModel> => model,
+      resolveModel: async () => model,
       tools: new Map([
         [
           "web_search",
@@ -233,11 +205,7 @@ describe("Anthropic mixed provider and local tool replay", () => {
           },
         ],
       },
-      {
-        type: "thinking",
-        thinking: "Count words in python.",
-        signature: "sig_bound_01",
-      },
+      { type: "thinking", thinking: "Count words in python.", signature: "sig_bound_01" },
       expect.objectContaining({
         type: "tool_use",
         id: "toolu_bash_01",
@@ -247,12 +215,7 @@ describe("Anthropic mixed provider and local tool replay", () => {
     ]);
     expect(secondMessages[2]).toEqual({
       role: "user",
-      content: [
-        expect.objectContaining({
-          type: "tool_result",
-          tool_use_id: "toolu_bash_01",
-        }),
-      ],
+      content: [expect.objectContaining({ type: "tool_result", tool_use_id: "toolu_bash_01" })],
     });
   });
 });
