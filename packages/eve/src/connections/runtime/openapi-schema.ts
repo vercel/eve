@@ -78,16 +78,32 @@ export function deref(document: Record<string, unknown>, node: Record<string, un
 
 const SCHEMA_MAP_KEYWORDS = new Set(["properties", "patternProperties", "$defs", "definitions"]);
 const BASE_URI_KEYWORDS = new Set(["$id", "$anchor", "$dynamicAnchor", "$schema"]);
+const DEFAULT_MAX_SCHEMA_DEPTH = 256;
+const DEFAULT_SCHEMA_NODE_BUDGET = 100_000;
+
+export interface SchemaConverterOptions {
+  readonly maxDepth?: number;
+  readonly nodeBudget?: number;
+}
 
 export interface SchemaConverter {
   readonly convert: (schema: unknown) => unknown;
   readonly defs: Readonly<Record<string, unknown>>;
 }
 
-export function createSchemaConverter(document: Record<string, unknown>): SchemaConverter {
+export function createSchemaConverter(
+  document: Record<string, unknown>,
+  options?: SchemaConverterOptions,
+): SchemaConverter {
+  const maxDepth = options?.maxDepth ?? DEFAULT_MAX_SCHEMA_DEPTH;
+  const nodeBudget = options?.nodeBudget ?? DEFAULT_SCHEMA_NODE_BUDGET;
   const defs: Record<string, unknown> = {};
   const keys = new Map<string, string | undefined>();
   const pending: (readonly [key: string, target: unknown])[] = [];
+  const memo = new WeakMap<object, Record<string, unknown>>();
+  const sharedKeys = new WeakMap<object, string>();
+  const seen = new Set<object>();
+  let visited = 0;
 
   const define = (ref: string): string | undefined => {
     if (keys.has(ref)) {
@@ -105,9 +121,24 @@ export function createSchemaConverter(document: Record<string, unknown>): Schema
     return key;
   };
 
-  const walk = (node: unknown): unknown => {
+  const walk = (node: unknown, depth: number): unknown => {
+    if (depth > maxDepth) {
+      throw new Error(`OpenAPI schema exceeds maximum nesting depth of ${maxDepth}.`);
+    }
+    visited += 1;
+    if (visited > nodeBudget) {
+      throw new Error(`OpenAPI schema exceeds maximum node budget of ${nodeBudget}.`);
+    }
     if (isArray(node)) {
-      return node.map(walk);
+      if (seen.has(node)) {
+        throw new Error("OpenAPI schema contains a cyclic reference.");
+      }
+      seen.add(node);
+      try {
+        return node.map((item) => walk(item, depth + 1));
+      } finally {
+        seen.delete(node);
+      }
     }
     if (!isObject(node)) {
       return node;
@@ -116,28 +147,56 @@ export function createSchemaConverter(document: Record<string, unknown>): Schema
       const key = define(node.$ref);
       return key === undefined ? {} : { $ref: `#/$defs/${key}` };
     }
-    const result: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(node)) {
-      if (key === "default" || key === "example") {
-        result[key] = value;
-      } else if (SCHEMA_MAP_KEYWORDS.has(key) && isObject(value)) {
-        result[key] = Object.fromEntries(
-          Object.entries(value).map(([name, schema]) => [name, walk(schema)]),
-        );
-      } else if (!BASE_URI_KEYWORDS.has(key)) {
-        result[key] = walk(value);
-      }
+    if (seen.has(node)) {
+      throw new Error("OpenAPI schema contains a cyclic reference.");
     }
-    normalizeSchemaType(result);
-    normalizeNullable(result);
-    normalizeSchemaAnnotations(result);
-    return result;
+    const existingSharedKey = sharedKeys.get(node);
+    if (existingSharedKey !== undefined) {
+      return { $ref: `#/$defs/${existingSharedKey}` };
+    }
+    const memoized = memo.get(node);
+    if (memoized !== undefined) {
+      const sharedKey = uniqueKey("shared", defs);
+      defs[sharedKey] = memoized;
+      sharedKeys.set(node, sharedKey);
+      return { $ref: `#/$defs/${sharedKey}` };
+    }
+    seen.add(node);
+    try {
+      const result: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(node)) {
+        if (key === "default" || key === "example") {
+          result[key] = value;
+        } else if (SCHEMA_MAP_KEYWORDS.has(key) && isObject(value)) {
+          if (seen.has(value)) {
+            throw new Error("OpenAPI schema contains a cyclic reference.");
+          }
+          seen.add(value);
+          try {
+            result[key] = Object.fromEntries(
+              Object.entries(value).map(([name, schema]) => [name, walk(schema, depth + 1)]),
+            );
+          } finally {
+            seen.delete(value);
+          }
+        } else if (!BASE_URI_KEYWORDS.has(key)) {
+          result[key] = walk(value, depth + 1);
+        }
+      }
+      normalizeSchemaType(result);
+      normalizeNullable(result);
+      normalizeSchemaAnnotations(result);
+      memo.set(node, result);
+      return result;
+    } finally {
+      seen.delete(node);
+    }
   };
 
   const convert = (schema: unknown): unknown => {
-    const result = walk(schema);
+    const result = walk(schema, 0);
     for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
-      defs[entry[0]] = walk(entry[1]);
+      defs[entry[0]] = walk(entry[1], 0);
     }
     return result;
   };

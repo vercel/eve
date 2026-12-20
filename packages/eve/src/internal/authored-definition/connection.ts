@@ -13,6 +13,7 @@ import type {
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { expectObjectRecord, expectOnlyKnownKeys } from "#internal/authored-module.js";
 import { parseJsonValue } from "#shared/json.js";
+import { isLoopbackHostname } from "#shared/network-address.js";
 
 const KNOWN_TOP_LEVEL_KEYS = [
   "approval",
@@ -344,6 +345,11 @@ function validateUrl(record: Record<string, unknown>, message: string): void {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(
       `${message} The "url" field must use the http or https protocol, got "${parsed.protocol}".`,
+    );
+  }
+  if (parsed.protocol === "http:" && !isLoopbackHostname(parsed.hostname)) {
+    throw new Error(
+      `${message} The "url" field must use https for non-loopback hosts, got "${parsed.protocol}//${parsed.host}".`,
     );
   }
 }

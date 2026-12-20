@@ -152,6 +152,15 @@ describe("normalizeMcpClientConnectionDefinition", () => {
       expect(result.url).toBe("http://localhost:3000/mcp");
     });
 
+    it("rejects a non-loopback cleartext http URL", () => {
+      expect(() =>
+        normalizeMcpClientConnectionDefinition(
+          validInput({ url: "http://mcp.example.com/sse" }),
+          MSG,
+        ),
+      ).toThrow(/must use https for non-loopback hosts/);
+    });
+
     it("preserves the optional vercelConnect marker on auth", () => {
       const result = normalizeMcpClientConnectionDefinition(
         validInput({

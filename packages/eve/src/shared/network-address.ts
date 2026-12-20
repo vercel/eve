@@ -45,6 +45,12 @@ function normalizeAddress(host: string): string {
     if (isIP(candidate) === 4) {
       return candidate;
     }
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(candidate);
+    if (hexMatch !== null) {
+      const high = Number.parseInt(hexMatch[1]!, 16);
+      const low = Number.parseInt(hexMatch[2]!, 16);
+      return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
+    }
   }
 
   return withoutZone;

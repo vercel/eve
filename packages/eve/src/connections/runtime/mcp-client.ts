@@ -9,7 +9,11 @@ import {
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import { holdCallerIdentity } from "#connections/runtime/identity-hold.js";
 import type { McpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import { evictScopedToken, resolveScopedToken } from "#connections/runtime/scoped-authorization.js";
+import {
+  evictScopedToken,
+  refetchScopedToken,
+  resolveScopedToken,
+} from "#connections/runtime/scoped-authorization.js";
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
 import {
   buildConnectionCallbackContext,
@@ -74,10 +78,11 @@ async function checkAuthorizationResponse(
 export class McpConnectionClient implements ConnectionClient {
   #clientPromise: Promise<MCPClient> | undefined;
   #client: MCPClient | undefined;
-  #toolsPromise: Promise<McpToolCatalog> | undefined;
+  #toolsPromise:
+    | { readonly invalidated: boolean; readonly promise: Promise<McpToolCatalog> }
+    | undefined;
   #catalog: McpToolCatalog | undefined;
   #catalogEpoch = 0;
-  #connectedAnonymous = false;
   readonly #catalogCache: McpToolCatalogCache | undefined;
   #connection: ResolvedConnectionDefinition;
   #failed = false;
@@ -171,10 +176,9 @@ export class McpConnectionClient implements ConnectionClient {
   }
 
   async #createClient(): Promise<MCPClient> {
-    const { anonymous, headers } = await resolveConnectionHeaders(this.#connection, {
+    const { headers } = await resolveConnectionHeaders(this.#connection, {
       anonymousWhenAuthorizationRequired: true,
     });
-    this.#connectedAnonymous = anonymous;
     const url = this.#connection.url;
     const fetch = createMcpTraceFetch({
       connectionName: this.#connection.connectionName,
@@ -214,10 +218,12 @@ export class McpConnectionClient implements ConnectionClient {
     const fetcher = this.#forwardingFetch() ?? globalThis.fetch;
     const managedHeaderNames = new Set(connectionHeaderNames);
     return async (request, init) => {
-      const resolve = () =>
-        resolveConnectionHeaders(this.#connection, { anonymousWhenAuthorizationRequired: true });
+      const resolve = (rejectedToken?: string) =>
+        resolveConnectionHeaders(this.#connection, {
+          anonymousWhenAuthorizationRequired: true,
+          ...(rejectedToken !== undefined && { rejectedToken }),
+        });
       const send = async (resolved: ResolvedConnectionHeaders) => {
-        this.#connectedAnonymous = resolved.anonymous;
         const headers = new Headers(init?.headers);
         for (const name of managedHeaderNames) headers.delete(name);
         for (const [name, value] of Object.entries(resolved.headers)) {
@@ -234,14 +240,14 @@ export class McpConnectionClient implements ConnectionClient {
       if (
         response.status !== 401 ||
         resolved.anonymous ||
+        resolved.token === undefined ||
         this.#connection.authorization === undefined ||
         init?.signal?.aborted
       ) {
         return await checkAuthorizationResponse(response, resolved.anonymous);
       }
 
-      await this.#evictCachedToken();
-      const refreshed = await resolve();
+      const refreshed = await resolve(resolved.token);
       if (refreshed.anonymous) {
         return await checkAuthorizationResponse(response, true);
       }
@@ -331,15 +337,17 @@ export class McpConnectionClient implements ConnectionClient {
 
   async #getCatalog(): Promise<McpToolCatalog> {
     if (this.#catalog !== undefined) return this.#catalog;
-    if (this.#toolsPromise !== undefined) return await this.#toolsPromise;
+    if (this.#toolsPromise !== undefined) return await this.#toolsPromise.promise;
     const epoch = this.#catalogEpoch;
     const cached = await this.#catalogCache?.read(this.#connection);
-    if (this.#toolsPromise !== undefined) return await this.#toolsPromise;
-    if (cached !== undefined) {
-      const entry: McpToolCatalog = { fromCache: true, metadata: cached };
-      if (this.#catalogEpoch === epoch) return (this.#catalog ??= entry);
-      return this.#catalog ?? entry;
+    const inFlight = this.#toolsPromise as
+      | { readonly invalidated: boolean; readonly promise: Promise<McpToolCatalog> }
+      | undefined;
+    if (inFlight !== undefined) return await inFlight.promise;
+    if (cached !== undefined && this.#catalogEpoch === epoch) {
+      return (this.#catalog ??= { fromCache: true, metadata: cached });
     }
+    if (this.#catalog !== undefined) return this.#catalog;
     return await this.#loadLiveTools();
   }
 
@@ -408,8 +416,8 @@ export class McpConnectionClient implements ConnectionClient {
     if (!invalidate && this.#catalog !== undefined && !this.#catalog.fromCache) {
       return this.#catalog;
     }
-    if (this.#toolsPromise !== undefined) {
-      return await this.#toolsPromise;
+    if (this.#toolsPromise !== undefined && (!invalidate || this.#toolsPromise.invalidated)) {
+      return await this.#toolsPromise.promise;
     }
 
     if (invalidate) {
@@ -417,15 +425,18 @@ export class McpConnectionClient implements ConnectionClient {
       this.#catalog = undefined;
     }
     const epoch = this.#catalogEpoch;
-    const pending = (async () => {
-      if (invalidate) {
-        await this.#catalogCache?.invalidate(this.#connection);
-      }
-      return await this.#fetchTools({ writeCache: true });
-    })();
+    const pending = {
+      invalidated: invalidate,
+      promise: (async () => {
+        if (invalidate) {
+          await this.#catalogCache?.invalidate(this.#connection);
+        }
+        return await this.#fetchTools({ writeCache: true });
+      })(),
+    };
     this.#toolsPromise = pending;
     try {
-      const loaded = await pending;
+      const loaded = await pending.promise;
       if (this.#catalogEpoch === epoch) this.#catalog = loaded;
       return loaded;
     } finally {
@@ -454,10 +465,11 @@ export class McpConnectionClient implements ConnectionClient {
       if (this.#catalogEpoch !== epoch) return;
       this.#catalog = fresh;
       if (
-        !this.#connectedAnonymous &&
-        JSON.stringify(fresh.metadata) !== JSON.stringify(previousMetadata)
+        this.#catalogCache !== undefined &&
+        JSON.stringify(fresh.metadata) !== JSON.stringify(previousMetadata) &&
+        !(await isAnonymousAuthorization(this.#connection))
       ) {
-        await this.#catalogCache?.write(this.#connection, fresh.metadata);
+        await this.#catalogCache.write(this.#connection, fresh.metadata);
       }
     } catch {}
   }
@@ -485,8 +497,13 @@ export class McpConnectionClient implements ConnectionClient {
         }),
     }));
 
-    if (options.writeCache && !this.#connectedAnonymous && !hasConnectionApproval()) {
-      await this.#catalogCache?.write(this.#connection, metadata);
+    if (
+      options.writeCache &&
+      this.#catalogCache !== undefined &&
+      !hasConnectionApproval() &&
+      !(await isAnonymousAuthorization(this.#connection))
+    ) {
+      await this.#catalogCache.write(this.#connection, metadata);
     }
 
     return { client, fromCache: false, metadata, tools };
@@ -530,7 +547,6 @@ export class McpConnectionClient implements ConnectionClient {
     } finally {
       this.#client = undefined;
       this.#clientPromise = undefined;
-      this.#connectedAnonymous = false;
       this.#failed = false;
       this.#sessionExpired = false;
       this.#transportKind = undefined;
@@ -669,19 +685,36 @@ export async function resolveHeaders(
 interface ResolvedConnectionHeaders {
   readonly anonymous: boolean;
   readonly headers: Record<string, string>;
+  readonly token?: string;
 }
 
 async function resolveConnectionHeaders(
   connection: ResolvedConnectionDefinition,
-  options: { readonly anonymousWhenAuthorizationRequired: boolean },
+  options: {
+    readonly anonymousWhenAuthorizationRequired: boolean;
+    readonly rejectedToken?: string;
+  },
 ): Promise<ResolvedConnectionHeaders> {
   const merged: Record<string, string> = {};
   let anonymous = false;
+  let token: string | undefined;
   const authorization = await resolveConnectionAuthorization(connection);
 
   if (authorization !== undefined) {
     try {
-      const result = await resolveToken(connection, authorization);
+      const result =
+        options.rejectedToken !== undefined
+          ? await refetchScopedToken(
+              {
+                authorization,
+                connection: { url: connection.url },
+                instanceId: connection.instanceId,
+                scope: connection.connectionName,
+              },
+              options.rejectedToken,
+            )
+          : await resolveToken(connection, authorization);
+      token = result.token;
       merged.Authorization = `Bearer ${result.token}`;
     } catch (error) {
       if (
@@ -710,7 +743,25 @@ async function resolveConnectionHeaders(
     }
   }
 
-  return { anonymous, headers: merged };
+  return { anonymous, headers: merged, ...(token !== undefined && { token }) };
+}
+
+async function isAnonymousAuthorization(
+  connection: ResolvedConnectionDefinition,
+): Promise<boolean> {
+  const authorization = await resolveConnectionAuthorization(connection);
+  if (authorization === undefined) {
+    return false;
+  }
+  try {
+    await resolveToken(connection, authorization);
+    return false;
+  } catch (error) {
+    if (isConnectionAuthorizationRequiredError(error)) {
+      return true;
+    }
+    throw error;
+  }
 }
 
 async function resolveToken(
