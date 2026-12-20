@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -528,8 +528,38 @@ export async function runPass2VendorBuild({
 }) {
   const { parseAst } = await loadRolldownParseAst();
   const vendorDir = join(distDir, "vendor");
-  await rm(vendorDir, { recursive: true, force: true });
-  await mkdir(vendorDir, { recursive: true });
+  const stagingDir = join(
+    distDir,
+    `.vendor-staging-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+  );
+  await mkdir(stagingDir, { recursive: true });
+  try {
+    return await runStagedVendorBuild({
+      collectedFacades,
+      distDir,
+      packageJson,
+      packageRoot,
+      parseAst,
+      policy,
+      stagingDir,
+      vendorDir,
+    });
+  } finally {
+    await rm(stagingDir, { recursive: true, force: true });
+  }
+}
+
+async function runStagedVendorBuild({
+  collectedFacades,
+  distDir,
+  packageJson,
+  packageRoot,
+  parseAst,
+  policy,
+  stagingDir,
+  vendorDir,
+}) {
+  const outputDir = stagingDir;
 
   const externalPackages = new Set([...(policy.dependencies ?? []), ...(policy.peers ?? [])]);
   const neutralPackages = new Set(policy.neutralEntries ?? []);
@@ -618,7 +648,7 @@ export async function runPass2VendorBuild({
         chunkFileNames: "_chunks/vm-[name]-[hash].js",
         codeSplitting: true,
         comments: { legal: true },
-        dir: vendorDir,
+        dir: outputDir,
         entryFileNames: "[name].js",
         format: "esm",
         minify: true,
@@ -660,7 +690,7 @@ export async function runPass2VendorBuild({
         chunkFileNames: "_chunks/[name]-[hash].js",
         codeSplitting: true,
         comments: { legal: true },
-        dir: vendorDir,
+        dir: outputDir,
         entryFileNames: "[name].js",
         format: "esm",
         minify: true,
@@ -696,13 +726,13 @@ export async function runPass2VendorBuild({
       if (!existsSync(sourcePath)) {
         throw new Error(`Missing declared vendor asset "${sourcePath}".`);
       }
-      const destPath = join(vendorDir, destRel);
+      const destPath = join(outputDir, destRel);
       await mkdir(dirname(destPath), { recursive: true });
       await copyFile(sourcePath, destPath);
       expectedFiles.add(destRel.replaceAll("\\", "/"));
     }
     if (assetSpec.coLocateWith !== undefined) {
-      const entryPath = join(vendorDir, `${assetSpec.coLocateWith}.js`);
+      const entryPath = join(outputDir, `${assetSpec.coLocateWith}.js`);
       if (!existsSync(entryPath)) {
         throw new Error(`Expected co-located entry "${entryPath}" for "${assetSpec.from}".`);
       }
@@ -790,9 +820,9 @@ export async function runPass2VendorBuild({
     );
   }
 
-  await assertSynchronousRequireSafe(vendorDir, policy.worldRequireEntries ?? [], parseAst);
+  await assertSynchronousRequireSafe(outputDir, policy.worldRequireEntries ?? [], parseAst);
 
-  const sbomPath = join(vendorDir, "sbom.cdx.json");
+  const sbomPath = join(outputDir, "sbom.cdx.json");
   await writeFile(
     sbomPath,
     `${JSON.stringify(buildCycloneDxSbom(packageJson, renderedRecords), null, 2)}\n`,
@@ -801,9 +831,9 @@ export async function runPass2VendorBuild({
 
   await writeFile(join(distDir, "THIRD_PARTY_NOTICES.txt"), buildNoticesText(renderedRecords));
 
-  const actualEntries = (await readdir(vendorDir, { recursive: true, withFileTypes: true }))
+  const actualEntries = (await readdir(outputDir, { recursive: true, withFileTypes: true }))
     .filter((entry) => entry.isFile())
-    .map((entry) => relative(vendorDir, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
+    .map((entry) => relative(outputDir, join(entry.parentPath, entry.name)).replaceAll("\\", "/"))
     .sort();
 
   for (const rel of actualEntries) {
@@ -823,6 +853,32 @@ export async function runPass2VendorBuild({
     throw new Error(
       `Expected vendor manifest files missing on disk: ${missingManifestFiles.join(", ")}`,
     );
+  }
+
+  const previousDir = join(
+    distDir,
+    `.vendor-old-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
+  );
+  let movedPrevious = false;
+  if (existsSync(vendorDir)) {
+    try {
+      await rename(vendorDir, previousDir);
+      movedPrevious = true;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  try {
+    await rename(outputDir, vendorDir);
+  } catch (error) {
+    if (movedPrevious && !existsSync(vendorDir)) {
+      await rename(previousDir, vendorDir).catch(() => undefined);
+    }
+    throw error;
+  } finally {
+    if (movedPrevious) {
+      await rm(previousDir, { recursive: true, force: true });
+    }
   }
 
   return {

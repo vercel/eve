@@ -298,7 +298,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("create", callId),
     async (input) => {
-      const parsed = await parseToolInput(createSchema, input);
+      const parsed = await parseToolInput(createFields, input);
       return (await bind(memberOf(parsed))).prepareCreate(withoutScope(parsed));
     },
     (prepared) => prepared.envelope.payload,
@@ -309,7 +309,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("update", callId),
     async (input) => {
-      const parsed = await parseToolInput(updateSchema, input);
+      const parsed = await parseToolInput(updateFields, input);
       const { name, expression, payload } = parsed;
       const bound = await bind(memberOf(parsed));
       return expression === undefined
