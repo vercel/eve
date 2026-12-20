@@ -21,9 +21,19 @@ import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import { activeAlsContext } from "#context/container.js";
+import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
+import { connectionsLayer } from "#compiler/stack/connections.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { subagentLayerFor } from "#execution/subagents/layer.js";
+import {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  readSubscriptionAccessFromContext,
+} from "#execution/subscriptions/harness.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
-import { defineDynamic } from "#dynamic/definition.js";
+import type { Harness } from "#shared/harness-definition.js";
 import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   type ConnectionClient,
@@ -112,31 +122,82 @@ export function catalogAgent(
     readonly channels?: readonly unknown[];
     readonly connections?: readonly ResolvedConnectionDefinition[];
     readonly dynamicSubagents?: readonly string[];
+    readonly harness?: Harness;
     readonly skills?: readonly CatalogSkillSource[];
   } = {},
 ) {
-  const skills = Object.fromEntries(
-    (input.skills ?? []).map((skill) => [
-      skill.name,
-      {
-        ...(skill.deferred !== undefined && { deferred: skill.deferred }),
-        description: skill.description ?? `${skill.name} skill`,
-        content: skill.markdown ?? `# ${skill.name}`,
-        name: skill.name,
-      },
-    ]),
-  );
-  const subagents = Object.fromEntries(
-    (input.dynamicSubagents ?? []).map((name) => [name, defineDynamic(async () => null)]),
-  );
-  return sessionAgentFromConfig({
+  const base = sessionAgentFromConfig({
     ...(input.approval !== undefined && { approval: input.approval }),
+    ...(input.harness !== undefined && { harness: input.harness }),
     id: "test-agent",
     model: "openai/gpt-5.4",
     name: "test-agent",
-    ...(Object.keys(skills).length > 0 && { skills }),
-    ...(Object.keys(subagents).length > 0 && { subagents }),
   });
+  const hasConnections = (input.connections?.length ?? 0) > 0;
+  const hasChannels = (input.channels?.length ?? 0) > 0;
+  const staticSkills = (input.skills ?? []).map((skill) => ({
+    ...(skill.deferred !== undefined && { deferred: skill.deferred }),
+    content: skill.markdown ?? `# ${skill.name}`,
+    description: skill.description ?? `${skill.name} skill`,
+    name: skill.name,
+  }));
+  const dynamicSubagents = (input.dynamicSubagents ?? []).map((name) =>
+    subagentLayerFor({
+      evaluate: async () => null,
+      exportName: "default",
+      kind: "subagent",
+      logicalPath: `subagents/${name}.ts`,
+      name,
+      nodeId: `subagents/${name}`,
+      sourceId: `inline:test-agent:subagent:${name}`,
+      sourceKind: "module",
+    }),
+  );
+  const subscriptionConfig = {
+    ...(input.approval !== undefined && { agentApproval: input.approval }),
+    ...(hasChannels && { channels: input.channels as never }),
+  };
+  const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>
+    readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
+  const { harness, postLayers, preLayers } = assembleAgentPlanLayers({
+    ...(input.approval !== undefined && { agentApproval: input.approval }),
+    capabilityHarnesses: [createSubscriptionsHarness({ access: readSubscriptions })],
+    ...(hasChannels && { channels: input.channels as never }),
+    connections: {
+      dynamic: [],
+      hasAny: hasConnections,
+      ...(hasConnections && { layer: connectionsLayer }),
+    },
+    ...(input.harness !== undefined && { harness: input.harness }),
+    hooks: [],
+    id: "test-agent",
+    instructions: { dynamic: [] },
+    memory: [],
+    model: { layers: [] },
+    nodeId: "__root__",
+    schedules: [],
+    searchSources: [createSubscriptionsSearchSource({ access: readSubscriptions })],
+    skills: {
+      dynamic: [],
+      ...(staticSkills.length > 0 && { static: staticSkills }),
+    },
+    subagents: dynamicSubagents,
+    tools: { dynamic: [] },
+  });
+  return {
+    ...base,
+    ...(hasChannels && { channels: () => input.channels as never }),
+    ...(hasConnections && { connections: () => input.connections }),
+    harness: async () =>
+      createCoreAgent({
+        harness,
+        id: "test-agent",
+        model: "openai/gpt-5.4",
+        name: "test-agent",
+        postLayers,
+        preLayers,
+      }).harness,
+  };
 }
 
 export type ConnectionListing = "listed" | "sign-in" | Error;

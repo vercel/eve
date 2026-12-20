@@ -15,7 +15,7 @@ import {
 } from "#execution/session/runtime-artifacts-source.js";
 import { getActiveRuntimeSession } from "#execution/session/runtime-session.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { flattenAgentConfigExtensions } from "#hosts/runtime/inline-agent-plan.js";
+import { flattenAgentConfigExtensions } from "#hosts/runtime/flatten-extensions.js";
 import { normalizeSkillPackage } from "#sandbox/skill-package.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";

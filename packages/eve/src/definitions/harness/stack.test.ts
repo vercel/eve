@@ -7,7 +7,6 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
-import { sessionAgentFromConfig } from "#hosts/runtime/session-agent-from-config.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
@@ -48,6 +47,7 @@ import {
   connectionRegistry,
   connectionTool,
   fakeConnection,
+  catalogAgent,
   inlineTool,
   nativeCatalog,
   toolMap,
@@ -978,11 +978,9 @@ describe("fromPublicTools and mergeProvidedTools", () => {
         principalType: "user",
       });
       ctx.set(SessionIdKey, "harness-connections-session");
-      const agent = sessionAgentFromConfig({
+      const agent = catalogAgent({
+        connections: [linear.definition, github.definition],
         harness,
-        id: "test-agent",
-        model: "openai/gpt-5.4",
-        name: "test-agent",
       });
       ctx.set(SessionAgentKey, agent);
       ctx.set(ConnectionRegistryKey, connectionRegistry([linear, github]));

@@ -156,7 +156,13 @@ async function resolveParentModelResolver(
           ),
         );
       }
-      const resolve = loadAgentToolModelResolver(closedSource?.tools ?? [], reference);
+      const fallbackTools = (
+        agent as { readonly tools?: readonly ResolvedToolDefinition[] } | undefined
+      )?.tools;
+      const resolve = loadAgentToolModelResolver(
+        closedSource?.tools ?? fallbackTools ?? [],
+        reference,
+      );
       const selection: AgentToolResolvedModelSelection = {
         model: reference.id,
         reasoning: reference.reasoning ?? "provider-default",

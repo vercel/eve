@@ -92,7 +92,7 @@ function session(
 ) {
   const ctx = new ContextContainer();
   ctx.set(SessionIdKey, `session-${Math.random()}`);
-  const hookMap = Object.fromEntries(hooks.map((hook) => [hook.slug, hook.events]));
+  const hookMap = Object.fromEntries(hooks.map((hook) => [hook.slug, { events: hook.events }]));
   const instrMap = Object.fromEntries(
     instructions.map((fn, index) => [`brief-${index}`, defineDynamic(fn as never)]),
   );

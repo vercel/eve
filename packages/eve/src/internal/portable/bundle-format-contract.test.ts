@@ -14,7 +14,6 @@ describe("bundle format contract", () => {
 
   it("pins the exports that a compiled agent entry imports from the programmatic source loader", () => {
     expect(Object.keys(programmaticSourceLoader).sort()).toEqual([
-      "createBundledAgentEntry",
       "interopAuthoredModuleNamespace",
       "loadFrameworkProgrammaticModule",
       "memoizeModuleNamespaceFactories",

@@ -312,7 +312,10 @@ export function sessionAgentFromConfig(
       }
       for (const selection of Object.values(readDynamicSubagentSelections(ctx))) {
         result[selection.prepared.name] = {
-          description: selection.prepared.description ?? "",
+          description:
+            selection.prepared.description ??
+            (selection.kind === "remote" ? selection.remoteAgent.description : undefined) ??
+            "",
         };
       }
       return result;
