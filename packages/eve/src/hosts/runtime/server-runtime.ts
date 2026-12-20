@@ -51,7 +51,7 @@ export function createAgent(
       const resolved = unwrapAgent(agent);
       if (!("model" in resolved)) {
         return toCompiledCoreAgentInput(resolved.graph, lifecycle, {
-          compiledTaskSubagents: true,
+          ...(resolved.compiledTaskSubagents === true && { compiledTaskSubagents: true }),
           resolveModel: resolved.resolveModel,
         });
       }
@@ -63,6 +63,11 @@ export function createAgent(
     ...innerBackend,
     handleAuthorizationCallback: (request, params, ctx) =>
       handleRuntimeOAuthCallback(request, params, innerBackend, ctx),
+    async prewarm(sessionId) {
+      const result = await innerBackend.prewarm(sessionId);
+      await lifecycle.prewarmSession(sessionId);
+      return result;
+    },
     setCallbackBaseUrl: (baseUrl, sessionId) => lifecycle.setCallbackBaseUrl(baseUrl, sessionId),
     setContinuationAliasListener: (listener) => {
       aliasListener = listener;

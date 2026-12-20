@@ -22,26 +22,8 @@ import { startInProcessEntry, type StepFaults } from "#testing/session-host/in-p
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
-const stopStep = vi.hoisted(() => ({ calls: 0, rejects: false }));
-
-vi.mock("#hosts/workflow/session/idle-sandbox-step.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("#hosts/workflow/session/idle-sandbox-step.js")>();
-  return {
-    ...actual,
-    stopIdleSessionSandboxStep: async (
-      input: Parameters<typeof actual.stopIdleSessionSandboxStep>[0],
-    ) => {
-      stopStep.calls += 1;
-      if (stopStep.rejects) throw new Error("The idle stop step failed.");
-      return await actual.stopIdleSessionSandboxStep(input);
-    },
-  };
-});
-
 afterEach(() => {
   vi.useRealTimers();
-  stopStep.rejects = false;
 });
 
 type TestAppDescriptor = NonNullable<Parameters<typeof createTestRuntime>[0]>;
@@ -552,28 +534,34 @@ describe("idle sandbox stop step", () => {
   });
 
   it("keeps the session running when the step rejects, and tries again only after the next turn", async () => {
-    stopStep.calls = 0;
-    stopStep.rejects = true;
+    let idleAttempts = 0;
+    let rejectNext = true;
     await withSession(
       {
         input: { message: "Alice opens the project notes." },
-        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
+        hooks: { sandbox: sandboxOnTurns() },
         name: "idle-stop-rejected",
-        sandboxIdle: { idleTimeoutMs: 0 },
+        sandboxIdle: {
+          idleTimeoutMs: 0,
+          onSessionIdle: async () => {
+            idleAttempts += 1;
+            if (rejectNext) throw new Error("The idle stop step failed.");
+          },
+        },
       },
       async (session) => {
         await session.nextTurn();
-        await vi.waitFor(() => expect(stopStep.calls).toBe(1));
+        await vi.waitFor(() => expect(idleAttempts).toBe(1));
 
         await session.cancel();
         await settle();
-        expect(stopStep.calls).toBe(1);
+        expect(idleAttempts).toBe(1);
 
-        stopStep.rejects = false;
+        rejectNext = false;
         await session.send("Alice asks for a short greeting.");
         await session.nextTurn();
-        await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]));
-        expect(stopStep.calls).toBe(2);
+        await vi.waitFor(() => expect(idleAttempts).toBe(2));
+        expect(session.events()).toEqual(["definition", "start", "idle", "resume", "idle"]);
       },
     );
   });

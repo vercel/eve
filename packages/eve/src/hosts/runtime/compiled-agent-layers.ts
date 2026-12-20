@@ -88,7 +88,10 @@ function compiledSubagentTaskToolsHarness(
 ): Harness {
   const entries = Object.entries(subagents);
   const delegation = { targets: subagents };
-  const tools = Object.fromEntries(
+  const tools: Record<
+    string,
+    ReturnType<typeof defineResumableTool<any, any>>
+  > = Object.fromEntries(
     entries.map(([target, spec]) => [
       target,
       defineResumableTool<
@@ -280,10 +283,58 @@ async function lowerCompiledNode(
 
   const node = bundle.node ?? bundle.graph.root;
   const staticTools = new Map<string, HarnessToolDefinition>();
+  let selfBound: CoreAgentInput | undefined;
+  let hasSelfAgentTool = false;
   for (const [name, def] of createNodeHarnessTools({ node })) {
     if (subagentToolNames.has(name)) continue;
     const h = def.behavior?.handling;
-    if (h?.kind === "dispatch" && h.target.kind === "self-agent-call") continue;
+    if (h?.kind === "dispatch" && h.target.kind === "self-agent-call") {
+      if (options.compiledTaskSubagents === true) {
+        hasSelfAgentTool = true;
+        const selfResumable = defineResumableTool<
+          { readonly message?: string; readonly prompt?: string; readonly taskId?: string },
+          { readonly name: string }
+        >({
+          ...(def.deferred === true && { visibility: "deferred" as const }),
+          description: def.description,
+          inputSchema: compiledSubagentInputSchema,
+          onCancel: async (state, ctx) => {
+            await ctx.sessions?.cancel(state?.name ?? ctx.callId);
+            return {
+              isError: true,
+              output: "The subagent call was cancelled before it finished.",
+            };
+          },
+          onSteer: "cancel",
+          resume: () => ({ done: "" }),
+          start: async ({ message, prompt, taskId }, ctx) => {
+            const text = message ?? prompt;
+            if (typeof text !== "string" || text.length === 0) {
+              throw new Error(`Subagent "${name}" requires a non-empty message.`);
+            }
+            const sessions = ctx.sessions;
+            if (!sessions) throw new Error(`Tool "${name}" requires ctx.sessions.`);
+            const taskName = taskId ?? ctx.callId;
+            await sessions.open(taskName, {
+              agent: bindCoreAgentStepLifecycle(
+                { ...selfBound!, description: def.description },
+                stepLifecycle,
+              ),
+              onSettle: "deliver",
+              relayApprovals: "human",
+            });
+            await sessions.send(taskName, text);
+            return { done: renderTaskReceipt({ id: taskName, resumable: true, tool: name }) };
+          },
+        });
+        const { behavior: _b, workflowId: _w, ...rest } = def;
+        staticTools.set(name, {
+          ...rest,
+          ...liveRegistrationFields(registrationOf(selfResumable)),
+        });
+      }
+      continue;
+    }
     if (def.workflowId !== undefined) {
       const reg = node.toolRegistry.toolsByName.get(name)?.definition;
       const rawDef = reg?.workflowDefinition ?? reg;
@@ -339,7 +390,9 @@ async function lowerCompiledNode(
           : undefined,
       },
     },
-    subagentEntries.length > 0 ? { skipTaskTools: true } : undefined,
+    subagentEntries.length > 0 || (options.compiledTaskSubagents === true && hasSelfAgentTool)
+      ? { skipTaskTools: true }
+      : undefined,
   );
 
   const resolvedNodeId = bundle.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
@@ -385,11 +438,11 @@ async function lowerCompiledNode(
       ? new Set(node.disabledToolNames)
       : undefined;
   const compiledTaskSubagentLayers: readonly HarnessLayer[] =
-    options.compiledTaskSubagents === true && subagentEntries.length > 0
+    options.compiledTaskSubagents === true && (subagentEntries.length > 0 || hasSelfAgentTool)
       ? stackOf([
           {
             harness: compiledSubagentTaskToolsHarness(Object.fromEntries(subagentEntries)),
-            label: "eve.compiled-subagents",
+            label: "subagent:compiled",
           },
         ]).layers
       : [];
@@ -446,6 +499,7 @@ async function lowerCompiledNode(
         } as CoreSubagentDefinition),
     stepLifecycle,
   );
+  selfBound = bound;
   if (options.compiledTaskSubagents === true) markCompiledTaskSubagentAgent(bound);
   return bound;
 }

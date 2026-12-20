@@ -77,6 +77,7 @@ function loadedAgentOf(agent: SessionAgent) {
   const graph = agent.compiled?.agentGraph;
   if (!graph) throw new Error(`Session agent "${agent.id}" is missing its compiled AgentGraph.`);
   return registerLoadedAgent({
+    compiledTaskSubagents: true,
     graph,
     id: agent.id,
     name: agent.name,
@@ -158,8 +159,15 @@ export function createFencedChannelRuntime(
   );
   const backend = getRuntimeBackend(eve);
   const encoder = new TextEncoder();
+  function missingStream(sid: string): never {
+    const error = new Error(`Session "${sid}" has no stream here.`);
+    error.name = "WorkflowRunNotFoundError";
+    throw error;
+  }
   const lineStore: SessionLineStore = {
-    assertReadable: async () => {},
+    assertReadable: async (sid) => {
+      if ((await backend.readRecord(sid)) === undefined) missingStream(sid);
+    },
     readable: (sid, startIndex = 0) => {
       const ac = new AbortController();
       const iterator = backend
@@ -177,10 +185,15 @@ export function createFencedChannelRuntime(
         },
       });
     },
-    tail: async (sid) => ((await backend.readRecord(sid))?.nextLineSeq ?? 0) - 1,
+    tail: async (sid) => {
+      const rec = await backend.readRecord(sid);
+      if (rec === undefined) missingStream(sid);
+      return (rec.nextLineSeq ?? 0) - 1;
+    },
     tailInfo: async (sid) => {
       const rec = await backend.readRecord(sid);
-      return { closed: rec?.linesClosed === true, tailIndex: (rec?.nextLineSeq ?? 0) - 1 };
+      if (rec === undefined) missingStream(sid);
+      return { closed: rec.linesClosed === true, tailIndex: (rec.nextLineSeq ?? 0) - 1 };
     },
   };
   const registerAliases = (sid: string, tokens: readonly string[] | undefined) => {
@@ -383,7 +396,11 @@ export function createFencedChannelRuntime(
       };
       return d ? attachCommandDelivery(handle, d) : handle;
     },
-    getStreamTailIndex: async (sid) => ((await backend.readRecord(sid))?.nextLineSeq ?? 0) - 1,
+    getStreamTailIndex: async (sid) => {
+      const rec = await backend.readRecord(sid);
+      if (rec === undefined) missingStream(sid);
+      return (rec.nextLineSeq ?? 0) - 1;
+    },
     resolveActiveSessionId: async (t) => {
       const sid = continuations.get(t);
       return sid && !sessions.get(sid)?.ended ? sid : undefined;
@@ -401,7 +418,8 @@ export function createFencedChannelRuntime(
     getStreamTailIndex: (sid) => embedded.getStreamTailIndex(sid),
     getStreamTailInfo: async (sid) => {
       const rec = await backend.readRecord(sid);
-      return { closed: rec?.linesClosed === true, tailIndex: (rec?.nextLineSeq ?? 0) - 1 };
+      if (rec === undefined) missingStream(sid);
+      return { closed: rec.linesClosed === true, tailIndex: (rec.nextLineSeq ?? 0) - 1 };
     },
     prewarmSession: (sid) => embedded.prewarmSession!(sid),
     readChildBinding: readRemoteChildBinding,

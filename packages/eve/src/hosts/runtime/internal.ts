@@ -59,6 +59,7 @@ export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent"
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
 
 export interface LoadedAgentInternals {
+  readonly compiledTaskSubagents?: boolean;
   readonly graph: AgentGraph;
   readonly id: string;
   readonly name?: string;
@@ -122,7 +123,18 @@ export interface RuntimeBackend {
   readRecord(
     sessionId: string,
   ): Promise<
-    Pick<SessionRecord, "sessionId" | "channel" | "linesClosed" | "nextLineSeq"> | undefined
+    | Pick<
+        SessionRecord,
+        | "auth"
+        | "channel"
+        | "deliveredIds"
+        | "linesClosed"
+        | "nextLineSeq"
+        | "ownerId"
+        | "pendingInputs"
+        | "sessionId"
+      >
+    | undefined
   >;
   seedHistory(
     sessionId: string,

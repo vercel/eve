@@ -2,6 +2,7 @@ import { pickTurnDeliveryFields } from "#shared/delivery.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { activeTurnOf } from "#hosts/fenced/session-record.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachClientContext } from "#shared/client-context.js";
@@ -384,10 +385,13 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
           ...(opts?.turnId !== undefined && { turnId: opts.turnId }),
         });
         if (matched) await afterCancel?.(rt, sessionId);
-        await rt.runControl?.(sessionId, {
-          deliveryId,
-          kind: matched ? "apply-cancel" : "ignore-cancel",
-        });
+        const rec = matched ? undefined : await rt.getRecord(sessionId);
+        if (matched || (rec?.ownerId === undefined && activeTurnOf(rec?.state) === undefined)) {
+          await rt.runControl?.(sessionId, {
+            deliveryId,
+            kind: matched ? "apply-cancel" : "ignore-cancel",
+          });
+        }
       }),
     clear: (opts) =>
       runControl(opts?.signal, opts?.waitUntil, false, async (rt, deliveryId) => {

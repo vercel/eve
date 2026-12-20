@@ -22,6 +22,7 @@ import {
   UploadPolicyKey,
   type AgentIdentity,
 } from "#context/keys.js";
+import { rootSessionIdOf } from "#execution/core/sessions-port.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 
@@ -279,6 +280,19 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
     ctx.setVirtualContext(CoreHostKey, resolvedHostPorts);
     ctx.set(SessionIdKey, input.session.sessionId);
+    if (ctx.get(ParentSessionKey) === undefined) {
+      const marker = "::sub::";
+      const split = input.session.sessionId.lastIndexOf(marker);
+      if (split > 0) {
+        const parentId = input.session.sessionId.slice(0, split);
+        ctx.set(ParentSessionKey, {
+          callId: input.session.sessionId.slice(split + marker.length),
+          rootSessionId: rootSessionIdOf(input.session.sessionId) ?? parentId,
+          sessionId: parentId,
+          turn: { id: "", sequence: 0 },
+        });
+      }
+    }
     if (input.agentIdentity !== undefined) {
       ctx.setVirtualContext(AgentIdentityKey, input.agentIdentity);
     }
@@ -595,6 +609,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       }
       const activeKernelConfig: KernelConfig = {
         ...kernelConfig,
+        ...(input.agentIdentity !== undefined && {
+          runtimeIdentity: {
+            agentId: input.agentIdentity.id,
+            agentName: input.agentIdentity.name,
+            eveVersion: "",
+          },
+        }),
         ...(lifecycleScope?.instrumentation !== undefined && {
           instrumentation: lifecycleScope.instrumentation,
         }),

@@ -29,8 +29,10 @@ import {
   AuthKey,
   ContinuationHookTokensKey,
   ContinuationTokenKey,
+  InitiatorAuthKey,
   SessionIdKey,
   SessionKey,
+  SteeredByKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
@@ -162,10 +164,12 @@ export function buildChannelAdapterCtx(input: {
   readonly adapter: ChannelAdapter;
   readonly auth: SessionAuthContext | null;
   readonly continuationToken?: string;
+  readonly initiator?: SessionAuthContext | null;
   readonly position?: ChannelAdapterContext["position"];
   readonly scope?: ChannelAdapterContext["scope"];
   readonly sessionId: string;
   readonly state: Record<string, unknown>;
+  readonly steeredBy?: readonly SessionAuthContext[];
   readonly turnId?: string;
   readonly view?: SessionView;
   readonly waitUntil?: (task: Promise<unknown>) => void;
@@ -176,8 +180,14 @@ export function buildChannelAdapterCtx(input: {
     container.set(ContinuationTokenKey, input.continuationToken);
   }
   container.set(AuthKey, input.auth);
+  if (input.initiator !== undefined) container.set(InitiatorAuthKey, input.initiator);
+  if (input.steeredBy?.length) container.set(SteeredByKey, input.steeredBy);
   container.setVirtualContext(SessionKey, {
-    auth: { current: input.auth, initiator: input.auth },
+    auth: {
+      current: input.auth,
+      initiator: input.initiator ?? input.auth,
+      ...(input.steeredBy?.length && { steeredBy: input.steeredBy }),
+    },
     sessionId: input.sessionId,
     turn: {
       id: input.turnId ?? input.scope?.turnId ?? input.view?.session.latestTurnId ?? "",
@@ -280,6 +290,7 @@ async function resolveAdapterMessageFiles(
 }
 
 export async function prepareAdapterDelivery(input: {
+  readonly activeTurnAuth?: SessionAuthContext | null;
   readonly adapter?: ChannelAdapter;
   readonly auth?: SessionAuthContext | null;
   readonly baseStatePatch?: Record<string, unknown>;
@@ -287,6 +298,7 @@ export async function prepareAdapterDelivery(input: {
   readonly continuationToken?: string;
   readonly existingBinding?: ChannelBindingRecord;
   readonly payload: DeliverPayload;
+  readonly principalPolicy?: PrincipalPolicy;
   readonly sessionId: string;
   readonly waitUntil?: (task: Promise<unknown>) => void;
 }) {
@@ -305,18 +317,35 @@ export async function prepareAdapterDelivery(input: {
       prev?.state ? (merged ? { ...prev.state, ...merged } : prev.state) : merged,
     );
     const before = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
+    const retaining = input.principalPolicy === "retain" && input.activeTurnAuth !== undefined;
+    const effectiveAuth = retaining
+      ? input.activeTurnAuth
+      : input.auth === undefined
+        ? (prev?.auth ?? null)
+        : input.auth;
+    const steeredBy =
+      retaining &&
+      input.auth != null &&
+      (effectiveAuth == null || input.auth.principalId !== effectiveAuth.principalId)
+        ? [input.auth]
+        : undefined;
+    const deliverPayload: DeliverPayload =
+      input.auth !== undefined && payload.auth === undefined
+        ? { ...payload, auth: input.auth }
+        : payload;
     adapterCtxPair = buildChannelAdapterCtx({
       adapter,
-      auth: input.auth === undefined ? (prev?.auth ?? null) : input.auth,
+      auth: effectiveAuth,
       continuationToken: input.continuationToken ?? prev?.continuationToken,
       sessionId: input.sessionId,
       state,
+      steeredBy,
       waitUntil: input.waitUntil,
     });
     stepInput = await contextStorage.run(adapterCtxPair.container, () =>
       adapter.deliver
-        ? adapter.deliver(payload, adapterCtxPair!.ctx)
-        : defaultDeliverResult(payload),
+        ? adapter.deliver(deliverPayload, adapterCtxPair!.ctx)
+        : defaultDeliverResult(deliverPayload),
     );
     if (stepInput) {
       patch = diffChannelStatePatch(before, adapterCtxPair.ctx.state, merged);
@@ -454,12 +483,18 @@ export function createEmbeddedChannelRuntime(
     dispatchSession: ({ command, sessionId }) => dispatch(sessionId, command),
     getEventStream: async (sessionId, streamOptions): Promise<ReadableStream<SessionStreamEvent>> =>
       toReadable(runtime.session(sessionId).stream(streamOptions)),
-    getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> =>
-      toReadable(
+    getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
+      if ((await backend.readRecord(sessionId)) === undefined) {
+        const error = new Error(`Session "${sessionId}" has no stream here.`);
+        error.name = "WorkflowRunNotFoundError";
+        throw error;
+      }
+      return toReadable(
         (async function* () {
           for await (const { line } of backend.streamLines(sessionId, streamOptions)) yield line;
         })(),
-      ),
+      );
+    },
     getStreamTailIndex: channel.getStreamTailIndex,
     ...(channel.hasRunnableOwner !== undefined && { hasRunnableOwner: channel.hasRunnableOwner }),
     async prewarmSession(sessionId) {

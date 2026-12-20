@@ -1,12 +1,15 @@
 import "#runtime/register-eve-host.js";
 
 import { McpToolCatalogAgentScopeKey } from "#connections/runtime/mcp-tool-catalog-cache.js";
+import { ContextContainer } from "#context/container.js";
 import type { StepLifecyclePort, StepLifecycleScope } from "#context/core-host.js";
 import { ContextKey } from "#context/key.js";
 import {
   AgentIdentityKey,
+  AuthKey,
   ChannelInstrumentationKey,
   ConnectionRegistryKey,
+  ParentSessionKey,
   SandboxKey,
   SandboxTerminalCleanupKey,
   SessionIdKey,
@@ -47,6 +50,7 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#runtime/auth-ports.js";
 import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
+import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { AgentSandbox } from "#runtime/sessions/session-agent.js";
 import type { ResolvedConnectionDefinition } from "#runtime/types.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
@@ -94,6 +98,7 @@ export interface InlineNodeResources {
 export interface RuntimeStepLifecycle {
   readonly port: StepLifecyclePort;
   bindNode(resources: InlineNodeResources): StepLifecyclePort;
+  prewarmSession(sessionId: string): Promise<void>;
   setCallbackBaseUrl(baseUrl: string, sessionId?: string): void;
   close(): Promise<void>;
 }
@@ -111,7 +116,7 @@ async function stopIdleSafe(
   stopIdle: (opts: { readonly signal: AbortSignal }) => Promise<void>,
   sessionId: string | undefined,
   message: string,
-) {
+): Promise<boolean> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_r, reject) => {
@@ -126,8 +131,10 @@ async function stopIdleSafe(
   });
   try {
     await Promise.race([stopIdle({ signal: controller.signal }), timedOut]);
+    return true;
   } catch (error) {
     lifecycleLog.warn(message, { error, sessionId });
+    return false;
   } finally {
     clearTimeout(timer);
   }
@@ -138,10 +145,13 @@ export function createRuntimeStepLifecycle(
 ): RuntimeStepLifecycle {
   const trackedSandboxes = new Map<string, TrackedSandboxSession>();
   const idleSandboxTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const sharedSandboxStates = new Map<string, SandboxState>();
+  const activeStepSessions = new Set<string>();
   const sessionCallbackBaseUrls = new Map<string, string>();
   const toolStubPlaybacks = new Map<string, StubPlayback>();
   const sessionStubTokens = new Map<string, Set<string>>();
   const explicitBaseUrl = options.callbackBaseUrl?.trim().replace(/\/+$/, "") || undefined;
+  let rootNodeResources: InlineNodeResources | undefined;
 
   const forgetSessionStubPlaybacks = (sessionId: string) => {
     const tokens = sessionStubTokens.get(sessionId);
@@ -174,6 +184,16 @@ export function createRuntimeStepLifecycle(
       ctx.set(ChannelInstrumentationKey, { kind: "runtime", metadata: {} });
     }
     const activeSessionId = ctx.get(SessionIdKey);
+    const parentSession = ctx.get(ParentSessionKey);
+    const sandboxOwnerSessionId =
+      parentSession !== undefined &&
+      (resources?.nodeId === undefined || resources.nodeId === "__root__")
+        ? parentSession.rootSessionId
+        : activeSessionId;
+    if (activeSessionId !== undefined) activeStepSessions.add(activeSessionId);
+    if (sandboxOwnerSessionId !== undefined) {
+      activeStepSessions.add(sandboxOwnerSessionId);
+    }
     const callbackBaseUrl =
       explicitBaseUrl ??
       defaultEnvCallbackBaseUrl() ??
@@ -197,11 +217,37 @@ export function createRuntimeStepLifecycle(
       });
     }
 
-    const persistedSandbox = ctx.get(PersistedSandboxStateKey);
+    const persistedSandbox =
+      ctx.get(PersistedSandboxStateKey) ??
+      (sandboxOwnerSessionId !== undefined
+        ? sharedSandboxStates.get(sandboxOwnerSessionId)
+        : undefined);
     let hydratedSession =
-      session.sandboxState !== undefined || persistedSandbox == null
+      session.sandboxState?.running !== undefined || persistedSandbox == null
         ? session
         : { ...session, sandboxState: persistedSandbox };
+    if (
+      parentSession !== undefined &&
+      sandboxOwnerSessionId !== undefined &&
+      sandboxOwnerSessionId !== activeSessionId
+    ) {
+      const existingChannel = ctx.get(ChannelKey);
+      const existingState =
+        typeof existingChannel?.state === "object" && existingChannel.state !== null
+          ? (existingChannel.state as Record<string, unknown>)
+          : undefined;
+      if (existingState?.sandboxSessionId === undefined) {
+        ctx.set(ChannelKey, {
+          ...existingChannel,
+          kind: existingChannel?.kind ?? "subagent",
+          state: {
+            ...existingState,
+            parentSandboxState: hydratedSession.sandboxState,
+            sandboxSessionId: sandboxOwnerSessionId,
+          },
+        });
+      }
+    }
 
     let signInCompletions: SignInCompletions | undefined;
     let stepInput = input;
@@ -318,10 +364,14 @@ export function createRuntimeStepLifecycle(
 
     let computedIdleWakeAt: number | undefined;
     let stoppedIdleInStep = false;
-    const stopSandboxIdleNow = async (target: typeof hydratedSession) => {
-      if (!ensuredSandbox) return target;
+    const stopSandboxIdleNow = async (
+      target: typeof hydratedSession,
+      overrideAccess?: typeof ensuredSandbox,
+    ) => {
+      const access = overrideAccess ?? ensuredSandbox;
+      if (!access) return target;
       await stopIdleSafe(
-        (opts) => ensuredSandbox.stopIdle(opts),
+        (opts) => access.stopIdle(opts),
         activeSessionId,
         "failed to stop an idle inline sandbox; provider timeout still applies",
       );
@@ -374,18 +424,56 @@ export function createRuntimeStepLifecycle(
       async commit(nextSession) {
         dropClosedSignInResults(ctx);
         let committed = nextSession;
+        let sharedAccess: typeof ensuredSandbox;
         if (sandboxCreated && sandboxProvider.commit) {
           committed = await sandboxProvider.commit(sandboxCreated.value, committed);
           if (stoppedIdleInStep) {
             committed = { ...committed, sandboxState: clearSandboxRunning(committed.sandboxState) };
           }
+          if (
+            parentSession === undefined &&
+            activeSessionId !== undefined &&
+            committed.sandboxState?.running === undefined
+          ) {
+            const shared = sharedSandboxStates.get(activeSessionId);
+            if (shared?.running !== undefined) {
+              committed = { ...committed, sandboxState: shared };
+              const refreshed = await createStepSandboxAccess(
+                ctx,
+                committed,
+                resources?.sandbox
+                  ? { nodeId: resources.nodeId, sandbox: resources.sandbox }
+                  : undefined,
+              );
+              sharedAccess = refreshed?.value;
+            }
+          }
           ctx.set(PersistedSandboxStateKey, committed.sandboxState ?? null);
+          if (
+            sandboxOwnerSessionId !== undefined &&
+            committed.sandboxState !== undefined &&
+            (parentSession !== undefined || committed.sandboxState.running !== undefined)
+          ) {
+            const stateToShare =
+              parentSession !== undefined &&
+              committed.sandboxState.session != null &&
+              committed.sandboxState.running === undefined
+                ? {
+                    ...committed.sandboxState,
+                    running: { idleTimeoutMs: ensuredSandbox?.idleTimeoutMs ?? 0 },
+                  }
+                : committed.sandboxState;
+            sharedSandboxStates.set(sandboxOwnerSessionId, stateToShare);
+          }
         }
-        if (ensuredSandbox) {
+        if (ensuredSandbox && parentSession === undefined) {
           const proj = currentProjection(ctx);
           const idleTimeoutMs = ensuredSandbox.idleTimeoutMs;
+          const hadStepWork = input !== undefined;
           const idleOrParked =
-            activeTurnIdOf(proj) === undefined || openRequests(proj.view).length > 0;
+            activeTurnIdOf(proj) === undefined &&
+            openRequests(proj.view).length === 0 &&
+            readDefinitionsState(ctx).continuation === undefined;
           if (
             proj.view.session.status === "ended" ||
             !committed.sandboxState?.running ||
@@ -394,11 +482,14 @@ export function createRuntimeStepLifecycle(
             clearIdleTimer(trackedSandboxKey);
             ctx.delete(SandboxIdleDeadlineKey);
             computedIdleWakeAt = undefined;
-          } else if (idleOrParked && idleTimeoutMs <= 0) {
+          } else if (idleOrParked && idleTimeoutMs <= 0 && hadStepWork) {
             clearIdleTimer(trackedSandboxKey);
-            committed = await stopSandboxIdleNow(committed);
+            committed = await stopSandboxIdleNow(committed, sharedAccess);
+            if (activeSessionId !== undefined && !committed.sandboxState?.running) {
+              sharedSandboxStates.delete(activeSessionId);
+            }
             computedIdleWakeAt = undefined;
-          } else if (idleOrParked) {
+          } else if (idleOrParked && hadStepWork) {
             const deadline = stepNow() + idleTimeoutMs;
             computedIdleWakeAt = deadline;
             ctx.set(SandboxIdleDeadlineKey, deadline);
@@ -407,6 +498,7 @@ export function createRuntimeStepLifecycle(
               clearIdleTimer(key);
               const timer = setTimeout(() => {
                 idleSandboxTimers.delete(key);
+                if (activeSessionId !== undefined) sharedSandboxStates.delete(activeSessionId);
                 void stopIdleSafe(
                   (opts) => ensuredSandbox.stopIdle(opts),
                   activeSessionId,
@@ -421,6 +513,8 @@ export function createRuntimeStepLifecycle(
         return committed;
       },
       async dispose() {
+        if (activeSessionId !== undefined) activeStepSessions.delete(activeSessionId);
+        if (sandboxOwnerSessionId !== undefined) activeStepSessions.delete(sandboxOwnerSessionId);
         if (sandboxCreated) await sandboxProvider.dispose?.(sandboxCreated.value);
         if (connectionRegistry) await connectionProvider.dispose?.(connectionRegistry);
       },
@@ -484,16 +578,98 @@ export function createRuntimeStepLifecycle(
     );
   };
 
-  const bindNode = (resources?: InlineNodeResources): StepLifecyclePort => ({
-    onPublish,
-    openStep: (stepArgs) => openStepWith(stepArgs, resources),
-  });
+  const bindNode = (resources?: InlineNodeResources): StepLifecyclePort => {
+    if (
+      resources?.sandbox !== undefined &&
+      (resources.nodeId === undefined || resources.nodeId === "__root__")
+    ) {
+      rootNodeResources = resources;
+    }
+    return {
+      onPublish,
+      openStep: (stepArgs) => openStepWith(stepArgs, resources),
+    };
+  };
+
+  const prewarmSession = async (sessionId: string): Promise<void> => {
+    const resources = rootNodeResources;
+    if (!resources?.sandbox) return;
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, sessionId);
+    ctx.set(AuthKey, null);
+    const emptySession = {
+      compaction: {},
+      continuationToken: "",
+      history: [],
+      sessionId,
+      state: undefined,
+    };
+    ctx.setVirtualContext(SessionKey, sessionProvider.create(ctx, emptySession).value);
+    const sandboxCreated = await createStepSandboxAccess(ctx, emptySession, {
+      nodeId: resources.nodeId,
+      sandbox: resources.sandbox,
+    });
+    if (!sandboxCreated) return;
+    const ensuredSandbox = sandboxCreated.value;
+    if (ensuredSandbox.idleTimeoutMs === 0) {
+      await sandboxProvider.dispose?.(ensuredSandbox);
+      return;
+    }
+    const owner = owningSandboxDefinition(sandboxCreated.sandbox.registry.sandbox);
+    const trackedSandboxKey =
+      owner?.kind === "independent" ? `${sandboxCreated.nodeId}\0${sessionId}` : undefined;
+    if (owner?.kind === "independent" && trackedSandboxKey !== undefined) {
+      clearIdleTimer(trackedSandboxKey);
+      trackedSandboxes.set(trackedSandboxKey, {
+        ownerNodeId: sandboxCreated.nodeId,
+        provider: getSandboxEnvironmentRuntime(owner.environment),
+        sessionId,
+      });
+    }
+    void (async () => {
+      try {
+        await ensuredSandbox.prepare();
+        const captured = await ensuredSandbox.captureState();
+        if (captured !== undefined) sharedSandboxStates.set(sessionId, captured);
+        const idleTimeoutMs = ensuredSandbox.idleTimeoutMs;
+        if (
+          captured?.running !== undefined &&
+          idleTimeoutMs !== undefined &&
+          idleTimeoutMs > 0 &&
+          !activeStepSessions.has(sessionId) &&
+          trackedSandboxKey !== undefined
+        ) {
+          clearIdleTimer(trackedSandboxKey);
+          const timer = setTimeout(() => {
+            idleSandboxTimers.delete(trackedSandboxKey);
+            sharedSandboxStates.delete(sessionId);
+            void stopIdleSafe(
+              (opts) => ensuredSandbox.stopIdle(opts),
+              sessionId,
+              "failed to stop a prewarmed inline sandbox on timer; provider timeout still applies",
+            );
+          }, idleTimeoutMs);
+          timer.unref?.();
+          idleSandboxTimers.set(trackedSandboxKey, timer);
+        }
+      } catch (error) {
+        lifecycleLog.warn("session sandbox prewarm failed; the first turn will retry", {
+          error,
+          sessionId,
+        });
+      } finally {
+        await sandboxProvider.dispose?.(ensuredSandbox);
+      }
+    })();
+  };
 
   return {
     bindNode,
     async close() {
       for (const timer of idleSandboxTimers.values()) clearTimeout(timer);
       idleSandboxTimers.clear();
+      sharedSandboxStates.clear();
+      activeStepSessions.clear();
       for (const entry of trackedSandboxes.values()) sandboxConnectionPool.discardSession(entry);
       trackedSandboxes.clear();
       sessionCallbackBaseUrls.clear();
@@ -501,6 +677,7 @@ export function createRuntimeStepLifecycle(
       sessionStubTokens.clear();
     },
     port: bindNode(),
+    prewarmSession,
     setCallbackBaseUrl(baseUrl: string, sessionId?: string) {
       if (!sessionId) return;
       const normalized = baseUrl.trim().replace(/\/+$/, "");

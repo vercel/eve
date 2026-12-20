@@ -81,6 +81,7 @@ export interface FencedTestRuntime extends Runtime {
 }
 
 interface SessionMeta {
+  activeAuth?: SessionAuthContext | null;
   readonly adapter?: ChannelAdapter;
   readonly channelKey?: string;
   readonly channelKind: string;
@@ -230,6 +231,7 @@ export function createFencedTestRuntime(
     const prev = cached;
     if (prev && inflight.size > 0) await Promise.allSettled(inflight);
     const loaded = registerLoadedAgent({
+      compiledTaskSubagents: true,
       graph,
       id: agent.id,
       name: agent.name,
@@ -277,7 +279,13 @@ export function createFencedTestRuntime(
   };
 
   const lineStore: SessionLineStore = {
-    assertReadable: async () => {},
+    assertReadable: async (sid) => {
+      if ((await (await ensureAgent()).backend.readRecord(sid)) === undefined) {
+        const error = new Error(`Session "${sid}" has no stream here.`);
+        error.name = "WorkflowRunNotFoundError";
+        throw error;
+      }
+    },
     readable: (sid, startIndex = 0) => {
       const ac = new AbortController();
       let iterator: AsyncIterator<{ readonly line: unknown; readonly seq: number }> | undefined;
@@ -299,11 +307,23 @@ export function createFencedTestRuntime(
         },
       });
     },
-    tail: async (sid) =>
-      ((await (await ensureAgent()).backend.readRecord(sid))?.nextLineSeq ?? 0) - 1,
+    tail: async (sid) => {
+      const rec = await (await ensureAgent()).backend.readRecord(sid);
+      if (rec === undefined) {
+        const error = new Error(`Session "${sid}" has no stream here.`);
+        error.name = "WorkflowRunNotFoundError";
+        throw error;
+      }
+      return (rec.nextLineSeq ?? 0) - 1;
+    },
     tailInfo: async (sid) => {
       const rec = await (await ensureAgent()).backend.readRecord(sid);
-      return { closed: rec?.linesClosed === true, tailIndex: (rec?.nextLineSeq ?? 0) - 1 };
+      if (rec === undefined) {
+        const error = new Error(`Session "${sid}" has no stream here.`);
+        error.name = "WorkflowRunNotFoundError";
+        throw error;
+      }
+      return { closed: rec.linesClosed === true, tailIndex: (rec.nextLineSeq ?? 0) - 1 };
     },
   };
 
@@ -326,16 +346,53 @@ export function createFencedTestRuntime(
     const adapter = opts.adapterOverride?.deliver
       ? opts.adapterOverride
       : (compiled ?? opts.adapterOverride ?? meta.adapter);
-    const existingBinding = adapter?.deliver
-      ? (await rt.backend.readRecord(sid))?.channel
-      : undefined;
+    const existingRecord = await rt.backend.readRecord(sid);
+    if (
+      opts.deliveryId !== undefined &&
+      (existingRecord?.deliveredIds?.includes(opts.deliveryId) ||
+        existingRecord?.pendingInputs.some((entry) =>
+          entry.deliveries?.some((d) => d.deliveryId === opts.deliveryId),
+        ))
+    ) {
+      const ignoredDelivery: Delivery = {
+        deliveryId: opts.deliveryId,
+        result: async () => ({
+          data: undefined,
+          deliveryId: opts.deliveryId!,
+          interactions: [],
+          outcome: "ignored",
+          reply: undefined,
+          sessionEnded: false,
+          sessionId: sid,
+          status: "completed",
+        }),
+        sessionId: sid,
+        stream: () => ({
+          async *[Symbol.asyncIterator]() {},
+        }),
+      };
+      return { delivery: ignoredDelivery, ignored: true };
+    }
+    const existingBinding = adapter?.deliver ? existingRecord?.channel : undefined;
+    const activeTurnAuth =
+      existingRecord?.ownerId !== undefined
+        ? (existingRecord.auth?.current ?? meta.activeAuth ?? null)
+        : undefined;
+    if (
+      opts.auth !== undefined &&
+      (activeTurnAuth === undefined || opts.principalPolicy !== "retain")
+    ) {
+      meta.activeAuth = opts.auth;
+    }
     const { channelMeta, continuationAliases, stepInput } = await prepareAdapterDelivery({
+      activeTurnAuth,
       adapter,
       auth: opts.auth,
       channelKey: meta.channelKey && rt.adapters.has(meta.channelKey) ? meta.channelKey : undefined,
       continuationToken: meta.continuationToken,
       existingBinding,
       payload,
+      principalPolicy: opts.principalPolicy,
       sessionId: sid,
     });
     if (continuationAliases?.length && !meta.ended) {
@@ -431,7 +488,7 @@ export function createFencedTestRuntime(
       }
       return activeCommandResult(id, sid);
     }
-    const { delivery, ignored } = await deliver(sid, meta, id.payload, {
+    const { delivery } = await deliver(sid, meta, id.payload, {
       adapterOverride,
       auth: id.auth,
       deliveryId: id.idempotencyKey ?? id.delivery?.deliveryId,
@@ -441,7 +498,7 @@ export function createFencedTestRuntime(
       ...(id.caller !== undefined && { typedAnswers: false }),
     });
     const base = activeCommandResult(id, sid);
-    return ignored || !delivery
+    return !delivery
       ? base
       : attachCommandDelivery(
           { ...base, deliveryId: delivery.deliveryId } as SessionCommandResult<TCommand>,
@@ -606,6 +663,9 @@ export function createFencedTestRuntime(
         });
       } else if (entry.input.history?.length) {
         meta.pendingHistory = entry.input.history;
+      } else {
+        const rt = await ensureAgent();
+        await rt.backend.prewarm(sid);
       }
       return { sessionId: sid };
     },

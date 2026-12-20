@@ -110,7 +110,6 @@ export function createActorSliceDriver(
         slice.stepsRun,
       );
       local.activeTurnId = afterTurnId;
-      local.drivingTurn = afterTurnId !== undefined;
       const ended = after.view.session.status === "ended";
       const runnable = slice.outcome.kind === "continue";
       const handover = !ended && runnable && shouldHandover?.() === true;
@@ -138,6 +137,7 @@ export function createActorSliceDriver(
       ) {
         local.cancelling = NO_CANCEL;
       }
+      local.drivingTurn = afterTurnId !== undefined;
       const turn = finishSliceOutcome(
         drive,
         afterTurnId,
