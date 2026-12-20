@@ -11,6 +11,7 @@ export { defaultToolsHarness } from "#embed/default-tools.js";
 export {
   createCoreSession,
   memory,
+  type CoreSessionDeliverOptions,
   type CoreSessionHandle,
   type CoreSessionOptions,
   type CoreSessionReader,
@@ -52,6 +53,7 @@ export {
   type ContinuationDriver,
   type ContinuationStartInput,
 } from "#execution/core/continuation-driver.js";
+export { cacheAwareWaitsHarness } from "#execution/core/cache-aware-waits.js";
 export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultEveHarness } from "#execution/core/default-harness.js";
@@ -60,7 +62,9 @@ export { defineState, type StateHandle } from "#definitions/authoring/state.js";
 export {
   defineHarness,
   type Harness,
+  type HarnessAnnouncement,
   type HarnessContext,
+  type HarnessModelPromptCache,
   type HarnessOn,
 } from "#shared/harness-definition.js";
 export type { ToolContext, ToolDefinition } from "#tools/definition.js";

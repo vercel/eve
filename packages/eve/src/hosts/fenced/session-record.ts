@@ -7,7 +7,7 @@ import { activeStepAdmission } from "#kernel/admission.js";
 import type { PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { openRequests } from "#protocol/session-projection/reader.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import {
   REACTIONS_STATE_KEY,
@@ -60,7 +60,7 @@ export function canAdmitDuringActiveTurn(
     activeStepAdmission(
       entry,
       turnAuth,
-      openRequests(storedProjection(state).view),
+      openInteractions(storedProjection(state).view),
       readClientContext(entry),
     ) !== "queue"
   );

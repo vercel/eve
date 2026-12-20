@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { strictestApproval, withAgentApproval } from "#approval/agent.js";
+import { combineApproval, strictestApproval, withAgentApproval } from "#approval/agent.js";
 import {
   resolveApprovalPolicy,
   type Approval,
@@ -184,5 +184,23 @@ describe("strictestApproval", () => {
       "approved",
     );
     expect(await strictestApproval([() => undefined])(ctx("bash"))).toBeUndefined();
+  });
+
+  it("deduplicates already-composed ancestor policies so combineApproval evaluates each policy once", async () => {
+    let parentCalls = 0;
+    let childCalls = 0;
+    const parent: ApprovalPolicy = () => {
+      parentCalls += 1;
+      return "approved";
+    };
+    const child: ApprovalPolicy = () => {
+      childCalls += 1;
+      return "user-approval";
+    };
+    const lowered = combineApproval(parent, child);
+    const recombined = combineApproval(parent, lowered);
+    expect(await recombined!(ctx("bash"))).toBe("user-approval");
+    expect(parentCalls).toBe(1);
+    expect(childCalls).toBe(1);
   });
 });
