@@ -58,10 +58,12 @@ export type VercelSandboxCreateOptions = SandboxNetworkOptions & {
   /**
    * Vercel-managed credentials that the Sandbox proxy adds to outbound
    * requests. `npm: true` lets the sandbox install the team's private npm
-   * packages. The network policy must allow the npm registries, at creation
-   * and in every `setNetworkPolicy()` call.
+   * packages (the network policy must allow the npm registries, at creation
+   * and in every `setNetworkPolicy()` call). `aiGateway: true` lets code in
+   * the sandbox call Vercel AI Gateway as the sandbox's project with no API
+   * key inside the sandbox.
    */
-  readonly credentials?: { readonly npm?: true };
+  readonly credentials?: { readonly npm?: true; readonly aiGateway?: true };
 } & (
     | {
         image?: string;

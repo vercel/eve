@@ -465,9 +465,9 @@ async function publishTemplatePointer(
     }
   }
   const {
+    architecture: _architecture,
     credentials: _credentials,
     image: _image,
-    runtime: _runtime,
     source: _source,
     ...createOptions
   } = input.createOptions;
@@ -633,8 +633,8 @@ function createSessionCreateParams(
   }
 
   const {
+    architecture: _architecture,
     image: _image,
-    runtime: _runtime,
     source: _source,
     ...baseSessionCreateOptions
   } = createOptions;
