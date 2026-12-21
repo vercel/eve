@@ -1,11 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { emptySessionView } from "#protocol/session-projection/public-view.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionKey } from "#context/keys.js";
+import {
+  calls as selectCalls,
+  emptySessionView,
+} from "#protocol/session-projection/public-view.js";
 import { emptySessionView as emptyTables, foldLine } from "#protocol/session-projection/fold.js";
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { defaultEvents } from "#channels/slack/defaults.js";
+import { defineSlackRenderer, type SlackRenderer } from "#channels/slack/renderers.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
+import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
+import { slackRenderingHarness } from "#testing/channel-fixtures/slack-rendering-harness.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import {
@@ -556,17 +565,17 @@ describe("Slack thread status active-step keepalive", () => {
 
   it("does not arm keepalive timers for code channels", async () => {
     vi.useFakeTimers();
-    const startTyping = vi.fn(async () => {});
+    const request = vi.fn(async () => ({ ok: true }));
     const state = { codeChannel: true } as SlackChannelState;
     const channel: SlackEventContext = {
-      slack: { channelId: "C01", codeChannel: true, request: vi.fn(), threadTs: "" } as never,
+      slack: { channelId: "C01", codeChannel: true, request, threadTs: "" } as never,
       state,
-      thread: { startTyping } as never,
+      thread: { startTyping: vi.fn(async () => {}) } as never,
     };
 
     await showStatus(channel, "Thinking...");
     await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 3);
-    expect(startTyping).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("cancels a pending keepalive before showStatus writes so a slow write cannot be overwritten by stale text", async () => {
@@ -595,5 +604,798 @@ describe("Slack thread status active-step keepalive", () => {
     gates[2]!.resolve();
     await statusWritesSettled(channel);
     stopStatusKeepalive(channel.state, { close: true });
+  });
+});
+
+describe("Slack renderer status hook", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function createChannelHarness(
+    renderers: readonly SlackRenderer[],
+    options: {
+      readonly codeChannel?: boolean;
+      readonly respond?: (method: string, body: Record<string, unknown>) => Response | undefined;
+    } = {},
+  ) {
+    const apiEvents: Array<{
+      readonly body: Record<string, unknown>;
+      readonly method: string;
+    }> = [];
+    const waitUntilTasks: Promise<unknown>[] = [];
+    const definition = slackChannel({
+      api: {
+        fetch: async (input, init) => {
+          const method = String(input).replace("https://slack.com/api/", "");
+          const contentType = init?.headers ? new Headers(init.headers).get("content-type") : null;
+          const body = init?.body
+            ? (decodeSlackApiBody(init.body, contentType) as Record<string, unknown>)
+            : {};
+          apiEvents.push({ body, method });
+          return (
+            options.respond?.(method, body) ??
+            Response.json({ ok: true, ts: `ts_${apiEvents.length}` })
+          );
+        },
+      },
+      credentials: { botToken: "xoxb-test" },
+      renderers,
+    });
+    const codeChannel = options.codeChannel === true;
+    const { channel } = slackRenderingHarness(
+      definition,
+      {
+        audience: "private",
+        channelId: "C01",
+        ...(codeChannel && { codeChannel: true }),
+        teamId: "T01",
+        threadTs: codeChannel ? null : "1700000000.000001",
+      },
+      { waitUntil: (task) => void waitUntilTasks.push(task) },
+    );
+    if (!isCompiledChannel(definition)) throw new Error("Expected compiled channel.");
+    const adapter = definition.adapter;
+    const store = new ContextContainer();
+    store.setVirtualContext(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s1",
+      turn: { id: "t1", sequence: 0 },
+    });
+    const tables = emptyTables();
+    let position = 0;
+
+    async function drain(): Promise<void> {
+      let drained = 0;
+      while (drained < waitUntilTasks.length) {
+        const pending = waitUntilTasks.slice(drained);
+        drained = waitUntilTasks.length;
+        await Promise.allSettled(pending);
+      }
+      await statusWritesSettled(channel);
+    }
+
+    async function commit(...facts: SessionEvent[]): Promise<void> {
+      await emit(facts, true);
+    }
+
+    async function emit(facts: readonly SessionEvent[], shouldDrain = false): Promise<void> {
+      const linePosition = position;
+      position += 1;
+      foldLine(
+        tables,
+        { at: `2026-12-20T00:00:${String(10 + linePosition).padStart(2, "0")}.000Z`, facts },
+        linePosition,
+        { retention: "operational" },
+      );
+      const adapterCtx = {
+        ...channel,
+        position: { index: 0, line: linePosition },
+        view: tables,
+        waitUntil: (task: Promise<unknown>) => void waitUntilTasks.push(task),
+      };
+      for (const fact of facts) {
+        const handler = adapter[fact.type as keyof typeof adapter] as
+          | ((event: SessionEvent, context: typeof adapterCtx) => void | Promise<void>)
+          | undefined;
+        await contextStorage.run(store, () => handler?.(fact, adapterCtx));
+      }
+      const committed = adapter.committed as
+        | ((
+            line: { facts: readonly SessionEvent[]; position: number },
+            context: typeof adapterCtx,
+          ) => void | Promise<void>)
+        | undefined;
+      await contextStorage.run(store, () =>
+        committed?.({ facts, position: linePosition }, adapterCtx),
+      );
+      if (shouldDrain) await drain();
+    }
+
+    const sessionStatuses = () =>
+      apiEvents
+        .filter((entry) => entry.method === "agents.sessions.setStatus")
+        .map((entry) => entry.body.status);
+    const typingStatuses = () =>
+      apiEvents
+        .filter((entry) => entry.method === "assistant.threads.setStatus")
+        .map((entry) => entry.body.status);
+
+    return { channel, commit, drain, emit, sessionStatuses, typingStatuses };
+  }
+
+  const hasPlan = (view: Parameters<typeof selectCalls>[0], turnId: string) =>
+    selectCalls(view, { name: "update_progress", turnId }).some((entry) => {
+      const tasks = (entry.input as { readonly tasks?: readonly unknown[] } | undefined)?.tasks;
+      return Array.isArray(tasks) && tasks.length > 0;
+    });
+
+  const deferUntilPlan = defineSlackRenderer({
+    status(ctx, next) {
+      const status = next(ctx);
+      if (ctx.codeChannel || ctx.phase !== "working") return status;
+      return hasPlan(ctx.view, ctx.turnId) ? status : { ...status, session: null };
+    },
+  });
+
+  const modelRunFacts = (runId: string): SessionEvent[] => [
+    {
+      data: { owner: { turnId: "t1" }, runId },
+      scope: { runId, turnId: "t1" },
+      type: "model.requested",
+    },
+    {
+      data: { attempt: 0, modelId: "test-model", runId },
+      scope: { runId, turnId: "t1" },
+      type: "model.started",
+    },
+  ];
+
+  const startTurn = (commit: (...facts: SessionEvent[]) => Promise<void>, runId?: string) =>
+    commit(
+      { data: { runtime: { name: "test" } }, type: "session.started" } as never,
+      { data: { deliveryId: "d1" }, type: "delivery.admitted" } as never,
+      { data: { cause: { deliveryId: "d1" }, follows: null, turnId: "t1" }, type: "turn.started" },
+      ...(runId === undefined ? [] : modelRunFacts(runId)),
+    );
+
+  const callReq = (
+    callId: string,
+    name: string,
+    owner: { readonly runId: string } | { readonly callId: string },
+    options: {
+      readonly input?: Record<string, unknown>;
+      readonly kind?: "agent" | "tool";
+      readonly runId?: string;
+    } = {},
+  ): SessionEvent => ({
+    data: {
+      callId,
+      capability: { kind: options.kind ?? "tool", name },
+      input: (options.input ?? {}) as never,
+      owner,
+    },
+    scope: { runId: options.runId ?? ("runId" in owner ? owner.runId : "r1"), turnId: "t1" },
+    type: "call.requested",
+  });
+
+  const planInput = { tasks: [{ status: "in_progress", title: "Inspecting logs" }] };
+
+  it("defers Agent Session status until a plan tool runs without reverting typing or breaking keepalive", async () => {
+    vi.useFakeTimers();
+    const { channel, commit, drain, sessionStatuses, typingStatuses } = createChannelHarness([
+      deferUntilPlan,
+    ]);
+
+    await startTurn(commit, "r1");
+    expect(typingStatuses()).toEqual(["Thinking..."]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await commit(callReq("c1", "read_file", { runId: "r1" }));
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file"]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await commit({
+      data: { awaiting: [{ interactionId: "i1" }], turnId: "t1" },
+      type: "turn.paused",
+    });
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file", ""]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await commit({
+      data: { callId: "c1" },
+      scope: { runId: "r1", turnId: "t1" },
+      type: "call.started",
+    });
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file", "", "Read file"]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    await drain();
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file", "", "Read file", "Read file"]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await commit(
+      ...modelRunFacts("r2"),
+      callReq("c2", "read_file", { runId: "r2" }),
+      callReq("c3", "update_progress", { runId: "r2" }, { input: planInput }),
+    );
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(typingStatuses().at(-1)).toBe("Read file +1 more");
+
+    await commit({
+      data: { awaiting: [{ interactionId: "i2" }], turnId: "t1" },
+      type: "turn.paused",
+    });
+    expect(sessionStatuses()).toEqual(["processing", "suspended"]);
+
+    await commit({
+      data: { callId: "c3" },
+      scope: { runId: "r2", turnId: "t1" },
+      type: "call.started",
+    });
+    expect(sessionStatuses()).toEqual(["processing", "suspended", "processing"]);
+
+    await commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(sessionStatuses()).toEqual(["processing", "suspended", "processing", "active"]);
+    expect(typingStatuses().at(-1)).toBe("");
+    stopStatusKeepalive(channel.state, { close: true });
+  });
+
+  it("activates session status on committed nested calls and keeps typing clean on same-line plan calls", async () => {
+    const { commit, sessionStatuses, typingStatuses } = createChannelHarness([deferUntilPlan]);
+
+    await startTurn(commit, "r1");
+    await commit(
+      callReq("c1", "read_file", { runId: "r1" }),
+      callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput }),
+    );
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file"]);
+
+    const typingBeforeReply = typingStatuses().length;
+    await commit({
+      data: { kind: "text", partId: "p1", phase: "reply", runId: "r1", value: "All done." },
+      scope: { runId: "r1", turnId: "t1" },
+      type: "content.completed",
+    });
+    await commit({
+      data: { callId: "c1", outcome: "completed", output: "ok" },
+      scope: { runId: "r1", turnId: "t1" },
+      type: "call.settled",
+    });
+    expect(typingStatuses()).toHaveLength(typingBeforeReply);
+
+    await commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(sessionStatuses()).toEqual(["processing", "active"]);
+  });
+
+  it("resolves unscoped task.started to its turn and never opens a session when suppressed", async () => {
+    let allow = false;
+    const { commit, sessionStatuses } = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const base = next(ctx);
+          return allow ? base : { ...base, session: null };
+        },
+      }),
+    ]);
+
+    await startTurn(commit, "r1");
+    await commit(callReq("c_sub", "researcher", { runId: "r1" }, { kind: "agent" }));
+    expect(sessionStatuses()).toEqual([]);
+
+    allow = true;
+    await commit({
+      data: { kind: "agent", name: "researcher", startedBy: { callId: "c_sub" }, taskId: "task_1" },
+      type: "task.started",
+    });
+    expect(sessionStatuses()).toEqual(["processing"]);
+    await commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(sessionStatuses()).toEqual(["processing", "active"]);
+
+    allow = false;
+    const neverOpened = createChannelHarness([
+      defineSlackRenderer({
+        status: (ctx, next) => ({ ...next(ctx), session: null }),
+      }),
+    ]);
+    await startTurn(neverOpened.commit, "r1");
+    await neverOpened.commit(callReq("c_sub", "researcher", { runId: "r1" }, { kind: "agent" }));
+    await neverOpened.commit({
+      data: { outcome: "completed", turnId: "t1" },
+      type: "turn.settled",
+    });
+    expect(neverOpened.sessionStatuses()).toEqual([]);
+    expect(neverOpened.typingStatuses().at(-1)).toBe("");
+  });
+
+  it("evaluates model.started lazily behind an in-flight tool label write with a status hook", async () => {
+    const slowWrite = Promise.withResolvers<void>();
+    let blockNext = false;
+    const { channel, commit, drain, emit, typingStatuses } = createChannelHarness(
+      [defineSlackRenderer({ status: (ctx, next) => next(ctx) })],
+      {
+        respond: (method) => {
+          if (method === "assistant.threads.setStatus" && blockNext) {
+            blockNext = false;
+            return slowWrite.promise.then(() => Response.json({ ok: true })) as never;
+          }
+          return undefined;
+        },
+      },
+    );
+
+    await startTurn(commit, "r1");
+    blockNext = true;
+    await emit([callReq("c1", "read_file", { runId: "r1" })]);
+    await emit([
+      {
+        data: { callId: "c1", outcome: "completed", output: "ok" },
+        scope: { runId: "r1", turnId: "t1" },
+        type: "call.settled",
+      },
+      ...modelRunFacts("r2"),
+    ]);
+    slowWrite.resolve();
+    await drain();
+
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file", "Read file"]);
+    expect(channel.state.threadStatus?.text).toBe("Read file");
+  });
+
+  it("keeps the latest refresh when an earlier queued refresh returns null while a write is in flight", async () => {
+    const firstWrite = Promise.withResolvers<void>();
+    let blockFirst = false;
+    const { commit, drain, emit, sessionStatuses, typingStatuses } = createChannelHarness(
+      [deferUntilPlan],
+      {
+        respond: (method) => {
+          if (method === "assistant.threads.setStatus" && blockFirst) {
+            blockFirst = false;
+            return firstWrite.promise.then(() => Response.json({ ok: true })) as never;
+          }
+          return undefined;
+        },
+      },
+    );
+
+    await commit(
+      { data: { runtime: { name: "test" } }, type: "session.started" } as never,
+      { data: { deliveryId: "d1" }, type: "delivery.admitted" } as never,
+      { data: { cause: { deliveryId: "d1" }, follows: null, turnId: "t1" }, type: "turn.started" },
+      ...modelRunFacts("r1"),
+    );
+    blockFirst = true;
+    await emit([callReq("c1", "read_file", { runId: "r1" })]);
+    await vi.waitFor(() => expect(typingStatuses()).toEqual(["Thinking...", "Read file"]));
+    await emit([callReq("c_hidden", "react", { callId: "c1" })]);
+    await emit([callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput })]);
+    firstWrite.resolve();
+    await drain();
+
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file"]);
+  });
+
+  it("does not double-decorate transformed typing text across model, refresh, pause, and resume", async () => {
+    const { commit, sessionStatuses, typingStatuses } = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const status = next(ctx);
+          if (ctx.phase === "paused") return { session: null, text: "Waiting..." };
+          return status.text === null ? status : { ...status, text: `custom:${status.text}` };
+        },
+      }),
+    ]);
+
+    await startTurn(commit, "r1");
+    await commit(callReq("c1", "read_file", { runId: "r1" }));
+    await commit(callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput }));
+    await commit({
+      data: { awaiting: [{ interactionId: "i1" }], turnId: "t1" },
+      type: "turn.paused",
+    });
+    await commit({
+      data: { callId: "c1" },
+      scope: { runId: "r1", turnId: "t1" },
+      type: "call.started",
+    });
+    await commit(...modelRunFacts("r2"));
+
+    expect(typingStatuses()).toEqual([
+      "custom:Thinking...",
+      "custom:Read file",
+      "Waiting...",
+      "custom:Read file",
+      "custom:Read file",
+    ]);
+    expect(sessionStatuses()).toEqual(["processing"]);
+  });
+
+  it("holds call.progress during an in-flight typed write and re-arms keepalive after a session-only write", async () => {
+    vi.useFakeTimers();
+    const slowTyping = Promise.withResolvers<void>();
+    let blockTyping = false;
+    const { channel, commit, drain, emit, sessionStatuses, typingStatuses } = createChannelHarness(
+      [deferUntilPlan],
+      {
+        respond: (method) => {
+          if (method === "assistant.threads.setStatus" && blockTyping) {
+            blockTyping = false;
+            return slowTyping.promise.then(() => Response.json({ ok: true })) as never;
+          }
+          return undefined;
+        },
+      },
+    );
+
+    await startTurn(commit, "r1");
+    blockTyping = true;
+    await emit([callReq("c1", "read_file", { runId: "r1" })]);
+    await emit([
+      {
+        data: { callId: "c1", label: "Progress label", output: "" },
+        scope: { runId: "r1", turnId: "t1" },
+        type: "call.progress",
+      },
+    ]);
+    slowTyping.resolve();
+    await drain();
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file"]);
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    await drain();
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file", "Read file"]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await commit(callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput }));
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    await drain();
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(typingStatuses()).toEqual(["Thinking...", "Read file", "Read file", "Read file"]);
+    stopStatusKeepalive(channel.state, { close: true });
+  });
+
+  it("keeps open session state on failed mid-turn active transition so turn.settled retries cleanup", async () => {
+    let allowActive = false;
+    let triggerMidTurnActive = false;
+    const { channel, commit, sessionStatuses } = createChannelHarness(
+      [
+        defineSlackRenderer({
+          status() {
+            return { session: triggerMidTurnActive ? "active" : "processing", text: null };
+          },
+        }),
+      ],
+      {
+        respond(method, body) {
+          if (method === "agents.sessions.setStatus" && body.status === "active" && !allowActive) {
+            return Response.json({ error: "ratelimited", ok: false });
+          }
+          return undefined;
+        },
+      },
+    );
+
+    await startTurn(commit, "r1");
+    triggerMidTurnActive = true;
+    await commit(callReq("c1", "read_file", { runId: "r1" }));
+    expect(sessionStatuses()).toEqual(["processing", "active"]);
+    expect(channel.state.agentSessionStatus?.status).toBe("processing");
+
+    allowActive = true;
+    await commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(sessionStatuses()).toEqual(["processing", "active", "active"]);
+  });
+
+  it("clears an opened session on settle even if a renderer returns session null, and never sends stale keepalive session status", async () => {
+    vi.useFakeTimers();
+    let sessionValue: "processing" | "suspended" | "active" | null = "suspended";
+    const { channel, commit, drain, sessionStatuses, typingStatuses } = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx) {
+          if (ctx.phase === "settled") return { session: null, text: null };
+          return { session: sessionValue, text: "Working" };
+        },
+      }),
+    ]);
+
+    await startTurn(commit);
+    expect(sessionStatuses()).toEqual([]);
+    expect(typingStatuses()).toEqual(["Working"]);
+
+    sessionValue = "processing";
+    await commit(callReq("c1", "read_file", { runId: "r1" }));
+    expect(sessionStatuses()).toEqual(["processing"]);
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 2);
+    await drain();
+    expect(sessionStatuses()).toEqual(["processing"]);
+
+    sessionValue = null;
+    await commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(sessionStatuses()).toEqual(["processing", "active"]);
+    stopStatusKeepalive(channel.state, { close: true });
+  });
+
+  it("skips typing and keepalives when text is null", async () => {
+    vi.useFakeTimers();
+    const { channel, commit, drain, sessionStatuses, typingStatuses } = createChannelHarness([
+      defineSlackRenderer({
+        status: () => ({ session: "processing", text: null }),
+      }),
+    ]);
+
+    await startTurn(commit);
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(typingStatuses()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 2);
+    await drain();
+    expect(typingStatuses()).toEqual([]);
+    stopStatusKeepalive(channel.state, { close: true });
+  });
+
+  it.each([
+    {
+      level: "error",
+      name: "throws",
+      renderer: defineSlackRenderer({
+        status() {
+          throw new Error("boom");
+        },
+      }),
+    },
+    {
+      level: "warn",
+      name: "returns an invalid shape",
+      renderer: defineSlackRenderer({
+        status: () => ({ session: "bogus", text: 123 }) as never,
+      }),
+    },
+  ])("falls back to eve default when a status hook $name", async ({ level, renderer }) => {
+    const { records } = captureLogRecords();
+    const { commit, sessionStatuses, typingStatuses } = createChannelHarness([renderer]);
+    await startTurn(commit);
+    expect(typingStatuses()).toEqual(["Thinking..."]);
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(records.some((entry) => entry.level === level)).toBe(true);
+  });
+
+  it("clears a code-channel session opened via thread.startTyping before the turn even when status returns session null", async () => {
+    const { channel, commit, sessionStatuses } = createChannelHarness(
+      [defineSlackRenderer({ status: () => ({ session: null, text: null }) })],
+      { codeChannel: true },
+    );
+
+    await channel.thread.startTyping("Thinking...");
+    expect(sessionStatuses()).toEqual(["processing"]);
+    await commit(
+      { data: { runtime: { name: "test" } }, type: "session.started" } as never,
+      {
+        data: { deliveryId: "d1" },
+        type: "delivery.admitted",
+      } as never,
+      { data: { cause: { deliveryId: "d1" }, follows: null, turnId: "t1" }, type: "turn.started" },
+    );
+    await commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(sessionStatuses()).toEqual(["processing", "active"]);
+  });
+
+  it("preserves defaultText and paused marker across keepalive and holds call.progress for pending hook labels", async () => {
+    vi.useFakeTimers();
+    const slowWrite = Promise.withResolvers<void>();
+    let blockNext = false;
+    const { channel, commit, drain, emit, typingStatuses } = createChannelHarness(
+      [
+        defineSlackRenderer({
+          status(ctx, next) {
+            const status = next(ctx);
+            if (ctx.phase === "paused") return { session: null, text: "Waiting..." };
+            return status.text === null ? status : { ...status, text: `custom:${status.text}` };
+          },
+        }),
+      ],
+      {
+        respond: (method) => {
+          if (method === "assistant.threads.setStatus" && blockNext) {
+            blockNext = false;
+            return slowWrite.promise.then(() => Response.json({ ok: true })) as never;
+          }
+          return undefined;
+        },
+      },
+    );
+
+    await startTurn(commit, "r1");
+    await commit({
+      data: { awaiting: [{ interactionId: "i1" }], turnId: "t1" },
+      type: "turn.paused",
+    });
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    await drain();
+    expect(channel.state.threadStatus?.paused).toBe(true);
+    expect(channel.state.threadStatus?.defaultText).toBe("Thinking...");
+
+    await commit({
+      data: { callId: "c1" },
+      scope: { runId: "r1", turnId: "t1" },
+      type: "call.started",
+    });
+    expect(typingStatuses().at(-1)).toBe("custom:Thinking...");
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    blockNext = true;
+    await emit([callReq("c1", "read_file", { runId: "r1" })]);
+    await emit([callReq("c2", "glob", { runId: "r1" })]);
+    await emit([
+      {
+        data: { callId: "c2", label: "Progress label", output: "" },
+        scope: { runId: "r1", turnId: "t1" },
+        type: "call.progress",
+      },
+    ]);
+    slowWrite.resolve();
+    await drain();
+    expect(typingStatuses()).not.toContain("custom:Progress label");
+    expect(typingStatuses().at(-1)).toBe("custom:Read file +1 more");
+    stopStatusKeepalive(channel.state, { close: true });
+  });
+
+  it("preserves raw defaultText on an in-flight committed refresh when a hook transforms output", async () => {
+    const slowWrite = Promise.withResolvers<void>();
+    let blockNext = false;
+    const { channel, commit, drain, emit, sessionStatuses, typingStatuses } = createChannelHarness(
+      [
+        defineSlackRenderer({
+          status(ctx, next) {
+            const status = next(ctx);
+            const hasPlanNow = hasPlan(ctx.view, ctx.turnId);
+            return {
+              session: hasPlanNow ? "processing" : null,
+              text: status.text === null ? null : `${hasPlanNow ? "plan" : "pre"}:${status.text}`,
+            };
+          },
+        }),
+      ],
+      {
+        respond: (method) => {
+          if (method === "assistant.threads.setStatus" && blockNext) {
+            blockNext = false;
+            return slowWrite.promise.then(() => Response.json({ ok: true })) as never;
+          }
+          return undefined;
+        },
+      },
+    );
+
+    await startTurn(commit, "r1");
+    blockNext = true;
+    await emit([callReq("c1", "read_file", { runId: "r1" })]);
+    await emit([callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput })]);
+    slowWrite.resolve();
+    await drain();
+
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(channel.state.threadStatus?.defaultText).toBe("Read file");
+    expect(typingStatuses().at(-1)).toBe("plan:Read file");
+  });
+
+  it("retries failed processing on keepalive and stops refreshing when a hook suppresses session", async () => {
+    vi.useFakeTimers();
+    let failFirstProcessing = true;
+    const retryHarness = createChannelHarness([], {
+      respond(method, body) {
+        if (
+          method === "agents.sessions.setStatus" &&
+          body.status === "processing" &&
+          failFirstProcessing
+        ) {
+          failFirstProcessing = false;
+          return Response.json({ error: "ratelimited", ok: false });
+        }
+        return undefined;
+      },
+    });
+    await startTurn(retryHarness.commit, "r1");
+    expect(retryHarness.sessionStatuses()).toEqual(["processing"]);
+    expect(retryHarness.channel.state.agentSessionStatus?.status).toBe("failed");
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS);
+    await retryHarness.drain();
+    expect(retryHarness.sessionStatuses()).toEqual(["processing", "processing"]);
+    expect(retryHarness.channel.state.agentSessionStatus?.status).toBe("processing");
+    stopStatusKeepalive(retryHarness.channel.state, { close: true });
+
+    let suppressSession = false;
+    const suppressed = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const base = next(ctx);
+          return suppressSession ? { ...base, session: null } : base;
+        },
+      }),
+    ]);
+    await startTurn(suppressed.commit, "r1");
+    expect(suppressed.sessionStatuses()).toEqual(["processing"]);
+    suppressSession = true;
+    await suppressed.commit(callReq("c1", "read_file", { runId: "r1" }));
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    await suppressed.drain();
+    expect(suppressed.sessionStatuses()).toEqual(["processing"]);
+    stopStatusKeepalive(suppressed.channel.state, { close: true });
+  });
+
+  it("retains raw defaultText while typing is suppressed so nested plan refresh restores the tool label", async () => {
+    const { commit, sessionStatuses, typingStatuses } = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const base = next(ctx);
+          if (ctx.phase !== "working") return base;
+          return hasPlan(ctx.view, ctx.turnId) ? base : { session: null, text: null };
+        },
+      }),
+    ]);
+
+    await startTurn(commit, "r1");
+    await commit(callReq("c1", "read_file", { runId: "r1" }));
+    expect(typingStatuses()).toEqual([]);
+    expect(sessionStatuses()).toEqual([]);
+
+    await commit(callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput }));
+    expect(sessionStatuses()).toEqual(["processing"]);
+    expect(typingStatuses()).toEqual(["Read file"]);
+
+    const cleared = createChannelHarness([
+      defineSlackRenderer({
+        status(ctx, next) {
+          const base = next(ctx);
+          if (ctx.phase !== "working") return base;
+          if (hasPlan(ctx.view, ctx.turnId)) return base;
+          return selectCalls(ctx.view, { name: "read_file", turnId: ctx.turnId }).length > 0
+            ? { session: null, text: null }
+            : { ...base, session: null };
+        },
+      }),
+    ]);
+    await startTurn(cleared.commit, "r1");
+    await cleared.commit(callReq("c1", "read_file", { runId: "r1" }));
+    expect(cleared.typingStatuses()).toEqual(["Thinking...", ""]);
+    await cleared.commit(
+      callReq("c_nested", "update_progress", { callId: "c1" }, { input: planInput }),
+    );
+    expect(cleared.typingStatuses()).toEqual(["Thinking...", "", "Read file"]);
+  });
+
+  it("preserves code-channel session updates and suppresses them when returned null", async () => {
+    const seen: Array<{ readonly codeChannel: boolean; readonly text: string | null }> = [];
+    const kept = createChannelHarness(
+      [
+        defineSlackRenderer({
+          status(ctx, next) {
+            const status = next(ctx);
+            seen.push({ codeChannel: ctx.codeChannel, text: status.text });
+            return ctx.codeChannel ? status : { ...status, session: null };
+          },
+        }),
+      ],
+      { codeChannel: true },
+    );
+    await startTurn(kept.commit);
+    await kept.commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(kept.sessionStatuses()).toEqual(["processing", "active"]);
+    expect(seen).toEqual([
+      { codeChannel: true, text: null },
+      { codeChannel: true, text: null },
+    ]);
+
+    const suppressed = createChannelHarness(
+      [defineSlackRenderer({ status: () => ({ session: null, text: null }) })],
+      { codeChannel: true },
+    );
+    await startTurn(suppressed.commit);
+    await suppressed.commit({ data: { outcome: "completed", turnId: "t1" }, type: "turn.settled" });
+    expect(suppressed.sessionStatuses()).toEqual([]);
   });
 });

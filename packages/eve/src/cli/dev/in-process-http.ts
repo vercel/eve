@@ -139,9 +139,6 @@ export async function startInProcessHttpServer(
       process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = previousDevSecret;
     }
     wsAdapter?.closeAll?.();
-    unregisterSubscriptions?.();
-    subscriptions?.close();
-    unregisterRuntime?.();
     if (closeServer && server !== undefined) {
       await new Promise<void>((resolveClose) => {
         server!.closeAllConnections?.();
@@ -149,6 +146,9 @@ export async function startInProcessHttpServer(
       });
     }
     await ownedRuntime?.dispose().catch(() => {});
+    unregisterSubscriptions?.();
+    subscriptions?.close();
+    unregisterRuntime?.();
     release?.();
   };
 

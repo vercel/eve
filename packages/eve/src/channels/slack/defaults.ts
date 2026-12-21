@@ -25,7 +25,7 @@ import {
   settleRequestCard,
   showAnswerChange,
 } from "#channels/slack/request-cards.js";
-import type { SlackInteractionCardChain } from "#channels/slack/renderers.js";
+import type { SlackInteractionCardChain, SlackStatusChain } from "#channels/slack/renderers.js";
 import { refusedAnswerOf, requestBatchOf } from "#channel/interaction-prompts.js";
 import {
   postedIn,
@@ -54,10 +54,14 @@ import {
   clearStatus,
   hideStatus,
   lastStatusActivityAtMs,
+  resolveSlackStatus,
+  showResolvedStatus,
   showStatus,
   showStatusBehindTurn,
   statusWritesSettled,
   stopStatusKeepalive,
+  threadDefaultText,
+  touchStatusActivity,
 } from "#channels/slack/thread-status.js";
 import {
   heldWithin,
@@ -102,8 +106,43 @@ function slackStatusShown(ctx: ChannelEventContext<SlackEventContext>): LiveStat
   };
 }
 
-function showLiveStatus(ctx: ChannelEventContext<SlackEventContext>, text: string | undefined) {
-  if (text !== undefined) showStatusBehindTurn(ctx, () => ({ text }));
+function queueStatus(
+  ctx: ChannelEventContext<SlackEventContext>,
+  status: SlackStatusChain | undefined,
+  turnId: string,
+  spec: () => { readonly text: string; readonly force?: boolean },
+): void {
+  const rawSpec = status === undefined ? undefined : spec;
+  const cached = {
+    value: undefined as { readonly text: string; readonly force?: boolean } | undefined,
+  };
+  const readRaw = () => (cached.value ??= (rawSpec ?? spec)());
+  showStatusBehindTurn(
+    ctx,
+    () => {
+      const { force, text } = readRaw();
+      const resolved = resolveSlackStatus(
+        status,
+        { channel: ctx.channel, phase: "working", turnId, view: ctx.view },
+        text,
+      );
+      if (resolved === undefined) return { force, text };
+      return { ...resolved, ...(force !== undefined && { force }) };
+    },
+    {
+      bumpActivity: status === undefined,
+      ...(rawSpec !== undefined && { rawSpec: readRaw }),
+    },
+  );
+}
+
+function showLiveStatus(
+  ctx: ChannelEventContext<SlackEventContext>,
+  status: SlackStatusChain | undefined,
+  turnId: string,
+  text: string | undefined,
+) {
+  if (text !== undefined) queueStatus(ctx, status, turnId, () => ({ text }));
 }
 
 function madeInsideCall(view: SessionView, callId: string): boolean {
@@ -209,7 +248,11 @@ function firstNonEmptyLine(text: string): string | undefined {
   return undefined;
 }
 
-function slackSignInSurface(channel: SlackEventContext): SignInSurface {
+function slackSignInSurface(
+  channel: SlackEventContext,
+  status?: SlackStatusChain,
+  turnContext?: { readonly turnId: string; readonly view: SessionView },
+): SignInSurface {
   return {
     private: false,
     includeResponders: true,
@@ -223,7 +266,19 @@ function slackSignInSurface(channel: SlackEventContext): SignInSurface {
         outcome: data.outcome,
         reason: data.reason,
       }),
-    typing: (status) => showStatus(channel, status, { force: true }),
+    typing: (text) => {
+      const resolved =
+        turnContext === undefined
+          ? undefined
+          : resolveSlackStatus(
+              status,
+              { channel, phase: "working", turnId: turnContext.turnId, view: turnContext.view },
+              text,
+            );
+      return resolved === undefined
+        ? showStatus(channel, text, { force: true })
+        : showResolvedStatus(channel, resolved, { defaultText: text, force: true });
+    },
     async deliverPrivately(event) {
       const recipientUserId = slackUserIdForPrincipal(channel.state, event.principalId) ?? null;
       if (
@@ -384,6 +439,7 @@ export async function settleSlackSignIn(
 export function defaultInteractionEvents(
   approvalChannel: SlackApprovalChannelResolver | undefined,
   interactionCard: SlackInteractionCardChain,
+  status?: SlackStatusChain,
 ): Pick<
   SlackChannelInternalEvents,
   "interaction.opened" | "interaction.settled" | "response.admitted" | "response.settled"
@@ -425,8 +481,16 @@ export function defaultInteractionEvents(
 
     async "interaction.settled"({ data }, ctx) {
       const view = sessionTables(ctx.view);
-      if (signInOf(view, data.interactionId) !== undefined) {
-        await settleSignIn(view, data, slackSignInSurface(ctx.channel));
+      const signIn = signInOf(view, data.interactionId);
+      if (signIn !== undefined) {
+        await settleSignIn(
+          view,
+          data,
+          slackSignInSurface(ctx.channel, status, {
+            turnId: signIn.turnId ?? ctx.session?.turn?.id ?? "",
+            view: ctx.view,
+          }),
+        );
         return;
       }
       await settleRequestCard(data.interactionId, ctx, interactionCard);
@@ -434,170 +498,229 @@ export function defaultInteractionEvents(
   };
 }
 
-export const defaultEvents: SlackChannelInternalEvents = {
-  async "turn.paused"(_event, { channel }) {
-    await hideStatus(channel);
-  },
-
-  async "delivery.settled"({ data }, { channel, view }) {
-    const codeChannel = channel.slack.codeChannel || channel.state.codeChannel === true;
-    if (data.outcome !== "ignored" || codeChannel || !idle(sessionTables(view))) return;
-    await hideStatus(channel);
-  },
-
-  "model.settled"(event, ctx) {
-    const turnId = event.scope?.turnId;
-    if (turnId === undefined || waiting(sessionTables(ctx.view), turnId)?.on !== "work") return;
-    const working = workingTaskNames(sessionTables(ctx.view), turnId);
-    if (working.length > 0) showStatusBehindTurn(ctx, () => ({ text: waitingOnTasks(working) }));
-  },
-
-  "model.started"(event, ctx) {
-    const { channel } = ctx;
-    const turnId = event.scope?.turnId;
-    if (turnId === undefined) return;
-    const firstRun = turnsJustStarted.delete(channel.state);
-    const pending = channel.state.pendingTaskResults;
-    channel.state.pendingTaskResults = null;
-    const results = pending?.turnId === turnId ? reviewingResults(pending.names) : undefined;
-    showStatusBehindTurn(ctx, () => {
-      const text = results ?? channel.state.threadStatus?.text ?? THINKING_STATUS;
-      return { text, force: !firstRun || text !== THINKING_STATUS };
-    });
-  },
-
-  "turn.started"(event, ctx) {
-    const { channel } = ctx;
-    channel.state.pendingTaskResults = null;
-    channel.state.pendingToolCallMessage = null;
-    streamByState.delete(channel.state);
-    liveStatus(channel.state).reset();
-    if (startsReplyTurn(event, ctx.view)) return;
-    turnsJustStarted.add(channel.state);
-    showStatusBehindTurn(ctx, () => ({ text: THINKING_STATUS, force: true }));
-  },
-
-  "content.delta"(event, ctx) {
-    const { data } = event;
-    const { channel } = ctx;
-    const runId = event.scope?.runId;
-    if (runId !== undefined && data.kind !== undefined) stepStream(channel.state, runId);
-    const live = liveStatus(channel.state).delta(data, runId, slackStatusShown(ctx));
-    if (live === undefined) return;
-    if (live.startedReply) {
-      const stream = streamByState.get(channel.state);
-      if (stream !== undefined && stream.rootGone === undefined) {
-        stream.rootGone = checkThreadRootGone(channel);
-      }
-    }
-    showLiveStatus(ctx, live.status);
-  },
-
-  "call.requested"({ data }, ctx) {
-    const { channel } = ctx;
-    const { capability, owner } = data;
-    if ("callId" in owner) return;
-    const narration = channel.state.pendingToolCallMessage;
-    channel.state.pendingToolCallMessage = null;
-    const counts = showsActivity(capability);
-    if (!narration && !counts) return;
-    if ("turnId" in owner) {
-      const text = narration ?? callLabel(data);
-      showStatusBehindTurn(ctx, () => ({ text }));
-      return;
-    }
-    if (!("runId" in owner)) return;
-    const stream = stepStream(channel.state, owner.runId);
-    const label = callLabel(data);
-    const calls =
-      !narration && stream.calls
-        ? { ...stream.calls, count: stream.calls.count + 1 }
-        : { count: counts ? 1 : 0, label: narration ?? label, narrated: narration != null };
-    stream.calls = calls;
-    const text = calls.narrated ? calls.label : withMoreCalls(calls.label, calls.count);
-    showStatusBehindTurn(ctx, () => ({ text }));
-  },
-
-  "call.started"(_event, ctx) {
-    const { channel } = ctx;
-    if (channel.state.agentSessionStatus?.status !== "suspended") return;
-    const text = channel.state.threadStatus?.text ?? "Working...";
-    showStatusBehindTurn(ctx, () => ({ force: true, text }));
-  },
-
-  "call.progress"({ data }, ctx) {
-    const { channel } = ctx;
-    const label = data.label;
-    if (!label || madeInsideCall(ctx.view, data.callId)) return;
-    if (heldWithin(lastStatusActivityAtMs(channel), Date.now())) return;
-    showStatusBehindTurn(ctx, () => ({ text: label }));
-  },
-
-  "call.settled"(event, ctx) {
-    const { data } = event;
-    const { channel } = ctx;
-    const { taskId, turnId } = event.scope ?? {};
-    if (taskId !== undefined && turnId !== undefined && data.outcome !== "interrupted") {
-      const task = sessionTables(ctx.view).tasks[taskId];
-      const pending = channel.state.pendingTaskResults;
-      const names = pending?.turnId === turnId ? pending.names : [];
-      const name = task?.kind === "agent" ? task.name : null;
-      channel.state.pendingTaskResults = { names: [...names, name], turnId };
-    }
-    if (data.label && !madeInsideCall(ctx.view, data.callId)) {
-      const text = data.label;
-      showStatusBehindTurn(ctx, () => ({ text }));
-    }
-  },
-
-  async "content.completed"({ data }, ctx) {
-    const { channel } = ctx;
-    if (data.kind === "reasoning") {
-      showLiveStatus(
-        ctx,
-        liveStatus(channel.state).reasoningCompleted(data.runId, data.value, slackStatusShown(ctx)),
+export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChannelInternalEvents {
+  return {
+    async "turn.paused"({ data }, ctx) {
+      const resolved = resolveSlackStatus(
+        status,
+        { channel: ctx.channel, phase: "paused", turnId: data.turnId, view: ctx.view },
+        null,
       );
-      return;
-    }
-    if (data.kind !== "text") return;
-    const text = typeof data.value === "string" ? data.value : "";
-    if (contentPhase(data.phase) === "narration") {
-      channel.state.pendingToolCallMessage = text ? (firstNonEmptyLine(text) ?? null) : null;
-      return;
-    }
-    channel.state.pendingToolCallMessage = null;
-    if (!text) {
-      await clearStatus(channel);
-      return;
-    }
-    const stream = streamByState.get(channel.state);
-    const prefetched =
-      stream !== undefined && stream.runId === data.runId ? stream.rootGone : undefined;
-    if (prefetched !== undefined && stream !== undefined) stream.rootGone = undefined;
-    const rootGone = prefetched ?? checkThreadRootGone(channel);
-    await statusWritesSettled(channel, { dropPending: true });
-    stopStatusKeepalive(channel.state);
-    channel.state.threadStatus = null;
-    await deliverCompletedSlackReply(channel, text, { rootGone, turnId: ctx.session.turn.id });
-  },
+      await hideStatus(ctx.channel, resolved);
+    },
 
-  async "turn.settled"({ data }, { channel }) {
-    const notice =
-      data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
-    await clearStatus(channel, { clearTyping: notice === undefined });
-    if (notice !== undefined) await channel.thread.post(notice);
-  },
+    async "delivery.settled"({ data }, { channel, view }) {
+      const codeChannel = channel.slack.codeChannel || channel.state.codeChannel === true;
+      if (data.outcome !== "ignored" || codeChannel || !idle(sessionTables(view))) return;
+      await hideStatus(channel);
+    },
 
-  async "session.ended"({ data }, { channel }) {
-    if (channel.state.agentSessionStatus != null) await clearStatus(channel);
-    const notice = failureNotice(
-      data,
-      {
-        followUp: "Start a new thread to continue — I can't pick this one back up.",
-        restart: "thread",
-      },
-      SLACK_FAILURE_NOTICE,
-    );
-    if (notice !== undefined) await channel.thread.post(notice);
-  },
-};
+    "model.settled"(event, ctx) {
+      const turnId = event.scope?.turnId;
+      if (turnId === undefined || waiting(sessionTables(ctx.view), turnId)?.on !== "work") return;
+      const working = workingTaskNames(sessionTables(ctx.view), turnId);
+      if (working.length > 0)
+        queueStatus(ctx, status, turnId, () => ({ text: waitingOnTasks(working) }));
+    },
+
+    "model.started"(event, ctx) {
+      const { channel } = ctx;
+      const turnId = event.scope?.turnId;
+      if (turnId === undefined) return;
+      const firstRun = turnsJustStarted.delete(channel.state);
+      const pending = channel.state.pendingTaskResults;
+      channel.state.pendingTaskResults = null;
+      const results = pending?.turnId === turnId ? reviewingResults(pending.names) : undefined;
+      queueStatus(ctx, status, turnId, () => {
+        const text = results ?? threadDefaultText(channel) ?? THINKING_STATUS;
+        return { text, force: !firstRun || text !== THINKING_STATUS };
+      });
+    },
+
+    "turn.started"(event, ctx) {
+      const { channel } = ctx;
+      channel.state.pendingTaskResults = null;
+      channel.state.pendingToolCallMessage = null;
+      streamByState.delete(channel.state);
+      liveStatus(channel.state).reset();
+      if (startsReplyTurn(event, ctx.view)) return;
+      turnsJustStarted.add(channel.state);
+      queueStatus(ctx, status, event.data.turnId, () => ({ text: THINKING_STATUS, force: true }));
+    },
+
+    "content.delta"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      const runId = event.scope?.runId;
+      if (runId !== undefined && data.kind !== undefined) stepStream(channel.state, runId);
+      const live = liveStatus(channel.state).delta(data, runId, slackStatusShown(ctx));
+      if (live === undefined) return;
+      if (live.startedReply) {
+        const stream = streamByState.get(channel.state);
+        if (stream !== undefined && stream.rootGone === undefined) {
+          stream.rootGone = checkThreadRootGone(channel);
+        }
+      }
+      showLiveStatus(ctx, status, event.scope?.turnId ?? ctx.session?.turn?.id ?? "", live.status);
+    },
+
+    "call.requested"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      const { capability, owner } = data;
+      if ("callId" in owner) return;
+      const narration = channel.state.pendingToolCallMessage;
+      channel.state.pendingToolCallMessage = null;
+      const counts = showsActivity(capability);
+      if (!narration && !counts) return;
+      const turnId = event.scope?.turnId ?? ctx.session?.turn?.id ?? "";
+      if ("turnId" in owner) {
+        const text = narration ?? callLabel(data);
+        if (
+          status !== undefined &&
+          resolveSlackStatus(status, { channel, phase: "working", turnId, view: ctx.view }, text)
+            ?.text !== null
+        ) {
+          touchStatusActivity(channel);
+        }
+        queueStatus(ctx, status, turnId, () => ({ text }));
+        return;
+      }
+      if (!("runId" in owner)) return;
+      const stream = stepStream(channel.state, owner.runId);
+      const label = callLabel(data);
+      const calls =
+        !narration && stream.calls
+          ? { ...stream.calls, count: stream.calls.count + 1 }
+          : { count: counts ? 1 : 0, label: narration ?? label, narrated: narration != null };
+      stream.calls = calls;
+      const text = calls.narrated ? calls.label : withMoreCalls(calls.label, calls.count);
+      if (
+        status !== undefined &&
+        resolveSlackStatus(status, { channel, phase: "working", turnId, view: ctx.view }, text)
+          ?.text !== null
+      ) {
+        touchStatusActivity(channel);
+      }
+      queueStatus(ctx, status, turnId, () => ({ text }));
+    },
+
+    "call.started"(event, ctx) {
+      const { channel } = ctx;
+      const turnId = event.scope?.turnId ?? ctx.session?.turn?.id ?? "";
+      const paused =
+        channel.state.agentSessionStatus?.status === "suspended" ||
+        channel.state.threadStatus?.paused === true ||
+        (channel.state.threadStatus?.atMs === 0 && channel.state.threadStatus.text.length > 0);
+      if (!paused || waiting(sessionTables(ctx.view), turnId)?.on === "interaction") {
+        return;
+      }
+      const text = threadDefaultText(channel) ?? "Working...";
+      queueStatus(ctx, status, turnId, () => ({ force: true, text }));
+    },
+
+    "call.progress"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      const label = data.label;
+      if (!label || madeInsideCall(ctx.view, data.callId)) return;
+      if (heldWithin(lastStatusActivityAtMs(channel), Date.now())) return;
+      queueStatus(ctx, status, event.scope?.turnId ?? ctx.session?.turn?.id ?? "", () => ({
+        text: label,
+      }));
+    },
+
+    "call.settled"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      const { taskId, turnId } = event.scope ?? {};
+      if (taskId !== undefined && turnId !== undefined && data.outcome !== "interrupted") {
+        const task = sessionTables(ctx.view).tasks[taskId];
+        const pending = channel.state.pendingTaskResults;
+        const names = pending?.turnId === turnId ? pending.names : [];
+        const name = task?.kind === "agent" ? task.name : null;
+        channel.state.pendingTaskResults = { names: [...names, name], turnId };
+      }
+      if (data.label && !madeInsideCall(ctx.view, data.callId)) {
+        const text = data.label;
+        queueStatus(ctx, status, turnId ?? ctx.session?.turn?.id ?? "", () => ({ text }));
+      }
+    },
+
+    async "content.completed"(event, ctx) {
+      const { data } = event;
+      const { channel } = ctx;
+      if (data.kind === "reasoning") {
+        showLiveStatus(
+          ctx,
+          status,
+          event.scope?.turnId ?? ctx.session?.turn?.id ?? "",
+          liveStatus(channel.state).reasoningCompleted(
+            data.runId,
+            data.value,
+            slackStatusShown(ctx),
+          ),
+        );
+        return;
+      }
+      if (data.kind !== "text") return;
+      const text = typeof data.value === "string" ? data.value : "";
+      if (contentPhase(data.phase) === "narration") {
+        channel.state.pendingToolCallMessage = text ? (firstNonEmptyLine(text) ?? null) : null;
+        return;
+      }
+      channel.state.pendingToolCallMessage = null;
+      if (!text) {
+        const resolved = resolveSlackStatus(
+          status,
+          {
+            channel,
+            phase: "settled",
+            turnId: event.scope?.turnId ?? ctx.session?.turn?.id ?? "",
+            view: ctx.view,
+          },
+          null,
+        );
+        await clearStatus(channel, { resolved });
+        return;
+      }
+      const stream = streamByState.get(channel.state);
+      const prefetched =
+        stream !== undefined && stream.runId === data.runId ? stream.rootGone : undefined;
+      if (prefetched !== undefined && stream !== undefined) stream.rootGone = undefined;
+      const rootGone = prefetched ?? checkThreadRootGone(channel);
+      await statusWritesSettled(channel, { dropPending: true });
+      stopStatusKeepalive(channel.state);
+      channel.state.threadStatus = null;
+      await deliverCompletedSlackReply(channel, text, { rootGone, turnId: ctx.session.turn.id });
+    },
+
+    async "turn.settled"({ data }, ctx) {
+      const { channel } = ctx;
+      const notice =
+        data.outcome === "failed" ? failureNotice(data, "turn", SLACK_FAILURE_NOTICE) : undefined;
+      const resolved = resolveSlackStatus(
+        status,
+        { channel, phase: "settled", turnId: data.turnId, view: ctx.view },
+        null,
+      );
+      await clearStatus(channel, { clearTyping: notice === undefined, resolved });
+      if (notice !== undefined) await channel.thread.post(notice);
+    },
+
+    async "session.ended"({ data }, { channel }) {
+      if (channel.state.agentSessionStatus != null) await clearStatus(channel);
+      const notice = failureNotice(
+        data,
+        {
+          followUp: "Start a new thread to continue — I can't pick this one back up.",
+          restart: "thread",
+        },
+        SLACK_FAILURE_NOTICE,
+      );
+      if (notice !== undefined) await channel.thread.post(notice);
+    },
+  };
+}
+
+export const defaultEvents: SlackChannelInternalEvents = createDefaultSlackEvents();

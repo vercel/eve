@@ -274,15 +274,15 @@ export default {
       sunset: "when @vercel/oidc lazy-loads token-util on CLI refresh",
     },
     {
-      package: "@workflow/core@5.13.1",
-      path: "patches/@workflow__core@5.13.1.patch",
+      package: "@workflow/core@5.13.2",
+      path: "patches/@workflow__core@5.13.2.patch",
       issue: "https://github.com/vercel/eve/issues/7292",
       sunset:
         "when @workflow/core exports ./private and accepts loadAsset in createPrebuiltQuickJSBaseline",
     },
     {
-      package: "@workflow/world-local@5.7.2",
-      path: "patches/@workflow__world-local@5.7.2.patch",
+      package: "@workflow/world-local@5.7.3",
+      path: "patches/@workflow__world-local@5.7.3.patch",
       issue: "https://github.com/vercel/eve/issues/7292",
       sunset:
         "when @workflow/world-local embeds its package version instead of falling back to 'bundled'",

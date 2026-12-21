@@ -15,7 +15,7 @@ import { isObject } from "#shared/guards.js";
 import { cardToBlocks, cardToFallbackText } from "#channels/slack/blocks.js";
 import { resolveSlackInboundMrkdwn } from "#channels/slack/inbound-content.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";
-import { setSlackSessionStatus } from "#channels/slack/session-status.js";
+import { setSlackSessionStatus, type SlackSessionStatus } from "#channels/slack/session-status.js";
 import { truncateTypingStatus } from "#channels/slack/limits.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import { compareSlackTs } from "#channels/slack/thread.js";
@@ -529,6 +529,7 @@ export function buildSlackBinding(input: {
   readonly installationTeamId?: string;
   readonly teamId: string | undefined;
   readonly onThreadTsChanged?: (ts: string) => void;
+  readonly onSessionStatus?: (status: SlackSessionStatus) => void;
   readonly threadRootGone?: () => Promise<boolean>;
   readonly onPosted?: () => void;
   readonly threadCache?: SlackThreadCache;
@@ -875,7 +876,8 @@ export function buildSlackBinding(input: {
     async startTyping(status) {
       if (!input.channelId) return;
       if (codeChannel) {
-        await setSlackSessionStatus(
+        const nextStatus: SlackSessionStatus = status ? "processing" : "active";
+        const result = await setSlackSessionStatus(
           {
             channelId: input.channelId,
             codeChannel: true,
@@ -883,9 +885,10 @@ export function buildSlackBinding(input: {
             teamId: input.teamId,
             threadTs: "",
           },
-          status ? "processing" : "active",
+          nextStatus,
           input.installationTeamId ?? input.teamId,
         );
+        if (result === "ok") input.onSessionStatus?.(nextStatus);
         return;
       }
       if (!currentThreadTs) return;

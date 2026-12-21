@@ -106,7 +106,12 @@ export {
   type SlackRendererEvents,
   type SlackRenderHandler,
   type SlackRenderNext,
+  type SlackStatus,
+  type SlackStatusContext,
+  type SlackStatusPhase,
 } from "#channels/slack/renderers.js";
+
+export type { SlackSessionStatus } from "#channels/slack/session-status.js";
 
 export type { TaskCard } from "#channel/task-card.js";
 

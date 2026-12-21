@@ -7,7 +7,7 @@ index 66ce758..d3acaad 100644
      packageInfo.cached = {
          name: PACKAGE_NAME,
 -        version: 'bundled',
-+        version: '5.7.2',
++        version: '5.7.3',
      };
      return packageInfo.cached;
  }

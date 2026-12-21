@@ -237,8 +237,8 @@ catalogs:
       specifier: 4.0.0
       version: 4.0.0
     '@workflow/world-postgres':
-      specifier: 5.8.1
-      version: 5.8.1
+      specifier: 5.9.0
+      version: 5.9.0
     ai:
       specifier: ^7.1.4
       version: 7.1.4
@@ -295,8 +295,8 @@ patchedDependencies:
   '@ai-sdk/mcp@2.0.114': 18550427469cb100def147fa728f7fb8dd44ea3c549b042de73886f864c64ca9
   '@modelcontextprotocol/server@2.4.0': f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924
   '@vercel/oidc@6.0.5': 6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867
-  '@workflow/core@5.13.1': fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0
-  '@workflow/world-local@5.7.2': 63888e0a905cce2f37c93233861c099b9b093b9c77287e3004dcf6234c37aa22
+  '@workflow/core@5.13.2': fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0
+  '@workflow/world-local@5.7.3': 211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906
 
 importers:
 
@@ -686,7 +686,7 @@ importers:
         version: link:../../../e2e/fixtures/e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       dd-trace:
         specifier: 6.24.0
         version: 6.24.0
@@ -988,7 +988,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1007,7 +1007,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1029,7 +1029,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1054,7 +1054,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1073,7 +1073,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1095,7 +1095,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1117,7 +1117,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1139,7 +1139,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1161,7 +1161,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1183,7 +1183,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1202,7 +1202,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1221,7 +1221,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1240,7 +1240,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1262,7 +1262,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1284,7 +1284,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1312,7 +1312,7 @@ importers:
         version: 2.9.2(@ai-sdk/mcp@2.0.114(patch_hash=18550427469cb100def147fa728f7fb8dd44ea3c549b042de73886f864c64ca9)(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(4361848e2b8aebf7ee638154ef35f1b5))(eve@packages+eve)
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1353,7 +1353,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1375,7 +1375,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1394,7 +1394,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1416,7 +1416,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1438,7 +1438,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1457,7 +1457,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1479,7 +1479,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1501,7 +1501,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1526,7 +1526,7 @@ importers:
         version: file:e2e/fixtures/agent-tools/fixtures/dynamic-import-dependency
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1548,7 +1548,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1570,7 +1570,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1592,7 +1592,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1614,7 +1614,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1633,7 +1633,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1685,7 +1685,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1783,7 +1783,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -1805,7 +1805,7 @@ importers:
         version: link:../e2e-config
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       eve:
         specifier: workspace:*
         version: link:../../../packages/eve
@@ -2021,26 +2021,26 @@ importers:
         specifier: 0.1.0
         version: 0.1.0
       '@workflow/core':
-        specifier: 5.13.1
-        version: 5.13.1(patch_hash=fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)
+        specifier: 5.13.2
+        version: 5.13.2(patch_hash=fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)
       '@workflow/errors':
-        specifier: 5.3.2
-        version: 5.3.2
+        specifier: 5.3.3
+        version: 5.3.3
       '@workflow/serde':
         specifier: 5.0.1
         version: 5.0.1
       '@workflow/world':
-        specifier: 5.5.2
-        version: 5.5.2
+        specifier: 5.5.3
+        version: 5.5.3
       '@workflow/world-local':
-        specifier: 5.7.2
-        version: 5.7.2(patch_hash=63888e0a905cce2f37c93233861c099b9b093b9c77287e3004dcf6234c37aa22)(@opentelemetry/api@1.9.1)
+        specifier: 5.7.3
+        version: 5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)
       '@workflow/world-postgres':
         specifier: 'catalog:'
-        version: 5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
       '@workflow/world-vercel':
-        specifier: 5.13.1
-        version: 5.13.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
+        specifier: 5.13.2
+        version: 5.13.2(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
       ai:
         specifier: 'catalog:'
         version: 7.1.4(zod@4.6.7)
@@ -10180,8 +10180,8 @@ packages:
   '@vue/shared@3.5.45':
     resolution: {integrity: sha512-ue9fgHmVNPlP7iW3+cxoBX/Cnlw53dHlVSw0JKGY6z1lObg8pHoj928M2nzG4/yVsMZ3NaRZ2s2z61uC16NDwQ==}
 
-  '@workflow/core@5.13.1':
-    resolution: {integrity: sha512-EJuZRK6nM4bqCn0UMnpSLCHhepOuyRwDXdJK3jLjfaEg7Ppvl0ZtnBKet4S47t64oe1O4OAGhcGTpuOCtoDtag==}
+  '@workflow/core@5.13.2':
+    resolution: {integrity: sha512-/mcG4MpEIYR7XOz8M+DqDR3JoToEbm0ChnWGb0uXv9FG+FbrHIGAHAAAThM6jUAKRYAX4zNSOdYCyul1X5ZKaA==}
     peerDependencies:
       '@opentelemetry/api': '1'
       '@types/opentelemetry__api': '*'
@@ -10191,8 +10191,8 @@ packages:
       '@types/opentelemetry__api':
         optional: true
 
-  '@workflow/errors@5.3.2':
-    resolution: {integrity: sha512-BcwF5UmPgnBETsFpMv8RJvGrlaoGzfNLoMgNU/K4Xpag3vNOw3F0oWg1LWmVgeXdBLTaV24QhJ/PD6bTyAsJ6w==}
+  '@workflow/errors@5.3.3':
+    resolution: {integrity: sha512-qgYxhAHlwWF5RJWm39Z2itrcm3SecGiUfMUW+BOn7tyiCX6bXwdWFrwB2HZ8UEXMZJCSAgwCrHMPUowGl+CJoA==}
 
   '@workflow/serde@4.1.0':
     resolution: {integrity: sha512-pav4F2BoirECWR7Nf1TKt+2eETcBj7jj4cBefQ8VXQCA6NPkaKeLfj/zMgi+3zYV5ZIBT4GuUiphsj0/b9hPQQ==}
@@ -10206,8 +10206,8 @@ packages:
   '@workflow/utils@5.2.2':
     resolution: {integrity: sha512-P5uBeaXUJnaMwh6s2a59KUbEO43J6p6b6yeyb4/95Gl6YBIWECwGCu6Tid1GXW5p8EYv2EJh5AAOdYzJ2sUCIQ==}
 
-  '@workflow/world-local@5.7.2':
-    resolution: {integrity: sha512-XkSmlyk7NtoZcKffgIoyqZaBrQ/ef2gmUBQe7ezwZUM4ITOJNae8JqdBW08bL+qrTOLTfkJqNTSwvcWyZR+fLQ==}
+  '@workflow/world-local@5.7.3':
+    resolution: {integrity: sha512-/jYHJo8eH39A0d+0fHcGtkxS5Kg7iXbxV1tz75zvtq3JiL3vtXq0Kua9lLvWhxpzQHJ8N5X5mj+uCvmYD3ldJw==}
     engines: {node: '>=22.13.0'}
     peerDependencies:
       '@opentelemetry/api': '1'
@@ -10218,12 +10218,12 @@ packages:
       '@types/opentelemetry__api':
         optional: true
 
-  '@workflow/world-postgres@5.8.1':
-    resolution: {integrity: sha512-Fp4P8NvtQWO7eAiCP1hhxpiS7RnYG0tvpvIrQIGZagv0bPovfdHGsr+jVdGWKy8cEUr4l1/VlnTb48mcddZ2Ug==}
+  '@workflow/world-postgres@5.9.0':
+    resolution: {integrity: sha512-maOiCYfAhaEkhzE57JyQubKLWvyXbnsr9SkGDsAv9iUKZJZ6G9Iig3uVp6klRjxbXKGNGoGPliJcX9ZWI29y6g==}
     hasBin: true
 
-  '@workflow/world-vercel@5.13.1':
-    resolution: {integrity: sha512-BHe8y3Kiu/rSos/MXUcXpraGOah1wVFFa6GXvgE1ndtWTlyfcGl5l/0pZ9xr/w61WRSYX1ya72giC5FMnRU+gg==}
+  '@workflow/world-vercel@5.13.2':
+    resolution: {integrity: sha512-IbbfxT4ZNb8hv7qTlBR7QsRORbfJM0O9ogpvLUk9dICiqAJrQ4uM/NGEaWtZ4mUuQQOQyQZ+fcpjZyC4h1hkYw==}
     peerDependencies:
       '@opentelemetry/api': '1'
       '@types/opentelemetry__api': '*'
@@ -10233,8 +10233,8 @@ packages:
       '@types/opentelemetry__api':
         optional: true
 
-  '@workflow/world@5.5.2':
-    resolution: {integrity: sha512-gWOPB34xk00qCBRDcpW9p9tMQtncufg00Vx6IrK9nQEhTUTToNnXTesMmbu0qhHIDmkh9OU35A+pJqTNLMObUw==}
+  '@workflow/world@5.5.3':
+    resolution: {integrity: sha512-CJT3lLyvRCGpdkPvF77pELjertmwxmzAPIA/GeqhPXo4VKVDwphEkFYqBLd5cipOO7DAzUAa4LmnzuwLFEHg0Q==}
 
   '@zernio/chat-sdk-adapter@0.5.1':
     resolution: {integrity: sha512-2HlNkl+6RUmN7l/nUYrtHY1Vk9FGXzu5b8mQ+npiwfpEBmXA2HyxIWoz+VLGxXGMgiyxUCIve8afHeST8tuYog==}
@@ -26343,18 +26343,18 @@ snapshots:
 
   '@vue/shared@3.5.45': {}
 
-  '@workflow/core@5.13.1(patch_hash=fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)':
+  '@workflow/core@5.13.2(patch_hash=fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@standard-schema/spec': 1.1.0
       '@types/ms': 2.1.0
       '@vercel/functions': 3.13.0(@types/ws@8.18.1)(ws@8.23.1)
-      '@workflow/errors': 5.3.2
+      '@workflow/errors': 5.3.3
       '@workflow/serde': 5.0.1
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.2
-      '@workflow/world-local': 5.7.2(patch_hash=63888e0a905cce2f37c93233861c099b9b093b9c77287e3004dcf6234c37aa22)(@opentelemetry/api@1.9.1)
-      '@workflow/world-vercel': 5.13.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
+      '@workflow/world': 5.5.3
+      '@workflow/world-local': 5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)
+      '@workflow/world-vercel': 5.13.2(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
       acorn: 8.19.0
       devalue: 6.0.4
       ms: 2.1.3
@@ -26375,10 +26375,10 @@ snapshots:
       - utf-8-validate
       - ws
 
-  '@workflow/errors@5.3.2':
+  '@workflow/errors@5.3.3':
     dependencies:
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.2
+      '@workflow/world': 5.5.3
       ms: 2.1.3
 
   '@workflow/serde@4.1.0': {}
@@ -26391,11 +26391,11 @@ snapshots:
     dependencies:
       ms: 2.1.3
 
-  '@workflow/world-local@5.7.2(patch_hash=63888e0a905cce2f37c93233861c099b9b093b9c77287e3004dcf6234c37aa22)(@opentelemetry/api@1.9.1)':
+  '@workflow/world-local@5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)':
     dependencies:
-      '@workflow/errors': 5.3.2
+      '@workflow/errors': 5.3.3
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.2
+      '@workflow/world': 5.5.3
       async-sema: 3.1.1
       ulid: 3.0.2
       undici: 7.30.5
@@ -26403,12 +26403,12 @@ snapshots:
     optionalDependencies:
       '@opentelemetry/api': 1.9.1
 
-  '@workflow/world-postgres@5.8.1(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)':
+  '@workflow/world-postgres@5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)':
     dependencies:
-      '@workflow/errors': 5.3.2
+      '@workflow/errors': 5.3.3
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.2
-      '@workflow/world-local': 5.7.2(patch_hash=63888e0a905cce2f37c93233861c099b9b093b9c77287e3004dcf6234c37aa22)(@opentelemetry/api@1.9.1)
+      '@workflow/world': 5.5.3
+      '@workflow/world-local': 5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)
       cbor-x: 1.6.9
       dotenv: 17.4.2
       drizzle-orm: 0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2)
@@ -26475,14 +26475,14 @@ snapshots:
       - supports-color
       - typescript
 
-  '@workflow/world-vercel@5.13.1(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)':
+  '@workflow/world-vercel@5.13.2(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)':
     dependencies:
       '@vercel/functions': 3.13.0(@types/ws@8.18.1)(ws@8.23.1)
       '@vercel/oidc': 6.0.5(patch_hash=6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867)
       '@vercel/queue': 0.12.1(@opentelemetry/api@1.9.1)
-      '@workflow/errors': 5.3.2
+      '@workflow/errors': 5.3.3
       '@workflow/utils': 5.2.2
-      '@workflow/world': 5.5.2
+      '@workflow/world': 5.5.3
       cbor-x: 1.6.9
       ulid: 3.0.2
       undici: 7.30.5
@@ -26499,7 +26499,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@workflow/world@5.5.2':
+  '@workflow/world@5.5.3':
     dependencies:
       '@workflow/utils': 5.2.2
       ulid: 3.0.2
