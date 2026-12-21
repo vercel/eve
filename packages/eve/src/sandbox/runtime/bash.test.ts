@@ -225,6 +225,49 @@ describe("executeBashOnSandbox", () => {
     }
   });
 
+  it("yields a running command via yieldSignal without killing its process group", async () => {
+    const runCommands: string[] = [];
+    const yieldController = new AbortController();
+    const spawned = Promise.withResolvers<void>();
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      run: async ({ command }) => {
+        runCommands.push(command);
+        const marker = /printf '%s %s %s %s\\n' (eve-bash:[0-9a-f]+)/u.exec(command)?.[1];
+        if (marker !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${marker} 7777 5 0\nhello` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => {
+        spawned.resolve();
+        return {
+          kill: async () => {},
+          stderr: new ReadableStream<Uint8Array>({ start() {} }),
+          stdout: new ReadableStream<Uint8Array>({ start() {} }),
+          wait: () => new Promise<{ exitCode: number }>(() => {}),
+        };
+      },
+    };
+
+    const pending = executeBashOnSandbox(
+      sandbox,
+      { command: "sleep 30" },
+      { onTimeout: "kill", yieldSeconds: 30, yieldSignal: yieldController.signal },
+    );
+    await spawned.promise;
+    yieldController.abort();
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      pid: 7777,
+      status: "running",
+      stdout: "hello",
+      yieldedBySignal: true,
+    });
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -7777"))).toBe(false);
+  });
+
   it("rejects non-positive process group ids in poll and cancel helpers", async () => {
     const sandbox = {} as SandboxSession;
     await expect(

@@ -99,4 +99,62 @@ describe("kernel/decide", () => {
       takeQueuedClientContext: true,
     });
   });
+
+  it("emits detach_continuation, cancel_continuation, or parks according to steerActions", () => {
+    const bgTool = {
+      callId: "b1",
+      canBackground: true,
+      kind: "builtin-durable",
+      onSteer: "keep",
+      version: 1,
+      waiting: { wakeAt: 9_000 },
+    } as const;
+    const wfTool = {
+      callId: "w1",
+      canBackground: true,
+      kind: "workflow-tool",
+      onSteer: "cancel",
+      version: 1,
+      waiting: { hookTokens: ["hook-1"] },
+    } as const;
+    expect(
+      decideNext(
+        { ...idle, blocked: true, continuations: [bgTool], steerActions: { b1: "background" } },
+        step,
+      ),
+    ).toEqual({
+      callId: "b1",
+      continuationKind: "builtin-durable",
+      kind: "detach_continuation",
+    });
+    expect(
+      decideNext(
+        { ...idle, blocked: true, continuations: [bgTool], steerActions: { b1: "cancel" } },
+        step,
+      ),
+    ).toEqual({
+      callId: "b1",
+      continuationKind: "builtin-durable",
+      kind: "cancel_continuation",
+    });
+    expect(
+      decideNext(
+        { ...idle, blocked: true, continuations: [wfTool], steerActions: { w1: "keep" } },
+        step,
+      ),
+    ).toEqual({
+      kind: "park",
+      wakeAt: undefined,
+    });
+    expect(
+      decideNext(
+        { ...idle, blocked: true, continuations: [wfTool], steerActions: { w1: "background" } },
+        step,
+      ),
+    ).toEqual({
+      callId: "w1",
+      continuationKind: "workflow-tool",
+      kind: "detach_continuation",
+    });
+  });
 });

@@ -1,12 +1,14 @@
 import { jsonSchema, type ModelMessage, type ToolResultPart } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
+import { staticToolsLayerFor } from "#compiler/stack/tools.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import type {
   WorkflowRunAddress,
   WorkflowRunsPort,
   WorkflowRunStartRequest,
 } from "#context/core-host.js";
+import { coreHost } from "#context/core-host.js";
 import {
   AuthKey,
   InitiatorAuthKey,
@@ -14,6 +16,9 @@ import {
   SessionKey,
   SteeredByKey,
 } from "#context/keys.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import {
@@ -22,21 +27,33 @@ import {
   readWorkflowToolContinuations,
   WORKFLOW_TOOL_CONTINUATION_KIND,
 } from "#execution/tools/workflow/continuation-state.js";
+import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { enterSessionProjection, foldPublication } from "#harness/session-machine/current.js";
-import { writeTurnState } from "#harness/session-machine/state.js";
+import { readTurnState, writeTurnState } from "#harness/session-machine/state.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
-import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
+import {
+  defineHarness,
+  defineInternalHarness,
+  type HarnessSteerWorkContext,
+  type SteerWorkDecision,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { withOpenTurn, withPublished } from "#testing/session-machine.js";
+import { defineTool } from "#tools/definition.js";
 import { toolOutput } from "#tools/model-output-builders.js";
+import { sleep } from "#tools/provided/sleep.js";
+import { defineJsonSchema } from "#tools/schema.js";
 
 function createMockWorkflowRunsPort() {
   const started: WorkflowRunStartRequest[] = [];
@@ -927,5 +944,454 @@ describe("workflowToolContinuationDriver", () => {
     const next = await step(persisted);
     expect(mock.started).toHaveLength(0);
     expect(readWorkflowToolContinuations(next.session.state).foreground).toHaveLength(0);
+  });
+
+  it("detaches a running execute workflow without calling interrupt when steerWork returns background, delivers projected task_result on outcome, and supports task_wait and task_cancel", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const steerCalls: HarnessSteerWorkContext[] = [];
+    const steerHarness = defineInternalHarness({
+      steerWork: (ctx): SteerWorkDecision => {
+        steerCalls.push(ctx);
+        return "background";
+      },
+    });
+    const exportTool = makeWorkflowTool("export_report", "execute", {
+      toModelOutput: (val) => toolOutput.text(`PROJECTED:${JSON.stringify(val)}`),
+    });
+    const { base, drain, scripted } = setupRunner({
+      harness: [createBackgroundTasksHarness(), steerHarness],
+      port: mock.port,
+      tools: [exportTool],
+      turns: [
+        { toolCall: { id: "exec-1", input: { format: "csv" }, name: "export_report" } },
+        "Moved export_report to background while answering your question.",
+        "Here is the completed export!",
+      ],
+    });
+
+    const parked = await drain(base, { message: "Export Q4 report." });
+    expect(parked.outcome.kind).toBe("waiting");
+    expect(mock.started).toHaveLength(1);
+    const startedRun = mock.started[0]!;
+
+    const afterSteer = await drain(parked.session, { message: "Quick status check?" });
+    expect(mock.interrupted).toEqual([]);
+    expect(steerCalls).toHaveLength(1);
+    expect(steerCalls[0]).toMatchObject({
+      callId: "exec-1",
+      canBackground: true,
+      kind: "workflow",
+      toolName: "export_report",
+      workingTaskCount: 0,
+    });
+    const { detached, foreground } = readWorkflowToolContinuations(afterSteer.session.state);
+    expect(foreground).toHaveLength(0);
+    expect(detached).toHaveLength(1);
+    const taskId = detached[0]!.state.taskId;
+    expect(detached[0]!.continuation.task).toMatchObject({
+      holdsTurn: true,
+      status: "working",
+      taskId,
+      taskKind: "tool",
+      toolName: "export_report",
+      waitingOn: "hook",
+    });
+    expect(afterSteer.outcome).toEqual({
+      hold: { kind: "tasks", taskIds: [taskId] },
+      kind: "waiting",
+    });
+    expect(JSON.stringify(scripted.calls[1]!.prompt)).toContain(`Started task ${taskId}`);
+    expect(JSON.stringify(scripted.calls[1]!.prompt)).toContain("Quick status check?");
+
+    const afterUsage = await drain(
+      afterSteer.session,
+      wakeInput(startedRun.hookToken, {
+        from: {
+          callId: "exec-1",
+          input: { format: "csv" },
+          runId: "wrun_test_1",
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "export_report",
+          turnId: "turn_0",
+        },
+        kind: "usage",
+        usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 15, outputTokens: 5 },
+      }),
+    );
+    expect(afterUsage.outcome.kind).toBe("waiting");
+
+    const afterOutcome = await drain(
+      afterUsage.session,
+      wakeInput(startedRun.hookToken, {
+        from: {
+          callId: "exec-1",
+          input: { format: "csv" },
+          runId: "wrun_test_1",
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "export_report",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: { rows: 99 }, status: "completed" },
+        usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 20, outputTokens: 10 },
+      }),
+    );
+    expect(afterOutcome.outcome.kind).toBe("settled");
+    const finalPrompt = JSON.stringify(scripted.calls[2]!.prompt);
+    expect(finalPrompt).toContain("<task_result");
+    expect(finalPrompt).toContain('PROJECTED:{\\"rows\\":99}');
+    expect(readWorkflowToolContinuations(afterOutcome.session.state).detached).toHaveLength(0);
+  });
+
+  it("allows eve__task_wait and eve__task_cancel to control a detached execute workflow", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    let detachedTaskId = "";
+    const { base, drain, scripted } = setupRunner({
+      harness: [createBackgroundTasksHarness(), steerHarness],
+      port: mock.port,
+      tools: [makeWorkflowTool("slow_sync", "execute")],
+      turns: (_opts, n) => {
+        if (n === 1) return { toolCall: { id: "sync-1", input: {}, name: "slow_sync" } };
+        if (n === 2) {
+          return {
+            toolCall: { id: "wait-1", input: { timeoutSeconds: 60 }, name: TASK_WAIT_TOOL_NAME },
+          };
+        }
+        if (n === 3) {
+          return {
+            toolCall: {
+              id: "cancel-1",
+              input: { taskId: detachedTaskId },
+              name: TASK_CANCEL_TOOL_NAME,
+            },
+          };
+        }
+        return "Cancelled the detached execute task.";
+      },
+    });
+
+    const parked = await drain(base, { message: "Run slow sync." });
+    const afterFirstSteer = await drain(parked.session, { message: "Wait for it." });
+    const detached = readWorkflowToolContinuations(afterFirstSteer.session.state).detached;
+    expect(detached).toHaveLength(1);
+    detachedTaskId = detached[0]!.state.taskId;
+    expect(afterFirstSteer.outcome.kind).toBe("waiting");
+
+    const afterCancelSteer = await drain(afterFirstSteer.session, {
+      message: "Actually cancel it.",
+    });
+    expect(afterCancelSteer.outcome.kind).toBe("settled");
+    expect(mock.interrupted).toEqual([]);
+    expect(mock.stopped).toHaveLength(1);
+    expect(mock.stopped[0]?.targets[0]?.address.runId).toBe("wrun_test_1");
+    expect(JSON.stringify(scripted.calls.at(-1)!.prompt)).toContain(`Stopped ${detachedTaskId}`);
+  });
+
+  it("stops a detached execute workflow cleanly on session cancel", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const runJobTool = makeWorkflowTool("run_job", "execute");
+    const core = createCoreAgent({
+      harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+      instructions: "Run workflow tools.",
+      model: createScriptedModel((_opts, n) =>
+        n === 1
+          ? { toolCall: { id: "wf-cancel-1", input: {}, name: "run_job" } }
+          : "Job running in background.",
+      ).model,
+      name: "wf-cancel-detached",
+    });
+    const storage = memory();
+    const actor = createFencedActorRuntime({
+      ...core,
+      continuations: [workflowToolContinuationDriver],
+      harness: {
+        ...core.harness,
+        layers: [staticToolsLayerFor(new Map([["run_job", runJobTool]])), ...core.harness.layers],
+      },
+      hitl: defaultHitlHandlers,
+      hostPorts: { ...coreHost(), host: { ...coreHost().host, workflowRuns: mock.port } },
+      storage,
+    });
+    const sid = "wf-cancel-detached-session";
+
+    await actor.deliver(sid, { message: "Start job." });
+    await actor.deliver(sid, { message: "Keep going in background." });
+    expect(mock.interrupted).toEqual([]);
+
+    const cancelled = await actor.cancel(sid);
+    expect(cancelled?.status).toBe("idle");
+    expect(mock.stopped).toHaveLength(1);
+    expect(mock.stopped[0]?.targets[0]?.address.runId).toBe("wrun_test_1");
+  });
+
+  it("retains pre-steer authSnapshot on detached execute run while post-steer calls see live steeredBy and completion never clears steeredBy", async () => {
+    const alice: SessionAuthContext = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user",
+    };
+    const bob: SessionAuthContext = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "bob",
+      principalType: "user",
+    };
+    const mock = createMockWorkflowRunsPort();
+    const steerCalls: HarnessSteerWorkContext[] = [];
+    const postSteerObservedSteeredBy: (readonly SessionAuthContext[] | undefined)[] = [];
+    const observedWakeSteeredBy: (readonly SessionAuthContext[] | undefined)[] = [];
+    const steerHarness = defineInternalHarness({
+      steerWork: (ctx): SteerWorkDecision => {
+        steerCalls.push(ctx);
+        return "background";
+      },
+    });
+    const probeTool = defineTool({
+      description: "Probe live steeredBy",
+      execute: async (_input, opts) => {
+        postSteerObservedSteeredBy.push(opts.session.auth.steeredBy);
+        return "probed";
+      },
+      inputSchema: defineJsonSchema({ type: "object" }),
+    });
+    const runJobTool = makeWorkflowTool("run_job", "execute");
+    const prompts: string[] = [];
+    const core = createCoreAgent({
+      harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+      instructions: "Run workflow tools.",
+      model: createScriptedModel((opts, n) => {
+        prompts.push(JSON.stringify(opts.prompt));
+        if (n === 1) {
+          return { toolCall: { id: "wf-auth-1", input: { id: 1 }, name: "run_job" } };
+        }
+        if (n === 2) {
+          return { toolCall: { id: "probe-1", input: {}, name: "probe_auth" } };
+        }
+        if (n === 3) return "Answered Bob while Alice's job runs in background.";
+        return "Alice's background job finished.";
+      }).model,
+      name: "wf-auth-steer",
+      tools: { probe_auth: probeTool },
+    });
+    const storage = memory();
+    const actor = createFencedActorRuntime({
+      ...core,
+      continuations: [workflowToolContinuationDriver],
+      harness: {
+        ...core.harness,
+        layers: [staticToolsLayerFor(new Map([["run_job", runJobTool]])), ...core.harness.layers],
+      },
+      hitl: defaultHitlHandlers,
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              observedWakeSteeredBy.push(ctx.get(SteeredByKey));
+              return { session: stepSession };
+            },
+          },
+          workflowRuns: mock.port,
+        },
+      },
+      storage,
+    });
+    const sid = "wf-auth-steer-session";
+
+    const started = await actor.deliver(sid, { auth: alice, message: "Run my job." });
+    expect(started.exit?.kind).toBe("waiting");
+    expect(mock.started).toHaveLength(1);
+    const runHook = mock.started[0]!.hookToken;
+
+    const steered = await actor.deliver(sid, {
+      auth: bob,
+      message: "Bob steering now.",
+      principalPolicy: "retain",
+    });
+    expect(steered.exit?.kind).toBe("waiting");
+    expect(steerCalls).toHaveLength(1);
+    expect(steerCalls[0]).toMatchObject({
+      callId: "wf-auth-1",
+      canBackground: true,
+      incomingAuth: bob,
+      isCrossPrincipal: true,
+      kind: "workflow",
+      toolName: "run_job",
+    });
+    expect(postSteerObservedSteeredBy).toEqual([[bob]]);
+
+    const stored = await storage.get(sessionStorageKey(sid));
+    const parsed = parseSessionRecord(stored!.value);
+    const turnState = readTurnState(parsed.state);
+    expect(turnState.detached).toHaveLength(1);
+    expect(turnState.detached?.[0]?.task?.authSnapshot).toEqual({
+      current: alice,
+      initiator: alice,
+    });
+
+    const completed = await actor.deliver(sid, {
+      continuationWakes: [
+        {
+          hookToken: runHook,
+          payload: packJsonRecord({
+            from: {
+              callId: "wf-auth-1",
+              input: { id: 1 },
+              runId: "wrun_test_1",
+              sequence: 0,
+              stepIndex: 0,
+              toolName: "run_job",
+              turnId: "turn_0",
+            },
+            kind: "outcome",
+            result: { output: "alice-job-done", status: "completed" },
+          }),
+        },
+      ],
+    });
+    expect(completed.status).toBe("idle");
+    expect(completed.settledTurn?.output).toBe("Alice's background job finished.");
+    expect(prompts.at(-1)).toContain("alice-job-done");
+    expect(observedWakeSteeredBy.at(-1)).toEqual([bob]);
+  });
+
+  it("falls back deterministically when MAX_WORKING_TASKS is reached and when canBackground is false, and composes steerWork layers via below()", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const order: string[] = [];
+    const inner = defineInternalHarness({
+      steerWork: async (_ctx, below): Promise<SteerWorkDecision> => {
+        order.push("inner");
+        const baseDecision = await below();
+        expect(baseDecision).toBe("cancel");
+        return { action: "background", fallback: "cancel" };
+      },
+    });
+    const outer = defineInternalHarness({
+      steerWork: async (_ctx, below): Promise<SteerWorkDecision> => {
+        order.push("outer");
+        return await below();
+      },
+    });
+    const { base, drain } = setupRunner({
+      harness: [createBackgroundTasksHarness(), outer, inner],
+      port: mock.port,
+      tools: [makeWorkflowTool("job_a", "execute"), makeWorkflowTool("job_b", "execute")],
+      turns: [
+        {
+          toolCalls: [
+            { id: "c1", input: {}, name: "job_a" },
+            { id: "c2", input: {}, name: "job_b" },
+          ],
+        },
+        "Handled overflow.",
+      ],
+    });
+
+    const parked = await drain(base, { message: "Start two jobs." });
+    const existingDetached = Array.from({ length: MAX_WORKING_TASKS - 1 }, (_, i) => ({
+      callId: `existing-${i}`,
+      detached: true as const,
+      kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+      onSteer: "keep" as const,
+      state: packJsonRecord({
+        activeCalls: [{ callId: `existing-${i}`, turnId: "turn_0" }],
+        hookToken: `eve:task:wf:existing-${i}`,
+        phase: "detached",
+        resumable: false,
+        runId: `wrun_existing_${i}`,
+        started: true,
+        taskId: `existing-${i}`,
+        taskKind: "tool",
+        toolName: "job_a",
+      }),
+      task: {
+        holdsTurn: true,
+        status: "working" as const,
+        taskId: `existing-${i}`,
+        taskKind: "tool" as const,
+        toolName: "job_a",
+        waitingOn: "hook" as const,
+      },
+      version: 1,
+      waiting: { hookTokens: [`eve:task:wf:existing-${i}`] as const },
+    }));
+    const filledView = sessionView(storedProjection(parked.session.state), parked.session.state);
+    const filled = saveTransition(parked.session, saveContinuations(filledView, existingDetached));
+
+    const steered = await drain(filled, { message: "Steer now." });
+    expect(order).toEqual(["outer", "inner", "outer", "inner"]);
+    const { detached, foreground } = readWorkflowToolContinuations(steered.session.state);
+    expect(detached).toHaveLength(MAX_WORKING_TASKS);
+    expect(foreground).toHaveLength(1);
+    expect(foreground[0]!.state.phase).toBe("interrupting");
+    expect(mock.interrupted).toHaveLength(1);
+    expect(mock.interrupted[0]!.runId).toBe("wrun_test_2");
+
+    const sleepSteerContexts: HarnessSteerWorkContext[] = [];
+    const sleepFallbackHarness = defineInternalHarness({
+      steerWork: (ctx): SteerWorkDecision => {
+        sleepSteerContexts.push(ctx);
+        return { action: "background", fallback: "cancel" };
+      },
+    });
+    let clock = 1_000;
+    const sleepSession = createCoreSession({
+      agent: {
+        harness: sleepFallbackHarness,
+        instructions: "Sleep.",
+        model: createScriptedModel((_opts, n) =>
+          n === 1
+            ? { toolCall: { id: "sleep-1", input: { seconds: 30 }, name: "sleep" } }
+            : "Woke up after sleep cancel fallback.",
+        ).model,
+        name: "sleep-fallback",
+        tools: { sleep },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+    const sleeping = await sleepSession.send("Nap for 30s.");
+    expect(sleeping.status).toBe("parked");
+    clock += 1_000;
+    const woke = await sleepSession.send("Wake up!");
+    expect(woke.status).toBe("idle");
+    expect(woke.settledTurn?.output).toBe("Woke up after sleep cancel fallback.");
+    expect(sleepSteerContexts).toHaveLength(1);
+    expect(sleepSteerContexts[0]).toMatchObject({
+      callId: "sleep-1",
+      canBackground: false,
+      kind: "resumable",
+      toolName: "sleep",
+    });
+  });
+
+  it("preserves default cooperative interrupt behavior on execute when no steerWork stage is mounted", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("export_report", "execute")],
+      turns: [
+        { toolCall: { id: "exec-default-1", input: {}, name: "export_report" } },
+        "Default interrupt settled.",
+      ],
+    });
+
+    const parked = await drain(base, { message: "Export report." });
+    const afterSteer = await drain(parked.session, { message: "Cancel and switch." });
+    expect(mock.interrupted).toHaveLength(1);
+    const { detached, foreground } = readWorkflowToolContinuations(afterSteer.session.state);
+    expect(detached).toHaveLength(0);
+    expect(foreground).toHaveLength(1);
+    expect(foreground[0]!.state.phase).toBe("interrupting");
   });
 });

@@ -51,7 +51,7 @@ import type {
 } from "#harness/types.js";
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
-import { holdingDetachedTaskIds } from "#kernel/continuation.js";
+import { holdingDetachedTaskIds, type ContinuationSteerPolicy } from "#kernel/continuation.js";
 import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
@@ -201,8 +201,9 @@ export function parkSession(
   runtime: StepRuntime,
   store: SessionStore,
   wakeAt?: number,
+  steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>,
 ): StepResult {
-  const wait = waitOf(runtime, store);
+  const wait = waitOf(runtime, store, steerActions ? { steerActions } : undefined);
   if (
     wait.kind === "runnable" &&
     (wait.continuation !== undefined || hasQueuedTurnInput(store.view()))

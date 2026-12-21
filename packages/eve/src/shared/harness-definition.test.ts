@@ -12,7 +12,7 @@ import {
 } from "#shared/harness-definition.js";
 
 describe("defineHarness internal stage gate", () => {
-  it.each(["scheduleToolCalls", "admitLengthCalls"] as const)(
+  it.each(["scheduleToolCalls", "admitLengthCalls", "steerWork"] as const)(
     "rejects internal stage %s in public defineHarness()",
     (stage) => {
       const layer = { [stage]: () => undefined };
@@ -70,6 +70,16 @@ describe("defineHarness internal stage gate", () => {
         admitLengthCalls: true as never,
       }),
     ).toThrow(/Harness layer "admitLengthCalls" must be of type function/);
+
+    const steering = defineInternalHarness({
+      steerWork: async (_ctx, below) => await below(),
+    });
+    expect(activeStagesOf(steering) & HARNESS_STAGE.steerWork).toBe(HARNESS_STAGE.steerWork);
+    expect(() =>
+      defineInternalHarness({
+        steerWork: "background" as never,
+      }),
+    ).toThrow(/Harness layer "steerWork" must be of type function/);
   });
 
   it("unpacks HarnessMount forms and validates known ModelErrorReason kinds", () => {

@@ -1,4 +1,4 @@
-import { effectiveModelId } from "#definitions/harness/stack.js";
+import { effectiveModelId, hasSteerWorkStage } from "#definitions/harness/stack.js";
 import type { ModelMessage } from "ai";
 
 import type { ApprovalMemory } from "#approval/evaluation.js";
@@ -381,6 +381,10 @@ async function runApproved(
           telemetry: attemptTelemetryOf(runtime, store, approvals[0]!.call.callId),
           tools,
           view,
+          ...(hasSteerWorkStage(runtime.config.harness) &&
+            runtime.config.steeringSignal !== undefined && {
+              yieldSignal: runtime.config.steeringSignal,
+            }),
         })),
         parked,
         tools,

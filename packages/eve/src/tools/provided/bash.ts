@@ -13,6 +13,7 @@ import {
 } from "#sandbox/runtime/bash.js";
 import { renderTaskReceipt } from "#execution/tasks/render.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
+import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
 import { frameworkTool } from "./framework-tool.js";
 import { toolOutput } from "#tools/model-output-builders.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
@@ -122,6 +123,7 @@ export function createBashTool(
         { readonly deadlineMs?: number; readonly directory: string; readonly pid: number },
         BashToolOutput
       >({
+        canBackground: true,
         description: `Execute a shell command in the workspace. Pass an explicit \`timeout\` (up to ${BASH_MAX_YIELD_SECONDS}s) to kill on expiry, or omit / pass >${BASH_MAX_YIELD_SECONDS}s to wait up to ${yieldSeconds}s then continue as a background task whose result arrives on completion. Returns stdout, then any stderr under \`[stderr]\` (or \`(no output)\`); non-zero exits end with \`[exit code: N]\`.`,
         detaches: true,
         inputSchema:
@@ -132,6 +134,18 @@ export function createBashTool(
         onCancel: async (state, ctx) => {
           await cancelBashJobOnSandbox(await ctx.getSandbox!(), state as BashJobHandoff);
         },
+        onDetach: (state, ctx) => {
+          const nowMs = ctx.now();
+          const deadlineMs = state.deadlineMs ?? nowMs + MAX_BASH_TASK_MS;
+          const nextState = state.deadlineMs === undefined ? { ...state, deadlineMs } : state;
+          const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\nStill running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`;
+          return {
+            receipt,
+            state: nextState,
+            wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
+          };
+        },
+        onSteer: "keep",
         resume: async (state, _event, ctx) => {
           const sandbox = await ctx.getSandbox!();
           const polled = await pollBashJobOnSandbox(sandbox, state as BashJobHandoff);
@@ -165,11 +179,19 @@ export function createBashTool(
             abortSignal: ctx.signal,
             onTimeout,
             yieldSeconds,
+            ...(onTimeout === "background" &&
+              ctx.yieldSignal !== undefined && { yieldSignal: ctx.yieldSignal }),
           });
           if (result.status === "completed") return { done: result };
           const waitSeconds = resolveBashWaitSeconds(bashInput.timeout, yieldSeconds);
           const nowMs = ctx.now();
           const deadlineMs = nowMs + MAX_BASH_TASK_MS;
+          if (result.yieldedBySignal === true) {
+            return {
+              state: { deadlineMs, directory: result.outputDirectory, pid: result.pid },
+              wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
+            };
+          }
           return {
             detach: {
               receipt: `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${formatBashPromotionPreview(result, waitSeconds)}`,

@@ -79,9 +79,11 @@ export function isValidAuthSnapshot(value: unknown): value is DetachedTaskAuthSn
 }
 
 export interface WorkflowToolStartingState {
+  readonly authSnapshot?: DetachedTaskAuthSnapshot;
   readonly phase: "starting";
   readonly auth?: DetachedTaskAuthSnapshot;
   readonly callId: string;
+  readonly canBackground?: boolean;
   readonly clearedBy?: ClearedBy;
   readonly entryPoint: "execute" | "task" | "serve" | "receive";
   readonly executeInput?: JsonValue;
@@ -89,6 +91,7 @@ export interface WorkflowToolStartingState {
   readonly isAgent: boolean;
   readonly programCall?: true;
   readonly sequence: number;
+  readonly startedAtMs?: number;
   readonly stepIndex: number;
   readonly targetTaskId?: string;
   readonly toolName: string;
@@ -97,12 +100,15 @@ export interface WorkflowToolStartingState {
 }
 
 export interface WorkflowToolExecuteRunningState {
+  readonly authSnapshot?: DetachedTaskAuthSnapshot;
   readonly phase: "running" | "interrupting";
   readonly callId: string;
   readonly hookToken: string;
+  readonly isAgent?: boolean;
   readonly programCall?: true;
   readonly runId: string;
   readonly sequence: number;
+  readonly startedAtMs?: number;
   readonly stepIndex: number;
   readonly toolName: string;
   readonly turnId: string;

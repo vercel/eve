@@ -2,6 +2,7 @@ import {
   earliestWakeAt,
   hasRunnableContinuation,
   nextContinuationForStep,
+  type ContinuationSteerPolicy,
   type ContinuationSummary,
 } from "#kernel/continuation.js";
 
@@ -14,12 +15,18 @@ export interface KernelSnapshot {
   readonly hasQueuedClientContext: boolean;
   readonly hasQueuedTurnInput: boolean;
   readonly queuedMessagePresent: boolean;
+  readonly steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>;
   readonly workingTaskIds: readonly string[];
 }
 
 export type NextEffect =
   | {
       readonly kind: "cancel_continuation";
+      readonly callId: string;
+      readonly continuationKind: string;
+    }
+  | {
+      readonly kind: "detach_continuation";
       readonly callId: string;
       readonly continuationKind: string;
     }
@@ -57,17 +64,24 @@ export function decideNext(
   step: { readonly hasTurnMessages: boolean; readonly runtimeEndsTurn: boolean },
 ): NextEffect {
   const steered = step.hasTurnMessages || snapshot.queuedMessagePresent;
-  const continuationStep = nextContinuationForStep(snapshot.continuations, { steered });
+  const continuationStep = nextContinuationForStep(snapshot.continuations, {
+    steerActions: snapshot.steerActions,
+    steered,
+  });
   if (continuationStep !== undefined) {
     const { callId, kind } = continuationStep.continuation;
-    return continuationStep.action === "cancel"
-      ? { callId, continuationKind: kind, kind: "cancel_continuation" }
-      : {
-          callId,
-          continuationKind: kind,
-          kind: "resume_continuation",
-          requeueTurnInput: step.hasTurnMessages,
-        };
+    if (continuationStep.action === "cancel") {
+      return { callId, continuationKind: kind, kind: "cancel_continuation" };
+    }
+    if (continuationStep.action === "detach") {
+      return { callId, continuationKind: kind, kind: "detach_continuation" };
+    }
+    return {
+      callId,
+      continuationKind: kind,
+      kind: "resume_continuation",
+      requeueTurnInput: step.hasTurnMessages,
+    };
   }
   if (snapshot.blocked) return { kind: "park", wakeAt: earliestWakeAt(snapshot.continuations) };
   if (snapshot.hasQueuedTurnInput && !snapshot.awaitsProviderToolResult) {

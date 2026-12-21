@@ -298,6 +298,7 @@ function coalesceList<T>(
 
 export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const answers = coalesceList(a.answers, b.answers);
+  const auth = b.auth !== undefined ? b.auth : a.auth;
   const message = coalesceMessage(a.message, b.message);
   const context = coalesceList(a.context, b.context);
   const history = coalesceList(a.history, b.history);
@@ -310,6 +311,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const result = {
     ...(deliveries && { deliveries }),
     ...(answers && { answers }),
+    ...(auth !== undefined && { auth }),
     ...(message !== undefined && { message }),
     ...(context && { context }),
     ...(history && { history }),

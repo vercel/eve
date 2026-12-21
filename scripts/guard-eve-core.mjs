@@ -476,7 +476,7 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-// Coarse dependency-leak alarm (not a tight byte ratchet; bare-core 35 KB is the tight kernel ratchet).
+// Coarse dependency-leak alarm (not a tight byte ratchet; bare-core 40 KB is the tight kernel ratchet).
 const MAX_MIN_BYTES = 550 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(

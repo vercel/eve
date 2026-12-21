@@ -3,6 +3,7 @@ import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import { hasNativeAsyncContext } from "#context/container.js";
 import { createLogger } from "#context/logging.js";
+import { hasSteerWorkStage } from "#definitions/harness/stack.js";
 import {
   workingTaskIdsOf,
   type SessionStore,
@@ -255,6 +256,10 @@ export async function executeAttemptStream(
           toolCalls: batchToolCalls,
           tools: catalog,
           view: () => store.view(),
+          ...(hasSteerWorkStage(runtime.config.harness) &&
+            runtime.config.steeringSignal !== undefined && {
+              yieldSignal: runtime.config.steeringSignal,
+            }),
         });
       };
       const mergeSettledEager = (

@@ -22,6 +22,7 @@ export function isEmptyInput(input: HarnessStepInput): boolean {
 export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStepInput | undefined {
   if (input === undefined) return undefined;
   const result: {
+    auth?: HarnessStepInput["auth"];
     context?: HarnessStepInput["context"];
     history?: HarnessStepInput["history"];
     message?: HarnessStepInput["message"];
@@ -38,6 +39,7 @@ export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStep
     result.message !== undefined ? input : undefined,
   );
   if (isEmptyInput(turnInput)) return undefined;
+  if (input.auth !== undefined) result.auth = input.auth;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
   return turnInput;
 }
@@ -57,6 +59,7 @@ export function withoutTurnInput(input: ResolvedStepInput | undefined): Resolved
 export function compactInput(input: ResolvedStepInput | undefined): ResolvedStepInput {
   if (input === undefined) return {};
   const result: {
+    auth?: HarnessStepInput["auth"];
     context?: HarnessStepInput["context"];
     history?: HarnessStepInput["history"];
     answers?: HarnessStepInput["answers"];
@@ -76,6 +79,7 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
   if (input.metadata !== undefined) result.metadata = input.metadata;
   if (input.outputSchema !== undefined) result.outputSchema = input.outputSchema;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
+  if (input.auth !== undefined && Object.keys(result).length > 0) result.auth = input.auth;
   return preserveFrameworkKind(
     preserveClientContext(result, input),
     result.message !== undefined ? input : undefined,

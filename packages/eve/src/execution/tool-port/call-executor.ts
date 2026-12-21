@@ -209,6 +209,7 @@ export async function executeToolCall(
     readonly view?: () => Pick<SessionView, "projection"> & { readonly turn?: SessionView["turn"] };
     readonly responder?: SessionAuthContext;
     readonly toolDirectory?: ToolDirectory;
+    readonly yieldSignal?: AbortSignal;
     readonly beforeResult?: (result: {
       readonly failure: Error | string | undefined;
       readonly invoked: boolean;
@@ -343,6 +344,7 @@ export async function executeToolCall(
               abortSignal: input.abortSignal,
               ctx: input.ctx,
               toolDirectory: input.toolDirectory,
+              ...(input.yieldSignal !== undefined && { yieldSignal: input.yieldSignal }),
             })) ?? { continuation: target.continuation, kind: "continuation" as const },
         }),
     },
@@ -813,6 +815,7 @@ export interface ExecuteCallsOptions {
   readonly telemetry?: TelemetryOptions;
   readonly tools: HarnessToolLookup;
   readonly view?: () => Pick<SessionView, "projection"> & { readonly turn?: SessionView["turn"] };
+  readonly yieldSignal?: AbortSignal;
 }
 
 function awaitingApprovalOutcome(
@@ -1141,6 +1144,7 @@ export async function executeInlineCalls(input: {
   readonly eager?: EagerInlineCalls;
   readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly view?: ExecuteCallsOptions["view"];
+  readonly yieldSignal?: AbortSignal;
 }): Promise<InlineCallResults> {
   const calls = input.toolCalls
     .filter(

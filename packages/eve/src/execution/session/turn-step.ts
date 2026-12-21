@@ -497,6 +497,9 @@ async function runSessionStepBody(
       }
       resolved =
         admission.inputs.length === 0 ? undefined : admission.inputs.reduce(coalesceTurnInputs);
+      if (resolved !== undefined && delivery.auth !== undefined && resolved.auth === undefined) {
+        resolved = { ...resolved, auth: delivery.auth };
+      }
     }
     const answers =
       delivery?.auth === undefined

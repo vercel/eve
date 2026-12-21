@@ -31,6 +31,7 @@ import { DefinitionFailedError } from "#shared/definition-error.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import * as HD from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { CatalogChannel, CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
@@ -507,13 +508,34 @@ export const takeBlockingFailure = (ctx: object): unknown => {
   return failure;
 };
 
-const stageEntries = <K extends "request" | "toolResult">(stack: HarnessStack, stage: K) =>
-  hasStage(stack, stage)
-    ? stack.layers.flatMap((layer) => {
-        const fn = (layer.definition as HD.InternalHarnessDefinition | undefined)?.[stage];
-        return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
-      })
-    : [];
+function stageEntries<K extends "request" | "steerWork" | "toolResult">(
+  stack: HarnessStack,
+  stage: K,
+): { readonly fn: NonNullable<HD.InternalHarnessDefinition[K]>; readonly label: string }[] {
+  if (!hasStage(stack, stage)) return [];
+  return stack.layers.flatMap((layer) => {
+    const fn = (layer.definition as HD.InternalHarnessDefinition | undefined)?.[stage];
+    return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
+  });
+}
+
+export const hasSteerWorkStage = (stack: HarnessStack | undefined): boolean =>
+  stack !== undefined && hasStage(stack, "steerWork");
+
+export function evaluateSteerWork(
+  stack: HarnessStack,
+  ctx: HD.HarnessSteerWorkContext,
+  defaultAction: "keep" | "cancel",
+): Promise<HD.SteerWorkDecision> {
+  const layers = stageEntries(stack, "steerWork");
+  if (layers.length === 0) return Promise.resolve(defaultAction);
+  return runOnion(
+    layers,
+    undefined,
+    ({ fn }, _, below) => runInReadOnlyState(() => fn(ctx, below), "steerWork"),
+    (): HD.SteerWorkDecision => defaultAction,
+  );
+}
 
 export function runRequestStage(
   stack: HarnessStack,
