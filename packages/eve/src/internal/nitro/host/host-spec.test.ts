@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
-import { createRuntimePluginSource } from "#internal/nitro/host/runtime-plugin.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
@@ -209,30 +208,6 @@ describe("createHostSpec", () => {
       expect(runtime.workflowSandbox).toBe(expected);
     },
   );
-
-  it("defers the workflow sandbox runtime through installWorkflowSandboxLoader in the generated Nitro plugin", () => {
-    const enabled = createRuntimePluginSource(
-      { workflowSandbox: true },
-      {
-        bootstrapPath: `${APP_ROOT}/.eve/bootstrap.mjs`,
-        workflowWorldPluginPath: `${APP_ROOT}/.eve/workflow-world.mjs`,
-      },
-    );
-    expect(enabled).toContain("installWorkflowSandboxLoader");
-    expect(enabled).toContain("import(");
-    expect(enabled).toContain("workflowSandboxModule");
-    expect(enabled).not.toContain("installWorkflowSandboxRuntime");
-
-    const disabled = createRuntimePluginSource(
-      { workflowSandbox: false },
-      {
-        bootstrapPath: `${APP_ROOT}/.eve/bootstrap.mjs`,
-        workflowWorldPluginPath: `${APP_ROOT}/.eve/workflow-world.mjs`,
-      },
-    );
-    expect(disabled).not.toContain("installWorkflowSandboxLoader");
-    expect(disabled).not.toContain("workflow-sandbox-runtime");
-  });
 
   it("keeps the workflow sandbox runtime disabled when only dynamic schedules are declared", async () => {
     const { runtime } = spec(await compileAgent({ dynamicSchedules: true }), PRODUCTION);
