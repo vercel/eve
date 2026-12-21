@@ -4,17 +4,20 @@ import { parseCreateBody, parseSessionMessageBody } from "#eve-channel/request.j
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 
 describe("HTTP attachment reference boundary", () => {
-  it.each(["chat-sdk-file:?p=placeholder", "CHAT-SDK-FILE:?p=placeholder", "eve-url://["])(
-    "rejects internal attachment marker %s on creates and follow-ups",
-    (data) => {
-      const payload = { message: [{ type: "file", mediaType: "image/png", data }] };
-      for (const parse of [parseCreateBody, parseSessionMessageBody]) {
-        const result = parse(payload);
-        expect(result).toBeInstanceOf(Response);
-        expect((result as Response).status).toBe(400);
-      }
-    },
-  );
+  it.each([
+    "chat-sdk-file:?p=placeholder",
+    "CHAT-SDK-FILE:?p=placeholder",
+    "eve-url://[",
+    "eve-url:https://files.example/photo.png",
+    "eve-sandbox:?path=/etc/passwd&size=1&type=text/plain",
+  ])("rejects internal attachment marker %s on creates and follow-ups", (data) => {
+    const payload = { message: [{ type: "file", mediaType: "image/png", data }] };
+    for (const parse of [parseCreateBody, parseSessionMessageBody]) {
+      const result = parse(payload);
+      expect(result).toBeInstanceOf(Response);
+      expect((result as Response).status).toBe(400);
+    }
+  });
 
   it("continues accepting ordinary attachment URLs", () => {
     const message = [
@@ -22,6 +25,51 @@ describe("HTTP attachment reference boundary", () => {
     ];
     expect(parseCreateBody({ message })).toMatchObject({ message });
     expect(parseSessionMessageBody({ message })).toMatchObject({ message });
+  });
+
+  it("rejects a session upload reference on creates", async () => {
+    const data = `eve-upload:${crypto.randomUUID()}`;
+    const result = parseCreateBody({
+      message: [{ type: "file", mediaType: "application/pdf", data }],
+    });
+
+    expect(result).toBeInstanceOf(Response);
+    expect((result as Response).status).toBe(400);
+    await expect((result as Response).json()).resolves.toMatchObject({
+      error: "File part 'data' cannot reference a session upload when creating a session.",
+      ok: false,
+    });
+  });
+
+  it("accepts a session upload reference on follow-ups", () => {
+    const message = [
+      {
+        data: `eve-upload:${crypto.randomUUID()}`,
+        filename: "report.pdf",
+        mediaType: "application/pdf",
+        type: "file",
+      },
+    ];
+
+    expect(parseSessionMessageBody({ message })).toMatchObject({ message });
+  });
+
+  it.each([
+    ["a non-UUID id", "eve-upload:not-a-uuid"],
+    ["an uppercase scheme", `EVE-UPLOAD:${crypto.randomUUID()}`],
+    ["a whitespace-prefixed reference", ` eve-upload:${crypto.randomUUID()}`],
+    ["a path traversal suffix", `eve-upload:${crypto.randomUUID()}/../escape`],
+  ])("rejects %s on follow-ups", async (_label, data) => {
+    const result = parseSessionMessageBody({
+      message: [{ type: "file", mediaType: "application/pdf", data }],
+    });
+
+    expect(result).toBeInstanceOf(Response);
+    expect((result as Response).status).toBe(400);
+    await expect((result as Response).json()).resolves.toMatchObject({
+      error: "File part 'data' must be a valid session upload reference.",
+      ok: false,
+    });
   });
 });
 

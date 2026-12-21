@@ -50,6 +50,7 @@ export interface InternalSession extends Session {
   getStreamTailInfo?(): Promise<SessionStreamTailInfo>;
   getStreamVersion?(): Promise<string | undefined>;
   hasRunnableOwner(): Promise<boolean>;
+  storeUpload?(uploadId: string, bytes: Uint8Array): Promise<void>;
 }
 
 export function internalSession(session: Session): InternalSession {
@@ -287,6 +288,10 @@ export function createSession(
     async getChildBinding(childSessionId: string) {
       return await runtime.readChildBinding?.(id, childSessionId);
     },
+    ...(runtime.storeSessionUpload !== undefined && {
+      storeUpload: (uploadId: string, bytes: Uint8Array) =>
+        runtime.storeSessionUpload!(id, uploadId, bytes),
+    }),
   };
 }
 

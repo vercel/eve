@@ -1,3 +1,4 @@
+import { uploadStreamNamespace } from "#attachments/upload-refs.js";
 import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
@@ -134,6 +135,7 @@ interface SessionInboxOwnerRecord extends WorkflowHookRecord {
 }
 
 const CONTINUATION_START_ATTEMPTS = 3;
+const UPLOAD_CHUNK_BYTES = 1024 * 1024;
 
 function sessionHandle(
   sessionId: string,
@@ -375,8 +377,57 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     },
 
     resolveContinuation,
+
+    storeSessionUpload: storeWorkflowSessionUpload,
   };
   return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
+}
+
+export async function storeWorkflowSessionUpload(
+  sessionId: string,
+  uploadId: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const namespace = uploadStreamNamespace(uploadId);
+  const holder = await findSessionHookHolder(
+    sessionInboxHookToken(sessionCommandHookToken(sessionId)),
+  );
+  if (holder === undefined) throw new SessionNotActiveError();
+  try {
+    await assertRunnableSessionOwner(holder);
+  } catch (error) {
+    if (error instanceof StrandedSessionOwnerError) throw sessionStrandedError(error);
+    throw error;
+  }
+  if (isAmbientSessionEnded(sessionId)) throw new SessionNotActiveError();
+
+  try {
+    requireSessionId(await holder.metadata);
+    const ops: Promise<void>[] = [];
+    const writer = getRun(sessionId).getWritable<Uint8Array>({ namespace, ops }).getWriter();
+    try {
+      if (bytes.byteLength === 0) {
+        await writer.write(new Uint8Array(0));
+      } else {
+        for (let offset = 0; offset < bytes.byteLength; offset += UPLOAD_CHUNK_BYTES) {
+          await writer.write(bytes.subarray(offset, offset + UPLOAD_CHUNK_BYTES));
+        }
+      }
+      await writer.close();
+    } catch (error) {
+      await writer.abort(error).catch(() => {});
+      throw error;
+    } finally {
+      writer.releaseLock();
+    }
+    await Promise.all(ops);
+  } catch (error) {
+    if (error instanceof StrandedSessionOwnerError) throw sessionStrandedError(error);
+    const stranded = await strandedIfDeploymentDeleted(error, holder);
+    if (stranded instanceof StrandedSessionOwnerError) throw sessionStrandedError(stranded);
+    if (isInactiveStreamWriteError(error)) throw new SessionNotActiveError();
+    throw error;
+  }
 }
 
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(

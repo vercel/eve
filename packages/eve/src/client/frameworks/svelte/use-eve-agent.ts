@@ -24,6 +24,9 @@ import type {
   RespondTurnOptions,
   SendTurnOptions,
   ClientSessionState,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
 } from "#client/types.js";
 
 export type { PrepareSend };
@@ -95,6 +98,11 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
     answers: Parameters<ClientSession["respond"]>[0],
     options?: RespondTurnOptions<TOutput>,
   ) => Promise<Delivery<TOutput>>;
+  /** Uploads a file to the session, creating an idle session first if needed. Rejects on failure without setting `error`. */
+  readonly uploadFile: (
+    file: UploadFileInput,
+    options?: UploadFileOptions,
+  ) => Promise<UploadedFile>;
   /** Current session identity and stream cursor. */
   readonly session: ClientSessionState | undefined;
   /**
@@ -258,6 +266,9 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
   ): Promise<Delivery<TOutput>> => {
     return this.#store.send({ ...options, answers });
   };
+
+  uploadFile = (file: UploadFileInput, uploadOptions?: UploadFileOptions): Promise<UploadedFile> =>
+    this.#store.uploadFile(file, uploadOptions);
 
   send = <TOutput = unknown>(
     message: MessageContent,

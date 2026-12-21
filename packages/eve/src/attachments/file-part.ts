@@ -1,4 +1,5 @@
 import { getKnownByteLength } from "#attachments/data.js";
+import { hasUploadRefScheme } from "#attachments/upload-refs.js";
 import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-refs.js";
 import {
   deserializeUrlFilePart,
@@ -84,7 +85,12 @@ function clientUrl(data: unknown): string | undefined {
     }
   }
   if (data instanceof URL) return httpUrl(data);
-  if (typeof data !== "string" || hasInternalRefScheme(data) || data.startsWith("data:")) {
+  if (
+    typeof data !== "string" ||
+    hasInternalRefScheme(data) ||
+    hasUploadRefScheme(data) ||
+    data.startsWith("data:")
+  ) {
     return undefined;
   }
   try {

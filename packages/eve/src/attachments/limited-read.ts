@@ -8,13 +8,13 @@ export function maxBytesOf(policy: UploadPolicy): number {
 export async function readBoundedBytes(
   source: Pick<Response, "body" | "headers">,
   maxBytes: number,
-  createOverLimitError: (maxBytes: number) => Error,
+  createOverLimitError: (maxBytes: number, byteLength: number) => Error,
 ): Promise<Buffer> {
   const header = source.headers.get("content-length");
   const declared = header !== null && header.trim() !== "" ? Number(header) : Number.NaN;
   if (Number.isFinite(declared) && declared > maxBytes) {
     await source.body?.cancel();
-    throw createOverLimitError(maxBytes);
+    throw createOverLimitError(maxBytes, declared);
   }
   if (source.body === null) return Buffer.alloc(0);
 
@@ -27,7 +27,7 @@ export async function readBoundedBytes(
     received += value.byteLength;
     if (received > maxBytes) {
       await reader.cancel();
-      throw createOverLimitError(maxBytes);
+      throw createOverLimitError(maxBytes, received);
     }
     chunks.push(value);
   }

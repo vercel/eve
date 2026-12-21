@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectScope } from "vue";
 
 import type { ConversationState } from "#client/conversation-state.js";
+import type { UploadedFile, UploadFileInput, UploadFileOptions } from "#client/types.js";
 import { testTurnFacts } from "#testing/events.js";
 import {
   EVE_MESSAGE_STREAM_VERSION,
@@ -59,6 +60,12 @@ afterEach(() => {
 function agent() {
   const log: string[] = [];
   const open = new Set<ReadableStreamDefaultController<Uint8Array>>();
+  const uploads: {
+    readonly bytes: string | undefined;
+    readonly filename: string | null;
+    readonly mediaType: string | null;
+    readonly pathname: string;
+  }[] = [];
   const encoder = new TextEncoder();
   let deliveries = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
@@ -66,11 +73,32 @@ function agent() {
       String(request instanceof Request ? request.url : request),
       "https://eve.test",
     );
-    if ((init?.method ?? "GET") === "POST")
+    if ((init?.method ?? "GET") === "POST") {
+      if (url.pathname.endsWith("/files")) {
+        const body = init?.body;
+        uploads.push({
+          bytes: body instanceof Blob ? await body.text() : undefined,
+          filename: url.searchParams.get("filename"),
+          mediaType: new Headers(init?.headers).get("content-type"),
+          pathname: url.pathname,
+        });
+        return Response.json(
+          {
+            ok: true,
+            id: "00000000-0000-4000-8000-000000000001",
+            data: "eve-upload:00000000-0000-4000-8000-000000000001",
+            mediaType: "text/plain",
+            filename: "note.txt",
+            size: 5,
+          },
+          { status: 201 },
+        );
+      }
       return Response.json(
         { deliveryId: `d_${deliveries++}`, sessionId: "session_1", status: "accepted" },
         { status: 202 },
       );
+    }
     const start = Number(url.searchParams.get("startIndex") ?? "0");
     return new Response(
       new ReadableStream<Uint8Array>({
@@ -102,6 +130,7 @@ function agent() {
     get reading() {
       return open.size;
     },
+    uploads,
   };
 }
 
@@ -109,7 +138,12 @@ type Rendered = Pick<ConversationState, "messages"> & { error?: Error };
 
 interface Mounted {
   readonly data: () => Rendered | undefined;
+  readonly error: () => Error | undefined;
   readonly send: (message: string) => Promise<unknown>;
+  readonly uploadFile: (
+    file: UploadFileInput,
+    options?: UploadFileOptions,
+  ) => Promise<UploadedFile>;
   readonly finished: ReturnType<typeof vi.fn>;
   readonly dispose: () => void;
 }
@@ -130,6 +164,7 @@ const bindings: Record<string, (options?: UseEveAgentOptions) => Mounted> = {
     return {
       data: () => helpers,
       dispose: () => void act(() => renderer?.unmount()),
+      error: () => helpers?.error,
       finished,
       send: async (message) => {
         let failure: unknown;
@@ -142,6 +177,19 @@ const bindings: Record<string, (options?: UseEveAgentOptions) => Mounted> = {
         });
         if (failure !== undefined) throw failure;
       },
+      uploadFile: async (file, uploadOptions) => {
+        let uploaded: UploadedFile | undefined;
+        let failure: unknown;
+        await act(async () => {
+          try {
+            uploaded = await helpers!.uploadFile(file, uploadOptions);
+          } catch (error) {
+            failure = error;
+          }
+        });
+        if (failure !== undefined) throw failure;
+        return uploaded!;
+      },
     };
   },
   vue(options = { baseUrl: "https://eve.test" }) {
@@ -152,8 +200,10 @@ const bindings: Record<string, (options?: UseEveAgentOptions) => Mounted> = {
     return {
       data: () => ({ messages: binding.messages.value, error: binding.error.value }),
       dispose: () => scope.stop(),
+      error: () => binding.error.value,
       finished,
       send: (message) => binding.send(message),
+      uploadFile: (file, uploadOptions) => binding.uploadFile(file, uploadOptions),
     };
   },
   solid(options = { baseUrl: "https://eve.test" }) {
@@ -175,8 +225,10 @@ const bindings: Record<string, (options?: UseEveAgentOptions) => Mounted> = {
         return rendered;
       },
       dispose,
+      error: () => binding.error(),
       finished,
       send: (message) => binding.send(message),
+      uploadFile: (file, uploadOptions) => binding.uploadFile(file, uploadOptions),
     };
   },
   svelte(options = { baseUrl: "https://eve.test" }) {
@@ -186,8 +238,10 @@ const bindings: Record<string, (options?: UseEveAgentOptions) => Mounted> = {
     return {
       data: () => undefined,
       dispose: () => mounts.forEach((cleanup) => cleanup()),
+      error: () => binding.error,
       finished,
       send: (message) => binding.send(message),
+      uploadFile: (file, uploadOptions) => binding.uploadFile(file, uploadOptions),
     };
   },
 };
@@ -295,6 +349,90 @@ describe("the framework bindings", () => {
       binding.dispose();
     }
   });
+
+  it.each(Object.keys(bindings))(
+    "%s uploads a file into a session it creates on the first upload",
+    async (name) => {
+      const server = agent();
+      const binding = bindings[name]!({ baseUrl: "https://eve.test" });
+      try {
+        const uploaded = await binding.uploadFile(
+          new File(["hello"], "note.txt", { type: "text/plain" }),
+        );
+
+        expect(uploaded).toEqual({
+          type: "file",
+          id: "00000000-0000-4000-8000-000000000001",
+          data: "eve-upload:00000000-0000-4000-8000-000000000001",
+          mediaType: "text/plain",
+          filename: "note.txt",
+          size: 5,
+        });
+        expect(server.uploads).toEqual([
+          {
+            bytes: "hello",
+            filename: "note.txt",
+            mediaType: "text/plain",
+            pathname: "/eve/v1/session/session_1/files",
+          },
+        ]);
+        const [creation, upload] = vi.mocked(fetch).mock.calls;
+        expect(String(creation![0])).toBe("https://eve.test/eve/v1/session");
+        expect(creation![1]?.method).toBe("POST");
+        expect(creation![1]?.body).toBeUndefined();
+        expect(String(upload![0])).toBe(
+          "https://eve.test/eve/v1/session/session_1/files?filename=note.txt",
+        );
+      } finally {
+        binding.dispose();
+      }
+    },
+  );
+
+  it.each(Object.keys(bindings))(
+    "%s rejects refused uploads without setting error or calling onError",
+    async (name) => {
+      agent();
+      const serve = vi.mocked(fetch).getMockImplementation()!;
+      const refusals = [
+        Response.json(
+          { error: "note.txt is larger than the upload limit.", ok: false },
+          { status: 413 },
+        ),
+        Response.json(
+          { error: "note.txt is not an allowed media type.", ok: false },
+          { status: 415 },
+        ),
+      ];
+      vi.mocked(fetch).mockImplementation(async (request, init) => {
+        const url = new URL(
+          String(request instanceof Request ? request.url : request),
+          "https://eve.test",
+        );
+        if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/files")) {
+          const refusal = refusals.shift();
+          if (refusal !== undefined) return refusal;
+        }
+        return await serve(request, init);
+      });
+      const onError = vi.fn();
+      const binding = bindings[name]!({ baseUrl: "https://eve.test", onError });
+      try {
+        const file = () => new File(["hello"], "note.txt", { type: "text/plain" });
+
+        await expect(binding.uploadFile(file())).rejects.toMatchObject({ status: 413 });
+        await expect(binding.uploadFile(file())).rejects.toMatchObject({ status: 415 });
+        await expect(binding.uploadFile(file())).resolves.toMatchObject({
+          data: "eve-upload:00000000-0000-4000-8000-000000000001",
+        });
+
+        expect(binding.error()).toBeUndefined();
+        expect(onError).not.toHaveBeenCalled();
+      } finally {
+        binding.dispose();
+      }
+    },
+  );
 
   it.each(["react", "vue", "solid"])("%s can disable optimistic projection", async (name) => {
     agent();

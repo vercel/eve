@@ -80,6 +80,7 @@ function createFixedSession(overrides: Partial<Session> = {}): Session {
     getLineStream: vi.fn().mockResolvedValue(new ReadableStream()),
     getStreamTailIndex: vi.fn().mockResolvedValue(-1),
     hasRunnableOwner: vi.fn().mockResolvedValue(true),
+    storeUpload: vi.fn().mockResolvedValue(undefined),
     ...overrides,
   };
 }
@@ -1026,6 +1027,370 @@ describe("eve ID-addressed session routes", () => {
 
     expect(response.status).toBe(400);
     expect(session[operation]).not.toHaveBeenCalled();
+  });
+});
+
+const UPLOAD_FILES_PATH = "/eve/v1/session/:sessionId/files";
+const UPLOAD_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const PNG_HEADER = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+describe("POST /eve/v1/session/:sessionId/files", () => {
+  async function upload(
+    session: Session,
+    init: {
+      readonly body?: ReadableStream<Uint8Array> | Uint8Array;
+      readonly channel?: Omit<Parameters<typeof eveChannel>[0], "auth">;
+      readonly headers?: Record<string, string>;
+      readonly query?: string;
+    } = {},
+  ): Promise<Response> {
+    const query = init.query === undefined ? "" : `?${init.query}`;
+    const request = new Request(`https://eve.test/eve/v1/session/wrun_A/files${query}`, {
+      duplex: "half",
+      method: "POST",
+      ...(init.body !== undefined && { body: init.body }),
+      ...(init.headers !== undefined && { headers: init.headers }),
+    });
+    return await route("POST", UPLOAD_FILES_PATH, { auth: none(), ...init.channel })(
+      request,
+      createArgs(session),
+    );
+  }
+
+  it("stores the uploaded bytes and returns an upload reference", async () => {
+    const session = createFixedSession();
+    const storeUpload = vi.mocked(session.storeUpload!);
+    const payload = Buffer.concat([PNG_HEADER, Buffer.from("sample image bytes")]);
+
+    const response = await upload(session, {
+      body: payload,
+      headers: { "content-type": "image/png" },
+      query: "filename=q1%20report.csv",
+    });
+
+    expect(response.status).toBe(201);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const body = (await response.json()) as {
+      readonly data: string;
+      readonly filename: string;
+      readonly id: string;
+      readonly mediaType: string;
+      readonly size: number;
+    };
+    expect(body).toMatchObject({
+      filename: "q1 report.csv",
+      mediaType: "image/png",
+      size: payload.byteLength,
+    });
+    expect(body.id).toMatch(UPLOAD_ID_PATTERN);
+    expect(body.data).toBe(`eve-upload:${body.id}`);
+    expect(storeUpload).toHaveBeenCalledTimes(1);
+    const [uploadId, bytes] = storeUpload.mock.calls[0]!;
+    expect(uploadId).toBe(body.id);
+    expect(Buffer.from(bytes)).toEqual(payload);
+  });
+
+  it.each([
+    ['attachment; filename="q1 report.csv"', "q1 report.csv"],
+    ["attachment; filename*=UTF-8''q1%20report.csv", "q1 report.csv"],
+    ["attachment; filename=\"ignored.csv\"; filename*=UTF-8''q1%20report.csv", "q1 report.csv"],
+  ])("reads the filename from Content-Disposition %s", async (disposition, filename) => {
+    const response = await upload(createFixedSession(), {
+      body: PNG_HEADER,
+      headers: { "content-disposition": disposition, "content-type": "image/png" },
+    });
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({ filename });
+  });
+
+  it.each([
+    ["a path traversal filename", "filename=../../etc/passwd", "passwd"],
+    ["a filename with ASCII control characters", "filename=a%00b%1Fc%7F.txt", "abc.txt"],
+    ["an over-long filename", `filename=${"a".repeat(300)}.txt`, "a".repeat(255)],
+  ])("sanitizes %s", async (_label, query, filename) => {
+    const response = await upload(createFixedSession(), {
+      body: PNG_HEADER,
+      headers: { "content-type": "image/png" },
+      query,
+    });
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toMatchObject({ filename });
+  });
+
+  it("omits a filename that sanitizes away entirely", async () => {
+    const response = await upload(createFixedSession(), {
+      body: PNG_HEADER,
+      headers: { "content-type": "image/png" },
+      query: "filename=..",
+    });
+
+    expect(response.status).toBe(201);
+    await expect(response.json()).resolves.toEqual({
+      data: expect.any(String),
+      id: expect.any(String),
+      mediaType: "image/png",
+      ok: true,
+      size: PNG_HEADER.byteLength,
+    });
+  });
+
+  it.each([
+    ["uploads are disabled", "disabled"],
+    ["the byte limit is zero", { maxBytes: 0 }],
+    ["no media type is allowed", { allowedMediaTypes: [] }],
+  ] as const)("refuses the upload with 415 when %s", async (_label, uploadPolicy) => {
+    const session = createFixedSession();
+    const response = await upload(session, {
+      body: PNG_HEADER,
+      channel: { uploadPolicy },
+      headers: { "content-type": "image/png" },
+      query: "filename=photo.png",
+    });
+
+    expect(response.status).toBe(415);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.any(String),
+      ok: false,
+      violations: [
+        {
+          allowedMediaTypes: [],
+          filename: "photo.png",
+          kind: "disallowed-media-type",
+          mediaType: "image/png",
+        },
+      ],
+    });
+    expect(session.storeUpload).not.toHaveBeenCalled();
+  });
+
+  it("refuses a media type the policy does not allow", async () => {
+    const session = createFixedSession();
+    const response = await upload(session, {
+      body: Buffer.from("plain text"),
+      channel: { uploadPolicy: { allowedMediaTypes: ["image/png"] } },
+      headers: { "content-type": "text/plain" },
+      query: "filename=notes.txt",
+    });
+
+    expect(response.status).toBe(415);
+    const body = (await response.json()) as {
+      readonly error: string;
+      readonly violations: readonly unknown[];
+    };
+    expect(body).toMatchObject({
+      ok: false,
+      violations: [
+        {
+          allowedMediaTypes: ["image/png"],
+          filename: "notes.txt",
+          kind: "disallowed-media-type",
+          mediaType: "text/plain",
+        },
+      ],
+    });
+    expect(body.error).toContain("notes.txt");
+    expect(session.storeUpload).not.toHaveBeenCalled();
+  });
+
+  it("refuses bytes that do not match the declared media type", async () => {
+    const session = createFixedSession();
+    const response = await upload(session, {
+      body: Buffer.from("this is not a png"),
+      channel: { uploadPolicy: { allowedMediaTypes: ["image/png"] } },
+      headers: { "content-type": "image/png" },
+      query: "filename=photo.png",
+    });
+
+    expect(response.status).toBe(415);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.any(String),
+      ok: false,
+      violations: [
+        {
+          allowedMediaTypes: ["image/png"],
+          filename: "photo.png",
+          kind: "disallowed-media-type",
+          mediaType: "application/octet-stream",
+        },
+      ],
+    });
+    expect(session.storeUpload).not.toHaveBeenCalled();
+  });
+
+  it("refuses a declared Content-Length over the limit without reading the body", async () => {
+    const session = createFixedSession();
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+      start() {},
+    });
+
+    const response = await upload(session, {
+      body,
+      channel: { uploadPolicy: { maxBytes: 8 } },
+      headers: { "content-length": "2048", "content-type": "application/octet-stream" },
+    });
+
+    expect(response.status).toBe(413);
+    expect(cancelled).toBe(true);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.any(String),
+      ok: false,
+      violations: [{ byteLength: 2048, kind: "too-large", limit: 8 }],
+    });
+    expect(session.storeUpload).not.toHaveBeenCalled();
+  });
+
+  it("refuses a streamed body that grows past the limit", async () => {
+    const session = createFixedSession();
+    const response = await upload(session, {
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(9).fill(0x61));
+          controller.close();
+        },
+      }),
+      channel: { uploadPolicy: { maxBytes: 8 } },
+      headers: { "content-type": "application/octet-stream" },
+    });
+
+    expect(response.status).toBe(413);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.any(String),
+      ok: false,
+      violations: [{ byteLength: 9, kind: "too-large", limit: 8 }],
+    });
+    expect(session.storeUpload).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unparseable Content-Type header", async () => {
+    const session = createFixedSession();
+    const response = await upload(session, {
+      body: PNG_HEADER,
+      headers: { "content-type": "not a media type" },
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: "Invalid Content-Type header.",
+      ok: false,
+    });
+    expect(session.storeUpload).not.toHaveBeenCalled();
+  });
+
+  it("answers a session that stopped accepting uploads with a conflict", async () => {
+    const session = createFixedSession({
+      storeUpload: vi.fn().mockRejectedValue(new SessionNotActiveError()),
+    });
+    const response = await upload(session, {
+      body: PNG_HEADER,
+      headers: { "content-type": "image/png" },
+    });
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({
+      code: "session_not_active",
+      error: "The session is no longer active.",
+      ok: false,
+    });
+  });
+
+  it("answers a stranded session with the stranded conflict", async () => {
+    const session = createFixedSession({
+      storeUpload: vi.fn().mockRejectedValue(new SessionStrandedError({ eveVersion: "0.1.0" })),
+    });
+    const response = await upload(session, {
+      body: PNG_HEADER,
+      headers: { "content-type": "image/png" },
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    await expect(response.json()).resolves.toEqual({
+      code: "session_stranded",
+      error: "This session is no longer available.",
+      eveVersion: "0.1.0",
+      ok: false,
+    });
+  });
+
+  it("refuses the upload when the runtime cannot store uploads", async () => {
+    const response = await upload(createFixedSession({ storeUpload: undefined }), {
+      body: PNG_HEADER,
+      headers: { "content-type": "image/png" },
+    });
+
+    expect(response.status).toBe(501);
+    await expect(response.json()).resolves.toEqual({
+      error: "Session file uploads are not supported by this runtime.",
+      ok: false,
+    });
+  });
+});
+
+describe("POST /eve/v1/session/:sessionId with an upload reference", () => {
+  const uploadId = crypto.randomUUID();
+  const uploadPart = {
+    data: `eve-upload:${uploadId}`,
+    filename: "photo.png",
+    mediaType: "image/png",
+    type: "file",
+  };
+
+  async function followUp(
+    session: Session,
+    channel: Omit<Parameters<typeof eveChannel>[0], "auth"> = {},
+  ): Promise<Response> {
+    return await route("POST", "/eve/v1/session/:sessionId", { auth: none(), ...channel })(
+      new Request("https://eve.test/eve/v1/session/wrun_A", {
+        body: JSON.stringify({ message: [uploadPart] }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+      createArgs(session),
+    );
+  }
+
+  it.each([
+    ["uploads are disabled", "disabled"],
+    ["the byte limit is zero", { maxBytes: 0 }],
+  ] as const)("refuses the reference with 415 when %s", async (_label, uploadPolicy) => {
+    const session = createFixedSession();
+    const response = await followUp(session, { uploadPolicy });
+
+    expect(response.status).toBe(415);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.any(String),
+      ok: false,
+      violations: [{ kind: "disallowed-media-type", mediaType: "image/png" }],
+    });
+    expect(session.send).not.toHaveBeenCalled();
+  });
+
+  it("refuses the reference with 415 when the declared media type is not allowed", async () => {
+    const session = createFixedSession();
+    const response = await followUp(session, {
+      uploadPolicy: { allowedMediaTypes: ["application/pdf"] },
+    });
+
+    expect(response.status).toBe(415);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.any(String),
+      ok: false,
+      violations: [
+        {
+          allowedMediaTypes: ["application/pdf"],
+          filename: "photo.png",
+          kind: "disallowed-media-type",
+          mediaType: "image/png",
+        },
+      ],
+    });
+    expect(session.send).not.toHaveBeenCalled();
   });
 });
 

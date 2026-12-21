@@ -23,6 +23,9 @@ import type {
   RespondTurnOptions,
   SendTurnOptions,
   ClientSessionState,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
 } from "#client/types.js";
 
 export type { PrepareSend };
@@ -91,6 +94,11 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
     answers: Parameters<ClientSession["respond"]>[0],
     options?: RespondTurnOptions<TOutput>,
   ) => Promise<Delivery<TOutput>>;
+  /** Uploads a file to the session, creating an idle session first if needed. Rejects on failure without setting `error`. */
+  readonly uploadFile: (
+    file: UploadFileInput,
+    options?: UploadFileOptions,
+  ) => Promise<UploadedFile>;
   /** Current session identity and stream cursor. */
   readonly session: ComputedRef<ClientSessionState | undefined>;
   /**
@@ -177,8 +185,8 @@ export interface UseEveAgentOptions<
  * reactive UI state.
  *
  * Returns reactive refs for the conversation (`messages`, `agents`, `view`) and for `error`,
- * `events`, `session`, and `status`, plus `prewarm`, `send`, `respond`, `resume`, `cancel`,
- * `newSession`, and `end`. Configuration is read once on store creation;
+ * `events`, `session`, and `status`, plus `prewarm`, `send`, `respond`, `uploadFile`, `resume`,
+ * `cancel`, `newSession`, and `end`. Configuration is read once on store creation;
  * remount to change it. On scope dispose, the in-flight request is detached and
  * the store unsubscribed.
  */
@@ -244,6 +252,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       answers: Parameters<ClientSession["respond"]>[0],
       options?: RespondTurnOptions<TOutput>,
     ) => store.send({ ...options, answers }),
+    uploadFile: (file, uploadOptions) => store.uploadFile(file, uploadOptions),
     resume: () => store.resume(),
     send: <TOutput = unknown>(message: MessageContent, options?: SendTurnOptions<TOutput>) =>
       store.send({ ...options, message }),

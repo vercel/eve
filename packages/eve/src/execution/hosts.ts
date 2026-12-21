@@ -12,6 +12,15 @@ import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
 
+export type SessionUploadReadResult =
+  | { readonly kind: "ok"; readonly bytes: Uint8Array }
+  | { readonly kind: "missing" }
+  | { readonly kind: "too-large"; readonly byteLength: number };
+
+export interface SessionUploadStore {
+  read(sessionId: string, uploadId: string, maxBytes: number): Promise<SessionUploadReadResult>;
+}
+
 export interface HostedRoute {
   deliver(token: string, payload: unknown): Promise<"delivered" | "gone" | undefined>;
   runEnded(runId: string): boolean | undefined;
@@ -40,6 +49,7 @@ export interface DurableHost {
   callbackBaseUrl(): string | undefined;
   readonly createRuntime: CreateRuntime;
   readonly subscriptions: SubscriptionOwners;
+  readonly uploadStore?: SessionUploadStore;
 }
 
 export interface InProcessRunRecord {
@@ -55,6 +65,7 @@ interface Hosts {
   readonly remoteBindings: Map<string, unknown>;
   readonly runs: Map<string, () => InProcessRunRecord>;
   readonly streams: Map<string, SessionLineStore>;
+  readonly uploads: Map<string, SessionUploadStore>;
   durable?: DurableHost;
   inProcessRuntime?: Runtime;
   subscriptions?: SubscriptionOwners;
@@ -66,6 +77,7 @@ function hosts(): Hosts {
     routes: new Set(),
     runs: new Map(),
     streams: new Map(),
+    uploads: new Map(),
   }));
 }
 
@@ -318,4 +330,27 @@ export function sessionLineStore(sessionId: string): SessionLineStore {
     });
   }
   return durable.lineStore;
+}
+
+export function registerSessionUploadStore(
+  sessionId: string,
+  store: SessionUploadStore,
+): () => void {
+  const { uploads } = hosts();
+  uploads.set(sessionId, store);
+  return () => {
+    if (uploads.get(sessionId) === store) uploads.delete(sessionId);
+  };
+}
+
+export async function readSessionUpload(
+  sessionId: string,
+  uploadId: string,
+  maxBytes: number,
+): Promise<SessionUploadReadResult> {
+  const registered = hosts().uploads.get(sessionId);
+  if (registered !== undefined) return await registered.read(sessionId, uploadId, maxBytes);
+  const durableStore = hosts().durable?.uploadStore;
+  if (durableStore !== undefined) return await durableStore.read(sessionId, uploadId, maxBytes);
+  return { kind: "missing" };
 }

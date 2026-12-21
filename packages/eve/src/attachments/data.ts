@@ -1,3 +1,4 @@
+import { hasUploadRefScheme } from "#attachments/upload-refs.js";
 import { hasInternalRefScheme } from "#attachments/url-refs.js";
 import { estimateBase64ByteLength } from "#shared/bytes.js";
 
@@ -88,7 +89,7 @@ function readStringData(data: string): FileData {
     return decodeDataUrl(data);
   }
   if (SCHEME_PREFIX.test(data)) {
-    if (hasInternalRefScheme(data)) return UNREADABLE;
+    if (hasInternalRefScheme(data) || hasUploadRefScheme(data)) return UNREADABLE;
     const url = URL.parse(data);
     return url === null ? UNREADABLE : { kind: "link", url };
   }

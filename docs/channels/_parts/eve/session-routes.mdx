@@ -2,7 +2,7 @@
 
 Session creation, follow-up and input-response requests, and session controls reject unknown top-level JSON fields with `400 Bad Request`. The error names the unknown fields and lists the route's accepted fields. Field names are case-sensitive (`outputschema` is not `outputSchema`), and each route has its own set: `operationId` is accepted on session creation but rejected on follow-ups. A rejected request creates no session, sends no message, and applies no control. Correct the field or upgrade the server; don't strip behavior-changing options and retry.
 
-Request bodies can't contain eve's own attachment markers (`eve-url:`, `eve-sandbox:`, and `chat-sdk-file:`). A request that does returns `400 Bad Request`.
+Request bodies can't contain eve's own attachment markers (`eve-url:`, `eve-sandbox:`, and `chat-sdk-file:`). A request that does returns `400 Bad Request`. Session upload references (`eve-upload:<uuid>`) are accepted on `POST /eve/v1/session/:sessionId` and rejected with `400` on `POST /eve/v1/session`.
 
 Compact and clear accept no body fields; omit the body or send `{}`. Cancel accepts `turnId`, and end accepts `reason`. The unknown-field check applies to top-level fields, not to open payload objects such as `clientContext`. Delegated requests with a `callback` also accept and ignore an `activityObserver` field. Authentication and value validation still apply, including permission checks for forwarded caller identities and tool stubs.
 
@@ -65,7 +65,18 @@ curl -X POST https://<deployment>/eve/v1/session/wrun_A \
 
 `uploadPolicy` sets the size cap and allowed media types; omit it for 25 MB and every type. An inline file that breaks the policy returns `413` for size or `415` for type. Inline bytes also count toward the hosting platform's request body limit: 4.5 MB on Vercel Functions, so about 3.3 MB of file before base64.
 
-For larger files, upload from the browser to your own storage and send the URL in the file part. Add `fetchFile` to load your URLs after eve accepts the message, so the bytes never pass through the request:
+To upload raw files per-file without base64 overhead or external blob storage, create or reuse a session and post raw bytes to `POST /eve/v1/session/:sessionId/files` with `Content-Type` and an optional `?filename=` query parameter (or `Content-Disposition` filename):
+
+```bash
+curl -X POST "https://<deployment>/eve/v1/session/wrun_A/files?filename=report.pdf" \
+  -H "Content-Type: application/pdf" \
+  --data-binary @report.pdf
+# 201 Created: {"ok":true,"id":"<uuid>","data":"eve-upload:<uuid>","mediaType":"application/pdf","filename":"report.pdf","size":12345}
+```
+
+The upload route is write-only (`Cache-Control: no-store`), enforces `uploadPolicy` (`413` for size, `415` for disabled uploads or disallowed/mismatched media types), and requires an active runnable session (`409 session_not_active` or `409 session_stranded`). Pass the returned file part in a follow-up `POST /eve/v1/session/:sessionId` message; eve resolves `eve-upload:<uuid>` strictly within that session and stages it into the sandbox. With the TypeScript client or `useEveAgent`, call `uploadFile(file, options)` and pass the returned `UploadedFile` directly in `send([{ type: "text", text }, uploaded])`.
+
+For files hosted in your own storage, upload from the browser and send the URL in the file part. Add `fetchFile` to load your URLs after eve accepts the message, so the bytes never pass through the request:
 
 ```ts title="agent/channels/eve.ts"
 import { eveChannel } from "eve/channels/eve";

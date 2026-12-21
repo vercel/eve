@@ -21,6 +21,8 @@ export const EVE_SESSION_CLEAR_ROUTE_PATTERN = `${EVE_SESSION_ROUTE_PATH}/:sessi
 
 export const EVE_SESSION_END_ROUTE_PATTERN = `${EVE_SESSION_ROUTE_PATH}/:sessionId/end`;
 
+export const EVE_SESSION_FILES_ROUTE_PATTERN = `${EVE_SESSION_ROUTE_PATH}/:sessionId/files`;
+
 export const EVE_SESSION_RESET_ROUTE_PATTERN = `${EVE_SESSION_ROUTE_PATH}/:sessionId/reset`;
 
 export const EVE_SESSION_STUBS_ROUTE_PATTERN = `${EVE_SESSION_ROUTE_PATH}/:sessionId/stubs`;
@@ -85,6 +87,10 @@ export function createEveSessionClearRoutePath(sessionId: string): string {
 
 export function createEveSessionEndRoutePath(sessionId: string): string {
   return `${EVE_SESSION_ROUTE_PATH}/${encodeURIComponent(sessionId)}/end`;
+}
+
+export function createEveSessionFilesRoutePath(sessionId: string): string {
+  return `${EVE_SESSION_ROUTE_PATH}/${encodeURIComponent(sessionId)}/files`;
 }
 
 export function createEveSessionResetRoutePath(sessionId: string): string {

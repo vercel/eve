@@ -90,6 +90,9 @@ export type {
   ReconnectOptions,
   TokenValue,
   TurnMode,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
 } from "#client/types.js";
 
 export type {

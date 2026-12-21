@@ -1,3 +1,4 @@
+import { isValidUploadId } from "#attachments/upload-refs.js";
 import type {
   DeliverHookPayload,
   RunHandle,
@@ -17,9 +18,11 @@ import {
   registerInProcessRemoteBinding,
   registerInProcessRun,
   registerSessionLineStore,
+  registerSessionUploadStore,
   resumeRoutedHook,
   resumeRoutedSessionInbox,
   type DurableHost,
+  type SessionUploadStore,
   type SignInCallbacks,
 } from "#execution/hosts.js";
 import { prepareInitialEntry, type SessionRuntimeConfig } from "#execution/initial-entry.js";
@@ -59,6 +62,7 @@ import {
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { isHookNotFound } from "#shared/run-errors.js";
 import { createUlid } from "#shared/ulid.js";
 import { createLocalActor, type DeliveryScheduler } from "./actor.js";
@@ -152,6 +156,12 @@ export function createLocalRuntime(
   };
   const toolStubs = createInProcessToolStubs();
   const streams = new Set<string>();
+  const MAX_LOCAL_SESSION_UPLOAD_COUNT = 256;
+  const MAX_LOCAL_SESSION_UPLOAD_BYTES = 256 * 1024 * 1024;
+  const sessionUploads = new Map<
+    string,
+    { readonly entries: Map<string, Uint8Array>; totalBytes: number }
+  >();
   let disposed = false;
   const holdStream = (sessionId: string) => {
     streams.add(sessionId);
@@ -160,6 +170,51 @@ export function createLocalRuntime(
   const adoptStored = async (sessionId: string) => {
     if (options.storage === undefined || disposed || streams.has(sessionId)) return;
     if ((await lines.has(sessionId)) && !hasSessionLineStore(sessionId)) holdStream(sessionId);
+  };
+  const localUploadStore: SessionUploadStore = {
+    async read(sessionId, uploadId, maxBytes) {
+      const bytes = sessionUploads.get(sessionId)?.entries.get(uploadId);
+      if (bytes === undefined) return { kind: "missing" };
+      if (bytes.byteLength > maxBytes) {
+        return { kind: "too-large", byteLength: bytes.byteLength };
+      }
+      return { kind: "ok", bytes: new Uint8Array(bytes) };
+    },
+  };
+  const storeSessionUpload = async (
+    sessionId: string,
+    uploadId: string,
+    bytes: Uint8Array,
+  ): Promise<void> => {
+    if (!isValidUploadId(uploadId)) {
+      throw new RangeError(`Invalid upload id: ${JSON.stringify(uploadId)}.`);
+    }
+    if (disposed || mailbox.holder(sessionCommandHookToken(sessionId)) === undefined) {
+      throw new SessionNotActiveError();
+    }
+    let bucket = sessionUploads.get(sessionId);
+    if (bucket === undefined) {
+      bucket = { entries: new Map<string, Uint8Array>(), totalBytes: 0 };
+      sessionUploads.set(sessionId, bucket);
+    }
+    const existing = bucket.entries.get(uploadId);
+    if (existing !== undefined) {
+      bucket.totalBytes -= existing.byteLength;
+      bucket.entries.delete(uploadId);
+    }
+    while (
+      bucket.entries.size >= MAX_LOCAL_SESSION_UPLOAD_COUNT ||
+      (bucket.entries.size > 0 &&
+        bucket.totalBytes + bytes.byteLength > MAX_LOCAL_SESSION_UPLOAD_BYTES)
+    ) {
+      const oldest = bucket.entries.entries().next();
+      if (oldest.done) break;
+      const [oldestId, oldestBytes] = oldest.value;
+      bucket.entries.delete(oldestId);
+      bucket.totalBytes -= oldestBytes.byteLength;
+    }
+    bucket.entries.set(uploadId, bytes);
+    bucket.totalBytes += bytes.byteLength;
   };
   const runtimes = new Map<string, LocalRuntime>();
   const agentRuntimes = new WeakMap<SessionAgent, LocalRuntime>();
@@ -276,6 +331,7 @@ export function createLocalRuntime(
         try {
           await Promise.all([...expirations.values()].map((expire) => expire()));
         } finally {
+          sessionUploads.clear();
           await mcpClientPool.closeIdle();
           sandboxConnectionPool.clear();
           mcpToolCatalogCache.clear();
@@ -293,6 +349,8 @@ export function createLocalRuntime(
     const createdAt = new Date();
     const sessionWritable = lines.open(sessionId);
     holdStream(sessionId);
+    const unregisterUploads = registerSessionUploadStore(sessionId, localUploadStore);
+    actor.onDispose(unregisterUploads);
     let completed = false;
     actor.onDispose(
       registerInProcessRun(sessionId, () => ({
@@ -335,6 +393,8 @@ export function createLocalRuntime(
         }),
       () => {
         completed = true;
+        sessionUploads.delete(sessionId);
+        unregisterUploads();
         if (entry.retention === 0) expireSoon(sessionId);
       },
     );
@@ -390,6 +450,7 @@ export function createLocalRuntime(
         const sessionId = mailbox.holder(token);
         return sessionId === undefined ? undefined : { sessionId };
       },
+      storeSessionUpload,
       getEventStream: async (id, opts) => {
         await adoptStored(id);
         return opts?.follow === false

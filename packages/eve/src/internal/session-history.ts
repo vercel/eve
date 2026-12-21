@@ -1,6 +1,7 @@
 import { getKnownByteLength } from "#attachments/data.js";
 import { describeFilePart } from "#attachments/file-part.js";
 import { hasInternalRefScheme } from "#attachments/url-refs.js";
+import { hasUploadRefScheme } from "#attachments/upload-refs.js";
 import type { ImportedMessage, ImportedPart } from "#protocol/session-events/families/delivery.js";
 import { isObject } from "#shared/guards.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
@@ -168,6 +169,9 @@ function validateFileData(data: unknown, at: string): SessionHistoryFilePart["da
     if (hasInternalRefScheme(trimmed)) {
       throw new InvalidSessionHistoryError(`${at} must not use a framework-internal ref scheme.`);
     }
+    if (hasUploadRefScheme(trimmed)) {
+      throw new InvalidSessionHistoryError(`${at} must not use a session upload ref.`);
+    }
     if (getKnownByteLength(trimmed) === 0) {
       throw new InvalidSessionHistoryError(`${at} must be non-empty.`);
     }
@@ -176,6 +180,9 @@ function validateFileData(data: unknown, at: string): SessionHistoryFilePart["da
   if (data instanceof URL) {
     if (hasInternalRefScheme(data.href)) {
       throw new InvalidSessionHistoryError(`${at} must not use a framework-internal ref scheme.`);
+    }
+    if (hasUploadRefScheme(data.href)) {
+      throw new InvalidSessionHistoryError(`${at} must not use a session upload ref.`);
     }
     if (getKnownByteLength(data) === 0) {
       throw new InvalidSessionHistoryError(`${at} must be non-empty.`);

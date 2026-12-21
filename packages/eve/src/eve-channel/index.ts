@@ -3,6 +3,7 @@ import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
 import { readToolStubVerification } from "#hosts/runtime/workflow-tool-stubs.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
+import { createUploadRef } from "#attachments/upload-refs.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { handleExpiredLegacyAuthorization } from "#backcompat/v26/legacy-session/authorization.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
@@ -34,6 +35,7 @@ import {
   EVE_SESSION_STREAM_ROUTE_PATTERN,
   EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
   EVE_SESSION_STUBS_ROUTE_PATTERN,
+  EVE_SESSION_FILES_ROUTE_PATTERN,
   EVE_SUBAGENT_STREAM_ROUTE_PATTERN,
   WORKFLOW_WEBHOOK_ROUTE_PATTERN,
   createEveSessionStreamRoutePath,
@@ -79,6 +81,7 @@ import {
   rememberCurrentSession,
   requireSessionId,
 } from "#eve-channel/request.js";
+import { parseSessionUploadRequest } from "#eve-channel/upload-request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { attachClientContext } from "#shared/client-context.js";
@@ -631,6 +634,49 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           );
         }
         return deliveryResponse(result);
+      }),
+
+      POST(EVE_SESSION_FILES_ROUTE_PATTERN, async (req, { attachSession, params }) => {
+        const opened = await openSession(req, params, sessionNotActiveResponse);
+        if (opened instanceof Response) return opened;
+        const { sessionId } = opened;
+
+        const session = internalSession(attachSession(sessionId));
+        if (session.storeUpload === undefined) {
+          await req.body?.cancel().catch(() => {});
+          return Response.json(
+            { error: "Session file uploads are not supported by this runtime.", ok: false },
+            { headers: { "cache-control": "no-store" }, status: 501 },
+          );
+        }
+
+        const parsed = await parseSessionUploadRequest(req, uploadPolicy);
+        if (parsed instanceof Response) return parsed;
+
+        const id = crypto.randomUUID();
+        try {
+          await session.storeUpload(id, parsed.bytes);
+        } catch (error) {
+          const commandError = sessionCommandErrorResponse(error);
+          if (commandError !== undefined) return commandError;
+          const errorId = logError(log, "session-file-upload request failed", error, { sessionId });
+          return Response.json(
+            { error: "Failed to store the uploaded file.", errorId, ok: false },
+            { headers: { "cache-control": "no-store" }, status: 500 },
+          );
+        }
+
+        return Response.json(
+          {
+            ok: true,
+            id,
+            data: createUploadRef(id),
+            mediaType: parsed.mediaType,
+            ...(parsed.filename !== undefined && { filename: parsed.filename }),
+            size: parsed.bytes.byteLength,
+          },
+          { headers: { "cache-control": "no-store" }, status: 201 },
+        );
       }),
 
       POST(EVE_SESSION_CANCEL_ROUTE_PATTERN, async (req, { attachSession, params }) => {

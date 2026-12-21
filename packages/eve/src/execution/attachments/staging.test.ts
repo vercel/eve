@@ -3,7 +3,10 @@ import type { FilePart, ModelMessage, UserContent } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { SandboxKey, SessionIdKey, SessionKey, UploadPolicyKey } from "#context/keys.js";
+import type { UploadPolicy } from "#channel/upload-policy.js";
+import { registerSessionUploadStore } from "#execution/hosts.js";
+import { createUploadRef } from "#attachments/upload-refs.js";
 import { cancelBashJobOnSandbox, pollBashJobOnSandbox } from "#sandbox/runtime/bash.js";
 import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
 import {
@@ -1016,5 +1019,241 @@ describe("moveToolResultFilesToUserMessages", () => {
       { text: "Files returned by the preceding tool results:", type: "text" },
       file,
     ]);
+  });
+});
+
+describe("eve-upload: staging", () => {
+  const UPLOAD_ID = "3f9a1c2e-5b7d-4e8f-9a0b-1c2d3e4f5a6b";
+  const UNKNOWN_UPLOAD_ID = "9c8b7a65-4321-4fed-8cba-0987654321fe";
+  const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
+
+  function uploadPart(uploadId: string, filename: string, mediaType: string): FilePart {
+    return { data: createUploadRef(uploadId), filename, mediaType, type: "file" };
+  }
+
+  function contextFor(sessionId: string, sandbox?: MockSandbox): ContextContainer {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, sessionId);
+    if (sandbox !== undefined) ctx.set(SandboxKey, sandbox.access);
+    return ctx;
+  }
+
+  async function stage(content: UserContent, ctx: ContextContainer): Promise<UserContent> {
+    return (await stageAttachmentsToSandbox(content, ctx)) as UserContent;
+  }
+
+  async function stageWithDisabledPolicy(policy: UploadPolicy, sandbox: MockSandbox) {
+    const read = vi.fn(async () => ({
+      bytes: Buffer.from("payload", "utf8"),
+      kind: "ok" as const,
+    }));
+    const unregister = registerSessionUploadStore("session-A", { read });
+    try {
+      const ctx = contextFor("session-A", sandbox);
+      ctx.set(UploadPolicyKey, policy);
+      const staged = await stage([uploadPart(UPLOAD_ID, "scan.png", "image/png")], ctx);
+      return { read, staged };
+    } finally {
+      unregister();
+    }
+  }
+
+  it("writes uploaded bytes into the session sandbox and rewrites the ref to eve-sandbox:", async () => {
+    const sandbox = mockSandbox();
+    const bytes = pngBytes(32, 32, 64);
+    const read = vi.fn(async () => ({ bytes, kind: "ok" as const }));
+    const unregister = registerSessionUploadStore("session-A", { read });
+    try {
+      const staged = await stage(
+        [uploadPart(UPLOAD_ID, "scan.png", "application/octet-stream")],
+        contextFor("session-A", sandbox),
+      );
+      const filePart = staged[0] as FilePart;
+
+      expect(read).toHaveBeenCalledWith("session-A", UPLOAD_ID, DEFAULT_MAX_BYTES);
+      expect(String(filePart.data)).toMatch(/^eve-sandbox:/);
+      expect(isSandboxRefUrl(filePart.data)).toBe(true);
+      const ref = decodeSandboxRef(filePart.data as URL);
+      expect(ref.mediaType).toBe("image/png");
+      expect(ref.size).toBe(bytes.byteLength);
+      expect(ref.path).toMatch(/^\/workspace\/\.eve\/attachments\/[0-9a-f]{16}\/scan\.png$/);
+      expect(filePart.filename).toBe(ref.path);
+      expect(filePart.mediaType).toBe("image/png");
+      expect(sandbox.writes).toHaveLength(1);
+      expect(sandbox.writes[0]?.path).toBe(ref.path);
+      expect(sandbox.writes[0]?.content).toEqual(bytes);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("never serves one session's upload to another session's sandbox", async () => {
+    const sandbox = mockSandbox();
+    const secret = "top-secret-payload";
+    const read = vi.fn(async () => ({ bytes: Buffer.from(secret, "utf8"), kind: "ok" as const }));
+    const unregister = registerSessionUploadStore("session-A", { read });
+    try {
+      const staged = await stage(
+        [uploadPart(UPLOAD_ID, "notes.txt", "text/plain")],
+        contextFor("session-B", sandbox),
+      );
+
+      expect(staged).toEqual([
+        {
+          text: "Attachment notes.txt could not be retrieved: uploaded file is missing or expired.",
+          type: "text",
+        },
+      ]);
+      expect(read).not.toHaveBeenCalled();
+      expect(sandbox.writes).toHaveLength(0);
+      expect(sandbox.fileBytes.size).toBe(0);
+      expect(JSON.stringify(staged)).not.toContain(secret);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("degrades an unknown upload id under the owning session to a retrieval note", async () => {
+    const sandbox = mockSandbox();
+    const read = vi.fn(async (_sessionId: string, uploadId: string) =>
+      uploadId === UPLOAD_ID
+        ? { bytes: pngBytes(32, 32, 64), kind: "ok" as const }
+        : { kind: "missing" as const },
+    );
+    const unregister = registerSessionUploadStore("session-A", { read });
+    try {
+      const staged = await stage(
+        [uploadPart(UNKNOWN_UPLOAD_ID, "scan.png", "image/png")],
+        contextFor("session-A", sandbox),
+      );
+
+      expect(read).toHaveBeenCalledWith("session-A", UNKNOWN_UPLOAD_ID, DEFAULT_MAX_BYTES);
+      expect(staged).toEqual([
+        {
+          text: "Attachment scan.png could not be retrieved: uploaded file is missing or expired.",
+          type: "text",
+        },
+      ]);
+      expect(sandbox.writes).toHaveLength(0);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("rejects bytes whose verified media type the channel policy disallows without writing them", async () => {
+    const sandbox = mockSandbox();
+    const textBytes = Buffer.from("not an image", "utf8");
+    const unregister = registerSessionUploadStore("session-A", {
+      read: async () => ({ bytes: textBytes, kind: "ok" }),
+    });
+    try {
+      const ctx = contextFor("session-A", sandbox);
+      ctx.set(UploadPolicyKey, { allowedMediaTypes: ["image/png"], maxBytes: 1024 });
+
+      const staged = await stage([uploadPart(UPLOAD_ID, "chart.png", "image/png")], ctx);
+
+      expect(staged).toEqual([
+        {
+          text: "Attachment chart.png was not accepted: this channel doesn't accept application/octet-stream files.",
+          type: "text",
+        },
+      ]);
+      expect(sandbox.writes).toHaveLength(0);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("rejects an upload the store reports over the channel limit without writing it", async () => {
+    const sandbox = mockSandbox();
+    const read = vi.fn(async () => ({ byteLength: 4096, kind: "too-large" as const }));
+    const unregister = registerSessionUploadStore("session-A", { read });
+    try {
+      const ctx = contextFor("session-A", sandbox);
+      ctx.set(UploadPolicyKey, { allowedMediaTypes: "*", maxBytes: 1024 });
+
+      const staged = await stage([uploadPart(UPLOAD_ID, "big.csv", "text/csv")], ctx);
+
+      expect(read).toHaveBeenCalledWith("session-A", UPLOAD_ID, 1024);
+      expect(staged).toEqual([
+        {
+          text: "Attachment big.csv was not accepted: it is 4096 bytes, over this channel's 1024-byte upload limit.",
+          type: "text",
+        },
+      ]);
+      expect(sandbox.writes).toHaveLength(0);
+    } finally {
+      unregister();
+    }
+  });
+
+  it("rejects the upload without reading the store when the channel disables uploads", async () => {
+    const { read, staged } = await stageWithDisabledPolicy("disabled", mockSandbox());
+
+    expect(staged).toEqual([
+      {
+        text: "Attachment scan.png was not accepted: file uploads are disabled on this channel.",
+        type: "text",
+      },
+    ]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("rejects the upload without reading the store when the channel's byte limit is zero", async () => {
+    const { read, staged } = await stageWithDisabledPolicy(
+      { allowedMediaTypes: "*", maxBytes: 0 },
+      mockSandbox(),
+    );
+
+    expect(staged).toEqual([
+      {
+        text: "Attachment scan.png was not accepted: file uploads are disabled on this channel.",
+        type: "text",
+      },
+    ]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("degrades an eve-upload ref to a note when no sandbox is available", async () => {
+    const read = vi.fn(async () => ({ bytes: pngBytes(32, 32, 64), kind: "ok" as const }));
+    const unregister = registerSessionUploadStore("session-A", { read });
+    try {
+      const staged = await stage(
+        [uploadPart(UPLOAD_ID, "scan.png", "image/png")],
+        contextFor("session-A"),
+      );
+
+      expect(staged).toEqual([
+        { text: "Attachment scan.png could not be stored: no sandbox is available.", type: "text" },
+      ]);
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it("hydrates an unstaged eve-upload ref into a retrieval note so the scheme never reaches the model", async () => {
+    const sandbox = mockSandbox();
+    const read = vi.fn(async () => ({ bytes: pngBytes(32, 32, 64), kind: "ok" as const }));
+    const unregister = registerSessionUploadStore("session-A", { read });
+    try {
+      const hydrated = await hydrateSandboxAttachments(
+        [{ content: [uploadPart(UPLOAD_ID, "scan.png", "image/png")], role: "user" }],
+        contextFor("session-A", sandbox),
+        renderDefaultAttachment,
+      );
+
+      expect(hydrated).toEqual([
+        {
+          content: [{ text: "Attachment scan.png could not be retrieved.", type: "text" }],
+          role: "user",
+        },
+      ]);
+      expect(read).not.toHaveBeenCalled();
+      expect(JSON.stringify(hydrated)).not.toContain("eve-upload:");
+      expect(sandbox.writes).toHaveLength(0);
+    } finally {
+      unregister();
+    }
   });
 });

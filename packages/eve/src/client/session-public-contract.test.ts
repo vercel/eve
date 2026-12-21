@@ -1,6 +1,12 @@
 import { expect, expectTypeOf, it } from "vitest";
 import * as client from "#client/index.js";
-import type { ClientSession } from "#client/index.js";
+import type {
+  ClientSession,
+  MessageFilePart,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
+} from "#client/index.js";
 import type { SessionInfo, SessionSchedule } from "#public/context/index.js";
 import type {
   PrewarmSessionResult,
@@ -37,4 +43,33 @@ it("keeps preparation on command-capable handles with one shared result type", (
   >();
   expectTypeOf<ReturnType<Session["prewarm"]>>().toEqualTypeOf<Promise<PrewarmSessionResult>>();
   expectTypeOf<SessionReader>().not.toHaveProperty("prewarm");
+});
+
+it("exposes upload inputs and results as types, not values", () => {
+  expect(client).not.toHaveProperty("UploadedFile");
+  expect(client).not.toHaveProperty("UploadFileInput");
+  expect(client).not.toHaveProperty("UploadFileOptions");
+  expectTypeOf<UploadFileInput>().toEqualTypeOf<File | Blob | Uint8Array | ArrayBuffer>();
+  expectTypeOf<UploadFileOptions>().toEqualTypeOf<{
+    readonly filename?: string;
+    readonly mediaType?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly signal?: AbortSignal;
+  }>();
+});
+
+it("types an upload as a sendable file part carrying the server's reference", () => {
+  expectTypeOf<UploadedFile>().toExtend<MessageFilePart<string>>();
+  expectTypeOf<readonly [UploadedFile]>().toExtend<
+    Extract<Parameters<ClientSession["send"]>[0], readonly unknown[]>
+  >();
+  expectTypeOf<UploadedFile["data"]>().toEqualTypeOf<string>();
+  expectTypeOf<UploadedFile["id"]>().toEqualTypeOf<string>();
+  expectTypeOf<UploadedFile["size"]>().toEqualTypeOf<number>();
+});
+
+it("types uploadFile with one input and options pair on the session handle", () => {
+  expectTypeOf<ClientSession["uploadFile"]>().toEqualTypeOf<
+    (file: UploadFileInput, options?: UploadFileOptions) => Promise<UploadedFile>
+  >();
 });

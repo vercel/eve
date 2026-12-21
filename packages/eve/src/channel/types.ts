@@ -375,6 +375,8 @@ export interface Runtime {
   hasRunnableOwner?(sessionId: string): Promise<boolean>;
 
   prewarmSession?(sessionId: string): Promise<PrewarmSessionResult>;
+
+  storeSessionUpload?(sessionId: string, uploadId: string, bytes: Uint8Array): Promise<void>;
 }
 
 export type { SessionControlOptions, SessionStreamOptions } from "#shared/session.js";

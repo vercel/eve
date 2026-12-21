@@ -35,12 +35,17 @@ export function createTextWithFileContent(input: {
 
 export function messageForRequest(message: MessageContent): MessageContent {
   if (typeof message === "string") return message;
-  return message.map((part) => {
+  return message.map((part): MessagePart => {
     if (part === null || typeof part !== "object" || part.type !== "file") return part;
-    if (part.data instanceof URL) return { ...part, data: part.data.href };
-    if (!(part.data instanceof Uint8Array || part.data instanceof ArrayBuffer)) return part;
-    const base64 = bytesToBase64(new Uint8Array(part.data));
-    return { ...part, data: `data:${part.mediaType};base64,${base64}` };
+    const data =
+      part.data instanceof URL
+        ? part.data.href
+        : part.data instanceof Uint8Array || part.data instanceof ArrayBuffer
+          ? `data:${part.mediaType};base64,${bytesToBase64(new Uint8Array(part.data))}`
+          : part.data;
+    return part.filename === undefined || part.filename.length === 0
+      ? { type: "file", data, mediaType: part.mediaType }
+      : { type: "file", data, mediaType: part.mediaType, filename: part.filename };
   });
 }
 

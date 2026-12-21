@@ -1,9 +1,12 @@
 import { getStepMetadata, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
-import { RunExpiredError } from "#compiled/@workflow/errors/index.js";
+import { RunExpiredError, StreamError } from "#compiled/@workflow/errors/index.js";
+import { uploadStreamNamespace } from "#attachments/upload-refs.js";
 import type { DeliverHookPayload } from "#channel/types.js";
 import { resolveSessionStreamVersion } from "#execution/eve-workflow-attributes.js";
-import { installDurableHost, type DurableHost } from "#execution/hosts.js";
+import { installDurableHost, type DurableHost, type SessionUploadStore } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
+import { walkCauseChain } from "#shared/errors.js";
+import { isRunExpired, isRunMissing } from "#shared/run-errors.js";
 import type { SessionLineStore } from "#shared/session-line-store.js";
 import { resumeSignInCallback } from "#hosts/workflow/session-inbox/owner.js";
 import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
@@ -57,8 +60,60 @@ const workflowLineStore: SessionLineStore = {
   },
 };
 
+const workflowUploadStore: SessionUploadStore = {
+  async read(sessionId, uploadId, maxBytes) {
+    const namespace = uploadStreamNamespace(uploadId);
+    const stream = getRun(sessionId).getReadable<Uint8Array>({ namespace });
+    try {
+      const tailIndex = await stream.getTailIndex();
+      if (tailIndex < 0) return { kind: "missing" };
+      const reader = stream.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return { kind: "too-large", byteLength: total };
+          }
+          chunks.push(chunk);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return { kind: "ok", bytes: out };
+    } catch (error) {
+      if (isUploadMissingError(error)) return { kind: "missing" };
+      throw error;
+    } finally {
+      await stream.cancel().catch(() => {});
+    }
+  },
+};
+
+function isUploadMissingError(error: unknown): boolean {
+  if (isRunMissing(error) || isRunExpired(error)) return true;
+  for (const candidate of walkCauseChain(error)) {
+    if (StreamError.is(candidate) && (candidate.status === 404 || candidate.status === 410)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const workflowHost: DurableHost = {
   name: "workflow",
+  uploadStore: workflowUploadStore,
   deliver: async (to, payload) => {
     if ("hook" in to) await resumeHook(to.hook, payload);
     else if ("session" in to) await resumeSessionInbox(to.session, payload as DeliverHookPayload);

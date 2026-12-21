@@ -17,6 +17,8 @@ export type {
   ConversationAgentSession,
   ConversationState,
 } from "#client/conversation-state.js";
+export type { UploadedFile, UploadFileInput, UploadFileOptions } from "#client/types.js";
+
 export type {
   EveDataPart,
   EveInteractionPart,

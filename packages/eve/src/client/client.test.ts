@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AgentInfoResponseError } from "#client/agent-info-error.js";
 import { Client } from "#client/client.js";
-import { ClientError } from "#client/client-error.js";
+import { ClientError, ClientSessionStrandedError } from "#client/client-error.js";
 import { HealthResponseError } from "#client/health-response-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
 import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
 import { resolveRemoteDevelopmentClientOptions } from "#services/dev-client/client-options.js";
@@ -791,4 +792,237 @@ describe("Client request policy", () => {
       await expect(client.info()).rejects.toThrow(AgentInfoResponseError);
     },
   );
+});
+
+describe("ClientSession.uploadFile", () => {
+  const UPLOAD_ID = "3f8d1c1a-0b8f-4e57-9a6e-1c0f4e3d2a10";
+  const UPLOAD_DATA = `eve-upload:${UPLOAD_ID}`;
+
+  interface RecordedRequest {
+    readonly body: RequestInit["body"];
+    readonly headers: Headers;
+    readonly method: string | undefined;
+    readonly signal: AbortSignal | null | undefined;
+    readonly url: URL;
+  }
+
+  function byteLength(body: RequestInit["body"]): number {
+    if (body instanceof Blob) return body.size;
+    if (body instanceof Uint8Array) return body.byteLength;
+    if (body instanceof ArrayBuffer) return body.byteLength;
+    return 0;
+  }
+
+  function acceptedUpload(request: RecordedRequest): Response {
+    const mediaType = request.headers.get("content-type") ?? "";
+    const filename = request.url.searchParams.get("filename") ?? undefined;
+    return Response.json(
+      {
+        ok: true,
+        id: UPLOAD_ID,
+        data: UPLOAD_DATA,
+        mediaType,
+        ...(filename !== undefined && { filename }),
+        size: byteLength(request.body),
+      },
+      { status: 201 },
+    );
+  }
+
+  function recordRequests(
+    accept: (request: RecordedRequest) => Response = acceptedUpload,
+  ): RecordedRequest[] {
+    const requests: RecordedRequest[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url = new URL(
+        String(request instanceof Request ? request.url : request),
+        "https://eve.test",
+      );
+      const recorded: RecordedRequest = {
+        body: init?.body,
+        headers: new Headers(init?.headers),
+        method: init?.method,
+        signal: init?.signal,
+        url,
+      };
+      requests.push(recorded);
+      if (url.pathname.endsWith("/files")) return accept(recorded);
+      if ((init?.method ?? "GET") === "POST")
+        return Response.json({ deliveryId: "delivery_1", sessionId: "session_1" }, { status: 202 });
+      return endedStream();
+    });
+    return requests;
+  }
+
+  function attachedSession() {
+    return new Client({ baseUrl: "https://eve.test" }).sessions.attach("session_1");
+  }
+
+  it("uploads a File with its own name and media type", async () => {
+    const requests = recordRequests();
+    const file = new File(["hello"], "quarterly report (final).txt", { type: "text/plain" });
+
+    const uploaded = await attachedSession().uploadFile(file);
+
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    expect(request!.method).toBe("POST");
+    expect(request!.url.toString()).toBe(
+      "https://eve.test/eve/v1/session/session_1/files?filename=quarterly+report+%28final%29.txt",
+    );
+    expect(request!.headers.get("content-type")).toBe("text/plain");
+    expect(request!.body).toBe(file);
+    expect(uploaded).toEqual({
+      type: "file",
+      id: UPLOAD_ID,
+      data: UPLOAD_DATA,
+      mediaType: "text/plain",
+      filename: "quarterly report (final).txt",
+      size: 5,
+    });
+  });
+
+  it("uploads a Blob from its media type alone", async () => {
+    const requests = recordRequests();
+    const blob = new Blob(["hello"], { type: "image/png" });
+
+    const uploaded = await attachedSession().uploadFile(blob);
+
+    const [request] = requests;
+    expect(request!.url.toString()).toBe("https://eve.test/eve/v1/session/session_1/files");
+    expect(request!.headers.get("content-type")).toBe("image/png");
+    expect(request!.body).toBe(blob);
+    expect(uploaded).toEqual({
+      type: "file",
+      id: UPLOAD_ID,
+      data: UPLOAD_DATA,
+      mediaType: "image/png",
+      size: 5,
+    });
+    expect(uploaded).not.toHaveProperty("filename");
+  });
+
+  it("uploads raw bytes with explicit overrides, request headers, and a caller's signal", async () => {
+    const requests = recordRequests();
+    const client = new Client({
+      baseUrl: "https://eve.test",
+      headers: { "x-client-token": "client" },
+    });
+    const session = client.sessions.attach("session_1");
+    const controller = new AbortController();
+    const bytes = new TextEncoder().encode("hello");
+
+    const copied = await session.uploadFile(bytes, {
+      filename: "notes.md",
+      mediaType: "text/markdown",
+      headers: { "x-upload-token": "upload" },
+      signal: controller.signal,
+    });
+    const buffered = await session.uploadFile(bytes.buffer, {
+      filename: "notes.bin",
+      mediaType: "application/x-custom",
+    });
+
+    expect(requests).toHaveLength(2);
+    const [bytesRequest, bufferRequest] = requests;
+    expect(bytesRequest!.url.searchParams.get("filename")).toBe("notes.md");
+    expect(bytesRequest!.headers.get("content-type")).toBe("text/markdown");
+    expect(bytesRequest!.headers.get("x-upload-token")).toBe("upload");
+    expect(bytesRequest!.headers.get("x-client-token")).toBe("client");
+    expect(bytesRequest!.signal).toBe(controller.signal);
+    expect(bytesRequest!.body).not.toBe(bytes);
+    expect(Array.from(new Uint8Array(bytesRequest!.body as Uint8Array))).toEqual(Array.from(bytes));
+    expect(copied).toMatchObject({
+      data: UPLOAD_DATA,
+      filename: "notes.md",
+      mediaType: "text/markdown",
+      size: 5,
+    });
+    expect(bufferRequest!.body).toBe(bytes.buffer);
+    expect(buffered).toMatchObject({
+      data: UPLOAD_DATA,
+      filename: "notes.bin",
+      mediaType: "application/x-custom",
+      size: 5,
+    });
+  });
+
+  it("sends the returned upload as a clean file part without its id or size", async () => {
+    const requests = recordRequests();
+    const session = attachedSession();
+    const uploaded = await session.uploadFile(
+      new File(["hello"], "note.txt", { type: "text/plain" }),
+    );
+    expect(uploaded).toMatchObject({ id: UPLOAD_ID, size: 5 });
+
+    await session.send([{ type: "text", text: "Read this note." }, uploaded]);
+
+    const sent = requests.find(({ url }) => url.pathname === "/eve/v1/session/session_1");
+    expect(sent?.method).toBe("POST");
+    expect(JSON.parse(String(sent?.body))).toEqual({
+      message: [
+        { type: "text", text: "Read this note." },
+        { type: "file", data: UPLOAD_DATA, mediaType: "text/plain", filename: "note.txt" },
+      ],
+    });
+  });
+
+  it("maps upload refusals to ClientError with the server's status and message", async () => {
+    const refusals = [
+      Response.json(
+        { error: "note.txt is larger than the 1000-byte upload limit.", ok: false },
+        { status: 413 },
+      ),
+      Response.json(
+        { error: "note.txt is not an allowed media type.", ok: false },
+        { status: 415 },
+      ),
+    ];
+    const requests = recordRequests(() => refusals.shift()!);
+    const session = attachedSession();
+    const file = new File(["hello"], "note.txt", { type: "text/plain" });
+
+    const tooLarge = await session.uploadFile(file).catch((error: unknown) => error);
+    expect(tooLarge).toBeInstanceOf(ClientError);
+    expect(tooLarge).toMatchObject({ code: "http_error", status: 413 });
+    expect((tooLarge as ClientError).message).toBe(
+      "note.txt is larger than the 1000-byte upload limit.",
+    );
+    const unsupported = await session.uploadFile(file).catch((error: unknown) => error);
+    expect(unsupported).toBeInstanceOf(ClientError);
+    expect(unsupported).toMatchObject({ code: "http_error", status: 415 });
+    expect((unsupported as ClientError).message).toBe("note.txt is not an allowed media type.");
+    expect(requests).toHaveLength(2);
+  });
+
+  it("maps session refusals to the precise session errors", async () => {
+    const refusals = [
+      Response.json(
+        { code: "session_not_active", error: "The session is no longer active." },
+        { status: 409 },
+      ),
+      Response.json(
+        {
+          code: "session_stranded",
+          error: "Another eve version built this session.",
+          eveVersion: "eve@0.4.2",
+        },
+        { status: 409 },
+      ),
+    ];
+    recordRequests(() => refusals.shift()!);
+    const session = attachedSession();
+    const file = new File(["hello"], "note.txt", { type: "text/plain" });
+
+    const inactive = await session.uploadFile(file).catch((error: unknown) => error);
+    expect(inactive).toBeInstanceOf(SessionNotActiveError);
+    expect(inactive).toMatchObject({ code: "session_not_active", retryable: false });
+    const stranded = await session.uploadFile(file).catch((error: unknown) => error);
+    expect(stranded).toBeInstanceOf(ClientSessionStrandedError);
+    expect(stranded).toMatchObject({
+      code: "session_stranded",
+      eveVersion: "eve@0.4.2",
+      status: 409,
+    });
+  });
 });

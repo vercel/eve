@@ -23,6 +23,9 @@ import type {
   RespondTurnOptions,
   SendTurnOptions,
   ClientSessionState,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
 } from "#client/types.js";
 
 export type { PrepareSend };
@@ -83,6 +86,11 @@ export interface UseEveAgentReturn<
     answers: Parameters<ClientSession["respond"]>[0],
     options?: RespondTurnOptions<TOutput>,
   ) => Promise<Delivery<TOutput>>;
+  /** Uploads a file to the session, creating an idle session first if needed. Rejects on failure without setting `error`. */
+  readonly uploadFile: (
+    file: UploadFileInput,
+    options?: UploadFileOptions,
+  ) => Promise<UploadedFile>;
 }
 
 /**
@@ -169,8 +177,8 @@ export interface UseEveAgentOptions<
  *
  * Returns the current snapshot (the conversation's `messages`, `agents`, and `view`, plus
  * `events`, `session`, `status`, and `error`) and the commands `prewarm`, `send`, `respond`,
- * `resume`, `cancel`, `newSession`, and `end`. Read lifecycle from `view` with selectors
- * from `eve/events`.
+ * `uploadFile`, `resume`, `cancel`, `newSession`, and `end`. Read lifecycle from `view` with
+ * selectors from `eve/events`.
  *
  * Session-shaping options (`baseUrl`, `session`, `initialEvents`,
  * `initialSession`, `auth`, `headers`, `optimistic`, `resume`) are read once
@@ -294,6 +302,11 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     ) => store.send({ ...options, answers }),
     [store],
   );
+  const uploadFile = useCallback(
+    (file: UploadFileInput, uploadOptions?: UploadFileOptions) =>
+      store.uploadFile(file, uploadOptions),
+    [store],
+  );
   const visibleSnapshot =
     autoResumePending && snapshot.status === "idle"
       ? { ...snapshot, status: "resuming" as const }
@@ -312,6 +325,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       resume,
       follow,
       send,
+      uploadFile,
     }),
     [
       cancel,
@@ -324,6 +338,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       respond,
       resume,
       send,
+      uploadFile,
       visibleSnapshot,
     ],
   );

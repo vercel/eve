@@ -23,6 +23,9 @@ import type {
   RespondTurnOptions,
   SendTurnOptions,
   ClientSessionState,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
 } from "#client/types.js";
 
 export type { PrepareSend };
@@ -94,6 +97,11 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
     answers: Parameters<ClientSession["respond"]>[0],
     options?: RespondTurnOptions<TOutput>,
   ) => Promise<Delivery<TOutput>>;
+  /** Uploads a file to the session, creating an idle session first if needed. Rejects on failure without setting `error`. */
+  readonly uploadFile: (
+    file: UploadFileInput,
+    options?: UploadFileOptions,
+  ) => Promise<UploadedFile>;
   /** Current session identity and stream cursor. */
   readonly session: Accessor<ClientSessionState | undefined>;
   /**
@@ -177,9 +185,9 @@ export interface UseEveAgentOptions<
  * into Solid accessors.
  *
  * Returns accessors for the conversation (`messages`, `agents`, `view`) and for `error`,
- * `events`, `session`, and `status`, plus `prewarm`, `send`, `respond`, `resume`, `cancel`,
- * `newSession`, and `end`. Call it inside a component or `createRoot()`; it throws without a
- * reactive owner. Configuration is read once; remount to change it. In the browser, the binding
+ * `events`, `session`, and `status`, plus `prewarm`, `send`, `respond`, `uploadFile`, `resume`,
+ * `cancel`, `newSession`, and `end`. Call it inside a component or `createRoot()`; it throws without
+ * a reactive owner. Configuration is read once; remount to change it. In the browser, the binding
  * connects once the component settles and disconnects when its owner is disposed. During server
  * rendering the accessors return the initial state and nothing connects.
  */
@@ -247,6 +255,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       answers: Parameters<ClientSession["respond"]>[0],
       options?: RespondTurnOptions<TOutput>,
     ) => store.send({ ...options, answers }),
+    uploadFile: (file, uploadOptions) => store.uploadFile(file, uploadOptions),
     resume: () => store.resume(),
     send: <TOutput = unknown>(message: MessageContent, options?: SendTurnOptions<TOutput>) =>
       store.send({ ...options, message }),

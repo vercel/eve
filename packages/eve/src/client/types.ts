@@ -1,5 +1,5 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import type { MessageContent } from "#shared/message-content.js";
+import type { MessageContent, MessageFilePart } from "#shared/message-content.js";
 import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
 
 import type { CancelTurnResult } from "#protocol/cancel-turn.js";
@@ -240,4 +240,30 @@ export interface SessionSnapshot {
 
   /** Session cursor advanced exactly past {@link events}. */
   readonly session: ClientSessionState;
+}
+
+/** Binary file input accepted by `uploadFile()`. */
+export type UploadFileInput = File | Blob | Uint8Array | ArrayBuffer;
+
+/** Per-request options for uploading a file to an active session. */
+export interface UploadFileOptions {
+  /** Filename associated with the uploaded file. Defaults to `file.name` for a `File`. */
+  readonly filename?: string;
+  /** MIME media type for the upload. Defaults to `file.type` for a `File` or `Blob`, or `"application/octet-stream"`. */
+  readonly mediaType?: string;
+  /** Additional headers for this upload request only. */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** Abort signal for cancelling the upload request. */
+  readonly signal?: AbortSignal;
+}
+
+/**
+ * File uploaded to an active eve session. Extends {@link MessageFilePart} so it can be
+ * passed directly in a message array to `send()`.
+ */
+export interface UploadedFile extends MessageFilePart<string> {
+  /** Server-assigned UUID identifying this session upload. */
+  readonly id: string;
+  /** Verified size of the uploaded file in bytes. */
+  readonly size: number;
 }

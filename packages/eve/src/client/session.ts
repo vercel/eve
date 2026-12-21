@@ -6,9 +6,11 @@ import { EVE_DELIVERY_ID_HEADER, EVE_SESSION_ID_HEADER } from "#protocol/session
 import { cancelUnlockedStream } from "#client/ndjson.js";
 import {
   EVE_SESSION_ROUTE_PATH,
+  createEveSessionFilesRoutePath,
   createEveSessionRoutePath,
   createEveSessionStreamRoutePath,
 } from "#protocol/routes.js";
+import { z } from "#compiled/zod/index.js";
 import { ClientAgentSession } from "#client/agent-session.js";
 import { ClientError, createClientError } from "#client/client-error.js";
 import { messageForRequest } from "#client/file-parts.js";
@@ -40,6 +42,9 @@ import type {
   SendTurnPayload,
   SessionSnapshot,
   SessionStreamOptions,
+  UploadFileInput,
+  UploadFileOptions,
+  UploadedFile,
 } from "#client/types.js";
 
 const SESSION_SEND_RETRY_BASE_DELAY_MS = 250;
@@ -49,6 +54,14 @@ const followSession = Symbol("followClientSession");
 const sendFollowed = Symbol("sendFollowedClientSession");
 const SEND_STREAM_HOLD_MS = 10_000;
 const inlinePostStream = new WeakSet<ClientSessionContext>();
+const SessionUploadResponseSchema = z.object({
+  ok: z.literal(true),
+  id: z.string().min(1),
+  data: z.string().min(1),
+  mediaType: z.string().min(1),
+  filename: z.string().min(1).optional(),
+  size: z.number().int().nonnegative(),
+});
 
 interface FollowSessionOptions extends SessionStreamOptions {
   readonly headers?: Readonly<Record<string, string>>;
@@ -165,6 +178,53 @@ export class ClientSession implements SessionHandle {
       throw new Error("ClientSession.respond() requires at least one answer.");
     }
     return await this.#send({ ...options, answers }, false, true);
+  }
+
+  /** Uploads a binary file to this active session and returns a file part for `send()`. */
+  async uploadFile(file: UploadFileInput, options: UploadFileOptions = {}): Promise<UploadedFile> {
+    throwIfAborted(options.signal);
+    const rawFilename =
+      options.filename ?? ("name" in file && typeof file.name === "string" ? file.name : undefined);
+    const filename = rawFilename !== undefined && rawFilename.length > 0 ? rawFilename : undefined;
+    const declaredType =
+      options.mediaType ?? ("type" in file && typeof file.type === "string" ? file.type : "");
+    const mediaType = declaredType.trim() || "application/octet-stream";
+    const headers = await this.#context.resolveHeaders(options.headers);
+    headers.set("content-type", mediaType);
+    const url = createClientUrl(
+      this.#context.baseUrl,
+      createEveSessionFilesRoutePath(this.#state.sessionId),
+      filename === undefined ? undefined : { filename },
+    );
+    const body: RequestInit["body"] = file instanceof Uint8Array ? new Uint8Array(file) : file;
+    const fetchImpl: typeof fetch =
+      this.#context.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    const response = await fetchImpl(url, {
+      body,
+      headers,
+      method: "POST",
+      credentials: this.#context.credentials,
+      redirect: this.#context.redirect,
+      signal: options.signal ?? null,
+    });
+    const text = await response.text();
+    if (!response.ok) throw createClientError(response.status, text, response.headers);
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new Error(`Upload route returned invalid JSON (${response.status}).`);
+    }
+    const parsed = SessionUploadResponseSchema.safeParse(payload);
+    if (!parsed.success) throw new Error("Upload route returned an invalid response.");
+    return {
+      type: "file",
+      id: parsed.data.id,
+      data: parsed.data.data,
+      mediaType: parsed.data.mediaType,
+      ...(parsed.data.filename !== undefined && { filename: parsed.data.filename }),
+      size: parsed.data.size,
+    };
   }
 
   async [sendFollowed]<TOutput = unknown>(

@@ -34,7 +34,13 @@ import { SessionFailedError } from "#client/recorded-failure-error.js";
 import type { DeliveryReceipt } from "#protocol/delivery.js";
 import { toError } from "#shared/errors.js";
 import { waitWithSignal } from "#shared/wait-with-signal.js";
-import type { ClientSessionState, SendTurnPayload } from "#client/types.js";
+import type {
+  ClientSessionState,
+  SendTurnPayload,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
+} from "#client/types.js";
 
 export type {
   CustomDataEvent,
@@ -168,6 +174,30 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
       this.#followWhile(this.#conversationClient.conversation.view)
     )
       this.#ensureStream();
+  }
+
+  /**
+   * Uploads a binary file to the session, creating an idle session first if needed.
+   * Per-file upload failures reject the returned promise without setting the store's `error`.
+   */
+  async uploadFile(file: UploadFileInput, options: UploadFileOptions = {}): Promise<UploadedFile> {
+    const lifetime = this.#controller;
+    const signal =
+      options.signal !== undefined
+        ? AbortSignal.any([lifetime.signal, options.signal])
+        : lifetime.signal;
+    throwIfAborted(signal);
+    if (this.#session === undefined) {
+      await waitWithSignal(this.#create(), signal);
+      throwIfAborted(signal);
+    }
+    const session = this.#session;
+    if (session === undefined) throw new SessionNotActiveError();
+    if (session.uploadFile === undefined)
+      throw new Error("File upload is not supported by this session transport.");
+    const uploaded = await session.uploadFile(file, { ...options, signal });
+    throwIfAborted(signal);
+    return uploaded;
   }
 
   /** Accepts a message or answers. Observe the stream for its durable result. */

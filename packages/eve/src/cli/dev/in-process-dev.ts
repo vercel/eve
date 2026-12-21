@@ -532,6 +532,10 @@ export function createInProcessDevelopmentServer(
               await (
                 await ensureRuntime()
               ).readChildBinding!(sessionId, childSessionId),
+            storeSessionUpload: async (sessionId, uploadId, bytes) =>
+              await (
+                await ensureRuntime()
+              ).storeSessionUpload!(sessionId, uploadId, bytes),
           };
           unregisterRuntime = registerInProcessRuntime(lazyRuntime);
 

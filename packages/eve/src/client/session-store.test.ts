@@ -50,6 +50,11 @@ function agent(onPost?: (deliveryId: string, path: string) => Promise<void> | vo
   const reads: { start: number; signal: AbortSignal | null | undefined }[] = [];
   const posts: string[] = [];
   const cancellations: unknown[] = [];
+  const uploads: {
+    readonly bytes: Uint8Array | undefined;
+    readonly filename: string | null;
+    readonly mediaType: string | null;
+  }[] = [];
   let sequence = 0;
   let controlSequence = 0;
   const encoder = new TextEncoder();
@@ -64,6 +69,24 @@ function agent(onPost?: (deliveryId: string, path: string) => Promise<void> | vo
   vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
     const path = new URL(String(request instanceof Request ? request.url : request));
     if ((init?.method ?? "GET") === "POST") {
+      if (path.pathname.endsWith("/files")) {
+        const bytes = await bytesOf(init?.body);
+        const filename = path.searchParams.get("filename");
+        const mediaType = new Headers(init?.headers).get("content-type");
+        const id = `upload_${uploads.length + 1}`;
+        uploads.push({ bytes, filename, mediaType });
+        return Response.json(
+          {
+            ok: true,
+            id,
+            data: `eve-upload:${id}`,
+            mediaType: mediaType ?? "application/octet-stream",
+            ...(filename !== null && { filename }),
+            size: bytes?.byteLength ?? 0,
+          },
+          { status: 201 },
+        );
+      }
       posts.push(path.pathname);
       if (path.pathname.endsWith("/cancel")) {
         const body = JSON.parse(String(init?.body)) as { turnId?: string | null };
@@ -120,7 +143,13 @@ function agent(onPost?: (deliveryId: string, path: string) => Promise<void> | vo
     for (const controller of open) controller.error(error);
     open.clear();
   };
-  return { append, failStreams, log, reads, posts, cancellations };
+  return { append, failStreams, log, reads, posts, cancellations, uploads };
+}
+async function bytesOf(body: RequestInit["body"]): Promise<Uint8Array | undefined> {
+  if (body instanceof Uint8Array) return body;
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (body instanceof Blob) return new Uint8Array(await body.arrayBuffer());
+  return undefined;
 }
 function texts(current: SessionStore) {
   return current.snapshot.messages.map(
@@ -1893,5 +1922,222 @@ describe("SessionStore with a follow predicate", () => {
     expect(attached.state.streamIndex).toBe(0);
     expect(lockedCancels).toEqual([]);
     expect(cancelRejections).toEqual([]);
+  });
+});
+
+describe("SessionStore.uploadFile", () => {
+  it("creates one session for parallel uploads and reuses it for the following send", async () => {
+    const server = agent();
+    const requests: { readonly body: unknown; readonly pathname: string }[] = [];
+    const serve = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (request, init) => {
+      const url = new URL(String(request instanceof Request ? request.url : request));
+      if ((init?.method ?? "GET") === "POST")
+        requests.push({
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : init?.body,
+          pathname: url.pathname,
+        });
+      return await serve(request, init);
+    });
+    const current = store();
+
+    const [note, raw] = await Promise.all([
+      current.uploadFile(new Blob(["hello"], { type: "text/plain" }), { filename: "note.txt" }),
+      current.uploadFile(new Uint8Array([1, 2, 3]), {
+        filename: "bytes.bin",
+        mediaType: "application/octet-stream",
+      }),
+    ]);
+
+    expect(requests.filter(({ pathname }) => pathname === "/eve/v1/session")).toEqual([
+      { body: undefined, pathname: "/eve/v1/session" },
+    ]);
+    expect(server.posts).toEqual(["/eve/v1/session"]);
+    expect(server.uploads.map(({ filename }) => filename).sort()).toEqual([
+      "bytes.bin",
+      "note.txt",
+    ]);
+    expect(
+      new TextDecoder().decode(
+        server.uploads.find(({ filename }) => filename === "note.txt")!.bytes,
+      ),
+    ).toBe("hello");
+    expect(
+      Array.from(server.uploads.find(({ filename }) => filename === "bytes.bin")!.bytes!),
+    ).toEqual([1, 2, 3]);
+    expect(note).toMatchObject({
+      type: "file",
+      mediaType: "text/plain",
+      filename: "note.txt",
+      size: 5,
+    });
+    expect(raw).toMatchObject({
+      type: "file",
+      mediaType: "application/octet-stream",
+      filename: "bytes.bin",
+      size: 3,
+    });
+    expect(note.data).toMatch(/^eve-upload:upload_\d+$/);
+    expect(raw.data).toMatch(/^eve-upload:upload_\d+$/);
+    expect(note.data).not.toBe(raw.data);
+
+    await current.send({ message: [{ type: "text", text: "go" }, note, raw] });
+
+    const sent = requests.find(({ pathname }) => pathname === "/eve/v1/session/session_1");
+    expect(sent?.body).toEqual({
+      message: [
+        { type: "text", text: "go" },
+        { type: "file", data: note.data, mediaType: "text/plain", filename: "note.txt" },
+        {
+          type: "file",
+          data: raw.data,
+          mediaType: "application/octet-stream",
+          filename: "bytes.bin",
+        },
+      ],
+    });
+  });
+
+  it("aborts an upload still waiting on session creation when newSession() runs", async () => {
+    const creating = Promise.withResolvers<void>();
+    const server = agent(() => creating.promise);
+    const current = store();
+
+    const uploading = current.uploadFile(new Blob(["hello"], { type: "text/plain" }), {
+      filename: "note.txt",
+    });
+    try {
+      await vi.waitFor(() => expect(server.posts).toEqual(["/eve/v1/session"]));
+      current.newSession();
+      const failure = await uploading.catch((error: unknown) => error);
+      expect((failure as { readonly name?: string }).name).toBe("AbortError");
+    } finally {
+      creating.resolve();
+    }
+
+    expect(server.uploads).toEqual([]);
+    expect(current.snapshot.error).toBeUndefined();
+    expect(current.snapshot.session).toBeUndefined();
+  });
+
+  it("aborts an in-flight upload when newSession() runs", async () => {
+    agent();
+    const attached = new Client({ baseUrl: "https://eve.test" }).sessions.attach("session_1");
+    const current = store({ session: attached });
+    const held = vi.mocked(fetch).mockImplementationOnce(
+      (_request, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+
+    const uploading = current.uploadFile(new Blob(["hello"], { type: "text/plain" }), {
+      filename: "note.txt",
+    });
+    await vi.waitFor(() => expect(held).toHaveBeenCalledTimes(1));
+    current.newSession();
+
+    const failure = await uploading.catch((error: unknown) => error);
+    expect((failure as { readonly name?: string }).name).toBe("AbortError");
+    expect(current.snapshot.error).toBeUndefined();
+  });
+
+  const refusals: {
+    readonly kind: string;
+    readonly message: string;
+    readonly refuse: () => Promise<Response>;
+  }[] = [
+    {
+      kind: "413",
+      message: "note.txt is larger than the upload limit.",
+      refuse: async () =>
+        Response.json(
+          { error: "note.txt is larger than the upload limit.", ok: false },
+          { status: 413 },
+        ),
+    },
+    {
+      kind: "415",
+      message: "note.txt is not an allowed media type.",
+      refuse: async () =>
+        Response.json(
+          { error: "note.txt is not an allowed media type.", ok: false },
+          { status: 415 },
+        ),
+    },
+    {
+      kind: "network",
+      message: "Failed to fetch",
+      refuse: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    },
+  ];
+
+  it.each(refusals)(
+    "keeps a refused $kind upload from poisoning the store",
+    async ({ message, refuse }) => {
+      const server = agent();
+      const current = store({ initialSession });
+      const onError = vi.fn();
+      current.setCallbacks({ onError });
+      vi.mocked(fetch).mockImplementationOnce(refuse);
+
+      const uploading = current.uploadFile(new Blob(["hello"], { type: "text/plain" }), {
+        filename: "note.txt",
+      });
+      await expect(uploading).rejects.toThrow(message);
+      expect(current.snapshot.error).toBeUndefined();
+      expect(current.snapshot.status).toBe("idle");
+      expect(onError).not.toHaveBeenCalled();
+      expect(server.uploads).toEqual([]);
+
+      const uploaded = await current.uploadFile(new Blob(["hello"], { type: "text/plain" }), {
+        filename: "note.txt",
+      });
+      expect(uploaded).toMatchObject({
+        data: "eve-upload:upload_1",
+        filename: "note.txt",
+        size: 5,
+      });
+
+      await current.send({ message: [{ type: "text", text: "go" }, uploaded] });
+      expect(server.posts).toEqual(["/eve/v1/session/session_1"]);
+      expect(current.snapshot.error).toBeUndefined();
+    },
+  );
+
+  it("aborts one caller's upload signal without cancelling shared session creation", async () => {
+    const releaseCreate = Promise.withResolvers<void>();
+    const server = agent(async (_deliveryId, path) => {
+      if (path === "/eve/v1/session") await releaseCreate.promise;
+    });
+    const current = store();
+    const firstController = new AbortController();
+
+    const first = current.uploadFile(new Blob(["alpha"], { type: "text/plain" }), {
+      filename: "alpha.txt",
+      signal: firstController.signal,
+    });
+    const second = current.uploadFile(new Blob(["beta"], { type: "text/plain" }), {
+      filename: "beta.txt",
+    });
+
+    await vi.waitFor(() => expect(server.posts).toEqual(["/eve/v1/session"]));
+    firstController.abort();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+
+    releaseCreate.resolve();
+    await expect(second).resolves.toMatchObject({
+      data: "eve-upload:upload_1",
+      filename: "beta.txt",
+      size: 4,
+      type: "file",
+    });
+    expect(server.posts).toEqual(["/eve/v1/session"]);
+    expect(server.uploads).toHaveLength(1);
+    expect(current.snapshot.error).toBeUndefined();
   });
 });

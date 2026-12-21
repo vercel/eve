@@ -25,6 +25,7 @@ import {
   EVE_SESSION_CLEAR_ROUTE_PATTERN,
   EVE_SESSION_COMPACT_ROUTE_PATTERN,
   EVE_SESSION_END_ROUTE_PATTERN,
+  EVE_SESSION_FILES_ROUTE_PATTERN,
   EVE_SESSION_RESET_ROUTE_PATTERN,
   EVE_SESSION_ROUTE_PATTERN,
   EVE_SESSION_STREAM_ROUTE_PATTERN,
@@ -109,6 +110,12 @@ const ROUTES: readonly {
     path: EVE_SESSION_ROUTE_PATTERN,
     body: {},
     unavailable: { status: 200, body: { ok: true, status: "no_active_session" } },
+  },
+  {
+    name: "files",
+    method: "POST",
+    path: EVE_SESSION_FILES_ROUTE_PATTERN,
+    unavailable: SESSION_NOT_ACTIVE,
   },
   ...[
     ["cancel", EVE_SESSION_CANCEL_ROUTE_PATTERN],
@@ -717,6 +724,7 @@ async function request(
             receipt(operation),
           ]),
         ),
+        storeUpload: vi.fn().mockResolvedValue(undefined),
       } as never;
     },
     to: () => {

@@ -11,6 +11,7 @@ import { SandboxKey, SessionIdKey, UploadPolicyKey } from "#context/keys.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { isUnresolvedFileData, readFileData } from "#attachments/data.js";
+import { parseUploadRef } from "#attachments/upload-refs.js";
 import { EveAttachmentError } from "#attachments/errors.js";
 import { createLogger } from "#context/logging.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
@@ -18,6 +19,7 @@ import { verifyMediaType } from "#shared/attachments/media-metadata.js";
 import { readMediaMetadata } from "#attachments/read-media-metadata.js";
 import {
   DEFAULT_UPLOAD_POLICY,
+  isUploadsDisabled,
   uploadPolicyRejectionNote,
   type UploadPolicy,
 } from "#channel/upload-policy.js";
@@ -42,6 +44,7 @@ import {
   MAX_INLINE_HISTORY_FILE_BYTES,
   MAX_INLINE_HISTORY_RESULT_BYTES,
 } from "#execution/tool-port/project-tool-output.js";
+import { readSessionUpload, type SessionUploadReadResult } from "#execution/hosts.js";
 import type { AttachmentView, RenderAttachment } from "#shared/harness-definition.js";
 
 const ATTACHMENTS_ROOT = ".eve/attachments";
@@ -637,6 +640,58 @@ async function stageFilePart(
   }
   if (policy === "disabled") {
     return attachmentNote(part, "was not accepted: file uploads are disabled on this channel.");
+  }
+
+  const uploadId = parseUploadRef(part.data);
+  if (uploadId !== undefined) {
+    if (policy !== undefined && isUploadsDisabled(policy)) {
+      return attachmentNote(part, "was not accepted: file uploads are disabled on this channel.");
+    }
+    const sessionId = adapterCtx.ctx.get(SessionIdKey);
+    if (sessionId === undefined || sessionId.length === 0) {
+      return attachmentNote(part, "could not be retrieved: no active session is available.");
+    }
+    let result: SessionUploadReadResult;
+    try {
+      result = await readSessionUpload(
+        sessionId,
+        uploadId,
+        maxBytesOf(policy ?? DEFAULT_UPLOAD_POLICY),
+      );
+    } catch (error) {
+      log.warn("session upload retrieval failed — degrading to text part", {
+        error,
+        filename: part.filename,
+        sessionId,
+        uploadId,
+      });
+      return attachmentNote(part, "could not be retrieved: uploaded file could not be read.");
+    }
+    if (result.kind === "missing") {
+      log.warn("session upload missing or expired — degrading to text part", {
+        filename: part.filename,
+        sessionId,
+        uploadId,
+      });
+      return attachmentNote(part, "could not be retrieved: uploaded file is missing or expired.");
+    }
+    if (result.kind === "too-large") {
+      return (
+        uploadPolicyRejectionNote(
+          part,
+          policy ?? DEFAULT_UPLOAD_POLICY,
+          part.mediaType,
+          result.byteLength,
+        ) ?? attachmentNote(part, "could not be retrieved: uploaded file exceeds the upload limit.")
+      );
+    }
+    return await stageResolvedBytes(
+      part,
+      { bytes: Buffer.from(result.bytes) },
+      sandbox,
+      policy,
+      refCache,
+    );
   }
 
   const data = readFileData(part.data);

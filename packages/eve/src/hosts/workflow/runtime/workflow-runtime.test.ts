@@ -24,7 +24,11 @@ import {
   dispatchWorkflowSessionCommand,
   startWorkflowOnDeployment,
   startWorkflowOnCurrentDeployment,
+  storeWorkflowSessionUpload,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
+import { workflowHost } from "#hosts/workflow/host/host.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import {
   sessionTimeoutWorkflowReference,
   workflowEntryReference,
@@ -1869,5 +1873,187 @@ describe("dispatchWorkflowSessionCommand#emit-data", () => {
     expect(getInfoMock).not.toHaveBeenCalled();
     expect(resumeHookMock).not.toHaveBeenCalled();
     expect(getRunMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("storeWorkflowSessionUpload & workflowHost.uploadStore", () => {
+  const MIB = 1024 * 1024;
+  const SESSION_ID = "wrun_upload-owner";
+  const UPLOAD_ID = "6d5c4b3a-2918-4f7e-8d6c-5b4a39281706";
+  const UPLOAD_NAMESPACE = "eve.upload.6d5c4b3a-2918-4f7e-8d6c-5b4a39281706";
+  const SESSION_HOOK_TOKEN = "eve:inbox:v1:eve:session:wrun_upload-owner:inbox";
+  const uploadStore = workflowHost.uploadStore!;
+
+  function chunkedStream(
+    chunks: readonly Uint8Array[],
+    tailIndex: number,
+  ): ReadableStream<Uint8Array> {
+    return Object.assign(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+      { getTailIndex: async () => tailIndex },
+    );
+  }
+
+  it("writes a 2.5 MiB upload as three chunks into the upload namespace and awaits its durable ops", async () => {
+    const chunks: Uint8Array[] = [];
+    const namespaces: unknown[] = [];
+    const closeSpy = vi.fn();
+    let drained = false;
+    getRunMock.mockReturnValue({
+      getWritable: (options: { namespace?: string; ops?: Promise<void>[] } = {}) => {
+        namespaces.push(options.namespace);
+        options.ops?.push(
+          Promise.resolve().then(() => {
+            drained = true;
+          }),
+        );
+        return new WritableStream<Uint8Array>({
+          close: closeSpy,
+          write(chunk) {
+            chunks.push(chunk);
+          },
+        });
+      },
+    });
+    const bytes = new Uint8Array(2 * MIB + MIB / 2);
+    for (let index = 0; index < bytes.byteLength; index += 1) {
+      bytes[index] = index % 251;
+    }
+
+    await storeWorkflowSessionUpload(SESSION_ID, UPLOAD_ID, bytes);
+
+    expect(namespaces).toEqual([UPLOAD_NAMESPACE]);
+    expect(chunks.map((chunk) => chunk.byteLength)).toEqual([MIB, MIB, MIB / 2]);
+    const written = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+    expect(written.equals(Buffer.from(bytes))).toBe(true);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(drained).toBe(true);
+  });
+
+  it("writes one empty chunk for a zero-byte upload so the stored stream still exists", async () => {
+    const chunks: Uint8Array[] = [];
+    const closeSpy = vi.fn();
+    getRunMock.mockReturnValue({
+      getWritable: () =>
+        new WritableStream<Uint8Array>({
+          close: closeSpy,
+          write(chunk) {
+            chunks.push(chunk);
+          },
+        }),
+    });
+
+    await storeWorkflowSessionUpload(SESSION_ID, UPLOAD_ID, new Uint8Array(0));
+
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]?.byteLength).toBe(0);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses an upload when no hook holds the session", async () => {
+    getHookByTokenMock.mockRejectedValue(new HookNotFoundError(SESSION_HOOK_TOKEN));
+
+    await expect(
+      storeWorkflowSessionUpload(SESSION_ID, UPLOAD_ID, new Uint8Array([1])),
+    ).rejects.toBeInstanceOf(SessionNotActiveError);
+    expect(getHookByTokenMock).toHaveBeenCalledWith(SESSION_HOOK_TOKEN);
+    expect(getRunMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses an upload whose owner run was built by a deployment this World cannot run", async () => {
+    getWorldMock.mockResolvedValue({
+      ...world,
+      capabilities: { atomicStartHook: { active: true } },
+    });
+    getHookByTokenMock.mockResolvedValue(
+      currentSessionHook(SESSION_HOOK_TOKEN, "wrun_upload-retired"),
+    );
+    getRunRecordMock.mockResolvedValue({
+      attributes: { "$eve.version": "0.0.0-retired" },
+      status: "running",
+    });
+
+    await expect(
+      storeWorkflowSessionUpload(SESSION_ID, UPLOAD_ID, new Uint8Array([1])),
+    ).rejects.toBeInstanceOf(SessionStrandedError);
+    expect(getRunMock).not.toHaveBeenCalled();
+  });
+
+  it("reassembles a multi-chunk upload read byte for byte", async () => {
+    const getReadable = vi.fn(() =>
+      chunkedStream(
+        [Buffer.from("chunk-one"), Buffer.from("chunk-two"), Buffer.from("chunk-three")],
+        2,
+      ),
+    );
+    getRunMock.mockReturnValue({ getReadable });
+
+    const result = await uploadStore.read(SESSION_ID, UPLOAD_ID, 1024);
+
+    expect(result).toEqual({
+      bytes: new Uint8Array(Buffer.from("chunk-onechunk-twochunk-three")),
+      kind: "ok",
+    });
+    expect(getReadable).toHaveBeenCalledWith({ namespace: UPLOAD_NAMESPACE });
+  });
+
+  it("reports a missing upload when the namespace stream holds no chunks", async () => {
+    const cancel = vi.fn();
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(new ReadableStream<Uint8Array>({ cancel }), {
+          getTailIndex: async () => -1,
+        }),
+    });
+
+    await expect(uploadStore.read(SESSION_ID, UPLOAD_ID, 1024)).resolves.toEqual({
+      kind: "missing",
+    });
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it("reports a missing upload when the World answers 404 for the namespace stream", async () => {
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(new ReadableStream<Uint8Array>(), {
+          getTailIndex: async () => {
+            throw new StreamError("Not found", { status: 404 });
+          },
+        }),
+    });
+
+    await expect(uploadStore.read(SESSION_ID, UPLOAD_ID, 1024)).resolves.toEqual({
+      kind: "missing",
+    });
+  });
+
+  it("stops reading and reports the byte length once the upload exceeds maxBytes", async () => {
+    const cancel = vi.fn();
+    getRunMock.mockReturnValue({
+      getReadable: () =>
+        Object.assign(
+          new ReadableStream<Uint8Array>({
+            cancel,
+            start(controller) {
+              controller.enqueue(new Uint8Array(4));
+              controller.enqueue(new Uint8Array(4));
+              controller.enqueue(new Uint8Array(4));
+              controller.close();
+            },
+          }),
+          { getTailIndex: async () => 3 },
+        ),
+    });
+
+    await expect(uploadStore.read(SESSION_ID, UPLOAD_ID, 6)).resolves.toEqual({
+      byteLength: 8,
+      kind: "too-large",
+    });
+    expect(cancel).toHaveBeenCalled();
   });
 });

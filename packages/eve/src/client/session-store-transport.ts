@@ -3,7 +3,13 @@ import {
   followClientSession,
   sendFollowedClientSession,
 } from "#client/session.js";
-import type { SendTurnPayload, SessionStreamOptions } from "#client/types.js";
+import type {
+  SendTurnPayload,
+  SessionStreamOptions,
+  UploadedFile,
+  UploadFileInput,
+  UploadFileOptions,
+} from "#client/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
 import type { SessionCancelOptions, SessionHandle, SubagentReadable } from "#shared/session.js";
@@ -32,6 +38,7 @@ export interface SessionStoreTransport {
   clear(): Promise<Delivery>;
   compact(): Promise<Delivery>;
   end(): Promise<Delivery>;
+  uploadFile?(file: UploadFileInput, options?: UploadFileOptions): Promise<UploadedFile>;
   dispose?(): Promise<void>;
   prepare?(signal: AbortSignal): Promise<void>;
   readInbox?(): string | undefined;
@@ -55,6 +62,7 @@ export function createHttpSessionTransport(session: ClientSession): SessionStore
     clear: () => session.clear(),
     compact: () => session.compact(),
     end: () => session.end(),
+    uploadFile: (file, options) => session.uploadFile(file, options),
     prepare: (signal) => session.prewarm({ signal }).then(() => undefined),
     readInbox: () => session.state.inbox,
   };

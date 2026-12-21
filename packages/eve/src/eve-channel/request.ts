@@ -50,9 +50,12 @@ import {
 } from "#protocol/remote-agent-protocol.js";
 import {
   collectUploadPolicyViolations,
-  formatUploadPolicyViolation,
+  isUploadsDisabled,
   type UploadPolicy,
+  type UploadPolicyViolation,
 } from "#channel/upload-policy.js";
+import { uploadPolicyViolationResponse } from "#eve-channel/upload-request.js";
+import { hasUploadRefScheme, parseUploadRef } from "#attachments/upload-refs.js";
 import { isAnswer, type ValidatedAnswer } from "#shared/input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";
@@ -132,7 +135,7 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
   const rejection = rejectUnknownFields(input, fields);
   if (rejection !== undefined) return rejection;
   const payload = input;
-  const message = parseMessageField(payload.message);
+  const message = parseMessageField(payload.message, { allowUploadRefs: false });
   if (message instanceof Response) return message;
 
   const context = parseClientContextField(payload.clientContext);
@@ -222,7 +225,7 @@ export function parseSessionMessageBody(
   const idempotencyKey = parseIdempotencyKeyField(payload.idempotencyKey);
   if (idempotencyKey instanceof Response) return idempotencyKey;
 
-  const message = parseMessageField(payload.message);
+  const message = parseMessageField(payload.message, { allowUploadRefs: true });
   if (message instanceof Response) return message;
   const callback = parseCallbackField(payload.callback);
   if (callback instanceof Response) return callback;
@@ -720,7 +723,10 @@ function parseCapabilitiesField(value: unknown): SessionCapabilities | Response 
   return requestInput === undefined ? {} : { requestInput };
 }
 
-function parseMessageField(value: unknown): MessageContent | undefined | Response {
+function parseMessageField(
+  value: unknown,
+  options: { readonly allowUploadRefs: boolean },
+): MessageContent | undefined | Response {
   if (value === undefined) return undefined;
   if (typeof value === "string") return value.length > 0 ? value : undefined;
 
@@ -743,14 +749,17 @@ function parseMessageField(value: unknown): MessageContent | undefined | Respons
 
   const parts: Array<MessageTextPart | MessageFilePart> = [];
   for (const raw of value) {
-    const parsed = parseMessagePart(raw);
+    const parsed = parseMessagePart(raw, options);
     if (parsed instanceof Response) return parsed;
     parts.push(parsed);
   }
   return parts;
 }
 
-function parseMessagePart(raw: unknown): MessageTextPart | MessageFilePart | Response {
+function parseMessagePart(
+  raw: unknown,
+  options: { readonly allowUploadRefs: boolean },
+): MessageTextPart | MessageFilePart | Response {
   if (raw === null || typeof raw !== "object") {
     return Response.json(
       { error: "Expected each message part to be an object.", ok: false },
@@ -788,6 +797,23 @@ function parseMessagePart(raw: unknown): MessageTextPart | MessageFilePart | Res
         { status: 400 },
       );
     }
+    if (hasUploadRefScheme(part.data)) {
+      if (!options.allowUploadRefs) {
+        return Response.json(
+          {
+            error: "File part 'data' cannot reference a session upload when creating a session.",
+            ok: false,
+          },
+          { status: 400 },
+        );
+      }
+      if (parseUploadRef(part.data) === undefined) {
+        return Response.json(
+          { error: "File part 'data' must be a valid session upload reference.", ok: false },
+          { status: 400 },
+        );
+      }
+    }
     const filePart: MessageFilePart = { type: "file", mediaType: part.mediaType, data: part.data };
     return typeof part.filename === "string" && part.filename.length > 0
       ? { ...filePart, filename: part.filename }
@@ -808,36 +834,25 @@ export function checkUploadPolicy(
   policy: UploadPolicy,
 ): Response | null {
   if (!body.message) return null;
-  const violations = collectUploadPolicyViolations(body.message, policy);
-  if (violations.length === 0) return null;
+  const collected = collectUploadPolicyViolations(body.message, policy);
+  const violations =
+    collected.length > 0 ? collected : disabledUploadViolations(body.message, policy);
+  return violations.length === 0 ? null : uploadPolicyViolationResponse(violations);
+}
 
-  const [first] = violations;
-  if (!first) return null;
-
-  const status = first.kind === "too-large" ? 413 : 415;
-  return Response.json(
-    {
-      error: formatUploadPolicyViolation(first),
-      ok: false,
-      violations: violations.map((v) =>
-        v.kind === "too-large"
-          ? {
-              byteLength: v.byteLength,
-              filename: v.filename,
-              kind: v.kind,
-              limit: v.limit,
-              mediaType: v.mediaType,
-            }
-          : {
-              allowedMediaTypes: v.allowedMediaTypes,
-              filename: v.filename,
-              kind: v.kind,
-              mediaType: v.mediaType,
-            },
-      ),
-    },
-    { status },
-  );
+function disabledUploadViolations(
+  content: MessageContent,
+  policy: UploadPolicy,
+): readonly UploadPolicyViolation[] {
+  if (!isUploadsDisabled(policy) || typeof content === "string") return [];
+  return content
+    .filter((part): part is MessageFilePart => part.type === "file")
+    .map((part) => ({
+      allowedMediaTypes: [],
+      kind: "disallowed-media-type" as const,
+      mediaType: part.mediaType,
+      ...(part.filename !== undefined && { filename: part.filename }),
+    }));
 }
 
 function parseAnswers(value: unknown): readonly ValidatedAnswer[] | Response | undefined {

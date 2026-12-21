@@ -19,6 +19,7 @@ React, [Vue](/docs/guides/frontend/use-eve-agent-vue), [Svelte](/docs/guides/fro
 | `events`           | The session's raw stream events, deduplicated and in order                     |
 | `session`          | Serializable session cursor: `sessionId` and `streamIndex`                     |
 | `send`, `respond`  | Send a message or answers. Resolve with a `Delivery` receipt when accepted     |
+| `uploadFile`       | Upload a binary file to the session (creating one if needed) for `send()`      |
 | `cancel`           | Ask the server to cancel the active turn                                       |
 | `prewarm`          | Create a session, or prepare an idle one, without starting a turn              |
 | `resume`           | Catch up to the end of the stream. Later following obeys `followWhile`         |
@@ -110,6 +111,7 @@ A `tool` part shows a call's shared state, with partial input while it streams.
 - `send(message, options)` and `respond(answers, options)` resolve when the server accepts the request, before the agent replies. They reject if preparation or submission fails. Later execution failures arrive through `view`, `error`, and `onError`.
 - The returned `Delivery` has its own `stream({ signal })` and `result({ signal })` reads. These can open another HTTP stream and keep working after `newSession()` or unmount, so pass a signal that ends with your component.
 - Headers passed to `send()` apply to that request and become the stream's credentials on its next reconnect, until a later send replaces them.
+- `uploadFile(file, options)` uploads raw bytes to `POST /eve/v1/session/:sessionId/files`, creating an idle session first if none exists (deduplicated across parallel calls) and aborting on `newSession()`. Pass the returned `UploadedFile` directly in `send([...])`. Per-file upload errors (`413`, `415`, or network failures) reject the promise with `ClientError` without setting `error`.
 - Answers are accepted while other work runs.
 
 ### Messages during a running turn
