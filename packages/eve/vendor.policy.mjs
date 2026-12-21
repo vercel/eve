@@ -88,14 +88,6 @@ export default {
       sunset: "when @workflow/core stops statically importing default worlds",
     },
     {
-      kind: "module",
-      importer: "@vercel/blob",
-      specifiers: ["undici"],
-      with: "scripts/shims/fetch.mjs",
-      issue: "https://github.com/vercel/eve/issues/8068",
-      sunset: "when @vercel/blob uses globalThis.fetch on Node 24+",
-    },
-    {
       kind: "package-file",
       importer: "facade",
       specifiers: ["@vercel/oidc"],
