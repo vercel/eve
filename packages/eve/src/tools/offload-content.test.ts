@@ -5,6 +5,7 @@ import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import { toolCallContext } from "#testing/tool-output-context.js";
 import { captureLogRecords } from "#testing/log-records.js";
+import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
 import type { SandboxAccess } from "#sandbox/state.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
@@ -30,6 +31,7 @@ const issues = Array.from({ length: 50 }, (_, index) => ({
   title: `Issue ${index}`,
 }));
 const big = JSON.stringify(issues);
+const prettyBig = JSON.stringify(issues, null, 2);
 
 describe("offloadContent", () => {
   it("returns the default projection when the result is under the limit", async () => {
@@ -49,8 +51,8 @@ describe("offloadContent", () => {
       toModelOutput(issues, toolModelOutputContext(toolCtx, "github__list_issues", "call_abc")),
     );
     const path = "/tmp/.eve/tool-results/github__list_issues-call_abc.json";
-    expect(files.get(path)).toBe(big);
-    const bytes = Buffer.byteLength(big);
+    expect(files.get(path)).toBe(prettyBig);
+    const bytes = Buffer.byteLength(prettyBig);
     expect(result).toEqual({
       type: "text",
       value: [
@@ -287,7 +289,13 @@ describe("offloadContent", () => {
         ),
       )) as { value: string };
       const written = files.get("/tmp/.eve/tool-results/accounts-c1.json")!;
-      expect(written).toBe(JSON.stringify(accounts.map(({ id, name }) => ({ id, name }))));
+      expect(written).toBe(
+        JSON.stringify(
+          accounts.map(({ id, name }) => ({ id, name })),
+          null,
+          2,
+        ),
+      );
       expect(written).not.toContain(secret);
       expect(result.value).not.toContain(secret);
       expect(result.value).toContain("keys: id, name.");
@@ -562,6 +570,145 @@ describe("offloadContent", () => {
   it("rejects a limit that is not a positive integer", () => {
     expect(() => offloadContent({ maxBytes: 0 })).toThrow("positive integer");
     expect(() => offloadContent({ maxBytes: 4.5 })).toThrow("positive integer");
+  });
+
+  it("measures the inline threshold on compact JSON before pretty-printing for disk", async () => {
+    const { access, files } = fakeSandbox();
+    const compactBytes = Buffer.byteLength(big);
+    const prettyBytes = Buffer.byteLength(prettyBig);
+    expect(prettyBytes).toBeGreaterThan(compactBytes);
+
+    const inline = await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: compactBytes })(
+        issues,
+        toolModelOutputContext(toolCtx, "list_issues", "call_inline"),
+      ),
+    );
+    expect(inline).toEqual({ type: "json", value: issues });
+    expect(files.size).toBe(0);
+  });
+
+  it("pretty-prints single-line JSON in text and content results when offloading", async () => {
+    const { access, files } = fakeSandbox();
+    const textResult = (await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 4_000 })(
+        big,
+        toolModelOutputContext(toolCtx, "mcp__issues", "call_text"),
+      ),
+    )) as { value: string };
+    const textPath = "/tmp/.eve/tool-results/mcp__issues-call_text.txt";
+    expect(files.get(textPath)).toBe(prettyBig);
+    expect(textResult.value).toContain(
+      `(${Buffer.byteLength(prettyBig).toLocaleString("en-US")} bytes) was saved to ${textPath}.`,
+    );
+    expect(textResult.value).toContain(
+      `Text (${prettyBig.split("\n").length} lines). First 20 lines:`,
+    );
+
+    const contentResult = (await inContext(access, (toolCtx) =>
+      offloadContent({
+        maxBytes: 4_000,
+        toModelOutput: () =>
+          toolOutput.content([
+            toolOutputPart.text(big),
+            toolOutputPart.text("Resource link: issues https://example.com/issues"),
+          ]),
+      })(issues, toolModelOutputContext(toolCtx, "mcp__issues", "call_content")),
+    )) as { value: string };
+    const contentPath = "/tmp/.eve/tool-results/mcp__issues-call_content.txt";
+    expect(files.get(contentPath)).toBe(
+      `${prettyBig}\nResource link: issues https://example.com/issues`,
+    );
+    expect(contentResult.value).toContain(contentPath);
+  });
+
+  it("adapts the inspection hint to available tools", async () => {
+    const { access } = fakeSandbox();
+    const run = (value: unknown, tools: readonly string[]) =>
+      inContext(access, (toolCtx) =>
+        offloadContent({ maxBytes: 100 })(
+          value,
+          toolModelOutputContext(toolCtx, "list_issues", "call_1", {
+            hasTool: (name) => tools.includes(name),
+          }),
+        ),
+      ) as Promise<{ value: string }>;
+
+    const readFileOnlyJson = await run(issues, ["read_file"]);
+    expect(readFileOnlyJson.value).toContain(
+      "Inspect it with read_file instead of loading the entire file.",
+    );
+    expect(readFileOnlyJson.value).not.toContain("bash");
+    expect(readFileOnlyJson.value).not.toContain("jq");
+
+    const readFileOnlyText = await run("line\n".repeat(100), ["read_file"]);
+    expect(readFileOnlyText.value).toContain(
+      "Inspect it with read_file instead of loading the entire file.",
+    );
+    expect(readFileOnlyText.value).not.toContain("bash");
+
+    const bashOnlyJson = await run(issues, ["bash"]);
+    expect(bashOnlyJson.value).toContain(
+      "Inspect it with bash (for example jq) instead of loading the entire file.",
+    );
+    expect(bashOnlyJson.value).not.toContain("read_file");
+
+    const bashOnlyText = await run("line\n".repeat(100), ["bash"]);
+    expect(bashOnlyText.value).toContain(
+      "Inspect it with bash (for example head, sed, or grep) instead of loading the entire file.",
+    );
+    expect(bashOnlyText.value).not.toContain("read_file");
+
+    const neither = await run(issues, []);
+    expect(neither.value).toContain("Read parts of the file instead of loading the entire file.");
+    expect(neither.value).not.toContain("bash");
+    expect(neither.value).not.toContain("read_file");
+  });
+
+  it("allows executeReadFileOnSandbox to paginate an entire >20 KB offloaded JSON payload", async () => {
+    const sandbox = mockSandbox();
+    const payload = Array.from({ length: 120 }, (_, index) => ({
+      body: `Summary for issue ${index}: ${"detail ".repeat(25).trim()}`,
+      id: index + 1,
+      state: index % 2 === 0 ? "open" : "closed",
+      title: `Issue #${index + 1}`,
+    }));
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(20_000);
+
+    const offloaded = (await inContext(sandbox.access, (toolCtx) =>
+      offloadContent()(
+        payload,
+        toolModelOutputContext(toolCtx, "tracker__list_issues", "call_large", {
+          hasTool: (name) => name === "read_file",
+        }),
+      ),
+    )) as { value: string };
+    const path = "/tmp/.eve/tool-results/tracker__list_issues-call_large.json";
+    expect(offloaded.value).toContain(path);
+    expect(offloaded.value).toContain(
+      "Inspect it with read_file instead of loading the entire file.",
+    );
+    expect(offloaded.value).not.toContain("bash");
+
+    const reconstructedLines: string[] = [];
+    let offset = 1;
+    let pages = 0;
+    for (;;) {
+      const page = await executeReadFileOnSandbox(sandbox.session, {
+        filePath: path,
+        limit: 200,
+        offset,
+      });
+      pages += 1;
+      for (const line of page.content.split("\n")) {
+        reconstructedLines.push(line.replace(/^\d+: /, ""));
+      }
+      if (!page.truncated) break;
+      expect(page.nextOffset).toBeGreaterThan(offset);
+      offset = page.nextOffset!;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(JSON.parse(reconstructedLines.join("\n"))).toEqual(payload);
   });
 });
 

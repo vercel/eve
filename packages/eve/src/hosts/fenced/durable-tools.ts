@@ -359,9 +359,16 @@ export function createBuiltinDurableDriver(
     def: HarnessToolDefinition | undefined,
     output: JsonValue,
     isError: boolean,
+    hasTool?: (name: string) => boolean,
   ) => {
     const p = def
-      ? await toolCallModelOutput(runtime.ctx, def, output, callId)
+      ? await toolCallModelOutput(
+          runtime.ctx,
+          def,
+          output,
+          callId,
+          hasTool === undefined ? undefined : { hasTool },
+        )
       : { type: "json" as const, value: output };
     const rawOutput = isError
       ? p.type === "text"
@@ -726,6 +733,7 @@ export function createBuiltinDurableDriver(
               definition,
               ok ? outcome.value : errOutput!,
               !ok,
+              activeCatalog?.directory.has,
             );
             return cont();
           } catch (error) {

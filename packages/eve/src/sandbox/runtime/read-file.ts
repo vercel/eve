@@ -12,7 +12,11 @@ import {
 } from "#shared/attachments/sandbox-refs.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
-import { capLineLength, MAX_OUTPUT_BYTES } from "#sandbox/runtime/truncate-output.js";
+import {
+  capLineLength,
+  MAX_LINE_LENGTH,
+  MAX_OUTPUT_BYTES,
+} from "#sandbox/runtime/truncate-output.js";
 
 const READ_FILE_MAX_MIB = INLINE_PDF_MAX_BYTES / (1024 * 1024);
 
@@ -100,16 +104,22 @@ export async function executeReadFileOnSandbox(
   const outputLines: string[] = [];
   let outputBytes = 0;
   let truncatedByBytes = false;
+  let lineTruncated = false;
 
   for (let i = 0; i < selectedLines.length; i++) {
     const lineNumber = effectiveOffset + i;
-    const line = capLineLength(selectedLines[i] ?? "");
+    const rawLine = selectedLines[i] ?? "";
+    const line = capLineLength(rawLine);
     const numbered = `${lineNumber}: ${line}`;
     const lineBytes = Buffer.byteLength(numbered, "utf8") + 1;
 
     if (outputBytes + lineBytes > MAX_OUTPUT_BYTES && outputLines.length > 0) {
       truncatedByBytes = true;
       break;
+    }
+
+    if (rawLine.length > MAX_LINE_LENGTH) {
+      lineTruncated = true;
     }
 
     outputLines.push(numbered);
@@ -119,9 +129,10 @@ export async function executeReadFileOnSandbox(
   const content = outputLines.join("\n");
   const linesReturned = outputLines.length;
   const lastLineReturned = effectiveOffset + linesReturned - 1;
-  const isTruncated = lastLineReturned < totalLines || truncatedByBytes;
+  const hasMoreLines = lastLineReturned < totalLines || truncatedByBytes;
+  const isTruncated = hasMoreLines || lineTruncated;
 
-  if (isTruncated) {
+  if (hasMoreLines) {
     return {
       content,
       nextOffset: lastLineReturned + 1,
@@ -135,7 +146,7 @@ export async function executeReadFileOnSandbox(
     content,
     path: normalizedPath,
     totalLines,
-    truncated: false,
+    truncated: isTruncated,
   };
 }
 

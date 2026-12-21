@@ -1,7 +1,9 @@
 import { isObject } from "#shared/guards.js";
 import {
   defaultToolModelOutput,
+  HAS_TOOL,
   WARN_ONCE,
+  type HasToolContext,
   type ToolModelOutput,
   type ToolModelOutputContext,
   type WarnOnceContext,
@@ -89,15 +91,19 @@ export function offloadContent<TOutput = unknown>(
       return projected;
     }
     const path = `${RESULTS_DIRECTORY}/${fileStem(ctx)}.${file.extension}`;
-    const note = (saved: boolean): string =>
+    const hasTool = (ctx as Partial<HasToolContext>)[HAS_TOOL];
+    const budget = Math.floor(maxBytes / 4);
+    const note = (saved: SavedContent | undefined): string =>
       offloadNote({
-        budget: Math.floor(maxBytes / 4),
-        file,
-        path: saved ? path : undefined,
+        bytes: saved?.bytes ?? file.bytes,
+        extension: file.extension,
+        hasTool,
+        path: saved === undefined ? undefined : path,
+        shape: (saved?.shape ?? file.shape)(budget),
         toolName: ctx.toolName,
       });
     const notSaved = (): ToolModelOutput =>
-      fallback === "inline" ? projected : { type: "text", value: note(false) };
+      fallback === "inline" ? projected : { type: "text", value: note(undefined) };
     const warn = (ctx as Partial<WarnOnceContext>)[WARN_ONCE];
     const given = fallback === "inline" ? "the whole result" : "only a description of it";
     if (file.bytes > MAX_SAVED_BYTES) {
@@ -108,6 +114,7 @@ export function offloadContent<TOutput = unknown>(
       );
       return notSaved();
     }
+    let saved: SavedContent;
     try {
       const sandbox = await ctx.getSandbox();
       if (sandbox === undefined) {
@@ -118,7 +125,8 @@ export function offloadContent<TOutput = unknown>(
         );
         return notSaved();
       }
-      await store.save(sandbox, { path, text: file.text });
+      saved = file.formatForSave();
+      await store.save(sandbox, { path, text: saved.text });
     } catch (error) {
       warn?.(
         "offloadContent.save-failed",
@@ -127,7 +135,7 @@ export function offloadContent<TOutput = unknown>(
       );
       return notSaved();
     }
-    return { type: "text", value: note(true) };
+    return { type: "text", value: note(saved) };
   };
 }
 
@@ -140,11 +148,17 @@ const DIRECT_CALL_CONTEXT: ToolModelOutputContext = {
 
 const encoder = new TextEncoder();
 
+interface SavedContent {
+  readonly bytes: number;
+  readonly shape: (budget: number) => string;
+  readonly text: string;
+}
+
 interface SerializedResult {
   readonly bytes: number;
   readonly extension: "json" | "txt";
+  readonly formatForSave: () => SavedContent;
   readonly shape: (budget: number) => string;
-  readonly text: string;
 }
 
 function serialize(projected: ToolModelOutput): SerializedResult | undefined {
@@ -152,32 +166,72 @@ function serialize(projected: ToolModelOutput): SerializedResult | undefined {
     case "error-text":
       return undefined;
     case "text":
-      return textResult(projected.value);
+      return textPartsResult([projected.value]);
     case "json": {
-      const text = JSON.stringify(projected.value) ?? "null";
+      const compact = JSON.stringify(projected.value) ?? "null";
+      const bytes = encoder.encode(compact).byteLength;
+      const shape = (budget: number) => jsonShape(projected.value, budget);
       return {
-        bytes: encoder.encode(text).byteLength,
+        bytes,
         extension: "json",
-        shape: (budget) => jsonShape(projected.value, budget),
-        text,
+        formatForSave: () => {
+          const pretty = JSON.stringify(projected.value, null, 2) ?? "null";
+          const prettyBytes = encoder.encode(pretty).byteLength;
+          return prettyBytes <= MAX_SAVED_BYTES
+            ? { bytes: prettyBytes, shape, text: pretty }
+            : { bytes, shape, text: compact };
+        },
+        shape,
       };
     }
     case "content": {
       if (projected.value.some((part) => part.type === "file")) return undefined;
-      return textResult(
-        projected.value.map((part) => (part.type === "text" ? part.text : "")).join("\n"),
+      return textPartsResult(
+        projected.value.map((part) => (part.type === "text" ? part.text : "")),
       );
     }
   }
 }
 
-function textResult(text: string): SerializedResult {
+function textPartsResult(parts: readonly string[]): SerializedResult {
+  const raw = parts.join("\n");
+  const bytes = encoder.encode(raw).byteLength;
+  const shape = (budget: number) => textPreview(raw, budget);
   return {
-    bytes: encoder.encode(text).byteLength,
+    bytes,
     extension: "txt",
-    shape: (budget) => textPreview(text, budget),
-    text,
+    formatForSave: () => {
+      let changed = false;
+      const formattedParts = parts.map((part) => {
+        const pretty = prettyPrintSingleLineJson(part);
+        if (pretty === undefined) return part;
+        changed = true;
+        return pretty;
+      });
+      if (!changed) return { bytes, shape, text: raw };
+      const formatted = formattedParts.join("\n");
+      const formattedBytes = encoder.encode(formatted).byteLength;
+      if (formattedBytes > MAX_SAVED_BYTES) return { bytes, shape, text: raw };
+      return {
+        bytes: formattedBytes,
+        shape: (budget) => textPreview(formatted, budget),
+        text: formatted,
+      };
+    },
+    shape,
   };
+}
+
+function prettyPrintSingleLineJson(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (trimmed.includes("\n") || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) {
+    return undefined;
+  }
+  try {
+    return JSON.stringify(JSON.parse(trimmed) as unknown, null, 2);
+  } catch {
+    return undefined;
+  }
 }
 
 function fileStem(ctx: ToolModelOutputContext): string {
@@ -199,29 +253,47 @@ function hash(value: string): string {
 }
 
 function offloadNote(input: {
-  readonly budget: number;
-  readonly file: SerializedResult;
+  readonly bytes: number;
+  readonly extension: "json" | "txt";
+  readonly hasTool: ((name: string) => boolean) | undefined;
   readonly path: string | undefined;
+  readonly shape: string;
   readonly toolName: string;
 }): string {
-  const { file, path, toolName } = input;
-  const size = `${file.bytes.toLocaleString("en-US")} bytes`;
-  const shape = file.shape(input.budget);
+  const { bytes, extension, hasTool, path, shape, toolName } = input;
+  const size = `${bytes.toLocaleString("en-US")} bytes`;
   if (path === undefined) {
     return [
       `Output of ${toolName} (${size}) exceeded the inline limit and could not be saved to the sandbox. Only a summary is shown below.`,
       shape,
     ].join("\n");
   }
-  const tools =
-    file.extension === "json"
-      ? "bash (for example jq) or read_file"
-      : "read_file or bash (for example head, sed, or grep)";
   return [
     `Output of ${toolName} (${size}) was saved to ${path}.`,
     shape,
-    `Inspect it with ${tools} instead of loading the entire file.`,
+    inspectionHint(extension, hasTool),
   ].join("\n");
+}
+
+function inspectionHint(
+  extension: "json" | "txt",
+  hasTool: ((name: string) => boolean) | undefined,
+): string {
+  const hasBash = hasTool === undefined ? true : hasTool("bash");
+  const hasReadFile = hasTool === undefined ? true : hasTool("read_file");
+  const bash =
+    extension === "json" ? "bash (for example jq)" : "bash (for example head, sed, or grep)";
+  if (hasBash && hasReadFile) {
+    const tools = extension === "json" ? `${bash} or read_file` : `read_file or ${bash}`;
+    return `Inspect it with ${tools} instead of loading the entire file.`;
+  }
+  if (hasReadFile) {
+    return "Inspect it with read_file instead of loading the entire file.";
+  }
+  if (hasBash) {
+    return `Inspect it with ${bash} instead of loading the entire file.`;
+  }
+  return "Read parts of the file instead of loading the entire file.";
 }
 
 function textPreview(text: string, budget: number): string {

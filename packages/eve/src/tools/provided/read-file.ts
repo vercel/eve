@@ -5,6 +5,7 @@ import { basename } from "node:path";
 
 import { readSandboxFileBounded } from "#sandbox/runtime/bounded-read.js";
 import { resolveAbsoluteFilePath } from "#sandbox/runtime/require-sandbox.js";
+import { MAX_LINE_LENGTH } from "#sandbox/runtime/truncate-output.js";
 import { getCallSandbox } from "#tools/model-output.js";
 import { toolOutput, toolOutputPart } from "#tools/model-output-builders.js";
 import { defineJsonSchema } from "#tools/schema.js";
@@ -167,10 +168,10 @@ function isReadFileResult(output: unknown): output is ReadFileToolOutput {
 function formatReadFileModelOutput(output: ReadFileToolOutput): string {
   if (output.totalLines === 0) return `[${output.path}: empty file]`;
   if (!output.truncated) return output.content;
-  const shownEnd = output.nextOffset !== undefined ? output.nextOffset - 1 : output.totalLines;
-  const continuation =
-    output.nextOffset !== undefined ? ` Use offset=${output.nextOffset} to read more.` : "";
-  return `${output.content}\n[Truncated: showing through line ${shownEnd} of ${output.totalLines}.${continuation}]`;
+  if (output.nextOffset !== undefined) {
+    return `${output.content}\n[Truncated: showing through line ${output.nextOffset - 1} of ${output.totalLines}. Use offset=${output.nextOffset} to read more.]`;
+  }
+  return `${output.content}\n[Truncated: one or more lines exceeded ${MAX_LINE_LENGTH} characters (showing through line ${output.totalLines} of ${output.totalLines}).]`;
 }
 
 export default readFile;

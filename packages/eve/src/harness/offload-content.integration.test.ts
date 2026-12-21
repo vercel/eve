@@ -72,7 +72,7 @@ describe("offloadContent on an MCP tool turn", () => {
       },
       (prompt: string) => {
         expect(prompt).toContain(`"open":${OPEN}`);
-        expect(read.text).toBe(ISSUES_JSON);
+        expect(read.text).toBe(JSON.stringify(ISSUES, null, 2));
         return textStreamResult(`${OPEN} issues are open.`);
       },
     ];

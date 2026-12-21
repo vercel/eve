@@ -8,8 +8,10 @@ import type { ToolModelOutputPart } from "#tools/definition.js";
 import {
   CALL_SANDBOX,
   defaultToolModelOutput,
+  HAS_TOOL,
   WARN_ONCE,
   type CallSandboxContext,
+  type HasToolContext,
   type ToolModelOutputContext,
   type WarnOnceContext,
 } from "#tools/model-output.js";
@@ -36,6 +38,7 @@ type ToolModelOutputValuePart =
     };
 
 export interface ToolModelOutputContextOptions {
+  readonly hasTool?: (name: string) => boolean;
   readonly sandboxOutlivesCall?: boolean;
 }
 
@@ -44,7 +47,7 @@ export function toolModelOutputContext(
   toolName: string,
   callId: string,
   options: ToolModelOutputContextOptions = {},
-): ToolModelOutputContext & WarnOnceContext & CallSandboxContext {
+): ToolModelOutputContext & WarnOnceContext & CallSandboxContext & HasToolContext {
   const sandboxOutlivesCall = options.sandboxOutlivesCall ?? true;
   const getActiveSandbox = async () => (await ctx.get(SandboxKey)?.get()) ?? undefined;
   return {
@@ -53,6 +56,7 @@ export function toolModelOutputContext(
     getSandbox: async () => (sandboxOutlivesCall ? await getActiveSandbox() : undefined),
     toolName,
     [CALL_SANDBOX]: getActiveSandbox,
+    ...(options.hasTool !== undefined && { [HAS_TOOL]: options.hasTool }),
     [WARN_ONCE]: (id, message, fields) => {
       const seen = ctx.get(WarnedKey) ?? [];
       if (seen.includes(id)) return;

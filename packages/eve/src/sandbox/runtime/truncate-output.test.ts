@@ -92,8 +92,16 @@ describe("truncateHead", () => {
     const longLine = "x".repeat(MAX_LINE_LENGTH + 500);
     const result = truncateHead(`${longLine}\nshort`);
     expect(result.truncated).toBe(false);
+    expect(result.lineTruncated).toBe(true);
     const lines = result.output.split("\n");
     expect(lines[0]?.length).toBeLessThanOrEqual(MAX_LINE_LENGTH + 20);
     expect(lines[0]).toContain("[truncated]");
+  });
+
+  it("does not report lineTruncated for a long line dropped by the byte cap", () => {
+    const filler = Array.from({ length: 120 }, () => "x".repeat(490));
+    const result = truncateHead([...filler, "y".repeat(MAX_LINE_LENGTH + 500)].join("\n"));
+    expect(result.truncated).toBe(true);
+    expect(result.lineTruncated).toBe(false);
   });
 });

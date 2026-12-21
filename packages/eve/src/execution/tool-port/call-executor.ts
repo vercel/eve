@@ -456,7 +456,13 @@ export async function runClearedToolCall(
     } as TypedToolResult<ToolSet>);
     const modelOutput = failed
       ? { type: "error-text" as const, value: failure }
-      : await toolCallModelOutput(input.ctx, definition, output, callId);
+      : await toolCallModelOutput(
+          input.ctx,
+          definition,
+          output,
+          callId,
+          input.toolDirectory === undefined ? undefined : { hasTool: input.toolDirectory.has },
+        );
     const skillLoad =
       !failed && modelOutput.type === "text" ? definition.skillLoad?.(args) : undefined;
     completed = {

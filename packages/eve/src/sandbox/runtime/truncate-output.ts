@@ -51,14 +51,15 @@ function truncateByDirection(text: string, direction: "head" | "tail"): Truncati
     i += step
   ) {
     const rawLine = logicalLines[i] ?? "";
-    if (rawLine.length > MAX_LINE_LENGTH) {
-      lineTruncated = true;
-    }
     const line = capLineLength(rawLine);
     const lineBytes = Buffer.byteLength(line, "utf8") + 1;
 
     if (bytes + lineBytes > MAX_OUTPUT_BYTES && kept.length > 0) {
       break;
+    }
+
+    if (rawLine.length > MAX_LINE_LENGTH) {
+      lineTruncated = true;
     }
 
     kept.push(line);

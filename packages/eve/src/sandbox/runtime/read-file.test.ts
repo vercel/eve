@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
 import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
+import { MAX_LINE_LENGTH, MAX_OUTPUT_BYTES } from "#sandbox/runtime/truncate-output.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
 import { stageToolResultMedia } from "#execution/attachments/staging.js";
 import { decodeSandboxRef, INLINE_PDF_MAX_BYTES } from "#shared/attachments/sandbox-refs.js";
@@ -313,6 +314,8 @@ describe("read_file size limit", () => {
       filePath: "/workspace/at-limit.log",
     });
     expect(output.totalLines).toBe(1);
+    expect(output.truncated).toBe(true);
+    expect(output.nextOffset).toBeUndefined();
   });
 });
 
@@ -362,5 +365,62 @@ describe("read_file text model output", () => {
       type: "json",
       value: wrapped,
     });
+  });
+
+  it("reports truncated=true without nextOffset when a returned line exceeds MAX_LINE_LENGTH", async () => {
+    const sandbox = mockSandbox({
+      initialFiles: {
+        "/workspace/long-line.json": `{"payload":"${"a".repeat(MAX_LINE_LENGTH + 500)}"}`,
+      },
+    });
+
+    const output = await executeReadFileOnSandbox(sandbox.session, {
+      filePath: "/workspace/long-line.json",
+    });
+    expect(output.totalLines).toBe(1);
+    expect(output.truncated).toBe(true);
+    expect(output.nextOffset).toBeUndefined();
+    expect(output.content).toContain(" [truncated]");
+
+    const modelOutput = await readFile.toModelOutput?.(
+      output,
+      toolOutputContext("read_file", "call_long"),
+    );
+    expect(modelOutput).toEqual({
+      type: "text",
+      value:
+        `${output.content}\n` +
+        `[Truncated: one or more lines exceeded ${MAX_LINE_LENGTH} characters (showing through line 1 of 1).]`,
+    });
+  });
+
+  it("does not mark a page truncated when a long line falls after the byte cap", async () => {
+    const fillerCount = Math.floor(MAX_OUTPUT_BYTES / 100);
+    const shortLines = Array.from(
+      { length: fillerCount },
+      (_, i) => `${String(i).padStart(4, "0")}-${"x".repeat(90)}`,
+    );
+    const tailLine = "short-tail";
+    const sandbox = mockSandbox({
+      initialFiles: {
+        "/workspace/mixed.txt": [...shortLines, "z".repeat(MAX_LINE_LENGTH + 100), tailLine].join(
+          "\n",
+        ),
+      },
+    });
+
+    const first = await executeReadFileOnSandbox(sandbox.session, {
+      filePath: "/workspace/mixed.txt",
+    });
+    expect(first.truncated).toBe(true);
+    expect(first.nextOffset).toBeDefined();
+
+    const last = await executeReadFileOnSandbox(sandbox.session, {
+      filePath: "/workspace/mixed.txt",
+      offset: shortLines.length + 2,
+    });
+    expect(last.truncated).toBe(false);
+    expect(last.nextOffset).toBeUndefined();
+    expect(last.content).toBe(`${shortLines.length + 2}: ${tailLine}`);
   });
 });

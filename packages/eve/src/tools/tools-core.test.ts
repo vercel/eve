@@ -539,7 +539,7 @@ describe("core tool contracts over coreTestSession", () => {
     const note = /Output of list_issues[\s\S]*?entire file\./.exec(secondPrompt)?.[0] ?? "";
     expect(approxTokens(note)).toBeLessThan(300);
     expect(approxTokens(secondPrompt) + 1).toBeLessThan(approxTokens(issuesJson) / 20);
-    expect(read.text).toBe(issuesJson);
+    expect(read.text).toBe(JSON.stringify(issues, null, 2));
     expect([...sandbox.files.keys()].some((p) => p.startsWith("/tmp/.eve/tool-results/"))).toBe(
       true,
     );

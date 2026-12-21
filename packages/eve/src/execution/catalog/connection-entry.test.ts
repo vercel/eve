@@ -420,7 +420,7 @@ describe("connection tool model output", () => {
     expect((output as { value: string }).value).toContain(
       "/tmp/.eve/tool-results/tracker__list_issues-call-1.json",
     );
-    expect([...files.values()]).toEqual([JSON.stringify(issues)]);
+    expect([...files.values()]).toEqual([JSON.stringify(issues, null, 2)]);
   });
 
   it("keeps an image block as a file part and writes nothing", async () => {

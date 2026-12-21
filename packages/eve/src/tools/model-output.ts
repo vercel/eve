@@ -79,6 +79,12 @@ export interface CallSandboxContext {
   readonly [CALL_SANDBOX]?: () => Promise<SandboxSession | undefined>;
 }
 
+export const HAS_TOOL = Symbol.for("eve.toolModelOutput.hasTool");
+
+export interface HasToolContext {
+  readonly [HAS_TOOL]?: (name: string) => boolean;
+}
+
 export function getCallSandbox(
   context: ToolModelOutputContext,
 ): Promise<SandboxSession | undefined> {
