@@ -4,20 +4,18 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PGlite } from "@electric-sql/pglite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { ContextContainer } from "#context/container.js";
 import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { renderDefaultAttachment } from "#execution/attachments/harness.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { createRuntimeAttachmentStager } from "#hosts/runtime/attachments.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
-import { memory } from "#hosts/runtime/fenced-strategy.js";
+import { memory, storage as kvStorage } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
 import { getRuntimeBackend } from "#hosts/runtime/internal.js";
-import { postgres, sqlite } from "#hosts/runtime/node-strategies.js";
-import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { sha256Hex, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
@@ -374,57 +372,7 @@ describe("embedded runtime security and correctness hardening", () => {
     await rt.close();
   });
 
-  it("enforces fail-closed queue wake webhooks, chunked 413 caps, auth-before-body, and single authorize()", async () => {
-    const pglite = await PGlite.create();
-    const closedRt = trackAgent(
-      {
-        model: createScriptedModel(["ok"]).model,
-        modelContextWindowTokens: 128_000,
-      },
-      { storage: postgres(pglite, { listen: false, table: "eve_wake_closed" }) },
-    );
-    const closedQueue = createQueueHandler(closedRt);
-    const deniedNoSecret = await closedQueue(
-      new Request("https://eve.test/wake", { method: "POST" }),
-    );
-    expect(deniedNoSecret.status).toBe(503);
-    await closedRt.close();
-
-    const secretRt = trackAgent(
-      {
-        model: createScriptedModel(["ok"]).model,
-        modelContextWindowTokens: 128_000,
-      },
-      {
-        storage: postgres(pglite, {
-          listen: false,
-          table: "eve_wake_secret",
-          wakeSecret: "s3cr3t-wake",
-        }),
-      },
-    );
-    const secretQueue = createQueueHandler(secretRt);
-    expect(
-      (await secretQueue(new Request("https://eve.test/wake", { method: "POST" }))).status,
-    ).toBe(401);
-    const oversizedWake = createChunkedStreamRequest("https://eve.test/wake", 20 * 1024, 10, {
-      authorization: "Bearer s3cr3t-wake",
-    });
-    expect((await secretQueue(oversizedWake.request)).status).toBe(413);
-    expect(oversizedWake.pulls()).toBeLessThan(10);
-    expect(
-      (
-        await secretQueue(
-          new Request("https://eve.test/wake", {
-            headers: { authorization: "Bearer s3cr3t-wake" },
-            method: "POST",
-          }),
-        )
-      ).status,
-    ).toBe(200);
-    await secretRt.close();
-    await pglite.close();
-
+  it("enforces chunked 413 caps, auth-before-body, and single authorize()", async () => {
     let authCalls = 0;
     const rt = trackAgent(
       {
@@ -485,7 +433,6 @@ describe("embedded runtime security and correctness hardening", () => {
   it("encrypts custom PlatformBlobStore attachments and KV spills when encryption: { key } is set", async () => {
     const key = crypto.getRandomValues(new Uint8Array(32));
     const spy = createSpyBlobStore();
-    const pglite = await PGlite.create();
 
     const rt = trackAgent(
       {
@@ -493,12 +440,10 @@ describe("embedded runtime security and correctness hardening", () => {
         modelContextWindowTokens: 128_000,
       },
       {
-        storage: postgres(pglite, {
+        storage: kvStorage(createSqliteStorage(":memory:"), {
           blobs: spy.store,
           encryption: { key },
-          listen: false,
-          spillThresholdBytes: 256,
-          table: "eve_enc_custom_blobs",
+          maxValueBytes: 256,
         }),
       },
     );
@@ -530,7 +475,6 @@ describe("embedded runtime security and correctness hardening", () => {
     }
 
     await rt.close();
-    await pglite.close();
   });
 
   it("sweeps due alarms after cold start when using resolveAgent", async () => {
@@ -547,7 +491,7 @@ describe("embedded runtime security and correctness hardening", () => {
           modelContextWindowTokens: 128_000,
           tools: { sleep: DEFAULT_SLEEP },
         }),
-        { storage: sqlite(dbPath) },
+        { storage: kvStorage(createSqliteStorage(dbPath)) },
       );
 
       const d1 = await rt1.session("cold-sleep-1").send("nap for 5s");
@@ -568,7 +512,7 @@ describe("embedded runtime security and correctness hardening", () => {
           modelContextWindowTokens: 128_000,
           tools: { sleep: DEFAULT_SLEEP },
         }),
-        { storage: sqlite(dbPath) },
+        { storage: kvStorage(createSqliteStorage(dbPath)) },
       );
       const woken = await rt2.wakeDueSessions();
       expect(woken).toEqual(["cold-sleep-1"]);
@@ -640,7 +584,7 @@ describe("embedded runtime security and correctness hardening", () => {
         model: createScriptedModel(["r0", "r1", "r2"]).model,
         modelContextWindowTokens: 128_000,
       },
-      { channels: { chat: makeChannel() }, storage: sqlite(dbPath) },
+      { channels: { chat: makeChannel() }, storage: kvStorage(createSqliteStorage(dbPath)) },
     );
     const ch1 = createChannelHandler(rt1, "chat");
     const s0 = (await post(ch1, { action: "send", text: "m0", thread: "t1" })).sessionId!;
@@ -657,7 +601,7 @@ describe("embedded runtime security and correctness hardening", () => {
         model: createScriptedModel(["r3"]).model,
         modelContextWindowTokens: 128_000,
       },
-      { channels: { chat: makeChannel() }, storage: sqlite(dbPath) },
+      { channels: { chat: makeChannel() }, storage: kvStorage(createSqliteStorage(dbPath)) },
     );
     const ch2 = createChannelHandler(rt2, "chat");
     const s3 = (await post(ch2, { action: "send", text: "m3", thread: "t1" })).sessionId!;
