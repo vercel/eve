@@ -520,7 +520,9 @@ export function normalizeToolMetadata(
     }
     hints[hint] = value;
   }
-  return { ...metadata, annotations: hints };
+  return Object.keys(hints).length === 0
+    ? metadata
+    : { ...metadata, annotations: Object.freeze(hints) };
 }
 
 export function stampToolDefinition<

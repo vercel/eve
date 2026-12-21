@@ -49,9 +49,59 @@ describe("normalizeToolDefinition", () => {
       ...(metadata as Record<string, unknown>),
     };
     expect(() => defineTool(definition)).toThrow(`defineTool: ${detail}`);
+    expect(() =>
+      defineWorkflowTool({
+        description: "Lists recipes.",
+        inputSchema: z.object({}),
+        execute: async () => null,
+        ...(metadata as Record<string, unknown>),
+      } as never),
+    ).toThrow(`defineWorkflowTool: ${detail}`);
     expect(() => normalizeToolDefinition(definition, FAILURE_MESSAGE)).toThrow(
       `${FAILURE_MESSAGE} ${detail}`,
     );
+  });
+
+  it("omits empty or all-undefined annotations, rejects Symbol keys, and accepts null-prototype objects", () => {
+    for (const annotations of [{}, { readOnlyHint: undefined }]) {
+      const entry = normalizeToolDefinition(
+        defineTool({
+          annotations,
+          description: "Lists recipes.",
+          inputSchema: z.object({}),
+          execute: () => null,
+        }),
+        FAILURE_MESSAGE,
+      );
+      expect(entry.kind).toBe("tool");
+      if (entry.kind !== "tool") throw new Error("expected tool kind");
+      expect(entry.definition).not.toHaveProperty("annotations");
+    }
+
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+      readOnlyHint: true,
+    });
+    const entry = normalizeToolDefinition(
+      defineTool({
+        annotations: nullProto,
+        description: "Lists recipes.",
+        inputSchema: z.object({}),
+        execute: () => null,
+      }),
+      FAILURE_MESSAGE,
+    );
+    expect(entry.kind === "tool" && entry.definition.annotations).toEqual({ readOnlyHint: true });
+    expect(entry.kind === "tool" && Object.isFrozen(entry.definition.annotations)).toBe(true);
+
+    const withSymbol = { [Symbol("extra")]: true };
+    expect(() =>
+      defineTool({
+        annotations: withSymbol as never,
+        description: "Lists recipes.",
+        inputSchema: z.object({}),
+        execute: () => null,
+      }),
+    ).toThrow('defineTool: Unknown key "annotations.Symbol(extra)"');
   });
 
   it("preserves subagent visibility and turn ending", () => {

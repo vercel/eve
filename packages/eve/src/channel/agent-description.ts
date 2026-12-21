@@ -214,7 +214,9 @@ export function describeResolvedAgent(
       const outputSchema = serializeOutputSchema(tool.outputSchema);
       if (outputSchema !== undefined) description.outputSchema = outputSchema;
       if (tool.title !== undefined) description.title = tool.title;
-      if (tool.annotations !== undefined) description.annotations = tool.annotations;
+      if (tool.annotations !== undefined) {
+        description.annotations = Object.freeze({ ...tool.annotations });
+      }
       return description;
     });
   const skills = [...agent.skills]

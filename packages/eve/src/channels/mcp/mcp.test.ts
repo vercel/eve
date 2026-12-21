@@ -599,18 +599,59 @@ describe("mcpChannel tools", () => {
       idempotentHint: true,
       openWorldHint: false,
     };
-    const rpc = serve({ agent: false, tools: true }, vi.fn(), [
+    const tools: readonly AgentToolDescription[] = [
       { ...lookup, title: "Look up an order", annotations },
-      note,
-    ]);
+      { ...note, annotations: { readOnlyHint: true } },
+      { ...note, name: "titled", title: "Only a title" },
+      { ...note, name: "plain" },
+    ];
+    const rpc = serve({ agent: false, tools: true }, vi.fn(), tools);
 
     const { result } = await rpc("tools/list");
     expect(result!.tools).toEqual([
       expect.objectContaining({ name: "lookup", title: "Look up an order", annotations }),
-      expect.objectContaining({ name: "note" }),
+      expect.objectContaining({ name: "note", annotations: { readOnlyHint: true } }),
+      expect.objectContaining({ name: "titled", title: "Only a title" }),
+      expect.objectContaining({ name: "plain" }),
     ]);
     expect(result!.tools[1]).not.toHaveProperty("title");
-    expect(result!.tools[1]).not.toHaveProperty("annotations");
+    expect(result!.tools[1].annotations).toEqual({ readOnlyHint: true });
+    expect(result!.tools[2]).not.toHaveProperty("annotations");
+    expect(result!.tools[3]).not.toHaveProperty("title");
+    expect(result!.tools[3]).not.toHaveProperty("annotations");
+
+    const channel = mcpChannel({ agent: false, auth: () => principal, tools: true });
+    const post = channel.routes[1]!;
+    if (post.transport === "websocket") throw new Error("expected HTTP route");
+    const modern = (await jsonRpcResponse(
+      await post.handler(
+        mcpRequest(
+          {
+            id: 2,
+            jsonrpc: "2.0",
+            method: "tools/list",
+            params: {
+              _meta: {
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
+                "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+              },
+            },
+          },
+          { "mcp-method": "tools/list", "mcp-protocol-version": MCP_PROTOCOL_VERSION },
+        ),
+        routeArgs(vi.fn(), {
+          describe: async () => ({ name: "compiled-agent", skills: [], tools }),
+          invokeTool: vi.fn(),
+        }),
+      ),
+    )) as { result?: { tools: Record<string, unknown>[] } };
+    expect(modern.result!.tools[0]).toMatchObject({
+      annotations,
+      name: "lookup",
+      title: "Look up an order",
+    });
+    expect(modern.result!.tools[1]!.annotations).toEqual({ readOnlyHint: true });
   });
 
   it("describes once per request, and serves skills only from the route's skill files", async () => {

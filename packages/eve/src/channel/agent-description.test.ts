@@ -12,7 +12,7 @@ import {
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
 } from "#runtime/sessions/runtime-session.js";
-import { defineTool, type ToolAnnotations } from "#public/tools/index.js";
+import { defineTool, defineWorkflowTool, type ToolAnnotations } from "#public/tools/index.js";
 import { toInputSchema, toOutputSchema } from "#tools/schema.js";
 
 it("describes only the tools invokeTool can run, sorted by name", () => {
@@ -119,12 +119,20 @@ describe("loadDescribedAgent", () => {
           inputSchema: { type: "object" },
           execute: () => null,
         }),
+        workflow_lookup: defineWorkflowTool({
+          title: "Workflow lookup",
+          annotations,
+          description: "Runs in a workflow.",
+          inputSchema: { type: "object" },
+          execute: async () => null,
+        }),
       },
     });
 
     await withBundledCompiledArtifacts({ graph, hostMetadata }, async () => {
       const { args } = createAgentDescriptionRouteArgs(() => source);
-      await expect(args.describe()).resolves.toMatchObject({
+      const described = await args.describe();
+      expect(described).toMatchObject({
         tools: [
           {
             approval: false,
@@ -134,6 +142,7 @@ describe("loadDescribedAgent", () => {
           },
         ],
       });
+      expect(Object.isFrozen(described.tools[0]!.annotations)).toBe(true);
     });
   });
 

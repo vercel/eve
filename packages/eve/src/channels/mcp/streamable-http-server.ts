@@ -186,7 +186,7 @@ export function defineMcpTool<
         inputSchema: advertiseOnly(input.definition.inputSchema),
       };
       if (input.definition.annotations !== undefined) {
-        config.annotations = input.definition.annotations;
+        config.annotations = { ...input.definition.annotations };
       }
       if (input.definition.description !== undefined) {
         config.description = input.definition.description;
