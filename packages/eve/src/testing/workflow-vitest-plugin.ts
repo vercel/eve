@@ -11,6 +11,7 @@ const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url))
   .replaceAll("\\", "/")
   .replace(/\/$/u, "");
 const packageRequire = createRequire(join(PACKAGE_ROOT, "package.json"));
+const useVendorDist = process.env.EVE_TEST_VENDOR_DIST === "1";
 const WORKFLOW_VITEST_ALIASES: ReadonlyArray<readonly [string, string]> = [
   ["eve/workflow", fileURLToPath(new URL("../hosts/workflow/runtime/index.ts", import.meta.url))],
   [
@@ -28,10 +29,17 @@ const WORKFLOW_VITEST_ALIASES: ReadonlyArray<readonly [string, string]> = [
     "workflow/internal/builtins",
     fileURLToPath(new URL("../hosts/workflow/runtime/builtins.ts", import.meta.url)),
   ],
-  ["workflow/errors", packageRequire.resolve("@workflow/errors")],
+  [
+    "workflow/errors",
+    useVendorDist
+      ? join(PACKAGE_ROOT, "dist", "vendor", "workflow-errors.js")
+      : packageRequire.resolve("@workflow/errors"),
+  ],
   [
     "workflow/internal/private",
-    join(dirname(packageRequire.resolve("@workflow/core")), "private.js"),
+    useVendorDist
+      ? join(PACKAGE_ROOT, "dist", "vendor", "workflow-core-private.js")
+      : join(dirname(packageRequire.resolve("@workflow/core")), "private.js"),
   ],
 ];
 
