@@ -39,9 +39,37 @@ import type { WebSearchToolDefinition } from "#shared/web-search.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
-export * from "#definitions/harness/call-stage.js";
-export * from "#definitions/harness/catalog.js";
-export * from "#definitions/harness/model-stage.js";
+export {
+  mergeProviderOptionsShallow,
+  rebaseCallRequest,
+  runCallStage,
+  type CallAttemptMeta,
+  type CallAttemptRequest,
+  type CallOverrideKey,
+  type CallRequestTransition,
+  type ResolvedCallTarget,
+} from "#definitions/harness/call-stage.js";
+export {
+  buildCoreStepCatalog,
+  buildToolDirectory,
+  finalizeToolTable,
+  matchesDirectoryFilter,
+  stepCatalogFromTable,
+  type CoreStepCatalogHooks,
+} from "#definitions/harness/catalog.js";
+export {
+  chooseModel,
+  ChosenModelKey,
+  currentModel,
+  DynamicModelSelectionError,
+  effectiveModelId,
+  givenModel,
+  isDynamicModelSelectionError,
+  modelSnapshotOf,
+  type ModelChoice,
+  type ResolvedModelChoice,
+  type ResolveHarnessModel,
+} from "#definitions/harness/model-stage.js";
 export { DefinitionFailedError };
 
 const log = /*#__PURE__*/ createLogger("harness.step");
@@ -428,7 +456,7 @@ export async function runHarnessObservers(
         try {
           await handler(event, (observerContext ??= HC.harnessObserverContext(ctx, { history })));
         } catch (error) {
-          log.warn("HD.Harness event observer failed.", {
+          log.warn("Harness event observer failed.", {
             error: toErrorMessage(error),
             event: event.type,
             layer: layer.label,
@@ -746,7 +774,7 @@ async function layerTurnContext(
   try {
     return await turnContext(ctxFor(run), once(below));
   } catch (error) {
-    log.error(`HD.Harness turnContext "${label}" failed; the turn fails.`, {
+    log.error(`Harness turnContext "${label}" failed; the turn fails.`, {
       error: toErrorMessage(error),
     });
     throw new DefinitionFailedError(label, error);

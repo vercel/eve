@@ -13,7 +13,20 @@ import {
   type SessionEndRequest,
 } from "#definitions/continuation.js";
 import { sessionFrameOf } from "#definitions/frame.js";
-import * as S from "#definitions/harness/stack.js";
+import {
+  chooseModel,
+  DefinitionFailedError,
+  effectiveModelId,
+  harnessStepDraft,
+  type HarnessLayer,
+  type HarnessStack,
+  type InternalLayerRun,
+  type ModelChoice,
+  type Section,
+  type StepWhere,
+  type ToolEntry,
+  type ToolTable,
+} from "#definitions/harness/stack.js";
 import { digestOf, MEMOS_CAP, memoBytes } from "#definitions/memo-version.js";
 import { openMemos } from "#definitions/memos.js";
 import {
@@ -101,7 +114,7 @@ const containerLive = new WeakMap<
   object,
   Map<string, { readonly digest: string; readonly live: unknown }>
 >();
-const stepEvalCache = new WeakMap<S.StepWhere, Map<string, Promise<Kept | undefined>>>();
+const stepEvalCache = new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>();
 
 const liveOf = (ctx: Reader, id: string, rec: DynamicRecord) => {
   const e = containerLive.get(ctx)?.get(id);
@@ -187,7 +200,7 @@ export const committed = <T extends WrittenEvent["event"]["type"]>(
   );
 
 export async function evaluateDynamic<TRaw>(
-  run: S.InternalLayerRun,
+  run: InternalLayerRun,
   spec: DynamicLayerSpec,
   evaluate: (ctx: InternalContext) => TRaw | Promise<TRaw>,
   options?: {
@@ -201,7 +214,7 @@ export async function evaluateDynamic<TRaw>(
   const modelMismatch =
     run.mode === "read" &&
     run.model !== undefined &&
-    run.model.id !== S.effectiveModelId(ctx) &&
+    run.model.id !== effectiveModelId(ctx) &&
     prev?.modelId !== undefined &&
     prev.modelId !== run.model.id;
   const needsLive = prev?.live === true && live === undefined && run.where.metadataOnly !== true;
@@ -223,7 +236,7 @@ export async function evaluateDynamic<TRaw>(
   const promise = (async (): Promise<Kept | undefined> => {
     const abortSignal = run.where.signal ?? neverAborted;
     const choosesModel = options?.choosesModel === true;
-    const activeModelId = run.model?.id ?? S.effectiveModelId(ctx);
+    const activeModelId = run.model?.id ?? effectiveModelId(ctx);
     const discarded = readDefinitionsState(ctx).discarded ?? [];
     const memos = openMemos({
       abortSignal,
@@ -334,7 +347,7 @@ export async function evaluateDynamic<TRaw>(
         log.error(`Dynamic definition "${spec.label}" failed; the turn fails.`, {
           error: toErrorMessage(error),
         });
-        throw new S.DefinitionFailedError(spec.label, error);
+        throw new DefinitionFailedError(spec.label, error);
       }
       log.warn(`Dynamic definition "${spec.label}" didn't evaluate for this step.`, {
         error: toErrorMessage(error),
@@ -355,24 +368,24 @@ export function dynamicLayer<TRaw = Kept | null>(
     readonly announcements?: (
       l: Readonly<Record<string, Announcement>>,
       k: Kept | undefined,
-      r: S.InternalLayerRun,
+      r: InternalLayerRun,
     ) => Readonly<Record<string, Announcement>>;
     readonly choosesModel?: boolean;
     readonly finalize?: (raw: TRaw, ctx: ContextContainer) => Kept | null | Promise<Kept | null>;
     readonly model?: (
-      l: () => Promise<S.ModelChoice | undefined>,
+      l: () => Promise<ModelChoice | undefined>,
       k: Kept | undefined,
-      r: S.InternalLayerRun,
-    ) => Promise<S.ModelChoice | undefined> | S.ModelChoice | undefined;
+      r: InternalLayerRun,
+    ) => Promise<ModelChoice | undefined> | ModelChoice | undefined;
     readonly system?: (
-      l: readonly S.Section[],
+      l: readonly Section[],
       k: Kept | undefined,
-      r: S.InternalLayerRun,
-    ) => readonly S.Section[];
-    readonly tools?: (l: S.ToolTable, k: Kept | undefined, r: S.InternalLayerRun) => S.ToolTable;
+      r: InternalLayerRun,
+    ) => readonly Section[];
+    readonly tools?: (l: ToolTable, k: Kept | undefined, r: InternalLayerRun) => ToolTable;
   },
-): S.HarnessLayer {
-  const load = (run: S.InternalLayerRun) => evaluateDynamic(run, spec, evaluate, contribute);
+): HarnessLayer {
+  const load = (run: InternalLayerRun) => evaluateDynamic(run, spec, evaluate, contribute);
   return {
     id: spec.id,
     ...(spec.install && { install: spec.install }),
@@ -396,7 +409,7 @@ export function dynamicLayer<TRaw = Kept | null>(
 export async function runEffects(
   ctx: ContextContainer,
   input: RunEffectsInput,
-  resolvedStack?: S.HarnessStack,
+  resolvedStack?: HarnessStack,
 ): Promise<void> {
   if (!input.written.length) return;
   const stack = resolvedStack ?? (await sessionHarness(ctx));
@@ -474,7 +487,7 @@ export async function restoreStack(
   input: {
     readonly abortSignal?: AbortSignal;
     readonly conversation?: readonly ModelMessage[];
-    readonly harness?: S.HarnessStack;
+    readonly harness?: HarnessStack;
     readonly restoreLive?: boolean;
     readonly revision?: string;
   } = {},
@@ -528,15 +541,15 @@ export async function restoreStack(
       writeDefinitionsState(ctx, { ...cur, slots });
   }
   if (input.restoreLive === false) return;
-  const where: S.StepWhere = { history: input.conversation, signal: input.abortSignal };
-  await S.chooseModel(stack, ctx, { container: ctx, mode: "read", where });
-  const draft = S.harnessStepDraft(stack, { container: ctx, mode: "read", where });
+  const where: StepWhere = { history: input.conversation, signal: input.abortSignal };
+  await chooseModel(stack, ctx, { container: ctx, mode: "read", where });
+  const draft = harnessStepDraft(stack, { container: ctx, mode: "read", where });
   await draft.tools();
   await draft.system();
   await draft.announcements();
 }
 
-export async function installStack(ctx: ContextContainer, stack?: S.HarnessStack): Promise<void> {
+export async function installStack(ctx: ContextContainer, stack?: HarnessStack): Promise<void> {
   for (const install of new Set(
     [...(stack ?? (await sessionHarness(ctx))).layers].reverse().map((l) => l.install),
   ))
@@ -558,7 +571,7 @@ const mergeNamed =
     return out;
   };
 
-export const mergeToolEntries = mergeNamed<S.ToolEntry>("Tool", true);
+export const mergeToolEntries = mergeNamed<ToolEntry>("Tool", true);
 export const mergeSkills = mergeNamed<CatalogSkill>("Skill", false);
 export const mergeAnnouncements = (
   lower: Readonly<Record<string, Announcement>>,
