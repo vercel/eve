@@ -62,7 +62,7 @@ export function searchDescription({
     "`searched` counts the entries the query covered, and `remaining` counts the matches past `limit`: when `remaining` is 0, nothing else the query covered matched. Connections under `unavailable` weren't searched.",
     'When you already know a name or connection, from the catalog listing, an earlier result, or an error, search it directly: the exact name, or "<connection>__", which is faster and returns only that connection\'s tools.',
     connections
-      ? `A connection that needs sign-in appears as a tool named after the connection: calling it with ${callToolName}({ name }) asks the user to sign in. \`searched\` counts its tools only after sign-in.`
+      ? `A connection that needs sign-in appears as a tool named after the connection: calling it with ${callToolName}({ name, input: {} }) asks the user to sign in. \`searched\` counts its tools only after sign-in.`
       : undefined,
   ]
     .filter((sentence) => sentence !== undefined)

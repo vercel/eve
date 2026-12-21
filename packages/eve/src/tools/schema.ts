@@ -276,6 +276,13 @@ export const ASK_QUESTION_SCHEMA: JsonObject = /*#__PURE__*/ strictObj(
             minLength: 1,
             type: "string",
           },
+          id: {
+            description:
+              "Optional stable identifier returned as the answer when this option is chosen. Defaults to the option's label.",
+            maxLength: 80,
+            minLength: 1,
+            type: "string",
+          },
           label: {
             description: "User-facing label, 1-5 words.",
             maxLength: 80,
@@ -309,7 +316,8 @@ export const ASK_QUESTION_OUTPUT_SCHEMA_DATA: JsonObject = {
     /*#__PURE__*/ strictObj(
       {
         answer: {
-          description: "The chosen option's label, or the user's own words.",
+          description:
+            "The chosen option's id (or label when no id was set), or the user's own words.",
           type: "string",
         },
         status: { const: "answered", type: "string" },
