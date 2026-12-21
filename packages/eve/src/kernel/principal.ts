@@ -35,9 +35,12 @@ function attributeValueEquals(
 function authAttributesEqual(
   a: PrincipalAuth["attributes"],
   b: PrincipalAuth["attributes"],
+  ignore?: ReadonlySet<string>,
 ): boolean {
-  const keysA = a ? Object.keys(a).filter((key) => a[key] !== undefined) : [];
-  const keysB = b ? Object.keys(b).filter((key) => b[key] !== undefined) : [];
+  const compared = (attrs: NonNullable<PrincipalAuth["attributes"]>, key: string) =>
+    attrs[key] !== undefined && !ignore?.has(key);
+  const keysA = a ? Object.keys(a).filter((key) => compared(a, key)) : [];
+  const keysB = b ? Object.keys(b).filter((key) => compared(b, key)) : [];
   if (keysA.length !== keysB.length) return false;
   return keysA.every((key) => Object.hasOwn(b!, key) && attributeValueEquals(a![key], b![key]));
 }
@@ -51,11 +54,15 @@ export function sameAuthContext(
   if (a == null || b == null) return false;
   if (principalOf(a) !== principalOf(b)) return false;
   if ((a.subject ?? undefined) !== (b.subject ?? undefined)) return false;
-  const effectiveB =
-    preserveAttributes?.length && principalOf(a) !== ANONYMOUS_PRINCIPAL
-      ? continueTurnAuth(a, b, undefined, preserveAttributes)
-      : b;
-  return authAttributesEqual(a.attributes, effectiveB?.attributes);
+  if (!preserveAttributes?.length || principalOf(a) === ANONYMOUS_PRINCIPAL) {
+    return authAttributesEqual(a.attributes, b.attributes);
+  }
+  // Preserved keys are per-event metadata (e.g. Slack's action_token): a
+  // differing or omitted value must not split one principal's batch.
+  const ignore = new Set(
+    preserveAttributes.filter((key) => key !== "__proto__" && key !== "eve:forwarded-by"),
+  );
+  return authAttributesEqual(a.attributes, b.attributes, ignore);
 }
 
 export function continueTurnAuth<

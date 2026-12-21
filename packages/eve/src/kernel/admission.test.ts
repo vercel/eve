@@ -121,6 +121,41 @@ describe("kernel/admission", () => {
     ).toBe(true);
   });
 
+  it("coalesces deliveries whose only difference is a listed per-event attribute", () => {
+    const first: PrincipalAuth = { ...alice, attributes: { action_token: "tok-1", ref: "a" } };
+    const nextToken: PrincipalAuth = { ...alice, attributes: { action_token: "tok-2", ref: "a" } };
+    const nextTokenAndRef: PrincipalAuth = {
+      ...alice,
+      attributes: { action_token: "tok-2", ref: "b" },
+    };
+    const preserve = ["action_token"];
+    expect(
+      canCoalesceFollowup(first, undefined, { auth: nextToken, preserveAuthAttributes: preserve }),
+    ).toBe(true);
+    expect(
+      canCoalesceSteering(
+        { auth: first },
+        { auth: nextToken, preserveAuthAttributes: preserve },
+        turn,
+      ),
+    ).toBe(true);
+    expect(
+      canCoalesceFollowup(first, undefined, {
+        auth: nextTokenAndRef,
+        preserveAuthAttributes: preserve,
+      }),
+    ).toBe(false);
+    expect(
+      canCoalesceSteering(
+        { auth: first },
+        { auth: nextTokenAndRef, preserveAuthAttributes: preserve },
+        turn,
+      ),
+    ).toBe(false);
+    expect(canCoalesceFollowup(first, undefined, { auth: nextToken })).toBe(false);
+    expect(canCoalesceSteering({ auth: first }, { auth: nextToken }, turn)).toBe(false);
+  });
+
   it("decides turn cancellation for reset, clear, control turns, and targeted turnId cancels", () => {
     expect(cancelsRunningTurn({ kind: "reset" }, { control: true, expectedTurnId: "t1" })).toBe(
       true,
