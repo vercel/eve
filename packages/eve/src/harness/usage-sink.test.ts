@@ -23,20 +23,21 @@ import { defineHarness } from "#shared/harness-definition.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { filterEventsByType } from "#testing/events.js";
 import { defineTool } from "#tools/definition.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
-const STORAGE_GLOBAL_KEY = Symbol.for("eve.context-storage");
+const STORAGE_GLOBAL_KEY = "eve.context-storage";
 
 async function withFallbackStorage<T>(run: () => Promise<T>): Promise<T> {
-  const globals = globalThis as Record<symbol, unknown>;
-  const previous = globals[STORAGE_GLOBAL_KEY];
+  const registry = eveGlobalRegistry();
+  const previous = registry.get(STORAGE_GLOBAL_KEY);
   const { createFallbackScopeStorage } = await import("#context/container.js");
-  globals[STORAGE_GLOBAL_KEY] = createFallbackScopeStorage();
+  registry.set(STORAGE_GLOBAL_KEY, createFallbackScopeStorage());
   vi.resetModules();
   try {
     return await run();
   } finally {
-    if (previous === undefined) delete globals[STORAGE_GLOBAL_KEY];
-    else globals[STORAGE_GLOBAL_KEY] = previous;
+    if (previous === undefined) registry.delete(STORAGE_GLOBAL_KEY);
+    else registry.set(STORAGE_GLOBAL_KEY, previous);
     vi.resetModules();
   }
 }

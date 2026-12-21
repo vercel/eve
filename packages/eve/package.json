@@ -192,6 +192,12 @@
       "default": "./dist/src/public/memory/file/vercel.js"
     },
     "./tools/sleep": {
+      "browser": {
+        "eve-source": "./src/public/tools/sleep-browser.ts",
+        "types": "./dist/src/public/tools/sleep.d.ts",
+        "import": "./dist/src/public/tools/sleep-browser.js",
+        "default": "./dist/src/public/tools/sleep-browser.js"
+      },
       "types": "./dist/src/public/tools/sleep.d.ts",
       "import": "./dist/src/public/tools/sleep.js",
       "default": "./dist/src/public/tools/sleep.js"
@@ -212,6 +218,12 @@
       "default": "./dist/src/public/tools/agent.js"
     },
     "./tools/ask_question": {
+      "browser": {
+        "eve-source": "./src/public/tools/ask-question-browser.ts",
+        "types": "./dist/src/public/tools/ask-question.d.ts",
+        "import": "./dist/src/public/tools/ask-question-browser.js",
+        "default": "./dist/src/public/tools/ask-question-browser.js"
+      },
       "types": "./dist/src/public/tools/ask-question.d.ts",
       "import": "./dist/src/public/tools/ask-question.js",
       "default": "./dist/src/public/tools/ask-question.js"

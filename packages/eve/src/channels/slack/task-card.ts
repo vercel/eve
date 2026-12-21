@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { startsReplyTurn } from "#channel/reply-turn.js";
 import { taskCards, type TaskCard } from "#channel/task-card.js";
+import { truncate as truncateText } from "#channel/text.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { callTurn, openInteractions } from "#protocol/session-projection/selectors.js";
 import {
@@ -246,7 +247,9 @@ function blockerLine(card: RenderCard, asked: InteractionRow): string {
       ? (request.signIn?.displayName ?? request.signIn?.name ?? request.prompt)
       : request.prompt;
   const label = text === undefined ? "" : normalizePresentationText(text);
-  return label === "" ? waitingOn : `${waitingOn}: ${label.slice(0, MAX_BLOCKER_LABEL_LENGTH)}`;
+  return label === ""
+    ? waitingOn
+    : `${waitingOn}: ${truncateText(label, MAX_BLOCKER_LABEL_LENGTH, "")}`;
 }
 
 function waitingText(kind: InteractionRow["request"]["kind"] | undefined): string {
@@ -285,9 +288,11 @@ function richText(line: string): BlockKitBlock {
 
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  const cut = text.slice(0, max - 1);
+  const cut = truncateText(text, max, "");
   const space = cut.lastIndexOf(" ");
-  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  const bounded =
+    space > max / 2 ? cut.slice(0, space) : truncateText(text, Math.max(0, max - 1), "");
+  return `${bounded.trimEnd()}…`;
 }
 
 function slackTaskId(id: string): string {

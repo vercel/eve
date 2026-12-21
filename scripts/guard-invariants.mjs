@@ -608,6 +608,8 @@ const BROWSER_ENTRIES = [
   "packages/eve/src/public/events/index.ts",
   "packages/eve/src/public/experimental/agent/browser.ts",
   "packages/eve/src/public/experimental/agent/storage/browser.ts",
+  "packages/eve/src/public/tools/ask-question-browser.ts",
+  "packages/eve/src/public/tools/sleep-browser.ts",
   "packages/eve/src/backcompat/v26/legacy-events.ts",
 ];
 const NODE_BUILTINS = new Set(require("node:module").builtinModules);
@@ -643,7 +645,12 @@ async function checkRule65(sourceFileCache) {
     for (const imp of sourceFileCache.getImports(source).imports) {
       if (imp.isTypeOnly) continue;
       const specifier = imp.specifier;
-      if (NODE_BUILTINS.has(specifier) || specifier.startsWith("node:")) {
+      if (
+        NODE_BUILTINS.has(specifier) ||
+        specifier.startsWith("node:") ||
+        specifier === "@workflow/core" ||
+        specifier.startsWith("@workflow/")
+      ) {
         const chain = [file];
         for (let at = parents.get(file); at !== undefined; at = parents.get(at)) chain.push(at);
         violations.push({

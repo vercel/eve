@@ -1,5 +1,6 @@
 import type {
   ErrorInfo,
+  JsonObject,
   JsonValue,
   Principal,
   Usage,
@@ -72,6 +73,8 @@ export interface TurnObservation extends ObservationTiming {
   readonly status: "running" | "settled";
   readonly outcome?: TurnOutcome;
   readonly error?: ErrorInfo;
+  /** Durable per-turn metadata attached when this turn started. */
+  readonly metadata?: JsonObject;
 }
 
 /**

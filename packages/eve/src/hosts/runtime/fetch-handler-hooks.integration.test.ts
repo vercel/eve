@@ -159,4 +159,37 @@ describe("createFetchHandler hooks and metadata passthrough", () => {
       await runtime.close();
     }
   });
+
+  it("falls back to 202 JSON receipt when a send-only policy allows POST but denies GET /stream", async () => {
+    const runtime = createAgent(
+      {
+        instructions: "Test agent.",
+        model: createScriptedModel(["Inline reply."]).model as never,
+      },
+      { storage: memory() },
+    );
+    const handler = createFetchHandler(runtime, {
+      authorize: (req) => (req.method === "POST" ? { id: "sender" } : null),
+      canAccessSession: "any",
+    });
+    try {
+      const req = new Request("http://localhost/eve/v1/session?startIndex=0", {
+        body: JSON.stringify({ message: "hello" }),
+        headers: {
+          accept: "application/x-ndjson, application/json",
+          "content-type": "application/json",
+        },
+        method: "POST",
+      });
+
+      const res = await handler(req);
+      expect(res.status).toBe(202);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      const receipt = (await res.json()) as { readonly ok: boolean; readonly sessionId: string };
+      expect(receipt.ok).toBe(true);
+      expect(typeof receipt.sessionId).toBe("string");
+    } finally {
+      await runtime.close();
+    }
+  });
 });

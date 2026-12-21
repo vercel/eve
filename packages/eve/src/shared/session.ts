@@ -14,10 +14,22 @@ export interface ReconnectOptions {
   readonly baseDelayMs?: number;
 
   /**
+   * Maximum time in milliseconds to wait for HTTP response headers when opening a
+   * stream connection before aborting and retrying that attempt.
+   */
+  readonly headersTimeoutMs?: number;
+
+  /**
    * Maximum attempts to open each HTTP connection (default: 12). Also bounds consecutive
    * transport failures for `follow: false`; following reads reconnect until stopped.
    */
   readonly maxAttempts?: number;
+
+  /**
+   * Maximum consecutive stream disconnects without forward progress before failing a
+   * following stream read. Omit for unlimited reconnects on following reads.
+   */
+  readonly maxConsecutiveDisconnects?: number;
 
   /** Maximum delay between connection-open retries, in milliseconds (default: 5000). */
   readonly maxDelayMs?: number;

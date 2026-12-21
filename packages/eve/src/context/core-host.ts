@@ -98,7 +98,10 @@ export interface AttachmentStager {
 
 export interface WebSearchProviderPort {
   resolveWebSearchBackend(profile: ModelProfile, selection?: WebSearchSelection): string | null;
-  resolveWebSearchProviderTool(backend: string): Promise<ToolSet[string]>;
+  resolveWebSearchProviderTool(
+    backend: string,
+    selection?: WebSearchSelection,
+  ): Promise<ToolSet[string]>;
 }
 
 export interface CredentialedModel {

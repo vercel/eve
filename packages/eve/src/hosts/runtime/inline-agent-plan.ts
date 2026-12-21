@@ -36,6 +36,7 @@ import {
   resolveWebSearchActivityLabel,
   WEB_SEARCH_TOOL_DESCRIPTION,
 } from "#tools/provided/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import type { ToolEntry } from "#definitions/harness/stack.js";
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
 import { isDefinedModel } from "#models/definition.js";
@@ -352,15 +353,18 @@ function lowerInlineNode(
   const webSearchEntries: [string, ToolEntry["definition"]][] = [];
   for (const [toolName, entry] of Object.entries(rawTools)) {
     if (isWebSearchToolDefinition(entry)) {
+      const selection = validateWebSearchSelectionWithOptions(
+        entry,
+        `Inline agent "${name}" tool "${toolName}":`,
+      );
       webSearchEntries.push([
         toolName,
         {
           behavior: {
             availability: [],
             handling: {
-              ...(entry.fallback !== undefined && { fallback: entry.fallback }),
               kind: "provider-tool",
-              provider: entry.provider,
+              ...selection,
             },
           },
           description: WEB_SEARCH_TOOL_DESCRIPTION,

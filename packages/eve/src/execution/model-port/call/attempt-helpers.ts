@@ -46,6 +46,7 @@ import type {
   HarnessPromptCacheIntent,
   HarnessRequest,
   HarnessTool,
+  HarnessToolChoice,
   InstructionBlock,
   RenderAttachment,
   ToolDirectory,
@@ -53,6 +54,7 @@ import type {
 import type { JsonObject } from "#shared/json.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { definedFields } from "#shared/objects.js";
+import { validateToolChoiceAndTimeout } from "#shared/validate-harness-request.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
 import { credentialedModelOf } from "./credentialed-model.js";
@@ -106,15 +108,28 @@ export function stripWebSearchInclude(
   return { ...providerOptions, openai: next };
 }
 
+export function toAiSdkToolChoice(
+  toolChoice: HarnessToolChoice | undefined,
+): Parameters<typeof streamText<ToolSet>>[0]["toolChoice"] {
+  if (toolChoice === undefined || typeof toolChoice === "string") return toolChoice;
+  return { toolName: toolChoice.tool, type: "tool" };
+}
+
 export function streamModelAttempt(
-  override: Pick<CallAttemptRequest, "reasoning">,
+  override: Pick<CallAttemptRequest, "reasoning" | "timeout" | "toolChoice">,
   options: Parameters<typeof streamText<ToolSet>>[0],
 ): ReturnType<typeof streamText<ToolSet>> {
+  validateToolChoiceAndTimeout(override.toolChoice, override.timeout, options.tools, "call");
+  const toolChoice = toAiSdkToolChoice(override.toolChoice);
   return streamText({
     ...options,
+    ...(toolChoice !== undefined && { toolChoice }),
     maxRetries: 0,
     reasoning: override.reasoning ?? options.reasoning,
-    timeout: { chunkMs: MODEL_OUTPUT_TIMEOUT_MS, firstChunkMs: MODEL_OUTPUT_TIMEOUT_MS },
+    timeout: {
+      chunkMs: override.timeout?.chunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+      firstChunkMs: override.timeout?.firstChunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+    },
   });
 }
 
@@ -348,6 +363,8 @@ export function refreshSwitchedRequest(
     promptCache: current.promptCache,
     providerOptions: mergeProviderOptionsShallow(baseProviderOptions, explicitProviderOptions),
     reasoning: explicit.has("reasoning") ? current.reasoning : defaultReasoning,
+    timeout: current.timeout,
+    toolChoice: current.toolChoice,
     tools: explicit.has("tools") ? current.tools : (defaultTools ?? current.tools),
   });
 }

@@ -1149,4 +1149,35 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     });
     expect(nonSystem.some((m) => m.role === "assistant")).toBe(false);
   });
+
+  it("does not fold non-user framework messages into context.compaction summaries", () => {
+    const messages = [
+      toAiSdkMessage({
+        content: "Compacted summary.",
+        kind: "context.compaction",
+        role: "user",
+        summary: true,
+      }),
+      toAiSdkMessage({
+        content: "Client context: page=/settings",
+        kind: "context.instruction",
+        role: "user",
+      }),
+      toAiSdkMessage({ content: "State snapshot", kind: "context.state", role: "user" }),
+      toAiSdkMessage({ content: "Loaded memory", kind: "memory.load", role: "user" }),
+      toAiSdkMessage({ content: "Actual user prompt", kind: "user", role: "user" }),
+    ];
+
+    const folded = foldCompactionSummaryMessages(messages).map(fromAiSdkMessage);
+
+    expect(folded).toHaveLength(5);
+    expect(folded[0]).toMatchObject({ content: "Compacted summary.", kind: "context.compaction" });
+    expect(folded[1]).toMatchObject({
+      content: "Client context: page=/settings",
+      kind: "context.instruction",
+    });
+    expect(folded[2]).toMatchObject({ content: "State snapshot", kind: "context.state" });
+    expect(folded[3]).toMatchObject({ content: "Loaded memory", kind: "memory.load" });
+    expect(folded[4]).toMatchObject({ content: "Actual user prompt", kind: "user" });
+  });
 });

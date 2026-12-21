@@ -121,8 +121,16 @@ export function session(view: SessionView): SessionObservation {
 export function turn(view: SessionView, turnId: string): TurnObservation | undefined {
   const row = sessionTables(view).turns[turnId];
   if (row === undefined) return undefined;
-  const { status, outcome, error, startedAt, endedAt } = row;
-  return frozen({ turnId, status, outcome, error, startedAt, endedAt });
+  const { status, outcome, error, metadata, startedAt, endedAt } = row;
+  return frozen({
+    turnId,
+    status,
+    outcome,
+    error,
+    ...(metadata !== undefined && { metadata }),
+    startedAt,
+    endedAt,
+  });
 }
 
 /** Retained turns, in the order they started. */

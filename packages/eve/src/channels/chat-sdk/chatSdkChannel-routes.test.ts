@@ -29,6 +29,7 @@ import {
 } from "#testing/mocks/mock-channel-calls.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { encodeChatSdkFileRef } from "#attachments/chat-sdk-file-ref.js";
 import { chatSdkChannel, type ChatSdkChannelState } from "#channels/chat-sdk/index.js";
 
 const THREAD_ID = "test:C01:1700000000.000001";
@@ -729,3 +730,46 @@ function memoryState(): StateAdapter {
     },
   };
 }
+
+describe("chatSdkChannel uploadPolicy and fetchFile", () => {
+  it("forwards uploadPolicy and delegates non-Chat-SDK URLs to config.fetchFile", async () => {
+    const adapter = testAdapter();
+    adapter.rehydrateAttachment = (serialized) => ({
+      ...serialized,
+      fetchData: async () => Buffer.from("01234567890"),
+    });
+    const customFetchFile = vi.fn(async (url: string) => ({
+      bytes: Buffer.from(`fetched:${url}`),
+      mediaType: "text/plain",
+    }));
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      fetchFile: customFetchFile,
+      logger: "warn",
+      state: memoryState(),
+      uploadPolicy: { allowedMediaTypes: ["text/plain"], maxBytes: 10 },
+      userName: "bot",
+    });
+
+    const compiled = compiledChannel(bridge.channel);
+    expect(compiled.adapter.uploadPolicy).toEqual({
+      allowedMediaTypes: ["text/plain"],
+      maxBytes: 10,
+    });
+
+    const custom = await compiled.adapter.fetchFile!("https://cdn.example.com/a.txt");
+    expect(customFetchFile).toHaveBeenCalledWith("https://cdn.example.com/a.txt", undefined);
+    expect(custom).toEqual({
+      bytes: Buffer.from("fetched:https://cdn.example.com/a.txt"),
+      mediaType: "text/plain",
+    });
+
+    const ref = encodeChatSdkFileRef({
+      adapter: "test",
+      attachment: { mimeType: "text/plain", name: "big.txt", size: 11, type: "file" },
+    });
+    await expect(compiled.adapter.fetchFile!(ref.toString())).rejects.toThrow("upload limit");
+    expect(customFetchFile).toHaveBeenCalledTimes(1);
+  });
+});

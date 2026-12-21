@@ -40,4 +40,48 @@ describe("messageContentOf", () => {
       expect.objectContaining({ filename: "a.pdf", type: "file" }),
     ]);
   });
+
+  it("enforces configured uploadPolicy.maxBytes when provided", () => {
+    const message = new Message({
+      attachments: [
+        {
+          mimeType: "text/plain",
+          name: "small.txt",
+          size: 100,
+          type: "file",
+          url: "https://example.com/small.txt",
+        },
+        {
+          mimeType: "text/plain",
+          name: "large.txt",
+          size: 101,
+          type: "file",
+          url: "https://example.com/large.txt",
+        },
+      ],
+      author: {
+        fullName: "Test User",
+        isBot: false,
+        isMe: false,
+        userId: "user-1",
+        userName: "alice",
+      },
+      formatted: parseMarkdown("files"),
+      id: "message-4",
+      isMention: true,
+      metadata: { dateSent: new Date("2026-01-01T00:00:00.000Z"), edited: false },
+      raw: { text: "files" },
+      text: "files",
+      threadId: "test:C01:1700000000.000001",
+    });
+
+    expect(messageContentOf(message, { uploadPolicy: { maxBytes: 100 } })).toEqual([
+      { text: "files", type: "text" },
+      expect.objectContaining({ filename: "small.txt", type: "file" }),
+      {
+        text: "Attachment large.txt was not retrieved: it is over the upload limit.",
+        type: "text",
+      },
+    ]);
+  });
 });

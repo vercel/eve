@@ -83,6 +83,8 @@ export async function shapeAttemptRequest(
   let providerOptions = prepared.providerOptions;
   let reasoning = override.reasoning;
   let maxOutputTokens = override.maxOutputTokens;
+  let toolChoice = override.toolChoice;
+  let timeout = override.timeout;
   let pendingRequest: RequestMessages | undefined;
   let requestShaped = false;
   let shapedRequest: HarnessRequest | undefined;
@@ -107,6 +109,8 @@ export async function shapeAttemptRequest(
       promptCache: override.promptCache,
       providerOptions,
       reasoning: override.reasoning,
+      timeout: override.timeout,
+      toolChoice: override.toolChoice,
       tools: bottomTools,
     });
     const [shaped, renderer] = await runShapedRequest(
@@ -143,6 +147,8 @@ export async function shapeAttemptRequest(
       reasoning = shaped.reasoning;
       maxOutputTokens = shaped.maxOutputTokens;
       requestHeaders = shaped.headers;
+      toolChoice = shaped.toolChoice;
+      timeout = shaped.timeout;
     }
   }
   messages ??= await materializeAttempt(
@@ -291,5 +297,7 @@ export async function shapeAttemptRequest(
     disablePromptCaching,
     requestHeaders,
     toolMessages,
+    toolChoice,
+    timeout,
   ] as const;
 }
