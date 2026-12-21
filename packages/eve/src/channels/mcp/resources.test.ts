@@ -1,3 +1,10 @@
+import {
+  createMCPClient,
+  mcpAppClientCapabilities,
+  readMCPAppResource,
+  splitMCPAppTools,
+  type MCPTransport,
+} from "@ai-sdk/mcp";
 import { describe, expect, it, vi } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
@@ -529,5 +536,111 @@ describe("mcpChannel tool metadata and resources", () => {
         auth: none(),
       }),
     ).toThrow('Unknown tool "unknown_tool" in mcpChannel agent.meta');
+  });
+
+  it("interoperates with @ai-sdk/mcp MCP Apps helpers", async () => {
+    const handler = postHandler({
+      agent: false,
+      auth: () => principal,
+      resources: [
+        {
+          meta: {
+            ui: {
+              csp: { resourceDomains: ["https://cdn.example.com"] },
+              prefersBorder: true,
+            },
+          },
+          name: "Status Card",
+          read: () => "<!doctype html><html><body>Card</body></html>",
+          uri: "ui://app/status-card",
+        },
+      ],
+      tools: {
+        meta: {
+          confirm_status: {
+            ui: { resourceUri: "ui://app/status-card", visibility: ["app"] },
+          },
+          lookup_status: {
+            ui: { resourceUri: "ui://app/status-card" },
+          },
+        },
+      },
+    });
+    const args = routeArgs({
+      describe: async () => ({
+        name: "compiled-agent",
+        skills: [],
+        tools: [
+          {
+            approval: false,
+            description: "Confirm status from view.",
+            inputSchema: { type: "object" },
+            name: "confirm_status",
+          },
+          {
+            approval: false,
+            description: "Lookup status.",
+            inputSchema: { type: "object" },
+            name: "lookup_status",
+          },
+        ],
+      }),
+    });
+
+    const transport: MCPTransport = {
+      async close() {},
+      async send(message) {
+        const response = await handler(
+          new Request("https://agent.example/eve/v1/mcp", {
+            body: JSON.stringify(message),
+            headers: {
+              accept: "application/json, text/event-stream",
+              "content-type": "application/json",
+              host: "agent.example",
+            },
+            method: "POST",
+          }),
+          args,
+        );
+        if (response.status === 202) return;
+        const parsed = await jsonRpcResponse(response);
+        transport.onmessage?.(parsed as never);
+      },
+      async start() {},
+    };
+
+    const client = await createMCPClient({
+      capabilities: mcpAppClientCapabilities,
+      transport,
+    });
+    try {
+      expect(client.initializeResult.capabilities).toMatchObject({
+        extensions: {
+          [MCP_UI_EXTENSION]: { mimeTypes: [MCP_APP_MIME_TYPE] },
+        },
+        resources: { listChanged: false },
+      });
+
+      const definitions = await client.listTools();
+      const { appVisible, modelVisible } = splitMCPAppTools(definitions);
+      expect(modelVisible.tools.map((tool) => tool.name)).toEqual(["lookup_status"]);
+      expect(appVisible.tools.map((tool) => tool.name)).toEqual(["confirm_status"]);
+
+      const resource = await readMCPAppResource({
+        client,
+        uri: "ui://app/status-card",
+      });
+      expect(resource).toEqual({
+        html: "<!doctype html><html><body>Card</body></html>",
+        meta: {
+          csp: { resourceDomains: ["https://cdn.example.com"] },
+          prefersBorder: true,
+        },
+        mimeType: MCP_APP_MIME_TYPE,
+        uri: "ui://app/status-card",
+      });
+    } finally {
+      await client.close();
+    }
   });
 });
