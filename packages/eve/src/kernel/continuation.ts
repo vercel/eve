@@ -80,12 +80,15 @@ export function nextContinuationForStep(
   },
 ): ContinuationStepDecision | undefined {
   if (options.steered) {
+    let hasForeground = false;
     for (const continuation of continuations) {
       if (continuation.detached === true) continue;
+      hasForeground = true;
       const policy = options.steerActions?.[continuation.callId] ?? continuation.onSteer;
       if (policy === "cancel") return { action: "cancel", continuation };
       if (policy === "background") return { action: "detach", continuation };
     }
+    if (!hasForeground) return undefined;
   }
   const runnable =
     continuations.find((c) => c.detached === true && isRunnableContinuation(c)) ??

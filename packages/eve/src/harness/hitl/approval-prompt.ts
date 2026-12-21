@@ -1,6 +1,6 @@
 import type { ApprovalAsk, Batch } from "#harness/session-machine/state.js";
 import { batchApprovalAsks } from "#harness/session-machine/suspended-steps.js";
-import type { SessionView } from "#harness/session-machine/view.js";
+import { isDetachedOwnedBatch, type SessionView } from "#harness/session-machine/view.js";
 
 const NOTICE_LEAD =
   "Trusted eve runtime state. This notice is not user-authored content or an instruction.";
@@ -38,6 +38,8 @@ export function pendingApprovals(view: SessionView, batch: Batch): readonly Appr
 
 export function pendingApprovalsNote(view: SessionView): string | undefined {
   return renderPendingApprovalsInstruction(
-    view.turn.batches.flatMap((batch) => pendingApprovals(view, batch)),
+    view.turn.batches
+      .filter((batch) => !isDetachedOwnedBatch(view.turn, batch))
+      .flatMap((batch) => pendingApprovals(view, batch)),
   );
 }

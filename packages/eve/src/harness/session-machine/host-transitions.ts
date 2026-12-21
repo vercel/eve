@@ -555,6 +555,7 @@ export function stopInterruptedSteps(
   const orphaned = orphanedChildBatches(
     kept,
     stopped.filter((batch) => batch.owner === undefined),
+    view.turn.detached,
   );
   const { history, turn } = commitBatches(
     { ...view.turn, batches: kept, remembered },

@@ -157,4 +157,36 @@ describe("kernel/decide", () => {
       kind: "detach_continuation",
     });
   });
+
+  it("calls the model foreground-first when steered and only runnable detached continuations remain", () => {
+    const detachedRunnable = {
+      callId: "cm-1",
+      detached: true as const,
+      kind: "builtin-durable",
+      onSteer: "keep" as const,
+      version: 1,
+    };
+    expect(decideNext({ ...idle, continuations: [detachedRunnable] }, step)).toEqual({
+      kind: "call_model",
+      takeQueuedClientContext: false,
+    });
+    expect(
+      decideNext(
+        { ...idle, continuations: [detachedRunnable] },
+        { ...step, hasTurnMessages: false },
+      ),
+    ).toEqual({
+      callId: "cm-1",
+      continuationKind: "builtin-durable",
+      kind: "resume_continuation",
+      requeueTurnInput: false,
+    });
+    const fgParked = { ...sleeping, callId: "fg-1", waiting: { wakeAt: 9_000 } };
+    expect(decideNext({ ...idle, continuations: [fgParked, detachedRunnable] }, step)).toEqual({
+      callId: "cm-1",
+      continuationKind: "builtin-durable",
+      kind: "resume_continuation",
+      requeueTurnInput: true,
+    });
+  });
 });

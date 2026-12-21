@@ -316,9 +316,28 @@ async function driveKernel(
   if (intake.kind === "stop") return intake.result;
   let received = intake.input;
   let message = intake.message;
+  const earlySteerActions =
+    intake.steer && store.view().turn.batches.some((b) => b.owner !== undefined)
+      ? await resolveSteerActions(true, received)
+      : undefined;
+  const preserveBatchOwners =
+    earlySteerActions === undefined
+      ? undefined
+      : new Set(
+          Object.entries(earlySteerActions)
+            .filter(([, policy]) => policy === "background" || policy === "keep")
+            .map(([id]) => id),
+        );
   const decided: HumanDecisions =
     hitl !== undefined
-      ? await hitl.settleHumanInput(runtime, store, intake)
+      ? await hitl.settleHumanInput(
+          runtime,
+          store,
+          intake,
+          preserveBatchOwners !== undefined && preserveBatchOwners.size > 0
+            ? { preserveBatchOwners }
+            : undefined,
+        )
       : { approved: [], settledApprovals: false };
   const settled = snapshot();
   if (

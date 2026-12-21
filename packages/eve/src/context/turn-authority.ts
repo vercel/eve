@@ -1,7 +1,19 @@
 import type { SessionAuthContext } from "#shared/session-types.js";
-import type { ContextContainer } from "#context/container.js";
-import type { ContextReader } from "#context/key.js";
-import { AuthKey, InitiatorAuthKey, SteeredByKey, TurnDeliveryIdsKey } from "#context/keys.js";
+import {
+  attachParentContext,
+  contextStorage,
+  type AlsContext,
+  type ContextContainer,
+} from "#context/container.js";
+import type { ContextKey, ContextReader } from "#context/key.js";
+import {
+  AuthKey,
+  InitiatorAuthKey,
+  SessionKey,
+  SteeredByKey,
+  TurnDeliveryIdsKey,
+} from "#context/keys.js";
+import type { DetachedTaskAuthSnapshot } from "#kernel/continuation.js";
 
 export interface TurnAuthority {
   readonly current: SessionAuthContext | null;
@@ -47,4 +59,113 @@ export function sessionAuthSummary(
 
 export function clearTurnSteeredBy(ctx: Pick<ContextContainer, "delete">): void {
   ctx.delete(SteeredByKey);
+}
+
+const SCOPED_AUTH_KEYS = new Set<string>([
+  AuthKey.name,
+  InitiatorAuthKey.name,
+  SteeredByKey.name,
+  SessionKey.name,
+]);
+
+function createScopedAuthContext(
+  parent: AlsContext,
+  snapshot: DetachedTaskAuthSnapshot | undefined,
+): AlsContext {
+  const overrides = new Map<string, unknown>();
+  const deleted = new Set<string>();
+  const nextCurrent = (snapshot?.current ?? null) as SessionAuthContext | null;
+  const nextInitiator = (snapshot?.initiator ?? nextCurrent) as SessionAuthContext | null;
+  const nextSteeredBy = snapshot?.steeredBy as readonly SessionAuthContext[] | undefined;
+  overrides.set(AuthKey.name, nextCurrent);
+  overrides.set(InitiatorAuthKey.name, nextInitiator);
+  if (nextSteeredBy?.length) overrides.set(SteeredByKey.name, [...nextSteeredBy]);
+  else deleted.add(SteeredByKey.name);
+  const prevSession = parent.get(SessionKey);
+  if (prevSession !== undefined) {
+    overrides.set(SessionKey.name, {
+      ...prevSession,
+      auth: {
+        current: nextCurrent,
+        initiator: nextInitiator,
+        ...(nextSteeredBy?.length && { steeredBy: [...nextSteeredBy] }),
+      },
+    });
+  }
+  const scoped: AlsContext = {
+    get localDevRequest() {
+      return parent.localDevRequest;
+    },
+    get<T>(key: ContextKey<T>): T | undefined {
+      if (overrides.has(key.name)) return overrides.get(key.name) as T;
+      if (deleted.has(key.name)) return undefined;
+      return parent.get(key);
+    },
+    has<T>(key: ContextKey<T>): boolean {
+      if (overrides.has(key.name)) return true;
+      if (deleted.has(key.name)) return false;
+      return parent.has(key);
+    },
+    require<T>(key: ContextKey<T>): T {
+      if (!scoped.has(key)) throw new Error(`Context key "${key.name}" is not set.`);
+      return scoped.get(key) as T;
+    },
+    set<T>(key: ContextKey<T>, valueOrUpdater: T | ((current: T | undefined) => T)): T {
+      if (SCOPED_AUTH_KEYS.has(key.name)) {
+        const value =
+          typeof valueOrUpdater === "function"
+            ? (valueOrUpdater as (current: T | undefined) => T)(scoped.get(key))
+            : valueOrUpdater;
+        deleted.delete(key.name);
+        overrides.set(key.name, value);
+        return value;
+      }
+      return parent.set(key, valueOrUpdater);
+    },
+    ensure<T>(key: ContextKey<T>, create: () => T): T {
+      if (scoped.has(key)) return scoped.require(key);
+      return scoped.set(key, create());
+    },
+    delete<T>(key: ContextKey<T>): boolean {
+      if (SCOPED_AUTH_KEYS.has(key.name)) {
+        const existed = scoped.has(key);
+        overrides.delete(key.name);
+        deleted.add(key.name);
+        return existed;
+      }
+      return parent.delete(key);
+    },
+    setVirtualContext<T>(key: ContextKey<T>, value: T): void {
+      if (SCOPED_AUTH_KEYS.has(key.name)) {
+        deleted.delete(key.name);
+        overrides.set(key.name, value);
+        return;
+      }
+      parent.setVirtualContext(key, value);
+    },
+    *entries() {
+      const yielded = new Set<string>();
+      for (const [key, value] of parent.entries()) {
+        if (deleted.has(key.name)) continue;
+        yielded.add(key.name);
+        yield [key, overrides.has(key.name) ? overrides.get(key.name) : value] as const;
+      }
+      for (const key of [AuthKey, InitiatorAuthKey, SteeredByKey] as const) {
+        if (!yielded.has(key.name) && overrides.has(key.name)) {
+          yield [key as ContextKey<unknown>, overrides.get(key.name)] as const;
+        }
+      }
+    },
+  };
+  return attachParentContext(scoped, parent);
+}
+
+export async function runWithDetachedAuthSnapshot<T>(
+  als: AlsContext | undefined,
+  snapshot: DetachedTaskAuthSnapshot | undefined,
+  fn: (scopedCtx: AlsContext | undefined) => Promise<T>,
+): Promise<T> {
+  if (als === undefined) return await fn(undefined);
+  const scoped = createScopedAuthContext(als, snapshot);
+  return await contextStorage.run(scoped, () => fn(scoped));
 }

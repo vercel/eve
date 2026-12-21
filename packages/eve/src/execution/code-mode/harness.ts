@@ -6,10 +6,12 @@ import { programEntry, programInputIssue } from "#execution/catalog/catalog-tool
 import { connectionToolOutputSchema } from "#execution/catalog/connection-entry.js";
 import { searchDirectoryCatalog } from "#execution/catalog/search.js";
 import { defineBatchResumableTool } from "#hosts/fenced/durable-tools.js";
+import { renderTaskReceipt } from "#execution/tasks/render.js";
 import type {
   DurableToolOutcome,
   ResumableToolContext,
   ResumableToolSpec,
+  ToolDetach,
   ToolTransition,
 } from "#hosts/fenced/durable-tools.js";
 import {
@@ -213,6 +215,17 @@ function codeModeOnCancel(
   };
 }
 
+function codeModeOnDetach(
+  state: CodeModeState | null,
+  ctx: ResumableToolContext,
+): ToolDetach<CodeModeState> {
+  return {
+    holdsTurn: true,
+    receipt: renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "workflow" }),
+    state: state as CodeModeState,
+  };
+}
+
 async function runCodeModeRound(input: {
   readonly code: string;
   readonly continuation?: string;
@@ -236,7 +249,7 @@ async function runCodeModeRound(input: {
     isError: true,
   });
 
-  const isSteered = () => ctx.steeringSignal?.aborted === true;
+  const isSteered = () => ctx.yieldSignal === undefined && ctx.steeringSignal?.aborted === true;
   if (isSteered()) return failProgram(PROGRAM_STEERED_MESSAGE);
   if (input.remainingTimeoutMs <= 0) {
     return failProgram(`Program timed out after ${String(PROGRAM_TIMEOUT_MS)} ms.`);
@@ -253,7 +266,7 @@ async function runCodeModeRound(input: {
       if (settled.ok) return settled.value;
       throw new ProgramCallError(settled.message);
     }
-    if (ctx.steeringSignal?.aborted === true) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
+    if (isSteered()) throw new ProgramCallError(PROGRAM_STEERED_MESSAGE);
     if (request.index > PROGRAM_MAX_CALLS) {
       throw new ProgramCallError(
         `EXECUTE_CALL_LIMIT_REACHED: a program may make at most ${String(PROGRAM_MAX_CALLS)} calls; "${label}" was not called.`,
@@ -395,7 +408,9 @@ function codeModeSpec(
   const existing = codeModeSpecs.get(maxSubagents);
   if (existing !== undefined) return existing;
   const spec: ResumableToolSpec<CodeModeToolInput, CodeModeState, JsonValue> = {
+    canBackground: true,
     onCancel: codeModeOnCancel,
+    onDetach: codeModeOnDetach,
     async resume(state, event, ctx) {
       const counts: Record<string, number> = { ...state.counts };
       const unfinished: ProgramUnfinishedCall[] = state.unfinished.map((item) => ({ ...item }));
@@ -489,9 +504,11 @@ export function codeModeTool(
   return Object.assign(
     defineBatchResumableTool<CodeModeToolInput, CodeModeState, JsonValue>({
       admission,
+      canBackground: true,
       description,
       inputSchema: codeModeInputSchema,
       onCancel: spec.onCancel,
+      onDetach: spec.onDetach,
       onSteer: "cancel",
       program: { ...(exclude !== undefined && { exclude }), maxSubagents, tools: true },
       resume: spec.resume,

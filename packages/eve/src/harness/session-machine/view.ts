@@ -112,6 +112,80 @@ export function detachedContinuations(
   return readTurnState(state).detached ?? [];
 }
 
+export function aliveDetachedIds(
+  detached: readonly ToolContinuation[] | undefined,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const entry of detached ?? []) {
+    if (entry.task?.status !== "idle" && entry.task?.status !== "cancelled") {
+      ids.add(entry.callId);
+    }
+  }
+  return ids;
+}
+
+export function detachedOwnerOfCall(
+  turn: Pick<TurnState, "batches" | "detached">,
+): ReadonlyMap<string, ToolContinuation> {
+  const rootByOwner = new Map<string, ToolContinuation>();
+  for (const entry of turn.detached ?? []) {
+    if (entry.task?.status !== "idle" && entry.task?.status !== "cancelled") {
+      rootByOwner.set(entry.callId, entry);
+    }
+  }
+  const owned = new Map<string, ToolContinuation>();
+  let grew = rootByOwner.size > 0;
+  while (grew) {
+    grew = false;
+    for (const batch of turn.batches) {
+      if (batch.owner === undefined) continue;
+      const root = rootByOwner.get(batch.owner);
+      if (root === undefined) continue;
+      for (const callId of Object.keys(batch.work)) {
+        if (!owned.has(callId)) {
+          owned.set(callId, root);
+          rootByOwner.set(callId, root);
+          grew = true;
+        }
+      }
+    }
+  }
+  return owned;
+}
+
+export function detachedOwnerOfBatch(
+  turn: Pick<TurnState, "batches" | "detached">,
+  batch: Pick<Batch, "owner">,
+): ToolContinuation | undefined {
+  if (batch.owner === undefined) return undefined;
+  const direct = (turn.detached ?? []).find(
+    (entry) =>
+      entry.callId === batch.owner &&
+      entry.task?.status !== "idle" &&
+      entry.task?.status !== "cancelled",
+  );
+  if (direct !== undefined) return direct;
+  return detachedOwnerOfCall(turn).get(batch.owner);
+}
+
+export function isDetachedOwnedBatch(
+  turn: Pick<TurnState, "batches" | "detached">,
+  batch: Pick<Batch, "owner">,
+): boolean {
+  return detachedOwnerOfBatch(turn, batch) !== undefined;
+}
+
+export function hasForegroundBatches(turn: Pick<TurnState, "batches" | "detached">): boolean {
+  return turn.batches.some((batch) => !isDetachedOwnedBatch(turn, batch));
+}
+
+export function detachedTreeContinuations(
+  turn: Pick<TurnState, "batches" | "detached">,
+): readonly ToolContinuation[] {
+  const ownedBatches = turn.batches.filter((batch) => isDetachedOwnedBatch(turn, batch));
+  return [...(turn.detached ?? []), ...batchContinuations(ownedBatches)];
+}
+
 export function foregroundContinuations(
   state: SessionStateMap | undefined,
 ): readonly ToolContinuation[] {

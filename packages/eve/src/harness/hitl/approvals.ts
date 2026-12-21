@@ -50,7 +50,7 @@ import {
   setWorkPhase,
   settledPhase,
 } from "#harness/session-machine/suspended-steps.js";
-import { type SessionView } from "#harness/session-machine/view.js";
+import { isDetachedOwnedBatch, type SessionView } from "#harness/session-machine/view.js";
 
 export function askApprovals(
   view: SessionView,
@@ -218,6 +218,7 @@ export function admitAnswers(
 export function settleApprovals(
   view: SessionView,
   input: {
+    readonly preserveBatchOwners?: ReadonlySet<string>;
     readonly steer: boolean;
   },
 ): Transition & { readonly answered: boolean } {
@@ -247,7 +248,10 @@ export function settleApprovals(
     );
     if (pending.length === 0) return batch;
     const complete = pending.every((request) => answerOf(request) !== undefined);
-    if (!input.steer && !complete) return batch;
+    const preserved =
+      isDetachedOwnedBatch(view.turn, batch) ||
+      (batch.owner !== undefined && input.preserveBatchOwners?.has(batch.owner) === true);
+    if ((!input.steer || preserved) && !complete) return batch;
     answered ||= complete;
     let next = batch;
     for (const request of pending) {

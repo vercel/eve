@@ -102,6 +102,7 @@ export interface HitlExecutionHandlers {
     runtime: StepRuntime,
     store: SessionStore,
     intake: Extract<HumanInputIntake, { readonly kind: "run" }>,
+    options?: { readonly preserveBatchOwners?: ReadonlySet<string> },
   ) => Promise<HumanDecisions>;
   readonly stopForSignIn: (
     runtime: StepRuntime,

@@ -1,4 +1,9 @@
-import { ContextContainer, contextStorage, type AlsContext } from "#context/container.js";
+import {
+  ContextContainer,
+  contextStorage,
+  rootContextOf,
+  type AlsContext,
+} from "#context/container.js";
 import type { SessionAuth, SessionParent, SessionTurn } from "#context/keys.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -58,7 +63,7 @@ export function createSandboxEnvironment<
     async open(...args: SandboxOpenArguments<Options>) {
       const options = args[0] as object | undefined;
       const context = contextStorage.getStore();
-      const opener = context === undefined ? undefined : runtimes.get(context);
+      const opener = context === undefined ? undefined : runtimes.get(rootContextOf(context));
       if (opener === undefined) {
         throw new Error(
           "Sandbox environments can only open sandboxes inside defineSandbox(). " +

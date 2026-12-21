@@ -16,6 +16,7 @@ import {
   frameworkMessageKindForStepInput,
   markFrameworkStepInput,
 } from "#harness/messages.js";
+import { interruptCalls } from "#harness/session-machine/calls.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   endContinuation,
@@ -24,6 +25,7 @@ import {
   withdrawInteractions,
   type ContinuationTransitionHooks,
 } from "#harness/session-machine/transitions.js";
+import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import { isObject } from "#shared/guards.js";
 import type { StepCoordinates, StepResult } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
@@ -119,6 +121,7 @@ export function inspectContinuations(
   const drivers = runtime.config.continuations ?? [];
   const ownedKinds = new Set(drivers.map((driver) => driver.kind));
   const seenCallIds = new Set<string>();
+  const detachedOwned = detachedOwnerOfCall(store.view().turn);
   return [
     ...drivers.flatMap((driver) => driver.inspect(runtime, store, activeTurnId)),
     ...(store.view().turn.continuations ?? [])
@@ -133,11 +136,17 @@ export function inspectContinuations(
         version,
         ...(waiting !== undefined && { waiting }),
       })),
-  ].filter((entry) => {
-    if (seenCallIds.has(entry.callId)) return false;
-    seenCallIds.add(entry.callId);
-    return true;
-  });
+  ]
+    .filter((entry) => {
+      if (seenCallIds.has(entry.callId)) return false;
+      seenCallIds.add(entry.callId);
+      return true;
+    })
+    .map((entry) =>
+      entry.detached !== true && detachedOwned.has(entry.callId)
+        ? { ...entry, detached: true as const }
+        : entry,
+    );
 }
 
 export function findContinuation(
@@ -192,7 +201,13 @@ export async function cancelOwnedBatchDescendants(
               row.status === "open" && "callId" in row.subject && row.subject.callId === childId,
           )
           .map((row) => row.interactionId);
-        await store.apply(withdrawInteractions(store.view(), ids, reason));
+        if (ids.length > 0) {
+          await store.apply(withdrawInteractions(store.view(), ids, reason));
+        }
+        const recorded = store.view().projection.view.calls[childId];
+        if (recorded !== undefined && recorded.status !== "settled") {
+          await store.publish(interruptCalls([childId], reason));
+        }
       }
     }
   }
@@ -359,7 +374,6 @@ export async function completeDetachedContinuation(
   const existingTaskId =
     store.view().turn.detached?.find((e) => e.callId === callId)?.task?.taskId ?? callId;
   const status = isErr ? ("failed" as const) : ("completed" as const);
-  await store.apply(endContinuation(store.view(), callId, status));
   const projected = await projectContinuationOutput(
     runtime,
     store,
@@ -369,9 +383,13 @@ export async function completeDetachedContinuation(
     val,
     isErr,
   );
+  const rendered = renderModelOutputText(projected);
+  await store.apply(
+    endContinuation(store.view(), callId, status, isErr ? { error: rendered } : { output: val }),
+  );
   const block = renderTaskResults([
     {
-      body: renderModelOutputText(projected),
+      body: rendered,
       status,
       taskId: existingTaskId,
       tool: toolName,

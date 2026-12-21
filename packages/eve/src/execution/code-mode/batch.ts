@@ -164,13 +164,24 @@ export function resumeDurableBatch(
   });
   const { pendingBatch: _p, recovered: _r, ...rest } = state;
   const { waiting: _w, ...unparked } = continuation;
+  const nextTask =
+    unparked.task !== undefined && unparked.task.waitingOn !== undefined
+      ? (() => {
+          const { waitingOn: _prev, ...restTask } = unparked.task;
+          return restTask;
+        })()
+      : unparked.task;
   const pendingBatchOutcomes: BatchOutcomes = {
     batchId: pending.batchId,
     calls: pending.calls,
     outcomes,
     ...(unvalidated.length > 0 && { unvalidatedIndices: unvalidated }),
   };
-  return { ...unparked, state: { ...rest, pendingBatchOutcomes } satisfies BatchState };
+  return {
+    ...unparked,
+    ...(nextTask !== undefined && { task: nextTask }),
+    state: { ...rest, pendingBatchOutcomes } satisfies BatchState,
+  };
 }
 
 export function recoverDurableInterrupted(
@@ -314,7 +325,12 @@ async function runCallToolsBatch(
   const reg = definition && TR.registrationOf(definition);
   const admission = reg?.kind === "durable" ? reg.admission : undefined;
   const { abortSignal: signal, steeringSignal } = runtime.config;
-  const steered = () => env.onSteer === "cancel" && steeringSignal?.aborted === true;
+  const yielded = () => env.yieldSignal?.aborted === true;
+  const steered = () =>
+    env.detached !== true &&
+    env.yieldSignal === undefined &&
+    env.onSteer === "cancel" &&
+    steeringSignal?.aborted === true;
   const excluded = new Set(state.excludedTools ?? []);
 
   const validateOut = async (
@@ -337,6 +353,14 @@ async function runCallToolsBatch(
           `InvalidToolOutput: "${req.name}" returned a value that doesn't match its output schema: ${toErrorMessage(checked.error)}`,
         );
   };
+
+  if (yielded()) {
+    if (!state.pendingBatchOutcomes) await env.persist(undefined);
+    return {
+      kind: "parked",
+      stepResult: { outcome: { kind: "continue", checkpoint: true }, session: store.session() },
+    };
+  }
 
   if (state.pendingBatchOutcomes) {
     let { outcomes } = state.pendingBatchOutcomes;
@@ -560,12 +584,17 @@ async function runCallToolsBatch(
         programCall: true,
         publish: store.publish,
         ...(batchSchedule && { schedule: batchSchedule }),
-        ...(env.onSteer === "cancel" && steeringSignal && { shouldStop: steered }),
+        ...(env.detached !== true &&
+          env.yieldSignal === undefined &&
+          env.onSteer === "cancel" &&
+          steeringSignal && { shouldStop: steered }),
         telemetry: hitl.attemptTelemetryOf(runtime, store, callId),
         tools: hitl.withOwnOutputs({
           directory: catalog.directory,
           get: (n) => entryByName.get(n) ?? catalog.get(n),
         }),
+        ...(env.detached !== true &&
+          env.yieldSignal !== undefined && { yieldSignal: env.yieldSignal }),
       });
     }
   } catch (error) {
@@ -617,9 +646,25 @@ async function runCallToolsBatch(
   if (interruptIds.length) await store.publish(interruptCalls(interruptIds, SUPERSEDED_BY_MESSAGE));
 
   if (!parked.size || !executed) {
+    const outcomes = requests.map((_, i) => results.get(i) ?? NOT_RUN);
+    if (yielded()) {
+      await env.persist(undefined, {
+        pendingBatch: undefined,
+        pendingBatchOutcomes: {
+          batchId,
+          calls: batchCalls,
+          outcomes,
+        },
+        recovered: undefined,
+      });
+      return {
+        kind: "parked",
+        stepResult: { outcome: { kind: "continue", checkpoint: true }, session: store.session() },
+      };
+    }
     await env.persist(undefined, { pendingBatch: undefined, recovered: undefined });
     return {
-      event: { kind: "tools", outcomes: requests.map((_, i) => results.get(i) ?? NOT_RUN) },
+      event: { kind: "tools", outcomes },
       kind: "event",
     };
   }
@@ -653,12 +698,16 @@ async function runCallToolsBatch(
       signIns: executed.signIns,
     },
   );
+  const parkedResult =
+    env.detached === true && res.outcome.kind === "waiting"
+      ? DT.parkDetachedStep(runtime, store, res.outcome.wakeAt)
+      : res;
   return {
     kind: "parked",
     stepResult:
-      res.outcome.kind === "continue"
-        ? { ...res, outcome: { kind: "continue", checkpoint: true } }
-        : res,
+      parkedResult.outcome.kind === "continue"
+        ? { ...parkedResult, outcome: { kind: "continue", checkpoint: true } }
+        : parkedResult,
   };
 }
 

@@ -1,5 +1,8 @@
 import { openRequests, promptQueueHead } from "#protocol/session-projection/reader.js";
-import { answeredInteractionIds } from "#protocol/session-projection/selectors.js";
+import {
+  answeredInteractionIds,
+  interactionOwner,
+} from "#protocol/session-projection/selectors.js";
 
 import { answerFromText } from "#shared/resolve-text.js";
 import type { HarnessStepInput, SubmittedAnswer } from "#harness/types.js";
@@ -30,7 +33,10 @@ export function awaitedRequestIds(view: SessionView): ReadonlySet<string> {
     ),
     ...view.turn.batches.flatMap((batch) =>
       batchApprovalAsks(batch)
-        .filter((ask) => tables.interactions[ask.interactionId] === undefined)
+        .filter((ask) => {
+          const row = tables.interactions[ask.interactionId];
+          return row === undefined || row.status === "open";
+        })
         .map((ask) => ask.interactionId),
     ),
   ]);
@@ -61,15 +67,16 @@ export function resolveTypedApproval(
   if (stepInput === undefined || text === undefined) return stepInput;
   const answered = new Set((stepInput.answers ?? []).map(({ interactionId }) => interactionId));
   const isOwnAwaited = (row: NonNullable<ReturnType<typeof promptQueueHead>>): boolean =>
-    (row.request.kind === "approval" &&
+    interactionOwner(view.projection.view, row).taskId === undefined &&
+    ((row.request.kind === "approval" &&
       view.turn.batches.some((batch) =>
         batchApprovalAsks(batch).some((ask) => ask.interactionId === row.interactionId),
       )) ||
-    (view.turn.continuations ?? []).some(
-      (entry) =>
-        entry.waiting?.askIds?.includes(row.interactionId) === true ||
-        entry.waiting?.hookTokens?.includes(row.interactionId) === true,
-    );
+      (view.turn.continuations ?? []).some(
+        (entry) =>
+          entry.waiting?.askIds?.includes(row.interactionId) === true ||
+          entry.waiting?.hookTokens?.includes(row.interactionId) === true,
+      ));
   const first = promptQueueHead(view.projection.view, (interactionId) =>
     answered.has(interactionId),
   );
