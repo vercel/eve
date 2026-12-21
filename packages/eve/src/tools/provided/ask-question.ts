@@ -16,7 +16,7 @@ export { ASK_QUESTION_TOOL_DESCRIPTION };
  * Input to the `ask_question` tool: the question and, for a decision, the options to choose from.
  */
 export interface AskQuestionInput {
-  options?: { description: string; label: string }[];
+  options?: { description: string; id?: string; label: string }[];
   question: string;
 }
 
@@ -31,11 +31,19 @@ export type AskQuestionOutput =
 
 export const ASK_QUESTION_INPUT_SCHEMA = defineJsonSchema<AskQuestionInput>(
   ASK_QUESTION_SCHEMA,
-  (input) =>
-    input.options !== undefined &&
-    new Set(input.options.map((option) => option.label)).size !== input.options.length
-      ? "Option labels must be unique."
-      : undefined,
+  (input) => {
+    if (input.options === undefined) return undefined;
+    if (new Set(input.options.map((option) => option.label)).size !== input.options.length) {
+      return "Option labels must be unique.";
+    }
+    if (
+      new Set(input.options.map((option) => option.id ?? option.label)).size !==
+      input.options.length
+    ) {
+      return "Option ids must be unique.";
+    }
+    return undefined;
+  },
 );
 
 const ASK_QUESTION_OUTPUT_SCHEMA = defineJsonSchema<AskQuestionOutput>(

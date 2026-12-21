@@ -1,5 +1,5 @@
 import type { Interaction, RequestSettlement } from "#channel/interaction-prompts.js";
-import { postedIn, signInEndedText, type SignIn, type SignInSurface } from "#channel/sign-in.js";
+import { postedIn, type SignIn, type SignInSurface } from "#channel/sign-in.js";
 import { surfaceEvents } from "#channel/surface.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
@@ -15,7 +15,6 @@ import type {
   TeamsContext,
   TeamsInboundResult,
 } from "#channels/teams/teamsChannel.js";
-import { displayProperName } from "#protocol/session-projection/display-name.js";
 import {
   renderTeamsAuthorizationPrompt,
   renderTeamsAuthorizationStatus,
@@ -158,12 +157,6 @@ export const defaultEvents: TeamsChannelEvents = surfaceEvents<TeamsHandlerChann
   requests: { show: showTeamsRequest, settle: settleTeamsRequest },
   signIns: teamsSignIns,
 });
-
-export function formatConnectionDisplayName(connectionName: string): string {
-  return displayProperName(connectionName);
-}
-
-export const buildAuthCompletedText = signInEndedText;
 
 export function teamsMentionUser(user: {
   readonly id: string;

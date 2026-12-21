@@ -56,6 +56,18 @@ export class StrandedSessionOwnerError extends Error {
   }
 }
 
+async function currentDeploymentIdOf(
+  world: Awaited<ReturnType<typeof getWorld>>,
+): Promise<string | undefined> {
+  const hosted = process.env.VERCEL_DEPLOYMENT_ID?.trim();
+  if (hosted !== undefined && hosted.length > 0 && hosted !== "latest") return hosted;
+  try {
+    const id = (await world.getDeploymentId?.())?.trim();
+    if (id !== undefined && id.length > 0 && id !== "latest") return id;
+  } catch {}
+  return undefined;
+}
+
 export async function resumeRunnableHook(
   token: string,
   payload: unknown,
@@ -73,8 +85,21 @@ export async function resumeRunnableHook(
   ) {
     const parsed =
       inbox !== undefined && inbox.length <= 8_192 ? readInboxHandle(inbox) : undefined;
-    const cached =
-      parsed?.token === token ? parsed : remembered?.token === token ? remembered : undefined;
+    const currentDeploymentId =
+      parsed !== undefined || remembered !== undefined
+        ? await currentDeploymentIdOf(world)
+        : undefined;
+    const isFreshForDeployment = (candidate: InboxHook | undefined): candidate is InboxHook =>
+      candidate !== undefined &&
+      candidate.token === token &&
+      (currentDeploymentId === undefined ||
+        candidate.resumeContext?.deploymentId === undefined ||
+        candidate.resumeContext.deploymentId === currentDeploymentId);
+    const cached = isFreshForDeployment(parsed)
+      ? parsed
+      : isFreshForDeployment(remembered)
+        ? remembered
+        : undefined;
     if (cached !== undefined) {
       let supported = !directReply;
       if (directReply) {

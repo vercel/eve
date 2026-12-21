@@ -6,6 +6,7 @@ export interface PrincipalAuth {
   readonly issuer?: string;
   readonly principalId: string;
   readonly principalType: string;
+  readonly subject?: string;
 }
 
 export type TurnPrincipalPolicy = "match" | "retain";
@@ -20,6 +21,41 @@ export function principalOf(auth: PrincipalAuth | null | undefined): string {
     auth.principalType,
     auth.principalId,
   ]);
+}
+
+function attributeValueEquals(
+  a: string | readonly string[] | undefined,
+  b: string | readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((item, index) => item === b[index]);
+}
+
+function authAttributesEqual(
+  a: PrincipalAuth["attributes"],
+  b: PrincipalAuth["attributes"],
+): boolean {
+  const keysA = a ? Object.keys(a).filter((key) => a[key] !== undefined) : [];
+  const keysB = b ? Object.keys(b).filter((key) => b[key] !== undefined) : [];
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => Object.hasOwn(b!, key) && attributeValueEquals(a![key], b![key]));
+}
+
+export function sameAuthContext(
+  a: PrincipalAuth | null | undefined,
+  b: PrincipalAuth | null | undefined,
+  preserveAttributes?: readonly string[],
+): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  if (principalOf(a) !== principalOf(b)) return false;
+  if ((a.subject ?? undefined) !== (b.subject ?? undefined)) return false;
+  const effectiveB =
+    preserveAttributes?.length && principalOf(a) !== ANONYMOUS_PRINCIPAL
+      ? continueTurnAuth(a, b, undefined, preserveAttributes)
+      : b;
+  return authAttributesEqual(a.attributes, effectiveB?.attributes);
 }
 
 export function continueTurnAuth<

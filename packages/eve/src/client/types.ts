@@ -2,8 +2,6 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { StandardJSONSchemaV1 } from "#shared/standard-schema.js";
 
-import type { CancelTurnResult } from "#protocol/cancel-turn.js";
-import type { ClearStatus, CompactStatus } from "#protocol/session-control.js";
 import type { TurnMode } from "#protocol/turn-mode.js";
 export type { TurnMode };
 import type { Answer } from "#shared/input.js";
@@ -202,26 +200,6 @@ export type SendTurnPayload<TOutput = unknown> =
 
 import type { ReconnectOptions } from "#shared/session.js";
 export type { ReconnectOptions, SessionStreamOptions } from "#shared/session.js";
-
-export type CancelSessionResult = CancelTurnResult;
-
-export type ClearResult =
-  | {
-      readonly sessionId: string;
-      readonly status: Extract<ClearStatus, "accepted">;
-    }
-  | {
-      readonly status: Extract<ClearStatus, "no_active_session">;
-    };
-
-export type CompactResult =
-  | {
-      readonly sessionId: string;
-      readonly status: Extract<CompactStatus, "accepted">;
-    }
-  | {
-      readonly status: Extract<CompactStatus, "no_active_session">;
-    };
 
 export type { Delivery, DeliveryResult } from "#shared/delivery.js";
 

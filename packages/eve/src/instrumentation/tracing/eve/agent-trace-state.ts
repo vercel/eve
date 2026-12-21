@@ -35,7 +35,9 @@ export interface AgentTurnTraceState {
   readonly rootSessionId: string;
   readonly sequence: number;
   readonly startTimeMs: number;
+  readonly steps?: number;
   readonly subagentName?: string;
+  readonly toolCalls?: number;
 }
 
 export interface AgentTurnChannelDeliveryTraceState {

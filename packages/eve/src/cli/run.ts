@@ -278,7 +278,11 @@ export function createCliProgram(
         );
       }
 
-      await waitForShutdownSignal({ close: () => server.close(), wait: () => server.wait() });
+      await waitForShutdownSignal({
+        close: () => server.close(),
+        onForceStop: () => server.forceClose?.(),
+        wait: () => server.wait(),
+      });
     });
 
   const remote = program.command("remote").description("Connect to an existing eve agent.");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { findRemoteAgentBinding } from "#eve-channel/support.js";
+import { findRemoteAgentBinding, resolveOnMessage } from "#eve-channel/support.js";
 
 const COORDINATES = {
   callId: "call_1",
@@ -62,5 +62,27 @@ describe("findRemoteAgentBinding", () => {
     await expect(
       findRemoteAgentBinding({ ...COORDINATES, callId: "call_2", parent: parentWith({}) }),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe("resolveOnMessage", () => {
+  it("propagates a replacement message returned by onMessage", async () => {
+    const result = await resolveOnMessage({
+      auth: null,
+      config: {
+        auth: () => null,
+        onMessage: (ctx, message) => ({
+          auth: ctx.eve.caller,
+          message:
+            typeof message === "string" ? message.replace(/ssn=\d+/gu, "ssn=[REDACTED]") : message,
+        }),
+      },
+      message: "Applicant ssn=123456789",
+      request: new Request("http://localhost/eve/v1/session", { method: "POST" }),
+    });
+    expect(result).toMatchObject({
+      auth: null,
+      message: "Applicant ssn=[REDACTED]",
+    });
   });
 });

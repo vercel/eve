@@ -99,7 +99,7 @@ function createSkillTool(resolveSkills: () => AuthoredSkillsSnapshot): DynamicTo
           }
           if (toolEntry?.visibility === "deferred" && !connections.includes(name)) {
             throw new Error(
-              `"${name}" is a tool, not a skill; call it with ${CALL_TOOL_NAME}({ name: "${name}" }).`,
+              `"${name}" is a tool, not a skill; call it with ${CALL_TOOL_NAME}({ name: "${name}", input: {} }).`,
             );
           }
           throw new Error(

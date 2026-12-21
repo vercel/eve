@@ -9,10 +9,6 @@ import { isInjectedMessage, type EveModelMessage } from "#shared/eve-message.js"
 import { defineHarness } from "#shared/harness-definition.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
-import {
-  decodeStoredMessage,
-  isLegacyAiSdkMessage,
-} from "#backcompat/legacy-message-codec/decode-stored-message.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   foldCompactionSummaryMessages,
@@ -455,9 +451,6 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
       ],
       role: "tool",
     };
-
-    expect(isLegacyAiSdkMessage(legacyToolMsg)).toBe(true);
-    expect(decodeStoredMessage(legacyToolMsg)).toBe(legacyToolMsg);
 
     const eve = fromAiSdkMessage(legacyToolMsg);
     expect(eve).toEqual({
@@ -964,7 +957,7 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
   it("classifies eve-blob:// image-url and file-url tool content as blob refs", () => {
     const blobUri =
       "eve-blob://attachment/session-1/eve-blob-01j00000000000000000000000?bytes=4&sha256=deadbeef";
-    const toolResult = decodeStoredMessage({
+    const toolResult: ModelMessage = {
       content: [
         {
           output: {
@@ -980,7 +973,7 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
         },
       ],
       role: "tool",
-    });
+    };
 
     expect(fromAiSdkMessage(toolResult)).toEqual({
       content: [

@@ -481,7 +481,10 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
                 initiatorAuth: forwarded.accepted ? forwarded.initiatorAuth : undefined,
                 input: attachClientContext(
                   {
-                    message: body.message,
+                    message:
+                      "message" in messageResult && messageResult.message !== undefined
+                        ? messageResult.message
+                        : body.message,
                     context: messageResult.context,
                     history: prepareSessionHistory(
                       "history" in messageResult ? messageResult.history : undefined,
@@ -577,6 +580,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
         let title: string | undefined;
         let hookTurnPolicy: EveChannelConfig["turnPolicy"];
         let dispatchAuth: SessionAuthContext | null = forwarded.auth;
+        let dispatchMessage = body.message;
         if (body.message !== undefined) {
           const messageResult = await resolveOnMessage({
             auth: forwarded.auth,
@@ -591,6 +595,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           clientContext = messageResult.clientContext;
           context = messageResult.context;
           history = messageResult.history;
+          if (messageResult.message !== undefined) dispatchMessage = messageResult.message;
           title = messageResult.title;
           hookTurnPolicy = messageResult.turnPolicy;
           dispatchAuth = messageResult.auth;
@@ -619,7 +624,7 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           );
           result =
             body.answers === undefined
-              ? await session.send(body.message!, options)
+              ? await session.send(dispatchMessage!, options)
               : await session.respond(body.answers, options);
         } catch (error) {
           const stranded = sessionCommandErrorResponse(error);
