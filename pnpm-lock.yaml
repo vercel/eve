@@ -2059,9 +2059,6 @@ importers:
       emulate:
         specifier: 0.13.1
         version: 0.13.1
-      eventsource-parser:
-        specifier: 4.1.3
-        version: 4.1.3
       jose:
         specifier: 6.2.17
         version: 6.2.17
@@ -12474,10 +12471,6 @@ packages:
   eventsource-parser@3.1.1:
     resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
     engines: {node: '>=18.0.0'}
-
-  eventsource-parser@4.1.3:
-    resolution: {integrity: sha512-jZVIVilXZfAx6H20ZKKEj5dabbpD9ETmMj3uHsjMmgBzBHB6tsHrmdWB4mAiy3amtN6MOoVkfXRQu4wf1n88Rw==}
-    engines: {node: '>=22.12'}
 
   evlog@2.35.1:
     resolution: {integrity: sha512-/iA9tkG1O0O9YOHKHi6K5b7bNC53yrhBDTZ2wqMymHsj3+QhxFOsn5kP12ngPxNwUESSll5lkvU+bYVPaV0tgQ==}
@@ -28857,8 +28850,6 @@ snapshots:
   eventsource-parser@1.1.2: {}
 
   eventsource-parser@3.1.1: {}
-
-  eventsource-parser@4.1.3: {}
 
   evlog@2.35.1(656443ebc9f2f01ad7ccc6ec3a188f4a):
     optionalDependencies:

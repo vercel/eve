@@ -21,7 +21,6 @@ export function callToolDescription(
   return connections ? `${base} ${CONNECTIONS_CLAUSE}` : base;
 }
 
-export const CALL_TOOL_DESCRIPTION = /*#__PURE__*/ callToolDescription(SEARCH_TOOL_NAME, false);
 export const CONNECTIONS_CLAUSE =
   "Prefer connected services over web search or general knowledge when a request relates to them.";
 export const LISTED_SKILL_DESCRIPTION =

@@ -17,14 +17,9 @@ import type {
 } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
-import { expectFunction } from "#internal/authored-module.js";
 import { createLogger, logError } from "#context/logging.js";
 import { PermanentScheduleMessageError } from "#schedules/internal/verify-delivery.js";
-import type {
-  ScheduleDefinition,
-  ScheduleHandlerArgs,
-  ScheduleRunHandler,
-} from "#definitions/authoring/schedule.js";
+import type { ScheduleHandlerArgs, ScheduleRunHandler } from "#definitions/authoring/schedule.js";
 import type {
   DynamicSchedulesDefinition,
   DynamicSchedulesRunArgs,
@@ -323,20 +318,4 @@ function resolveCreatorAuth(
   if (principal.issuer !== undefined) auth.issuer = principal.issuer;
   if (principal.subject !== undefined) auth.subject = principal.subject;
   return auth;
-}
-
-export function expectScheduleRun(
-  value: unknown,
-  logicalPath: string,
-  exportName: string | undefined,
-): ScheduleRunHandler {
-  const definition = value as ScheduleDefinition;
-  if (definition === null || typeof definition !== "object")
-    throw new Error(
-      `Schedule export "${exportName ?? "default"}" from "${logicalPath}" must be an object.`,
-    );
-  return expectFunction(
-    definition.run,
-    `Expected the schedule export "${exportName ?? "default"}" from "${logicalPath}" to export a \`run\` handler function.`,
-  ) as ScheduleRunHandler;
 }
