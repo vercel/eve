@@ -217,20 +217,24 @@ describe("Slack API timeout and 429 Retry-After handling", () => {
 
   it("never retries transient status writes on short 429s and suppresses follow-ups during cooldown", async () => {
     vi.useFakeTimers();
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response("", {
-        headers: { "retry-after": "2" },
-        status: 429,
-      }),
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response("", {
+          headers: { "retry-after": "2" },
+          status: 429,
+        }),
     );
     const api = { fetch: fetchMock as never };
 
-    for (const operation of ["assistant.threads.setStatus", "agents.sessions.setStatus"]) {
+    for (const [operation, firstStatus, secondStatus] of [
+      ["assistant.threads.setStatus", "Working...", ""],
+      ["agents.sessions.setStatus", "processing", "processing"],
+    ] as const) {
       fetchMock.mockClear();
       await expect(
         callSlackApi({
           api,
-          body: { channel_id: "C01", status: "Working...", thread_ts: "1700000000.000001" },
+          body: { channel_id: "C01", status: firstStatus, thread_ts: "1700000000.000001" },
           botToken: "xoxb-status",
           operation,
         }),
@@ -239,7 +243,7 @@ describe("Slack API timeout and 429 Retry-After handling", () => {
       await expect(
         callSlackApi({
           api,
-          body: { channel_id: "C01", status: "", thread_ts: "1700000000.000001" },
+          body: { channel_id: "C01", status: secondStatus, thread_ts: "1700000000.000001" },
           botToken: "xoxb-status",
           operation,
         }),
@@ -453,5 +457,195 @@ describe("Slack API timeout and 429 Retry-After handling", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     await expect(recovery).resolves.toEqual({ channel: { id: "C03" }, ok: true });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not clear a newer cooldown on stale in-flight successes or 5xx errors", async () => {
+    vi.useFakeTimers();
+    let resolveStaleOk!: (response: Response) => void;
+    let resolveStale500!: (response: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveStaleOk = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveStale500 = resolve;
+        }),
+      )
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "30" }, status: 429 }));
+    const api = { fetch: fetchMock as never };
+
+    const staleOk = callSlackApi({
+      api,
+      body: { channel: "C01" },
+      botToken: "xoxb-stale",
+      operation: "conversations.info",
+    });
+    const stale500 = callSlackApi({
+      api,
+      body: { channel: "C02" },
+      botToken: "xoxb-stale",
+      operation: "conversations.info",
+    });
+    const rateLimited = callSlackApi({
+      api,
+      body: { channel: "C03" },
+      botToken: "xoxb-stale",
+      operation: "conversations.info",
+    });
+
+    await expect(rateLimited).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    resolveStaleOk(Response.json({ channel: { id: "C01" }, ok: true }));
+    await expect(staleOk).resolves.toEqual({ channel: { id: "C01" }, ok: true });
+    resolveStale500(Response.json({ error: "internal_error", ok: false }, { status: 500 }));
+    await expect(stale500).rejects.toMatchObject({ name: "SlackApiError", status: 500 });
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel: "C04" },
+        botToken: "xoxb-stale",
+        operation: "conversations.info",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("preserves retry reservations and rechecks extended cooldowns before dispatching a sleeping retry", async () => {
+    vi.useFakeTimers();
+    let resolveExtended!: (response: Response) => void;
+    let resolveThird!: (response: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "1" }, status: 429 }))
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveExtended = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveThird = resolve;
+        }),
+      );
+    const api = { fetch: fetchMock as never };
+
+    const first = callSlackApi({
+      api,
+      body: { user: "U01" },
+      botToken: "xoxb-extend",
+      operation: "users.info",
+    });
+    const second = callSlackApi({
+      api,
+      body: { user: "U02" },
+      botToken: "xoxb-extend",
+      operation: "users.info",
+    });
+    const third = callSlackApi({
+      api,
+      body: { user: "U03" },
+      botToken: "xoxb-extend",
+      operation: "users.info",
+    });
+
+    await vi.advanceTimersByTimeAsync(100);
+    resolveExtended(new Response("", { headers: { "retry-after": "30" }, status: 429 }));
+    await expect(second).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    resolveThird(new Response("", { headers: { "retry-after": "2" }, status: 429 }));
+    await expect(third).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    const firstAssertion = expect(first).rejects.toMatchObject({
+      name: "SlackApiError",
+      status: 429,
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await firstAssertion;
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not suppress terminal agents.sessions.setStatus transitions during a processing cooldown", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "15" }, status: 429 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const api = { fetch: fetchMock as never };
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel_id: "C01", status: "processing", thread_ts: "1.0" },
+        botToken: "xoxb-session",
+        operation: "agents.sessions.setStatus",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel_id: "C02", status: "processing", thread_ts: "2.0" },
+        botToken: "xoxb-session",
+        operation: "agents.sessions.setStatus",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await expect(
+      callSlackApi({
+        api,
+        body: { channel_id: "C01", status: "active", thread_ts: "1.0" },
+        botToken: "xoxb-session",
+        operation: "agents.sessions.setStatus",
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("strips stale content headers when normalizing non-JSON 429 responses and keeps timeouts alive through bodies", async () => {
+    vi.useFakeTimers();
+    const plain429 = vi.fn().mockResolvedValue(
+      new Response("rate limited", {
+        headers: {
+          "content-encoding": "gzip",
+          "content-length": "12",
+          "content-type": "text/plain",
+          "retry-after": "12",
+        },
+        status: 429,
+      }),
+    );
+    await expect(
+      callSlackApi({
+        api: { fetch: plain429 as never },
+        body: { channel: "C01", text: "hi" },
+        botToken: "xoxb-plain",
+        operation: "chat.postMessage",
+      }),
+    ).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    const stalledBody = new ReadableStream<Uint8Array>({
+      start() {
+        return undefined;
+      },
+    });
+    const slowBodyFetch = vi.fn().mockResolvedValue(
+      new Response(stalledBody, {
+        headers: { "content-type": "application/json" },
+        status: 200,
+      }),
+    );
+    const pending = callSlackApi({
+      api: { fetch: slowBodyFetch as never },
+      body: { channel: "C01", text: "hi" },
+      botToken: "xoxb-body",
+      operation: "chat.postMessage",
+    });
+    const timeoutAssertion = expect(pending).rejects.toMatchObject({ name: "TimeoutError" });
+    await vi.advanceTimersByTimeAsync(DEFAULT_SLACK_API_TIMEOUT_MS);
+    await timeoutAssertion;
   });
 });

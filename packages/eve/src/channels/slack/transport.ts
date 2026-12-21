@@ -49,14 +49,22 @@ export interface SlackTransportOptions {
 }
 
 interface RateLimitCooldown {
+  generation: number;
+  reservedBy: symbol | undefined;
   until: number;
-  retryReserved: boolean;
 }
 
-type RateLimitCooldownStore = Map<string, RateLimitCooldown>;
+interface RateLimitCooldownStore {
+  cooldowns: Map<string, RateLimitCooldown>;
+  nextGeneration: number;
+}
 
 const resolvedTransports = new WeakSet<object>();
 const cooldownsByTransport = new WeakMap<object, RateLimitCooldownStore>();
+
+function createCooldownStore(): RateLimitCooldownStore {
+  return { cooldowns: new Map<string, RateLimitCooldown>(), nextGeneration: 0 };
+}
 
 function createResolvedTransport(api: SlackTransportOptions): SlackTransportOptions {
   if (resolvedTransports.has(api)) return api;
@@ -68,9 +76,9 @@ function createResolvedTransport(api: SlackTransportOptions): SlackTransportOpti
     fetch: confineFetch(api.fetch, apiBaseUrl, fileBaseUrl),
     fileBaseUrl,
   };
-  const cooldowns = cooldownsByTransport.get(api) ?? new Map<string, RateLimitCooldown>();
-  cooldownsByTransport.set(api, cooldowns);
-  cooldownsByTransport.set(resolved, cooldowns);
+  const store = cooldownsByTransport.get(api) ?? createCooldownStore();
+  cooldownsByTransport.set(api, store);
+  cooldownsByTransport.set(resolved, store);
   resolvedTransports.add(resolved);
   return resolved;
 }
@@ -88,6 +96,14 @@ export function resolveSlackChannelTransport(
   return createResolvedTransport(api ?? {});
 }
 
+function parseUrl(input: string): URL | null {
+  try {
+    return new URL(input);
+  } catch {
+    return null;
+  }
+}
+
 function confineFetch(
   custom: SlackFetch | undefined,
   apiBaseUrl: string | undefined,
@@ -98,7 +114,7 @@ function confineFetch(
   if (bases.length === 0) return custom;
   const origins = new Set(bases.map((base) => new URL(base).origin));
   return (target, init) => {
-    const origin = URL.parse(target instanceof Request ? target.url : String(target))?.origin;
+    const origin = parseUrl(target instanceof Request ? target.url : String(target))?.origin;
     return origin !== undefined && origins.has(origin)
       ? custom(target, init)
       : globalThis.fetch(target, init);
@@ -114,11 +130,18 @@ const DEFAULT_SLACK_RETRY_AFTER_MS = 1_000;
 const MAX_SLACK_COOLDOWN_MS = 60 * 60 * 1_000;
 const MAX_SLACK_COOLDOWN_ENTRIES = 256;
 const MAX_SLACK_RATE_LIMIT_RETRIES = 1;
+const MAX_STATUS_INSPECT_BYTES = 64 * 1024;
+const AGENTS_SESSIONS_SET_STATUS = "agents.sessions.setStatus";
 const SLACK_METHOD_PATTERN = /^[a-zA-Z][a-zA-Z0-9.]{1,79}$/u;
+const MULTIPART_BOUNDARY_PATTERN = /boundary=(?:"([^"]+)"|([^;\s]+))/iu;
+const MULTIPART_STATUS_FIELD_PATTERN =
+  /^content-disposition:[^\r\n]*\bname=(?:"status"|status)(?![^\r\n]*\bfilename=)/imu;
+const TRAILING_LINE_BREAK_PATTERN = /\r?\n$/u;
+const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 const TRANSIENT_STATUS_METHODS = new Set([
   "assistant.threads.setStatus",
-  "agents.sessions.setStatus",
+  AGENTS_SESSIONS_SET_STATUS,
 ]);
 
 const NO_COOLDOWN_RECOVERY_METHODS = new Set([...TRANSIENT_STATUS_METHODS, "chat.getPermalink"]);
@@ -133,6 +156,8 @@ const SHARED_COOLDOWN_METHODS = new Set([
   ...TRANSIENT_STATUS_METHODS,
 ]);
 
+const noop: () => void = () => undefined;
+
 export interface SlackApiOptionsOverrides {
   readonly timeoutMs?: number;
 }
@@ -143,21 +168,21 @@ export function slackApiOptions(
   overrides?: SlackApiOptionsOverrides,
 ): SlackApiRequestOptions {
   const resolved = resolveSlackTransportOptions(api);
-  const cooldowns = resolved === undefined ? undefined : cooldownsByTransport.get(resolved);
+  const store = resolved === undefined ? undefined : cooldownsByTransport.get(resolved);
   return {
     apiUrl: resolved?.apiBaseUrl,
     fetch: wrapSlackApiFetch(
       resolved?.fetch,
       overrides?.timeoutMs ?? DEFAULT_SLACK_API_TIMEOUT_MS,
       resolved?.apiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL,
-      cooldowns,
+      store,
     ),
     token,
   };
 }
 
 function slackApiMethod(target: Parameters<SlackFetch>[0], apiBaseUrl: string): string | undefined {
-  const url = URL.parse(target instanceof Request ? target.url : String(target));
+  const url = parseUrl(target instanceof Request ? target.url : String(target));
   if (url === null) return undefined;
   const href = `${url.origin}${url.pathname}`;
   if (!href.startsWith(apiBaseUrl)) return undefined;
@@ -187,45 +212,63 @@ function rateLimitedResponse(remainingMs: number): Response {
   );
 }
 
+function releaseReservation(entry: RateLimitCooldown, owner: symbol): void {
+  if (entry.reservedBy === owner) {
+    entry.reservedBy = undefined;
+  }
+}
+
 function recordCooldown(
-  cooldowns: RateLimitCooldownStore,
+  store: RateLimitCooldownStore,
   key: string,
   retryAfterMs: number,
-  retryReserved: boolean,
+  reserveOwner: symbol | undefined,
   now: number,
 ): RateLimitCooldown | undefined {
   const boundedMs = Math.min(MAX_SLACK_COOLDOWN_MS, retryAfterMs);
   if (boundedMs <= 0) return undefined;
   const until = now + boundedMs;
-  const existing = cooldowns.get(key);
-  if (existing !== undefined && existing.until >= until) {
-    if (retryReserved) existing.retryReserved = true;
+  const existing = store.cooldowns.get(key);
+  if (existing !== undefined && existing.until > now) {
+    if (until > existing.until) {
+      existing.until = until;
+      store.nextGeneration += 1;
+      existing.generation = store.nextGeneration;
+    }
+    if (reserveOwner !== undefined) {
+      existing.reservedBy = reserveOwner;
+    }
     return existing;
   }
-  if (existing === undefined && cooldowns.size >= MAX_SLACK_COOLDOWN_ENTRIES) {
-    for (const [entryKey, entry] of cooldowns) {
-      if (entry.until <= now) cooldowns.delete(entryKey);
+  if (existing === undefined && store.cooldowns.size >= MAX_SLACK_COOLDOWN_ENTRIES) {
+    for (const [entryKey, entry] of store.cooldowns) {
+      if (entry.until <= now) store.cooldowns.delete(entryKey);
     }
-    if (cooldowns.size >= MAX_SLACK_COOLDOWN_ENTRIES) {
-      const oldest = cooldowns.keys().next().value;
-      if (oldest !== undefined) cooldowns.delete(oldest);
+    if (store.cooldowns.size >= MAX_SLACK_COOLDOWN_ENTRIES) {
+      const oldest = store.cooldowns.keys().next().value;
+      if (oldest !== undefined) store.cooldowns.delete(oldest);
     }
   }
-  const next: RateLimitCooldown = { retryReserved, until };
-  cooldowns.set(key, next);
+  store.nextGeneration += 1;
+  const next: RateLimitCooldown = {
+    generation: store.nextGeneration,
+    reservedBy: reserveOwner,
+    until,
+  };
+  store.cooldowns.set(key, next);
   return next;
 }
 
 function shouldRetrySharedCooldown(
-  cooldowns: RateLimitCooldownStore | undefined,
+  store: RateLimitCooldownStore | undefined,
   key: string | undefined,
   retryAfterMs: number,
   now: number,
 ): boolean {
-  if (cooldowns === undefined || key === undefined) return true;
-  const existing = cooldowns.get(key);
+  if (store === undefined || key === undefined) return true;
+  const existing = store.cooldowns.get(key);
   if (existing === undefined || existing.until <= now) return true;
-  if (existing.retryReserved) return false;
+  if (existing.reservedBy !== undefined) return false;
   const effectiveUntil = Math.max(
     existing.until,
     now + Math.min(MAX_SLACK_COOLDOWN_MS, retryAfterMs),
@@ -247,113 +290,482 @@ function canRetryRateLimit(
   return retryAfterMs <= maxWaitMs;
 }
 
+function isBodyReplayable(
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1],
+): boolean {
+  const initBody = init?.body;
+  if (initBody !== undefined && initBody !== null) {
+    if (typeof ReadableStream !== "undefined" && initBody instanceof ReadableStream) {
+      return false;
+    }
+    if (typeof initBody === "object") {
+      if (
+        "getReader" in initBody &&
+        typeof (initBody as { getReader?: unknown }).getReader === "function"
+      ) {
+        return false;
+      }
+      if (
+        Symbol.asyncIterator in initBody &&
+        typeof (initBody as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] ===
+          "function"
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (target instanceof Request) {
+    return target.body === null;
+  }
+  return true;
+}
+
+function collectCallerSignals(
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1],
+): AbortSignal[] {
+  const signals: AbortSignal[] = [];
+  if (init?.signal !== undefined && init.signal !== null) {
+    signals.push(init.signal);
+  }
+  if (
+    target instanceof Request &&
+    target.signal !== undefined &&
+    !signals.includes(target.signal)
+  ) {
+    signals.push(target.signal);
+  }
+  return signals;
+}
+
+function combineSignals(
+  signals: readonly AbortSignal[],
+): { readonly cleanup: () => void; readonly signal: AbortSignal } | undefined {
+  if (signals.length === 0) return undefined;
+  if (signals.length === 1) {
+    return { cleanup: noop, signal: signals[0] as AbortSignal };
+  }
+  const controller = new AbortController();
+  const listeners: Array<() => void> = [];
+  const cleanup = () => {
+    for (const remove of listeners) remove();
+    listeners.length = 0;
+  };
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      cleanup();
+      return { cleanup: noop, signal: controller.signal };
+    }
+    const onAbort = () => {
+      cleanup();
+      controller.abort(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    listeners.push(() => signal.removeEventListener("abort", onAbort));
+  }
+  return { cleanup, signal: controller.signal };
+}
+
+function extractContentType(
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1],
+): string | undefined {
+  const headers = new Headers(
+    init?.headers ?? (target instanceof Request ? target.headers : undefined),
+  );
+  return headers.get("content-type") ?? undefined;
+}
+
+function parseStatusFromMultipart(body: string, contentType: string): string | undefined {
+  const match = MULTIPART_BOUNDARY_PATTERN.exec(contentType);
+  const boundary = match?.[1] ?? match?.[2];
+  if (!boundary) return undefined;
+  const parts = body.split(`--${boundary}`);
+  for (const part of parts) {
+    if (part.startsWith("--")) continue;
+    const crlfIndex = part.indexOf("\r\n\r\n");
+    const lfIndex = crlfIndex === -1 ? part.indexOf("\n\n") : -1;
+    const sepIndex = crlfIndex !== -1 ? crlfIndex : lfIndex;
+    const sepLen = crlfIndex !== -1 ? 4 : 2;
+    if (sepIndex === -1) continue;
+    const partHeaders = part.slice(0, sepIndex);
+    if (!MULTIPART_STATUS_FIELD_PATTERN.test(partHeaders)) continue;
+    return part.slice(sepIndex + sepLen).replace(TRAILING_LINE_BREAK_PATTERN, "");
+  }
+  return undefined;
+}
+
+function parseStatusFromString(body: string, contentType?: string): string | undefined {
+  const trimmed = body.trim();
+  if (trimmed.length === 0) return undefined;
+  if (contentType?.toLowerCase().includes("multipart/form-data")) {
+    return parseStatusFromMultipart(body, contentType);
+  }
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { status?: unknown };
+      return typeof parsed.status === "string" ? parsed.status : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return new URLSearchParams(trimmed).get("status") ?? undefined;
+}
+
+async function readStreamTextWithDeadline(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  maxBytes: number,
+): Promise<string | undefined> {
+  if (signal?.aborted) {
+    void stream.cancel(signal.reason).catch(noop);
+    throw signal.reason;
+  }
+  const reader = stream.getReader();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onCallerAbort = () => controller.abort(signal?.reason);
+  const onAbort = () => {
+    void reader.cancel(controller.signal.reason).catch(noop);
+  };
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+  controller.signal.addEventListener("abort", onAbort, { once: true });
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      controller.abort(new DOMException("The Slack API request timed out.", "TimeoutError"));
+    }, timeoutMs);
+    timer.unref?.();
+  }
+  const decoder = new TextDecoder();
+  let text = "";
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (controller.signal.aborted) throw controller.signal.reason;
+      if (done) {
+        text += decoder.decode();
+        return text;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        void reader.cancel().catch(noop);
+        return undefined;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    return undefined;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
+    controller.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+async function isTerminalAgentSessionStatusRequest(
+  method: string,
+  target: Parameters<SlackFetch>[0],
+  init: Parameters<SlackFetch>[1],
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<boolean> {
+  if (method !== AGENTS_SESSIONS_SET_STATUS) return false;
+  const body = init?.body;
+  let status: string | undefined;
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    const value = body.get("status");
+    status = typeof value === "string" ? value : undefined;
+  } else if (body instanceof URLSearchParams) {
+    status = body.get("status") ?? undefined;
+  } else {
+    const contentType = extractContentType(target, init);
+    if (typeof body === "string") {
+      status = parseStatusFromString(body, contentType);
+    } else if (target instanceof Request && !target.bodyUsed) {
+      signal?.throwIfAborted();
+      const clone = target.clone();
+      if (clone.body !== null) {
+        const text = await readStreamTextWithDeadline(
+          clone.body,
+          signal,
+          timeoutMs,
+          MAX_STATUS_INSPECT_BYTES,
+        );
+        status = text === undefined ? undefined : parseStatusFromString(text, contentType);
+      }
+    }
+  }
+  return typeof status === "string" && status.length > 0 && status !== "processing";
+}
+
+async function normalizeRateLimitedResponse(response: Response): Promise<Response> {
+  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+  if (contentType.includes("json")) return response;
+  await response.body?.cancel();
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  headers.delete("content-encoding");
+  headers.delete("content-type");
+  return Response.json({ error: "ratelimited", ok: false }, { headers, status: 429 });
+}
+
 function wrapSlackApiFetch(
   baseFetch: SlackFetch | undefined,
   timeoutMs: number,
   apiBaseUrl: string,
-  cooldowns: RateLimitCooldownStore | undefined,
+  store: RateLimitCooldownStore | undefined,
 ): SlackFetch {
   return async (target, init) => {
     const rawFetch = baseFetch ?? globalThis.fetch;
     const method = slackApiMethod(target, apiBaseUrl);
-    const key = cooldowns === undefined ? undefined : cooldownKeyFor(method, target, init);
+    const key = store === undefined ? undefined : cooldownKeyFor(method, target, init);
+    const callerSignals = collectCallerSignals(target, init);
+    const combinedSignal = combineSignals(callerSignals);
+    const canReplay = isBodyReplayable(target, init);
     let attempt = 0;
+    let callGeneration = store?.nextGeneration ?? 0;
+    let releaseCurrentReservation = noop;
 
-    if (cooldowns !== undefined && key !== undefined && method !== undefined) {
-      const active = cooldowns.get(key);
-      if (active !== undefined) {
-        const remainingMs = active.until - Date.now();
-        if (remainingMs <= 0) {
-          cooldowns.delete(key);
-        } else {
-          const signal = init?.signal ?? undefined;
-          signal?.throwIfAborted();
-          if (
-            NO_COOLDOWN_RECOVERY_METHODS.has(method) ||
-            active.retryReserved ||
-            remainingMs > MAX_SLACK_READ_RETRY_AFTER_MS
-          ) {
-            return rateLimitedResponse(remainingMs);
+    try {
+      if (store !== undefined && key !== undefined && method !== undefined) {
+        const active = store.cooldowns.get(key);
+        if (active !== undefined) {
+          const remainingMs = active.until - Date.now();
+          if (remainingMs <= 0) {
+            store.cooldowns.delete(key);
+            callGeneration = store.nextGeneration;
+          } else {
+            combinedSignal?.signal.throwIfAborted();
+            const bypassCooldown = await isTerminalAgentSessionStatusRequest(
+              method,
+              target,
+              init,
+              combinedSignal?.signal,
+              timeoutMs,
+            );
+            if (bypassCooldown) {
+              callGeneration = active.generation;
+            } else if (
+              NO_COOLDOWN_RECOVERY_METHODS.has(method) ||
+              active.reservedBy !== undefined ||
+              remainingMs > MAX_SLACK_READ_RETRY_AFTER_MS
+            ) {
+              return rateLimitedResponse(remainingMs);
+            } else {
+              const owner = Symbol("probe");
+              const expectedUntil = active.until;
+              active.reservedBy = owner;
+              try {
+                await waitUntilTimestamp(expectedUntil, combinedSignal?.signal);
+              } catch (error) {
+                releaseReservation(active, owner);
+                throw error;
+              }
+              const latest = store.cooldowns.get(key);
+              if (latest !== undefined) {
+                const postSleepRemainingMs = latest.until - Date.now();
+                if (latest.until > expectedUntil && postSleepRemainingMs > 0) {
+                  releaseReservation(latest, owner);
+                  return rateLimitedResponse(postSleepRemainingMs);
+                }
+              }
+              callGeneration = latest?.generation ?? active.generation;
+              releaseCurrentReservation = () => {
+                releaseReservation(active, owner);
+                if (latest !== undefined && latest !== active) {
+                  releaseReservation(latest, owner);
+                }
+              };
+              attempt = MAX_SLACK_RATE_LIMIT_RETRIES;
+            }
           }
-          active.retryReserved = true;
-          try {
-            await waitWithSignal(remainingMs, signal);
-          } catch (error) {
-            active.retryReserved = false;
-            throw error;
-          }
-          attempt = MAX_SLACK_RATE_LIMIT_RETRIES;
         }
       }
-    }
 
-    for (; ; attempt += 1) {
-      const response = await fetchWithTimeout(rawFetch, target, init, timeoutMs);
-      if (response.status !== 429) {
-        if (cooldowns !== undefined && key !== undefined) cooldowns.delete(key);
-        return response;
-      }
-
-      const now = Date.now();
-      const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-      const willRetry =
-        canRetryRateLimit(method, attempt, retryAfterMs) &&
-        shouldRetrySharedCooldown(cooldowns, key, retryAfterMs, now);
-      const stored =
-        cooldowns !== undefined && key !== undefined
-          ? recordCooldown(cooldowns, key, retryAfterMs, willRetry, now)
-          : undefined;
-
-      if (willRetry) {
-        await response.body?.cancel();
-        const retryWaitMs =
-          stored === undefined ? retryAfterMs : Math.max(retryAfterMs, stored.until - now);
+      for (; ; attempt += 1) {
+        let response: Response;
         try {
-          await waitWithSignal(retryWaitMs, init?.signal ?? undefined);
+          response = await fetchWithDeadline(rawFetch, target, init, callerSignals, timeoutMs);
         } catch (error) {
-          if (stored !== undefined) stored.retryReserved = false;
+          releaseCurrentReservation();
           throw error;
         }
-        continue;
-      }
 
-      const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-      if (contentType.includes("json")) return response;
-      await response.body?.cancel();
-      return Response.json(
-        { error: "ratelimited", ok: false },
-        { headers: response.headers, status: 429 },
-      );
+        if (response.status !== 429) {
+          releaseCurrentReservation();
+          if (response.ok && store !== undefined && key !== undefined) {
+            const existing = store.cooldowns.get(key);
+            if (existing !== undefined && existing.generation <= callGeneration) {
+              store.cooldowns.delete(key);
+            }
+          }
+          return response;
+        }
+
+        releaseCurrentReservation();
+        releaseCurrentReservation = noop;
+
+        const now = Date.now();
+        const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+        const willRetry =
+          canReplay &&
+          canRetryRateLimit(method, attempt, retryAfterMs) &&
+          shouldRetrySharedCooldown(store, key, retryAfterMs, now);
+        const owner = willRetry ? Symbol("retry") : undefined;
+        const stored =
+          store !== undefined && key !== undefined
+            ? recordCooldown(store, key, retryAfterMs, owner, now)
+            : undefined;
+
+        if (willRetry) {
+          await response.body?.cancel();
+          const expectedUntil = stored === undefined ? now + retryAfterMs : stored.until;
+          callGeneration = stored?.generation ?? callGeneration;
+          releaseCurrentReservation =
+            stored === undefined || owner === undefined
+              ? noop
+              : () => releaseReservation(stored, owner);
+          try {
+            await waitUntilTimestamp(expectedUntil, combinedSignal?.signal);
+          } catch (error) {
+            releaseCurrentReservation();
+            throw error;
+          }
+          if (store !== undefined && key !== undefined) {
+            const latest = store.cooldowns.get(key);
+            if (latest !== undefined) {
+              const remainingMs = latest.until - Date.now();
+              if (latest.until > expectedUntil && remainingMs > 0) {
+                releaseCurrentReservation();
+                return rateLimitedResponse(remainingMs);
+              }
+              callGeneration = latest.generation;
+            }
+          }
+          continue;
+        }
+
+        return normalizeRateLimitedResponse(response);
+      }
+    } finally {
+      combinedSignal?.cleanup();
     }
   };
 }
 
-async function fetchWithTimeout(
+async function fetchWithDeadline(
   rawFetch: SlackFetch,
   target: Parameters<SlackFetch>[0],
   init: Parameters<SlackFetch>[1],
+  callerSignals: readonly AbortSignal[],
   timeoutMs: number,
 ): Promise<Response> {
+  if (timeoutMs <= 0 && callerSignals.length === 0) {
+    return rawFetch(target, init);
+  }
   const controller = new AbortController();
-  const callerSignal = init?.signal ?? undefined;
-  const onCallerAbort = () => controller.abort(callerSignal?.reason);
-  if (callerSignal !== undefined) {
+  const removeListeners: Array<() => void> = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    for (const remove of removeListeners) remove();
+    removeListeners.length = 0;
+  };
+  for (const callerSignal of callerSignals) {
     if (callerSignal.aborted) {
       controller.abort(callerSignal.reason);
-    } else {
-      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+      break;
     }
+    const onAbort = () => controller.abort(callerSignal.reason);
+    callerSignal.addEventListener("abort", onAbort, { once: true });
+    removeListeners.push(() => callerSignal.removeEventListener("abort", onAbort));
   }
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException("The Slack API request timed out.", "TimeoutError"));
-  }, timeoutMs);
-  timer.unref?.();
+  if (controller.signal.aborted) {
+    cleanup();
+    throw controller.signal.reason;
+  }
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      controller.abort(new DOMException("The Slack API request timed out.", "TimeoutError"));
+    }, timeoutMs);
+    timer.unref?.();
+  }
+  let response: Response;
   try {
-    return await rawFetch(target, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-    callerSignal?.removeEventListener("abort", onCallerAbort);
+    response = await rawFetch(target, { ...init, signal: controller.signal });
+  } catch (error) {
+    cleanup();
+    throw error;
   }
+  if (response.body === null || response.body.locked || NULL_BODY_STATUSES.has(response.status)) {
+    cleanup();
+    return response;
+  }
+  const reader = response.body.getReader();
+  let streamClosed = false;
+  const wrappedBody = new ReadableStream<Uint8Array>({
+    async cancel(reason) {
+      streamClosed = true;
+      cleanup();
+      await reader.cancel(reason).catch(noop);
+    },
+    async pull(streamController) {
+      try {
+        const { done, value } = await reader.read();
+        if (streamClosed) return;
+        if (done) {
+          streamClosed = true;
+          cleanup();
+          streamController.close();
+          return;
+        }
+        streamController.enqueue(value);
+      } catch (error) {
+        if (!streamClosed) {
+          streamClosed = true;
+          cleanup();
+          streamController.error(error);
+        }
+      }
+    },
+    start(streamController) {
+      const onSignalAbort = () => {
+        if (streamClosed) return;
+        streamClosed = true;
+        const reason = controller.signal.reason;
+        cleanup();
+        void reader.cancel(reason).catch(noop);
+        try {
+          streamController.error(reason);
+        } catch {
+          return;
+        }
+      };
+      if (controller.signal.aborted) {
+        onSignalAbort();
+        return;
+      }
+      controller.signal.addEventListener("abort", onSignalAbort, { once: true });
+      removeListeners.push(() => controller.signal.removeEventListener("abort", onSignalAbort));
+    },
+  });
+  return new Response(wrappedBody, {
+    headers: response.headers,
+    status: response.status,
+    statusText: response.statusText,
+  });
 }
 
 function parseRetryAfterMs(header: string | null): number {
@@ -363,6 +775,17 @@ function parseRetryAfterMs(header: string | null): number {
   const atMs = Date.parse(header);
   if (Number.isFinite(atMs)) return Math.max(0, atMs - Date.now());
   return DEFAULT_SLACK_RETRY_AFTER_MS;
+}
+
+async function waitUntilTimestamp(untilMs: number, signal: AbortSignal | undefined): Promise<void> {
+  for (;;) {
+    const remainingMs = untilMs - Date.now();
+    if (remainingMs <= 0) {
+      signal?.throwIfAborted();
+      return;
+    }
+    await waitWithSignal(remainingMs, signal);
+  }
 }
 
 function waitWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
@@ -380,7 +803,6 @@ function waitWithSignal(ms: number, signal: AbortSignal | undefined): Promise<vo
       signal?.removeEventListener("abort", onAbort);
       resolve();
     }, ms);
-    timer.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
@@ -391,12 +813,12 @@ export function isConfiguredSlackFileUrl(
 ): boolean {
   const base = api?.fileBaseUrl;
   if (base === undefined) return false;
-  return URL.parse(url)?.href.startsWith(base) === true;
+  return parseUrl(url)?.href.startsWith(base) === true;
 }
 
 function slackBaseHref(base: string | undefined, option: string): string | undefined {
   if (base === undefined) return undefined;
-  const parsed = URL.parse(base);
+  const parsed = parseUrl(base);
   if (parsed === null || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
     throw new TypeError(`${option} must be an absolute http or https URL. Received: ${base}`);
   }
