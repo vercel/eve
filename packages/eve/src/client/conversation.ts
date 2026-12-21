@@ -243,7 +243,7 @@ export class Conversation {
       if (this.#holdUnconfirmedMessages && message === undefined && submissionId === undefined)
         continue;
       if (message === undefined) {
-        message = userMessage(row);
+        message = userMessage(row, this.view.turns[row.turnId]?.metadata);
         if (message === undefined) continue;
         this.#users.set(row.deliveryId, message);
       }

@@ -423,6 +423,8 @@ export async function decideHistory(
           providerOptions: request.providerOptions,
           publicTools: turnTools?.publicTools,
           reasoning: request.reasoning,
+          timeout: request.timeout,
+          toolChoice: request.toolChoice,
           tools: turnTools?.tools,
         }),
       );

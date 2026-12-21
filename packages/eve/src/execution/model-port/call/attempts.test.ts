@@ -707,4 +707,129 @@ describe("image rejection recovery", () => {
     expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Finished." } });
     expect(seenReasoning).toEqual(["xhigh", "low"]);
   });
+
+  it("forwards toolChoice and chunk timeouts from harness request stage into model doStream", async () => {
+    const { defineHarness } = await import("#shared/harness-definition.js");
+    const { validateHarnessRequest } = await import("#shared/validate-harness-request.js");
+    const seenToolChoices: unknown[] = [];
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
+      seenToolChoices.push(options.toolChoice);
+      return seenToolChoices.length === 1 ? lookupCall() : reply("Done.");
+    });
+
+    const ctx = new ContextContainer();
+    const kernel = createBareStepRunner({
+      agent: {
+        harness: defineHarness({
+          request: async (requestCtx, below) => {
+            const base = await below();
+            return {
+              ...base,
+              timeout: { chunkMs: 5_000, firstChunkMs: 10_000 },
+              toolChoice: requestCtx.step === 0 ? { tool: "lookup" } : "auto",
+            };
+          },
+        }),
+        model: { id: "anthropic/claude-opus-5.5" },
+      },
+      handleEvent: async () => {},
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
+      tools: new Map([
+        [
+          "lookup",
+          {
+            description: "Look up data",
+            execute: async () => "ok",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "lookup",
+          },
+        ],
+      ]),
+    });
+
+    const result = await contextStorage.run(ctx, () =>
+      kernel(sessionOf("tool-choice-timeouts"), { message: "Check lookup." }),
+    );
+    expect(result.outcome).toEqual({ kind: "continue" });
+    expect(seenToolChoices).toEqual([{ toolName: "lookup", type: "tool" }]);
+
+    const { DefinitionFailedError } = await import("#shared/definition-error.js");
+    const { refreshSwitchedRequest, streamModelAttempt } =
+      await import("#execution/model-port/call/attempt-helpers.js");
+
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: "invalid", tools: {} },
+        "test",
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: "required", tools: {} },
+        "test",
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: { tool: "missing" }, tools: {} },
+        "test",
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: "invalid", tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { firstChunkMs: 0 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.firstChunkMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { firstChunkMs: 2_147_483_648 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.firstChunkMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { chunkMs: -1 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.chunkMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { chunkMs: 2_147_483_648 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.chunkMs/);
+
+    const switched = refreshSwitchedRequest(
+      {
+        instructions: [],
+        messages: [],
+        timeout: { chunkMs: 4_000, firstChunkMs: 5_000 },
+        toolChoice: "none",
+        tools: {},
+      },
+      new Set(["timeout", "toolChoice"]),
+    );
+    expect(switched.toolChoice).toBe("none");
+    expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000 });
+
+    expect(() =>
+      streamModelAttempt(
+        { timeout: { chunkMs: 2_147_483_648 } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      streamModelAttempt(
+        { toolChoice: { tool: "missing" } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
+  });
 });

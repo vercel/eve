@@ -839,6 +839,8 @@ const CALL_OVERRIDE_KEYS: readonly CallOverrideKey[] = [
   "reasoning",
   "maxOutputTokens",
   "providerOptions",
+  "toolChoice",
+  "timeout",
 ];
 
 function mergeCallOverride(
