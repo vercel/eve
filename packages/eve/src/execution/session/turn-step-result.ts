@@ -1,7 +1,6 @@
 import { storedProjection } from "#harness/session-machine/view.js";
 import { createDurableSessionValues } from "#execution/durable-session-store.js";
 import {
-  pausedOnCalls,
   pausedOnContinuations,
   pausedOnInteraction,
   pausedOnTasks,
@@ -49,8 +48,6 @@ export function resolveSessionStepResult(
           ...values,
         };
       }
-      const calls = pausedOnCalls(session);
-      if (calls !== undefined) return { action: "paused", ...calls, ...values };
       const continuations = pausedOnContinuations(session, outcome.wakeAt);
       if (continuations !== undefined) return { action: "paused", ...continuations, ...values };
       return pausedOrParked(session, values);
@@ -77,11 +74,9 @@ export function resolveSessionStepResult(
 }
 
 export function pausedOrParked(
-  session: HarnessSession,
+  _session: HarnessSession,
   fields: DurableStepResultFields,
   settled?: SettledTurn,
 ): DurableStepResult {
-  const calls = pausedOnCalls(session);
-  if (calls !== undefined) return { action: "paused", ...calls, ...fields };
   return { action: "parked", ...(settled !== undefined && { settled }), ...fields };
 }

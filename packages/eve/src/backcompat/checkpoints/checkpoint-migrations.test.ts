@@ -775,6 +775,24 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
       });
     });
   });
+
+  it("drops the retired eve.work slot when upgrading from checkpoint version 20 to 21", () => {
+    const base = eve083Checkpoint({
+      "eve.harness.requestEnvelopeTokens": 512,
+      "eve.work": { calls: [], tasks: [], version: 1 },
+    });
+    const migrated = migrateSessionCheckpoint({ ...base, version: 20 });
+    expect(migrated.kind).toBe("current");
+    if (migrated.kind !== "current") return;
+    expect(migrated.checkpoint.version).toBe(SESSION_CHECKPOINT_VERSION);
+    const sessionState = (
+      migrated.checkpoint.sessionState as {
+        snapshot: { session: { state: Record<string, unknown> } };
+      }
+    ).snapshot.session.state;
+    expect(sessionState).not.toHaveProperty("eve.work");
+    expect(sessionState["eve.harness.requestEnvelopeTokens"]).toBe(512);
+  });
 });
 
 const PROJECTION = "eve.harness.sessionProjection";

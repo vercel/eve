@@ -560,6 +560,7 @@ async function runCallToolsBatch(
         maxResultBytes: DT.DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
         messages: store.session().history,
         mode: "evaluate",
+        programCall: true,
         publish: store.publish,
         ...(batchSchedule && { schedule: batchSchedule }),
         ...(env.onSteer === "cancel" && steeringSignal && { shouldStop: steered }),
@@ -589,7 +590,6 @@ async function runCallToolsBatch(
           ...executed.asks.map((a) => a.call.callId),
           ...executed.signIns.map((s) => s.callId),
           ...executed.continuations.map((c) => c.callId),
-          ...executed.workflow.map((w) => w.callId),
         ]
       : [],
   );
@@ -654,11 +654,6 @@ async function runCallToolsBatch(
       clearances: executed.clearances,
       continuations: executed.continuations,
       signIns: executed.signIns,
-      workflowCalls: executed.workflow.map(({ callId: toolCallId, input, toolName }) => ({
-        input,
-        toolCallId,
-        toolName,
-      })),
     },
   );
   return {

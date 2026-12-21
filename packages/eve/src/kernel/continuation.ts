@@ -14,10 +14,18 @@ export interface DetachedTaskMeta {
   readonly authSnapshot?: DetachedTaskAuthSnapshot;
   readonly holdsTurn: boolean;
   readonly keepTaskOpen?: true;
+  readonly resumable?: true;
+  readonly status?: "working" | "idle" | "cancelled";
   readonly taskId: string;
   readonly taskKind: "tool" | "agent";
   readonly toolName: string;
   readonly waitingOn?: DetachedTaskWaitingOn;
+}
+
+export interface ContinuationWakePayload {
+  readonly callId?: string;
+  readonly hookToken?: string;
+  readonly payload?: JsonValue;
 }
 
 export type ContinuationWait =
@@ -87,7 +95,12 @@ export function holdingDetachedTaskIds(
   if (!continuations?.length) return [];
   const ids: string[] = [];
   for (const c of continuations) {
-    if (c.detached === true && c.task?.holdsTurn !== false) {
+    if (
+      c.detached === true &&
+      c.task?.holdsTurn !== false &&
+      c.task?.status !== "idle" &&
+      c.task?.status !== "cancelled"
+    ) {
       ids.push(c.task?.taskId ?? c.callId);
     }
   }

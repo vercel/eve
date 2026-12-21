@@ -8,13 +8,9 @@ import type { SettledTurn } from "#harness/types.js";
 import type { RuntimeActionResult } from "#shared/action-types.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { SessionHandoverObservation } from "#execution/session-inbox/inbox.js";
-import type { JsonValue } from "#shared/json.js";
+import type { ContinuationWakePayload } from "#kernel/continuation.js";
 
-export interface ContinuationWakePayload {
-  readonly callId?: string;
-  readonly hookToken?: string;
-  readonly payload?: JsonValue;
-}
+export type { ContinuationWakePayload };
 
 export interface RuntimeActionResultStepInput {
   readonly acceptedAtMsByCallId?: Readonly<Record<string, number>>;
@@ -25,6 +21,7 @@ export interface RuntimeActionResultStepInput {
 export interface TurnStepPayload {
   readonly context?: readonly string[];
   readonly continuationWake?: ContinuationWakePayload;
+  readonly continuationWakes?: readonly ContinuationWakePayload[];
   readonly control?: "clear" | "compact";
   readonly controlDelivery?: ControlDelivery;
   readonly delivery?: DeliverHookPayload;

@@ -43,7 +43,6 @@ export function withCallResults(input: {
       ...((stepResult.toolResults ?? []) as TypedToolResult<ToolSet>[]),
       ...calls.toolResults,
     ],
-    workflow: calls.workflow,
   };
 }
 

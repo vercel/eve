@@ -5,16 +5,25 @@ import {
   replaceContinuation,
   settleContinuationCall,
   type ContinuationDriver,
+  type SettledTaskWaitEntry,
 } from "#execution/core/continuation-driver.js";
-import { parkSession } from "#execution/core/step-session.js";
+import { parkSession, type SessionStore } from "#execution/core/step-session.js";
 import { FRAMEWORK_TOOL, withRegistration } from "#execution/core/tool-registration.js";
 import {
   FINAL_REPLY_TASK_SYSTEM_BLOCK,
+  renderTaskCancelResult,
   renderTasksNote,
+  renderTaskWaitResult,
+  renderUnknownCancelTaskError,
   TASK_SYSTEM_BLOCK,
 } from "#execution/tasks/render.js";
-import { earliestWakeAt } from "#kernel/continuation.js";
+import { taskRequestKindsFor } from "#protocol/session-projection/task-requests.js";
+import { anchorToTurn, createFrameworkUserMessage } from "#harness/messages.js";
+import { changeHistory } from "#harness/session-machine/history.js";
+import { earliestWakeAt, type ToolContinuation } from "#kernel/continuation.js";
+import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
+import { TASK_WAIT_DEFAULT_TIMEOUT_MS, type AwaitingTask } from "#protocol/task-calls.js";
 import {
   TASK_CANCEL_TOOL_NAME,
   TASK_WAIT_TOOL_NAME,
@@ -35,18 +44,104 @@ import { taskWaitTool } from "#tools/provided/task-wait.js";
 const DEFAULT_STICKY_STATE_KEY = "eve/tasks-offered";
 const DETACHED_TASK_CONTROL_KIND = "detached-task-control";
 
+function workingDetachedOf(store: SessionStore): readonly ToolContinuation[] {
+  return (store.view().turn.detached ?? []).filter(
+    (entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled",
+  );
+}
+
+function readSettledResults(
+  state: Record<string, unknown> | undefined,
+): readonly SettledTaskWaitEntry[] {
+  if (!state || !Array.isArray(state.settledResults)) return [];
+  return state.settledResults.filter(
+    (entry): entry is SettledTaskWaitEntry =>
+      isObject(entry) &&
+      typeof entry.id === "string" &&
+      typeof entry.block === "string" &&
+      (entry.status === "completed" || entry.status === "failed"),
+  );
+}
+
+function partitionWorkingTasks(
+  store: SessionStore,
+  active: readonly ToolContinuation[],
+): { readonly awaiting: readonly AwaitingTask[]; readonly working: readonly string[] } {
+  const view = store.view().projection.view;
+  const ids = active.map((entry) => entry.task?.taskId ?? entry.callId);
+  const kinds = taskRequestKindsFor(view, ids);
+  const awaiting: AwaitingTask[] = [];
+  const working: string[] = [];
+  for (const id of ids) {
+    const waitingOn = kinds.get(id);
+    if (waitingOn !== undefined && waitingOn.length > 0) awaiting.push({ id, waitingOn });
+    else working.push(id);
+  }
+  return { awaiting, working };
+}
+
+function appendSettledBlocks(
+  store: SessionStore,
+  settledResults: readonly SettledTaskWaitEntry[],
+): void {
+  if (settledResults.length === 0) return;
+  const turnId = activeTurnIdOf(store.view().projection);
+  const message = createFrameworkUserMessage(
+    "task.result",
+    settledResults.map((entry) => entry.block).join("\n"),
+  );
+  store.setSession(
+    changeHistory(store.session(), {
+      append: [turnId === undefined ? message : anchorToTurn(message, turnId)],
+    }),
+  );
+}
+
 function createDetachedTaskControlDriver(now: () => number): ContinuationDriver {
   return {
     async cancel(rt, store, callId) {
       const current = findContinuation(store, callId, DETACHED_TASK_CONTROL_KIND);
-      const toolName =
-        current && isObject(current.state) && typeof current.state.toolName === "string"
-          ? current.state.toolName
-          : TASK_WAIT_TOOL_NAME;
-      await settleContinuationCall(rt, store, callId, toolName, {
-        type: "json",
-        value: { interrupted: true },
-      });
+      const state = current && isObject(current.state) ? current.state : undefined;
+      const toolName = typeof state?.toolName === "string" ? state.toolName : TASK_WAIT_TOOL_NAME;
+      if (toolName !== TASK_WAIT_TOOL_NAME) {
+        await settleContinuationCall(rt, store, callId, toolName, {
+          type: "text",
+          value: "The task cancel call was interrupted.",
+        });
+        return;
+      }
+      const active = workingDetachedOf(store);
+      const settledResults = readSettledResults(state);
+      const { awaiting, working } = partitionWorkingTasks(store, active);
+      const startedAtMs = typeof state?.startedAtMs === "number" ? state.startedAtMs : now();
+      const waitedMs = Math.max(0, now() - startedAtMs);
+      const text =
+        settledResults.length > 0 || active.length === 0
+          ? renderTaskWaitResult(
+              {
+                awaiting,
+                settled: settledResults.map(({ id, status }) => ({ id, status })),
+                status: "settled",
+                working,
+              },
+              waitedMs,
+            )
+          : renderTaskWaitResult({ awaiting, status: "interrupt", working }, waitedMs);
+      await settleContinuationCall(
+        rt,
+        store,
+        callId,
+        toolName,
+        { type: "text", value: text },
+        undefined,
+        {
+          callId,
+          kind: "tool-result",
+          output: text,
+          toolName,
+        },
+      );
+      appendSettledBlocks(store, settledResults);
     },
     inspect: (_rt, store) => continuationsOfKind(store, DETACHED_TASK_CONTROL_KIND),
     kind: DETACHED_TASK_CONTROL_KIND,
@@ -78,64 +173,90 @@ function createDetachedTaskControlDriver(now: () => number): ContinuationDriver 
         );
         return cont();
       };
-      const active = store.view().turn.detached ?? [];
       if (toolName === TASK_CANCEL_TOOL_NAME) {
         const id =
           isObject(state.input) && typeof state.input.taskId === "string" ? state.input.taskId : "";
-        const target = active.find((c) => (c.task?.taskId ?? c.callId) === id);
-        if (!target)
-          return await done({ code: UNKNOWN_TASK_CODE, message: `No active task "${id}".` }, true);
-        const owner = rt.config.continuations?.find((d) => d.kind === target.kind);
-        if (owner) await owner.cancel(rt, store, id);
-        return await done(`Cancelled background task "${id}".`);
+        const detached = (store.view().turn.detached ?? []).filter(
+          (c) => c.task?.status !== "cancelled",
+        );
+        const target = detached.find((c) => (c.task?.taskId ?? c.callId) === id);
+        if (target !== undefined) {
+          const resumable = target.task?.resumable === true && target.task.taskKind !== "agent";
+          const tool = target.task?.toolName ?? target.kind;
+          if (target.task?.status === "idle") {
+            return await done(
+              renderTaskCancelResult(id, { resumable, status: "already_finished", tool }),
+            );
+          }
+          const owner = rt.config.continuations?.find((d) => d.kind === target.kind);
+          if (owner) await owner.cancel(rt, store, target.callId);
+          return await done(renderTaskCancelResult(id, { resumable, status: "cancelled", tool }));
+        }
+        const recorded = store.view().projection.view.tasks[id];
+        if (recorded !== undefined) {
+          return await done(
+            renderTaskCancelResult(id, {
+              resumable: false,
+              status: "already_finished",
+              tool: recorded.name,
+            }),
+          );
+        }
+        return await done(
+          { code: UNKNOWN_TASK_CODE, message: renderUnknownCancelTaskError(id) },
+          true,
+        );
       }
-      if (typeof state.completed === "string") return await done(state.completed);
-      if (!active.length) return await done("No background tasks running.");
+      const active = workingDetachedOf(store);
+      const settledResults = readSettledResults(state);
+      const { awaiting, working } = partitionWorkingTasks(store, active);
+      const startedAtMs = typeof state.startedAtMs === "number" ? state.startedAtMs : now();
+      const waitedMs = Math.max(0, now() - startedAtMs);
+      if (settledResults.length > 0 || active.length === 0) {
+        const text = renderTaskWaitResult(
+          {
+            awaiting,
+            settled: settledResults.map(({ id, status }) => ({ id, status })),
+            status: "settled",
+            working,
+          },
+          waitedMs,
+        );
+        await done(text);
+        appendSettledBlocks(store, settledResults);
+        return cont();
+      }
       const secs =
         isObject(state.input) && typeof state.input.timeoutSeconds === "number"
           ? state.input.timeoutSeconds
           : undefined;
+      const timeoutMs = secs !== undefined ? secs * 1_000 : TASK_WAIT_DEFAULT_TIMEOUT_MS;
       const deadline =
-        typeof state.deadline === "number"
-          ? state.deadline
-          : secs !== undefined
-            ? now() + secs * 1_000
-            : undefined;
-      if (deadline !== undefined && now() >= deadline)
-        return await done("Timed out waiting for background tasks.");
+        typeof state.deadline === "number" ? state.deadline : startedAtMs + timeoutMs;
+      if (now() >= deadline) {
+        return await done(renderTaskWaitResult({ awaiting, status: "timeout", working }, waitedMs));
+      }
       const nextWake = earliestWakeAt(active);
-      const wakeAt =
-        nextWake !== undefined && deadline !== undefined
-          ? Math.min(nextWake, deadline)
-          : (nextWake ?? deadline);
+      const wakeAt = nextWake !== undefined ? Math.min(nextWake, deadline) : deadline;
       const { waiting: _w, ...unparked } = current;
       await replaceContinuation(store, {
         ...unparked,
-        state: { ...state, ...(deadline !== undefined && { deadline }) },
-        waiting: wakeAt !== undefined ? { wakeAt } : { hookTokens: ["detached-task-done"] },
+        state: { ...state, deadline, startedAtMs },
+        waiting: { wakeAt },
       });
       return parkSession(rt, store, wakeAt);
     },
-    start({ callId, definition, detached, hasHostBackgroundTasks, input, toolName }) {
+    start({ callId, definition, input, toolName }) {
       if (
         (toolName !== TASK_WAIT_TOOL_NAME && toolName !== TASK_CANCEL_TOOL_NAME) ||
         definition?.behavior?.handling?.kind === "dispatch"
       )
         return undefined;
-      const active = detached ?? [];
-      if (hasHostBackgroundTasks) {
-        if (toolName === TASK_CANCEL_TOOL_NAME) {
-          const id = isObject(input) && typeof input.taskId === "string" ? input.taskId : "";
-          if (!active.some((c) => (c.task?.taskId ?? c.callId) === id)) return undefined;
-        } else if (active.length === 0) {
-          return undefined;
-        }
-      }
       return {
         callId,
         kind: DETACHED_TASK_CONTROL_KIND,
         onSteer: "cancel",
-        state: { input: (input ?? null) as JsonValue, toolName },
+        state: { input: (input ?? null) as JsonValue, startedAtMs: now(), toolName },
         version: 1,
       };
     },

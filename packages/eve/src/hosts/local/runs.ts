@@ -96,7 +96,9 @@ export function createInProcessRuns(host: {
   };
 
   const startRun: StartWorkflowToolRun = async (input) => {
-    const hookToken = workflowToolRunHookToken(input);
+    const hookToken = input.hookToken ?? workflowToolRunHookToken(input);
+    const existing = [...runs.values()].find((candidate) => candidate.hookToken === hookToken);
+    if (existing !== undefined) return { hookToken, runId: existing.runId };
     const runId = `wrun_in_process_${createUlid()}`;
     const crossed = await host.cross<WorkflowToolRunInput>({
       ...input,

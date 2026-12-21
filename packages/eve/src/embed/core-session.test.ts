@@ -6,18 +6,14 @@ import { Conversation } from "#client/conversation.js";
 import type { AuthorizationPort } from "#context/core-host.js";
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
 import { coreTestSession, ofType } from "#testing/core-session.js";
-import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
-import {
-  createTask,
-  defaultBackgroundTasksPort,
-  readTaskTable,
-  writeTaskTable,
-} from "#execution/core/background-tasks.js";
+import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import {
   createInitialSessionRecord,
   parseSessionRecord,
   sessionStorageKey,
 } from "#hosts/fenced/session-record.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { endContinuation, saveContinuations } from "#harness/session-machine/transitions.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import {
@@ -314,17 +310,39 @@ const factsOf = (publication: unknown): readonly Fact[] =>
   (Array.isArray(publication) ? publication : [publication]) as Fact[];
 
 describe("createCoreSession coherence", () => {
+  const withDetachedTask = <T extends { readonly state?: Record<string, unknown> }>(
+    record: T,
+    taskId: string,
+    toolName: string,
+  ): T =>
+    saveTransition(
+      record as never,
+      saveContinuations(sessionView(storedProjection(record.state), record.state), [
+        {
+          callId: taskId,
+          detached: true,
+          kind: "builtin-durable",
+          onSteer: "keep",
+          state: { toolName },
+          task: {
+            holdsTurn: true,
+            status: "working",
+            taskId,
+            taskKind: "tool",
+            toolName,
+            waitingOn: "hook",
+          },
+          version: 1,
+          waiting: { hookTokens: [`eve:task:s:${taskId}`] },
+        },
+      ]),
+    ) as T;
+
   it("passes the tasks reason when a hold following a harness call wakes", async () => {
     const store = memory();
     const sessionId = "core-session-task-hold";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "review-call",
-      kind: "tool",
-      name: "review",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), created.table);
+    const taskId = "review-task-1";
+    const initial = withDetachedTask(createInitialSessionRecord(sessionId, 0), taskId, "review");
     await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
 
     const reasons: string[] = [];
@@ -349,89 +367,37 @@ describe("createCoreSession coherence", () => {
           }),
         },
       },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+      continuations: [createResumableToolDriver({})],
       sessionId,
       storage: store,
     });
 
     expect((await session.send("Review Alice's order")).exit).toMatchObject({
       kind: "waiting",
-      hold: { kind: "tasks", taskIds: [created.taskId] },
+      hold: { kind: "tasks", taskIds: [taskId] },
     });
 
     const saved = await store.get(sessionStorageKey(sessionId));
     const record = parseSessionRecord(saved!.value);
-    const settled = writeTaskTable(record, {
-      tasks: readTaskTable(record.state).tasks.map((task) => ({
-        ...task,
-        calls: [],
-        results: [{ output: "approved", status: "completed" }],
-      })),
-    });
+    const settled = saveTransition(
+      record as never,
+      endContinuation(
+        sessionView(storedProjection(record.state), record.state),
+        taskId,
+        "completed",
+      ),
+    );
     await store.cas(sessionStorageKey(sessionId), saved!.version, JSON.stringify(settled));
 
     expect((await session.wake())?.settledTurn?.output).toBe("Review complete.");
     expect(reasons).toEqual(["input", "call", "tasks"]);
   });
 
-  it("delivers background task results into model context when HostPorts.backgroundTasks is supplied", async () => {
-    const store = memory();
-    const sessionId = "core-session-task-result";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "audit-call",
-      kind: "tool",
-      name: "audit",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const tableWithResult = {
-      tasks: created.table.tasks.map((task) => ({
-        ...task,
-        calls: [],
-        results: [{ output: { passed: true }, status: "completed" as const }],
-      })),
-    };
-    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), tableWithResult);
-    await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
-
-    const scripted = createScriptedModel(["Audit passed."]);
-    const session = coreTestSession({
-      agent: {
-        model: scripted.model,
-      },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
-      sessionId,
-      storage: store,
-    });
-
-    const res = await session.send("What did the audit find?");
-    expect(res.settledTurn?.output).toBe("Audit passed.");
-    const promptTexts = (scripted.calls[0]?.prompt ?? []).flatMap((msg) =>
-      Array.isArray(msg.content)
-        ? msg.content.flatMap((part) => (part.type === "text" ? [part.text] : []))
-        : typeof msg.content === "string"
-          ? [msg.content]
-          : [],
-    );
-    expect(promptTexts).toContain(
-      `<task_result id="${created.taskId}" tool="audit" status="completed">{"passed":true}</task_result>`,
-    );
-
-    const after = parseSessionRecord((await store.get(sessionStorageKey(sessionId)))!.value);
-    expect(readTaskTable(after.state).tasks[0]?.results).toEqual([]);
-  });
-
   it("rejects final reply while background tasks are working on an embedded session", async () => {
     const store = memory();
     const sessionId = "core-session-reject-final-while-working";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "scan-call",
-      kind: "tool",
-      name: "scan",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const initial = writeTaskTable(
+    const taskId = "scan-task-1";
+    const initial = withDetachedTask(
       {
         ...createInitialSessionRecord(sessionId, 0),
         outputSchema: {
@@ -440,7 +406,8 @@ describe("createCoreSession coherence", () => {
           type: "object",
         },
       },
-      created.table,
+      taskId,
+      "scan",
     );
     await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
 
@@ -452,7 +419,7 @@ describe("createCoreSession coherence", () => {
       agent: {
         model: scripted.model,
       },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+      continuations: [createResumableToolDriver({})],
       sessionId,
       storage: store,
     });
@@ -460,10 +427,10 @@ describe("createCoreSession coherence", () => {
     const first = await session.send("Run the scan and report.");
     expect(first.exit).toMatchObject({
       kind: "waiting",
-      hold: { kind: "tasks", taskIds: [created.taskId] },
+      hold: { kind: "tasks", taskIds: [taskId] },
     });
     const secondPrompt = JSON.stringify(scripted.calls[1]?.prompt ?? []);
-    expect(secondPrompt).toContain(created.taskId);
+    expect(secondPrompt).toContain(taskId);
     expect(secondPrompt).toContain(
       "can't give your final reply while tasks you started are working",
     );

@@ -18,7 +18,6 @@ export type HarnessStepResult = Pick<
   readonly callId?: string;
   readonly excludedTools?: readonly string[];
   readonly continuations?: InlineCallResults["continuations"];
-  readonly workflow?: InlineCallResults["workflow"];
   readonly approvalRequests?: readonly ApprovalAsk[];
   readonly policyApprovals?: Readonly<Record<string, Clearance>>;
   readonly signIns?: readonly ToolSignIn[];

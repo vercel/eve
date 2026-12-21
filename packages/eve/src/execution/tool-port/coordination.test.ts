@@ -7,26 +7,9 @@ import {
   resolveToolCallInputObject,
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
-import {
-  createCoordinationRequestFromToolCall,
-  forgetFinishedRuns,
-} from "#execution/core/background-tasks.js";
-import {
-  getBlockingWorkflowToolRuns,
-  registerWorkflowToolRun,
-} from "#execution/core/workflow-tool-runs.js";
-
-import { readHitlState } from "#harness/hitl/requests.js";
-import { withRelays } from "#testing/session-machine.js";
-
 import { toolOutput } from "#tools/model-output-builders.js";
-
-import { withSessionUsage } from "#testing/session-usage.js";
-import type { HarnessSession } from "#harness/types.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
-
-const CHILD_CONTINUATION_TOKEN = "subagent:private-token";
 
 describe("createRuntimeActionRequestFromToolCall", () => {
   it.each(["subagent", "remote"] as const)(
@@ -226,55 +209,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
   });
 });
 
-describe("createCoordinationRequestFromToolCall", () => {
-  const toolCall = {
-    input: { message: "research this" },
-    toolCallId: "call-1",
-    toolName: "researcher",
-    type: "tool-call" as const,
-  };
-
-  it("lowers blocking workflow tools to workflow tasks", () => {
-    expect(
-      createCoordinationRequestFromToolCall({
-        entry: { entryPoint: "execute" },
-        input: toolCall.input,
-        toolCall,
-        tools: new Map([
-          [
-            "researcher",
-            {
-              description: "Delegate research.",
-              inputSchema: jsonSchema({ type: "object" }),
-              name: "researcher",
-              workflowId: "workflow://subagent-tool",
-            },
-          ],
-        ]),
-      }),
-    ).toEqual({
-      callId: "call-1",
-      executeInput: undefined,
-      input: { message: "research this" },
-      entry: { entryPoint: "execute" },
-      kind: "workflow-task",
-      toolName: "researcher",
-      workflowId: "workflow://subagent-tool",
-    });
-  });
-});
-
-function createParkedSession(): HarnessSession {
-  const base: HarnessSession = {
-    compaction: {},
-    continuationToken: "http:test-session",
-    history: [{ content: "delegate this", kind: "user", role: "user" }],
-    sessionId: "test-session",
-  };
-
-  return withSessionUsage(base, { inputTokens: 1_000, outputTokens: 100 });
-}
-
 describe("coordination batch identity", () => {
   it("rejects duplicate call ids before persisting the batch", () => {
     const task = {
@@ -294,34 +228,6 @@ describe("coordination batch identity", () => {
 });
 
 describe("runtime results", () => {
-  it("forgets a finished workflow tool run and names only its requests for withdrawal", () => {
-    const withRun = registerWorkflowToolRun(createParkedSession(), {
-      callId: "call-1",
-      toolName: "deploy",
-      origin: { turnId: "turn_0", stepIndex: 0 },
-      address: { runId: "run-1", hookToken: "eve:workflow-tool-run:op-1" },
-    });
-    const answerToken = "eve:workflow-tool-run-answer:run-1:0";
-    const session = withRelays(withRun, {
-      [answerToken]: {
-        childContinuationToken: answerToken,
-        runId: "run-1",
-        workflowAsk: { control: "control" },
-      },
-      "other-request": { childContinuationToken: CHILD_CONTINUATION_TOKEN },
-    });
-
-    const finished = forgetFinishedRuns(
-      session,
-      [{ callId: "call-1", kind: "tool-result", output: { deployed: true }, toolName: "deploy" }],
-      "turn_0",
-    );
-
-    expect(getBlockingWorkflowToolRuns(finished.session.state)).toEqual([]);
-    expect(finished.requestIds).toEqual([answerToken]);
-    expect([...readHitlState(finished.session.state).relays.keys()]).toContain("other-request");
-  });
-
   it("projects a workflow tool's result through its toModelOutput", async () => {
     const tools = new Map([
       [

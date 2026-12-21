@@ -114,6 +114,12 @@ export function detachedContinuations(
   return readTurnState(state).detached ?? [];
 }
 
+export function foregroundContinuations(
+  state: SessionStateMap | undefined,
+): readonly ToolContinuation[] {
+  return batchContinuations(readTurnState(state).batches);
+}
+
 export function queuedInput(state: SessionStateMap | undefined): HarnessStepInput | undefined {
   return readTurnState(state).queued;
 }

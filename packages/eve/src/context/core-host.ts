@@ -16,7 +16,6 @@ import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
 import type {
-  BackgroundTasksPort,
   HarnessSession,
   HarnessStepInput,
   SessionPublication,
@@ -29,7 +28,7 @@ import type {
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { RenderAttachment } from "#shared/harness-definition.js";
-import type { JsonObject } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
@@ -259,12 +258,46 @@ export interface AuthHostPort {
   readonly modelCredentials?: ModelCredentialsPort;
 }
 
+export interface WorkflowRunAddress {
+  readonly hookToken: string;
+  readonly runId: string;
+}
+
+export type WorkflowRunEntry =
+  | { readonly entryPoint: "execute" }
+  | { readonly entryPoint: "task"; readonly taskId: string }
+  | { readonly entryPoint: "serve"; readonly taskId: string };
+
+export interface WorkflowRunStartRequest {
+  readonly callId: string;
+  readonly entry: WorkflowRunEntry;
+  readonly executeInput?: JsonValue;
+  readonly hookToken: string;
+  readonly input: JsonObject;
+  readonly sequence: number;
+  readonly stepIndex: number;
+  readonly toolName: string;
+  readonly turnId: string;
+  readonly workflowId: string;
+}
+
+export interface WorkflowRunsPort {
+  start(request: WorkflowRunStartRequest): Promise<WorkflowRunAddress>;
+  send(address: WorkflowRunAddress, command: JsonObject): Promise<boolean>;
+  interrupt(address: WorkflowRunAddress): Promise<void>;
+  stop(
+    targets: readonly { readonly address: WorkflowRunAddress; readonly ends: boolean }[],
+    stop: { readonly kind: "cancel" | "end"; readonly reason: string },
+    options?: { readonly waitForEnd?: boolean },
+  ): Promise<readonly string[] | void>;
+}
+
 export interface ExecutionHostPort {
   readonly attachments?: AttachmentStager;
-  readonly backgroundTasks?: BackgroundTasksPort;
   readonly sandbox?: SandboxLifecyclePort;
   readonly sessions?: import("#execution/core/sessions-port.js").ChildSessionsHostPort;
   readonly stepLifecycle?: StepLifecyclePort;
+  readonly workflowRuns?: WorkflowRunsPort;
 }
 
 export interface CoreHost {

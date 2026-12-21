@@ -100,7 +100,12 @@ const TURN_STATE = sessionStateSlot<TurnState>(SESSION_STATE_KEYS.turnState);
 export function readTurnState(state: SessionStateMap | undefined): TurnState {
   const raw = TURN_STATE.read(state);
   if (raw === undefined) return EMPTY_TURN_STATE;
-  if (!Array.isArray(raw.batches) || "suspended" in raw) {
+  if (
+    typeof raw !== "object" ||
+    raw === null ||
+    !Array.isArray(raw.batches) ||
+    "suspended" in raw
+  ) {
     throw new Error(
       `Session state "${TURN_STATE.key}" holds a pre-v20 turn shape without batches; migrate the checkpoint before reading it.`,
     );

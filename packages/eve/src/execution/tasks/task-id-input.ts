@@ -54,7 +54,7 @@ function agentCallLabel(name: string, input: unknown): string {
   return name === AGENT_TOOL_NAME ? brief : `${displayTitle(name)}: ${brief}`;
 }
 
-export { splitTaskIdInput, type ServeCallInput } from "#execution/core/background-tasks.js";
+export { splitTaskIdInput } from "#execution/tools/workflow/continuation-state.js";
 
 function appendSentence(description: string, sentence: string): string {
   const trimmed = description.trimEnd();

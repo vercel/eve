@@ -3,7 +3,11 @@ import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 import type { ApprovalMemory } from "#approval/evaluation.js";
 import { hasNativeAsyncContext } from "#context/container.js";
 import { createLogger } from "#context/logging.js";
-import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import {
+  workingTaskIdsOf,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/core/step-session.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import { emitStreamContent } from "#execution/model-port/stream/emission.js";
 import { interruptStreamOnFailure } from "#execution/model-port/stream/interruptible-stream.js";
@@ -142,10 +146,7 @@ export async function executeAttemptStream(
         {
           excludedActionToolNames: new Set(),
           finalReplyOnly: runtime.finalReplyOnly,
-          held:
-            runtime.finalReplyOnly &&
-            (runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) >
-              0,
+          held: runtime.finalReplyOnly && workingTaskIdsOf(runtime, store).length > 0,
           interruptSignal: generation.signal,
           onProviderToolResult: (result) => {
             appendProviderToolResult({
@@ -331,7 +332,6 @@ export async function executeAttemptStream(
         ...calls.signIns.map((s) => s.callId),
         ...calls.approvals.map((a) => a.call.callId),
         ...calls.continuations.map((c) => c.callId),
-        ...calls.workflow.map((w) => w.callId),
       ]);
       const notRun = answerSkippedToolCalls(stepResult, catalog, handled);
       onStepSettled();

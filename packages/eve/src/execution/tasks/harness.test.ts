@@ -2,16 +2,14 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { buildAgentStack } from "#compiler/stack/agent-plan.js";
-import {
-  createTask,
-  defaultBackgroundTasksPort,
-  readTaskTable,
-  writeTaskTable,
-} from "#execution/core/background-tasks.js";
 import { createStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { TASKS_NOTE_LABEL } from "#execution/tasks/render.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { endContinuation, saveContinuations } from "#harness/session-machine/transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import {
   createInitialSessionRecord,
   parseSessionRecord,
@@ -28,16 +26,32 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
 async function seedSessionRecord(store: SessionStorage, sessionId: string, toolName: string) {
-  const created = createTask(readTaskTable(undefined), {
-    callId: "call_bg_1",
-    kind: "tool",
-    name: toolName,
-    resumable: false,
-    turnId: "turn_0",
-  });
-  const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), created.table);
+  const taskId = `${toolName}-task-1`;
+  const base = createInitialSessionRecord(sessionId, 0);
+  const initial = saveTransition(
+    base as never,
+    saveContinuations(sessionView(storedProjection(base.state), base.state), [
+      {
+        callId: taskId,
+        detached: true,
+        kind: "builtin-durable",
+        onSteer: "keep",
+        state: { toolName },
+        task: {
+          holdsTurn: true,
+          status: "working",
+          taskId,
+          taskKind: "tool",
+          toolName,
+          waitingOn: "hook",
+        },
+        version: 1,
+        waiting: { hookTokens: [`eve:task:${sessionId}:${taskId}`] },
+      },
+    ]),
+  );
   await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
-  return created;
+  return { taskId };
 }
 
 function createAgentPlanStack(harness?: HarnessMount) {
@@ -69,15 +83,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
   it("populates read-only ctx.tasks in instructions, request, and next, and guards createStructuredOutputHarness while tasks are working", async () => {
     const store = memory();
     const sessionId = "tasks-snapshot-1";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "call_bg_1",
-      kind: "tool",
-      name: "research",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), created.table);
-    await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
+    const created = await seedSessionRecord(store, sessionId, "research");
 
     const seenInInstructions: (HarnessTasksSnapshot | undefined)[] = [];
     const seenInRequest: (HarnessTasksSnapshot | undefined)[] = [];
@@ -117,7 +123,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
         model: scripted.model,
         name: "tasks-observer",
       },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+      continuations: [createResumableToolDriver({})],
       sessionId,
       storage: store,
     });
@@ -182,7 +188,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
         model: scripted.model,
         name: "narrator-agent",
       },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+      continuations: [createResumableToolDriver({})],
       sessionId,
       storage: store,
     });
@@ -200,13 +206,14 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
 
       const saved = await store.get(sessionStorageKey(sessionId));
       const record = parseSessionRecord(saved!.value);
-      const settled = writeTaskTable(record, {
-        tasks: readTaskTable(record.state).tasks.map((task) => ({
-          ...task,
-          calls: [],
-          results: [{ output: { ok: true }, status: "completed" as const }],
-        })),
-      });
+      const settled = saveTransition(
+        record as never,
+        endContinuation(
+          sessionView(storedProjection(record.state), record.state),
+          created.taskId,
+          "completed",
+        ),
+      );
       await store.cas(sessionStorageKey(sessionId), saved!.version, JSON.stringify(settled));
 
       const turn2 = await session.send("Finish up");
@@ -217,32 +224,14 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
 
       const call2Prompt = promptText(scripted.calls[1]?.prompt ?? []);
       expect(call2Prompt).toContain("CUSTOM_STATUS: all jobs done");
-      expect(call2Prompt).toContain("<task_result");
     } finally {
       session.close();
     }
   });
 
-  it("drops backgroundTasksHarness and workspaceHarness under extends: false while keeping durable takeTaskResults intact", async () => {
+  it("drops backgroundTasksHarness and workspaceHarness under extends: false", async () => {
     const store = memory();
     const sessionId = "tasks-naked-floor";
-    const created = createTask(readTaskTable(undefined), {
-      callId: "call_done_1",
-      kind: "tool",
-      name: "lookup",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const completedTable = {
-      tasks: created.table.tasks.map((t) => ({
-        ...t,
-        calls: [],
-        results: [{ output: { answer: 42 }, status: "completed" as const }],
-      })),
-    };
-    const initial = writeTaskTable(createInitialSessionRecord(sessionId, 0), completedTable);
-    await store.cas(sessionStorageKey(sessionId), null, JSON.stringify(initial));
-
     const defaultStack = defaultTasksHarnessStack();
     const nakedStack = createAgentPlanStack(false);
     expect(defaultStack.layers.length).toBeGreaterThan(nakedStack.layers.length);
@@ -263,7 +252,6 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
           }),
         },
       },
-      hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
       sessionId,
       storage: store,
     });
@@ -275,10 +263,7 @@ describe("ctx.tasks & backgroundTasksHarness", () => {
       expect(tools).toEqual(["lookup"]);
       expect(tools).not.toContain(TASK_WAIT_TOOL_NAME);
       expect(tools).not.toContain(TASK_CANCEL_TOOL_NAME);
-
       const sentPrompt = promptText(scripted.calls[0]?.prompt ?? []);
-      expect(sentPrompt).toContain("<task_result");
-      expect(sentPrompt).toContain("42");
       expect(sentPrompt).not.toContain(TASKS_NOTE_LABEL);
     } finally {
       session.close();

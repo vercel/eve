@@ -30,7 +30,7 @@ import type { Announcement } from "#harness/announcements.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
+import type { HarnessSession } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
 import { isDefinedModel } from "#models/definition.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
@@ -176,7 +176,6 @@ export const section = (
 });
 
 export type StepInfo = {
-  readonly backgroundTasks?: BackgroundTasksPort;
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
   readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
@@ -192,9 +191,6 @@ export type StepSource = {
   readonly ctx: ContextAccessor;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
-  readonly hostPorts?: {
-    readonly host: { readonly backgroundTasks?: BackgroundTasksPort };
-  };
   readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
     readonly history?: readonly ModelMessage[];
     readonly state?: HarnessSession["state"];
@@ -410,7 +406,6 @@ export function modelSnapshotOf(
 const observerCtxFor = (run: InternalLayerRun): HarnessObserverContext => {
   const s = run.where.step;
   const base = harnessObserverContext(run.container, {
-    backgroundTasks: s?.backgroundTasks,
     finalReplyOnly: s?.finalReplyOnly,
     history: run.where.history ?? run.where.call?.record ?? [],
     outputSchema: s?.session.outputSchema,
@@ -1045,7 +1040,6 @@ const makeWhere = (
   metadataOnly: extra.metadataOnly,
   signal: extra.run?.abortSignal ?? step.config.abortSignal,
   step: {
-    backgroundTasks: step.hostPorts?.host.backgroundTasks,
     endsTurn: step.endsTurn ?? false,
     finalReplyOnly: step.finalReplyOnly,
     session: step.session,
@@ -1132,7 +1126,6 @@ export function harnessStepDraft(
                 definition: coreToolDefinition(
                   REPLY_TOOL_NAME,
                   structuredReplyTool(outputSchema, {
-                    backgroundTasks: input.where.step?.backgroundTasks,
                     framework: true,
                     session: input.where.step?.session,
                   }),

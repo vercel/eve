@@ -101,12 +101,13 @@ export async function runApprovedCalls(input: {
   readonly abortSignal: AbortSignal | undefined;
   readonly telemetry?: TelemetryOptions;
   readonly lockQueue?: LockQueue;
+  readonly programCall?: boolean;
   readonly responderOf?: (approval: ApprovedCall) => SessionAuthContext | undefined;
   readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
 }): Promise<
-  Pick<CallBatch, "clearances" | "continuations" | "workflow"> & {
+  Pick<CallBatch, "clearances" | "continuations"> & {
     readonly approvals: readonly ApprovalAsk[];
     readonly settled: readonly CallResult[];
     readonly signIns: readonly ToolSignIn[];
@@ -133,6 +134,7 @@ export async function runApprovedCalls(input: {
       excludedTools: input.excludedTools,
       messages: input.messages,
       mode: "recheck" as const,
+      ...(input.programCall === true && { programCall: true }),
       publish: input.publish,
       ...(input.lockQueue !== undefined && { lockQueue: input.lockQueue }),
       ...(input.schedule !== undefined && { schedule: input.schedule }),
@@ -147,6 +149,5 @@ export async function runApprovedCalls(input: {
     continuations: batch.continuations,
     settled: [...batch.settled, ...batch.denied],
     signIns: batch.signIns,
-    workflow: batch.workflow,
   };
 }

@@ -1,0 +1,683 @@
+import { jsonSchema, type ModelMessage, type ToolResultPart } from "ai";
+import { describe, expect, it, vi } from "vitest";
+
+import { ContextContainer, contextStorage } from "#context/container.js";
+import type {
+  WorkflowRunAddress,
+  WorkflowRunsPort,
+  WorkflowRunStartRequest,
+} from "#context/core-host.js";
+import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
+import {
+  MAX_WORKING_TASKS,
+  packJsonRecord,
+  readWorkflowToolContinuations,
+  WORKFLOW_TOOL_CONTINUATION_KIND,
+} from "#execution/tools/workflow/continuation-state.js";
+import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { enterSessionProjection, foldPublication } from "#harness/session-machine/current.js";
+import { writeTurnState } from "#harness/session-machine/state.js";
+import { saveContinuations } from "#harness/session-machine/transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/types.js";
+import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
+import { createBareStepRunner } from "#testing/bare-core-session.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { withOpenTurn, withPublished } from "#testing/session-machine.js";
+import { toolOutput } from "#tools/model-output-builders.js";
+
+function createMockWorkflowRunsPort() {
+  const started: WorkflowRunStartRequest[] = [];
+  const sent: { address: WorkflowRunAddress; command: JsonObject }[] = [];
+  const interrupted: WorkflowRunAddress[] = [];
+  const stopped: {
+    targets: readonly { readonly address: WorkflowRunAddress; readonly ends: boolean }[];
+    stop: { readonly kind: "cancel" | "end"; readonly reason: string };
+  }[] = [];
+  let seq = 0;
+
+  const port: WorkflowRunsPort = {
+    async interrupt(address) {
+      interrupted.push(address);
+    },
+    async send(address, command) {
+      sent.push({ address, command });
+      return true;
+    },
+    async start(request) {
+      started.push(request);
+      seq += 1;
+      return { hookToken: request.hookToken, runId: `wrun_test_${seq}` };
+    },
+    async stop(targets, stop) {
+      stopped.push({ stop, targets });
+    },
+  };
+
+  return { interrupted, port, sent, started, stopped };
+}
+
+function makeWorkflowTool(
+  name: string,
+  entryPoint: "execute" | "task" | "serve",
+  extra: Partial<HarnessToolDefinition> = {},
+): HarnessToolDefinition {
+  const workflowId = `workflow//test//${name}`;
+  return {
+    ...(entryPoint !== "execute" && {
+      behavior: {
+        availability: [],
+        handling: {
+          kind: "dispatch",
+          target: {
+            entryPoint,
+            kind: "workflow-tool-call",
+            workflowId,
+          },
+        },
+      },
+    }),
+    description: `${name} tool`,
+    inputSchema: jsonSchema({ type: "object" }),
+    name,
+    workflowId,
+    ...extra,
+  };
+}
+
+function makeAgentServeTool(name: string): HarnessToolDefinition {
+  return {
+    behavior: {
+      availability: [],
+      handling: {
+        kind: "dispatch",
+        target: {
+          kind: "subagent-call",
+          nodeId: `${name}-node`,
+          subagentName: name,
+        },
+      },
+    },
+    description: `${name} subagent`,
+    inputSchema: jsonSchema({ type: "object" }),
+    name,
+    workflowId: `workflow//eve//subagent//${name}`,
+  };
+}
+
+function setupRunner(options: {
+  readonly harness?: Parameters<typeof createBareStepRunner>[0]["harness"];
+  readonly port: WorkflowRunsPort;
+  readonly sessionId?: string;
+  readonly tools: readonly HarnessToolDefinition[];
+  readonly turns: Parameters<typeof createScriptedModel>[0];
+}) {
+  const sessionId = options.sessionId ?? "wf-driver-test";
+  const scripted = createScriptedModel(options.turns);
+  const ctx = new ContextContainer();
+  ctx.set(SessionIdKey, sessionId);
+  ctx.set(SessionKey, {
+    auth: { current: null, initiator: null },
+    sessionId,
+    turn: { id: "turn_0", sequence: 0 },
+  });
+  const base: HarnessSession = {
+    compaction: {},
+    continuationToken: `http:${sessionId}`,
+    history: [],
+    sessionId,
+  };
+  enterSessionProjection(ctx, base.state);
+  const runner = createBareStepRunner({
+    agent: { model: { id: scripted.model.modelId } },
+    ctx,
+    handleEvent: async (pub) => void foldPublication(ctx, pub),
+    harness: options.harness ?? [createBackgroundTasksHarness()],
+    hostPorts: { host: { workflowRuns: options.port } },
+    resolveModel: async () => scripted.model,
+    tools: new Map(options.tools.map((tool) => [tool.name, tool])),
+  });
+  const step = (session: HarnessSession, input?: HarnessStepInput) =>
+    contextStorage.run(ctx, () => {
+      enterSessionProjection(ctx, session.state);
+      return runner(session, input);
+    });
+  const drain = async (session: HarnessSession, input?: HarnessStepInput): Promise<StepResult> => {
+    let result = await step(session, input);
+    while (result.outcome.kind === "continue") result = await step(result.session);
+    return result;
+  };
+  return { base, ctx, drain, scripted, sessionId, step };
+}
+
+function wakeInput(hookToken: string, payload: WorkflowToolRunMessage): HarnessStepInput {
+  return { continuationWakes: [{ hookToken, payload: packJsonRecord(payload) }] };
+}
+
+describe("workflowToolContinuationDriver", () => {
+  it("persists starting intent before launching parallel execute calls and deduplicates outcomes", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain, scripted, sessionId, step } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("deploy_a", "execute"), makeWorkflowTool("deploy_b", "execute")],
+      turns: [
+        {
+          toolCalls: [
+            { id: "c1", input: { region: "us" }, name: "deploy_a" },
+            { id: "c2", input: { region: "eu" }, name: "deploy_b" },
+          ],
+        },
+        "Both regions deployed.",
+      ],
+    });
+
+    const firstSlice = await step(base, { message: "Deploy both regions." });
+    expect(firstSlice.outcome.kind).toBe("continue");
+    expect(mock.started).toHaveLength(0);
+    expect(
+      readWorkflowToolContinuations(firstSlice.session.state).foreground.map((f) => f.state.phase),
+    ).toEqual(["starting", "starting"]);
+
+    const launched = await drain(firstSlice.session);
+    expect(launched.outcome.kind).toBe("waiting");
+    expect(mock.started.map((r) => [r.callId, r.hookToken])).toEqual([
+      ["c1", `eve:wf-call:${sessionId}:turn_0:c1`],
+      ["c2", `eve:wf-call:${sessionId}:turn_0:c2`],
+    ]);
+
+    const outcomeA: WorkflowToolRunMessage = {
+      from: {
+        callId: "c1",
+        input: { region: "us" },
+        runId: "wrun_test_1",
+        sequence: 0,
+        stepIndex: 0,
+        toolName: "deploy_a",
+        turnId: "turn_0",
+      },
+      kind: "outcome",
+      result: { output: { ok: "us" }, status: "completed" },
+      usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 120, outputTokens: 20 },
+    };
+    const outcomeB: WorkflowToolRunMessage = {
+      from: {
+        callId: "c2",
+        input: { region: "eu" },
+        runId: "wrun_test_2",
+        sequence: 0,
+        stepIndex: 0,
+        toolName: "deploy_b",
+        turnId: "turn_0",
+      },
+      kind: "outcome",
+      result: { output: { ok: "eu" }, status: "completed" },
+      usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 80, outputTokens: 10 },
+    };
+
+    const settled = await drain(launched.session, {
+      continuationWakes: [
+        { hookToken: mock.started[0]!.hookToken, payload: packJsonRecord(outcomeA) },
+        { hookToken: mock.started[0]!.hookToken, payload: packJsonRecord(outcomeA) },
+        { hookToken: mock.started[1]!.hookToken, payload: packJsonRecord(outcomeB) },
+      ],
+    });
+
+    expect(settled.outcome).toMatchObject({
+      kind: "settled",
+      turn: { output: "Both regions deployed." },
+    });
+    expect(readWorkflowToolContinuations(settled.session.state).foreground).toEqual([]);
+    expect(JSON.stringify(scripted.calls[1]!.prompt)).toContain('"ok":"us"');
+    expect(JSON.stringify(scripted.calls[1]!.prompt)).toContain('"ok":"eu"');
+  });
+
+  it("buffers heldCommands until serve starts, toggles working/idle on reply, reuses by taskId, and rejects unknown taskId", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain, scripted } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "serve")],
+      turns: [
+        { toolCall: { id: "start-1", input: { job: "alpha" }, name: "worker" } },
+        () => {
+          const entry = mock.started[0]!.entry;
+          const taskId = entry.entryPoint === "execute" ? "" : entry.taskId;
+          return {
+            toolCall: {
+              id: "reuse-1",
+              input: { job: "beta", taskId },
+              name: "worker",
+            },
+          };
+        },
+        {
+          toolCall: { id: "bad-1", input: { job: "gamma", taskId: "missing-99" }, name: "worker" },
+        },
+        "Waiting on worker.",
+        "All jobs processed.",
+      ],
+    });
+
+    const step1 = await drain(base, { message: "Start alpha." });
+    const [detached1] = readWorkflowToolContinuations(step1.session.state).detached;
+    expect(detached1).toBeDefined();
+    const capturedTaskId = detached1!.state.taskId;
+    expect(detached1!.state.started).toBe(false);
+    expect(detached1!.continuation.task?.status).toBe("working");
+    expect(detached1!.continuation.task?.resumable).toBe(true);
+    expect(mock.sent).toEqual([]);
+    expect(detached1!.state.heldCommands).toEqual([
+      expect.objectContaining({ callId: "reuse-1", input: { job: "beta" }, kind: "call" }),
+    ]);
+
+    const afterStarted = await drain(
+      step1.session,
+      wakeInput(detached1!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: "wrun_test_1",
+          sequence: 0,
+          stepIndex: 0,
+          taskId: capturedTaskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "started",
+      }),
+    );
+    expect(mock.sent).toEqual([
+      {
+        address: { hookToken: detached1!.state.hookToken, runId: "wrun_test_1" },
+        command: expect.objectContaining({
+          callId: "reuse-1",
+          input: { job: "beta" },
+          kind: "call",
+        }),
+      },
+    ]);
+
+    const afterReply = await drain(
+      afterStarted.session,
+      wakeInput(detached1!.state.hookToken, {
+        callIds: ["start-1", "reuse-1"],
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: "wrun_test_1",
+          sequence: 0,
+          stepIndex: 0,
+          taskId: capturedTaskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "reply",
+        output: "alpha+beta done",
+      }),
+    );
+    const [idleEntry] = readWorkflowToolContinuations(afterReply.session.state).detached;
+    expect(idleEntry!.continuation.task?.status).toBe("idle");
+    expect(idleEntry!.continuation.task?.holdsTurn).toBe(false);
+    expect(afterReply.outcome).toMatchObject({
+      kind: "settled",
+      turn: { output: "All jobs processed." },
+    });
+    expect(JSON.stringify(scripted.calls[4]!.prompt)).toContain("missing-99");
+    expect(JSON.stringify(scripted.calls[4]!.prompt)).toContain("alpha+beta done");
+  });
+
+  it("refuses new tasks past MAX_WORKING_TASKS with a task-limit refusal", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain, scripted } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("job", "task")],
+      turns: [{ toolCall: { id: "overflow", input: {}, name: "job" } }, "Too many tasks running."],
+    });
+    const full = saveTransition(
+      base,
+      saveContinuations(
+        sessionView(storedProjection(base.state), base.state),
+        Array.from({ length: MAX_WORKING_TASKS }, (_, index) => ({
+          callId: `job-${index}`,
+          detached: true as const,
+          kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+          onSteer: "keep" as const,
+          state: {
+            activeCalls: [{ callId: `c-${index}`, turnId: "turn_0" }],
+            hookToken: `eve:task:s:job-${index}`,
+            phase: "detached",
+            resumable: false,
+            runId: `run-${index}`,
+            started: true,
+            taskId: `job-${index}`,
+            taskKind: "tool",
+            toolName: "job",
+          },
+          task: {
+            holdsTurn: true,
+            status: "working" as const,
+            taskId: `job-${index}`,
+            taskKind: "tool" as const,
+            toolName: "job",
+            waitingOn: "hook" as const,
+          },
+          version: 1 as const,
+          waiting: { hookTokens: [`eve:task:s:job-${index}`] },
+        })),
+      ),
+    );
+
+    const res = await drain(full, { message: "Start one more." });
+    expect(mock.started).toHaveLength(0);
+    expect(JSON.stringify(scripted.calls[1]!.prompt)).toContain(String(MAX_WORKING_TASKS));
+    expect(res.outcome).toMatchObject({ kind: "waiting", hold: { kind: "tasks" } });
+  });
+
+  it("cooperatively interrupts foreground execute on steering and preserves steering input until outcome arrives", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain, scripted, sessionId } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("deploy", "execute")],
+      turns: [{ toolCall: { id: "c1", input: {}, name: "deploy" } }, "Updated after steering."],
+    });
+
+    const running = await drain(base, { message: "Deploy v1." });
+    expect(running.outcome.kind).toBe("waiting");
+    const hookToken = `eve:wf-call:${sessionId}:turn_0:c1`;
+
+    const interrupting = await drain(running.session, { message: "Actually deploy v2." });
+    expect(interrupting.outcome.kind).toBe("waiting");
+    expect(mock.interrupted).toEqual([{ hookToken, runId: "wrun_test_1" }]);
+    expect(
+      readWorkflowToolContinuations(interrupting.session.state).foreground[0]?.state,
+    ).toMatchObject({
+      phase: "interrupting",
+    });
+
+    const settled = await drain(
+      interrupting.session,
+      wakeInput(hookToken, {
+        from: {
+          callId: "c1",
+          input: {},
+          runId: "wrun_test_1",
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "deploy",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: {
+          error: { message: "Interrupted by user.", name: "AbortError" },
+          status: "failed",
+        },
+        usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 50, outputTokens: 5 },
+      }),
+    );
+
+    expect(settled.outcome).toMatchObject({
+      kind: "settled",
+      turn: { output: "Updated after steering." },
+    });
+    expect(JSON.stringify(scripted.calls[1]!.prompt)).toContain("Actually deploy v2.");
+  });
+
+  it("keeps tool serve reusable on eve__task_cancel while ending agent serve", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "serve"), makeAgentServeTool("researcher")],
+      turns: (_opts, n) => {
+        if (n === 1) {
+          return {
+            toolCalls: [
+              { id: "c-tool", input: { job: "a" }, name: "worker" },
+              { id: "c-agent", input: { message: "research" }, name: "researcher" },
+            ],
+          };
+        }
+        if (n === 2) return "Both started.";
+        if (n === 3) {
+          const toolEntry = mock.started.find((r) => r.toolName === "worker")!.entry;
+          const agentEntry = mock.started.find((r) => r.toolName === "researcher")!.entry;
+          const toolTaskId = toolEntry.entryPoint === "execute" ? "" : toolEntry.taskId;
+          const agentTaskId = agentEntry.entryPoint === "execute" ? "" : agentEntry.taskId;
+          return {
+            toolCalls: [
+              { id: "cancel-tool", input: { taskId: toolTaskId }, name: TASK_CANCEL_TOOL_NAME },
+              { id: "cancel-agent", input: { taskId: agentTaskId }, name: TASK_CANCEL_TOOL_NAME },
+            ],
+          };
+        }
+        return "Cancelled both.";
+      },
+    });
+
+    const started = await drain(base, { message: "Start both tasks." });
+    const detachedBefore = readWorkflowToolContinuations(started.session.state).detached;
+    const toolBefore = detachedBefore.find((e) => e.state.toolName === "worker")!;
+    const agentBefore = detachedBefore.find((e) => e.state.toolName === "researcher")!;
+
+    const bothReady = await drain(started.session, {
+      continuationWakes: [
+        {
+          hookToken: toolBefore.state.hookToken,
+          payload: {
+            from: {
+              callId: "c-tool",
+              input: {},
+              runId: toolBefore.state.runId,
+              sequence: 0,
+              stepIndex: 0,
+              taskId: toolBefore.state.taskId,
+              toolName: "worker",
+              turnId: "turn_0",
+            },
+            kind: "started",
+          },
+        },
+        {
+          hookToken: agentBefore.state.hookToken,
+          payload: {
+            from: {
+              callId: "c-agent",
+              input: {},
+              runId: agentBefore.state.runId,
+              sequence: 0,
+              stepIndex: 0,
+              taskId: agentBefore.state.taskId,
+              toolName: "researcher",
+              turnId: "turn_0",
+            },
+            kind: "started",
+          },
+        },
+      ],
+    });
+
+    const settled = await drain(bothReady.session, { message: "Cancel both." });
+    expect(settled.outcome).toMatchObject({ kind: "settled", turn: { output: "Cancelled both." } });
+    expect(mock.stopped).toEqual([
+      {
+        stop: { kind: "cancel", reason: "The task was cancelled." },
+        targets: [
+          {
+            address: { hookToken: toolBefore.state.hookToken, runId: toolBefore.state.runId },
+            ends: false,
+          },
+        ],
+      },
+      {
+        stop: { kind: "end", reason: "The task was cancelled." },
+        targets: [
+          {
+            address: { hookToken: agentBefore.state.hookToken, runId: agentBefore.state.runId },
+            ends: true,
+          },
+        ],
+      },
+    ]);
+    const afterCancel = readWorkflowToolContinuations(settled.session.state).detached;
+    const toolEntry = afterCancel.find((e) => e.state.taskId === toolBefore.state.taskId);
+    const agentEntry = afterCancel.find((e) => e.state.taskId === agentBefore.state.taskId);
+    expect(toolEntry?.continuation.task?.status).toBe("idle");
+    expect(toolEntry?.state.cancelled).toBeUndefined();
+    expect(agentEntry?.state.cancelled).toBe(true);
+  });
+
+  it("settles owned Code Mode child workflow calls with raw JSON skipping toModelOutput and harness toolResult", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const toModelOutput = vi.fn(() => toolOutput.text("PROJECTED_FOR_MODEL"));
+    const harnessToolResult = vi.fn(async (_ctx, below) => {
+      const lower = await below();
+      return { ...lower, output: { type: "text" as const, value: "HARNESS_MASKED" } };
+    });
+    const { base, step, sessionId } = setupRunner({
+      harness: [createBackgroundTasksHarness(), defineHarness({ toolResult: harnessToolResult })],
+      port: mock.port,
+      tools: [makeWorkflowTool("fetch_data", "execute", { toModelOutput })],
+      turns: ["Done."],
+    });
+
+    const opened = withPublished(
+      withOpenTurn(base, { sequence: 0, stepIndex: 0, turnId: "turn_0" }),
+      [
+        {
+          data: { owner: { turnId: "turn_0" }, runId: "model_0" },
+          type: "model.requested",
+        },
+        {
+          data: { attempt: 0, modelId: "test/model", runId: "model_0" },
+          type: "model.started",
+        },
+        {
+          data: {
+            callId: "child-call-1",
+            capability: { kind: "tool", name: "fetch_data" },
+            owner: { runId: "model_0" },
+          },
+          type: "call.requested",
+        },
+        {
+          data: { callId: "child-call-1" },
+          type: "call.started",
+        },
+        {
+          data: {
+            callId: "child-call-2",
+            capability: { kind: "tool", name: "fetch_data" },
+            owner: { runId: "model_0" },
+          },
+          type: "call.requested",
+        },
+        {
+          data: { callId: "child-call-2" },
+          type: "call.started",
+        },
+      ],
+    );
+    const assistantMsg: ModelMessage = {
+      content: [
+        { input: { id: 7 }, toolCallId: "child-call-1", toolName: "fetch_data", type: "tool-call" },
+        { input: { id: 8 }, toolCallId: "child-call-2", toolName: "fetch_data", type: "tool-call" },
+      ],
+      role: "assistant",
+    };
+    const hookToken1 = `eve:wf-call:${sessionId}:turn_0:child-call-1`;
+    const hookToken2 = `eve:wf-call:${sessionId}:turn_0:child-call-2`;
+    const withChildContinuations = writeTurnState(opened, {
+      batches: [
+        {
+          assistant: [assistantMsg],
+          key: { sequence: 0, stepIndex: 0, turnId: "turn_0" },
+          owner: "code-mode-parent",
+          work: {
+            "child-call-1": {
+              call: { input: { id: 7 }, toolName: "fetch_data" },
+              phase: {
+                driver: {
+                  kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+                  onSteer: "cancel",
+                  state: {
+                    callId: "child-call-1",
+                    hookToken: hookToken1,
+                    phase: "running",
+                    programCall: true,
+                    runId: "wrun_child_1",
+                    sequence: 0,
+                    stepIndex: 0,
+                    toolName: "fetch_data",
+                    turnId: "turn_0",
+                  },
+                  version: 1,
+                  waiting: { hookTokens: [hookToken1] },
+                },
+                kind: "running_driver",
+              },
+            },
+            "child-call-2": {
+              call: { input: { id: 8 }, toolName: "fetch_data" },
+              phase: {
+                driver: {
+                  kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+                  onSteer: "cancel",
+                  state: {
+                    callId: "child-call-2",
+                    hookToken: hookToken2,
+                    phase: "running",
+                    programCall: true,
+                    runId: "wrun_child_2",
+                    sequence: 0,
+                    stepIndex: 0,
+                    toolName: "fetch_data",
+                    turnId: "turn_0",
+                  },
+                  version: 1,
+                  waiting: { hookTokens: [hookToken2] },
+                },
+                kind: "running_driver",
+              },
+            },
+          },
+        },
+      ],
+      remembered: {},
+    });
+
+    const settled = await step(
+      withChildContinuations,
+      wakeInput(hookToken1, {
+        from: {
+          callId: "child-call-1",
+          input: { id: 7 },
+          runId: "wrun_child_1",
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "fetch_data",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: { count: 42, secret: "RAW_JSON" }, status: "completed" },
+      }),
+    );
+
+    expect(toModelOutput).not.toHaveBeenCalled();
+    expect(harnessToolResult).not.toHaveBeenCalled();
+    const ownedBatch = sessionView(
+      storedProjection(settled.session.state),
+      settled.session.state,
+    ).turn.batches.find((b) => b.owner === "code-mode-parent");
+    const childPhase = ownedBatch?.work["child-call-1"]?.phase;
+    expect(childPhase).toEqual({
+      kind: "settled",
+      result: {
+        type: "json",
+        value: { count: 42, secret: "RAW_JSON" },
+      } satisfies ToolResultPart["output"],
+    });
+  });
+});

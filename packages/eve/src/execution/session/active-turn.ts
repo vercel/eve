@@ -26,7 +26,12 @@ import {
 import {
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
+  takeLeadingContinuationWakeMessages,
 } from "#execution/session/workflow-tool-run.js";
+import {
+  isContinuationWakeMessage,
+  type WorkflowToolWakeMessage,
+} from "#execution/tools/workflow/continuation-state.js";
 import type { AppliedRunMessage } from "#hosts/workflow/tools/apply-run-messages.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
@@ -204,6 +209,42 @@ export class ActiveTurn {
     return [...taken, ...takeLeadingAppliedRunMessages(this.input.inbox, admits)];
   }
 
+  takeContinuationWakes(): WorkflowToolWakeMessage[] {
+    const admits = runMessageBatchBudget();
+    const taken: WorkflowToolWakeMessage[] = [];
+    const kept: RuntimeEvent[] = [];
+    for (const event of this.runtimeResults) {
+      if (
+        event !== "cancelled" &&
+        event.kind === "workflow" &&
+        isContinuationWakeMessage(event.message) &&
+        admits(event.message)
+      ) {
+        taken.push(event.message);
+      } else {
+        kept.push(event);
+      }
+    }
+    this.runtimeResults.splice(0, this.runtimeResults.length, ...kept);
+    return [...taken, ...takeLeadingContinuationWakeMessages(this.input.inbox, admits)];
+  }
+
+  takeLeadingContinuationWakes(admits = runMessageBatchBudget()): WorkflowToolWakeMessage[] {
+    const taken: WorkflowToolWakeMessage[] = [];
+    for (let next = this.runtimeResults[0]; next !== undefined; next = this.runtimeResults[0]) {
+      if (
+        next === "cancelled" ||
+        next.kind !== "workflow" ||
+        !isContinuationWakeMessage(next.message) ||
+        !admits(next.message)
+      )
+        return taken;
+      taken.push(next.message);
+      this.runtimeResults.shift();
+    }
+    return [...taken, ...takeLeadingContinuationWakeMessages(this.input.inbox, admits)];
+  }
+
   async nextRuntimeEvent(timers: readonly Promise<string>[]): Promise<RuntimeEvent> {
     while (true) {
       const steered = this.reportSteering();
@@ -363,6 +404,7 @@ export class ActiveTurn {
 
 function asBoundaryMessage(event: RuntimeEvent): WorkflowToolRunMessage | undefined {
   if (event === "cancelled" || event.kind !== "workflow") return undefined;
+  if (isContinuationWakeMessage(event.message)) return undefined;
   if (event.message.from.taskId !== undefined) return event.message;
   if (isAgentSessionMessage(event.message)) return event.message;
   return undefined;

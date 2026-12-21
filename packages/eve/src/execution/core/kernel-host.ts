@@ -2,6 +2,7 @@ import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
 import {
+  ContinuationWakesKey,
   inspectContinuations,
   withAttachedStackContinuations,
 } from "#execution/core/continuation-driver.js";
@@ -62,6 +63,7 @@ import type {
 } from "#harness/types.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import {
+  attachClientContext,
   hasEphemeralClientContext,
   hasWakingTurnInput,
   readClientContext,
@@ -90,8 +92,7 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
   await store.apply(controlled(delivery, "clear", (cause) => clear(store.view(), { cause })));
   return {
     outcome: { kind: "idle" },
-    session:
-      runtime.hostPorts.host.backgroundTasks?.clearResults(store.session()) ?? store.session(),
+    session: store.session(),
   };
 }
 
@@ -215,7 +216,19 @@ async function driveKernel(
   };
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
 
-  const runtimeWork = await settleRuntimeWork(runtime, store, input);
+  const wakes = input?.continuationWakes;
+  let stepInput = input;
+  if (wakes !== undefined && wakes.length > 0) {
+    const existing = runtime.ctx.get(ContinuationWakesKey);
+    runtime.ctx.setVirtualContext(
+      ContinuationWakesKey,
+      existing !== undefined ? [...existing, ...wakes] : [...wakes],
+    );
+    const { continuationWakes: _wakes, ...rest } = input!;
+    stepInput = Object.keys(rest).length === 0 ? undefined : rest;
+  }
+
+  const runtimeWork = await settleRuntimeWork(runtime, store, stepInput);
   if (runtimeWork === undefined) return idle();
   const hitl = resolveHitlHandlers(runtime.config);
   const intake =
@@ -296,7 +309,10 @@ async function driveKernel(
     await driverFor(next.continuationKind, next.callId).cancel(runtime, store, next.callId);
     next = decideNext(snapshot(), step);
   }
-  const explicitTaskWake = consumeTaskWake(runtime, store);
+  const explicitTaskWake =
+    next.kind === "resume_continuation" || next.kind === "park"
+      ? false
+      : consumeTaskWake(runtime, store);
   const callWake = store.view().turn.next?.lastReason === "call";
   const freshInput = turn.messages.length > 0 || intake.opensTurn;
   const nextReason: "tasks" | "call" | "input" | undefined = explicitTaskWake
@@ -337,10 +353,16 @@ async function driveKernel(
     store.apply(
       queueInput(store.view(), turnInputOnly(received && { ...received, message: turn.message })),
     );
+  const requeueClientContext = async () => {
+    if (turn.clientContext !== undefined && turn.clientContext.length > 0) {
+      await store.apply(queueInput(store.view(), attachClientContext({}, turn.clientContext)));
+    }
+  };
   switch (next.kind) {
     case "resume_continuation": {
       const driver = driverFor(next.continuationKind, next.callId);
       if (next.requeueTurnInput) await requeue();
+      else await requeueClientContext();
       return await driver.resume(runtime, store, next.callId);
     }
     case "call_model": {
@@ -356,6 +378,8 @@ async function driveKernel(
         : await runNext(() => ({ model: true }), nextReason);
     }
     case "park":
+      if (step.hasTurnMessages) await requeue();
+      else await requeueClientContext();
       return parkSession(runtime, store, next.wakeAt);
     case "yield_queued":
       await requeue();

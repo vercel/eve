@@ -8,12 +8,7 @@ import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { toolsLayer } from "#compiler/stack/tools.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
-import {
-  createTask,
-  defaultBackgroundTasksPort,
-  readTaskTable,
-  writeTaskTable,
-} from "#execution/core/background-tasks.js";
+import { saveContinuations } from "#harness/session-machine/transitions.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { settleTurn } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
@@ -92,7 +87,7 @@ function setupHarnessTurn(
     endsTurn: false,
     finalReplyOnly: false,
     hasDelegatedCaller: false,
-    hostPorts: resolveCoreHost({ host: { backgroundTasks: defaultBackgroundTasksPort } }),
+    hostPorts: resolveCoreHost({}),
     instrumentation: undefined,
     isFrameworkTool: () => false,
     setFrameworkTools: () => {},
@@ -375,14 +370,31 @@ describe("runNextStage actions", () => {
   it("keeps the turn input in history when next waits for tasks", async () => {
     const setup = setupHarnessTurn(defineHarness({ next: () => ({ wait: "tasks" }) }));
     const { runtime, store } = setup;
-    const created = createTask(readTaskTable(store.session().state), {
-      callId: "call_1",
-      kind: "tool",
-      name: "report",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    store.setSession(writeTaskTable(store.session(), created.table));
+    const taskId = "report-task-1";
+    store.setSession(
+      saveTransition(
+        store.session(),
+        saveContinuations(store.view(), [
+          {
+            callId: taskId,
+            detached: true,
+            kind: "builtin-durable",
+            onSteer: "keep",
+            state: { toolName: "report" },
+            task: {
+              holdsTurn: true,
+              status: "working",
+              taskId,
+              taskKind: "tool",
+              toolName: "report",
+              waitingOn: "hook",
+            },
+            version: 1,
+            waiting: { hookTokens: [`eve:task:s:${taskId}`] },
+          },
+        ]),
+      ),
+    );
     const pending = anchorToTurn(createUserMessage("user", "Alice asks for the report."), "turn_0");
     const result = await runNextStage(runtime, store, {
       defaultAction: () => ({ model: true }),
@@ -391,7 +403,7 @@ describe("runNextStage actions", () => {
       turnInput: [pending],
     });
     expect(result.outcome).toEqual({
-      hold: { kind: "tasks", taskIds: [created.taskId] },
+      hold: { kind: "tasks", taskIds: [taskId] },
       kind: "waiting",
     });
     expect(store.session().history).toEqual([pending]);
@@ -802,7 +814,6 @@ describe("runNextStage actions", () => {
           config: setup.runtime.config,
           ctx: setup.runtime.ctx,
           finalReplyOnly: false,
-          hostPorts: setup.runtime.hostPorts,
           session: setup.store.session(),
         },
         { conversation: [] },

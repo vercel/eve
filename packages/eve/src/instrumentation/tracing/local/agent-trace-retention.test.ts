@@ -30,7 +30,7 @@ describe("trace retention by live work", () => {
     const before = serializeContext(context);
     expect(() =>
       pruneAgentTraceState(context, "session", {
-        "eve.work": { version: 99 },
+        "eve.harness.turnState": { version: 99 },
       }),
     ).not.toThrow();
     expect(serializeContext(context)).toEqual(before);

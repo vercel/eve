@@ -4,7 +4,6 @@ import type { ApprovalMemory } from "#approval/evaluation.js";
 import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import { parkSession, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import type { ToolSignIn } from "#execution/tool-port/call-executor.js";
-import type { CoordinationToolCall } from "#execution/tool-port/coordination.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type { Clearance } from "#harness/clearance.js";
 import type { LimitAsk } from "#harness/hitl/budget-request.js";
@@ -16,12 +15,7 @@ import type {
   Batch,
   StepCoordinates,
 } from "#harness/session-machine/view.js";
-import type {
-  BackgroundTaskDispatchInput,
-  HarnessStepInput,
-  HarnessToolLookup,
-  StepResult,
-} from "#harness/types.js";
+import type { HarnessStepInput, HarnessToolLookup, StepResult } from "#harness/types.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
 import type { JsonObject } from "#shared/json.js";
@@ -62,7 +56,6 @@ export interface ParkBatchInput {
   readonly clearances?: Readonly<Record<string, Clearance>>;
   readonly continuations?: readonly ToolContinuation[];
   readonly signIns?: readonly ToolSignIn[];
-  readonly workflowCalls?: readonly CoordinationToolCall[];
 }
 
 export interface SignInInterruptInput {
@@ -124,18 +117,6 @@ export const resolveHitlHandlers = (
   config.harness.hitl ??
   config.continuations?.find((d) => d.hitl !== undefined)?.hitl;
 
-export function dispatchBackgroundCalls(
-  runtime: StepRuntime,
-  store: SessionStore,
-  input: BackgroundTaskDispatchInput,
-): readonly RuntimeWorkflowTaskRequest[] {
-  const port = runtime.hostPorts?.host?.backgroundTasks;
-  if (!port) return [];
-  const dispatched = port.dispatch(store.session(), input);
-  store.setSession(dispatched.session);
-  return dispatched.requests;
-}
-
 export async function parkOrDispatchBatch(
   runtime: StepRuntime,
   store: SessionStore,
@@ -156,7 +137,7 @@ export async function commitParkedStep(
   runtime: StepRuntime,
   store: SessionStore,
   step: ParkBatchStep,
-  batch: Pick<ParkBatchInput, "clearances" | "continuations" | "workflowCalls">,
+  batch: Pick<ParkBatchInput, "clearances" | "continuations">,
   options?: {
     readonly applyParked?: (
       parked: Pick<
@@ -168,15 +149,6 @@ export async function commitParkedStep(
   },
 ): Promise<StepResult> {
   const skip = options?.skipDispatch === true;
-  const tasks = skip
-    ? []
-    : dispatchBackgroundCalls(runtime, store, {
-        calls: batch.workflowCalls ?? [],
-        clearances: batch.clearances ?? {},
-        ...(step.program && { owner: step.program.callId }),
-        tools: step.tools,
-        turnId: step.event.turnId,
-      });
   if (step.extendHistory) {
     store.setSession(changeHistory(store.session(), { extend: step.extendHistory }));
   }
@@ -186,7 +158,7 @@ export async function commitParkedStep(
     excludedTools: step.excludedTools,
     messages: step.messages,
     program: step.program,
-    tasks,
+    tasks: [] as readonly RuntimeWorkflowTaskRequest[],
   });
   await (options?.applyParked
     ? options.applyParked(parked)

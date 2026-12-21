@@ -47,7 +47,6 @@ export function toEntryStep<T extends ModelMessage>(
     toolCalls: (step.toolCalls ?? []).map((toolCall) => entryCallOf(toolCall, resolve)),
     toolResults: (step.toolResults ?? []).map((toolResult) => entryCallOf(toolResult, resolve)),
     usage: step.usage,
-    workflow: step.workflow,
   };
   return [entryStep, [...responseMessages]];
 }

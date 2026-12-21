@@ -16,7 +16,7 @@ import type { OrphanedLine } from "#execution/publish-session-events.js";
 import { reconcileSessionContinuationToken } from "#execution/reconcile-session-continuation-token.js";
 import { resolveSessionStepResult } from "#execution/session/turn-step-result.js";
 import type { DurableStepResult } from "#execution/session/turn-step-types.js";
-import { formatSupersededTasksContext } from "#execution/tasks/session.js";
+import { formatSupersededTasksContext } from "#execution/tools/workflow/continuation-state.js";
 import { LEGACY_CODE_MODE_CONTINUATION_KIND } from "#backcompat/legacy-code-mode/driver.js";
 import { reconcileInterruptedTasks } from "#backcompat/superseded-tasks/reconcile-interrupted-tasks.js";
 import { interruptedAttemptNote, type InterruptedCall } from "#harness/interrupted-attempt.js";

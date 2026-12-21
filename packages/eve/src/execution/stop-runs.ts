@@ -2,13 +2,21 @@ import { WORKFLOW_CANCELLATION_SETTLE_MS } from "#execution/tools/workflow/cance
 import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
 import type { WorkflowToolRunAddress } from "#execution/tools/workflow/types.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
-import { getBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
-import { runtimeWait, storedProjection, turnPosition } from "#harness/session-machine/view.js";
+import { pollUntil } from "#shared/poll-until.js";
+import { readWorkflowToolContinuations } from "#execution/tools/workflow/continuation-state.js";
+import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { cancelRoutedRun, resumeRoutedHook, routedRunLive } from "#execution/hosts.js";
+import {
+  cancelRoutedRun,
+  resumeRoutedHook,
+  routedRunEnded,
+  routedRunLive,
+} from "#execution/hosts.js";
 import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("execution.stop-runs");
+const INTERRUPT_MESSAGE: WorkflowToolRunControlMessage = { kind: "interrupt" };
+const RUN_START_TIMEOUT_MS = 30_000;
 
 export type RunStop = Extract<WorkflowToolRunControlMessage, { readonly kind: "cancel" | "end" }>;
 
@@ -22,18 +30,36 @@ export function waitedCallRuns(session: {
   readonly state?: SessionStateMap;
 }): RunStopTarget[] {
   try {
-    const turnId =
-      runtimeWait(session.state)?.event.turnId ??
-      turnPosition(storedProjection(session.state)).turnId;
-    return getBlockingWorkflowToolRuns(session.state, turnId).map((run) => ({
-      ends: true,
-      run: run.address,
-    }));
+    const turnId = turnPosition(storedProjection(session.state)).turnId;
+    const { foreground } = readWorkflowToolContinuations(session.state);
+    return foreground.flatMap(({ state }) =>
+      (state.phase === "running" || state.phase === "interrupting") &&
+      (turnId === "" || state.turnId === turnId)
+        ? [{ ends: true, run: { hookToken: state.hookToken, runId: state.runId } }]
+        : [],
+    );
   } catch (error) {
     logError(log, "failed to read the workflow tool calls a cancelled turn waits on", error, {
       sessionId: session.sessionId,
     });
     return [];
+  }
+}
+
+export async function deliverWorkflowRunInterrupt(run: WorkflowToolRunAddress): Promise<void> {
+  const settled = await pollUntil(async () => {
+    try {
+      await resumeRoutedHook(run.hookToken, INTERRUPT_MESSAGE);
+      return true;
+    } catch (error) {
+      if (!isRunTargetGone(error)) throw error;
+    }
+    return (await routedRunEnded(run.runId)) ? true : undefined;
+  }, RUN_START_TIMEOUT_MS);
+  if (settled === undefined) {
+    throw new Error(
+      `Workflow tool run "${run.runId}" did not start taking commands within ${RUN_START_TIMEOUT_MS / 1000} seconds, so it has not received the interrupt yet.`,
+    );
   }
 }
 

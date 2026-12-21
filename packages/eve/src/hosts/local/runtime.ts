@@ -8,7 +8,11 @@ import type {
 } from "#channel/types.js";
 import { withoutActiveContextScope } from "#context/container.js";
 import { readRemoteChildBinding } from "#execution/child-binding.js";
-import { dispatchCoordinationOn } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
+import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
+import {
+  cancelWorkflowWork,
+  retireIdleWorkflowTasks,
+} from "#execution/tools/workflow/cancel-work.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import {
@@ -207,6 +211,7 @@ export function createLocalRuntime(
   const runTurnStep = turnStepOn({
     createRuntime: () => NO_STEP_RUNTIME,
     setAttributes: async () => {},
+    startWorkflowRun: runs.startRun,
     toolStubs,
     ...signInCallbacks,
   });
@@ -217,11 +222,11 @@ export function createLocalRuntime(
         : async (parentId, b) => registerInProcessRemoteBinding(parentId, b.childSessionId, b),
     stopLate: runs.stopLate,
   });
-  const dispatchRuns = dispatchCoordinationOn(runs.startRun);
   const sessionHost: SessionHost = {
     toolStubs,
     applyRunMessages: (i) => actor.working(() => applyMessages(i)),
-    dispatchRuns: (i) => actor.working(() => dispatchRuns(i)),
+    cancelWork: (i) => actor.working(() => withSessionStateDelta(i, cancelWorkflowWork)),
+    retireIdleTasks: (i) => actor.working(() => withSessionStateDelta(i, retireIdleWorkflowTasks)),
     runTurnStep: ({ abortSignal, sessionWritable, steeringSignal, ...data }) =>
       actor.working(async () => {
         const { sessionId } = data.sessionState;

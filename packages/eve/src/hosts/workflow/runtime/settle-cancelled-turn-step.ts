@@ -1,4 +1,3 @@
-import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import {
@@ -13,12 +12,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import { cancel, controlled, endContinuation } from "#harness/session-machine/transitions.js";
 import type { ControlDelivery } from "#harness/types.js";
 import { applyTransition, saveTransition, sessionView } from "#harness/session-machine/commit.js";
-import {
-  detachedContinuations,
-  runtimeWait,
-  storedProjection,
-} from "#harness/session-machine/view.js";
-import { removeBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
+import { detachedContinuations, storedProjection } from "#harness/session-machine/view.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { TokenUsage } from "#shared/token-usage.js";
@@ -48,11 +42,9 @@ export async function settleCancelledTurn(
   try {
     const step = { ...(await restoreSessionStep(input)), history: input.history };
     const durableState = step.durableSession.state;
-    const owningTurnId =
-      runtimeWait(durableState)?.event.turnId ??
-      activeTurnIdOf(storedProjection(durableState)) ??
-      "";
-    const detached = detachedContinuations(durableState);
+    const detached = detachedContinuations(durableState).filter(
+      (entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled",
+    );
     const transition = controlled(input.control, "cancel", (cause) =>
       cancel(sessionView(storedProjection(durableState), durableState), { cause }),
     );
@@ -79,10 +71,7 @@ export async function settleCancelledTurn(
           nextTaskHold.read(settled.state) !== undefined
             ? { ...settled, state: nextTaskHold.write(settled.state, undefined) }
             : settled;
-        const cancelledSession = removeBlockingWorkflowToolRuns(
-          { ...clearedHold, outputSchema: undefined },
-          owningTurnId,
-        );
+        const cancelledSession = { ...clearedHold, outputSchema: undefined };
         const spent = sessionUsage(settled);
         const spentNothing =
           spent.inputTokens +

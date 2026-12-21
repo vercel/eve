@@ -32,7 +32,11 @@ const CHECKPOINT_UPGRADES: Readonly<
 > = {
   18: (checkpoint) => withDefinitionRecords(withoutStoredPrompt(checkpoint)),
   19: (checkpoint) => withTurnBatches(checkpoint),
+  20: (checkpoint) => withoutLegacyRunningWork(checkpoint),
 };
+
+const RUNNING_WORK_STATE_KEY = "eve.work";
+const WORKFLOW_TOOL_KIND = "workflow-tool";
 
 const OFFERED_CATALOG_TOOLS_KEY = "eve.offeredCatalogTools";
 const HISTORY_STATE_KEY = "eve.historyState";
@@ -41,6 +45,178 @@ const TURN_STATE_KEY = SESSION_STATE_KEYS.turnState;
 const PROJECTION_STATE_KEY = SESSION_STATE_KEYS.sessionProjection;
 const HITL_REQUESTS_STATE_KEY = SESSION_STATE_KEYS.hitlRequests;
 const TOOL_EXECUTION_DENIED_MESSAGE = "Tool execution was denied.";
+
+function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecord {
+  const sessionState = checkpoint.sessionState;
+  if (!isObject(sessionState) || !isObject(sessionState.snapshot)) return checkpoint;
+  const snapshot = sessionState.snapshot;
+  if (!isObject(snapshot.session) || !isObject(snapshot.session.state)) return checkpoint;
+  const state = snapshot.session.state;
+  const rawWork = state[RUNNING_WORK_STATE_KEY];
+  if (rawWork === undefined) return checkpoint;
+
+  const { [RUNNING_WORK_STATE_KEY]: _dropped, ...restState } = state;
+  const rawTurn = isObject(restState[TURN_STATE_KEY])
+    ? (restState[TURN_STATE_KEY] as CheckpointRecord)
+    : undefined;
+  const existingBatches = Array.isArray(rawTurn?.batches) ? rawTurn.batches : [];
+  const existingDetached = Array.isArray(rawTurn?.detached) ? [...rawTurn.detached] : [];
+  const detachedIds = new Set(
+    existingDetached.flatMap((entry) =>
+      isObject(entry) && typeof entry.callId === "string" ? [entry.callId] : [],
+    ),
+  );
+
+  const migratedDetached: CheckpointRecord[] = [];
+  if (isObject(rawWork) && Array.isArray(rawWork.tasks)) {
+    for (const task of rawWork.tasks) {
+      if (
+        !isObject(task) ||
+        typeof task.id !== "string" ||
+        typeof task.name !== "string" ||
+        !isObject(task.run) ||
+        typeof task.run.runId !== "string" ||
+        typeof task.run.hookToken !== "string" ||
+        detachedIds.has(task.id)
+      ) {
+        continue;
+      }
+      const calls = Array.isArray(task.calls)
+        ? task.calls.filter(
+            (call): call is { callId: string; turnId: string } =>
+              isObject(call) && typeof call.callId === "string" && typeof call.turnId === "string",
+          )
+        : [];
+      const cancelled = task.cancelled === true;
+      const resumable = task.resumable === true;
+      const taskKind = task.kind === "agent" ? "agent" : "tool";
+      const status = cancelled ? "cancelled" : calls.length > 0 ? "working" : "idle";
+      if (!cancelled && !resumable && calls.length === 0) continue;
+      detachedIds.add(task.id);
+      migratedDetached.push({
+        callId: task.id,
+        detached: true,
+        kind: WORKFLOW_TOOL_KIND,
+        onSteer: "keep",
+        state: {
+          activeCalls: calls,
+          ...(cancelled && { cancelled: true }),
+          hookToken: task.run.hookToken,
+          phase: "detached",
+          resumable,
+          runId: task.run.runId,
+          started: task.run.started === true,
+          taskId: task.id,
+          taskKind,
+          toolName: task.name,
+          ...(isObject(task.run.usage) && { usage: task.run.usage }),
+        },
+        task: {
+          holdsTurn: status === "working",
+          ...(resumable && !cancelled && { keepTaskOpen: true, resumable: true }),
+          status,
+          taskId: task.id,
+          taskKind,
+          toolName: task.name,
+          ...(status === "working" && { waitingOn: "hook" }),
+        },
+        version: 1,
+        waiting: { hookTokens: [task.run.hookToken] },
+      });
+    }
+  }
+
+  const callRuns = new Map<string, CheckpointRecord>();
+  if (isObject(rawWork) && Array.isArray(rawWork.calls)) {
+    for (const entry of rawWork.calls) {
+      if (
+        isObject(entry) &&
+        typeof entry.callId === "string" &&
+        typeof entry.toolName === "string" &&
+        isObject(entry.origin) &&
+        typeof entry.origin.turnId === "string" &&
+        typeof entry.origin.stepIndex === "number" &&
+        isObject(entry.address) &&
+        typeof entry.address.runId === "string" &&
+        typeof entry.address.hookToken === "string"
+      ) {
+        callRuns.set(entry.callId, entry);
+      }
+    }
+  }
+
+  const nextBatches =
+    callRuns.size === 0
+      ? existingBatches
+      : existingBatches.map((batch) => {
+          if (!isObject(batch) || !isObject(batch.work)) return batch;
+          let changed = false;
+          const work: Record<string, unknown> = { ...batch.work };
+          const keySeq =
+            isObject(batch.key) && typeof batch.key.sequence === "number" ? batch.key.sequence : 0;
+          for (const [callId, rawEntry] of Object.entries(work)) {
+            const run = callRuns.get(callId);
+            if (run === undefined || !isObject(rawEntry) || !isObject(rawEntry.phase)) continue;
+            if (rawEntry.phase.kind === "settled" || rawEntry.phase.kind === "running_driver")
+              continue;
+            const origin = run.origin as CheckpointRecord;
+            const address = run.address as CheckpointRecord;
+            changed = true;
+            work[callId] = {
+              ...rawEntry,
+              phase: {
+                driver: {
+                  kind: WORKFLOW_TOOL_KIND,
+                  onSteer: "cancel",
+                  state: {
+                    callId,
+                    hookToken: address.hookToken,
+                    phase: "running",
+                    runId: address.runId,
+                    sequence: keySeq,
+                    stepIndex: origin.stepIndex,
+                    toolName: run.toolName,
+                    turnId: origin.turnId,
+                  },
+                  version: 1,
+                  waiting: { hookTokens: [address.hookToken] },
+                },
+                kind: "running_driver",
+              },
+            };
+          }
+          return changed ? { ...batch, work } : batch;
+        });
+
+  const nextDetached = [...existingDetached, ...migratedDetached];
+  const nextTurn: CheckpointRecord | undefined =
+    rawTurn !== undefined || nextDetached.length > 0
+      ? {
+          batches: nextBatches,
+          remembered: isObject(rawTurn?.remembered) ? rawTurn.remembered : {},
+          ...(rawTurn?.queued !== undefined && { queued: rawTurn.queued }),
+          ...(rawTurn?.next !== undefined && { next: rawTurn.next }),
+          ...(nextDetached.length > 0 && { detached: nextDetached }),
+        }
+      : undefined;
+
+  return {
+    ...checkpoint,
+    sessionState: {
+      ...sessionState,
+      snapshot: {
+        ...snapshot,
+        session: {
+          ...snapshot.session,
+          state: {
+            ...restState,
+            ...(nextTurn !== undefined && { [TURN_STATE_KEY]: nextTurn }),
+          },
+        },
+      },
+    },
+  };
+}
 
 function withTurnBatches(checkpoint: CheckpointRecord): CheckpointRecord {
   const sessionState = checkpoint.sessionState;

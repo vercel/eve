@@ -11,7 +11,6 @@ import { recordAnswerResponders } from "#execution/core/core-step.js";
 import {
   attemptTelemetryOf,
   commitParkedStep,
-  dispatchBackgroundCalls,
   withOwnOutputs,
   type HitlExecutionHandlers,
   type HumanDecisions,
@@ -45,7 +44,6 @@ import {
   checkResponders,
   clearQueuedInput,
   compactInput,
-  dispatch,
   isEmptyInput,
   openDeferredApprovals,
   openLimit,
@@ -88,7 +86,6 @@ import {
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
-import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
@@ -376,6 +373,7 @@ async function runApproved(
           ...(parked.excludedTools !== undefined && { excludedTools: parked.excludedTools }),
           ...(sharedLockQueue !== undefined && { lockQueue: sharedLockQueue }),
           messages: store.session().history,
+          ...(parked.owner !== undefined && { programCall: true }),
           publish: store.publish,
           responderOf: (a) => a.responder,
           ...(sharedSchedule !== undefined && { schedule: sharedSchedule }),
@@ -394,25 +392,8 @@ async function runApproved(
   const fulfilled = ran.flatMap((g) => (g.status === "fulfilled" ? [g.value] : []));
   const rejected = ran.find((g) => g.status === "rejected");
   if (rejected?.status === "rejected") throw rejected.reason;
-  const tasks: RuntimeWorkflowTaskRequest[] = [];
-  for (const run of fulfilled) {
-    tasks.push(
-      ...dispatchBackgroundCalls(runtime, store, {
-        calls: run.workflow.map(({ callId: toolCallId, input, toolName }) => ({
-          input,
-          toolCallId,
-          toolName,
-        })),
-        clearances: run.clearances,
-        owner: run.parked.owner,
-        tools: run.tools,
-        turnId: run.parked.key.turnId,
-      }),
-    );
-  }
   const continuations = fulfilled.flatMap((r) => r.continuations);
   const asks = fulfilled.flatMap((r) => r.approvals);
-  if (tasks.length) await store.apply(dispatch(view(), { tasks }));
   if (continuations.length) await store.apply(saveContinuations(view(), continuations));
   const projectionScope = toolOutputScope(runtime, store);
   const settledResults = (
@@ -650,13 +631,7 @@ export async function parkBatch(
     : [];
   return stopForSignIn(runtime, store, {
     ...signIn,
-    calls: [
-      ...signIn.calls,
-      ...contCalls,
-      ...(batch.workflowCalls ?? []).map(({ input, toolCallId, toolName }) =>
-        toStopped(toolCallId, toolName, input),
-      ),
-    ],
+    calls: [...signIn.calls, ...contCalls],
   });
 }
 

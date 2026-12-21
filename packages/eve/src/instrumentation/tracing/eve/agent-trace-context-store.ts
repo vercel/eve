@@ -13,7 +13,7 @@ import type {
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { actionIdempotencyKey } from "#instrumentation/lifecycle.js";
 import type { SessionStateMap } from "#harness/types.js";
-import { getBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
+import { activeWorkflowRunCallIds } from "#execution/tools/workflow/continuation-state.js";
 
 import { createLogger } from "#context/logging.js";
 import type { InstrumentationDecision } from "#shared/trace-policy.js";
@@ -98,7 +98,7 @@ function pruneTraceOwnership(
 ): void {
   const state = context.get(AgentTraceContextKey);
   if (state === undefined) return;
-  const calls = new Set(getBlockingWorkflowToolRuns(sessionState).map((run) => run.callId));
+  const calls = new Set(activeWorkflowRunCallIds(sessionState));
   const entries = Object.fromEntries(
     Object.entries(state.entries).filter(
       ([, entry]) =>

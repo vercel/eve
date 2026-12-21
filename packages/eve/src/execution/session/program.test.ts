@@ -118,11 +118,6 @@ function makeBoot(
 function makeHost(action: "done" | "parked", moves?: SessionHost["moves"]): SessionHost {
   return {
     applyRunMessages: vi.fn(async () => ({ cancelled: false, stateDelta: {} })),
-    dispatchRuns: vi.fn(async () => ({
-      pending: { executing: [], refused: [], started: [] },
-      results: [],
-      stateDelta: {},
-    })),
     ...(moves !== undefined && { moves }),
     runTurnStep: vi.fn(async () =>
       action === "done"
