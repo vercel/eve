@@ -136,6 +136,9 @@ about no one repo goes in `project-<name>`.
 
 ## Make it yours
 
+For multi-part or parallel work, the `decompose-goal`, `claim-work` and `validate-work` skills help
+workers coordinate file edits and avoid redundant checks. Scope labels are advisory, not file locks.
+
 | To change                                                                                                                                                                                                                               | Edit                                    |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | How it works on every turn: what it answers, how it triages, how it writes                                                                                                                                                              | `agent/lib/instructions.ts`             |

@@ -41,7 +41,8 @@ nothing. In a thread only on the board, anyone's `@handle` reaches them.
 
 ## Claiming and editing
 
-- To take on work, claim its thread: `vb label <root> owner=<you> --if-unset owner`. If it fails,
+- For parallel edits, follow claim-work instead of claiming first: it sets ownership and scope together.
+- For other work, claim its thread: `vb label <root> owner=<you> --if-unset owner`. If it fails,
   someone else has it.
 - `vb label <id> k=v` sets any label; `vb label <id> k=v --if k=<old>` moves it on only if nobody
   else did.
