@@ -349,19 +349,25 @@ describe("buildStepCatalog", () => {
     it("are offered while a tool the session sees starts or promotes tasks, deferred or not", async () => {
       expect(await offeredFor({ tools: [inlineTool("add")] })).toEqual(NOT_OFFERED);
       expect(await offeredFor({ tools: [workflowTool("deploy_service")] })).toEqual(NOT_OFFERED);
-      expect(await offeredFor({ tools: [inlineTool("bash", { promotesToTask: true })] })).toEqual(
-        OFFERED,
-      );
+      const detachingBash = {
+        registration: {
+          build: () => [],
+          detaches: true as const,
+          kind: "durable" as const,
+          onSteer: "cancel" as const,
+        },
+      };
+      expect(await offeredFor({ tools: [inlineTool("bash", detachingBash)] })).toEqual(OFFERED);
       expect(
         await offeredFor({
           session: CHILD,
-          tools: [inlineTool("bash", { deferred: true, promotesToTask: true })],
+          tools: [inlineTool("bash", { ...detachingBash, deferred: true })],
         }),
       ).toEqual(OFFERED);
       expect(
         await offeredFor({
           session: CHILD,
-          tools: [inlineTool("bash", { availableInSubagents: false, promotesToTask: true })],
+          tools: [inlineTool("bash", { ...detachingBash, availableInSubagents: false })],
         }),
       ).toEqual(NOT_OFFERED);
       expect(

@@ -15,7 +15,6 @@ import { mintClearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession } from "#harness/types.js";
 import { toolOutputContext } from "#testing/tool-output-context.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 const session: HarnessSession = {
   compaction: {},
@@ -144,39 +143,6 @@ describe("core background-tasks", () => {
       target: "agent",
     });
   });
-
-  it("admits promoted tasks through the non-owner dispatch path with their workflow id", () => {
-    const clearance = mintClearance("call-promoted");
-    const promoted: PromotedTaskCall = {
-      callId: "call-promoted",
-      clearance,
-      handoff: { job: "deploy" },
-      input: { target: "prod" },
-      preview: "Deploying…",
-      toolName: "deploy",
-      workflowId: "workflow//eve//deployJob",
-    };
-
-    const result = dispatchCalls(session, {
-      calls: [],
-      clearances: {},
-      promoted: [promoted],
-      tools: new Map(),
-      turnId: "turn_1",
-    });
-
-    expect(result.requests).toHaveLength(1);
-    expect(result.requests[0]).toMatchObject({
-      callId: "call-promoted",
-      executeInput: { job: "deploy" },
-      kind: "workflow-task",
-      preview: "Deploying…",
-      toolName: "deploy",
-      workflowId: "workflow//eve//deployJob",
-    });
-    expect(result.requests[0]?.entry.entryPoint).toBe("task");
-  });
-
   it("marks agent-models workflow tasks as kind agent in commitTask", () => {
     const committed = commitTask(
       session,

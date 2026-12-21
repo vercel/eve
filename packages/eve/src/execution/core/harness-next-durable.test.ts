@@ -1,10 +1,7 @@
 import { expect, it } from "vitest";
 import { z } from "zod";
 
-import {
-  createBuiltinDurableDriver,
-  defineBuiltinDurableTool,
-} from "#hosts/fenced/durable-tools.js";
+import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { runCoreTurn } from "#testing/scripted-model.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
@@ -25,7 +22,7 @@ it.each(["model", "harness"] as const)(
           }),
         },
         tools: {
-          order_status: defineBuiltinDurableTool({
+          order_status: defineResumableTool({
             description: "Look up the current order status.",
             inputSchema: z.object({}),
           }),
@@ -34,10 +31,13 @@ it.each(["model", "harness"] as const)(
       message,
       session: {
         continuations: [
-          createBuiltinDurableDriver({
-            order_status: async () => {
-              executions.push("durable");
-              return { status: "shipped" };
+          createResumableToolDriver({
+            order_status: {
+              resume: () => ({ done: { status: "shipped" } }),
+              start: () => {
+                executions.push("durable");
+                return { done: { status: "shipped" } };
+              },
             },
           }),
         ],

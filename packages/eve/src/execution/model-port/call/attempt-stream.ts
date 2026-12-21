@@ -246,6 +246,7 @@ export async function executeAttemptStream(
           telemetry,
           toolCalls: batchToolCalls,
           tools: catalog,
+          view: () => store.view(),
         });
       };
       const mergeSettledEager = (
@@ -330,7 +331,6 @@ export async function executeAttemptStream(
         ...calls.signIns.map((s) => s.callId),
         ...calls.approvals.map((a) => a.call.callId),
         ...calls.continuations.map((c) => c.callId),
-        ...calls.promotedTasks.map((p) => p.callId),
         ...calls.workflow.map((w) => w.callId),
       ]);
       const notRun = answerSkippedToolCalls(stepResult, catalog, handled);

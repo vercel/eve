@@ -313,6 +313,13 @@ export class SessionExecution {
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
     const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
+    const CONTINUATION_WAKE_ID = "__continuation_wake__";
+    const continuationWakeAt =
+      paused.on === "continuations" || paused.on === "tasks" ? paused.wakeAt : undefined;
+    let continuationTimer: Promise<string> | undefined =
+      continuationWakeAt !== undefined
+        ? this.input.host.until(continuationWakeAt).then(() => CONTINUATION_WAKE_ID)
+        : undefined;
     let interrupted = false;
     while (true) {
       if (
@@ -331,23 +338,40 @@ export class SessionExecution {
         if (steering !== undefined) return steering;
       }
       if (paused.on === "tasks") {
-        const wake = taskPauseWake(sessionTaskTable(this.input.cursor), interrupted);
-        if (wake !== undefined) {
-          const input = this.withSteering(turn, {});
-          return wake === "settled" ? { taskWake: true, input } : input;
+        const table = sessionTaskTable(this.input.cursor);
+        if (Object.keys(table).length > 0 || continuationTimer === undefined) {
+          const wake = taskPauseWake(table, interrupted);
+          if (wake !== undefined) {
+            const input = this.withSteering(turn, {});
+            return wake === "settled" ? { taskWake: true, input } : input;
+          }
+        } else if (interrupted) {
+          const steering = turn.takeSteering({ heldSince });
+          if (steering !== undefined) return steering;
         }
       }
       const runtimeResults = await calls?.ready(interrupted);
       if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
 
-      const next = await turn.nextRuntimeEvent(calls?.timers() ?? []);
+      const timers = [
+        ...(calls?.timers() ?? []),
+        ...(continuationTimer !== undefined ? [continuationTimer] : []),
+      ];
+      const next = await turn.nextRuntimeEvent(timers);
       if (next === "cancelled") return next;
       switch (next.kind) {
         case "steering":
+          if (paused.on === "continuations") {
+            return turn.takeSteering({ heldSince }) ?? this.withSteering(turn, {});
+          }
           if (!interrupted) await calls?.interrupt();
           interrupted = true;
           continue;
         case "timeout":
+          if (next.callId === CONTINUATION_WAKE_ID) {
+            continuationTimer = undefined;
+            return this.withSteering(turn, {});
+          }
           calls?.timedOut(next.callId);
           continue;
         case "runtime-action-result":

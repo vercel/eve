@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import type { AlsContext } from "#context/container.js";
-import { resolveKey, type ContextKey } from "#context/key.js";
+import { ContextKey, resolveKey } from "#context/key.js";
 import {
   ParentSessionKey,
   ScheduleIdKey,
@@ -51,11 +51,17 @@ import type {
 } from "#harness/types.js";
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
+import { holdingDetachedTaskIds } from "#kernel/continuation.js";
 import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 const log = /*#__PURE__*/ createLogger("harness.step");
+
+export const LiveStepScopeKey = /*#__PURE__*/ new ContextKey<{
+  readonly runtime: StepRuntime;
+  readonly store: SessionStore;
+}>("eve.liveStepScope");
 
 export interface SessionStore {
   readonly session: () => HarnessSession;
@@ -154,7 +160,19 @@ export function createStepRuntimeAndStore(input: {
     setFrameworkTools: input.setFrameworkTools,
   };
 
+  if (ctx !== undefined) ctx.setVirtualContext(LiveStepScopeKey, { runtime, store });
+
   return { runtime, store };
+}
+
+export function workingTaskIdsOf(runtime: StepRuntime, store: SessionStore): readonly string[] {
+  const hostIds = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
+  const detachedIds = holdingDetachedTaskIds(store.view().turn.detached);
+  return detachedIds.length === 0
+    ? hostIds
+    : hostIds.length === 0
+      ? detachedIds
+      : [...hostIds, ...detachedIds];
 }
 
 export function hasQueuedTurnInput(view: SessionView): boolean {

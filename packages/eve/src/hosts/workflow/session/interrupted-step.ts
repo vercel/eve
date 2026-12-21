@@ -34,7 +34,7 @@ import {
   durableContinuationRecoveryHooks,
   durableContinuationsOf,
   isDurableChildCall,
-} from "#execution/durable/continuation.js";
+} from "#execution/code-mode/batch.js";
 import { batchApprovalAsks, batchContinuations } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
 import {

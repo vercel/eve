@@ -1449,7 +1449,6 @@ const RAW_WORKFLOW_IMPORT = /^(?:@workflow\/|workflow(?:\/|$))/;
 // callers rather than opening Workflow internals to the surrounding runtime directories.
 export const WORKFLOW_ENTRY_CALLERS = new Map(
   Object.entries({
-    "backcompat/superseded-tasks/reconcile-interrupted-tasks.ts": ["tasks/steps.js"],
     "cli/commands/logs-events.ts": ["sdk-runtime.js", "world-dir.js", "world-local.js"],
     "cli/dev/diagnostic-dump.ts": ["world-dir.js"],
     "execution/session/active-turn.ts": [
@@ -1485,7 +1484,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "session/settle-control-delivery-step.js",
       "subagents/parent-notification.js",
     ],
-    "execution/session/task-steps.ts": ["tasks/steps.js"],
+    "execution/session/task-steps.ts": ["tools/task-runs.js"],
     "execution/session/turn-step.ts": [
       "session/interrupted-step.js",
       "subagents/parent-notification.js",
@@ -1513,8 +1512,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "dynamic-workflow/tool.js",
       "subagents/workflow.js",
       "tools/agent-router-workflow.js",
-      "tools/provided/ask-question-workflow.js",
-      "tools/provided/sleep-workflow.js",
     ],
     "hosts/runtime/workflow-host.ts": [
       "invocation/owned-run.js",

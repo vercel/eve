@@ -8,7 +8,7 @@ import {
 } from "#execution/publish-session-events.js";
 import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { applyTaskRunMessage, type TaskRunMessage } from "#hosts/workflow/tasks/steps.js";
+import { applyTaskRunMessage, type TaskRunMessage } from "#hosts/workflow/tools/task-runs.js";
 import { isActiveTaskRun, readTaskTable } from "#execution/tasks/table.js";
 import type {
   WorkflowToolRunAgentSentMessage,
@@ -17,7 +17,7 @@ import type {
   WorkflowToolRunRef,
 } from "#execution/tools/workflow/messages.js";
 import { callProgress } from "#harness/call-facts.js";
-import { openChild, recordChildSent } from "#harness/session-machine/children.js";
+import { openChild, recordChildSent } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { Commit, SessionPublication } from "#harness/types.js";
 import type { Progress } from "#protocol/session-events/facts.js";

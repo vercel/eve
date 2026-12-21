@@ -1,9 +1,6 @@
 import { programFields } from "#execution/code-mode/harness.js";
-import {
-  isFrameworkTool,
-  isInteractionOnly,
-  isPromotesToTask,
-} from "#tools/provided/framework-tool.js";
+import { isFrameworkTool, isInteractionOnly } from "#tools/provided/framework-tool.js";
+import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
 
 import type { Runtime } from "#channel/types.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -158,7 +155,7 @@ function createRegisteredHarnessToolDefinition(input: {
     frameworkTool: isFrameworkTool(def) || def.owner.kind === "framework",
     inputSchema: def.inputSchema ?? UNSPECIFIED_INPUT_SCHEMA,
     ...(isInteractionOnly(def) && { interactionOnly: true }),
-    ...(isPromotesToTask(def) && { promotesToTask: true }),
+    ...liveRegistrationFields(registrationOf(def)),
     name: def.name,
     approval: def.approval,
     outputSchema: def.outputSchema,

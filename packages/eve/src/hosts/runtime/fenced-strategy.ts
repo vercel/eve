@@ -1,9 +1,6 @@
 import { createCoreAgent } from "#embed/core-agent.js";
-import {
-  createCoreActorRuntime,
-  SUBAGENT_SESSION_MARKER,
-  type CoreActorRuntime,
-} from "#embed/core-subagents.js";
+import { createCoreActorRuntime, type CoreActorRuntime } from "#embed/core-actor.js";
+import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
   createActorLineStore,

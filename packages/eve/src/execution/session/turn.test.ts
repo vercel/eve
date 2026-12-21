@@ -10,7 +10,7 @@ import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.
 import { sleep } from "@workflow/core";
 import { createTurnControl } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelTasksStep } from "#hosts/workflow/tasks/steps.js";
+import { cancelTasksStep } from "#hosts/workflow/tools/task-runs.js";
 import { turnStep } from "#hosts/workflow/host/turn-step.js";
 import { publishSessionEvents, type Entered } from "#execution/publish-session-events.js";
 import type {
@@ -100,7 +100,7 @@ vi.mock("#execution/publish-session-events.js", async (importOriginal) => {
 vi.mock("#hosts/workflow/host/turn-step.js", () => ({
   turnStep: vi.fn(),
 }));
-vi.mock("#hosts/workflow/tasks/steps.js", async (importOriginal) => ({
+vi.mock("#hosts/workflow/tools/task-runs.js", async (importOriginal) => ({
   ...(await importOriginal()),
   cancelTasksStep: vi.fn(async () => ({ stateDelta: {} })),
 }));

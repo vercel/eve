@@ -615,3 +615,5 @@ function recoverContinuations(
   });
   return changed ? { ...turn, batches } : turn;
 }
+
+export { endChildTask, openChild, recordChildSent, startChildTask } from "./transitions.js";

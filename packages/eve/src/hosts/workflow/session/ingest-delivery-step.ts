@@ -22,7 +22,7 @@ import {
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { formatSupersededTasksContext } from "#execution/tasks/session.js";
-import { cancelTasks } from "#hosts/workflow/tasks/steps.js";
+import { cancelTasks } from "#hosts/workflow/tools/task-runs.js";
 import type { TaskRecord } from "#execution/tasks/table.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { storedProjection } from "#harness/session-machine/view.js";

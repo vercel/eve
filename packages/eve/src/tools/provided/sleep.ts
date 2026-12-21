@@ -1,5 +1,5 @@
-import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
-import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
+import { defineResumableTool, SLEEP_SPEC } from "#public/internal/index.js";
+import type { ToolDefinition } from "#public/tools/index.js";
 import { toInterruptibleModelOutput, type InterruptedOutput } from "#tools/provided/interrupted.js";
 import {
   defineJsonSchema,
@@ -39,15 +39,21 @@ const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>(SLEEP_OUTPUT_SCHEM
  * Each call runs as a durable workflow, so the wait does not hold an
  * application runtime open. A new message ends the wait early.
  */
-export const sleep: WorkflowExecuteToolDefinition<SleepToolInput, SleepToolOutput> = Object.assign(
+export const sleep: ToolDefinition<SleepToolInput, SleepToolOutput> = Object.assign(
   frameworkTool(
-    defineWorkflowTool({
+    defineResumableTool<SleepToolInput, { readonly seconds: number }, SleepToolOutput>({
       description: SLEEP_TOOL_DESCRIPTION,
-      execute: interactionOnly(providedWorkflowTools.sleep),
       inputSchema: SLEEP_INPUT_SCHEMA,
+      onSteer: "cancel",
       outputSchema: SLEEP_OUTPUT_SCHEMA,
       toModelOutput: toInterruptibleModelOutput,
+      ...SLEEP_SPEC,
     }),
   ),
-  { [PORTABLE_BUILTIN_TOOL]: "sleep" as const },
+  {
+    execute: interactionOnly(async (): Promise<SleepToolOutput> => {
+      throw new Error('The "sleep" tool requires the eve runtime.');
+    }),
+    [PORTABLE_BUILTIN_TOOL]: "sleep" as const,
+  },
 );

@@ -34,7 +34,6 @@ export type {
 } from "#tools/model-output.js";
 
 export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> & {
-  readonly allowTaskPromotion?: boolean;
   readonly approval?: { readonly responder: SessionAuthContext };
   readonly ctx?: AlsContext;
   readonly excludedTools?: readonly string[];
@@ -243,6 +242,7 @@ export type ToolContext = SessionContext & {
    * Pass `{ id }` to reconcile updates in place, or `{ scope: "session" }` for session-level data.
    */
   emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
+  readonly sessions?: import("#execution/core/sessions-port.js").ChildSessionsPort;
   readonly toolDirectory?: ToolDirectory;
 };
 

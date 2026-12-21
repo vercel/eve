@@ -13,10 +13,11 @@ import type { JsonValue } from "#shared/json.js";
 import {
   failTurnForEffect,
   hasQueuedTurnInput,
+  workingTaskIdsOf,
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
-import { complete, fail } from "#harness/session-machine/transitions.js";
+import { complete, fail, saveContinuations } from "#harness/session-machine/transitions.js";
 import type { ToolResultPart } from "#harness/session-machine/suspended-steps.js";
 import { clearTurnClientContextState } from "#harness/turn-client-context.js";
 import {
@@ -104,18 +105,17 @@ export async function handleStepResult(
     continuations = [],
     excludedTools,
     policyApprovals,
-    promotedTasks = [],
     signIns = [],
     workflow = [],
   } = result;
 
-  if (
-    workflow.length ||
-    promotedTasks.length ||
-    continuations.length ||
-    approvalRequests.length ||
-    signIns.length
-  ) {
+  const detached = continuations.filter((e) => e.detached);
+  if (detached.length) await store.apply(saveContinuations(store.view(), detached));
+  const fgContinuations = detached.length
+    ? continuations.filter((e) => !e.detached)
+    : continuations;
+
+  if (workflow.length || fgContinuations.length || approvalRequests.length || signIns.length) {
     const endsTurn =
       workflow.length === 0 &&
       !normalizedProviderHistory.outcomeEndsResponse &&
@@ -134,8 +134,7 @@ export async function handleStepResult(
       {
         asks: approvalRequests,
         clearances: policyApprovals,
-        continuations,
-        promoted: promotedTasks,
+        continuations: fgContinuations,
         signIns,
         workflowCalls: workflow.map(({ callId, input: callInput, toolName }) => ({
           input: callInput,
@@ -146,8 +145,7 @@ export async function handleStepResult(
     );
   }
 
-  const workingTasks =
-    runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()) ?? [];
+  const workingTasks = workingTaskIdsOf(runtime, store);
   const toolOutputs = stepToolOutputs(result, responseMessages);
   const endsTurn = await stepEndsTurn(result, toolOutputs, input.endsTurnTools);
   const decision = decideAfterModel({

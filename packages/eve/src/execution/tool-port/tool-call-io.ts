@@ -1,4 +1,4 @@
-import type { Schema } from "ai";
+import type { Schema, ToolResultPart } from "ai";
 
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -81,6 +81,14 @@ function isIssue(value: unknown): value is StandardSchemaV1.Issue {
 
 export const authoredToolOutputs = /*#__PURE__*/ new WeakSet<object>();
 export const skipProjectionOutputs = /*#__PURE__*/ new WeakSet<object>();
+
+export function asErrorModelOutput(projected: ToolModelOutputValue): ToolResultPart["output"] {
+  return projected.type === "text" || projected.type === "error-text"
+    ? { type: "error-text", value: projected.value }
+    : projected.type === "json"
+      ? { type: "error-json", value: projected.value }
+      : projected;
+}
 
 export async function toolCallModelOutput(
   ctx: Pick<ContextAccessor, "get" | "set">,

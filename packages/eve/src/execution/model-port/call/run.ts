@@ -54,7 +54,6 @@ import {
   type Prompt,
 } from "#execution/step/prompt.js";
 import { historyCallNames } from "#harness/execute-call.js";
-import { cancelPromotedTasks } from "#harness/execute-tool.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import {
   messageOriginOf,
@@ -70,7 +69,7 @@ import {
   startRun as startRunFact,
 } from "#harness/session-machine/runs.js";
 import { discardAttempt } from "#harness/session-machine/transitions.js";
-import { activeTurnId, suspendedSteps } from "#harness/session-machine/view.js";
+import { activeTurnId } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
@@ -624,13 +623,6 @@ export async function runModelStep(
       result,
     });
   } catch (error) {
-    const promoted = result.promotedTasks ?? [];
-    if (promoted.length) {
-      const persisted = new Set(
-        suspendedSteps(store.session().state).flatMap((e) => e.tasks.map((t) => t.callId)),
-      );
-      await cancelPromotedTasks(promoted.filter((t) => !persisted.has(t.callId)));
-    }
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(runtime.config.abortSignal);
     if (generation.interrupted) return await steered();

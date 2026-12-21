@@ -6,11 +6,11 @@ import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/cat
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { createSkillsHarness, createSkillsSearchSource } from "#execution/skills/harness.js";
-import { durableChildCallId, readDurableState } from "#execution/durable/continuation.js";
+import { durableChildCallId, readDurableState } from "#execution/code-mode/batch.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { batchContinuations, storedProjection } from "#harness/session-machine/view.js";
 import { sessionStorageKey, parseSessionRecord } from "#hosts/fenced/session-record.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { workflow } from "#public/tools/workflow.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -360,22 +360,28 @@ describe("code-mode program step (unit over createCoreSession)", () => {
         },
       },
       tools: {
-        deploy_durable: defineBuiltinDurableTool<{ readonly service: string }>({
+        deploy_durable: defineResumableTool<
+          { readonly service: string },
+          { readonly service: string }
+        >({
           description: "Sleeps then deploys a service.",
           inputSchema: z.object({ service: z.string() }),
-          run: async ({ service }, ctx) => {
-            await ctx.sleep(500);
-            return { plan: `plan:${service}` };
-          },
+          onSteer: "keep",
+          resume: ({ service }) => ({ done: { plan: `plan:${service}` } }),
+          start: ({ service }, ctx) => ({
+            state: { service },
+            wait: { wakeAt: ctx.now() + 500 },
+          }),
         }),
-        gated_durable: defineBuiltinDurableTool<{ readonly service: string }>({
+        gated_durable: defineResumableTool<{ readonly service: string }, null>({
           approval: always(),
           description: "Approval-gated durable deploy.",
           inputSchema: z.object({ service: z.string() }),
-          run: async ({ service }, ctx) => {
+          onSteer: "keep",
+          resume: () => ({ done: null }),
+          start: ({ service }) => {
             deployRuns += 1;
-            const value = await ctx.step("ship", () => `shipped:${service}`);
-            return { runs: deployRuns, value };
+            return { done: { runs: deployRuns, value: `shipped:${service}` } };
           },
         }),
       },
@@ -512,12 +518,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
     expect(continuation).toBeDefined();
     const durableState = readDurableState(continuation!);
     expect(durableState).toBeDefined();
-    expect(Object.keys(durableState!.completedSteps)).toEqual(["key"]);
-    for (let i = 0; i <= 20; i += 1) {
-      const entry = durableState!.completedBatches?.[`batch:${String(i)}`];
-      expect(entry?.compacted).toBe(true);
-      expect(entry?.outcomes).toBeUndefined();
-    }
+    expect(durableState!.round).toBe(21);
     const serializedBytes = Buffer.byteLength(JSON.stringify(continuation!.state), "utf8");
     expect(serializedBytes).toBeLessThan(768 * 1024);
     expect(view.projection.view.session.status).toBe("open");

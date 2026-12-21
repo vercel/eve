@@ -10,11 +10,16 @@ import {
 import { type WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import { cancel, controlled } from "#harness/session-machine/transitions.js";
+import { cancel, controlled, endContinuation } from "#harness/session-machine/transitions.js";
 import type { ControlDelivery } from "#harness/types.js";
 import { applyTransition, saveTransition, sessionView } from "#harness/session-machine/commit.js";
-import { runtimeWait, storedProjection } from "#harness/session-machine/view.js";
+import {
+  detachedContinuations,
+  runtimeWait,
+  storedProjection,
+} from "#harness/session-machine/view.js";
 import { removeBlockingWorkflowToolRuns } from "#execution/core/workflow-tool-runs.js";
+import { nextTaskHold } from "#kernel/session-state.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -47,16 +52,35 @@ export async function settleCancelledTurn(
       runtimeWait(durableState)?.event.turnId ??
       activeTurnIdOf(storedProjection(durableState)) ??
       "";
+    const detached = detachedContinuations(durableState);
     const transition = controlled(input.control, "cancel", (cause) =>
       cancel(sessionView(storedProjection(durableState), durableState), { cause }),
     );
     const { published, result: usage } = await publishFromSessionStep(step, {
       origin: "own",
-      publish: (emit, session) => applyTransition(session, transition, emit),
+      publish: async (emit, session) => {
+        let current = session;
+        for (const entry of [...detached].reverse()) {
+          current = await applyTransition(
+            current,
+            endContinuation(
+              sessionView(storedProjection(current.state), current.state),
+              entry.callId,
+              "cancelled",
+            ),
+            emit,
+          );
+        }
+        return await applyTransition(current, transition, emit);
+      },
       updateSession(_session, cancelled) {
         const settled = cancelled ?? saveTransition(_session, transition);
+        const clearedHold =
+          nextTaskHold.read(settled.state) !== undefined
+            ? { ...settled, state: nextTaskHold.write(settled.state, undefined) }
+            : settled;
         const cancelledSession = removeBlockingWorkflowToolRuns(
-          { ...settled, outputSchema: undefined },
+          { ...clearedHold, outputSchema: undefined },
           owningTurnId,
         );
         const spent = sessionUsage(settled);

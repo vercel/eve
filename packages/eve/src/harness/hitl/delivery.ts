@@ -23,7 +23,7 @@ export function awaitedRequestIds(view: SessionView): ReadonlySet<string> {
   return new Set([
     ...ownOpenRequestIds(view),
     ...(view.turn.continuations ?? []).flatMap((entry) =>
-      (entry.waiting?.hookTokens ?? []).filter((id) => tables.interactions[id]?.status === "open"),
+      (entry.waiting?.askIds ?? []).filter((id) => tables.interactions[id]?.status === "open"),
     ),
     ...view.turn.batches.flatMap((batch) =>
       batchApprovalAsks(batch)
@@ -67,7 +67,7 @@ export function resolveTypedApproval(
       batchApprovalAsks(batch).some((ask) => ask.interactionId === first.interactionId),
     );
   const hooked = (view.turn.continuations ?? []).some(
-    (entry) => entry.waiting?.hookTokens?.includes(first.interactionId) === true,
+    (entry) => entry.waiting?.askIds?.includes(first.interactionId) === true,
   );
   if (!parkedOwnApproval && !hooked) return stepInput;
   const response =

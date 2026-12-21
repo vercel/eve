@@ -2,6 +2,7 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { createDurableSessionValues } from "#execution/durable-session-store.js";
 import {
   pausedOnCalls,
+  pausedOnContinuations,
   pausedOnInteraction,
   pausedOnTasks,
 } from "#execution/session/pending-turn-state.js";
@@ -33,9 +34,13 @@ export function resolveSessionStepResult(
         usage: sessionUsage(session),
         usageDelta: takeSessionUsageDelta(session).delta,
       };
-    case "waiting":
+    case "waiting": {
       if (outcome.hold?.kind === "tasks") {
-        return { action: "paused", ...pausedOnTasks(outcome.hold.taskIds), ...values };
+        return {
+          action: "paused",
+          ...pausedOnTasks(outcome.hold.taskIds, outcome.wakeAt),
+          ...values,
+        };
       }
       if (outcome.hold?.kind === "request") {
         return {
@@ -44,7 +49,12 @@ export function resolveSessionStepResult(
           ...values,
         };
       }
+      const calls = pausedOnCalls(session);
+      if (calls !== undefined) return { action: "paused", ...calls, ...values };
+      const continuations = pausedOnContinuations(session, outcome.wakeAt);
+      if (continuations !== undefined) return { action: "paused", ...continuations, ...values };
       return pausedOrParked(session, values);
+    }
     case "idle":
       return pausedOrParked(session, values);
     case "settled": {

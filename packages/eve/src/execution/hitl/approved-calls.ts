@@ -26,7 +26,6 @@ import { toErrorMessage } from "#shared/errors.js";
 import { definedFields } from "#shared/objects.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import type { PromotedTaskCall } from "#harness/types.js";
 
 export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 
@@ -89,7 +88,6 @@ export function signInReports(input: {
 }
 
 export async function runApprovedCalls(input: {
-  readonly allowTaskPromotion?: boolean;
   readonly approvals: readonly ApprovedCall[];
   readonly beforeToolStart?: () => Promise<void>;
   readonly continuations?: readonly ContinuationDriver[];
@@ -110,7 +108,6 @@ export async function runApprovedCalls(input: {
 }): Promise<
   Pick<CallBatch, "clearances" | "continuations" | "workflow"> & {
     readonly approvals: readonly ApprovalAsk[];
-    readonly promotedTasks: readonly PromotedTaskCall[];
     readonly settled: readonly CallResult[];
     readonly signIns: readonly ToolSignIn[];
   }
@@ -128,7 +125,6 @@ export async function runApprovedCalls(input: {
     }),
     definedFields({
       abortSignal: input.abortSignal,
-      allowTaskPromotion: input.allowTaskPromotion === true,
       approvalMemory: input.approvalMemory,
       beforeToolStart: input.beforeToolStart,
       continuations: input.continuations,
@@ -149,7 +145,6 @@ export async function runApprovedCalls(input: {
     approvals: batch.asks,
     clearances: batch.clearances,
     continuations: batch.continuations,
-    promotedTasks: batch.promoted,
     settled: [...batch.settled, ...batch.denied],
     signIns: batch.signIns,
     workflow: batch.workflow,
