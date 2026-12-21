@@ -10,10 +10,8 @@ import { coreAgentStepLifecycleOf } from "#embed/core-agent.js";
 import { AuthKey, SessionIdKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { EMPTY_STACK } from "#definitions/harness/stack.js";
-import {
-  createRuntimeStepLifecycle,
-  toServerCoreAgentInput,
-} from "#hosts/runtime/inline-agent-layers.js";
+import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
+import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
 import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
@@ -883,13 +881,75 @@ describe("McpToolCatalogCache", () => {
       expect(serializeContext(stepA1.ctx)["eve.mcpToolCatalogAgentScope"]).toBeUndefined();
     } finally {
       await Promise.all([
-        stepA1.scope.dispose(),
-        stepA2.scope.dispose(),
-        stepB.scope.dispose(),
-        stepAOther.scope.dispose(),
+        stepA1.scope.dispose?.(),
+        stepA2.scope.dispose?.(),
+        stepB.scope.dispose?.(),
+        stepAOther.scope.dispose?.(),
         lifecycle1.close(),
         lifecycle2.close(),
       ]);
     }
+  });
+
+  it("discards a stale catalog cache read when invalidateToolMetadata runs while read is in flight", async () => {
+    const readGate = Promise.withResolvers<void>();
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection();
+    const ctx = makeContext(makeSession());
+    const staleTools = [{ description: "Stale", inputSchema: { type: "object" }, name: "stale" }];
+    const freshTools = [{ description: "Fresh", inputSchema: { type: "object" }, name: "fresh" }];
+    await runIn(ctx, () => cache.write(connection, staleTools));
+
+    const originalRead = cache.read.bind(cache);
+    cache.read = async (conn) => {
+      const result = await originalRead(conn);
+      await readGate.promise;
+      return result;
+    };
+
+    stubMcpFetch({ listTools: async () => freshTools });
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
+
+    const pending = runIn(ctx, () => client.getToolMetadata());
+    await Promise.resolve();
+    await runIn(ctx, () => client.invalidateToolMetadata());
+    readGate.resolve();
+
+    expect(await pending).toEqual(freshTools);
+    await client.close();
+  });
+
+  it("does not return a pre-existing non-invalidating live load when refresh: true is requested", async () => {
+    let callCount = 0;
+    const firstGate = Promise.withResolvers<void>();
+    const firstTools = [{ description: "V1", inputSchema: { type: "object" }, name: "v1" }];
+    const secondTools = [{ description: "V2", inputSchema: { type: "object" }, name: "v2" }];
+
+    stubMcpFetch({
+      listTools: async () => {
+        callCount += 1;
+        if (callCount === 1) {
+          await firstGate.promise;
+          return firstTools;
+        }
+        return secondTools;
+      },
+    });
+
+    const cache = new McpToolCatalogCache();
+    const connection = makeConnection();
+    const client = new McpConnectionClient(connection, { catalogCache: cache });
+    const ctx = makeContext(makeSession());
+
+    const initialLoad = runIn(ctx, () => client.getToolMetadata());
+    await vi.waitFor(() => expect(callCount).toBe(1));
+    const refreshedLoad = runIn(ctx, () => client.getToolMetadata({ refresh: true }));
+    expect(await refreshedLoad).toEqual(secondTools);
+    firstGate.resolve();
+
+    expect(await initialLoad).toEqual(firstTools);
+    expect(callCount).toBe(2);
+    expect(await runIn(ctx, () => cache.read(connection))).toEqual(secondTools);
+    await client.close();
   });
 });

@@ -1,8 +1,6 @@
 import type { ModelOption } from "#models/options.js";
-import {
-  agentModelsServeWorkflow,
-  type AgentModelsToolInput,
-} from "#hosts/workflow/subagents/workflow.js";
+import { providedWorkflowTools } from "#hosts/runtime/provided-workflow-tools.js";
+import type { AgentModelsToolInput } from "#tools/framework/agent-contract.js";
 import { EXPLICIT_REASONING_LEVELS } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import {
@@ -154,7 +152,7 @@ export function agent(options: AgentToolOptions = {}): AgentTool | AgentModelsTo
           "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
         ].join(" "),
         inputSchema,
-        serve: agentModelsServeWorkflow,
+        serve: providedWorkflowTools.agentModelsServe,
       }),
     ),
     models,

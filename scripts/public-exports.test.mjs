@@ -1,33 +1,32 @@
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
-import test from "node:test";
+import test, { after } from "node:test";
+import { createFileSystemLayer } from "typescript/fs";
+import { API, ModuleKind, ModuleResolutionKind, ScriptTarget } from "typescript/sync";
 import { findInternalExports } from "./public-exports.mjs";
 
-const require = createRequire(import.meta.url);
-const ts = createRequire(require.resolve("@microsoft/api-extractor/package.json"))("typescript");
+const api = new API();
+after(() => api.close());
 
 function check(files, entry = "/virtual/index.ts") {
-  const options = {
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    target: ts.ScriptTarget.ES2022,
-    noEmit: true,
-    skipLibCheck: true,
-    types: [],
-  };
-  const host = ts.createCompilerHost(options);
-  const read = (name) => files[name];
-  host.fileExists = (name) => read(name) !== undefined || ts.sys.fileExists(name);
-  host.readFile = (name) => read(name) ?? ts.sys.readFile(name);
-  host.directoryExists = (name) => name === "/virtual" || ts.sys.directoryExists(name);
-  const getSourceFile = host.getSourceFile;
-  host.getSourceFile = (name, version, ...rest) =>
-    read(name) === undefined
-      ? getSourceFile(name, version, ...rest)
-      : ts.createSourceFile(name, read(name), version, true);
-  const program = ts.createProgram(Object.keys(files), options, host);
+  using snapshot = api.createSnapshot({
+    fileSystem: createFileSystemLayer(Object.entries(files)),
+    createPrograms: [
+      {
+        rootFiles: Object.keys(files),
+        compilerOptions: {
+          module: ModuleKind.ESNext,
+          moduleResolution: ModuleResolutionKind.Bundler,
+          target: ScriptTarget.ES2022,
+          noEmit: true,
+          skipLibCheck: true,
+          types: [],
+        },
+      },
+    ],
+  });
+  const [program] = snapshot.operation.createdPrograms;
   const issues = findInternalExports(
-    program.getTypeChecker(),
+    program.getProject().checker,
     program,
     new Map([["eve/test", entry]]),
     new Set(Object.keys(files)),

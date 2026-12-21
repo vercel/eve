@@ -1,5 +1,30 @@
 # eve
 
+## 1.21.0
+
+Released 2026-12-19 · [Compare with 1.20.0](https://github.com/vercel/eve/compare/eve%401.20.0...eve%401.21.0)
+
+### Features
+
+- Use `exclude` on `workflow({ mode: "execute", tools: true })` to keep named tools and subagents out of Code Mode programs while preserving direct calls and `taskId` follow-ups.
+  Thanks @Patrick3131 for suggesting this in #7860. ([#7869](https://github.com/vercel/eve/pull/7869))
+- Authored modules can import files with the standard `with { type: "text" }` and `with { type: "bytes" }` import attributes, which embed the file as a UTF-8 string or a `Uint8Array` across compilation, `eve dev`, production builds, and extension distributions.
+  Existing `?raw` and data URL asset imports keep working unchanged. The TypeScript API reference shows the TypeScript 7.1 declarations that type these imports. ([#8006](https://github.com/vercel/eve/pull/8006))
+- Add fail-mode `limits.sessionUsage` configuration and OTel span attribute redaction hooks. ([#8023](https://github.com/vercel/eve/pull/8023))
+- eve now defaults to `google/gemini-helium` with medium reasoning when no model is configured, including newly initialized agents; explicit model and reasoning selections remain unchanged. ([#8065](https://github.com/vercel/eve/pull/8065))
+- Remove `undici` from `eve`'s production dependencies by using Node's built-in `node:http` and `node:https` transports for SSRF-guarded outbound requests and native `fetch` in the vendored `@vercel/blob` client, shrinking the install footprint by ~2.2 MB. ([#8068](https://github.com/vercel/eve/pull/8068))
+- Upgrade the bundled rolldown from 1.3.2 to 1.5.1, which builds faster with less memory. ([#8013](https://github.com/vercel/eve/pull/8013))
+- Convert bare Slack user and channel IDs outside code blocks, inline code, and links into Slack mentions when delivering Slack replies. ([#7856](https://github.com/vercel/eve/pull/7856))
+- `eve init`, `eve extension init` and the Next.js Web Chat channel now scaffold projects with TypeScript 7.1.2. ([#8006](https://github.com/vercel/eve/pull/8006))
+- Update `@vercel/blob` to `3.0.0` and `@vercel/oidc` to `6.0.5` for DPoP local OIDC token refresh support and aligned vendored OIDC copies. ([#8068](https://github.com/vercel/eve/pull/8068))
+
+### Bug Fixes
+
+- Bind mounted extension handles in generated runtime entry chunks so root channels that import extension helpers or subpaths read the mounted config on cold ingress before the agent entry loads. ([#8071](https://github.com/vercel/eve/pull/8071))
+- Stream `chatSdkChannel` replies through Chat SDK's `thread.post(stream)` when the adapter implements native streaming, so adapters such as `@chat-adapter/slack` use native streaming instead of posting a first-token message and editing it. ([#7497](https://github.com/vercel/eve/pull/7497))
+- Compile and load several apps that share a package root in one process.
+  Authored module bundles are now written under names unique to each app's module list, so one app no longer evaluates another's cached module. A schedule collection definition that several apps import from an installed package records one source identity per app, so the second app no longer fails with "Schedule collection source identity does not match its compiled module." Exporting the same collection from two modules of one app still fails. ([#8004](https://github.com/vercel/eve/pull/8004))
+
 ## 1.20.0
 
 Released 2026-12-18 · [Compare with 1.19.0](https://github.com/vercel/eve/compare/eve%401.19.0...eve%401.20.0)

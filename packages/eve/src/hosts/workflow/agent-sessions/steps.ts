@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getStepMetadata, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import { getStepMetadata, getWorkflowMetadata } from "@workflow/core";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
   agentSessionsOver,
@@ -16,7 +16,7 @@ import type {
 } from "#execution/agent-sessions/start.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { resumeSessionStartHook } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
 import {

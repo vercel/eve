@@ -1,10 +1,6 @@
 import type { ModelMessage, TextPart } from "ai";
 
-import {
-  decodeSandboxRef,
-  isSandboxRefUrl,
-  SANDBOX_URL_SCHEME,
-} from "#shared/attachments/sandbox-refs.js";
+import { readSandboxRefMeta } from "#shared/attachments/media-metadata.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import { isObject } from "#shared/guards.js";
 
@@ -82,20 +78,10 @@ function omittedImage(part: ContentPart): TextPart {
 
 function imageName(part: ContentPart): string {
   const sourceRef = part.source?.kind === "blob" ? part.source.ref : part.source?.url;
-  if (typeof sourceRef === "string" && sourceRef.startsWith(SANDBOX_URL_SCHEME)) {
-    return decodeSandboxRef(sourceRef).path;
-  }
-  const url = isSandboxRefUrl(part.data) ? part.data : (part.data as { url?: unknown })?.url;
-  if (isSandboxRefUrl(url)) return decodeSandboxRef(url).path;
-  if (typeof url === "string" && url.startsWith(SANDBOX_URL_SCHEME)) {
-    return decodeSandboxRef(url).path;
-  }
-  if (
-    isObject(part.data) &&
-    typeof part.data.__eveUrl === "string" &&
-    part.data.__eveUrl.startsWith(SANDBOX_URL_SCHEME)
-  ) {
-    return decodeSandboxRef(part.data.__eveUrl).path;
-  }
+  const candidate =
+    readSandboxRefMeta(sourceRef) ??
+    readSandboxRefMeta(part.data) ??
+    (isObject(part.data) ? readSandboxRefMeta(part.data.url ?? part.data.__eveUrl) : undefined);
+  if (candidate !== undefined) return candidate.path;
   return typeof part.filename === "string" && part.filename.length > 0 ? part.filename : "file";
 }

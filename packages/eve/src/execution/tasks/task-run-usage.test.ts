@@ -9,7 +9,7 @@ import type { SessionInbox } from "#execution/session-inbox/inbox.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
-import { sleep } from "#compiled/@workflow/core/index.js";
+import { sleep } from "@workflow/core";
 import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { turnStep } from "#hosts/workflow/host/turn-step.js";
 import {

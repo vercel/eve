@@ -6,6 +6,7 @@ import {
   ParentSessionKey,
   ScheduleIdKey,
   SessionCallbackKey,
+  SessionKey,
   SessionPredecessorKey,
 } from "#context/keys.js";
 import {
@@ -14,7 +15,7 @@ import {
   isDynamicModelSelectionError,
   type StepSource,
 } from "#definitions/harness/stack.js";
-import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
+import { CoreHostKey, resolveCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
@@ -54,7 +55,7 @@ import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
-const log = createLogger("harness.step");
+const log = /*#__PURE__*/ createLogger("harness.step");
 
 export interface SessionStore {
   readonly session: () => HarnessSession;
@@ -80,14 +81,20 @@ export interface StepRuntime {
 }
 
 export function stepSourceOf(
-  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,
+  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly" | "hostPorts">,
   store: Pick<SessionStore, "session" | "view">,
-): StepSource & { readonly config: KernelConfig; readonly session: HarnessSession } {
+): StepSource & {
+  readonly config: KernelConfig;
+  readonly hostPorts: ResolvedCoreHost;
+  readonly session: HarnessSession;
+} {
+  const { config, ctx, endsTurn, finalReplyOnly, hostPorts } = runtime;
   return {
-    config: runtime.config,
-    ctx: runtime.ctx,
-    endsTurn: runtime.endsTurn,
-    finalReplyOnly: runtime.finalReplyOnly,
+    config,
+    ctx,
+    endsTurn,
+    finalReplyOnly,
+    hostPorts,
     get session() {
       return store.session();
     },
@@ -130,6 +137,9 @@ export function createStepRuntimeAndStore(input: {
     publish: input.publish,
   };
 
+  const hostPorts = resolveCoreHost(input.config.hostPorts ?? {});
+  if (ctx !== undefined) ctx.setVirtualContext(CoreHostKey, hostPorts);
+
   const runtime: StepRuntime = {
     config: input.config,
     consumeDeferCallerSteeredClear: input.consumeDeferCallerSteeredClear ?? (() => false),
@@ -138,10 +148,7 @@ export function createStepRuntimeAndStore(input: {
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
     finalReplyOnly: hasDelegatedCaller || ctx?.get(ScheduleIdKey) !== undefined,
     hasDelegatedCaller,
-    hostPorts:
-      input.config.hostPorts === undefined
-        ? resolvedCoreHost()
-        : resolveCoreHost(input.config.hostPorts),
+    hostPorts,
     instrumentation: input.instrumentation,
     isFrameworkTool: input.isFrameworkTool,
     setFrameworkTools: input.setFrameworkTools,
@@ -210,6 +217,7 @@ export async function openTurn(
   opened: {
     readonly input: readonly HarnessModelMessage[];
     readonly message?: HarnessStepInput["message"];
+    readonly metadata?: HarnessStepInput["metadata"];
     readonly deliveries?: HarnessStepInput["deliveries"];
   },
 ): Promise<StepResult | undefined> {
@@ -227,6 +235,7 @@ export async function openTurn(
     await store.apply(
       receive(store.view(), {
         deliveries: opened.deliveries,
+        ...(opened.metadata !== undefined && { metadata: opened.metadata }),
         predecessor: ctx?.get(SessionPredecessorKey),
         runtime: config.runtimeIdentity,
         trace,
@@ -237,7 +246,21 @@ export async function openTurn(
     failure = { error };
   }
   if (failure !== undefined) return failBoundaryEvent(runtime, store, failure.error);
-  runtime.instrumentation?.setTurnId(store.position().turnId);
+  const openedTurnId = store.position().turnId;
+  const persistedMeta =
+    openedTurnId !== undefined
+      ? store.view().projection.view.turns[openedTurnId]?.metadata
+      : undefined;
+  if (persistedMeta !== undefined && ctx !== undefined) {
+    const curSession = ctx.get(SessionKey);
+    if (curSession !== undefined) {
+      ctx.setVirtualContext(SessionKey, {
+        ...curSession,
+        turn: { ...curSession.turn, metadata: persistedMeta },
+      });
+    }
+  }
+  runtime.instrumentation?.setTurnId(openedTurnId);
   return undefined;
 }
 
@@ -292,6 +315,29 @@ export async function failTurnForEffect(
   return failTurn(runtime, store, new Error(failure.reason), "HOOK_FAILED");
 }
 
+async function applyFailure(
+  runtime: StepRuntime,
+  store: SessionStore,
+  error: unknown,
+  code: string,
+  logMsg: string,
+  message: string,
+  terminal?: true,
+): Promise<void> {
+  runtime.instrumentation?.recordError(error);
+  const errorId = createErrorId();
+  log.error(logMsg, {
+    ...(!terminal && { code }),
+    error,
+    errorId,
+    sessionId: store.session().sessionId,
+    turnId: activeTurnId(store.position()),
+  });
+  await store.apply(
+    fail(store.view(), { code, details: { errorId }, message, ...(terminal && { terminal }) }),
+  );
+}
+
 export async function failTurn(
   runtime: StepRuntime,
   store: SessionStore,
@@ -300,16 +346,10 @@ export async function failTurn(
   message = toErrorMessage(error),
 ): Promise<StepResult> {
   throwIfTurnAborted(runtime.config.abortSignal);
-  runtime.instrumentation?.recordError(error);
-  const errorId = createErrorId();
-  log.error("turn failed", {
-    code,
-    error,
-    errorId,
-    sessionId: store.session().sessionId,
-    turnId: activeTurnId(store.position()),
-  });
-  await store.apply(fail(store.view(), { code, details: { errorId }, message }));
+  if (store.session().outputSchema !== undefined) {
+    store.setSession({ ...store.session(), outputSchema: undefined });
+  }
+  await applyFailure(runtime, store, error, code, "turn failed", message);
   return {
     outcome: { kind: "settled", turn: { isError: true, output: message } },
     session: store.session(),
@@ -333,28 +373,23 @@ export async function failModelSelection(
 ): Promise<StepResult> {
   throwIfTurnAborted(runtime.config.abortSignal);
   if (isTurnCancellation(error)) throw error;
-  runtime.instrumentation?.recordError(error);
-  if (runtime.emit === undefined) throw error;
-
-  const errorId = createErrorId();
+  if (runtime.emit === undefined) {
+    runtime.instrumentation?.recordError(error);
+    throw error;
+  }
   const message = toErrorMessage(error);
-  log.error("model selection failed terminally", {
+  await applyFailure(
+    runtime,
+    store,
     error,
-    errorId,
-    sessionId: store.session().sessionId,
-    turnId: activeTurnId(store.position()),
-  });
-  await store.apply(
-    fail(store.view(), {
-      code: "MODEL_SELECTION_FAILED",
-      details: { errorId },
-      message,
-      terminal: true,
-    }),
+    "MODEL_SELECTION_FAILED",
+    "model selection failed terminally",
+    message,
+    true,
   );
   return {
     outcome: runtime.hasDelegatedCaller
-      ? { kind: "ended", isError: true, output: message }
+      ? { isError: true, kind: "ended", output: message }
       : { kind: "ended", output: "" },
     session: store.session(),
   };

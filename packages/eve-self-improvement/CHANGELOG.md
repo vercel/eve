@@ -1,5 +1,17 @@
 # @eve/self-improvement
 
+## 0.8.1
+
+Released 2026-12-19 · [Compare with 0.8.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.0...%40eve%2Fself-improvement%400.8.1)
+
+### Features
+
+- Update `@vercel/blob` to `3.0.0` and `@vercel/oidc` to `6.0.5` for DPoP local OIDC token refresh support and aligned vendored OIDC copies. ([#8068](https://github.com/vercel/eve/pull/8068))
+
+### Dependencies
+
+- Updated eve to 1.21.0.
+
 ## 0.8.0
 
 Released 2026-12-18 · [Compare with 0.7.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.7.0...%40eve%2Fself-improvement%400.8.0)

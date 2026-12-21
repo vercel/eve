@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const gatewayReasoningEffortSchema = z.object({
   type: z.literal("effort"),

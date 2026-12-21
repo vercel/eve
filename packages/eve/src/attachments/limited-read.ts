@@ -13,7 +13,7 @@ export async function readBoundedBytes(
   const header = source.headers.get("content-length");
   const declared = header !== null && header.trim() !== "" ? Number(header) : Number.NaN;
   if (Number.isFinite(declared) && declared > maxBytes) {
-    await source.body?.cancel();
+    await source.body?.cancel().catch(() => undefined);
     throw createOverLimitError(maxBytes);
   }
   if (source.body === null) return Buffer.alloc(0);
@@ -21,15 +21,19 @@ export async function readBoundedBytes(
   const reader = source.body.getReader();
   const chunks: Uint8Array[] = [];
   let received = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    received += value.byteLength;
-    if (received > maxBytes) {
-      await reader.cancel();
-      throw createOverLimitError(maxBytes);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw createOverLimitError(maxBytes);
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    reader.releaseLock();
   }
   return Buffer.concat(chunks);
 }

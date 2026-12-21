@@ -1,8 +1,8 @@
 import type { LanguageModel, ModelMessage } from "ai";
 
-import { ContextContainer, hasNativeAsyncContext } from "#context/container.js";
+import { ContextContainer, contextStorage, hasNativeAsyncContext } from "#context/container.js";
 import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
-import { runInReadOnlyState } from "#context/read-only-state.js";
+import { runInReadOnlyState, runOutsideReadOnlyState } from "#context/read-only-state.js";
 import {
   AgentSessionRuntimeOverridesKey,
   AuthKey,
@@ -12,17 +12,31 @@ import {
   type HistoryState,
   type LiveDynamicModelSelection,
 } from "#context/keys.js";
-import { announce, placeAnchored } from "#definitions/messages.js";
-import type { CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
+import { withAgentApproval } from "#approval/agent.js";
+import { announce } from "#definitions/messages.js";
+import {
+  type Callable as CoreCallable,
+  type CatalogChannel,
+  type CatalogSkill,
+  type Route,
+  type RouteContext,
+  type StepCatalog,
+} from "#shared/step-catalog.js";
+import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
+import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import type { Announcement } from "#harness/announcements.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SessionView } from "#harness/session-machine/view.js";
-import type { HarnessSession } from "#harness/types.js";
+import type { BackgroundTasksPort, HarnessSession } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import { isDefinedModel } from "#models/definition.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
+import type { Approval } from "#approval/definition.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { SessionEvent, WrittenEvent } from "#protocol/session-event.js";
 import { digestOf } from "#definitions/memo-version.js";
 import type {
@@ -32,12 +46,11 @@ import type {
   PublicAgentStaticModelDefinition,
   PublicAgentTurnModelDefinition,
 } from "#shared/agent-definition.js";
+import { DefinitionFailedError } from "#shared/definition-error.js";
 import { toErrorMessage } from "#shared/errors.js";
-import { isObject } from "#shared/guards.js";
-import { isEveModelMessage, type EveModelMessage } from "#shared/eve-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   HARNESS_STAGE,
-  isBrandedTool,
   normalizeInstructionsInput,
   stagesOf,
   visitHarnessLayers,
@@ -47,42 +60,65 @@ import {
   type HarnessContext,
   type HarnessDefinition,
   type HarnessInstructionsContext,
+  type HarnessModelPromptCache,
   type HarnessModelSnapshot,
   type HarnessObserverContext,
+  type HarnessToolResultContext,
   type HarnessRequest,
   type HarnessRequestContext,
-  type HarnessStage,
   type HarnessToolsContext,
-  type InstructionBlock,
   type InstructionsInput,
+  type InternalHarnessDefinition,
+  type InternalHarnessStage,
+  type ToolDirectory,
+  type ToolDirectoryEntry,
+  type ToolDirectoryFilter,
+  type ToolDirectoryNamespace,
+  type ToolOutputFileStorageControl,
 } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
+import { validateHarnessRequest } from "#shared/validate-harness-request.js";
+import type { WebSearchToolDefinition } from "#shared/web-search.js";
 import type { ToolDefinition } from "#tools/definition.js";
+import type { ToolModelOutput } from "#tools/model-output.js";
+import { serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import {
   coreToolDefinition,
   fromPublicTools,
-  harnessContext,
   harnessObserverContext,
   mergeProvidedTools,
   partsOf,
   sectionsOf,
+  structuredReplyTool,
+  tasksSnapshotOf,
+  toPublicTool,
   toPublicTools,
 } from "./context.js";
 
-const log = createLogger("harness.step");
+const log = /*#__PURE__*/ createLogger("harness.step");
 
 export type ModelChoice = LiveDynamicModelSelection;
 type ResolvedModelChoice = { readonly choice: ModelChoice; readonly live?: ModelChoice };
 type ResolveHarnessModel = (
   result: PublicAgentDynamicModelResult,
 ) => ResolvedModelChoice | Promise<ResolvedModelChoice>;
-export const ChosenModelKey = new ContextKey<{ readonly reference: RuntimeModelReference }>(
-  "eve.model",
-);
+export const ChosenModelKey = /*#__PURE__*/ new ContextKey<{
+  readonly reference: RuntimeModelReference;
+}>("eve.model");
 
 export function once<T>(fn: () => T | Promise<T>): () => Promise<T> {
   let made: Promise<T> | undefined;
   return () => (made ??= Promise.resolve().then(fn));
+}
+
+export interface LazyToolSource {
+  readonly namespaces: readonly ToolDirectoryNamespace[];
+  describe(name: string): Promise<ToolDirectoryEntry | undefined>;
+  get?(name: string): HarnessToolDefinition | undefined;
+  list(filter?: ToolDirectoryFilter): Promise<readonly ToolDirectoryEntry[]>;
+  narrow?(excluded: ReadonlySet<string>): LazyToolSource;
+  resolve(name: string): Promise<ToolEntry | undefined>;
 }
 
 export type ToolEntry = {
@@ -92,10 +128,14 @@ export type ToolEntry = {
   readonly announcements?: Readonly<Record<string, Announcement>>;
 };
 export type ToolTable = {
-  readonly agentApproval?: ApprovalPolicy;
+  readonly agentApproval?: Approval;
+  readonly buildCatalog?: (table: ToolTable) => StepCatalog;
   readonly catalog?: StepCatalog;
+  readonly channels?: readonly CatalogChannel[];
   readonly entries: ReadonlyMap<string, ToolEntry>;
+  readonly excludedTools?: ReadonlySet<string>;
   readonly connections: readonly ResolvedConnectionDefinition[];
+  readonly lazySource?: LazyToolSource;
   readonly skills: ReadonlyMap<string, CatalogSkill>;
 };
 export const EMPTY_TOOLS: ToolTable = { connections: [], entries: new Map(), skills: new Map() };
@@ -136,9 +176,12 @@ export const section = (
 });
 
 export type StepInfo = {
+  readonly backgroundTasks?: BackgroundTasksPort;
   readonly endsTurn: boolean;
   readonly finalReplyOnly: boolean;
-  readonly session: Pick<HarnessSession, "rootSessionId">;
+  readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
+    readonly state?: HarnessSession["state"];
+  };
   readonly view?: () => SessionView;
 };
 export type StepSource = {
@@ -149,8 +192,12 @@ export type StepSource = {
   readonly ctx: ContextAccessor;
   readonly finalReplyOnly: boolean;
   readonly endsTurn?: boolean;
-  readonly session: Pick<HarnessSession, "rootSessionId"> & {
+  readonly hostPorts?: {
+    readonly host: { readonly backgroundTasks?: BackgroundTasksPort };
+  };
+  readonly session: Pick<HarnessSession, "outputSchema" | "rootSessionId"> & {
     readonly history?: readonly ModelMessage[];
+    readonly state?: HarnessSession["state"];
   };
   readonly view?: () => SessionView;
 };
@@ -159,7 +206,6 @@ export type ValueRun = {
   readonly conversation: readonly ModelMessage[];
 };
 export type CallInput = {
-  readonly skillCatalog?: ReadonlyMap<string, CatalogSkill>;
   readonly record: readonly HarnessModelMessage[];
   readonly currentInput: ReadonlySet<HarnessModelMessage>;
   readonly historyState: HistoryState;
@@ -180,7 +226,7 @@ export type Effect = {
 };
 export type ModelRequestWhere = {
   readonly purpose: "turn" | "compaction";
-  readonly turnLiveModel?: LanguageModel;
+  readonly turnLiveModel?: RuntimeModel;
   readonly turnModel?: RuntimeModelReference;
 };
 export type StepWhere = {
@@ -195,19 +241,11 @@ export type StepWhere = {
 export type HarnessStepDraft = {
   readonly system: () => Promise<readonly Section[]>;
   readonly tools: () => Promise<ToolTable>;
-  readonly context: () => Promise<readonly AnchoredEntry[]>;
   readonly turnContext: () => Promise<readonly EveModelMessage[]>;
   readonly announcements: () => Promise<Readonly<Record<string, Announcement>>>;
 };
 
-export class DefinitionFailedError extends Error {
-  override readonly name = "DefinitionFailedError";
-  readonly definition: string;
-  constructor(definition: string, error: unknown) {
-    super(toErrorMessage(error), { cause: error });
-    this.definition = definition;
-  }
-}
+export { DefinitionFailedError } from "#shared/definition-error.js";
 
 const DYNAMIC_MODEL_ERROR_CODE = "EVE_DYNAMIC_MODEL_SELECTION_FAILED";
 export class DynamicModelSelectionError extends Error {
@@ -236,19 +274,18 @@ type Resolver<T> = (run: InternalLayerRun, below: () => Promise<T>) => Promise<T
 export type HarnessLayer = {
   readonly id?: string;
   readonly label: string;
+  readonly continuationBuilder?: StackContinuationBuilder;
   readonly definition?: HarnessDefinition;
   readonly staticTools?: ReadonlyMap<string, ToolEntry>;
   readonly slotIds?: readonly string[];
   readonly install?: (ctx: ContextContainer) => Promise<void>;
   readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
-  readonly prepareContext?: (run: InternalLayerRun) => Promise<unknown>;
   readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
   readonly resolveModel?: Resolver<ModelChoice | undefined>;
+  readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
-  readonly resolveContext?: Resolver<readonly AnchoredEntry[]>;
-  readonly resolveTurnContext?: Resolver<readonly EveModelMessage[]>;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveEffects?: (
     ctx: ContextContainer,
@@ -259,6 +296,7 @@ export type HarnessLayer = {
 
 export type HarnessStack = {
   readonly activeStages: number;
+  readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
   readonly layers: readonly HarnessLayer[];
   readonly naked: boolean;
 };
@@ -266,10 +304,13 @@ export const EMPTY_STACK: HarnessStack = { activeStages: 0, layers: [], naked: f
 
 type KeptModel = { readonly reference: RuntimeModelReference | null; readonly live?: true };
 
-const ModelCacheKey = new ContextKey<Readonly<Record<string, KeptModel>>>("eve.harness.model");
-const StackShapeKey = new ContextKey<{ readonly shape: string; readonly revision?: string }>(
-  "eve.harness.stackShape",
+const ModelCacheKey = /*#__PURE__*/ new ContextKey<Readonly<Record<string, KeptModel>>>(
+  "eve.harness.model",
 );
+const StackShapeKey = /*#__PURE__*/ new ContextKey<{
+  readonly shape: string;
+  readonly revision?: string;
+}>("eve.harness.stackShape");
 const stackShapes = new WeakMap<HarnessStack, string>();
 const liveModels = new Map<string, Map<string, ModelChoice>>();
 
@@ -287,16 +328,15 @@ export function invalidateHarnessCaches(
         id ?? null,
         label,
         slotIds ?? [],
-        definition === undefined ? null : Object.keys(definition).sort(),
+        definition ? Object.keys(definition).sort() : null,
       ]),
     ]);
     stackShapes.set(stack, shape);
   }
   const previous = ctx.get(StackShapeKey);
   const nextRevision = revision ?? previous?.revision;
-  if (previous !== undefined && previous.shape === shape && previous.revision === nextRevision)
-    return false;
-  ctx.set(StackShapeKey, { shape, ...(nextRevision !== undefined && { revision: nextRevision }) });
+  if (previous?.shape === shape && previous.revision === nextRevision) return false;
+  ctx.set(StackShapeKey, definedFields({ revision: nextRevision, shape }));
   ctx.delete(ModelCacheKey);
   ctx.delete(ChosenModelKey);
   const sessionId = ctx.get(SessionIdKey);
@@ -332,135 +372,207 @@ export const forgetHarnessLive = (sessionId: string): void => {
   deleteLiveSessionKeys(liveModels, sessionId);
 };
 
-export const modelSnapshotOf = (
+function promptCacheOf(
+  reference: RuntimeModelReference,
+  profile?: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+): HarnessModelPromptCache | undefined {
+  const anthropic = profile
+    ? profile.anthropicCache
+      ? { ttl: profile.anthropicCache.ttl }
+      : profile.gateway && profile.provider === "anthropic"
+        ? {}
+        : undefined
+    : reference.promptCache?.anthropic;
+  const gateway = profile?.gateway === true ? true : undefined;
+  const experimentalCacheAwareWaits =
+    reference.experimentalCacheAwareWaits === true ? true : undefined;
+  return anthropic || gateway || experimentalCacheAwareWaits
+    ? definedFields({ anthropic, experimentalCacheAwareWaits, gateway })
+    : undefined;
+}
+
+export function modelSnapshotOf(
   reference: RuntimeModelReference | undefined,
   identity?: { readonly provider?: string },
-): HarnessModelSnapshot | undefined =>
-  reference === undefined
-    ? undefined
-    : {
-        ...(reference.contextWindowTokens !== undefined && {
-          contextWindowTokens: reference.contextWindowTokens,
-        }),
-        id: reference.id,
-        ...(reference.maxOutputTokens !== undefined && {
-          maxOutputTokens: reference.maxOutputTokens,
-        }),
-        ...(identity?.provider !== undefined && { provider: identity.provider }),
-        ...(reference.reasoning !== undefined && { reasoning: reference.reasoning }),
-      };
-
-const observerCtxFor = (run: InternalLayerRun): HarnessObserverContext =>
-  harnessObserverContext(run.container, {
-    history: run.where.history ?? run.where.call?.record ?? [],
-    ...(run.where.step?.view !== undefined && { view: run.where.step.view().projection.view }),
+  profile?: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+): HarnessModelSnapshot | undefined {
+  if (!reference) return undefined;
+  return definedFields<HarnessModelSnapshot>({
+    contextWindowTokens: reference.contextWindowTokens,
+    id: reference.id,
+    maxOutputTokens: reference.maxOutputTokens,
+    promptCache: promptCacheOf(reference, profile),
+    provider: identity?.provider,
+    reasoning: reference.reasoning,
   });
+}
 
-const toolsCtxFor = (run: InternalLayerRun): HarnessToolsContext => ({
-  ...observerCtxFor(run),
-  model: run.model,
-});
+const observerCtxFor = (run: InternalLayerRun): HarnessObserverContext => {
+  const s = run.where.step;
+  const base = harnessObserverContext(run.container, {
+    backgroundTasks: s?.backgroundTasks,
+    finalReplyOnly: s?.finalReplyOnly,
+    history: run.where.history ?? run.where.call?.record ?? [],
+    outputSchema: s?.session.outputSchema,
+    session: s?.session,
+    view: s?.view?.().projection.view,
+  });
+  return run.where.signal !== undefined ? { ...base, abortSignal: run.where.signal } : base;
+};
 
 const instructionsCtxFor = (run: InternalLayerRun): HarnessInstructionsContext => ({
-  ...toolsCtxFor(run),
-  tools: toPublicTools(run.tools),
+  ...observerCtxFor(run),
+  model: run.model,
+  tools: toPublicTools(run.tools, run.where.step?.session.rootSessionId !== undefined),
 });
 
-const ctxFor = (run: InternalLayerRun): HarnessContext =>
-  harnessContext(run.container, {
-    history: run.where.history ?? run.where.call?.record ?? [],
-    instructions: partsOf(run.system),
-    model: run.model,
-    tools: toPublicTools(run.tools),
-    ...(run.where.step?.view !== undefined && { view: run.where.step.view().projection.view }),
-  });
+const ctxFor = (run: InternalLayerRun): HarnessContext => ({
+  ...observerCtxFor(run),
+  instructions: partsOf(run.system),
+  model: run.model,
+  tools: toPublicTools(run.tools, run.where.step?.session.rootSessionId !== undefined),
+});
 
 function publicLayer(
   definition: HarnessDefinition,
   label: string,
   index: number,
-  resolveModel: ResolveHarnessModel,
+  resolveModel?: ResolveHarnessModel,
 ): HarnessLayer {
-  const id = `harness:${label}:${index}`;
-  const { provideTools, tools, instructions, turnContext, model } = definition;
-  const provided =
-    provideTools === undefined
+  const { tools: providedTools } = definition;
+  const staticTools =
+    providedTools === undefined
       ? undefined
       : new Map<string, ToolEntry>(
-          Object.entries(provideTools)
+          Object.entries(providedTools)
             .filter(([, def]) => def !== undefined)
-            .map(([name, def]) => [
-              name,
-              {
-                definition: coreToolDefinition(name, def as ToolDefinition<any, any>),
-                source: label,
-              },
-            ]),
+            .map(([name, def]) => {
+              const reg = registrationOf(def as object);
+              return [
+                name,
+                definedFields<ToolEntry>({
+                  definition: coreToolDefinition(
+                    name,
+                    def as ToolDefinition<any, any> | WebSearchToolDefinition,
+                  ),
+                  route: reg?.kind === "route" ? reg.route : undefined,
+                  source: label,
+                }),
+              ];
+            }),
         );
-  return {
+  return definedFields<HarnessLayer>({
     definition,
-    id,
+    id: `harness:${label}:${index}`,
     label,
-    ...(provided !== undefined && { staticTools: provided }),
-    ...((provided !== undefined || tools !== undefined) && {
-      resolveTools: async (run, below) => {
-        if (tools === undefined) {
-          return mergeProvidedTools(await below(), provided!, label);
-        }
-        let lower: ToolTable | undefined;
-        const load = once(async () => {
-          const base = await below();
-          return (lower =
-            provided === undefined ? base : mergeProvidedTools(base, provided, label));
-        });
-        const chosen = await runInReadOnlyState(
-          () =>
-            tools(
-              toolsCtxFor(run),
-              once(async () => toPublicTools(await load())),
-            ),
-          "tools",
-        );
-        return fromPublicTools(lower ?? EMPTY_TOOLS, chosen, label);
+    resolveHarnessModel: resolveModel,
+    staticTools,
+  });
+}
+
+function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefined {
+  const provided = layer.staticTools;
+  const selectTools = layer.definition?.selectTools;
+  if (provided === undefined && selectTools === undefined) return undefined;
+  const { label } = layer;
+  return async (run, below) => {
+    if (selectTools === undefined) return mergeProvidedTools(await below(), provided!, label);
+    let lower: ToolTable | undefined;
+    const resolvedLazy = new Map<string, ToolEntry>();
+    const load = once(async () =>
+      runOutsideReadOnlyState(async () => {
+        const base = await below();
+        return (lower = provided === undefined ? base : mergeProvidedTools(base, provided, label));
+      }),
+    );
+    const isSubagent = run.where.step?.session.rootSessionId !== undefined;
+    const toolsCtx: HarnessToolsContext = {
+      ...observerCtxFor(run),
+      isSubagent,
+      model: run.model,
+      get namespaces() {
+        return (lower ?? run.tools).lazySource?.namespaces ?? [];
       },
-    }),
-    ...(instructions !== undefined && {
-      resolveSystem: async (run, below) => {
-        if (typeof instructions !== "function") {
-          const blocks = normalizeInstructionsInput(instructions, label);
-          const lower = await below();
-          if (blocks.length === 0) return lower;
-          return [
+      resolveLazy: async (name) => {
+        const table = await load();
+        const existing = table.entries.get(name) ?? resolvedLazy.get(name);
+        if (existing !== undefined) return toPublicTool(name, existing);
+        const entry = await runOutsideReadOnlyState(() => table.lazySource?.resolve(name));
+        if (entry === undefined) return undefined;
+        resolvedLazy.set(name, entry);
+        return toPublicTool(name, entry);
+      },
+    };
+    const chosen = await runInReadOnlyState(
+      () =>
+        selectTools(
+          toolsCtx,
+          once(async () => toPublicTools(await load(), isSubagent)),
+        ),
+      "selectTools",
+    );
+    return fromPublicTools(lower ?? EMPTY_TOOLS, chosen, label, resolvedLazy);
+  };
+}
+
+function publicSystemResolver(layer: HarnessLayer): Resolver<readonly Section[]> | undefined {
+  const instructions = layer.definition?.instructions;
+  if (instructions === undefined) return undefined;
+  const { label } = layer;
+  return async (run, below) => {
+    if (typeof instructions !== "function") {
+      const blocks = normalizeInstructionsInput(instructions, label);
+      const lower = await below();
+      return blocks.length
+        ? [
             ...lower,
             ...blocks.map((block, i) =>
-              section(label, block.text, {
-                ...(block.cacheControl === true && { cacheControl: true }),
-                order: SECTION_ORDER.dynamicInstructions + 1 + i,
-              }),
+              section(
+                label,
+                block.text,
+                definedFields({
+                  cacheControl: block.cacheControl === true ? true : undefined,
+                  order: SECTION_ORDER.dynamicInstructions + 1 + i,
+                }),
+              ),
             ),
-          ];
-        }
-        let lower: readonly Section[] | undefined;
-        const load = once(async () => (lower = await below()));
-        const parts = await runInReadOnlyState(
-          () =>
-            instructions(
-              instructionsCtxFor(run),
-              once(async () => partsOf(await load())),
-            ),
-          "instructions",
-        );
-        return sectionsOf(lower ?? [], parts, label);
-      },
-    }),
-    ...(typeof turnContext === "function" && {
-      resolveTurnContext: (run, below) => layerTurnContext(label, run, turnContext, below),
-    }),
-    ...(typeof model === "function" && {
-      resolveModel: (run, below) =>
-        layerModel(`${id}:model`, `${label}#model`, run, model, below, resolveModel),
-    }),
+          ]
+        : lower;
+    }
+    let lower: readonly Section[] | undefined;
+    const load = once(async () => (lower = await runOutsideReadOnlyState(() => below())));
+    const parts = await runInReadOnlyState(
+      () =>
+        instructions(
+          instructionsCtxFor(run),
+          once(async () => partsOf(await load())),
+        ),
+      "instructions",
+    );
+    return sectionsOf(lower ?? [], parts, label);
   };
+}
+
+function layerStageResolver<T>(
+  layer: HarnessLayer,
+  stage: "Tools" | "System" | "TurnContext" | "Announcements",
+): Resolver<T> | undefined {
+  if (stage === "TurnContext") {
+    const turnContext: Resolver<any> | undefined =
+      typeof layer.definition?.turnContext === "function"
+        ? (run, below) => layerTurnContext(layer.label, run, layer.definition!.turnContext!, below)
+        : undefined;
+    return turnContext;
+  }
+  const direct = layer[`resolve${stage}`] as Resolver<T> | undefined;
+  if (direct !== undefined) return direct;
+  const fallback: Resolver<any> | undefined =
+    stage === "Tools"
+      ? publicToolsResolver(layer)
+      : stage === "System"
+        ? publicSystemResolver(layer)
+        : undefined;
+  return fallback;
 }
 
 export function stackOf(
@@ -469,36 +581,32 @@ export function stackOf(
     readonly implicit?: true;
     readonly label: string;
   }[],
-  resolveModel: ResolveHarnessModel = resolveCoreModel,
+  resolveModel?: ResolveHarnessModel,
+  options?: { readonly replaceDefaults?: boolean },
 ): HarnessStack {
+  const replaceDefaults = options?.replaceDefaults === true;
   const resolved: { readonly definition: HarnessDefinition; readonly label: string }[] = [];
-  let terminalPath: string | undefined;
   let activeStages = 0;
   for (const { harness, implicit, label } of entries) {
-    if (terminalPath !== undefined && implicit === true) continue;
-    terminalPath = visitHarnessLayers(
-      harness.layers,
-      label,
-      (definition) => {
-        const stages = stagesOf(definition);
-        if (stages !== 0) {
-          resolved.push({ definition, label });
-          activeStages |= stages;
-        }
-      },
-      terminalPath,
-    );
+    if (implicit === true && replaceDefaults) continue;
+    visitHarnessLayers(harness.layers, (definition) => {
+      const stages = stagesOf(definition);
+      if (stages !== 0) {
+        resolved.push({ definition, label });
+        activeStages |= stages;
+      }
+    });
   }
   return {
     activeStages,
     layers: resolved.map(({ definition, label }, i) =>
       publicLayer(definition, label, resolved.length - 1 - i, resolveModel),
     ),
-    naked: terminalPath !== undefined,
+    naked: replaceDefaults,
   };
 }
 
-export const hasStage = (stack: HarnessStack, stage: HarnessStage): boolean =>
+export const hasStage = (stack: HarnessStack, stage: InternalHarnessStage): boolean =>
   (stack.activeStages & HARNESS_STAGE[stage]) !== 0;
 
 export async function runHarnessObservers(
@@ -507,9 +615,9 @@ export async function runHarnessObservers(
   events: readonly SessionEvent[],
   history: readonly ModelMessage[] = [],
 ): Promise<void> {
-  if (events.length === 0 || !hasStage(stack, "on")) return;
-  const layers = stack.layers.filter((layer) => layer.definition?.on !== undefined);
-  if (layers.length === 0) return;
+  if (!events.length || !hasStage(stack, "on")) return;
+  const layers = stack.layers.filter((l) => l.definition?.on !== undefined);
+  if (!layers.length) return;
   let observerContext: HarnessObserverContext | undefined;
   await runInReadOnlyState(async () => {
     for (const layer of layers.toReversed()) {
@@ -518,8 +626,7 @@ export async function runHarnessObservers(
         const handler = handlers[event.type];
         if (typeof handler !== "function") continue;
         try {
-          observerContext ??= harnessObserverContext(ctx, { history });
-          await handler(event, observerContext);
+          await handler(event, (observerContext ??= harnessObserverContext(ctx, { history })));
         } catch (error) {
           log.warn("Harness event observer failed.", {
             error: toErrorMessage(error),
@@ -571,7 +678,7 @@ export const runOnion = <TLayer, TState, TResult>(
   memoize = true,
 ): Promise<TResult> => onion(layers, invoke, bottom, memoize)(0, initial);
 
-const blockingFailures = new WeakMap<object, unknown>();
+const blockingFailures = /*#__PURE__*/ new WeakMap<object, unknown>();
 
 export function recordBlockingFailure(ctx: object, error: unknown): void {
   if (!blockingFailures.has(ctx)) blockingFailures.set(ctx, error);
@@ -584,217 +691,15 @@ export function takeBlockingFailure(ctx: object): unknown {
   return error ?? new Error("A blocking effect failed.");
 }
 
-function failRequest(label: string, message: string): never {
-  throw new DefinitionFailedError(label, new Error(`Harness request layer "${label}" ${message}`));
-}
-
-const FILE_SOURCE_FIELDS: Readonly<Record<string, string>> = {
-  base64: "data",
-  blob: "ref",
-  url: "url",
-};
-
-function partPathOf(msgIndex: number, partIndex: number, nestedIndex?: number): string {
-  return nestedIndex === undefined
-    ? `messages[${msgIndex}].content[${partIndex}]`
-    : `messages[${msgIndex}].content[${partIndex}].output[${nestedIndex}]`;
-}
-
-function fileSourceIssue(source: unknown): [field: string, expected: string] | undefined {
-  if (!isObject(source)) return ["source", "an object"];
-  if (typeof source.kind === "string" && Object.hasOwn(FILE_SOURCE_FIELDS, source.kind)) {
-    const field = FILE_SOURCE_FIELDS[source.kind]!;
-    return typeof source[field] === "string" ? undefined : [`source.${field}`, "a string"];
-  }
-  if (source.kind !== "provider") return ["source.kind", '"base64", "url", "blob", or "provider"'];
-  if (!isObject(source.references)) return ["source.references", "an object"];
-  for (const [key, ref] of Object.entries(source.references)) {
-    if (typeof ref !== "string") return [`source.references.${key}`, "a string"];
-  }
-}
-
-function validateMessagePart(
-  part: unknown,
-  label: string,
-  msgIndex: number,
-  partIndex: number,
-  toolRole: boolean,
-  nestedIndex?: number,
-): void {
-  if (!isObject(part)) {
-    failRequest(
-      label,
-      `field "${partPathOf(msgIndex, partIndex, nestedIndex)}" must be a part object.`,
-    );
-  }
-  if (
-    nestedIndex === undefined &&
-    toolRole &&
-    part.type !== "tool-result" &&
-    part.type !== "provider-opaque"
-  ) {
-    failRequest(
-      label,
-      `field "${partPathOf(msgIndex, partIndex)}.type" must be "tool-result" or "provider-opaque" for role "tool".`,
-    );
-  }
-  if (
-    nestedIndex !== undefined &&
-    part.type !== "text" &&
-    part.type !== "file" &&
-    part.type !== "provider-opaque"
-  ) {
-    failRequest(
-      label,
-      `field "${partPathOf(msgIndex, partIndex, nestedIndex)}.type" is invalid (${String(part.type)}).`,
-    );
-  }
-  switch (part.type) {
-    case "text":
-    case "reasoning":
-      if (typeof part.text !== "string") {
-        failRequest(
-          label,
-          `field "${partPathOf(msgIndex, partIndex, nestedIndex)}.text" must be a string.`,
-        );
-      }
-      return;
-    case "file": {
-      if (typeof part.mediaType !== "string") {
-        failRequest(
-          label,
-          `field "${partPathOf(msgIndex, partIndex, nestedIndex)}.mediaType" must be a string.`,
-        );
-      }
-      const issue = fileSourceIssue(part.source);
-      if (issue !== undefined) {
-        const [field, expected] = issue;
-        failRequest(
-          label,
-          `field "${partPathOf(msgIndex, partIndex, nestedIndex)}.${field}" must be ${expected}.`,
-        );
-      }
-      return;
-    }
-    case "tool-call":
-    case "tool-result":
-      if (typeof part.callId !== "string" || typeof part.toolName !== "string") {
-        failRequest(
-          label,
-          `field "${partPathOf(msgIndex, partIndex)}" must include string "callId" and "toolName".`,
-        );
-      }
-      if (
-        part.type === "tool-result" &&
-        part.outputKind === "content" &&
-        Array.isArray(part.output)
-      ) {
-        for (let k = 0; k < part.output.length; k += 1) {
-          validateMessagePart(part.output[k], label, msgIndex, partIndex, false, k);
-        }
-      }
-      return;
-    case "provider-opaque":
-      if (typeof part.provider !== "string") {
-        failRequest(
-          label,
-          `field "${partPathOf(msgIndex, partIndex, nestedIndex)}.provider" must be a string.`,
-        );
-      }
-      return;
-    default:
-      failRequest(
-        label,
-        `field "${partPathOf(msgIndex, partIndex, nestedIndex)}.type" is invalid (${String(part.type)}).`,
-      );
-  }
-}
-
-function validateHarnessRequest(value: unknown, label: string): HarnessRequest {
-  if (!isObject(value)) failRequest(label, "must return a request object.");
-  if ("model" in value && value.model !== undefined) {
-    failRequest(label, 'cannot set "model"; change models in the "model" or "call" stage instead.');
-  }
-  if (value.instructions === undefined) failRequest(label, 'field "instructions" is required.');
-  let instructions: readonly InstructionBlock[];
-  try {
-    instructions = normalizeInstructionsInput(
-      value.instructions as InstructionsInput,
-      `Harness request layer "${label}" field "instructions"`,
-    );
-  } catch (error) {
-    throw new DefinitionFailedError(label, error);
-  }
-  if (!Array.isArray(value.messages)) {
-    failRequest(label, 'field "messages" must be an array.');
-  }
-  for (let i = 0; i < value.messages.length; i += 1) {
-    const msg = value.messages[i];
-    if (!isEveModelMessage(msg)) {
-      failRequest(
-        label,
-        `field "messages[${i}]" must be a valid message with role system, user, assistant, or tool.`,
-      );
-    }
-    if (msg.role !== "tool" && typeof msg.content === "string") continue;
-    if (!Array.isArray(msg.content)) {
-      failRequest(
-        label,
-        msg.role === "tool"
-          ? `field "messages[${i}].content" must be an array of parts for role "tool".`
-          : `field "messages[${i}].content" must be a string or an array of parts.`,
-      );
-    }
-    const toolRole = msg.role === "tool";
-    for (let j = 0; j < msg.content.length; j += 1) {
-      validateMessagePart(msg.content[j], label, i, j, toolRole);
-    }
-  }
-  if (!isObject(value.tools)) failRequest(label, 'field "tools" must be a tool map object.');
-  for (const [name, tool] of Object.entries(value.tools)) {
-    if (tool === undefined) continue;
-    if (!isObject(tool)) failRequest(label, `field "tools.${name}" must be a HarnessTool object.`);
-    if (isBrandedTool(tool) || typeof tool.execute === "function") {
-      failRequest(label, `field "tools.${name}" cannot be an executable defineTool() entry.`);
-    }
-    if (
-      typeof tool.name !== "string" ||
-      typeof tool.description !== "string" ||
-      typeof tool.deferred !== "boolean"
-    ) {
-      failRequest(
-        label,
-        `field "tools.${name}" must have string "name", string "description", and boolean "deferred".`,
-      );
-    }
-  }
-  if (
-    value.maxOutputTokens !== undefined &&
-    value.maxOutputTokens !== null &&
-    (typeof value.maxOutputTokens !== "number" ||
-      !Number.isFinite(value.maxOutputTokens) ||
-      value.maxOutputTokens <= 0)
-  ) {
-    failRequest(label, 'field "maxOutputTokens" must be a positive finite number or null.');
-  }
-  if (
-    value.reasoning !== undefined &&
-    typeof value.reasoning !== "string" &&
-    !isObject(value.reasoning)
-  ) {
-    failRequest(label, 'field "reasoning" must be a string or object.');
-  }
-  if (value.providerOptions !== undefined) {
-    if (!isObject(value.providerOptions)) {
-      failRequest(label, 'field "providerOptions" must be an object.');
-    }
-    for (const [ns, opts] of Object.entries(value.providerOptions)) {
-      if (opts !== undefined && !isObject(opts)) {
-        failRequest(label, `field "providerOptions.${ns}" must be an object.`);
-      }
-    }
-  }
-  return { ...value, instructions } as HarnessRequest;
+function stageEntries<K extends "request" | "toolResult">(
+  stack: HarnessStack,
+  stage: K,
+): { readonly fn: NonNullable<InternalHarnessDefinition[K]>; readonly label: string }[] {
+  if (!hasStage(stack, stage)) return [];
+  return stack.layers.flatMap((layer) => {
+    const fn = (layer.definition as InternalHarnessDefinition | undefined)?.[stage];
+    return typeof fn === "function" ? [{ fn, label: layer.label }] : [];
+  });
 }
 
 export function runRequestStage(
@@ -802,25 +707,56 @@ export function runRequestStage(
   makeCtx: () => HarnessRequestContext,
   bottom: () => Promise<HarnessRequest>,
 ): Promise<HarnessRequest> {
-  if (!hasStage(stack, "request")) return bottom();
-  const layers = stack.layers.flatMap((layer) =>
-    typeof layer.definition?.request === "function"
-      ? [{ fn: layer.definition.request, label: layer.label }]
-      : [],
-  );
+  const layers = stageEntries(stack, "request");
   if (layers.length === 0) return bottom();
   let ctx: HarnessRequestContext | undefined;
-  return runInReadOnlyState(
-    () =>
-      runOnion(
-        layers,
-        undefined,
-        async ({ fn, label }, _, below) =>
-          validateHarnessRequest(await fn((ctx ??= makeCtx()), () => below()), label),
-        bottom,
+  return runOnion(
+    layers,
+    undefined,
+    async ({ fn, label }, _, below) =>
+      validateHarnessRequest(
+        await runInReadOnlyState(() => fn((ctx ??= makeCtx()), below), "request"),
+        label,
       ),
-    "request",
+    bottom,
   );
+}
+
+export interface ProjectToolOutputResult {
+  readonly inlineFileStorage: "sandbox" | "inline";
+  readonly output: ToolModelOutput;
+}
+
+export async function runProjectToolOutput(
+  stack: HarnessStack,
+  makeCtx: (storage: ToolOutputFileStorageControl) => HarnessToolResultContext,
+  initial: ToolModelOutput,
+): Promise<ProjectToolOutputResult> {
+  let inlineFileStorage: "sandbox" | "inline" = "inline";
+  const layers = stageEntries(stack, "toolResult");
+  if (layers.length === 0) return { inlineFileStorage, output: initial };
+  const storage: ToolOutputFileStorageControl = {
+    setInlineFileStorage(mode) {
+      if (mode !== "sandbox" && mode !== "inline") {
+        throw new Error(`Invalid inlineFileStorage mode: ${String(mode)}.`);
+      }
+      inlineFileStorage = mode;
+    },
+  };
+  let ctx: HarnessToolResultContext | undefined;
+  const output = await runOnion(
+    layers,
+    undefined,
+    async ({ fn, label }, _, below) => {
+      const next = await fn((ctx ??= makeCtx(storage)), () => below());
+      if (next === null || typeof next !== "object") {
+        throw new Error(`Harness toolResult "${label}" must return a ToolModelOutput.`);
+      }
+      return next;
+    },
+    () => initial,
+  );
+  return { inlineFileStorage, output };
 }
 
 type CallRequestBase = Pick<HarnessRequest, "instructions" | "messages"> & {
@@ -868,12 +804,12 @@ export function rebaseCallRequest(
   prev: CallRequestBase,
   next: CallRequestBase,
 ): CallAttemptRequest {
-  return {
+  return definedFields<CallAttemptRequest>({
     ...request,
     instructions: rebaseItems(request.instructions, prev.instructions, next.instructions, true),
     messages: rebaseItems(request.messages, prev.messages, next.messages, false),
-    ...(next.tools !== undefined && request.tools === prev.tools && { tools: next.tools }),
-  };
+    tools: next.tools !== undefined && request.tools === prev.tools ? next.tools : request.tools,
+  });
 }
 
 export function mergeProviderOptionsShallow(
@@ -898,6 +834,8 @@ const CALL_OVERRIDE_KEYS: readonly CallOverrideKey[] = [
   "reasoning",
   "maxOutputTokens",
   "providerOptions",
+  "toolChoice",
+  "timeout",
 ];
 
 function mergeCallOverride(
@@ -911,43 +849,34 @@ function mergeCallOverride(
   readonly request: CallAttemptRequest;
 } {
   if (override === undefined) {
-    return {
-      explicit,
-      ...(explicitProviderOptions !== undefined && { explicitProviderOptions }),
-      request: base,
-    };
+    return definedFields({ explicit, explicitProviderOptions, request: base });
   }
   const nextExplicit = new Set(explicit);
+  const request: CallAttemptRequest = { ...base };
   for (const key of CALL_OVERRIDE_KEYS) {
-    if (override[key] !== undefined) nextExplicit.add(key);
+    const val = override[key];
+    if (val === undefined) continue;
+    nextExplicit.add(key);
+    Object.assign(request, {
+      [key]:
+        key === "instructions"
+          ? normalizeInstructionsInput(val as InstructionsInput, "call.instructions")
+          : key === "providerOptions"
+            ? mergeProviderOptionsShallow(
+                base.providerOptions,
+                val as Readonly<Record<string, JsonObject>>,
+              )
+            : val,
+    });
   }
-  const nextExplicitProviderOptions =
-    override.providerOptions !== undefined
-      ? mergeProviderOptionsShallow(explicitProviderOptions, override.providerOptions)
-      : explicitProviderOptions;
-  return {
+  return definedFields({
     explicit: nextExplicit,
-    ...(nextExplicitProviderOptions !== undefined && {
-      explicitProviderOptions: nextExplicitProviderOptions,
-    }),
-    request: {
-      ...base,
-      ...(override.instructions !== undefined && {
-        instructions: normalizeInstructionsInput(override.instructions, "call.instructions"),
-      }),
-      ...(override.messages !== undefined && { messages: override.messages }),
-      ...(override.tools !== undefined && { tools: override.tools }),
-      ...(override.model !== undefined && { model: override.model }),
-      ...(override.reasoning !== undefined && { reasoning: override.reasoning }),
-      ...(override.maxOutputTokens !== undefined && { maxOutputTokens: override.maxOutputTokens }),
-      ...(override.providerOptions !== undefined && {
-        providerOptions: mergeProviderOptionsShallow(
-          base.providerOptions,
-          override.providerOptions,
-        ),
-      }),
-    },
-  };
+    explicitProviderOptions:
+      override.providerOptions !== undefined
+        ? mergeProviderOptionsShallow(explicitProviderOptions, override.providerOptions)
+        : explicitProviderOptions,
+    request,
+  });
 }
 
 function stripCallModel(request: CallAttemptRequest): HarnessRequest {
@@ -963,7 +892,11 @@ export const runCallStage = <TResult, TTarget = unknown>(
   options?: {
     readonly bindCompact?: (
       refresh: (transition: CallRequestTransition) => void,
-    ) => Extract<HarnessCallContext, { readonly purpose: "turn" }>["compact"];
+    ) => (
+      options?: { readonly overflow?: boolean },
+      request?: CallAttemptRequest,
+      resolvedTarget?: TTarget,
+    ) => Promise<boolean>;
     readonly resolveModelSwitch?: (input: {
       readonly current: CallAttemptRequest;
       readonly explicit: ReadonlySet<CallOverrideKey>;
@@ -980,27 +913,38 @@ export const runCallStage = <TResult, TTarget = unknown>(
   if (callLayers.length === 0) return bottom(baseCtx.request, emptyMeta);
   let phase: "ready" | "running" | "succeeded" = "ready";
   const refreshes: CallRequestTransition[] = [];
-  const compact =
+  const rawCompact =
     baseCtx.purpose === "turn"
       ? (options?.bindCompact?.((transition) => {
           refreshes.push(transition);
         }) ?? baseCtx.compact)
       : undefined;
+  const desc = (value: unknown) => ({ enumerable: true, value });
+  const tasks = baseCtx.tasks ?? tasksSnapshotOf();
   const makeCtx = (
     request: CallAttemptRequest,
     modelSnapshot: HarnessModelSnapshot,
     explicit: ReadonlySet<CallOverrideKey>,
+    resolvedTarget: TTarget | undefined,
   ): HarnessCallContext => {
     const staleAnchor =
       explicit.has("model") ||
       explicit.has("messages") ||
       explicit.has("instructions") ||
       explicit.has("tools");
+    const entryEpoch = refreshes.length;
     return Object.create(baseCtx, {
-      ...(compact !== undefined && { compact: { enumerable: true, value: compact } }),
-      ...(staleAnchor && { estimatedInputTokens: { enumerable: true, value: undefined } }),
-      model: { enumerable: true, value: modelSnapshot },
-      request: { enumerable: true, value: stripCallModel(request) },
+      ...(rawCompact && {
+        compact: {
+          enumerable: true,
+          value: (compactOptions?: { readonly overflow?: boolean }) =>
+            rawCompact(compactOptions, fresh(entryEpoch, request), resolvedTarget),
+        },
+      }),
+      ...(staleAnchor && { estimatedInputTokens: desc(undefined) }),
+      model: desc(modelSnapshot),
+      request: desc(stripCallModel(request)),
+      ...(tasks !== undefined && { tasks: desc(tasks) }),
     }) as HarnessCallContext;
   };
   const fresh = (stateEpoch: number, request: CallAttemptRequest) => {
@@ -1023,47 +967,49 @@ export const runCallStage = <TResult, TTarget = unknown>(
     (call, state, below) => {
       const current = fresh(state.epoch, state.request);
       const entryEpoch = refreshes.length;
-      return call(makeCtx(current, state.modelSnapshot, state.explicit), async (ov) => {
-        const {
-          explicit,
-          explicitProviderOptions,
-          request: merged,
-        } = mergeCallOverride(current, ov, state.explicit, state.explicitProviderOptions);
-        const nextEpoch = refreshes.length;
-        const rebased = fresh(entryEpoch, merged);
-        if (ov?.model !== undefined && options?.resolveModelSwitch !== undefined) {
-          const switched = await options.resolveModelSwitch({
-            current: rebased,
-            explicit,
-            ...(explicitProviderOptions !== undefined && { explicitProviderOptions }),
-            model: ov.model,
-          });
-          return below({
-            epoch: nextEpoch,
+      return call(
+        makeCtx(current, state.modelSnapshot, state.explicit, state.resolvedTarget),
+        async (ov) => {
+          const {
             explicit,
             explicitProviderOptions,
-            modelSnapshot: switched.model,
-            request: { ...switched.request, model: ov.model },
-            resolvedTarget: switched.target,
+            request: merged,
+          } = mergeCallOverride(current, ov, state.explicit, state.explicitProviderOptions);
+          const epoch = refreshes.length;
+          const rebased = fresh(entryEpoch, merged);
+          let modelSnapshot = state.modelSnapshot;
+          let request = rebased;
+          let resolvedTarget = state.resolvedTarget;
+          if (ov?.model !== undefined && options?.resolveModelSwitch !== undefined) {
+            const switched = await options.resolveModelSwitch(
+              definedFields({
+                current: rebased,
+                explicit,
+                explicitProviderOptions,
+                model: ov.model,
+              }),
+            );
+            modelSnapshot = switched.model;
+            request = { ...switched.request, model: ov.model };
+            resolvedTarget = switched.target;
+          } else if (ov?.model !== undefined) {
+            modelSnapshot =
+              typeof ov.model === "string"
+                ? ov.model === state.modelSnapshot.id
+                  ? state.modelSnapshot
+                  : { id: ov.model }
+                : { id: "modelId" in ov.model ? String(ov.model.modelId) : state.modelSnapshot.id };
+          }
+          return below({
+            epoch,
+            explicit,
+            explicitProviderOptions,
+            modelSnapshot,
+            request,
+            resolvedTarget,
           });
-        }
-        const modelSnapshot =
-          ov?.model === undefined
-            ? state.modelSnapshot
-            : typeof ov.model === "string"
-              ? ov.model === state.modelSnapshot.id
-                ? state.modelSnapshot
-                : { id: ov.model }
-              : { id: "modelId" in ov.model ? String(ov.model.modelId) : state.modelSnapshot.id };
-        return below({
-          epoch: nextEpoch,
-          explicit,
-          explicitProviderOptions,
-          modelSnapshot,
-          request: rebased,
-          resolvedTarget: state.resolvedTarget,
-        });
-      });
+        },
+      );
     },
     async ({ epoch: stateEpoch, explicit, explicitProviderOptions, request, resolvedTarget }) => {
       if (phase !== "ready") {
@@ -1073,11 +1019,10 @@ export const runCallStage = <TResult, TTarget = unknown>(
       }
       phase = "running";
       try {
-        const result = await bottom(fresh(stateEpoch, request), {
-          explicit,
-          ...(explicitProviderOptions !== undefined && { explicitProviderOptions }),
-          ...(resolvedTarget !== undefined && { resolvedTarget }),
-        });
+        const result = await bottom(
+          fresh(stateEpoch, request),
+          definedFields({ explicit, explicitProviderOptions, resolvedTarget }),
+        );
         phase = "succeeded";
         return result;
       } catch (error) {
@@ -1100,10 +1045,11 @@ const makeWhere = (
   metadataOnly: extra.metadataOnly,
   signal: extra.run?.abortSignal ?? step.config.abortSignal,
   step: {
+    backgroundTasks: step.hostPorts?.host.backgroundTasks,
     endsTurn: step.endsTurn ?? false,
     finalReplyOnly: step.finalReplyOnly,
     session: step.session,
-    ...(step.view !== undefined && { view: () => step.view!() }),
+    view: step.view ? () => step.view!() : undefined,
   },
 });
 
@@ -1111,85 +1057,129 @@ export function harnessStepDraft(
   stack: HarnessStack,
   input: RunInput & { readonly model?: HarnessModelSnapshot },
 ): HarnessStepDraft {
-  if (input.container instanceof ContextContainer) invalidateHarnessCaches(input.container, stack);
+  const isCtx = input.container instanceof ContextContainer;
+  if (isCtx) invalidateHarnessCaches(input.container, stack);
+  const withCtx = <T>(fn: () => T): T =>
+    isCtx ? contextStorage.run(input.container as ContextContainer, fn) : fn();
   const resolvedModel = input.model ?? modelSnapshotOf(currentModel(input.container));
   const runStageLayers = <T>(
     empty: T,
-    stage: "Tools" | "System" | "Context" | "TurnContext" | "Announcements",
+    stage: "Tools" | "System" | "TurnContext" | "Announcements",
     makeRun: () => Promise<InternalLayerRun>,
   ): (() => Promise<T>) =>
-    once(async () => {
-      const resolved = await makeRun();
-      const resolveKey = `resolve${stage}` as const;
-      const prepareKey = stage === "TurnContext" ? undefined : (`prepare${stage}` as const);
-      const stageLayers = stack.layers.flatMap((layer) => {
-        const fn = layer[resolveKey] as Resolver<T> | undefined;
-        return fn === undefined
-          ? []
-          : [{ fn, layer, prepare: prepareKey === undefined ? undefined : layer[prepareKey] }];
-      });
-      let batchedUntil = 0;
-      return await runOnion<(typeof stageLayers)[number], undefined, T>(
-        stageLayers,
-        undefined,
-        async ({ fn, prepare }, _, below, index) => {
-          if (!hasNativeAsyncContext || prepare === undefined || index < batchedUntil) {
-            return await fn(resolved, () => below());
-          }
-          let end = index;
-          while (end < stageLayers.length && stageLayers[end]!.layer.definition === undefined) {
-            end += 1;
-          }
-          batchedUntil = end;
-          const pending: Promise<unknown>[] = [];
-          for (let j = end - 1; j >= index; j -= 1) {
-            const sibling = stageLayers[j]!.prepare;
-            if (sibling !== undefined) {
-              pending.push(
-                Promise.resolve()
-                  .then(() => sibling(resolved))
-                  .catch(() => {}),
-              );
+    once(() =>
+      withCtx(async () => {
+        const resolved = await makeRun();
+        const prepareKey = stage === "TurnContext" ? undefined : (`prepare${stage}` as const);
+        const stageLayers = stack.layers.flatMap((layer) => {
+          const fn = layerStageResolver<T>(layer, stage);
+          return fn === undefined
+            ? []
+            : [{ fn, layer, prepare: prepareKey === undefined ? undefined : layer[prepareKey] }];
+        });
+        let batchedUntil = 0;
+        return runOnion<(typeof stageLayers)[number], undefined, T>(
+          stageLayers,
+          undefined,
+          async ({ fn, prepare }, _, below, index) => {
+            if (!hasNativeAsyncContext || prepare === undefined || index < batchedUntil) {
+              return await fn(resolved, () => below());
             }
-          }
-          try {
-            return await fn(resolved, () => below());
-          } finally {
-            await Promise.all(pending);
-          }
-        },
-        () => empty,
-      );
-    });
+            let end = index;
+            while (end < stageLayers.length && stageLayers[end]!.layer.definition === undefined) {
+              end += 1;
+            }
+            batchedUntil = end;
+            const pending: Promise<unknown>[] = [];
+            for (let j = end - 1; j >= index; j -= 1) {
+              const sibling = stageLayers[j]!.prepare;
+              if (sibling !== undefined) {
+                pending.push(
+                  Promise.resolve()
+                    .then(() => sibling(resolved))
+                    .catch(() => {}),
+                );
+              }
+            }
+            try {
+              return await fn(resolved, () => below());
+            } finally {
+              await Promise.all(pending);
+            }
+          },
+          () => empty,
+        );
+      }),
+    );
   const baseRun = (tools: ToolTable, system: readonly Section[]): InternalLayerRun => ({
     ...input,
     model: resolvedModel,
     system,
     tools,
   });
-  const loadTools = runStageLayers<ToolTable>(EMPTY_TOOLS, "Tools", async () =>
-    baseRun(EMPTY_TOOLS, []),
+  const afterTools = <T>(empty: T, stage: "System" | "Announcements") =>
+    runStageLayers<T>(empty, stage, async () => baseRun(await loadTools(), []));
+  const outputSchema = input.where.step?.session.outputSchema;
+  const baseTools: ToolTable =
+    outputSchema === undefined
+      ? EMPTY_TOOLS
+      : {
+          ...EMPTY_TOOLS,
+          entries: new Map([
+            [
+              REPLY_TOOL_NAME,
+              {
+                definition: coreToolDefinition(
+                  REPLY_TOOL_NAME,
+                  structuredReplyTool(outputSchema, {
+                    backgroundTasks: input.where.step?.backgroundTasks,
+                    framework: true,
+                    session: input.where.step?.session,
+                  }),
+                ),
+                source: "eve.output-schema",
+              },
+            ],
+          ]),
+        };
+  const runTools = runStageLayers<ToolTable>(baseTools, "Tools", async () =>
+    baseRun(baseTools, []),
   );
-  const loadSystem = runStageLayers<readonly Section[]>([], "System", async () =>
-    baseRun(await loadTools(), []),
-  );
-  const loadContext = runStageLayers<readonly AnchoredEntry[]>([], "Context", async () =>
-    baseRun(await loadTools(), []),
-  );
-  const loadTurnContext = runStageLayers<readonly EveModelMessage[]>([], "TurnContext", async () =>
-    baseRun(await loadTools(), await loadSystem()),
-  );
-  const loadAnnouncements = runStageLayers<Readonly<Record<string, Announcement>>>(
-    {},
-    "Announcements",
-    async () => baseRun(await loadTools(), []),
-  );
+  const loadTools = once(async () => {
+    let resolved = await runTools();
+    if (outputSchema !== undefined) {
+      const missingReply = !resolved.entries.has(REPLY_TOOL_NAME);
+      const excludedReply = resolved.excludedTools?.has(REPLY_TOOL_NAME) === true;
+      if (missingReply || excludedReply) {
+        const reply = baseTools.entries.get(REPLY_TOOL_NAME)!;
+        let excludedTools = resolved.excludedTools;
+        if (excludedReply) {
+          const nextExcluded = new Set(excludedTools);
+          nextExcluded.delete(REPLY_TOOL_NAME);
+          excludedTools = nextExcluded.size > 0 ? nextExcluded : undefined;
+        }
+        resolved = {
+          ...resolved,
+          catalog: undefined,
+          entries: missingReply
+            ? new Map([...resolved.entries, [REPLY_TOOL_NAME, reply]])
+            : resolved.entries,
+          excludedTools,
+        };
+      }
+    }
+    return withCtx(() =>
+      finalizeToolTable(resolved, input.where.step?.session.rootSessionId !== undefined),
+    );
+  });
+  const loadSystem = afterTools<readonly Section[]>([], "System");
   return {
-    announcements: loadAnnouncements,
-    context: loadContext,
+    announcements: afterTools<Readonly<Record<string, Announcement>>>({}, "Announcements"),
     system: loadSystem,
     tools: loadTools,
-    turnContext: loadTurnContext,
+    turnContext: runStageLayers<readonly EveModelMessage[]>([], "TurnContext", async () =>
+      baseRun(await loadTools(), await loadSystem()),
+    ),
   };
 }
 
@@ -1204,7 +1194,15 @@ export async function chooseModel(
     undefined,
     ModelChoice | undefined
   >(
-    stack.layers.flatMap((l) => (l.resolveModel !== undefined ? [l.resolveModel] : [])),
+    stack.layers.flatMap((l) => {
+      if (l.resolveModel !== undefined) return [l.resolveModel];
+      const model = l.definition?.model;
+      if (typeof model !== "function") return [];
+      const key = `${l.id ?? l.label}:model`;
+      const label = `${l.label}#model`;
+      const resolveModel = l.resolveHarnessModel ?? resolveCoreModel;
+      return [(run, below) => layerModel(key, label, run, model, below, resolveModel)];
+    }),
     undefined,
     (resolveModel, _, below) =>
       resolveModel({ ...input, model: undefined, system: [], tools: EMPTY_TOOLS }, () => below()),
@@ -1231,12 +1229,15 @@ export const stepDraft = async (
   model?: HarnessModelSnapshot,
   options?: { readonly metadataOnly?: true },
 ): Promise<HarnessStepDraft> =>
-  harnessStepDraft(step.config.harness, {
-    container: step.ctx,
-    mode: "read",
-    ...(model !== undefined && { model }),
-    where: makeWhere(step, { call, metadataOnly: options?.metadataOnly }),
-  });
+  harnessStepDraft(
+    step.config.harness,
+    definedFields({
+      container: step.ctx,
+      mode: "read" as const,
+      model,
+      where: makeWhere(step, { call, metadataOnly: options?.metadataOnly }),
+    }),
+  );
 
 export async function evaluateStepValues(
   step: StepSource,
@@ -1252,7 +1253,6 @@ export async function evaluateStepValues(
   const withTurnContext = options?.evaluateTurnContext !== false;
   const stages = [
     draft.system,
-    draft.context,
     draft.announcements,
     ...(withTurnContext ? [draft.turnContext] : []),
   ];
@@ -1277,15 +1277,29 @@ export const evaluateStepModel = (step: StepSource, run: ValueRun) =>
   runStepModel(step, "evaluate", run);
 export const stepModel = (step: StepSource) => runStepModel(step, "read");
 
+const finalizeToolTable = (table: ToolTable, subagent = false): ToolTable => {
+  if (table.catalog !== undefined) return table;
+  let active = table;
+  let entries: Map<string, ToolEntry> | undefined;
+  const current = table.entries;
+  const reply = current.get(REPLY_TOOL_NAME);
+  if (reply !== undefined) {
+    entries = new Map(current);
+    entries.delete(REPLY_TOOL_NAME);
+    entries.set(REPLY_TOOL_NAME, reply);
+  }
+  if (entries !== undefined) active = { ...table, entries };
+  return {
+    ...active,
+    catalog:
+      active.buildCatalog !== undefined
+        ? active.buildCatalog(active)
+        : buildCoreStepCatalog(active, subagent),
+  };
+};
+
 export function stepCatalogFromTable(table: ToolTable, subagent: boolean): StepCatalog {
-  if (table.catalog !== undefined) return table.catalog;
-  return buildCoreStepCatalog(
-    new Map(
-      [...table.entries]
-        .filter(([, e]) => !subagent || !isRootOnlyTool(e.definition))
-        .map(([name, e]) => [name, e.definition]),
-    ),
-  );
+  return finalizeToolTable(table, subagent).catalog!;
 }
 
 export async function stepCatalog(step: StepSource): Promise<StepCatalog> {
@@ -1295,31 +1309,217 @@ export async function stepCatalog(step: StepSource): Promise<StepCatalog> {
   );
 }
 
-function buildCoreStepCatalog(entries: ReadonlyMap<string, HarnessToolDefinition>): StepCatalog {
-  const deferred = new Map<string, HarnessToolDefinition>();
-  const advertised = new Map(entries);
-  const base = {
-    agentApproval: undefined,
-    connections: [],
-    deferred,
-    describe: (def: HarnessToolDefinition) => def.description,
-    entries,
-    get: (name: string) => entries.get(name),
-    registry: undefined,
-    skills: new Map(),
-    subagent: false,
+export function matchesDirectoryFilter(e: ToolDirectoryEntry, f?: ToolDirectoryFilter): boolean {
+  if (!f) return true;
+  if (f.visibility && e.visibility !== f.visibility) return false;
+  if (f.namespace && e.name !== f.namespace && !e.name.startsWith(`${f.namespace}__`)) return false;
+  const q = f.query?.trim().toLowerCase();
+  if (!q) return true;
+  const hay = `${e.name} ${e.description}`.toLowerCase();
+  return q.split(/\s+/u).every((tok) => hay.includes(tok));
+}
+
+export function buildToolDirectory(
+  catalog: StepCatalog,
+  sources?: ReadonlyMap<string, string>,
+  lazySource?: LazyToolSource,
+  routeDefinitions?: ReadonlyMap<string, HarnessToolDefinition>,
+): ToolDirectory {
+  const allEntries = new Map<string, HarnessToolDefinition>(catalog.entries);
+  for (const [name, def] of catalog.advertised) {
+    if (!allEntries.has(name)) allEntries.set(name, def);
+  }
+  if (routeDefinitions !== undefined) {
+    for (const [name, def] of routeDefinitions) {
+      if (!allEntries.has(name) && def.deferred !== true) allEntries.set(name, def);
+    }
+  }
+  const toEntry = (
+    name: string,
+    def: HarnessToolDefinition,
+    schemas: boolean,
+  ): ToolDirectoryEntry => {
+    const schema = (s: unknown) =>
+      schemas && s ? (serializeInputSchema(s as ToolSchemaSource) ?? undefined) : undefined;
+    const rawSource = sources?.get(name) ?? def.source;
+    const isAgent =
+      def.behavior?.handling?.kind === "dispatch" &&
+      def.behavior.handling.target.kind !== "workflow-tool-call";
+    const source = isAgent && !rawSource?.startsWith("subagent:") ? `agent:${name}` : rawSource;
+    return definedFields<ToolDirectoryEntry>({
+      description: catalog.describe(def),
+      inputSchema: schema(def.inputSchema),
+      name,
+      outputSchema: schema(def.outputSchema),
+      source,
+      visibility:
+        catalog.deferred.has(name) || (!catalog.advertised.has(name) && def.deferred === true)
+          ? "deferred"
+          : "direct",
+    });
   };
-  return {
+  const entries = Object.freeze([...allEntries].map(([n, d]) => toEntry(n, d, false)));
+  const dir: ToolDirectory = Object.freeze<ToolDirectory>({
+    describe: async (n) => {
+      const def = allEntries.get(n);
+      return def ? toEntry(n, def, true) : await lazySource?.describe(n);
+    },
+    entries,
+    has: (n) => allEntries.has(n) || lazySource?.get?.(n) !== undefined,
+    list: async (f) => {
+      const out = entries.filter((e) => matchesDirectoryFilter(e, f));
+      if (f?.visibility === "direct" || !lazySource) return out;
+      const extra = await lazySource.list(f);
+      return extra.length ? [...out, ...extra.filter((e) => !allEntries.has(e.name))] : out;
+    },
+    namespaces: Object.freeze(lazySource?.namespaces ?? []),
+  });
+  return dir;
+}
+
+export interface CoreStepCatalogHooks {
+  readonly ctx?: ContextReader;
+  readonly defer?: boolean;
+  readonly describe?: (definition: HarnessToolDefinition, callable: CoreCallable) => string;
+  readonly extraNarrow?: (
+    catalog: StepCatalog,
+    advertised: Map<string, HarnessToolDefinition>,
+    excluded: ReadonlySet<string>,
+  ) => void;
+  readonly registry?: ConnectionRegistry;
+  readonly wrapDefinition?: (definition: HarnessToolDefinition) => HarnessToolDefinition;
+}
+
+export function buildCoreStepCatalog(
+  table: ToolTable,
+  subagent: boolean,
+  narrowedExcluded?: ReadonlySet<string>,
+  hooks?: CoreStepCatalogHooks,
+): StepCatalog {
+  const { connections, lazySource } = table;
+  const combinedExcluded =
+    table.excludedTools && narrowedExcluded
+      ? new Set([...table.excludedTools, ...narrowedExcluded])
+      : (table.excludedTools ?? narrowedExcluded);
+  const entries = new Map<string, HarnessToolDefinition>();
+  const deferred = new Map<string, HarnessToolDefinition>();
+  const routes = new Map<string, Route>();
+  const routeDefs = new Map<string, HarnessToolDefinition>();
+  const sources = new Map<string, string>();
+  const visibleEntries: [string, ToolEntry][] = [];
+  for (const pair of table.entries) {
+    const [name, e] = pair;
+    if ((subagent && isRootOnlyTool(e.definition)) || combinedExcluded?.has(name)) continue;
+    visibleEntries.push(pair);
+    if (e.source !== undefined) sources.set(name, e.source);
+    if (e.route) {
+      routes.set(name, e.route);
+      routeDefs.set(name, e.definition);
+    } else {
+      entries.set(name, e.definition);
+      if (hooks?.defer !== false && e.definition.deferred) deferred.set(name, e.definition);
+    }
+  }
+  const advertised = new Map<string, HarnessToolDefinition>();
+  const wrap = hooks?.wrapDefinition;
+  const wrapIf = (definition: HarnessToolDefinition | undefined) =>
+    definition === undefined || wrap === undefined ? definition : wrap(definition);
+  const applyLazyApproval = (
+    definition: HarnessToolDefinition | undefined,
+  ): HarnessToolDefinition | undefined => {
+    if (definition === undefined || hooks !== undefined || table.agentApproval === undefined) {
+      return definition;
+    }
+    if (
+      definition.agentApprovalIncluded === true ||
+      definition.frameworkAction !== undefined ||
+      definition.interactionOnly === true
+    ) {
+      return definition;
+    }
+    return {
+      ...definition,
+      approval: withAgentApproval(table.agentApproval, definition.approval),
+    };
+  };
+  const callableGet = (name: string) => {
+    const direct = entries.get(name);
+    if (direct !== undefined) return wrapIf(direct);
+    if (combinedExcluded?.has(name)) return undefined;
+    return wrapIf(applyLazyApproval(lazySource?.get?.(name)));
+  };
+  const get = (name: string) => wrapIf(advertised.get(name)) ?? callableGet(name);
+  const base: CoreCallable & { readonly channels?: readonly CatalogChannel[] } = {
+    agentApproval: table.agentApproval,
+    ...(table.channels && { channels: table.channels }),
+    connections,
+    deferred,
+    describe: (d: HarnessToolDefinition) =>
+      hooks?.describe ? hooks.describe(d, base) : d.description,
+    entries,
+    get: callableGet,
+    registry: hooks?.registry,
+    skills: table.skills,
+    subagent,
+  };
+  const advertisedNames = new Set<string>();
+  let directory: ToolDirectory | undefined;
+  let routeCtx!: RouteContext;
+  const catalog: StepCatalog = {
     ...base,
     advertised,
     callable: base,
-    narrow: (excluded) =>
-      buildCoreStepCatalog(new Map([...entries].filter(([name]) => !excluded.has(name)))),
-    resolve: (call) => {
-      const definition = entries.get(call.toolName);
-      return definition === undefined ? undefined : { call, definition, input: call.input };
+    ...(hooks?.ctx && { ctx: hooks.ctx }),
+    get directory() {
+      return (directory ??= buildToolDirectory(catalog, sources, lazySource, routeDefs));
     },
+    ...(combinedExcluded && { excluded: combinedExcluded }),
+    get,
+    narrow: (excluded) => {
+      if (!excluded.size) return catalog;
+      const { catalog: _dropped, ...rest } = table;
+      return buildCoreStepCatalog(
+        {
+          ...rest,
+          connections: connections.filter((c) => !excluded.has(c.connectionName)),
+          entries: new Map([...table.entries].filter(([n]) => !excluded.has(n))),
+          ...(lazySource && { lazySource: lazySource.narrow?.(excluded) ?? lazySource }),
+        },
+        subagent,
+        narrowedExcluded ? new Set([...narrowedExcluded, ...excluded]) : excluded,
+        hooks,
+      );
+    },
+    resolve: (call) => {
+      const route = advertised.has(call.toolName) ? routes.get(call.toolName) : undefined;
+      if (!route) {
+        const definition = wrapIf(advertised.get(call.toolName));
+        return definition && { call, definition };
+      }
+      const target = route.target(call.input, routeCtx);
+      if ("issue" in target || routes.has(target.name)) return undefined;
+      const definition = get(target.name);
+      return (
+        definition && { call: { ...call, input: target.input, toolName: target.name }, definition }
+      );
+    },
+    routes,
+    sources,
   };
+  routeCtx = { advertisedNames, callable: base, catalog };
+  for (const [name, e] of visibleEntries) {
+    if (e.route ? !e.definition.deferred : !deferred.has(name)) {
+      advertisedNames.add(name);
+      advertised.set(
+        name,
+        e.route
+          ? (e.route.build?.(e.definition, e.route, catalog, routeCtx) ?? e.definition)
+          : e.definition,
+      );
+    }
+  }
+  if (narrowedExcluded?.size) hooks?.extraNarrow?.(catalog, advertised, narrowedExcluded);
+  return catalog;
 }
 
 export const stepSystem = async (step: StepSource, draft?: HarnessStepDraft) =>
@@ -1341,7 +1541,7 @@ export async function stepMessages(
     input.call.currentInput,
     announcements,
   );
-  return { ...record, view: placeAnchored(input.project(record.record), await draft.context()) };
+  return { ...record, view: input.project(record.record) };
 }
 
 async function layerTurnContext(
@@ -1372,47 +1572,73 @@ function definedModelOptions({
   promptCache,
   experimentalCacheAwareWaits,
 }: AgentModelOptionsDefinition) {
-  return {
-    ...(gatewayAgentTag !== undefined && { gatewayAgentTag }),
-    ...(providerOptions !== undefined && { providerOptions }),
-    ...(promptCache !== undefined && { promptCache }),
-    ...(experimentalCacheAwareWaits !== undefined && { experimentalCacheAwareWaits }),
-  };
+  return definedFields({
+    experimentalCacheAwareWaits,
+    gatewayAgentTag,
+    promptCache,
+    providerOptions,
+  });
 }
 
 function modelResultOf(choice: ModelChoice | undefined): PublicAgentDynamicModelResult | undefined {
-  if (choice === undefined) return undefined;
-  const { reasoning, contextWindowTokens: cw, id } = choice.reference;
+  if (!choice) return undefined;
+  const { reasoning, contextWindowTokens, id } = choice.reference;
   const model = (choice.model ?? id) as PublicAgentTurnModelDefinition;
-  const options = definedModelOptions(choice.reference);
-  const hasOptions = Object.keys(options).length > 0;
-  return reasoning === undefined && cw === undefined && !hasOptions
+  const modelOptions = definedModelOptions(choice.reference);
+  const hasOptions = Object.keys(modelOptions).length > 0;
+  return reasoning === undefined && contextWindowTokens === undefined && !hasOptions
     ? (model as PublicAgentDynamicModelResult)
-    : {
+    : definedFields({
         model,
-        ...(reasoning !== undefined && { reasoning }),
-        ...(cw !== undefined && { modelContextWindowTokens: cw }),
-        ...(hasOptions && { modelOptions: options }),
-      };
+        modelContextWindowTokens: contextWindowTokens,
+        modelOptions: hasOptions ? modelOptions : undefined,
+        reasoning,
+      });
+}
+
+function mergeProviderOptionsRecord(
+  base: RuntimeModelReference["providerOptions"],
+  override: RuntimeModelReference["providerOptions"],
+): RuntimeModelReference["providerOptions"] {
+  if (!base) return override;
+  if (!override) return base;
+  const merged: Record<string, JsonObject> = { ...base };
+  for (const [provider, opts] of Object.entries(override)) {
+    merged[provider] = { ...merged[provider], ...opts };
+  }
+  return merged;
 }
 
 function mergeModelOptions(
   under: ModelChoice,
   chosen: PublicAgentModelSelectionDefinition<PublicAgentTurnModelDefinition>,
 ): ModelChoice {
+  const options = definedModelOptions(chosen.modelOptions ?? {});
+  const providerOptions = mergeProviderOptionsRecord(
+    under.reference.providerOptions,
+    options.providerOptions,
+  );
   const reference = {
     ...under.reference,
-    ...(chosen.reasoning !== undefined && { reasoning: chosen.reasoning }),
-    ...(chosen.modelContextWindowTokens !== undefined && {
+    ...definedFields({
       contextWindowTokens: chosen.modelContextWindowTokens,
+      reasoning: chosen.reasoning,
     }),
-    ...definedModelOptions(chosen.modelOptions ?? {}),
+    ...options,
+    ...(providerOptions !== undefined && { providerOptions }),
   };
   return under.model === undefined ? { reference } : { model: under.model, reference };
 }
 
 function resolveCoreModel(result: PublicAgentDynamicModelResult): ResolvedModelChoice {
   if (typeof result === "string") return { choice: { reference: { id: result } } };
+  if (isDefinedModel(result)) {
+    const choice: ModelChoice = {
+      model: result,
+      reference: { credentialed: true, id: result.id },
+    };
+    return { choice, live: choice };
+  }
   if (typeof result === "object" && result !== null && "modelId" in result) {
     const choice: ModelChoice = {
       model: result as LanguageModel,
@@ -1424,9 +1650,7 @@ function resolveCoreModel(result: PublicAgentDynamicModelResult): ResolvedModelC
     const merged = mergeModelOptions(resolveCoreModel(result.model).choice, result);
     return merged.model === undefined ? { choice: merged } : { choice: merged, live: merged };
   }
-  throw new Error(
-    "An embedded harness model must return a model ID, a language model, or options for one.",
-  );
+  throw new Error("Harness model must return a model ID, language model, or options for one.");
 }
 
 async function layerModel(
@@ -1437,21 +1661,18 @@ async function layerModel(
   below: () => Promise<ModelChoice | undefined>,
   resolveModel: ResolveHarnessModel,
 ): Promise<ModelChoice | undefined> {
-  const purpose = run.where.model?.purpose ?? "turn";
-  const turnLiveModel = run.where.model?.turnLiveModel;
-  const turnModel = run.where.model?.turnModel;
+  const { purpose = "turn", turnLiveModel, turnModel } = run.where.model ?? {};
   const loadBelow = once(below);
   const sessionId = run.container.get(SessionIdKey);
   if (sessionId === undefined) return await loadBelow();
   const liveKey = liveSessionKeyOf(run.container, sessionId);
-  const cache = purpose === "turn" ? (run.container.get(ModelCacheKey) ?? {}) : undefined;
-  const existing = cache?.[id];
+  const existing = purpose === "turn" ? run.container.get(ModelCacheKey)?.[id] : undefined;
   if (purpose === "turn" && run.mode === "read") {
     if (existing?.reference == null) return await loadBelow();
     if (existing.live !== true) return { reference: existing.reference };
     const entries = liveModels.get(liveKey);
     const live = entries?.get(id);
-    if (entries !== undefined && live !== undefined) {
+    if (entries && live) {
       touchLiveSession(liveModels, liveKey, entries);
       return live;
     }
@@ -1461,43 +1682,49 @@ async function layerModel(
     let called = false;
     const fallback: ModelChoice | undefined =
       purpose === "compaction" && turnModel !== undefined
-        ? { ...(turnLiveModel !== undefined && { model: turnLiveModel }), reference: turnModel }
+        ? definedFields({ model: turnLiveModel, reference: turnModel })
         : undefined;
     const belowResult = once(
-      async () => ((called = true), modelResultOf((under = await loadBelow()) ?? fallback)),
+      async () => (
+        (called = true),
+        modelResultOf((under = await runOutsideReadOnlyState(() => loadBelow())) ?? fallback)
+      ),
     );
     const chosen = await runInReadOnlyState(
-      () =>
-        model(
-          { ...observerCtxFor(run), purpose, ...(turnModel !== undefined && { turnModel }) },
-          belowResult,
-        ),
+      () => model(definedFields({ ...observerCtxFor(run), purpose, turnModel }), belowResult),
       "model",
     );
     let choice: ModelChoice | undefined;
     let live: ModelChoice | undefined;
     const effective = under ?? fallback;
     if (chosen !== undefined && !(called && chosen === (await belowResult()))) {
-      ({ choice, live } =
+      if (
         called &&
         effective !== undefined &&
         isSelection(chosen) &&
         chosen.model === (effective.model ?? effective.reference.id)
-          ? {
-              choice: mergeModelOptions(effective, chosen),
-              live: mergeModelOptions(effective, chosen),
-            }
-          : await resolveModel(chosen));
+      ) {
+        choice = live = mergeModelOptions(effective, chosen);
+      } else {
+        ({ choice, live } = await resolveModel(chosen));
+      }
+      if (purpose === "compaction" && choice !== undefined) {
+        choice = {
+          ...choice,
+          reference: { ...choice.reference, sourceField: "compaction.model" },
+        };
+        if (live !== undefined) live = choice;
+      }
     }
     if (purpose === "turn") {
       (run.container as ContextContainer).set(ModelCacheKey, {
         ...run.container.get(ModelCacheKey),
-        [id]: {
-          ...(live !== undefined && { live: true as const }),
+        [id]: definedFields({
+          live: live ? (true as const) : undefined,
           reference: choice?.reference ?? null,
-        },
+        }),
       });
-      if (live === undefined) liveModels.get(liveKey)?.delete(id);
+      if (!live) liveModels.get(liveKey)?.delete(id);
       else {
         const entries = liveModels.get(liveKey) ?? new Map<string, ModelChoice>();
         touchLiveSession(liveModels, liveKey, entries);

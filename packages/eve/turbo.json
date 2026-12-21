@@ -2,7 +2,7 @@
   "extends": ["//"],
   "tasks": {
     "build": {
-      "dependsOn": ["$TURBO_EXTENDS$", "build:compiled"],
+      "dependsOn": ["$TURBO_EXTENDS$", "sync:extensions"],
       "env": ["EVE_PACKAGE_DEPENDENCY_URL", "VERCEL"],
       "inputs": [
         "$TURBO_EXTENDS$",
@@ -31,22 +31,17 @@
       "outputs": ["$TURBO_EXTENDS$", "docs/**"],
       "tags": ["ci", "ci:cpus:16"]
     },
-    "build:compiled": {
+    "sync:extensions": {
       "dependsOn": ["^build"],
       "inputs": [
         "package.json",
-        "scripts/vendor-compiled.mjs",
-        "scripts/vendor-compiled/**",
-        "scripts/rolldown.mjs",
         "scripts/sync-extensions.mjs",
-        "src/internal/bundler/vendored-dependency-log.ts",
         "$TURBO_ROOT$/packages/eve-code/extension/**",
         "$TURBO_ROOT$/packages/eve-git/extension/**",
         "$TURBO_ROOT$/packages/eve-custom-skills/extension/**",
         "$TURBO_ROOT$/packages/eve-computer-use/extension/**"
       ],
       "outputs": [
-        ".generated/compiled/**",
         "src/extensions/code/extension/**",
         "src/extensions/git/extension/**",
         "src/extensions/custom-skills/extension/**",
@@ -54,7 +49,7 @@
       ]
     },
     "build:js": {
-      "dependsOn": ["^build", "build:compiled"],
+      "dependsOn": ["^build", "sync:extensions"],
       "env": ["EVE_PACKAGE_DEPENDENCY_URL"],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -74,7 +69,7 @@
       "outputs": ["dist/**"]
     },
     "build:runtime": {
-      "dependsOn": ["^build", "build:compiled"],
+      "dependsOn": ["^build", "sync:extensions"],
       "env": ["EVE_PACKAGE_DEPENDENCY_URL"],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -104,7 +99,7 @@
       "outputs": [".package/eve.tgz"]
     },
     "build:types": {
-      "dependsOn": ["$TURBO_EXTENDS$", "build:compiled"],
+      "dependsOn": ["$TURBO_EXTENDS$", "sync:extensions"],
       "inputs": [
         "$TURBO_EXTENDS$",
         "$TURBO_ROOT$/packages/eve-code/extension/**",
@@ -171,7 +166,7 @@
       "tags": ["ci", "ci:cpus:8"]
     },
     "typecheck": {
-      "dependsOn": ["$TURBO_EXTENDS$", "build:compiled"],
+      "dependsOn": ["$TURBO_EXTENDS$", "sync:extensions"],
       "inputs": [
         "$TURBO_EXTENDS$",
         "$TURBO_ROOT$/packages/eve-recall/src/**",
@@ -394,7 +389,7 @@
     },
     "test:watch": {
       "cache": false,
-      "dependsOn": ["build:compiled"],
+      "dependsOn": ["sync:extensions"],
       "persistent": true
     }
   }

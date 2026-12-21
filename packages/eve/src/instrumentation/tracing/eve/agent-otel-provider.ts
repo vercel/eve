@@ -1,6 +1,6 @@
 import { traceStepIndex } from "#instrumentation/scope.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
-import { ROOT_CONTEXT, context, trace } from "#compiled/@opentelemetry/api/index.js";
+import { ROOT_CONTEXT, context, trace } from "@opentelemetry/api";
 
 import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { createAgentApprovalInstrumentation } from "#instrumentation/tracing/eve/agent-approval-instrumentation.js";
@@ -45,7 +45,7 @@ import type {
   AgentTelemetry,
   AttemptOperation,
   ModelOperation,
-} from "#compiled/@vercel/agent-runs/index.js";
+} from "@vercel/agent-runs";
 import { isUserMessageKind } from "#harness/messages.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { isObject } from "#shared/guards.js";

@@ -1,4 +1,5 @@
-import { fromJsonSchema } from "#compiled/@modelcontextprotocol/server/index.js";
+import { fromJsonSchema } from "@modelcontextprotocol/server";
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
 
 import type { AgentToolDescription } from "#channel/agent-description.js";
 import type { InvokeToolFn, InvokeToolResult } from "#channel/invoke-tool.js";
@@ -21,6 +22,11 @@ export const MCP_TOOL_SESSION_META_KEY = "dev.eve/tool-session";
 
 const log = createLogger("mcp.tools");
 const warnedReserved = new Set<string>();
+const MCP_JSON_SCHEMA_VALIDATOR = new CfWorkerJsonSchemaValidator();
+
+export function fromMcpJsonSchema(schema: Parameters<typeof fromJsonSchema>[0]) {
+  return fromJsonSchema(schema, MCP_JSON_SCHEMA_VALIDATOR);
+}
 
 export function createPublishedTools(input: {
   readonly invokeTool: InvokeToolFn;
@@ -43,10 +49,10 @@ export function createPublishedTools(input: {
       defineMcpTool({
         definition: {
           description: tool.description,
-          inputSchema: fromJsonSchema(tool.inputSchema),
+          inputSchema: fromMcpJsonSchema(tool.inputSchema),
           name: tool.name,
           outputSchema:
-            tool.outputSchema === undefined ? undefined : fromJsonSchema(tool.outputSchema),
+            tool.outputSchema === undefined ? undefined : fromMcpJsonSchema(tool.outputSchema),
         },
         async call(value, context) {
           const { current, forwarder, initiator } = input.principals;

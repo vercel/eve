@@ -1,19 +1,26 @@
 import type { ModelMessage, SystemModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
+import { modelSnapshotOf } from "#definitions/harness/stack.js";
 import { announce } from "#definitions/messages.js";
-
+import {
+  cacheAwareWaitTtl,
+  PROMPT_CACHE_ANNOUNCEMENT_KEY,
+  promptCacheAnnouncement,
+} from "#execution/core/cache-aware-waits.js";
 import {
   CONTINUATION_MESSAGE,
   createFrameworkUserMessage,
   createUserMessage,
   TOOL_RESULT_BOUNDARY,
 } from "#harness/messages.js";
-import {
-  cacheAwareWaitTtl,
-  PROMPT_CACHE_ANNOUNCEMENT_KEY,
-  promptCacheAnnouncement,
-  withPromptCacheAnnouncement,
-} from "#runtime/agent/cache-aware-waits.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { createKernel } from "#execution/core/kernel-host.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
 import { modelInstructions, withToolResultBoundary, withTrailingUserNote } from "./request.js";
 
 const other = { anthropicCache: undefined, gateway: false, provider: "openai" } as const;
@@ -21,10 +28,27 @@ const gatewayAuto = { anthropicCache: undefined, gateway: true, provider: "anthr
 const direct = (ttl: "5m" | "1h") =>
   ({ anthropicCache: { ttl }, gateway: false, provider: "anthropic" }) as const;
 
-const target = (
-  profile: Parameters<typeof cacheAwareWaitTtl>[0]["profile"],
-  enabled: boolean | undefined = true,
-) => ({ profile, reference: { experimentalCacheAwareWaits: enabled } });
+const snapshot = (
+  profile: {
+    readonly anthropicCache: { readonly ttl: "5m" | "1h" } | undefined;
+    readonly gateway: boolean;
+    readonly provider: string;
+  },
+  enabled?: boolean,
+) =>
+  modelSnapshotOf(
+    {
+      id: `${profile.provider}/model`,
+      ...(enabled !== undefined && { experimentalCacheAwareWaits: enabled }),
+    },
+    { provider: profile.gateway ? "gateway.language-model" : profile.provider },
+    profile,
+  )!;
+
+const announcementMap = (ttl: "5m" | "1h" | undefined) => {
+  const { key, ...entry } = promptCacheAnnouncement(ttl);
+  return { [key]: entry };
+};
 
 const marker = (ttl: "5m" | "1h") => ({
   anthropic: { cacheControl: { type: "ephemeral", ...(ttl === "1h" && { ttl }) } },
@@ -34,15 +58,16 @@ const marker = (ttl: "5m" | "1h") => ({
 const autoCaching = { gateway: { caching: "auto" } };
 
 describe("cache-aware waits", () => {
-  it("disables announcements without a supported cache or the opt-in", () => {
-    for (const [t, options] of [
-      [target(other), autoCaching],
-      [{ profile: gatewayAuto, reference: {} }, autoCaching],
-      [target(gatewayAuto, false), autoCaching],
-      [target({ ...gatewayAuto, provider: "vercel" }), autoCaching],
+  it("disables announcements without a supported cache and preserves experimentalCacheAwareWaits on modelSnapshotOf", () => {
+    for (const [model, options] of [
+      [snapshot(other), autoCaching],
+      [snapshot({ ...gatewayAuto, provider: "vercel" }), autoCaching],
     ] as const) {
-      expect(cacheAwareWaitTtl(t, options)).toBeUndefined();
+      expect(cacheAwareWaitTtl(model, options)).toBeUndefined();
     }
+    expect(snapshot(gatewayAuto).promptCache?.experimentalCacheAwareWaits).toBeUndefined();
+    expect(snapshot(gatewayAuto, false).promptCache?.experimentalCacheAwareWaits).toBeUndefined();
+    expect(snapshot(gatewayAuto, true).promptCache?.experimentalCacheAwareWaits).toBe(true);
   });
 
   it("disables announcements on Gateway unless automatic caching is active", () => {
@@ -50,17 +75,24 @@ describe("cache-aware waits", () => {
       undefined,
       {},
       { gateway: {} },
+      { gateway: { caching: false } },
       { gateway: { caching: "none" } },
       { gateway: { caching: "other" } },
     ]) {
-      expect(cacheAwareWaitTtl(target(gatewayAuto), options)).toBeUndefined();
+      expect(cacheAwareWaitTtl(snapshot(gatewayAuto), options)).toBeUndefined();
     }
   });
 
   it("resolves effective TTL for Gateway auto and direct Anthropic caches", () => {
-    expect(cacheAwareWaitTtl(target(gatewayAuto), autoCaching)).toBe("5m");
-    expect(cacheAwareWaitTtl(target(direct("5m")), undefined)).toBe("5m");
-    expect(cacheAwareWaitTtl(target(direct("1h")), undefined)).toBe("1h");
+    expect(cacheAwareWaitTtl(snapshot(gatewayAuto), autoCaching)).toBe("5m");
+    expect(cacheAwareWaitTtl(snapshot(direct("5m")), undefined)).toBe("5m");
+    expect(cacheAwareWaitTtl(snapshot(direct("1h")), undefined)).toBe("1h");
+    expect(
+      cacheAwareWaitTtl(
+        snapshot({ anthropicCache: { ttl: "1h" }, gateway: true, provider: "anthropic" }),
+        undefined,
+      ),
+    ).toBe("1h");
   });
 
   it("emits user-scoped context announcements only when model prompt-cache state changes", () => {
@@ -68,7 +100,7 @@ describe("cache-aware waits", () => {
     const off = announce(
       { historyState: {}, record: [turn1] },
       new Set([turn1]),
-      promptCacheAnnouncement(undefined),
+      announcementMap(undefined),
     );
     expect(off.record).toEqual([turn1]);
     expect(off.historyState).toEqual({});
@@ -76,7 +108,7 @@ describe("cache-aware waits", () => {
     const on5m = announce(
       { historyState: off.historyState, record: [turn1] },
       new Set([turn1]),
-      promptCacheAnnouncement("5m"),
+      announcementMap("5m"),
     );
     expect(on5m.record).toHaveLength(2);
     expect(on5m.record[0]).toMatchObject({ kind: "context.state", role: "user" });
@@ -89,7 +121,7 @@ describe("cache-aware waits", () => {
     const still5m = announce(
       { historyState: on5m.historyState, record: [...on5m.record, turn2] },
       new Set([turn2]),
-      promptCacheAnnouncement("5m"),
+      announcementMap("5m"),
     );
     expect(still5m.record).toHaveLength(3);
 
@@ -97,7 +129,7 @@ describe("cache-aware waits", () => {
     const switched1h = announce(
       { historyState: still5m.historyState, record: [...still5m.record, turn3] },
       new Set([turn3]),
-      promptCacheAnnouncement("1h"),
+      announcementMap("1h"),
     );
     expect(switched1h.record).toHaveLength(5);
     expect(String(switched1h.record[3]!.content)).toContain("1h");
@@ -107,7 +139,7 @@ describe("cache-aware waits", () => {
     const switchedOff = announce(
       { historyState: switched1h.historyState, record: [...switched1h.record, turn4] },
       new Set([turn4]),
-      promptCacheAnnouncement(undefined),
+      announcementMap(undefined),
     );
     expect(switchedOff.record).toHaveLength(7);
     expect(String(switchedOff.record[5]!.content)).toContain("no longer uses the 1h wait budget");
@@ -117,41 +149,9 @@ describe("cache-aware waits", () => {
     const staysOff = announce(
       { historyState: switchedOff.historyState, record: [...switchedOff.record, turn5] },
       new Set([turn5]),
-      promptCacheAnnouncement(undefined),
+      announcementMap(undefined),
     );
     expect(staysOff.record).toHaveLength(8);
-  });
-
-  it("inserts cache announcements into both string and text-part array call messages", () => {
-    const turn1 = createUserMessage("user", "first");
-    const baseReq = { history: [turn1], historyState: {}, nonSystemMessages: [turn1] };
-
-    const [unchangedMessages, unchangedReq] = withPromptCacheAnnouncement(
-      [{ content: [{ text: "first", type: "text" }], role: "user" }],
-      [turn1],
-      baseReq,
-      target(gatewayAuto),
-      { gateway: { caching: "none" } },
-    );
-    expect(unchangedMessages).toEqual([
-      { content: [{ text: "first", type: "text" }], role: "user" },
-    ]);
-    expect(unchangedReq).toBe(baseReq);
-
-    const [addedMessages, addedReq] = withPromptCacheAnnouncement(
-      [{ content: [{ text: "first", type: "text" }], role: "user" }],
-      [turn1],
-      baseReq,
-      target(gatewayAuto),
-      autoCaching,
-    );
-    expect(addedMessages).toHaveLength(2);
-    expect(String(addedMessages[0]!.content)).toContain("240s");
-    expect(addedMessages[1]).toEqual({
-      content: [{ text: "first", type: "text" }],
-      role: "user",
-    });
-    expect(addedReq.historyState.announcements?.[PROMPT_CACHE_ANNOUNCEMENT_KEY]).toBe("5m");
   });
 });
 
@@ -229,9 +229,115 @@ describe("modelInstructions", () => {
         instructions: [{ cacheControl: true, text: "stable prefix" }, { text: "dynamic tail" }],
         profile: other,
       }),
-    ).toEqual([
-      { role: "system", content: "stable prefix" },
-      { role: "system", content: "dynamic tail" },
+    ).toEqual({
+      content: "stable prefix\n\ndynamic tail",
+      role: "system",
+    });
+  });
+
+  it("keeps multi-block instructions split with selective cacheControl breakpoints on Anthropic and Bedrock", () => {
+    const blocks = [
+      { cacheControl: true as const, text: "basePrompt" },
+      { text: "<global-rules>" },
+      { text: "<fx-turn-context>" },
+    ];
+    for (const profile of [
+      direct("5m"),
+      { anthropicCache: { ttl: "5m" as const }, gateway: false, provider: "bedrock" },
+      { anthropicCache: { ttl: "1h" as const }, gateway: true, provider: "anthropic" },
+    ]) {
+      expect(modelInstructions({ instructions: blocks, profile })).toEqual([
+        {
+          content: "basePrompt",
+          providerOptions: marker(profile.anthropicCache.ttl),
+          role: "system",
+        },
+        { content: "<global-rules>", role: "system" },
+        { content: "<fx-turn-context>", role: "system" },
+      ]);
+    }
+  });
+
+  it("coalesces multi-block instructions into one system message on Gemini, OpenAI, xAI, generic V3, and when caching is disabled", () => {
+    const blocks = [
+      { cacheControl: true as const, text: "basePrompt" },
+      { text: "<global-rules>" },
+      { text: "<fx-turn-context>" },
+    ];
+    for (const profile of [
+      { anthropicCache: undefined, gateway: false, provider: "google" },
+      { anthropicCache: undefined, gateway: true, provider: "google" },
+      { anthropicCache: undefined, gateway: false, provider: "openai" },
+      { anthropicCache: undefined, gateway: true, provider: "openai" },
+      { anthropicCache: undefined, gateway: false, provider: "xai" },
+      { anthropicCache: undefined, gateway: false, provider: "custom-v3" },
+    ]) {
+      expect(modelInstructions({ instructions: blocks, profile })).toEqual({
+        content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>",
+        role: "system",
+      });
+    }
+    expect(
+      modelInstructions({ disableCache: true, instructions: blocks, profile: direct("5m") }),
+    ).toEqual({
+      content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>",
+      role: "system",
+    });
+    expect(
+      modelInstructions({ disableCache: true, instructions: blocks, profile: gatewayAuto }),
+    ).toEqual({
+      content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>",
+      role: "system",
+    });
+  });
+
+  it("coalesces multi-block instructions end-to-end on Gemini and when promptCache mode is off", async () => {
+    const gemini = createScriptedModel(["Done."], {
+      modelId: "gemini-2.5-pro",
+      provider: "google.generative-ai",
+    });
+    const geminiSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          instructions: () => [
+            { cacheControl: true, text: "basePrompt" },
+            { text: "<global-rules>" },
+            { text: "<fx-turn-context>" },
+          ],
+        }),
+        model: gemini.model,
+      },
+      storage: memory(),
+    });
+    await geminiSession.send("Hi.");
+    expect(gemini.calls[0]?.prompt.filter((m) => m.role === "system")).toEqual([
+      { content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>", role: "system" },
+    ]);
+
+    const anthropicOff = createScriptedModel(["Done."], {
+      modelId: "claude-sonnet-4-5",
+      provider: "anthropic.messages",
+    });
+    const anthropicOffSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          instructions: () => [
+            { cacheControl: true, text: "basePrompt" },
+            { text: "<global-rules>" },
+            { text: "<fx-turn-context>" },
+          ],
+          request: async (_ctx, below) => ({
+            ...(await below()),
+            promptCache: { mode: "off" },
+          }),
+        }),
+        model: anthropicOff.model,
+      },
+      storage: memory(),
+    });
+    await anthropicOffSession.send("Hi.");
+    expect(anthropicOff.calls[0]?.prompt.filter((m) => m.role === "system")).toEqual([
+      { content: "basePrompt\n\n<global-rules>\n\n<fx-turn-context>", role: "system" },
     ]);
   });
 
@@ -282,18 +388,17 @@ describe("modelInstructions", () => {
     });
   });
 
-  it("appends the note after base and own blocks in order without flattening on non-Anthropic profiles", () => {
+  it("coalesces base, own blocks, and note in order on non-Anthropic profiles", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: other,
         extraSystemNote: "note",
       }),
-    ).toEqual([
-      { role: "system", content: "base" },
-      { role: "system", content: "own" },
-      { role: "system", content: "note" },
-    ]);
+    ).toEqual({
+      content: "base\n\nown\n\nnote",
+      role: "system",
+    });
   });
 
   it("sends nothing when every part is empty", () => {
@@ -319,16 +424,16 @@ describe("modelInstructions", () => {
     expect(modelInstructions({ instructions: "rules", profile: gatewayAuto })).toBe("rules");
   });
 
-  it("preserves logical block order for a Gateway model of another vendor", () => {
+  it("coalesces blocks in order for a Gateway model of another vendor", () => {
     expect(
       modelInstructions({
         instructions: ["base", "own"],
         profile: { anthropicCache: undefined, gateway: true, provider: "openai" },
       }),
-    ).toEqual([
-      { role: "system", content: "base" },
-      { role: "system", content: "own" },
-    ]);
+    ).toEqual({
+      content: "base\n\nown",
+      role: "system",
+    });
   });
 });
 
@@ -443,5 +548,210 @@ describe("withTrailingUserNote", () => {
       rejectsAssistantFinalPrompt: false,
     });
     expect(encoded.map((m) => m.role)).toEqual(["tool", "user"]);
+  });
+});
+
+describe("disabled provider tool option stripping", () => {
+  it("strips web_search_call.action.sources when a user request hook removes web_search, even with extends: false", async () => {
+    for (const extend of [undefined, false] as const) {
+      const scripted = createScriptedModel(["Done."]);
+      const baseHarness = defineHarness({
+        request: async (_ctx, below) => {
+          const req = await below();
+          const { web_search: _dropped, ...tools } = req.tools;
+          return {
+            ...req,
+            providerOptions: {
+              ...req.providerOptions,
+              openai: {
+                include: ["web_search_call.action.sources", "reasoning.encrypted_content"],
+              },
+            },
+            tools,
+          };
+        },
+      });
+      const session = createCoreSession({
+        agent: {
+          harness: extend === false ? { replace: baseHarness } : baseHarness,
+          model: scripted.model,
+          tools: {
+            web_search: defineTool({
+              description: "Search the web.",
+              execute: async () => "ok",
+              inputSchema: { properties: {}, type: "object" },
+            }),
+          },
+        },
+        storage: memory(),
+      });
+      await session.send("Search please.");
+      const openai = scripted.calls[0]?.providerOptions?.openai as
+        | { readonly include?: readonly string[] }
+        | undefined;
+      expect(openai?.include).toEqual(["reasoning.encrypted_content"]);
+    }
+  });
+});
+
+describe("Gateway auto-caching single ownership", () => {
+  const gatewayModelOptions = {
+    modelId: "anthropic/claude-sonnet-4-5",
+    provider: "gateway.language-model",
+  } as const;
+
+  it("injects Gateway auto-caching under defaultPromptCacheHarness, omits it under extends: false, and respects outer request stripping", async () => {
+    const defaultScripted = createScriptedModel(["Done."], gatewayModelOptions);
+    const defaultSession = createCoreSession({
+      agent: { model: defaultScripted.model },
+      storage: memory(),
+    });
+    await defaultSession.send("Hello.");
+    expect(defaultScripted.calls[0]?.providerOptions?.gateway).toMatchObject({
+      cacheAnchorMessageIndex: 0,
+      caching: "auto",
+    });
+
+    const nakedScripted = createScriptedModel(["Done."], gatewayModelOptions);
+    const nakedSession = createCoreSession({
+      agent: {
+        harness: false,
+        model: nakedScripted.model,
+      },
+      storage: memory(),
+    });
+    await nakedSession.send("Hello.");
+    const nakedGateway = nakedScripted.calls[0]?.providerOptions?.gateway as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    expect(nakedGateway?.caching).toBeUndefined();
+    expect(nakedGateway?.cacheAnchorMessageIndex).toBeUndefined();
+    expect(nakedGateway?.sessionId).toEqual(expect.any(String));
+
+    const strippedScripted = createScriptedModel(["Done."], gatewayModelOptions);
+    const strippedSession = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          request: async (_ctx, below) => {
+            const { promptCache: _droppedPromptCache, ...req } = await below();
+            return req;
+          },
+        }),
+        model: strippedScripted.model,
+      },
+      storage: memory(),
+    });
+    await strippedSession.send("Hello.");
+    const strippedGateway = strippedScripted.calls[0]?.providerOptions?.gateway as
+      | Readonly<Record<string, unknown>>
+      | undefined;
+    expect(strippedGateway?.caching).toBeUndefined();
+    expect(strippedGateway?.cacheAnchorMessageIndex).toBeUndefined();
+  });
+
+  it("keeps direct Anthropic wire cache breakpoints and direct OpenAI promptCacheKey under extends: false", async () => {
+    const anthropicScripted = createScriptedModel(["Done."], {
+      modelId: "claude-sonnet-4-5",
+      provider: "anthropic.messages",
+    });
+    const anthropicSession = createCoreSession({
+      agent: {
+        harness: false,
+        instructions: "System rules.",
+        model: anthropicScripted.model,
+      },
+      storage: memory(),
+    });
+    await anthropicSession.send("Hello.");
+    expect(anthropicScripted.calls[0]?.prompt[0]?.providerOptions).toEqual({
+      anthropic: { cacheControl: { type: "ephemeral" } },
+      bedrock: { cachePoint: { type: "default" } },
+    });
+
+    const openaiScripted = createScriptedModel(["Done."], {
+      modelId: "gpt-5",
+      provider: "openai.chat",
+    });
+    const openaiSession = createCoreSession({
+      agent: {
+        harness: false,
+        model: openaiScripted.model,
+      },
+      storage: memory(),
+    });
+    await openaiSession.send("Hello.");
+    expect(openaiScripted.calls[0]?.providerOptions).toEqual({
+      openai: { promptCacheKey: expect.any(String) },
+    });
+  });
+});
+
+describe("fallback target identity", () => {
+  it("binds warnUnreadable and usage model attributes to the fallback model on call-stage switch", async () => {
+    const primary = createScriptedModel([{ error: new Error("primary unavailable") }], {
+      modelId: "openai/gpt-5",
+      provider: "gateway.language-model",
+    });
+    const fallback = createScriptedModel(["Recovered on fallback."], {
+      modelId: "anthropic/claude-sonnet-4-5",
+      provider: "gateway.language-model",
+    });
+    const warnedModels: string[] = [];
+    const recordedAttributes: Record<string, unknown>[] = [];
+    const agent = createCoreAgent({
+      harness: defineHarness({
+        call: async (_ctx, below) => {
+          try {
+            return await below();
+          } catch {
+            return await below({ model: fallback.model });
+          }
+        },
+      }),
+      model: primary.model,
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "fallback-target-identity");
+    const step = createKernel({
+      ctx,
+      harness: agent.harness,
+      hostPorts: {
+        provider: {
+          nativeCompaction: {
+            nativeFor: () => undefined,
+            prepareNative: (_profile, req) => ({
+              messages: [...req.messages],
+              providerOptions: req.providerOptions,
+            }),
+            warnUnreadable: (_profile, _messages, identity) => {
+              warnedModels.push(identity.modelId);
+              return undefined;
+            },
+          },
+        },
+      },
+      resolveModel: agent.resolveModel,
+      setAttributes: async (attrs) => {
+        recordedAttributes.push(attrs);
+      },
+    });
+    const result = await contextStorage.run(ctx, () =>
+      step(
+        {
+          compaction: {},
+          continuationToken: "test:fallback",
+          history: [],
+          sessionId: "fallback-target-identity",
+        },
+        { message: "Hi." },
+      ),
+    );
+
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Recovered on fallback." },
+    });
+    expect(warnedModels).toEqual(["openai/gpt-5", "anthropic/claude-sonnet-4-5"]);
+    expect(recordedAttributes.at(-1)?.["$eve.model"]).toBe("gateway/anthropic/claude-sonnet-4-5");
   });
 });

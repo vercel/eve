@@ -6,6 +6,7 @@ import { contentFilteringProcessor } from "#instrumentation/tracing/eve/content-
 import { vercelRuntimeSpanProcessor } from "#instrumentation/tracing/eve/vercel-runtime-span-exporter.js";
 import type {
   MetricReader,
+  SpanAttributeRedactor,
   SpanExporter,
   SpanProcessor,
   OtelConfiguration,
@@ -98,6 +99,12 @@ export interface OtelOptions {
    * graphs so they load after registration.
    */
   readonly instrumentations?: readonly unknown[];
+  /**
+   * Optional hook invoked for every span attribute before export. Return a
+   * replacement value to redact or transform the attribute, or `undefined` to
+   * drop the attribute from the exported span.
+   */
+  readonly redactSpanAttributes?: SpanAttributeRedactor;
 }
 
 /**
@@ -306,6 +313,9 @@ export function collectOtelPipeline(values: readonly unknown[]): CollectedOtel {
       instrumentations: options.instrumentations,
       metricReaders: metricReaders.length > 0 ? metricReaders : undefined,
       propagators: options.propagators,
+      ...(options.redactSpanAttributes !== undefined && {
+        redactSpanAttributes: options.redactSpanAttributes,
+      }),
       resource: options.resource,
       sampler: options.sampler,
       spanProcessors,

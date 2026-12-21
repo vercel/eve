@@ -68,7 +68,7 @@ vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
     return { deliveryId: `delivery-${String(agent.read.length)}`, sessionId: "reviewer-session" };
   },
 }));
-vi.mock("#compiled/@workflow/core/index.js", () => {
+vi.mock("@workflow/core", () => {
   let hookCount = 0;
   return {
     createHook: () => {

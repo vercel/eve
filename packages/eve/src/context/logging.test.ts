@@ -1,12 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  ROOT_CONTEXT,
-  SpanStatusCode,
-  context,
-  trace,
-  type Span,
-} from "#compiled/@opentelemetry/api/index.js";
-import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
+import { ROOT_CONTEXT, SpanStatusCode, context, trace, type Span } from "@opentelemetry/api";
+import { withErrorContent } from "@vercel/agent-runs/otel";
 
 import "#runtime/register-eve-host.js";
 import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";

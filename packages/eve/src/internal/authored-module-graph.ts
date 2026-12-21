@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 
 import { writeAuthoredModuleCacheFile } from "#internal/authored-module-cache.js";
@@ -82,7 +83,14 @@ async function writeAuthoredModuleGraph(
       .map((modulePath, index) => [`entry-${index}`, modulePath]),
   );
   const sourcemap = evaluatedBundleSourcemap();
-  const fileName = sourcemap === false ? "[name]-[hash].mjs" : "[name]-[hash]-mapped.mjs";
+  const graphId = createHash("sha1")
+    .update([...inputs.values()].join("\0"))
+    .digest("hex")
+    .slice(0, 12);
+  const fileName =
+    sourcemap === false
+      ? `g-${graphId}-[name]-[hash].mjs`
+      : `g-${graphId}-[name]-[hash]-mapped.mjs`;
   const result = await buildWithRolldown({
     ...createAuthoredModuleBuildOptions({
       packageBoundaryPlugin: createRuntimeLoaderPackageBoundaryPlugin({

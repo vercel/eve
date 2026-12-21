@@ -1,18 +1,111 @@
-import type { ModelMessage, SystemModelMessage, ToolSet } from "ai";
+import type { LanguageModel, ModelMessage, SystemModelMessage, ToolSet } from "ai";
 
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import type {
+  AgentPromptCacheDefinition,
+  AnthropicPromptCacheTtl,
+} from "#shared/agent-definition.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { isObject } from "#shared/guards.js";
+import type {
+  HarnessCompactContext,
+  HarnessPromptCacheIntent,
+} from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 
-const ANTHROPIC_CACHE_MARKERS = Object.freeze({
-  "5m": Object.freeze({
-    anthropic: Object.freeze({ cacheControl: Object.freeze({ type: "ephemeral" }) }),
-    bedrock: Object.freeze({ cachePoint: Object.freeze({ type: "default" }) }),
-  }),
-  "1h": Object.freeze({
-    anthropic: Object.freeze({ cacheControl: Object.freeze({ type: "ephemeral", ttl: "1h" }) }),
-    bedrock: Object.freeze({ cachePoint: Object.freeze({ type: "default", ttl: "1h" }) }),
-  }),
-});
+type ProviderOptions = Record<string, JsonObject> | undefined;
+
+export interface NativeCompactionProfile {
+  readonly isEnabled?: () => Promise<boolean>;
+  compact(
+    ctx: HarnessCompactContext,
+    fraction: number,
+  ): Promise<readonly EveModelMessage[] | undefined>;
+  keepRecord(
+    summarize: (
+      ctx: HarnessCompactContext,
+    ) => Promise<readonly EveModelMessage[] | undefined> | readonly EveModelMessage[] | undefined,
+  ): (ctx: HarnessCompactContext) => Promise<readonly EveModelMessage[] | undefined>;
+  readonly isTrigger: (
+    providerOptions: Readonly<Record<string, Readonly<Record<string, unknown>>>> | undefined,
+  ) => boolean;
+  readonly prepare: (request: {
+    readonly gateway: boolean;
+    readonly messages: readonly ModelMessage[];
+    readonly providerOptions: ProviderOptions;
+  }) => { readonly messages: ModelMessage[]; readonly providerOptions: ProviderOptions };
+}
+
+export interface ModelProfile {
+  readonly gateway: boolean;
+  readonly provider: string;
+  readonly anthropicCache: { readonly ttl: AnthropicPromptCacheTtl } | undefined;
+  readonly filesOutsideToolResults: boolean;
+  readonly googleSearchDropsTools: boolean;
+  readonly nativeCompaction: NativeCompactionProfile | undefined;
+  readonly rejectsAssistantFinalPrompt: boolean;
+}
+
+const PRE_GEMINI_3_MODEL =
+  /(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;
+
+function lowerCaseOrEmpty(value: unknown): string {
+  return typeof value === "string" ? value.toLowerCase() : "";
+}
+
+export function modelIdentity(model: LanguageModel): {
+  readonly provider: string;
+  readonly modelId: string;
+} {
+  return typeof model === "string"
+    ? { provider: "gateway", modelId: model }
+    : {
+        provider: typeof model.provider === "string" ? model.provider : "",
+        modelId: typeof model.modelId === "string" ? model.modelId : "",
+      };
+}
+
+export function resolveBaseModelProfile(
+  model: LanguageModel,
+  promptCache?: AgentPromptCacheDefinition,
+  nativeCompaction?: NativeCompactionProfile,
+): ModelProfile {
+  const provider = typeof model === "string" ? "gateway" : lowerCaseOrEmpty(model.provider);
+  const modelId = typeof model === "string" ? model : lowerCaseOrEmpty(model.modelId);
+  const top = provider.split(".")[0]!;
+  const gateway = top === "gateway";
+  const resolvedProvider = gateway ? modelId.split("/")[0]! : top;
+  const anthropic = gateway
+    ? resolvedProvider === "anthropic"
+    : promptCache?.anthropic !== undefined ||
+      provider.includes("anthropic") ||
+      (provider.includes("bedrock") && modelId.includes("anthropic"));
+  return {
+    anthropicCache: gateway
+      ? anthropic && promptCache?.anthropic?.ttl === "1h"
+        ? { ttl: "1h" }
+        : undefined
+      : anthropic
+        ? { ttl: promptCache?.anthropic?.ttl ?? "5m" }
+        : undefined,
+    filesOutsideToolResults:
+      !gateway && (provider.endsWith(".chat") || provider.includes("openai-compatible")),
+    gateway,
+    googleSearchDropsTools: PRE_GEMINI_3_MODEL.test(modelId),
+    nativeCompaction,
+    provider: resolvedProvider,
+    rejectsAssistantFinalPrompt: anthropic,
+  };
+}
+
+const ANTHROPIC_CACHE_MARKERS = /*#__PURE__*/ (() => {
+  const freeze = Object.freeze;
+  const m = (ttl?: "1h") =>
+    freeze({
+      anthropic: freeze({ cacheControl: freeze({ type: "ephemeral", ...(ttl && { ttl }) }) }),
+      bedrock: freeze({ cachePoint: freeze({ type: "default", ...(ttl && { ttl }) }) }),
+    });
+  return freeze({ "1h": m("1h"), "5m": m() });
+})();
 
 type AnthropicCache = NonNullable<ModelProfile["anthropicCache"]>;
 
@@ -48,36 +141,77 @@ export function omitGatewayAutoCaching(
   return { ...providerOptions, gateway: caching === "auto" ? rest : gateway };
 }
 
-const OPENAI_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
-  "promptCacheKey",
-  "promptCacheOptions",
-  "promptCacheRetention",
-]);
-const VERTEX_CACHE_OPTION_KEYS: ReadonlySet<string> = new Set([
-  "cacheControl",
-  "cache_control",
-  "cachedContent",
-]);
-const PROMPT_CACHE_OPTION_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ["anthropic", new Set(["cacheControl", "cache_control"])],
-  ["azure", OPENAI_CACHE_OPTION_KEYS],
-  ["bedrock", new Set(["cachePoint"])],
-  ["gateway", new Set(["cacheAnchorMessageIndex", "cacheTtl", "cache_ttl"])],
-  ["google", new Set(["cachedContent"])],
-  ["googleVertex", VERTEX_CACHE_OPTION_KEYS],
-  ["openai", OPENAI_CACHE_OPTION_KEYS],
-  ["vertex", VERTEX_CACHE_OPTION_KEYS],
-]);
+export function compileAttemptPromptCache(
+  profile: ModelProfile,
+  intent: HarnessPromptCacheIntent | undefined,
+  providerOptions: Record<string, JsonObject> | undefined,
+): {
+  readonly disableProviderCaching: boolean;
+  readonly profile: ModelProfile;
+  readonly providerOptions: Record<string, JsonObject> | undefined;
+} {
+  if (!intent) return { disableProviderCaching: false, profile, providerOptions };
+  if (intent.mode === "off") {
+    return {
+      disableProviderCaching: true,
+      profile: profile.anthropicCache ? { ...profile, anthropicCache: undefined } : profile,
+      providerOptions: omitPromptCaching(providerOptions) as Record<string, JsonObject> | undefined,
+    };
+  }
+  const ttl = intent.ttl ?? profile.anthropicCache?.ttl;
+  const anthropicCache =
+    profile.provider !== "anthropic" && !profile.anthropicCache
+      ? undefined
+      : profile.gateway
+        ? ttl === "1h"
+          ? { ttl: "1h" as const }
+          : undefined
+        : { ttl: ttl ?? ("5m" as const) };
+  const effectiveProfile =
+    anthropicCache?.ttl === profile.anthropicCache?.ttl ? profile : { ...profile, anthropicCache };
+  return {
+    disableProviderCaching: false,
+    profile: effectiveProfile,
+    providerOptions: effectiveStepProviderOptions(effectiveProfile, providerOptions),
+  };
+}
+
+export function effectiveStepProviderOptions(
+  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+  providerOptions: Readonly<Record<string, unknown>> | undefined,
+): Record<string, JsonObject> | undefined {
+  return (
+    profile.gateway
+      ? profile.anthropicCache === undefined
+        ? mergeGatewayAutoCaching(providerOptions, profile.provider)
+        : providerOptions && omitGatewayAutoCaching(providerOptions)
+      : providerOptions
+  ) as Record<string, JsonObject> | undefined;
+}
+
+const OPENAI_CACHE_KEYS = ["promptCacheKey", "promptCacheOptions", "promptCacheRetention"];
+const VERTEX_CACHE_KEYS = ["cacheControl", "cache_control", "cachedContent"];
+const PROMPT_CACHE_OPTION_KEYS: Readonly<Record<string, readonly string[]>> = {
+  anthropic: ["cacheControl", "cache_control"],
+  azure: OPENAI_CACHE_KEYS,
+  bedrock: ["cachePoint"],
+  gateway: ["cacheAnchorMessageIndex", "cacheTtl", "cache_ttl"],
+  google: ["cachedContent"],
+  googleVertex: VERTEX_CACHE_KEYS,
+  openai: OPENAI_CACHE_KEYS,
+  vertex: VERTEX_CACHE_KEYS,
+};
 
 export function omitPromptCaching(
   providerOptions: Readonly<Record<string, unknown>> | undefined,
 ): Record<string, unknown> | undefined {
   if (providerOptions === undefined) return undefined;
-
   let changed = false;
   const result: Record<string, unknown> = {};
   for (const [namespace, value] of Object.entries(providerOptions)) {
-    const keys = PROMPT_CACHE_OPTION_KEYS.get(namespace);
+    const keys = Object.hasOwn(PROMPT_CACHE_OPTION_KEYS, namespace)
+      ? PROMPT_CACHE_OPTION_KEYS[namespace]
+      : undefined;
     if (keys === undefined || !isObject(value)) {
       result[namespace] = value;
       continue;
@@ -85,7 +219,7 @@ export function omitPromptCaching(
     const entries = Object.entries(value);
     const kept = entries.filter(
       ([key, entry]) =>
-        !keys.has(key) && !(namespace === "gateway" && key === "caching" && entry === "auto"),
+        !keys.includes(key) && !(namespace === "gateway" && key === "caching" && entry === "auto"),
     );
     if (kept.length === entries.length) {
       result[namespace] = value;
@@ -94,66 +228,62 @@ export function omitPromptCaching(
     changed = true;
     if (kept.length > 0) result[namespace] = Object.fromEntries(kept);
   }
-  if (!changed) return providerOptions;
-  return Object.keys(result).length === 0 ? undefined : result;
+  return !changed ? providerOptions : Object.keys(result).length === 0 ? undefined : result;
 }
+
+function withAnthropicCache<T extends { readonly providerOptions?: unknown }>(
+  target: T,
+  cache: AnthropicCache,
+): T {
+  const existing = isObject(target.providerOptions) ? target.providerOptions : undefined;
+  return {
+    ...target,
+    providerOptions: { ...existing, ...ANTHROPIC_CACHE_MARKERS[cache.ttl] },
+  };
+}
+
+export const stripToolCacheBreakpoints = (tools: ToolSet): ToolSet =>
+  Object.fromEntries(
+    Object.entries(tools).map(([k, t]) => {
+      const { providerOptions: p, ...r } = t as Record<string, unknown>;
+      const po = isObject(p) ? omitPromptCaching(p) : p;
+      return [k, po === p ? t : po ? { ...r, providerOptions: po } : r];
+    }),
+  ) as ToolSet;
 
 export function applyLastToolCacheBreakpoint(tools: ToolSet, cache: AnthropicCache): ToolSet {
   const entries = Object.entries(tools);
-  if (entries.length === 0) {
-    return tools;
-  }
-
   let targetIndex = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
-    const tool = entries[i]?.[1] as Record<string, unknown> | undefined;
-    if (tool?.type !== "provider") {
+    if ((entries[i]?.[1] as Record<string, unknown> | undefined)?.type !== "provider") {
       targetIndex = i;
       break;
     }
   }
-  if (targetIndex === -1) {
-    return tools;
-  }
+  if (targetIndex === -1) return tools;
+  return Object.fromEntries(
+    entries.map(([name, tool], i) => [
+      name,
+      i === targetIndex ? withAnthropicCache(tool as Record<string, unknown>, cache) : tool,
+    ]),
+  ) as ToolSet;
+}
 
-  const result: Record<string, unknown> = {};
-  for (let i = 0; i < entries.length; i++) {
-    const [name, tool] = entries[i] as [string, Record<string, unknown>];
-    if (i === targetIndex) {
-      const existingProviderOptions =
-        tool.providerOptions !== undefined && typeof tool.providerOptions === "object"
-          ? (tool.providerOptions as Record<string, unknown>)
-          : undefined;
-      result[name] = {
-        ...tool,
-        providerOptions: {
-          ...existingProviderOptions,
-          ...ANTHROPIC_CACHE_MARKERS[cache.ttl],
-        },
-      };
-    } else {
-      result[name] = tool;
-    }
-  }
-
-  return result as ToolSet;
+export function supportsMultiSystemCacheBreakpoints(
+  profile: Pick<ModelProfile, "anthropicCache" | "gateway" | "provider">,
+): boolean {
+  return (
+    profile.anthropicCache !== undefined || (profile.gateway && profile.provider === "anthropic")
+  );
 }
 
 export function applySystemCacheBreakpoint(
   instructions: readonly SystemModelMessage[],
   cache: AnthropicCache,
 ): SystemModelMessage[] {
-  if (instructions.length === 0) return [...instructions];
-
+  if (instructions.length === 0) return [];
   const result = [...instructions];
-  const last = result[result.length - 1]!;
-  result[result.length - 1] = {
-    ...last,
-    providerOptions: {
-      ...last.providerOptions,
-      ...ANTHROPIC_CACHE_MARKERS[cache.ttl],
-    },
-  };
+  result[result.length - 1] = withAnthropicCache(result[result.length - 1]!, cache);
   return result;
 }
 
@@ -161,48 +291,23 @@ export function applyConversationCacheControl(
   messages: readonly ModelMessage[],
   cache: AnthropicCache,
 ): ModelMessage[] {
-  if (messages.length === 0) {
-    return [...messages];
-  }
-
+  if (messages.length === 0) return [];
   const out = [...messages];
-
-  const mark = (index: number): void => {
-    const message = out[index];
-    if (message === undefined) {
-      return;
-    }
-    out[index] = {
-      ...message,
-      providerOptions: {
-        ...message.providerOptions,
-        ...ANTHROPIC_CACHE_MARKERS[cache.ttl],
-      },
-    };
-  };
-
   let lastCacheable = -1;
   for (let i = out.length - 1; i >= 0; i--) {
-    const candidate = out[i];
-    if (candidate !== undefined && !isNonCacheableAssistantMessage(candidate)) {
+    if (!isNonCacheableAssistantMessage(out[i]!)) {
       lastCacheable = i;
       break;
     }
   }
-  if (lastCacheable === -1) {
-    return out;
-  }
-
-  mark(lastCacheable);
-
+  if (lastCacheable === -1) return out;
+  out[lastCacheable] = withAnthropicCache(out[lastCacheable]!, cache);
   for (let i = lastCacheable - 1; i >= 0; i--) {
-    const candidate = out[i];
-    if (candidate?.role === "assistant" && !isNonCacheableAssistantMessage(candidate)) {
-      mark(i);
+    if (out[i]!.role === "assistant" && !isNonCacheableAssistantMessage(out[i]!)) {
+      out[i] = withAnthropicCache(out[i]!, cache);
       break;
     }
   }
-
   return out;
 }
 

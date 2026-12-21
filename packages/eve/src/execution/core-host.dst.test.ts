@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
@@ -63,20 +63,22 @@ describe("HostPorts concurrent isolation and fault-injection DST", () => {
             observedUserAgents.set(tenant, agents);
 
             const hostPorts: HostPorts = {
-              attachments: {
-                hydrateSandboxAttachments: async (messages) => {
-                  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-                  agents.push(resolvedCoreHost().telemetry.packageUserAgent());
-                  if (failHydrate) throw new Error(`hydrate-fault:${tenant}`);
-                  return [...messages];
+              host: {
+                attachments: {
+                  hydrateSandboxAttachments: async (messages) => {
+                    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+                    agents.push(resolvedCoreHost().telemetry.packageUserAgent());
+                    if (failHydrate) throw new Error(`hydrate-fault:${tenant}`);
+                    return [...messages];
+                  },
+                  stageAttachmentsToSandbox: async (message) => {
+                    agents.push(resolvedCoreHost().telemetry.packageUserAgent());
+                    if (failStage) throw new Error(`stage-fault:${tenant}`);
+                    return message;
+                  },
+                  stageHistoryAttachments: async (messages) => [...messages],
+                  stageToolResultMedia: async (messages) => [...messages],
                 },
-                stageAttachmentsToSandbox: async (message) => {
-                  agents.push(resolvedCoreHost().telemetry.packageUserAgent());
-                  if (failStage) throw new Error(`stage-fault:${tenant}`);
-                  return message;
-                },
-                stageHistoryAttachments: async (messages) => [...messages],
-                stageToolResultMedia: async (messages) => [...messages],
               },
               telemetry: {
                 packageUserAgent: () => `ua/${tenant}`,
@@ -171,12 +173,12 @@ describe("HostPorts concurrent isolation and fault-injection DST", () => {
     await withCoreHost({}, () => {
       const ports = resolvedCoreHost();
       expect(() =>
-        ports.webSearchProvider.resolveWebSearchBackend({
+        ports.provider.webSearchProvider.resolveWebSearchBackend({
           gateway: false,
           provider: "openai",
         } as never),
       ).toThrow(CoreHostNotRegisteredError);
-      expect(() => ports.webSearchProvider.resolveWebSearchProviderTool("openai")).toThrow(
+      expect(() => ports.provider.webSearchProvider.resolveWebSearchProviderTool("openai")).toThrow(
         CoreHostNotRegisteredError,
       );
     });

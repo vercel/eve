@@ -1,16 +1,22 @@
-import { Validator } from "#compiled/@cfworker/json-schema/index.js";
+import { Validator, type Schema } from "@cfworker/json-schema";
 import type { JsonObject } from "#shared/json.js";
 
-const schema = { $ref: "#" };
-const schemaList = { type: "array", minItems: 1, items: schema };
-const propertyName = {
+const schema: Schema = { $ref: "#" };
+const schemaList: Schema = { type: "array", minItems: 1, items: schema };
+const propertyName: Schema = {
   type: "string",
   not: { enum: Object.getOwnPropertyNames(Object.prototype) },
 };
-const schemaMap = { type: "object", propertyNames: propertyName, additionalProperties: schema };
-const strings = { type: "array", uniqueItems: true, items: propertyName };
-const nonnegativeInteger = { type: "integer", minimum: 0 };
-const jsonType = { enum: ["array", "boolean", "integer", "null", "number", "object", "string"] };
+const schemaMap: Schema = {
+  type: "object",
+  propertyNames: propertyName,
+  additionalProperties: schema,
+};
+const strings: Schema = { type: "array", uniqueItems: true, items: propertyName };
+const nonnegativeInteger: Schema = { type: "integer", minimum: 0 };
+const jsonType: Schema = {
+  enum: ["array", "boolean", "integer", "null", "number", "object", "string"],
+};
 
 const constraintSchema = new Validator(
   {

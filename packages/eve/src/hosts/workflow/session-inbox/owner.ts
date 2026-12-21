@@ -1,4 +1,4 @@
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { readInboxHandle, type InboxHook } from "#hosts/workflow/session-inbox/handle.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
@@ -9,7 +9,7 @@ import {
   supportsDirectReplyOwner,
   type OwnerRun,
 } from "#hosts/workflow/session-inbox/runnable-owner.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
   getHookByToken,
   getWorld,

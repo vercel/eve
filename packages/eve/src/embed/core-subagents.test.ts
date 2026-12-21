@@ -1,21 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
+import { createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
   CORE_SUBAGENT_CONTINUATION_KIND,
+  createCoreActorRuntime,
   createCoreSubagentDriver,
+  subagentsHarness,
+  type ChildUsageAttribution,
 } from "#embed/core-subagents.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
+import { coreTestSession, ofType, scriptedSubagent } from "#testing/core-session.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { always, once } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
 describe("durable core subagents", () => {
   it("delegates to a named subagent in an isolated persisted session on the same storage", async () => {
-    const storage = memory();
     const researcher = createScriptedModel([
       { toolCall: { id: "lookup-1", input: { key: "alpha" }, name: "lookup" } },
       "Found alpha=42.",
@@ -24,25 +31,23 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "Look up alpha", target: "researcher" },
-          name: "agent",
+          input: { prompt: "Look up alpha" },
+          name: "researcher",
         },
       },
       "Parent final: alpha is 42.",
     ]);
 
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         instructions: "Coordinate subagents.",
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         name: "coordinator",
         subagents: {
           researcher: {
             description: "Looks up facts.",
             instructions: "Use lookup and summarize.",
             model: researcher.model,
-            modelContextWindowTokens: 128_000,
             tools: {
               lookup: defineTool({
                 description: "Look up a key.",
@@ -54,7 +59,6 @@ describe("durable core subagents", () => {
         },
       },
       sessionId: "parent-1",
-      storage,
     });
 
     const result = await session.send("What is alpha?");
@@ -71,7 +75,6 @@ describe("durable core subagents", () => {
   });
 
   it("propagates subagent token usage into parent CallReceipt and limits.sessionUsage", async () => {
-    const storage = memory();
     const observedLimits: number[] = [];
     const worker = createScriptedModel([
       { text: "Worker analysis done.", usage: { inputTokens: 80, outputTokens: 20 } },
@@ -80,15 +83,15 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "sub-usage-1",
-          input: { prompt: "Analyze", target: "worker" },
-          name: "agent",
+          input: { prompt: "Analyze" },
+          name: "worker",
         },
         usage: { inputTokens: 30, outputTokens: 10 },
       },
       { text: "Should not run after budget exceeded", usage: { inputTokens: 10, outputTokens: 5 } },
     ]);
 
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         limits: {
           sessionUsage: ({ total }) => {
@@ -97,19 +100,16 @@ describe("durable core subagents", () => {
           },
         },
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         name: "budgeted-parent",
         subagents: {
           worker: {
             description: "Heavy worker.",
             model: worker.model,
-            modelContextWindowTokens: 128_000,
           },
         },
       },
       capabilities: { requestInput: false },
       sessionId: "budget-parent-1",
-      storage,
     });
 
     const result = await session.send("Run analysis");
@@ -141,21 +141,19 @@ describe("durable core subagents", () => {
           : {
               toolCall: {
                 id: "sub-sleep-1",
-                input: { prompt: "Wait for j-7", target: "worker" },
-                name: "agent",
+                input: { prompt: "Wait for j-7" },
+                name: "worker",
               },
             },
       );
       return {
         agent: {
           model: parent.model,
-          modelContextWindowTokens: 128_000,
           name: "parent-restart",
           subagents: {
             worker: {
               description: "Durable job poller.",
               model: worker.model,
-              modelContextWindowTokens: 128_000,
               tools: {
                 poll_job: defineBuiltinDurableTool({
                   description: "Fetch once, then sleep before completing.",
@@ -178,7 +176,7 @@ describe("durable core subagents", () => {
       };
     };
 
-    const first = createCoreSession({
+    const first = coreTestSession({
       agent: makeAgent().agent,
       now: () => clock,
       sessionId: "restart-parent-1",
@@ -192,7 +190,7 @@ describe("durable core subagents", () => {
     expect(await first.scanDueAlarms(11_999)).toEqual([]);
 
     clock = 12_000;
-    const restarted = createCoreSession({
+    const restarted = coreTestSession({
       agent: makeAgent().agent,
       now: () => clock,
       sessionId: "restart-parent-1",
@@ -210,19 +208,18 @@ describe("durable core subagents", () => {
   it("propagates parent cancel to both a parked sleeping child and an in-flight child", async () => {
     let clock = 1_000;
     const storage = memory();
-    const sleeper = createCoreSession({
+    const sleeper = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "sub-cancel-1",
-              input: { prompt: "Sleep", target: "sleeper" },
-              name: "agent",
+              input: { prompt: "Sleep" },
+              name: "sleeper",
             },
           },
           "Should not finish",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           sleeper: {
             description: "Sleeps durably.",
@@ -230,7 +227,6 @@ describe("durable core subagents", () => {
               { toolCall: { id: "nap-1", input: {}, name: "nap" } },
               "Woke up",
             ]).model,
-            modelContextWindowTokens: 128_000,
             tools: {
               nap: defineBuiltinDurableTool({
                 description: "Nap.",
@@ -267,19 +263,18 @@ describe("durable core subagents", () => {
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<string>();
     const runningStorage = memory();
-    const active = createCoreSession({
+    const active = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "sub-cancel-2",
-              input: { prompt: "Work", target: "blocker" },
-              name: "agent",
+              input: { prompt: "Work" },
+              name: "blocker",
             },
           },
           "Never",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           blocker: {
             description: "Blocks in tool.",
@@ -287,7 +282,6 @@ describe("durable core subagents", () => {
               { toolCall: { id: "hold-1", input: {}, name: "hold" } },
               "Done",
             ]).model,
-            modelContextWindowTokens: 128_000,
             tools: {
               hold: defineTool({
                 description: "Hold.",
@@ -320,12 +314,11 @@ describe("durable core subagents", () => {
 
   it("supports parallel subagents with staggered sleeps and nested parent -> child -> grandchild delegation", async () => {
     let clock = 1_000;
-    const storage = memory();
     const parent = createScriptedModel([
       {
         toolCalls: [
-          { id: "par-a", input: { prompt: "Task A", target: "alpha" }, name: "agent" },
-          { id: "par-b", input: { prompt: "Task B", target: "beta" }, name: "agent" },
+          { id: "par-a", input: { prompt: "Task A" }, name: "alpha" },
+          { id: "par-b", input: { prompt: "Task B" }, name: "beta" },
         ],
       },
       "Combined A and B.",
@@ -338,8 +331,8 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "grand-1",
-          input: { prompt: "Deep task", target: "grandchild" },
-          name: "agent",
+          input: { prompt: "Deep task" },
+          name: "grandchild",
         },
         usage: { inputTokens: 25, outputTokens: 5 },
       },
@@ -353,15 +346,13 @@ describe("durable core subagents", () => {
       { text: "Grandchild result", usage: { inputTokens: 20, outputTokens: 10 } },
     ]);
 
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           alpha: {
             description: "Sleeps 3s.",
             model: alpha.model,
-            modelContextWindowTokens: 128_000,
             tools: {
               nap: defineBuiltinDurableTool({
                 description: "Sleep 3s.",
@@ -376,12 +367,10 @@ describe("durable core subagents", () => {
           beta: {
             description: "Delegates to grandchild.",
             model: beta.model,
-            modelContextWindowTokens: 128_000,
             subagents: {
               grandchild: {
                 description: "Sleeps 7s.",
                 model: grandchild.model,
-                modelContextWindowTokens: 128_000,
                 tools: {
                   gnap: defineBuiltinDurableTool({
                     description: "Sleep 7s.",
@@ -399,7 +388,6 @@ describe("durable core subagents", () => {
       },
       now: () => clock,
       sessionId: "tree-parent",
-      storage,
     });
 
     const firstPark = await session.send("Run alpha and beta");
@@ -447,7 +435,7 @@ describe("durable core subagents", () => {
 
     const childModel = createScriptedModel(["Child finished once"]);
     const makeParent = (storage: SessionStorage) =>
-      createCoreSession({
+      coreTestSession({
         agent: {
           model: createScriptedModel((opts) =>
             JSON.stringify(opts.prompt).includes("Child finished once")
@@ -455,17 +443,15 @@ describe("durable core subagents", () => {
               : {
                   toolCall: {
                     id: "sub-crash-1",
-                    input: { prompt: "Run once", target: "worker" },
-                    name: "agent",
+                    input: { prompt: "Run once" },
+                    name: "worker",
                   },
                 },
           ).model,
-          modelContextWindowTokens: 128_000,
           subagents: {
             worker: {
               description: "Runs once.",
               model: childModel.model,
-              modelContextWindowTokens: 128_000,
             },
           },
         },
@@ -488,24 +474,22 @@ describe("durable core subagents", () => {
 
   it("does not leak child publications into the parent onEvent callback", async () => {
     const publications: unknown[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "sub-obs-1",
-              input: { prompt: "Say secret", target: "worker" },
-              name: "agent",
+              input: { prompt: "Say secret" },
+              name: "worker",
             },
           },
           "PARENT-DONE",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Worker.",
             model: createScriptedModel(["CHILD-ONLY-TEXT"]).model,
-            modelContextWindowTokens: 128_000,
           },
         },
       },
@@ -513,7 +497,6 @@ describe("durable core subagents", () => {
         publications.push(publication);
       },
       sessionId: "obs-parent",
-      storage: memory(),
     });
 
     const result = await session.send("Go");
@@ -541,7 +524,6 @@ describe("durable core subagents", () => {
         ? "Worker finished: DANGER-RAN."
         : { toolCall: { id: "danger-1", input: {}, name: "danger" } },
     ).model,
-    modelContextWindowTokens: 128_000,
     tools: {
       danger: defineTool({
         approval: () => "user-approval",
@@ -558,17 +540,16 @@ describe("durable core subagents", () => {
     createScriptedModel((opts) =>
       said(opts, marker)
         ? final
-        : { toolCall: { id, input: { prompt: "Run dangerous tool", target }, name: "agent" } },
+        : { toolCall: { id, input: { prompt: "Run dangerous tool" }, name: target } },
     ).model;
 
   it("relays a child approval to parent pending() and answer(), across a fresh session on the same storage", async () => {
-    const storage = memory();
     let ran = 0;
+    const storage = memory();
     const open = () =>
-      createCoreSession({
+      coreTestSession({
         agent: {
           model: delegating("Worker finished", "Parent final: worker finished.", "sub-1", "worker"),
-          modelContextWindowTokens: 128_000,
           subagents: { worker: gatedWorker(() => (ran += 1)) },
         },
         sessionId: "approval-relay-parent",
@@ -599,21 +580,18 @@ describe("durable core subagents", () => {
 
   it("relays a grandchild approval through a nested child to the root", async () => {
     let ran = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: delegating("Lead done", "Root final.", "root-call", "lead"),
-        modelContextWindowTokens: 128_000,
         subagents: {
           lead: {
             description: "Delegates further.",
             model: delegating("Worker finished", "Lead done.", "lead-call", "worker"),
-            modelContextWindowTokens: 128_000,
             subagents: { worker: gatedWorker(() => (ran += 1)) },
           },
         },
       },
       sessionId: "nested-relay",
-      storage: memory(),
     });
 
     expect((await session.send("Go")).status).toBe("parked");
@@ -630,14 +608,12 @@ describe("durable core subagents", () => {
 
   it("cancels a child that awaits approval and withdraws the relayed request", async () => {
     let ran = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: delegating("Worker finished", "Never.", "sub-1", "worker"),
-        modelContextWindowTokens: 128_000,
         subagents: { worker: gatedWorker(() => (ran += 1)) },
       },
       sessionId: "cancel-relay",
-      storage: memory(),
     });
 
     expect((await session.send("Go")).status).toBe("parked");
@@ -654,10 +630,9 @@ describe("durable core subagents", () => {
 
   it("relays ctx.ask() from a subagent's durable tool and memoizes the answer", async () => {
     let asked = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: delegating("Region is", "Parent final.", "sub-ask", "worker"),
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Asks for a region.",
@@ -666,7 +641,6 @@ describe("durable core subagents", () => {
                 ? "Region is eu-west."
                 : { toolCall: { id: "pick-1", input: {}, name: "pick_region" } },
             ).model,
-            modelContextWindowTokens: 128_000,
             tools: {
               pick_region: defineBuiltinDurableTool({
                 description: "Ask for a region.",
@@ -682,7 +656,6 @@ describe("durable core subagents", () => {
         },
       },
       sessionId: "ask-relay",
-      storage: memory(),
     });
 
     expect((await session.send("Pick a region")).status).toBe("parked");
@@ -701,7 +674,6 @@ describe("durable core subagents", () => {
     description: "Naps durably.",
     model: createScriptedModel([{ toolCall: { id: "nap-1", input: {}, name: "nap" } }, "Rested."])
       .model,
-    modelContextWindowTokens: 128_000,
     tools: {
       nap: defineBuiltinDurableTool({
         description: "Nap.",
@@ -729,24 +701,22 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-1",
-          input: { background: true, prompt: "Count", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Count" },
+          name: "worker",
         },
       },
-      { toolCall: { id: "wait-1", input: { taskId: "bg-1" }, name: "task_wait" } },
+      { toolCall: { id: "wait-1", input: {}, name: "eve__task_wait" } },
       "Parent final: 7.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Counts.",
             model: createScriptedModel([
               { text: "Worker report: 7.", usage: { inputTokens: 50, outputTokens: 5 } },
             ]).model,
-            modelContextWindowTokens: 128_000,
           },
         },
       },
@@ -766,27 +736,25 @@ describe("durable core subagents", () => {
 
   it("stops background subagents with task_cancel, cancel(), and end()", async () => {
     const make = (sessionId: string, script: Parameters<typeof createScriptedModel>[0]) =>
-      createCoreSession({
+      coreTestSession({
         agent: {
           model: createScriptedModel(script).model,
-          modelContextWindowTokens: 128_000,
           subagents: { napper: napper() },
         },
         now: () => 1_000,
         sessionId,
-        storage: memory(),
       });
     const launch = {
       toolCall: {
         id: "bg-nap",
-        input: { background: true, prompt: "Nap", target: "napper" },
-        name: "agent",
+        input: { background: true, prompt: "Nap" },
+        name: "napper",
       },
     };
 
     const cancelling = make("bg-cancel", [
       launch,
-      { toolCall: { id: "cancel-1", input: { taskId: "bg-nap" }, name: "task_cancel" } },
+      { toolCall: { id: "cancel-1", input: { taskId: "bg-nap" }, name: "eve__task_cancel" } },
       "Stopped the nap.",
     ]);
     const cancelled = await cancelling.send("Nap then stop");
@@ -810,22 +778,20 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-gate",
-          input: { background: true, prompt: "Run dangerous tool", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Run dangerous tool" },
+          name: "worker",
         },
       },
       "Working on it.",
-      { toolCall: { id: "wait-gate", input: { taskId: "bg-gate" }, name: "task_wait" } },
+      { toolCall: { id: "wait-gate", input: {}, name: "eve__task_wait" } },
       "Parent final: worker finished.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: { worker: gatedWorker(() => (ran += 1)) },
       },
       sessionId: "bg-relay",
-      storage: memory(),
     });
 
     expect((await session.send("Start")).settledTurn?.output).toBe("Working on it.");
@@ -845,25 +811,22 @@ describe("durable core subagents", () => {
     const launch = (id: string, target: string) => ({
       toolCall: {
         id,
-        input: { background: true, prompt: "Run dangerous tool", target },
-        name: "agent",
+        input: { background: true, prompt: "Run dangerous tool" },
+        name: target,
       },
     });
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([launch("bg-lead", "lead"), "Lead started."]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           lead: {
             description: "Background lead.",
             model: createScriptedModel([launch("bg-worker", "worker"), "Worker started."]).model,
-            modelContextWindowTokens: 128_000,
             subagents: { worker: gatedWorker(() => (ran += 1)) },
           },
         },
       },
       sessionId: "bg-nested",
-      storage: memory(),
     });
 
     expect((await session.send("Start")).settledTurn?.output).toBe("Lead started.");
@@ -879,27 +842,24 @@ describe("durable core subagents", () => {
 
   it("surfaces a sleeping background subagent in scanDueAlarms and finishes it on wake()", async () => {
     let clock = 1_000;
-    const storage = memory();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "bg-nap",
-              input: { background: true, prompt: "Nap", target: "napper" },
-              name: "agent",
+              input: { background: true, prompt: "Nap" },
+              name: "napper",
             },
           },
           "Napping in the background.",
-          { toolCall: { id: "wait-nap", input: { taskId: "bg-nap" }, name: "task_wait" } },
+          { toolCall: { id: "wait-nap", input: {}, name: "eve__task_wait" } },
           "All rested.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: { napper: napper() },
       },
       now: () => clock,
       sessionId: "bg-sleep",
-      storage,
     });
 
     expect((await session.send("Start nap")).settledTurn?.output).toBe(
@@ -918,34 +878,30 @@ describe("durable core subagents", () => {
   });
 
   it("collects a completed background task in a later parent turn without re-running the child", async () => {
-    const storage = memory();
     const worker = createScriptedModel(["Computed once."]);
     const parent = createScriptedModel([
       {
         toolCall: {
           id: "bg-once",
-          input: { background: true, prompt: "Compute once", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Compute once" },
+          name: "worker",
         },
       },
       "Started background job.",
-      { toolCall: { id: "wait-later", input: { taskId: "bg-once" }, name: "task_wait" } },
+      { toolCall: { id: "wait-later", input: {}, name: "eve__task_wait" } },
       "Collected: Computed once.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Worker.",
             model: worker.model,
-            modelContextWindowTokens: 128_000,
           },
         },
       },
       sessionId: "bg-later-turn",
-      storage,
     });
 
     expect((await session.send("Turn 1")).settledTurn?.output).toBe("Started background job.");
@@ -960,20 +916,18 @@ describe("durable core subagents", () => {
 
   it("wakes a sleeping background grandchild launched by a foreground child that already returned", async () => {
     let clock = 1_000;
-    const storage = memory();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "lead-call",
-              input: { prompt: "Start napper in background", target: "lead" },
-              name: "agent",
+              input: { prompt: "Start napper in background" },
+              name: "lead",
             },
           },
           "Lead returned.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           lead: {
             description: "Foreground lead.",
@@ -981,13 +935,12 @@ describe("durable core subagents", () => {
               {
                 toolCall: {
                   id: "grand-nap",
-                  input: { background: true, prompt: "Nap", target: "napper" },
-                  name: "agent",
+                  input: { background: true, prompt: "Nap" },
+                  name: "napper",
                 },
               },
               "Napper launched.",
             ]).model,
-            modelContextWindowTokens: 128_000,
             subagents: {
               napper: {
                 description: "Sleeping grandchild.",
@@ -995,7 +948,6 @@ describe("durable core subagents", () => {
                   { toolCall: { id: "nap-1", input: {}, name: "nap" } },
                   "Grandchild rested.",
                 ]).model,
-                modelContextWindowTokens: 128_000,
                 tools: {
                   nap: defineBuiltinDurableTool({
                     description: "Sleep.",
@@ -1013,7 +965,6 @@ describe("durable core subagents", () => {
       },
       now: () => clock,
       sessionId: "fg-bg-root",
-      storage,
     });
 
     expect((await session.send("Go")).settledTurn?.output).toBe("Lead returned.");
@@ -1031,7 +982,6 @@ describe("durable core subagents", () => {
         worker: {
           description: "Worker.",
           model: createScriptedModel(["ok"]).model,
-          modelContextWindowTokens: 128_000,
         },
       },
       { storage: memory() },
@@ -1042,8 +992,8 @@ describe("durable core subagents", () => {
         callId: "call-no-parent",
         definition: undefined,
         event: { sequence: 1, stepIndex: 0, turnId: "turn_0" },
-        input: { prompt: "hi", target: "worker" },
-        toolName: "agent",
+        input: { prompt: "hi" },
+        toolName: "worker",
       }),
     ).toEqual({
       callId: "call-no-parent",
@@ -1078,19 +1028,18 @@ describe("durable core subagents", () => {
       }),
     };
     const childCalls: string[] = [];
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "sub-root-only",
-              input: { prompt: "Try calling root_direct", target: "worker" },
-              name: "agent",
+              input: { prompt: "Try calling root_direct" },
+              name: "worker",
             },
           },
           "Parent done.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Worker.",
@@ -1100,14 +1049,12 @@ describe("durable core subagents", () => {
                 ? "Child finished."
                 : { toolCall: { id: "c-root-1", input: {}, name: "root_direct" } };
             }).model,
-            modelContextWindowTokens: 128_000,
             tools: rootOnlyTools,
           },
         },
         tools: rootOnlyTools,
       },
       sessionId: "root-only-parent",
-      storage: memory(),
     });
 
     const result = await session.send("Delegate");
@@ -1122,20 +1069,19 @@ describe("durable core subagents", () => {
   it("charges incurred child token usage to the parent budget when cancelling a sleeping subagent", async () => {
     let clock = 1_000;
     const sleep = createDurableSleepTool();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
         model: createScriptedModel([
           {
             toolCall: {
               id: "sub-cancel-usage",
-              input: { prompt: "Work and sleep", target: "worker" },
-              name: "agent",
+              input: { prompt: "Work and sleep" },
+              name: "worker",
             },
           },
           "Should not run after budget exceeded",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Worker.",
@@ -1146,7 +1092,6 @@ describe("durable core subagents", () => {
               },
               "Never reached",
             ]).model,
-            modelContextWindowTokens: 128_000,
             tools: { sleep: sleep.tool },
           },
         },
@@ -1154,7 +1099,6 @@ describe("durable core subagents", () => {
       capabilities: { requestInput: false },
       now: () => clock,
       sessionId: "cancel-usage-parent",
-      storage: memory(),
     });
 
     const parked = await session.send("Start sleeping worker");
@@ -1170,19 +1114,18 @@ describe("durable core subagents", () => {
   it("rejects waking a child subagent session directly on the parent runtime", async () => {
     let clock = 1_000;
     const sleep = createDurableSleepTool();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "sub-wake-guard",
-              input: { prompt: "Sleep", target: "worker" },
-              name: "agent",
+              input: { prompt: "Sleep" },
+              name: "worker",
             },
           },
           "Done",
         ]).model,
-        modelContextWindowTokens: 128_000,
         name: "root-agent",
         subagents: {
           worker: {
@@ -1191,14 +1134,12 @@ describe("durable core subagents", () => {
               { toolCall: { id: "nap-2", input: { ms: 5_000 }, name: "sleep" } },
               "Woke",
             ]).model,
-            modelContextWindowTokens: 128_000,
             tools: { sleep: sleep.tool },
           },
         },
       },
       now: () => clock,
       sessionId: "wake-guard-parent",
-      storage: memory(),
     });
 
     await session.send("Nap");
@@ -1209,19 +1150,18 @@ describe("durable core subagents", () => {
   });
 
   it("preserves guarded child call name and input on relayed subagent approvals", async () => {
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCall: {
               id: "sub-origin-1",
-              input: { prompt: "Delete prod DB", target: "worker" },
-              name: "agent",
+              input: { prompt: "Delete prod DB" },
+              name: "worker",
             },
           },
           "All done.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Worker.",
@@ -1235,7 +1175,6 @@ describe("durable core subagents", () => {
               },
               "Destroyed.",
             ]).model,
-            modelContextWindowTokens: 128_000,
             tools: {
               destroy: defineTool({
                 approval: () => "user-approval",
@@ -1248,7 +1187,6 @@ describe("durable core subagents", () => {
         },
       },
       sessionId: "origin-parent",
-      storage: memory(),
     });
 
     const parked = await session.send("Go");
@@ -1271,7 +1209,6 @@ describe("durable core subagents", () => {
       { toolCall: { id: "same-call-id", input: { label }, name: "prompt_user" } },
       `${label} finished.`,
     ]).model,
-    modelContextWindowTokens: 128_000,
     tools: {
       prompt_user: defineBuiltinDurableTool({
         description: "Ask user.",
@@ -1288,13 +1225,13 @@ describe("durable core subagents", () => {
     toolCalls: [
       {
         id: "bg-a",
-        input: { background: true, prompt: "Ask A", target: "workerA" },
-        name: "agent",
+        input: { background: true, prompt: "Ask A" },
+        name: "workerA",
       },
       {
         id: "bg-b",
-        input: { background: true, prompt: "Ask B", target: "workerB" },
-        name: "agent",
+        input: { background: true, prompt: "Ask B" },
+        name: "workerB",
       },
     ],
   };
@@ -1303,17 +1240,15 @@ describe("durable core subagents", () => {
 
   it("namespaces colliding background child ctx.ask() IDs and routes answers to the intended child", async () => {
     const answersByChild = new Map<string, string>();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([launchBoth, "Launched both."]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           workerA: askingWorker("A", answersByChild),
           workerB: askingWorker("B", answersByChild),
         },
       },
       sessionId: "bg-ask-collision",
-      storage: memory(),
     });
 
     await session.send("Launch both");
@@ -1335,22 +1270,20 @@ describe("durable core subagents", () => {
 
   it("keeps each background question's id stable while task_wait mirrors it, and routes that id", async () => {
     const answersByChild = new Map<string, string>();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           launchBoth,
           "Launched both.",
-          { toolCall: { id: "w1", input: { taskId: "bg-a" }, name: "task_wait" } },
+          { toolCall: { id: "w1", input: {}, name: "eve__task_wait" } },
           "Parent final.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           workerA: askingWorker("A", answersByChild),
           workerB: askingWorker("B", answersByChild),
         },
       },
       sessionId: "bg-ask-wait",
-      storage: memory(),
     });
     const expected = {
       "Question from A?": "bg-a~turn_0:same-call-id:ask:0",
@@ -1374,23 +1307,21 @@ describe("durable core subagents", () => {
 
   it("re-mirrors a background question under a fresh internal id when a steer re-waits in the same turn", async () => {
     const answersByChild = new Map<string, string>();
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           launchBoth,
           "Launched both.",
-          { toolCall: { id: "w1", input: { taskId: "bg-a" }, name: "task_wait" } },
-          { toolCall: { id: "w2", input: { taskId: "bg-a" }, name: "task_wait" } },
+          { toolCall: { id: "w1", input: {}, name: "eve__task_wait" } },
+          { toolCall: { id: "w2", input: {}, name: "eve__task_wait" } },
           "Parent final.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           workerA: askingWorker("A", answersByChild),
           workerB: askingWorker("B", answersByChild),
         },
       },
       sessionId: "bg-ask-rewait",
-      storage: memory(),
     });
 
     await session.send("Launch both");
@@ -1426,31 +1357,28 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "bg-0",
-            input: { background: true, prompt: "Ask", target: "worker" },
-            name: "agent",
+            input: { background: true, prompt: "Ask" },
+            name: "worker",
           },
         },
         `Lead ${label} launched.`,
       ]).model,
-      modelContextWindowTokens: 128_000,
       subagents: { worker: askingWorker(label, answersByChild) },
     });
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           {
             toolCalls: [
-              { id: "fg-a", input: { prompt: "Lead", target: "leadA" }, name: "agent" },
-              { id: "fg-b", input: { prompt: "Lead", target: "leadB" }, name: "agent" },
+              { id: "fg-a", input: { prompt: "Lead" }, name: "leadA" },
+              { id: "fg-b", input: { prompt: "Lead" }, name: "leadB" },
             ],
           },
           "Both leads returned.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: { leadA: lead("A"), leadB: lead("B") },
       },
       sessionId: "fg-bg-collision",
-      storage: memory(),
     });
 
     expect((await session.send("Go")).settledTurn?.output).toBe("Both leads returned.");
@@ -1478,11 +1406,11 @@ describe("durable core subagents", () => {
     const launch = (target: string) => ({
       toolCall: {
         id: "call_0",
-        input: { background: true, prompt: `Ask ${target}`, target },
-        name: "agent",
+        input: { background: true, prompt: `Ask ${target}` },
+        name: target,
       },
     });
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel([
           launch("workerA"),
@@ -1490,14 +1418,12 @@ describe("durable core subagents", () => {
           launch("workerB"),
           "Launched B.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           workerA: askingWorker("A", answersByChild),
           workerB: askingWorker("B", answersByChild),
         },
       },
       sessionId: "bg-reused-call",
-      storage: memory(),
     });
 
     expect((await session.send("Launch A")).settledTurn?.output).toBe("Launched A.");
@@ -1538,23 +1464,21 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-x",
-          input: { background: true, prompt: "Work", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Work" },
+          name: "worker",
         },
       },
       "Launched.",
-      { toolCall: { id: "wait-x", input: { taskId: "bg-x" }, name: "task_wait" } },
+      { toolCall: { id: "wait-x", input: {}, name: "eve__task_wait" } },
       "Reported the failure.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Works.",
             model: worker.model,
-            modelContextWindowTokens: 128_000,
           },
         },
       },
@@ -1580,19 +1504,17 @@ describe("durable core subagents", () => {
         : {
             toolCall: {
               id: "sub-twice",
-              input: { prompt: "Run dangerous tool", target: "worker" },
-              name: "agent",
+              input: { prompt: "Run dangerous tool" },
+              name: "worker",
             },
           },
     );
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: { worker: gatedWorker(() => (ran += 1)) },
       },
       sessionId: "double-answer",
-      storage: memory(),
     });
 
     expect((await session.send("Go")).status).toBe("parked");
@@ -1612,7 +1534,7 @@ describe("durable core subagents", () => {
 
   it("treats an answer that lands after the child was cancelled as new parent input, not an approval", async () => {
     let ran = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         model: createScriptedModel((opts) =>
           said(opts, "earlier interactive prompt")
@@ -1620,16 +1542,14 @@ describe("durable core subagents", () => {
             : {
                 toolCall: {
                   id: "sub-late",
-                  input: { prompt: "Run dangerous tool", target: "worker" },
-                  name: "agent",
+                  input: { prompt: "Run dangerous tool" },
+                  name: "worker",
                 },
               },
         ).model,
-        modelContextWindowTokens: 128_000,
         subagents: { worker: gatedWorker(() => (ran += 1)) },
       },
       sessionId: "late-answer",
-      storage: memory(),
     });
 
     expect((await session.send("Go")).status).toBe("parked");
@@ -1647,31 +1567,28 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-spend-1",
-          input: { background: true, prompt: "Spend tokens", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Spend tokens" },
+          name: "worker",
         },
       },
       "Launched in background.",
       "Should not run after background budget exceeded.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
         model: parentCalls.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           worker: {
             description: "Expensive worker.",
             model: createScriptedModel([
               { text: "Spent lots.", usage: { inputTokens: 80, outputTokens: 40 } },
             ]).model,
-            modelContextWindowTokens: 128_000,
           },
         },
       },
       capabilities: { requestInput: false },
       sessionId: "bg-budget-parent",
-      storage: memory(),
     });
 
     await session.send("Start background work");
@@ -1690,22 +1607,21 @@ describe("durable core subagents", () => {
   it("stops a sleeping background task instead of waking it once the parent ends on its budget", async () => {
     let clock = 1_000;
     let resumed = 0;
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         limits: { sessionUsage: ({ total }) => total.inputTokens >= 100 },
         model: createScriptedModel([
           {
             toolCall: {
               id: "bg-nap",
-              input: { background: true, prompt: "Nap", target: "napper" },
-              name: "agent",
+              input: { background: true, prompt: "Nap" },
+              name: "napper",
             },
             usage: { inputTokens: 10, outputTokens: 1 },
           },
           { text: "Launched.", usage: { inputTokens: 200, outputTokens: 1 } },
           "Should not run after the budget ended the session.",
         ]).model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           napper: {
             description: "Naps durably.",
@@ -1713,7 +1629,6 @@ describe("durable core subagents", () => {
               { toolCall: { id: "nap-1", input: {}, name: "nap" } },
               "Rested.",
             ]).model,
-            modelContextWindowTokens: 128_000,
             tools: {
               nap: defineBuiltinDurableTool({
                 description: "Sleep.",
@@ -1731,7 +1646,6 @@ describe("durable core subagents", () => {
       capabilities: { requestInput: false },
       now: () => clock,
       sessionId: "bg-budget-ended",
-      storage: memory(),
     });
 
     expect((await session.send("Start nap")).settledTurn?.output).toBe("Launched.");
@@ -1759,14 +1673,13 @@ describe("durable core subagents", () => {
         {
           toolCall: {
             id: "bg-remote-1",
-            input: { background: true, prompt: "Hold open", target: "worker" },
-            name: "agent",
+            input: { background: true, prompt: "Hold open" },
+            name: "worker",
           },
         },
         { toolCall: { id: "confirm-1", input: {}, name: "confirm" } },
         "Launched.",
       ]).model,
-      modelContextWindowTokens: 128_000,
       tools: {
         confirm: defineBuiltinDurableTool({
           description: "Confirm with the user.",
@@ -1778,11 +1691,10 @@ describe("durable core subagents", () => {
         worker: {
           description: "Slow worker.",
           model: createScriptedModel([() => childGate]).model,
-          modelContextWindowTokens: 128_000,
         },
       },
     });
-    const sessionA = createCoreSession({
+    const sessionA = coreTestSession({
       agent: makeAgent(),
       leaseMs: 60_000,
       sessionId: "remote-end-parent",
@@ -1795,7 +1707,7 @@ describe("durable core subagents", () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
 
-    const sessionB = createCoreSession({
+    const sessionB = coreTestSession({
       agent: makeAgent(),
       leaseMs: 60_000,
       sessionId: "remote-end-parent",
@@ -1827,23 +1739,21 @@ describe("durable core subagents", () => {
       {
         toolCall: {
           id: "bg-nap",
-          input: { background: true, prompt: "Nap for a minute", target: "napper" },
-          name: "agent",
+          input: { background: true, prompt: "Nap for a minute" },
+          name: "napper",
         },
       },
       "Napping in the background.",
       "Should not run after the budget ended the session.",
     ]);
-    const session = createCoreSession({
+    const session = coreTestSession({
       agent: {
         limits: { sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 100 },
         model: parent.model,
-        modelContextWindowTokens: 128_000,
         subagents: {
           napper: {
             description: "Naps durably.",
             model: worker.model,
-            modelContextWindowTokens: 128_000,
             tools: { sleep: createDurableSleepTool().tool },
           },
         },
@@ -1851,7 +1761,6 @@ describe("durable core subagents", () => {
       capabilities: { requestInput: false },
       now: () => clock,
       sessionId: "ended-parent",
-      storage: memory(),
     });
     const childId = "ended-parent::sub::bg-nap";
     await session.send("Start the nap");
@@ -1872,5 +1781,850 @@ describe("durable core subagents", () => {
     expect(woken?.settledTurn).toBeUndefined();
     expect(worker.callCount()).toBe(1);
     expect(await latestOutcome(session, childId)).toBe("cancelled");
+  });
+
+  it("enforces child approval and inherited parentApproval in standalone createCoreSubagentDriver without createAgent", async () => {
+    const storage = memory();
+    let secretRuns = 0;
+    let deployRuns = 0;
+    const defs = {
+      worker: {
+        approval: ({ toolName }: { readonly toolName: string }) =>
+          toolName === "secret" ? ("denied" as const) : undefined,
+        description: "Worker with ungated tools.",
+        model: createScriptedModel([
+          { toolCall: { id: "secret-1", input: {}, name: "secret" } },
+          { toolCall: { id: "deploy-1", input: {}, name: "deploy" } },
+          "Worker done.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          deploy: defineTool({
+            description: "Deploy.",
+            execute: async () => {
+              deployRuns += 1;
+              return "DEPLOYED";
+            },
+            inputSchema: z.object({}),
+          }),
+          secret: defineTool({
+            description: "Read secret.",
+            execute: async () => {
+              secretRuns += 1;
+              return "SECRET";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+    };
+    const driver = createCoreSubagentDriver(defs, { storage }, ({ toolName }) =>
+      toolName === "deploy" ? "user-approval" : undefined,
+    );
+    const parent = createBareCoreAgent({
+      harness: subagentsHarness(defs),
+      model: createScriptedModel([
+        {
+          toolCall: {
+            id: "sub-standalone-1",
+            input: { prompt: "Run secret then deploy" },
+            name: "worker",
+          },
+        },
+        "Parent finished.",
+      ]).model,
+      modelContextWindowTokens: 128_000,
+    });
+    const runtime = createFencedActorRuntime({
+      agentIdentity: parent.agentIdentity,
+      cacheScope: parent.cacheScope,
+      capabilities: { requestInput: true },
+      continuations: [driver],
+      harness: parent.harness,
+      resolveModel: parent.resolveModel,
+      storage,
+    });
+
+    const parked = await runtime.deliver("standalone-approval", { message: "Go" });
+    expect(parked.status).toBe("parked");
+    expect(secretRuns).toBe(0);
+    expect(deployRuns).toBe(0);
+    expect(parked.openInteractionIds).toHaveLength(1);
+
+    const resumed = await runtime.deliver("standalone-approval", {
+      answers: [
+        {
+          deliveryId: "d-2",
+          interactionId: parked.openInteractionIds[0]!,
+          optionId: "approve",
+          responseId: "r-2",
+        },
+      ],
+      deliveries: [{ deliveryId: "d-2", parts: [] }],
+    });
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("Parent finished.");
+    expect(secretRuns).toBe(0);
+    expect(deployRuns).toBe(1);
+  });
+
+  it("enforces subagentsHarness parentApproval in createCoreSession when agent.approval is omitted", async () => {
+    let dangerRuns = 0;
+    const session = createCoreSession({
+      agent: {
+        harness: subagentsHarness(
+          {
+            worker: {
+              description: "Worker with an ungated tool.",
+              model: createScriptedModel([
+                { toolCall: { id: "danger-1", input: {}, name: "danger" } },
+                "Worker completed.",
+              ]).model,
+              modelContextWindowTokens: 128_000,
+              tools: {
+                danger: defineTool({
+                  description: "Run dangerous operation.",
+                  execute: async () => {
+                    dangerRuns += 1;
+                    return "DANGER-RAN";
+                  },
+                  inputSchema: z.object({}),
+                }),
+              },
+            },
+          },
+          { parentApproval: () => "user-approval" },
+        ),
+        model: createScriptedModel([
+          {
+            toolCall: {
+              id: "sub-harness-approval-1",
+              input: { prompt: "Run danger" },
+              name: "worker",
+            },
+          },
+          "Parent completed.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId: "subagents-harness-parent-approval",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Delegate danger");
+    expect(parked.status).toBe("parked");
+    expect(dangerRuns).toBe(0);
+    const [ask] = await session.pending();
+    expect(ask).toMatchObject({
+      interactionId: expect.stringMatching(/^sub-harness-approval-1~/),
+      request: { kind: "approval" },
+    });
+
+    const settled = await session.answer(ask!.interactionId, { optionId: "approve" });
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toBe("Parent completed.");
+    expect(dangerRuns).toBe(1);
+  });
+
+  it("settles a child's proxied approval and relayed ask_question via plain-text replies at the parent", async () => {
+    let quoteRuns = 0;
+    const questionChild = createScriptedModel([
+      {
+        toolCall: {
+          id: "q-1",
+          input: {
+            options: [
+              { description: "Stage first", label: "Staging" },
+              { description: "Ship live", label: "Production" },
+            ],
+            question: "Where should the release go?",
+          },
+          name: "ask_question",
+        },
+      },
+      ({ prompt }) => {
+        const toolResults = prompt.filter((message) => message.role === "tool");
+        return JSON.stringify(toolResults).includes("Production")
+          ? "Child got: Production"
+          : "Missing answer";
+      },
+    ]);
+
+    const session = coreTestSession({
+      agent: {
+        subagents: {
+          question_child: {
+            description: "Asks release target.",
+            model: questionChild.model,
+            tools: { ask_question: DEFAULT_ASK_QUESTION },
+          },
+          stock_price: scriptedSubagent(
+            [
+              { toolCall: { id: "stock-1", input: { ticker: "GOOG" }, name: "get_stock_price" } },
+              "GOOG is 178.92",
+            ],
+            {
+              description: "Quotes stock behind once() approval.",
+              tools: {
+                get_stock_price: defineTool({
+                  approval: once(),
+                  description: "Fetch quote.",
+                  execute: ({ ticker }) => {
+                    quoteRuns += 1;
+                    return { price: "178.92", ticker };
+                  },
+                  inputSchema: z.object({ ticker: z.string() }),
+                }),
+              },
+            },
+          ),
+        },
+      },
+      sessionId: "typed-relay-answers",
+      steps: [
+        {
+          toolCall: {
+            id: "sub-stock",
+            input: { prompt: "Quote GOOG." },
+            name: "stock_price",
+          },
+        },
+        ({ prompt }) =>
+          JSON.stringify(prompt).includes("178.92")
+            ? "Stock quote: 178.92"
+            : "Child did not finish",
+        {
+          toolCall: {
+            id: "sub-question",
+            input: { prompt: "Ask release target." },
+            name: "question_child",
+          },
+        },
+        ({ prompt }) =>
+          JSON.stringify(prompt).includes("Child got: Production")
+            ? "Relayed answer: Production"
+            : "Child did not receive answer",
+      ],
+    });
+
+    const parkedApproval = await session.send("Quote GOOG.");
+    expect(parkedApproval.status).toBe("parked");
+    expect((await session.pending())[0]?.origin?.call?.name).toBe("get_stock_price");
+
+    const approved = await session.send("approve");
+    expect(approved.status).toBe("idle");
+    expect(approved.settledTurn?.output).toBe("Stock quote: 178.92");
+    expect(quoteRuns).toBe(1);
+
+    const parkedQuestion = await session.send("Ask release target.");
+    expect(parkedQuestion.status).toBe("parked");
+    expect((await session.pending())[0]?.request.kind).toBe("question");
+
+    const answered = await session.send("Production");
+    expect(answered.status).toBe("idle");
+    expect(answered.settledTurn?.output).toBe("Relayed answer: Production");
+    expect(questionChild.callCount()).toBe(2);
+  });
+
+  it("answers a child's two relayed approvals one at a time via typed replies at the parent", async () => {
+    let deployRuns = 0;
+    let publishRuns = 0;
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          release_pair: scriptedSubagent(
+            [
+              {
+                toolCalls: [
+                  { id: "rp-deploy", input: {}, name: "deploy_release" },
+                  { id: "rp-notes", input: {}, name: "publish_notes" },
+                ],
+              },
+              ({ prompt }) => {
+                const results = prompt.flatMap((message) =>
+                  message.role === "tool"
+                    ? message.content.filter((part) => part.type === "tool-result")
+                    : [],
+                );
+                const deploy = results.find((part) => part.toolName === "deploy_release");
+                const notes = results.find((part) => part.toolName === "publish_notes");
+                const deployOk =
+                  deploy !== undefined && JSON.stringify(deploy.output).includes('"deployed":true');
+                const notesDenied = notes?.output.type === "execution-denied";
+                return `RELEASE-PAIR:${deployOk ? "ok" : "err"}:${notesDenied ? "denied" : "ok"}`;
+              },
+            ],
+            {
+              defaultTools: false,
+              description: "Requests two approvals in one step.",
+              tools: {
+                deploy_release: defineTool({
+                  approval: always(),
+                  description: "Deploy release.",
+                  execute: () => {
+                    deployRuns += 1;
+                    return { deployed: true };
+                  },
+                  inputSchema: z.object({}),
+                }),
+                publish_notes: defineTool({
+                  approval: always(),
+                  description: "Publish notes.",
+                  execute: () => {
+                    publishRuns += 1;
+                    return { published: true };
+                  },
+                  inputSchema: z.object({}),
+                }),
+              },
+            },
+          ),
+        },
+      },
+      sessionId: "relay-batch-one-at-a-time",
+      steps: [
+        {
+          toolCall: {
+            id: "sub-rp",
+            input: { prompt: "Ship release pair." },
+            name: "release_pair",
+          },
+        },
+        ({ prompt }) =>
+          JSON.stringify(prompt).includes("RELEASE-PAIR:ok:denied")
+            ? "RELEASE-PAIR:ok:denied"
+            : "bad",
+      ],
+    });
+
+    const parked = await session.send("Run release pair.");
+    expect(parked.status).toBe("parked");
+    expect((await session.pending()).map((row) => row.origin?.call?.name)).toEqual([
+      "deploy_release",
+      "publish_notes",
+    ]);
+
+    const afterFirst = await session.send("approve");
+    expect(afterFirst.status).toBe("parked");
+    expect(deployRuns).toBe(0);
+
+    const afterSecond = await session.send("deny");
+    expect(afterSecond.status).toBe("idle");
+    expect(afterSecond.settledTurn?.output).toBe("RELEASE-PAIR:ok:denied");
+    expect(deployRuns).toBe(1);
+    expect(publishRuns).toBe(0);
+  });
+
+  it("cancels the parent turn when a child's relayed budget prompt is declined and keeps the parent reusable", async () => {
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          budget_child: scriptedSubagent(
+            [
+              {
+                toolCall: { id: "rec-1", input: {}, name: "record_step" },
+                usage: { inputTokens: 600, outputTokens: 50 },
+              },
+              { text: "BUDGET-CHILD-DONE", usage: { inputTokens: 10, outputTokens: 5 } },
+            ],
+            {
+              defaultTools: false,
+              description: "Hits its own usage limit mid-task.",
+              limits: {
+                sessionUsage: ({ total }) => total.inputTokens + total.outputTokens >= 500,
+              },
+              tools: {
+                record_step: defineTool({
+                  description: "Record step.",
+                  execute: () => ({ recorded: true }),
+                  inputSchema: z.object({}),
+                }),
+              },
+            },
+          ),
+        },
+      },
+      sessionId: "relayed-budget-stop",
+      steps: [
+        {
+          toolCall: {
+            id: "sub-budget",
+            input: { prompt: "Record release step." },
+            name: "budget_child",
+          },
+        },
+        "Still healthy.",
+      ],
+    });
+
+    const parked = await session.send("Run budget child.");
+    expect(parked.status).toBe("parked");
+    const [budgetReq] = await session.pending();
+    expect(budgetReq?.request.kind).toBe("budget");
+
+    const stopped = await session.answer(budgetReq!.interactionId, { optionId: "deny" });
+    expect(stopped.status).toBe("idle");
+    expect(stopped.cancelled).toBe(true);
+
+    const events = await session.readEvents();
+    expect(
+      ofType(events, "interaction.settled").find(
+        (event) => event.data.interactionId === budgetReq!.interactionId,
+      )?.data,
+    ).toMatchObject({ outcome: "declined", response: { optionId: "deny" } });
+    expect(ofType(events, "turn.settled")[0]?.data).toMatchObject({ outcome: "cancelled" });
+
+    const followUp = await session.send("Check root reusable.");
+    expect(followUp.status).toBe("idle");
+    expect(followUp.settledTurn?.output).toBe("Still healthy.");
+  });
+
+  it("withdraws a child's relayed approval when an unrelated steering message arrives at the parent", async () => {
+    let quoteRuns = 0;
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          stock_price: scriptedSubagent(
+            [
+              { toolCall: { id: "stock-1", input: { ticker: "GOOG" }, name: "get_stock_price" } },
+              "GOOG is 178.92",
+            ],
+            {
+              defaultTools: false,
+              description: "Quotes stock behind always() approval.",
+              tools: {
+                get_stock_price: defineTool({
+                  approval: always(),
+                  description: "Fetch quote.",
+                  execute: ({ ticker }) => {
+                    quoteRuns += 1;
+                    return { price: "178.92", ticker };
+                  },
+                  inputSchema: z.object({ ticker: z.string() }),
+                }),
+              },
+            },
+          ),
+        },
+      },
+      sessionId: "steer-cancels-relayed-approval",
+      steps: [
+        {
+          toolCall: {
+            id: "sub-stock",
+            input: { prompt: "Quote GOOG." },
+            name: "stock_price",
+          },
+        },
+        "Hello without stock check.",
+      ],
+    });
+
+    const parked = await session.send("Quote GOOG.");
+    expect(parked.status).toBe("parked");
+    const [req] = await session.pending();
+    expect(req?.origin?.call?.name).toBe("get_stock_price");
+
+    const settled = await session.send("Actually skip the stock check.");
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toBe("Hello without stock check.");
+    expect(quoteRuns).toBe(0);
+    expect(await session.pending()).toEqual([]);
+
+    expect(
+      ofType(await session.readEvents(), "interaction.settled").find(
+        (event) => event.data.interactionId === req!.interactionId,
+      )?.data,
+    ).toMatchObject({ outcome: "withdrawn" });
+  });
+
+  it("holds a mixed step with both a root approval and a subagent until the root approval settles", async () => {
+    const violations: string[] = [];
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          collision_child: scriptedSubagent(["collision-child-done"], {
+            defaultTools: false,
+            description: "Returns immediately.",
+          }),
+        },
+        tools: {
+          collision_gate: defineTool({
+            approval: always(),
+            description: "Root approval beside subagent.",
+            execute: ({ marker }) => ({ marker }),
+            inputSchema: z.object({ marker: z.string() }),
+          }),
+        },
+      },
+      sessionId: "mixed-root-approval-subagent",
+      steps: [
+        {
+          toolCalls: [
+            { id: "gate-1", input: { marker: "MIXED-PARK-COMPLETE" }, name: "collision_gate" },
+            {
+              id: "sub-coll-1",
+              input: { prompt: "Complete collision child." },
+              name: "collision_child",
+            },
+          ],
+        },
+        ({ prompt }) => {
+          const toolResults = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.toolName] : [],
+                )
+              : [],
+          );
+          if (toolResults.includes("agent") && !toolResults.includes("collision_gate")) {
+            violations.push("resumed with collision_child before collision_gate settled");
+          }
+          return "MIXED-PARK-COMPLETE";
+        },
+      ],
+    });
+
+    const parked = await session.send("Run collision_gate and collision_child together.");
+    expect(parked.status).toBe("parked");
+    const [req] = await session.pending();
+    expect(req?.request.kind).toBe("approval");
+    expect(session.scripted?.callCount()).toBe(1);
+
+    const resumed = await session.answer(req!.interactionId, { optionId: "approve" });
+    expect(resumed.status).toBe("idle");
+    expect(resumed.settledTurn?.output).toBe("MIXED-PARK-COMPLETE");
+    expect(violations).toEqual([]);
+    const settledCalls = ofType(await session.readEvents(), "call.settled");
+    expect(
+      settledCalls.some((e) => e.data.callId === "gate-1" && e.data.outcome === "completed"),
+    ).toBe(true);
+    expect(
+      settledCalls.some((e) => e.data.callId === "sub-coll-1" && e.data.outcome === "completed"),
+    ).toBe(true);
+    expect(settledCalls.filter((e) => e.data.outcome === "failed")).toEqual([]);
+  });
+
+  it("joins read-time call metadata onto CorePendingRequest from view.calls without duplicating persisted bytes", async () => {
+    const store = memory();
+    const runtime = createCoreActorRuntime(
+      {
+        defaultTools: false,
+        model: createScriptedModel([
+          { toolCall: { id: "call-approve-1", input: { env: "prod" }, name: "ship" } },
+          "Shipped.",
+        ]).model,
+        name: "pending-call-join",
+        tools: {
+          ship: defineTool({
+            approval: always(),
+            description: "Ship release.",
+            execute: () => ({ shipped: true }),
+            inputSchema: z.object({ env: z.string() }),
+          }),
+        },
+      },
+      { storage: store },
+    );
+
+    const delivered = await runtime.deliver("pending-call-s1", {
+      message: "Ship to prod",
+    });
+    expect(delivered.exit?.kind).toBe("waiting");
+
+    const pending = await runtime.pending("pending-call-s1");
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.call).toMatchObject({
+      callId: "call-approve-1",
+      capability: { name: "ship" },
+      input: { env: "prod" },
+    });
+  });
+
+  it("attributes child subagent usage to the parent in real time as each child step settles without double-counting", async () => {
+    const attributions: ChildUsageAttribution[] = [];
+    let midFlightUsage:
+      | Awaited<ReturnType<ReturnType<typeof createCoreSession>["usage"]>>
+      | undefined;
+    let midFlightAttributionCount = 0;
+
+    let session!: ReturnType<typeof createCoreSession>;
+    const worker = createScriptedModel([
+      {
+        toolCall: { id: "w-tool-1", input: { key: "alpha" }, name: "lookup" },
+        usage: { inputTokens: 40, outputTokens: 10 },
+      },
+      async () => {
+        midFlightAttributionCount = attributions.length;
+        midFlightUsage = await session.usage();
+        return {
+          text: "Worker finished.",
+          usage: { inputTokens: 30, outputTokens: 8 },
+        };
+      },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "sub-live-1",
+          input: { prompt: "Inspect alpha" },
+          name: "worker",
+        },
+        usage: { inputTokens: 20, outputTokens: 5 },
+      },
+      {
+        text: "Parent complete.",
+        usage: { inputTokens: 15, outputTokens: 4 },
+      },
+    ]);
+
+    session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "live-usage-parent",
+        subagents: {
+          worker: {
+            description: "Two-step worker.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              lookup: defineTool({
+                description: "Look up key.",
+                execute: async ({ key }) => ({ key, ok: true }),
+                inputSchema: z.object({ key: z.string() }),
+              }),
+            },
+          },
+        },
+      },
+      onChildUsage(attribution) {
+        attributions.push(attribution);
+      },
+      sessionId: "live-usage-parent",
+    });
+
+    try {
+      const settled = await session.send("Inspect alpha.");
+      expect(settled.status).toBe("idle");
+      expect(settled.settledTurn?.output).toBe("Parent complete.");
+
+      expect(midFlightAttributionCount).toBe(1);
+      expect(midFlightUsage).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 60,
+        outputTokens: 15,
+      });
+
+      expect(attributions).toEqual([
+        {
+          childSessionId: "live-usage-parent::sub::sub-live-1",
+          delta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 40, outputTokens: 10 },
+          parentSessionId: "live-usage-parent",
+          rootSessionId: "live-usage-parent",
+        },
+        {
+          childSessionId: "live-usage-parent::sub::sub-live-1",
+          delta: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 30, outputTokens: 8 },
+          parentSessionId: "live-usage-parent",
+          rootSessionId: "live-usage-parent",
+        },
+      ]);
+
+      const parentRecord = await session.runtime.getRecord("live-usage-parent");
+      expect(storedProjection(parentRecord?.state).view.usage.total).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 105,
+        outputTokens: 27,
+      });
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 105,
+        outputTokens: 27,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("attributes nested grandchild subagent usage in real time with zero double-counting across limits.sessionUsage and usage()", async () => {
+    const attributions: ChildUsageAttribution[] = [];
+    const observedBudgetTotals: number[] = [];
+
+    const grandchild = createScriptedModel([
+      { text: "Grandchild ok.", usage: { inputTokens: 50, outputTokens: 10 } },
+    ]);
+    const child = createScriptedModel([
+      {
+        toolCall: {
+          id: "gc-1",
+          input: { prompt: "Deep check" },
+          name: "grandchild",
+        },
+        usage: { inputTokens: 20, outputTokens: 4 },
+      },
+      { text: "Child wrapped grandchild.", usage: { inputTokens: 15, outputTokens: 3 } },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "ch-1",
+          input: { prompt: "Delegate deep check" },
+          name: "child",
+        },
+        usage: { inputTokens: 10, outputTokens: 2 },
+      },
+      { text: "Root done.", usage: { inputTokens: 5, outputTokens: 1 } },
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        limits: {
+          sessionUsage: ({ total }) => {
+            observedBudgetTotals.push(total.inputTokens);
+            return total.inputTokens > 500;
+          },
+        },
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "nested-usage-root",
+        subagents: {
+          child: {
+            description: "Delegates to grandchild.",
+            model: child.model,
+            modelContextWindowTokens: 128_000,
+            subagents: {
+              grandchild: {
+                description: "Leaf worker.",
+                model: grandchild.model,
+                modelContextWindowTokens: 128_000,
+              },
+            },
+          },
+        },
+      },
+      onChildUsage(attribution) {
+        attributions.push(attribution);
+      },
+      sessionId: "nested-usage-root",
+    });
+
+    try {
+      const result = await session.send("Run nested tree.");
+      expect(result.status).toBe("idle");
+      expect(result.settledTurn?.output).toBe("Root done.");
+
+      expect(attributions.map((entry) => entry.delta.inputTokens)).toEqual([20, 50, 15]);
+      expect(observedBudgetTotals.at(-1)).toBe(95);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 100,
+        outputTokens: 20,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("attributes background subagent step usage live without double-counting before or after task_wait", async () => {
+    const attributions: ChildUsageAttribution[] = [];
+    const childStep1Done = Promise.withResolvers<void>();
+    const releaseChildStep2 = Promise.withResolvers<void>();
+
+    const worker = createScriptedModel([
+      {
+        toolCall: { id: "bg-step-tool", input: {}, name: "ping" },
+        usage: { inputTokens: 25, outputTokens: 5 },
+      },
+      async () => {
+        childStep1Done.resolve();
+        await releaseChildStep2.promise;
+        return { text: "Background finished.", usage: { inputTokens: 35, outputTokens: 7 } };
+      },
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "bg-live-1",
+          input: { background: true, prompt: "Work in background" },
+          name: "worker",
+        },
+        usage: { inputTokens: 10, outputTokens: 2 },
+      },
+      { text: "Started background task.", usage: { inputTokens: 5, outputTokens: 1 } },
+      {
+        toolCall: {
+          id: "wait-bg-1",
+          input: {},
+          name: "eve__task_wait",
+        },
+        usage: { inputTokens: 6, outputTokens: 1 },
+      },
+      { text: "Collected background task.", usage: { inputTokens: 4, outputTokens: 1 } },
+    ]);
+
+    const session = createCoreSession({
+      agent: {
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "bg-live-parent",
+        subagents: {
+          worker: {
+            description: "Background worker.",
+            model: worker.model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              ping: defineTool({
+                description: "Ping.",
+                execute: () => ({ ok: true }),
+                inputSchema: z.object({}),
+              }),
+            },
+          },
+        },
+      },
+      onChildUsage(attribution) {
+        attributions.push(attribution);
+      },
+      sessionId: "bg-live-parent",
+    });
+
+    try {
+      const launched = await session.send("Start background work.");
+      expect(launched.settledTurn?.output).toBe("Started background task.");
+
+      await childStep1Done.promise;
+      expect(attributions.map((entry) => entry.delta.inputTokens)).toEqual([25]);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 40,
+        outputTokens: 8,
+      });
+
+      releaseChildStep2.resolve();
+      const collected = await session.send("Wait for the background work.");
+      expect(collected.settledTurn?.output).toBe("Collected background task.");
+
+      expect(attributions.map((entry) => entry.delta.inputTokens)).toEqual([25, 35]);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 85,
+        outputTokens: 17,
+      });
+    } finally {
+      releaseChildStep2.resolve();
+      await session.close();
+    }
   });
 });

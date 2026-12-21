@@ -2,8 +2,8 @@ import type { LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import type { World } from "#compiled/@workflow/world/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { World } from "@workflow/world";
+import { z } from "zod";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { WorldDeliverResult } from "#hosts/world/world-actor.js";
 import { createWorldAgentRuntime, type WorldAgentRuntime } from "#hosts/world/world-subagents.js";

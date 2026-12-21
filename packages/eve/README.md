@@ -23,7 +23,7 @@ eve init my-agent --non-interactive
 
 Run `eve init` first because it scaffolds a minimal starter you edit afterward: `package.json` (with `eve dev`, `eve build`, and `typecheck` scripts), `tsconfig.json`, starter `agent/` files (`agent.ts`, `instructions.md`, `channels/eve.ts`), and `AGENTS.md`, installs dependencies with version-matched docs at `node_modules/eve/docs/`, and initializes Git. Read the generated `AGENTS.md` before planning or implementing features — it contains project authoring rules and scoping guidance. If the `eve` CLI is already on your `PATH`, prefer `eve init` over `npx eve@latest init` so the scaffold uses the installed `eve` version.
 
-Pass `--model openai/gpt-5.5` to choose another AI Gateway model, or `--reasoning high` to set a reasoning effort. Targeting an existing project directory (`eve init .`) adds `agent/` and missing dependencies instead. Initialization does not create a Vercel project, configure browser sign-in, or deploy the agent.
+New projects default to `google/gemini-helium` with `medium` reasoning; pass `--model openai/gpt-5.5` to choose another AI Gateway model, or `--reasoning high` to set a reasoning effort. Targeting an existing project directory (`eve init .`) adds `agent/` and missing dependencies instead. Initialization does not create a Vercel project, configure browser sign-in, or deploy the agent.
 
 To add Web Chat with **Sign in with Vercel**, run these commands from the agent's directory:
 
@@ -44,14 +44,16 @@ CLI commands:
 
 - `eve init <name>` — create a new agent (add `--non-interactive` in scripts or coding agents)
 - `eve` (including `npx eve`) — initialize the current directory, or start development in an eve project
+- `eve dev` — start the local runtime and terminal UI
 - `eve info` — discovery results and compiled artifacts
-- `eve build` — compile `.eve/` and build the host output
-- `eve start` — serve the built `.output/` app
-- `eve dev` — start the local runtime and REPL
-- `eve add channel/web` — add Web Chat and configure browser authentication
-- `eve set [--model <model-id>] [--reasoning <effort>]` — change root model settings
-- `eve extension init <name>` — create a new extension package
-- `eve extension build` — build an extension package
+- `eve set model [model] [--reasoning <effort>]` — change root model and reasoning settings
+- `eve build` / `eve start` — compile `.eve/` and build or serve the host output
+- `eve link` / `eve deploy` — link or deploy a Vercel project
+- `eve add [item]` / `eve registry <command>` — install and browse registry items (such as `eve add channel/web`)
+- `eve eval` — run evals against a local or remote target
+- `eve logs` / `eve traces` — inspect local diagnostic logs and traces
+- `eve remote` / `eve acp` — connect to a remote agent or serve over ACP
+- `eve extension init <name>` / `eve extension build` — create and build extension packages
 
 ## Release notes
 
@@ -90,15 +92,18 @@ my-agent/
 ├── package.json
 ├── tsconfig.json
 └── agent/
-    ├── agent.ts           # additive runtime config (model, name, build, compaction, …)
+    ├── agent.ts           # additive runtime config (model, reasoning, build, compaction, …)
     ├── instructions.md    # always-on instructions prompt
     ├── tools/             # typed executable integrations
     ├── skills/            # optional named procedures the model can load on demand
     ├── hooks/             # lifecycle and stream-event subscribers
     ├── channels/          # message ingress and delivery (HTTP, Slack, …)
-    ├── connections/       # external MCP server connections
+    ├── connections/       # external MCP and OpenAPI service connections
+    ├── extensions/        # mounted extension packages
+    ├── memory/            # cross-session memory slots
+    ├── instrumentation/   # telemetry providers and destinations
     ├── sandbox/           # the agent's single sandbox (optional override)
-    ├── workspace/         # files seeded into the sandbox on each session
+    │   └── workspace/     # files seeded into the sandbox on each session
     ├── subagents/         # specialist child agents (reuse `defineAgent`)
     ├── schedules/         # recurring jobs
     └── lib/               # shared authored code imported by other files
@@ -192,8 +197,8 @@ You do not need this section to author an eve agent — it documents the public 
 eve's internal split is:
 
 - the **channel** normalizes inbound transport, applies auth and delivery policy, and owns channel-local addresses
-- the **harness** does one unit of AI work and returns `{ session, next }`
-- the **runtime** persists state, follows `next`, streams events, and owns workflow primitives (`start()`, `resumeHook()`, `createHook()`, `getWritable()`)
+- the **harness** does one unit of AI work and returns `{ session, outcome }`
+- the **runtime** persists state, follows `outcome`, streams events, and owns workflow primitives (`start()`, `resumeHook()`, `createHook()`, `getWritable()`)
 
 The public HTTP protocol exposes one immutable identifier: `sessionId`. Create a
 session explicitly, then use that ID for follow-up messages, controls, streaming,

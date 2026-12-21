@@ -72,7 +72,7 @@ When a tool needs a connection the person hasn't authorized, the built-in channe
 
 - In a conversation that's theirs (a direct message, a private chat, an SMS thread), eve posts the sign-in there.
 - In a group, eve posts a status without the link and sends the sign-in privately where the platform can. Slack and Chat SDK adapters use ephemeral messages; Telegram sends it once the requester presses **Authorize**.
-- Teams channels and Discord servers and group DMs can't send privately. There, the status asks the person to continue in a direct message with the agent.
+- In Discord servers and group DMs, and in Teams group chats and channels, the shared status includes a **Sign in** button. Pressing it reveals the link and confirmation code privately only to the matching requester (as an ephemeral message in Discord or a personal Adaptive Card response in Teams).
 - On GitHub, where every comment is public, the status says the person who asked must sign in.
 - When the sign-in ends, eve edits the status where it can, or posts how it ended. Once the person connects, it shows the turn resuming.
 

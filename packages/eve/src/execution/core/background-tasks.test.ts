@@ -5,8 +5,10 @@ import { programAgentCallWorkflowReference } from "#execution/code-mode/agent-ca
 import {
   appendTaskContext,
   collectProgramWorkflowCalls,
+  commitTask,
   dispatchCalls,
   isAgentModelsWorkflowId,
+  readTaskTable,
   writeTaskTable,
 } from "#execution/core/background-tasks.js";
 import { mintClearance } from "#harness/clearance.js";
@@ -173,5 +175,27 @@ describe("core background-tasks", () => {
       workflowId: "workflow//eve//deployJob",
     });
     expect(result.requests[0]?.entry.entryPoint).toBe("task");
+  });
+
+  it("marks agent-models workflow tasks as kind agent in commitTask", () => {
+    const committed = commitTask(
+      session,
+      {
+        callId: "call-agent-models",
+        definition: {
+          description: "Agent router",
+          inputSchema: jsonSchema({ type: "object" }),
+          name: "agent",
+          workflowId: "workflow//eve//agentModelsServeWorkflow",
+        } as HarnessToolDefinition,
+        toolName: "agent",
+        turnId: "turn_1",
+      },
+      "serve",
+      { message: "hello" },
+    );
+
+    const table = readTaskTable(committed.session.state);
+    expect(table.tasks[0]?.kind).toBe("agent");
   });
 });

@@ -143,13 +143,27 @@ describe("normalizeMcpClientConnectionDefinition", () => {
       expect(authProvider(result.auth).completeAuthorization).toBe(completeAuthorization);
     });
 
-    it("accepts an http URL", () => {
-      const result = normalizeMcpClientConnectionDefinition(
-        validInput({ url: "http://localhost:3000/mcp" }),
-        MSG,
-      );
+    it("accepts loopback, private IP, and internal container-network http URLs", () => {
+      for (const url of [
+        "http://localhost:3000/mcp",
+        "http://10.0.0.5:8000/mcp",
+        "http://192.168.1.20/mcp",
+        "http://172.17.0.2:3000/mcp",
+        "http://d0-fixture:8000/mcp",
+        "http://mcp.default.svc:8080/mcp",
+        "http://host.docker.internal:8000/mcp",
+      ]) {
+        const result = normalizeMcpClientConnectionDefinition(validInput({ url }), MSG);
+        expect(result.url).toBe(url);
+      }
+    });
 
-      expect(result.url).toBe("http://localhost:3000/mcp");
+    it("rejects a public cleartext http URL", () => {
+      for (const url of ["http://mcp.example.com/sse", "http://8.8.8.8/mcp"]) {
+        expect(() => normalizeMcpClientConnectionDefinition(validInput({ url }), MSG)).toThrow(
+          /must use https for non-local hosts/,
+        );
+      }
     });
 
     it("preserves the optional vercelConnect marker on auth", () => {

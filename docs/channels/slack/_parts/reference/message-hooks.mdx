@@ -22,7 +22,7 @@ A message hook decides whether a Slack message starts a turn:
 
 Only the first defined handler runs. A hook that returns `null` drops the message instead of passing it down the table.
 
-- `onAppMention(ctx, message)` handles `app_mention`. By default, it identifies the sender within their workspace.
+- `onAppMention(ctx, message)` handles mentions from `app_mention` or non-DM channel `message` events that mention the bot. Both events can invoke it for the same message (deduplication ensures only the first starts a turn), so keep any side effects in `onAppMention` idempotent. By default, it identifies the sender within their workspace.
 - `onDirectMessage(ctx, message)` handles DMs, which need `message.im` and `im:history`. It never receives bot messages.
 - `onMessage(ctx, message)` handles other posted messages. `ctx.isBotMentioned()` and `ctx.isSubscribed()` let you answer only mentions or active threads.
 - `onMessageEdited(ctx, edit)` handles a person's edit to their own message in a thread that already has a session. See [Message edits](#message-edits).

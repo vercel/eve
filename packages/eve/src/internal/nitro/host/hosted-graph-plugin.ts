@@ -1,5 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolvePackageExportPath, resolvePackageRoot } from "#internal/application/package.js";
@@ -10,6 +9,7 @@ import {
   checkExternalDependencyOutput,
 } from "#internal/nitro/host/external-dependency-output-check.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
+import { resolveInstalledOpentelemetryApiEntry } from "#internal/package-imports.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
@@ -90,60 +90,11 @@ const PRUNED_LOCAL_SANDBOX_SOURCE = [
 const NITRO_TRACED_ID_RE = /^nitro:traced\/\d+\/(.+)$/u;
 const EVE_PACKAGE_SPECIFIER_RE = new RegExp(`^${EVE_PACKAGE_NAME}(?:/[^?#]*)?$`, "u");
 const OPENTELEMETRY_API_PACKAGE = "@opentelemetry/api";
-const COMPILED_OPENTELEMETRY_API_RE = new RegExp(
-  String.raw`^(?:#compiled[/\\]|.*[/\\]compiled[/\\])@opentelemetry[/\\]api[/\\]index\.js` +
-    QUERY_SUFFIX,
-);
+const OPENTELEMETRY_API_SPECIFIER_RE = exactRegex(OPENTELEMETRY_API_PACKAGE);
 
 interface PeerOpentelemetryApi {
   readonly entryPath: string;
   readonly resolveFrom: string;
-}
-
-function isSupportedOpentelemetryApiVersion(version: string): boolean {
-  const match = /^1\.(\d+)\.\d+(?:[-+].*)?$/u.exec(version);
-  return match !== null && Number(match[1]) >= 3;
-}
-
-function findInstalledOpentelemetryApiRoot(startDirectory: string): string | undefined {
-  for (let directory = startDirectory; ; directory = dirname(directory)) {
-    const candidate = join(directory, "node_modules", "@opentelemetry", "api");
-    if (existsSync(join(candidate, "package.json"))) return candidate;
-    const parent = dirname(directory);
-    if (parent === directory) return undefined;
-  }
-}
-
-function readOpentelemetryApiPackageInfo(
-  packageRoot: string,
-): { readonly entryPath: string; readonly version: string } | undefined {
-  try {
-    const manifest = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8")) as {
-      readonly exports?: {
-        readonly "."?: { readonly default?: unknown; readonly module?: unknown };
-      };
-      readonly main?: unknown;
-      readonly module?: unknown;
-      readonly name?: unknown;
-      readonly version?: unknown;
-    };
-    if (manifest.name !== OPENTELEMETRY_API_PACKAGE || typeof manifest.version !== "string") {
-      return undefined;
-    }
-    const candidates = [
-      manifest.exports?.["."]?.module,
-      manifest.module,
-      manifest.exports?.["."]?.default,
-      manifest.main,
-      "index.js",
-    ];
-    for (const candidate of candidates) {
-      if (typeof candidate !== "string") continue;
-      const resolved = join(packageRoot, candidate);
-      if (existsSync(resolved)) return { entryPath: resolved, version: manifest.version };
-    }
-  } catch {}
-  return undefined;
 }
 
 function resolvePeerOpentelemetryApi(
@@ -153,13 +104,10 @@ function resolvePeerOpentelemetryApi(
   const roots =
     authoredPackageRoot === appRoot ? [authoredPackageRoot] : [authoredPackageRoot, appRoot];
   for (const root of roots) {
-    const packageRoot = findInstalledOpentelemetryApiRoot(root);
-    if (packageRoot === undefined) continue;
-    const packageInfo = readOpentelemetryApiPackageInfo(packageRoot);
-    if (packageInfo === undefined || !isSupportedOpentelemetryApiVersion(packageInfo.version)) {
-      continue;
+    const entryPath = resolveInstalledOpentelemetryApiEntry(root, "module");
+    if (entryPath !== undefined) {
+      return { entryPath, resolveFrom: join(root, "package.json") };
     }
-    return { entryPath: packageInfo.entryPath, resolveFrom: join(root, "package.json") };
   }
   return undefined;
 }
@@ -197,7 +145,7 @@ export function createHostedGraphPlugin(input: {
   );
   const resolveFilter = [
     NITRO_DATA_RUNTIME_RE,
-    ...(peerOpentelemetryApi !== undefined ? [COMPILED_OPENTELEMETRY_API_RE] : []),
+    ...(peerOpentelemetryApi !== undefined ? [OPENTELEMETRY_API_SPECIFIER_RE] : []),
     DEVELOPMENT_LAZY_PREWARM_SOURCE_RE,
     OPTIONAL_ENGINE_INSTALL_SOURCE_RE,
     ROLLDOWN_RE,
@@ -230,7 +178,12 @@ export function createHostedGraphPlugin(input: {
           );
         }
         if (untracedExternals.has(source)) return { external: true, id: source };
-        if (peerOpentelemetryApi !== undefined && COMPILED_OPENTELEMETRY_API_RE.test(source)) {
+        if (
+          peerOpentelemetryApi !== undefined &&
+          source === OPENTELEMETRY_API_PACKAGE &&
+          importer !== undefined &&
+          isPathInsideOrEqual(stripQuery(importer), evePackageRoot)
+        ) {
           const resolved = await this.resolve?.(
             OPENTELEMETRY_API_PACKAGE,
             peerOpentelemetryApi.resolveFrom,

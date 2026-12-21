@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import {
   resolveApprovalPolicy,
   type Approval,
@@ -97,7 +97,7 @@ export function connectionEntry(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
   toolName: string,
-  agentApproval?: ApprovalPolicy,
+  agentApproval?: Approval,
   excluded?: ReadonlySet<string>,
 ): HarnessToolDefinition {
   const label = `${displayProperName(connection.connectionName)}: ${displayTitle(toolName)}`;
@@ -143,7 +143,7 @@ function connectionModelOutput(
 
 export function connectionEventActionApproval(
   connection: ResolvedConnectionDefinition,
-  agentApproval?: ApprovalPolicy,
+  agentApproval?: Approval,
 ): Approval | undefined {
   return connectionApproval(
     connection,
@@ -158,7 +158,7 @@ export async function runConnectionEventAction(
   action: string,
   input: unknown,
   options: ToolExecuteOptions,
-  agentApproval?: ApprovalPolicy,
+  agentApproval?: Approval,
 ): Promise<unknown> {
   releaseApprovalPin(options.toolCallId, connection, options.ctx);
   const session = await completeConnectionSignIn(registry, connection, options.ctx);
@@ -312,6 +312,7 @@ async function executeWithDeadline(
     return await client.executeTool(toolName, input, {
       abortSignal: turn === undefined ? deadline.signal : AbortSignal.any([turn, deadline.signal]),
       callId: options.toolCallId,
+      ...(options.onProgress !== undefined && { onProgress: options.onProgress }),
     });
   } catch (error) {
     if (!deadline.signal.aborted || turn?.aborted === true) throw error;

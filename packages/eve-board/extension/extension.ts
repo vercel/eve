@@ -1,7 +1,12 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
-import type { BoardAuthorize, BoardClaimAuthorize, BoardToolAuthorize } from "./lib/authorize.ts";
+import type {
+  BoardAuthorize,
+  BoardChannelsAuthorize,
+  BoardClaimAuthorize,
+  BoardToolAuthorize,
+} from "./lib/authorize.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
   BOARD_ID_PATTERN,
@@ -47,6 +52,7 @@ const watchChannel = z
 
 const authorize = fn<BoardAuthorize>();
 const authorizeClaim = fn<BoardClaimAuthorize>();
+const authorizeChannels = fn<BoardChannelsAuthorize>();
 const authorizeTool = fn<BoardToolAuthorize>();
 
 const removedConfigurers = z.unknown().optional();
@@ -81,6 +87,8 @@ const boardEntry = z.object({
   authorize: authorize.optional(),
   /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`) on this board. Defaults to top-level `authorizeClaim`. */
   authorizeClaim: authorizeClaim.optional(),
+  /** Authorizes creating board channels (`create_channel`) and granting access to them (`add_channel_users`) on this board. Defaults to top-level `authorizeChannels`; with none set, both tools refuse every caller. */
+  authorizeChannels: authorizeChannels.optional(),
   configurers: removedConfigurers,
 });
 
@@ -115,6 +123,8 @@ export default defineExtension({
       authorize: authorize.optional(),
       /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
       authorizeClaim: authorizeClaim.optional(),
+      /** Authorizes creating board channels (`create_channel`) and granting access to them (`add_channel_users`). Both act with the deployment's own board authority, so with no callback set they refuse every caller. */
+      authorizeChannels: authorizeChannels.optional(),
       /** Decides which `@eve/board` tools are offered on each turn and optionally confines thread-targeted tools to one thread. When omitted, all board tools follow their default visibility; when set, every tool fails closed unless this returns `true` or a valid scope. */
       authorizeTool: authorizeTool.optional(),
       configurers: removedConfigurers,

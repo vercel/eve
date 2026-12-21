@@ -1,24 +1,44 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 
-import { bundleFinalWorkflowOutput } from "./builder-support.js";
+import {
+  bundleFinalWorkflowOutput,
+  WORKFLOW_FLOW_ASSETS_DIR,
+  WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER,
+} from "./builder-support.js";
+
+async function withTempOutfile<T>(
+  prefix: string,
+  fn: (dir: string, target: string) => Promise<T>,
+): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), prefix));
+  try {
+    return await fn(dir, join(dir, "workflows.mjs"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
 
 describe("bundleFinalWorkflowOutput", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("writes the driver code as a text asset beside a wrapper with resolved runtime imports", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "eve-workflow-runtime-facade-"));
-    const target = join(dir, "workflows.mjs");
+    vi.stubEnv("WORKFLOW_VM", "");
+    vi.stubEnv("WORKFLOW_QUICKJS_PREBUILT_BASELINE", "");
     const workflowCode = [
       "globalThis.__private_workflows = new Map();",
       "//# sourceMappingURL=data:application/json;base64,ZmFrZQ==",
     ].join("\n");
 
-    try {
-      await bundleFinalWorkflowOutput({
+    await withTempOutfile("eve-workflow-runtime-facade-", async (dir, target) => {
+      const result = await bundleFinalWorkflowOutput({
         code: workflowCode,
         outfile: target,
         queueNamespace: "evetest",
@@ -30,6 +50,7 @@ describe("bundleFinalWorkflowOutput", () => {
         resolveWorkflowModulePath("workflow/runtime"),
       );
       const codePath = join(dir, "workflows.code.txt");
+      expect(result.quickjsAssetsDir).toBeUndefined();
       expect(source).toContain(`from ${JSON.stringify(runtimeSpecifier)}`);
       expect(source).toContain(
         `import workflowCode from ${JSON.stringify(`text:${codePath.replaceAll("\\", "/")}`)};`,
@@ -42,8 +63,126 @@ describe("bundleFinalWorkflowOutput", () => {
       expect(source).toContain("void __eveWorkflowStepsRegistered;");
       expect(source).not.toContain('from "workflow/runtime"');
       expect(await readFile(codePath, "utf8")).toBe(`${workflowCode}\n`);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+      await expect(access(join(dir, WORKFLOW_FLOW_ASSETS_DIR))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    });
+  });
+
+  it("emits QuickJS assets, prebuilt baseline, and asset loader when workflowVm is quickjs", async () => {
+    vi.stubEnv("WORKFLOW_VM", "");
+    vi.stubEnv("WORKFLOW_QUICKJS_PREBUILT_BASELINE", "");
+
+    await withTempOutfile("eve-workflow-quickjs-assets-", async (dir, target) => {
+      const result = await bundleFinalWorkflowOutput({
+        code: "globalThis.__private_workflows = new Map();",
+        outfile: target,
+        queueNamespace: "evetest",
+        workflowVm: "quickjs",
+      });
+
+      expect(result.quickjsAssetsDir).toBe(join(dir, WORKFLOW_FLOW_ASSETS_DIR));
+      expect((await readdir(result.quickjsAssetsDir!)).sort()).toEqual([
+        "encoding.so",
+        "headers.so",
+        "quickjs-baseline.bin",
+        "quickjs.wasm",
+        "structured-clone.so",
+        "url.so",
+      ]);
+
+      const headerPath = join(dir, "workflows.quickjs-baseline.json");
+      const header = JSON.parse(await readFile(headerPath, "utf8")) as {
+        readonly v: number;
+        readonly engineId: string;
+        readonly digest?: string;
+      };
+      expect(header.v).toBe(2);
+      expect(header.engineId).toBeTruthy();
+      expect(header.digest).toBeTruthy();
+
+      const source = await readFile(target, "utf8");
+      expect(source).toContain(
+        `import __eveQuickjsBaselineJson from ${JSON.stringify(`text:${headerPath.replaceAll("\\", "/")}`)};`,
+      );
+      expect(source).toContain(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER);
+      expect(source).toContain("loadAsset: __eveWorkflowLoadAsset");
+      expect(source).toContain("quickjsBaseline: JSON.parse(__eveQuickjsBaselineJson)");
+    });
+  });
+
+  it("ships QuickJS engine files without prebuilding the baseline when WORKFLOW_QUICKJS_PREBUILT_BASELINE=0", async () => {
+    vi.stubEnv("WORKFLOW_VM", "quickjs");
+    vi.stubEnv("WORKFLOW_QUICKJS_PREBUILT_BASELINE", "0");
+
+    await withTempOutfile("eve-workflow-quickjs-no-baseline-", async (dir, target) => {
+      const result = await bundleFinalWorkflowOutput({
+        code: "globalThis.__private_workflows = new Map();",
+        outfile: target,
+        queueNamespace: "evetest",
+      });
+
+      expect(result.quickjsAssetsDir).toBe(join(dir, WORKFLOW_FLOW_ASSETS_DIR));
+      expect((await readdir(result.quickjsAssetsDir!)).sort()).toEqual([
+        "encoding.so",
+        "headers.so",
+        "quickjs.wasm",
+        "structured-clone.so",
+        "url.so",
+      ]);
+      const source = await readFile(target, "utf8");
+      expect(source).toContain("loadAsset: __eveWorkflowLoadAsset");
+      expect(source).not.toContain("quickjsBaseline");
+    });
+  });
+
+  it("lets WORKFLOW_VM=node override workflowVm: quickjs without emitting QuickJS assets", async () => {
+    vi.stubEnv("WORKFLOW_VM", "node");
+
+    await withTempOutfile("eve-workflow-vm-override-node-", async (_dir, target) => {
+      const result = await bundleFinalWorkflowOutput({
+        code: "globalThis.__private_workflows = new Map();",
+        outfile: target,
+        queueNamespace: "evetest",
+        workflowVm: "quickjs",
+      });
+
+      expect(result.quickjsAssetsDir).toBeUndefined();
+      const source = await readFile(target, "utf8");
+      expect(source).not.toContain("loadAsset");
+      expect(source).not.toContain("quickjsBaseline");
+    });
+  });
+
+  it("rejects invalid WORKFLOW_VM values without deleting existing assets and fails the build when a QuickJS bundle throws at evaluation", async () => {
+    await withTempOutfile("eve-workflow-quickjs-errors-", async (_dir, target) => {
+      const built = await bundleFinalWorkflowOutput({
+        code: "globalThis.__private_workflows = new Map();",
+        outfile: target,
+        queueNamespace: "evetest",
+        workflowVm: "quickjs",
+      });
+      expect(built.quickjsAssetsDir).toBeDefined();
+
+      vi.stubEnv("WORKFLOW_VM", "QuickJS");
+      await expect(
+        bundleFinalWorkflowOutput({
+          code: "globalThis.__private_workflows = new Map();",
+          outfile: target,
+          queueNamespace: "evetest",
+        }),
+      ).rejects.toThrow("Invalid WORKFLOW_VM value");
+      expect((await readdir(built.quickjsAssetsDir!)).length).toBeGreaterThan(0);
+
+      vi.stubEnv("WORKFLOW_VM", "");
+      await expect(
+        bundleFinalWorkflowOutput({
+          code: 'throw new Error("boom during quickjs init");',
+          outfile: target,
+          queueNamespace: "evetest",
+          workflowVm: "quickjs",
+        }),
+      ).rejects.toThrow("The workflow bundle threw while evaluating in the QuickJS engine");
+    });
   });
 });

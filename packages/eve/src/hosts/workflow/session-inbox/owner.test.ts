@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { issueInboxHandle, readInboxHandle } from "#hosts/workflow/session-inbox/handle.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
 

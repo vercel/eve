@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { sleep } from "#compiled/@workflow/core/index.js";
+import { sleep } from "@workflow/core";
 
 import { signalSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
 import { sessionTimeoutWorkflow } from "#hosts/workflow/session/timeout-workflow.js";
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   sleep: vi.fn(),
 }));
 

@@ -1,5 +1,5 @@
-import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
-import { truncateTelemetryText } from "#compiled/@vercel/agent-runs/otel.js";
+import { otelTelemetry } from "@vercel/agent-runs";
+import { truncateTelemetryText } from "@vercel/agent-runs/otel";
 import { contextStorage, type AlsContext } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionIdKey } from "#context/keys.js";

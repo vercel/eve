@@ -4,12 +4,13 @@ import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool
 import {
   assertUniqueCoordinationCallIds,
   createRuntimeActionRequestFromToolCall,
-  forgetFinishedRuns,
-  isRuntimeWorkflowToolAction,
   resolveToolCallInputObject,
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
-import { createCoordinationRequestFromToolCall } from "#execution/core/background-tasks.js";
+import {
+  createCoordinationRequestFromToolCall,
+  forgetFinishedRuns,
+} from "#execution/core/background-tasks.js";
 import {
   getBlockingWorkflowToolRuns,
   registerWorkflowToolRun,
@@ -95,7 +96,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
     expect(JSON.stringify(action)).toBe(
       '{"callId":"call-deploy","input":{"service":"api"},"kind":"tool-call","toolName":"deploy"}',
     );
-    expect(isRuntimeWorkflowToolAction(action)).toBe(true);
   });
 
   it("uses the tool-authored label start callback without exposing it in event data", () => {

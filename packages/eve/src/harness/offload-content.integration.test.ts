@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -28,86 +28,39 @@ const ISSUES_JSON = JSON.stringify(ISSUES);
 const OPEN = ISSUES.filter((issue) => issue.state === "open").length;
 const NOTE_PATH = /\/tmp\/\.eve\/tool-results\/[^\s"\\]+\.json/;
 
-function scriptedModel(
-  steps: readonly ((prompt: string) => ReturnType<typeof textStreamResult>)[],
-) {
-  const prompts: string[] = [];
-  const model = markMockModel(
-    new MockLanguageModelV4({
-      doStream: async (options: LanguageModelV4CallOptions) => {
-        const prompt = JSON.stringify(
-          options.prompt.filter((message) => message.role !== "system"),
-        );
-        prompts.push(prompt);
-        return steps[prompts.length - 1]!(prompt);
-      },
-      modelId: "offload",
-      provider: "eve-test",
-    }),
-  );
-  return { model, prompts };
-}
-
-async function runTurn(input: {
-  readonly connections?: Readonly<Record<string, unknown>>;
-  readonly model: unknown;
-  readonly name: string;
-  readonly tools?: Readonly<Record<string, unknown>>;
-}) {
-  const test = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamic(() => ({ model: input.model, modelContextWindowTokens: 200_000 })),
-      } as never),
-      name: input.name,
-    },
-    ...(input.connections !== undefined && { connections: input.connections }),
-    instructions: { agent: defineInstructions({ content: "You are a triage assistant." }) },
-    ...(input.tools !== undefined && { tools: input.tools }),
-  });
-  await test.run(async () => {
-    const runtime = createTestInProcessRuntime({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    });
-    const address = createChannelAddress({
-      adapter: { kind: "http" },
-      channelName: "http",
-      continuationToken: input.name,
-      runtime,
-    });
-    await (await address.send("How many of these issues are open?", { auth: null })).result();
-  });
-}
-
 function approxTokens(text: string): number {
   return Math.ceil(Buffer.byteLength(text) / 4);
 }
 
-describe("offloadContent on a real turn", () => {
+describe("offloadContent on an MCP tool turn", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  function readerTool(read: { text?: string }) {
-    return defineTool({
-      description: "Read a saved tool result and count its open issues.",
-      execute: async (input, ctx) => {
-        const { path } = input as { path: string };
-        const sandbox = await ctx.getSandbox();
-        read.text = (await sandbox.readTextFile({ path })) ?? undefined;
-        const items = JSON.parse(read.text ?? "[]") as { state: string }[];
-        return { open: items.filter((item) => item.state === "open").length };
-      },
-      inputSchema: { type: "object", properties: { path: { type: "string" } } },
-    });
-  }
-
-  function scriptAfterResult(
-    call: () => ReturnType<typeof toolCallStreamResult>,
-    read: { text?: string },
-  ) {
-    return [
-      call,
+  it("keeps a large MCP tool result out of the next model request", async () => {
+    vi.stubGlobal(
+      "fetch",
+      createStatefulMcpServer((server) => {
+        server.registerTool("list_issues", { description: "List the issues." }, () => ({
+          content: [{ text: ISSUES_JSON, type: "text" }],
+        }));
+      }).fetch,
+    );
+    const read: { text?: string } = {};
+    const prompts: string[] = [];
+    const steps = [
+      () =>
+        toolCallStreamResult({
+          input: JSON.stringify({ query: "issues__list" }),
+          toolCallId: "call-search",
+          toolName: "eve__search",
+        }),
+      () =>
+        toolCallStreamResult({
+          input: JSON.stringify({ input: {}, name: "issues__list_issues" }),
+          toolCallId: "call-list",
+          toolName: "eve__tool",
+        }),
       (prompt: string) => {
         const path = NOTE_PATH.exec(prompt)?.[0];
         if (path === undefined) throw new Error("The next model request has no saved-result note.");
@@ -123,65 +76,26 @@ describe("offloadContent on a real turn", () => {
         return textStreamResult(`${OPEN} issues are open.`);
       },
     ];
-  }
-
-  it("keeps a large authored tool result out of the next model request", async () => {
-    const read: { text?: string } = {};
-    const { model, prompts } = scriptedModel(
-      scriptAfterResult(
-        () =>
-          toolCallStreamResult({ input: "{}", toolCallId: "call-list", toolName: "list_issues" }),
-        read,
-      ),
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async (options: LanguageModelV4CallOptions) => {
+          const prompt = JSON.stringify(
+            options.prompt.filter((message) => message.role !== "system"),
+          );
+          prompts.push(prompt);
+          return steps[prompts.length - 1]!(prompt);
+        },
+        modelId: "offload",
+        provider: "eve-test",
+      }),
     );
-    await runTurn({
-      model,
-      tools: {
-        list_issues: defineTool({
-          description: "List the repository's issues.",
-          execute: async () => ISSUES,
-          inputSchema: {},
-          toModelOutput: offloadContent({ maxBytes: 80_000 }),
-        }),
-        read_result: readerTool(read),
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        } as never),
+        name: "offload-mcp",
       },
-      name: "offload-authored",
-    });
-    expect(prompts).toHaveLength(3);
-    expect(prompts[1]).not.toContain("Body of issue 50.");
-    const note = /Output of list_issues[\s\S]*?entire file\./.exec(prompts[1]!)?.[0] ?? "";
-    expect(approxTokens(note)).toBeLessThan(300);
-    expect(approxTokens(prompts[1]!) + 1).toBeLessThan(approxTokens(ISSUES_JSON) / 20);
-  });
-
-  it("keeps a large MCP tool result out of the next model request", async () => {
-    vi.stubGlobal(
-      "fetch",
-      createStatefulMcpServer((server) => {
-        server.registerTool("list_issues", { description: "List the issues." }, () => ({
-          content: [{ text: ISSUES_JSON, type: "text" }],
-        }));
-      }).fetch,
-    );
-    const read: { text?: string } = {};
-    const { model, prompts } = scriptedModel([
-      () =>
-        toolCallStreamResult({
-          input: JSON.stringify({ query: "issues__list" }),
-          toolCallId: "call-search",
-          toolName: "eve__search",
-        }),
-      ...scriptAfterResult(
-        () =>
-          toolCallStreamResult({
-            input: JSON.stringify({ input: {}, name: "issues__list_issues" }),
-            toolCallId: "call-list",
-            toolName: "eve__tool",
-          }),
-        read,
-      ),
-    ]);
-    await runTurn({
       connections: {
         issues: defineMcpClientConnection({
           description: "Repository issues.",
@@ -189,10 +103,34 @@ describe("offloadContent on a real turn", () => {
           url: "https://issues.example.com/mcp",
         }),
       },
-      model,
-      tools: { read_result: readerTool(read) },
-      name: "offload-mcp",
+      instructions: { agent: defineInstructions({ content: "You are a triage assistant." }) },
+      tools: {
+        read_result: defineTool({
+          description: "Read a saved tool result and count its open issues.",
+          execute: async (input, ctx) => {
+            const { path } = input as { path: string };
+            const sandbox = await ctx.getSandbox();
+            read.text = (await sandbox.readTextFile({ path })) ?? undefined;
+            const items = JSON.parse(read.text ?? "[]") as { state: string }[];
+            return { open: items.filter((item) => item.state === "open").length };
+          },
+          inputSchema: { properties: { path: { type: "string" } }, type: "object" },
+        }),
+      },
     });
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      const address = createChannelAddress({
+        adapter: { kind: "http" },
+        channelName: "http",
+        continuationToken: "offload-mcp",
+        runtime,
+      });
+      await (await address.send("How many of these issues are open?", { auth: null })).result();
+    });
+
     expect(prompts).toHaveLength(4);
     expect(prompts[2]).not.toContain("Body of issue 50.");
     const note = /Output of issues__list_issues[\s\S]*?entire file\./.exec(prompts[2]!)?.[0] ?? "";

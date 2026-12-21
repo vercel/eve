@@ -5,6 +5,7 @@ import { SessionIdKey, SessionKey, TaskOutputObserverKey, ToolStubsKey } from "#
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession } from "#harness/types.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import { previewPrompt } from "#execution/step/prompt.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
@@ -21,7 +22,6 @@ import {
 } from "#execution/tasks/table.js";
 import { createTestSessionState } from "#testing/session-state.js";
 import { HARNESS_STAGE } from "#shared/harness-definition.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { describe, expect, it } from "vitest";
 import { start } from "#hosts/workflow/runtime/runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
@@ -274,7 +274,6 @@ describe("durable tool stub playback", () => {
           turn: { id: "turn_1", sequence: 1 },
         });
         context.set(SessionIdKey, run.runId);
-        context.set(SessionAgentKey, { harness: async () => stack } as never);
         await contextStorage.run(context, async () => {
           context.set(ToolStubsKey, scope);
           context.setVirtualContext(
@@ -284,7 +283,10 @@ describe("durable tool stub playback", () => {
           context.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
           const prepared = await previewPrompt(
             {
-              config: { harness: stack },
+              config: {
+                harness: stack,
+                hostPorts: { host: { backgroundTasks: defaultBackgroundTasksPort } },
+              },
               ctx: context,
               finalReplyOnly: false,
               session: snapshot,

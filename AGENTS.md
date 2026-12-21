@@ -100,10 +100,13 @@ integration or scenario runs.
 4. **Code is liability.** Reuse shared abstractions and contain accidental
    complexity.
 5. **Wrap third-party dependencies.** Never expose third-party APIs as eve
-   public APIs. Avoid new runtime `dependencies`—vendor code or generated
-   artifacts and list source packages in `devDependencies`. Keep `eve` runtime
-   dependencies to `nitro` and `rolldown`; pass `rolldown` to Nitro
-   via `deps.paths` so Nitro never resolves/installs packages on demand.
+   public APIs. Keep `eve` runtime `dependencies` to `nitro`, `rolldown`, `zod`,
+   and `@opentelemetry/api`; pass `rolldown` to Nitro via `deps.paths` so Nitro
+   never resolves/installs packages on demand. List internal vendored packages
+   in `devDependencies` and govern them through `packages/eve/vendor.policy.mjs`
+   (built into `dist/vendor/` with generated `THIRD_PARTY_NOTICES.txt` and SBOM).
+   Never grow optional `peerDependencies` on `eve`—ship heavy opt-in runtimes
+   and channels as companion `@eve/*` packages that peer on `eve`.
 6. **Semantic versioning on stable APIs.** Break stable public APIs only in a
    major release; prefer additive changes or ship a replacement beside a
    `@deprecated` API. See the
@@ -126,8 +129,10 @@ integration or scenario runs.
     when touching `internal/nitro/`.
 
 12. **Sealed `@eve/core`.** `pnpm guard:eve-core` bundles
-    `embed/core-entry.ts` with Rolldown to enforce core's closure, bundle
-    budget, and banned type-import ceiling. `HostPorts` are narrow core-owned
+    `embed/core-entry.ts` with Rolldown to enforce core's closure (`compiled=[]`,
+    zero `node:*`), banned type-import ceiling (`0`), tight `bare-core` kernel
+    ratchet (`<= 35 KB` min), and coarse `@eve/core` dependency-leak alarm
+    (`<= 500 KB` min — not a tight byte ratchet; never code-golf for bytes). `HostPorts` are narrow core-owned
     interfaces—never `typeof <non-core impl>`, new ambient globals, or
     `StepRuntime`/`SessionStore` callbacks that let hosts drive core transitions.
 13. **One fact, one home.** `CallReceipt` owns call settlement,
@@ -149,7 +154,8 @@ integration or scenario runs.
     from `@eve/core`, `kernel/`, `harness/`, `definitions/`, or `embed/`.
 
 `pnpm guard:invariants` and `pnpm guard:eve-core` run in CI; fix violations
-rather than editing or raising the baseline (baselines may only shrink).
+rather than raising baselines (`guard:invariants`, `bannedTypeEdges`, and
+`bare-core` ceilings may only shrink; `@eve/core` `500 KB` is a coarse leak alarm).
 
 ## Research plans
 
@@ -192,7 +198,7 @@ pnpm --filter eve exec vitest run --config vitest.unit.config.ts <path> [-t "<na
 # or vitest.integration.config.ts | vitest.scenario.config.ts | vitest.build.config.ts --project <name> | vitest.public-types.config.ts
 ```
 
-Run `pnpm build:compiled` first if you changed `#compiled/*`. Never commit
+Run `pnpm sync:extensions` first if you changed built-in extension sources. Never commit
 fixture trees under `packages/eve/test/fixtures/`—define scenario apps inline
 as `ScenarioAppDescriptor` objects.
 
@@ -233,7 +239,14 @@ packages), regenerating `pnpm-lock.yaml` in the same PR. See
   for unpublished or inaccessible internal surfaces (such as in-memory or
   embedded runtime code not exported in `package.json`), or for docs-only,
   test-only, internal-tooling, and fixture PRs.
-- Start the changeset body with one release-note sentence. PRs with changesets
+- Start the changeset body with one release-note sentence written for an
+  external reader with no repo or milestone context—never use internal jargon,
+  wave/phase labels, or unexported symbol names. Keep bugfix changeset
+  summaries high-level and user-facing: describe the user-visible outcome
+  concisely rather than listing internal helpers, file names, or
+  implementation details. When a PR includes multiple independent user-facing
+  changes, add one short `.changeset/*.md` file per independent change so each
+  gets its own top-level bullet in `CHANGELOG.md`. PRs with changesets
   must prefix the PR title (and squash-merge subject) with `feat:`, `perf:`,
   `fix:`, `docs(feature):`, `docs(bugfix):`, or an internal type (`chore:`,
   `refactor:`, `test:`, `ci:`, `build:`, `internal:`). Validate with

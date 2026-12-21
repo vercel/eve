@@ -123,8 +123,9 @@ describe("application host preparation", () => {
         "utf8",
       );
 
-      expect(workflowWorldPlugin).toContain("/compiled/@workflow/world-vercel/index.js");
-      expect(workflowWorldPlugin).not.toContain("/compiled/@workflow/world-local/index.js");
+      expect(workflowWorldPlugin).toContain("@workflow/world-vercel");
+      expect(workflowWorldPlugin).not.toContain("@workflow/world-local");
+      expect(workflowWorldPlugin).not.toContain("workflow-world-local");
     } finally {
       await removeApplicationBuildWorkspace(workspace);
     }

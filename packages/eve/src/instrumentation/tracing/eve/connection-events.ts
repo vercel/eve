@@ -1,19 +1,14 @@
+import "#runtime/register-eve-host.js";
 import { formatTraceparent } from "#protocol/traceparent.js";
-import {
-  context,
-  ROOT_CONTEXT,
-  trace,
-  type Context,
-  type SpanContext,
-} from "#compiled/@opentelemetry/api/index.js";
-import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { context, ROOT_CONTEXT, trace, type Context, type SpanContext } from "@opentelemetry/api";
+import { otelTelemetry } from "@vercel/agent-runs";
 import {
   activeTraceOperation,
   truncateTelemetryText,
   withErrorContent,
-} from "#compiled/@vercel/agent-runs/otel.js";
+} from "@vercel/agent-runs/otel";
 import { contextStorage, type AlsContext } from "#context/container.js";
-import { SessionIdKey } from "#context/keys.js";
+import { AgentIdentityKey, SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -209,7 +204,7 @@ export function sideSpanHost(
     saved?.decision ??
     resolveTracePolicy(settings.tracePolicy, {
       ...session.conversation,
-      agentName: ctx.get(SessionAgentKey)?.name ?? "eve",
+      agentName: ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve",
     });
   const active = activeTraceOperation();
   const reference = requestTraceContext ?? active?.reference ?? saved?.context;

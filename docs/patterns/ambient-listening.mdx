@@ -200,7 +200,7 @@ async function shouldSkipMessage(
 
 The filter sends the current message and a bounded thread transcript to `decide`. Adjust the example's threshold, timeout, and transcript limits for your workload. Logs record skip decisions and reasons, not message text.
 
-Slack thread reads cover at most the first 50 messages and can return an empty or stale list on failure. If the current reply is missing, the filter lets it through.
+Slack thread reads cover at most the newest 50 messages and can return an empty or stale list on failure. If the current reply is missing, the filter lets it through.
 
 ## Wire the Slack channel
 

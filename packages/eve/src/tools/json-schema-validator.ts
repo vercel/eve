@@ -1,54 +1,71 @@
-import { Validator, type OutputUnit } from "#compiled/@cfworker/json-schema/index.js";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
-import { decodeJsonPointer, followRefs } from "#tools/json-schema-refs.js";
+import {
+  followRefs,
+  resolveLocalRef,
+  resolveLocalRefWithResource,
+  SUBSCHEMA_KEYWORDS,
+  SUBSCHEMA_LIST_KEYWORDS,
+  SUBSCHEMA_MAP_KEYWORDS,
+} from "#tools/json-schema-refs.js";
 
 const JSON_TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
-const EXCLUSIVE_BOUNDS = [
-  ["exclusiveMinimum", "minimum"],
-  ["exclusiveMaximum", "maximum"],
-] as const;
-const SUBSCHEMA_KEYWORDS = [
-  "additionalItems",
-  "additionalProperties",
-  "contains",
-  "else",
-  "if",
-  "not",
-  "propertyNames",
-  "then",
-  "unevaluatedItems",
-  "unevaluatedProperties",
-] as const;
-const SUBSCHEMA_LIST_KEYWORDS = ["allOf", "anyOf", "oneOf", "prefixItems"] as const;
-const SUBSCHEMA_MAP_KEYWORDS = [
-  "$defs",
-  "definitions",
-  "dependencies",
-  "dependentSchemas",
-  "patternProperties",
-  "properties",
-] as const;
-const CLOSED_OBJECT_KEYWORD = /\/(?:additional|unevaluated)Properties$/;
+const MAX_DEPTH = 64;
+const MAX_ISSUES = 32;
 
-interface Failure {
-  readonly keyword: string;
-  readonly location: string;
-  readonly message: string;
-  readonly object?: string;
+function codePointLength(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i += 1;
+    }
+    count += 1;
+  }
+  return count;
 }
 
-export function createCfworkerJsonSchemaValidator(
+function hasDuplicateItems(value: readonly unknown[]): boolean {
+  let primitives: Set<unknown> | undefined;
+  let complex: unknown[] | undefined;
+  for (let i = 0; i < value.length; i += 1) {
+    const item = value[i];
+    if (item === null || typeof item !== "object") {
+      const key = typeof item === "number" && Object.is(item, -0) ? 0 : item;
+      primitives ??= new Set();
+      if (primitives.has(key)) return true;
+      primitives.add(key);
+    } else {
+      if (complex !== undefined) {
+        for (let j = 0; j < complex.length; j += 1) {
+          if (jsonEqual(item, complex[j])) return true;
+        }
+      } else {
+        complex = [];
+      }
+      complex.push(item);
+    }
+  }
+  return false;
+}
+const isArr = Array.isArray;
+const hasOwn = Object.hasOwn;
+const stringify = JSON.stringify;
+const isNum = (v: unknown): v is number => typeof v === "number";
+const isStr = (v: unknown): v is string => typeof v === "string";
+
+export function createJsonSchemaValidator(
   schema: JsonObject,
   check?: (value: unknown) => string | undefined,
   options?: { readonly failClosed?: boolean },
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
   const failClosed = options?.failClosed === true;
-  let validator: Validator | null | undefined;
-  let buildError: string | undefined;
+  let schemaChecked = false;
+  let schemaError: string | null = null;
   let warned = false;
   const passThrough = (value: unknown, reason: string) => {
     if (!warned) {
@@ -61,28 +78,23 @@ export function createCfworkerJsonSchemaValidator(
   };
 
   return (value) => {
-    if (validator === undefined) {
-      const built = buildValidator(schema);
-      if (typeof built === "string") {
-        validator = null;
-        buildError = built;
-        return failClosed ? { issues: [{ message: built }] } : passThrough(value, built);
-      }
-      validator = built;
+    if (!schemaChecked) {
+      schemaChecked = true;
+      schemaError = validateSchema(schema, schema, new Set()) ?? null;
     }
-    if (validator === null) {
-      return failClosed ? { issues: [{ message: buildError ?? "Invalid schema." }] } : { value };
+    if (schemaError !== null) {
+      return failClosed ? { issues: [{ message: schemaError }] } : passThrough(value, schemaError);
     }
+    if (value === undefined) return { issues: [{ message: "Expected a JSON value." }] };
 
-    let result;
+    let issues: StandardSchemaV1.Issue[];
     try {
-      result = validator.validate(value);
+      issues = validateRoot(schema, value);
     } catch (error) {
-      if (value === undefined) return { issues: [{ message: "Expected a JSON value." }] };
       const message = toErrorMessage(error);
       return failClosed ? { issues: [{ message }] } : passThrough(value, message);
     }
-    if (!result.valid) return { issues: toIssues(result.errors) };
+    if (issues.length > 0) return { issues };
 
     const filled = applyDefaults(schema, schema, value);
     const message = check?.(filled);
@@ -90,131 +102,85 @@ export function createCfworkerJsonSchemaValidator(
   };
 }
 
-function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unknown {
-  let result = value;
-  for (const node of followRefs(root, schema)) {
-    const { items, properties } = node;
-    if (isObject(result) && isObject(properties)) {
-      result = fillProperties(root, properties, result);
-    } else if (Array.isArray(result) && isObject(items)) {
-      const list: unknown[] = result;
-      const next = list.map((item) => applyDefaults(root, items, item));
-      if (next.some((item, index) => item !== list[index])) result = next;
-    }
-  }
-  return result;
+function schemaResourceOf(schema: Record<string, unknown>, current: JsonObject): JsonObject {
+  const id =
+    typeof schema.$id === "string" ? schema.$id : typeof schema.id === "string" ? schema.id : "";
+  return id.length > 0 && !id.startsWith("#") ? (schema as JsonObject) : current;
 }
 
-function fillProperties(
+function validateSchema(
   root: JsonObject,
-  properties: Record<string, unknown>,
-  value: Record<string, unknown>,
-): Record<string, unknown> {
-  let result = value;
-  for (const [key, property] of Object.entries(properties)) {
-    const current = Object.hasOwn(value, key) ? value[key] : undefined;
-    const next =
-      current === undefined ? findDefault(root, property) : applyDefaults(root, property, current);
-    if (next === current) continue;
-    if (result === value) result = { ...value };
-    result[key] = next;
-  }
-  return result;
-}
-
-function findDefault(root: JsonObject, schema: unknown): unknown {
-  for (const node of followRefs(root, schema)) {
-    if ("default" in node) return structuredClone(node.default);
-  }
-  return undefined;
-}
-
-function buildValidator(schema: JsonObject): Validator | string {
-  try {
-    const copy = structuredClone(schema) as Record<string, unknown>;
-    const problem = prepareForValidation(copy);
-    return problem ?? new Validator(copy, "2020-12", false);
-  } catch (error) {
-    return toErrorMessage(error);
-  }
-}
-
-function prepareForValidation(schema: unknown): string | undefined {
+  schema: unknown,
+  seen: Set<object>,
+  resource: JsonObject = root,
+): string | undefined {
   if (typeof schema === "boolean") return undefined;
-  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
-    return "a subschema is neither an object nor a boolean";
-  }
-  const node = schema as Record<string, unknown>;
-  delete node.format;
-  for (const [flag, bound] of EXCLUSIVE_BOUNDS) {
-    if (typeof node[flag] !== "boolean") continue;
-    if (node[flag] && typeof node[bound] === "number") {
-      node[flag] = node[bound];
-      delete node[bound];
-    } else {
-      delete node[flag];
-    }
-  }
+  if (!isObject(schema)) return "invalid subschema";
+  if (seen.has(schema)) return undefined;
+  seen.add(schema);
 
-  const { enum: values, pattern, required, type } = node;
-  if (type !== undefined && !(Array.isArray(type) ? type.every(isJsonType) : isJsonType(type))) {
-    return `unsupported type ${JSON.stringify(type)}`;
+  const activeResource = schemaResourceOf(schema, resource);
+  const { $ref: ref, enum: values, pattern, required, type } = schema;
+  if (ref !== undefined && resolveLocalRef(root, ref, activeResource) === undefined) {
+    return "unresolvable $ref";
   }
-  if (values !== undefined && !Array.isArray(values)) return "`enum` is not an array";
-  if (
-    required !== undefined &&
-    !(Array.isArray(required) && required.every((key) => typeof key === "string"))
-  ) {
-    return "`required` is not an array of strings";
+  if (type !== undefined && !(isArr(type) ? type.every(isJsonType) : isJsonType(type))) {
+    return "unsupported type";
   }
-  if (pattern !== undefined && !isRegExpSource(pattern)) {
-    return `invalid pattern ${JSON.stringify(pattern)}`;
-  }
+  if (values !== undefined && !isArr(values)) return "invalid enum";
+  if (required !== undefined && !isStringArray(required)) return "invalid required";
+  if (pattern !== undefined && !isRegExpSource(pattern)) return "invalid pattern";
 
-  for (const keyword of SUBSCHEMA_KEYWORDS) {
-    if (keyword in node) {
-      const problem = prepareForValidation(node[keyword]);
-      if (problem !== undefined) return problem;
-    }
+  const subs: unknown[] = [];
+  for (const key of SUBSCHEMA_KEYWORDS) {
+    if (key in schema) subs.push(schema[key]);
   }
-  const items = node.items;
-  for (const subschema of Array.isArray(items) ? items : items === undefined ? [] : [items]) {
-    const problem = prepareForValidation(subschema);
-    if (problem !== undefined) return problem;
+  if (schema.items !== undefined) {
+    subs.push(...(isArr(schema.items) ? schema.items : [schema.items]));
   }
-  for (const keyword of SUBSCHEMA_LIST_KEYWORDS) {
-    const list = node[keyword];
+  for (const key of SUBSCHEMA_LIST_KEYWORDS) {
+    const list = schema[key];
     if (list === undefined) continue;
-    if (!Array.isArray(list)) return `\`${keyword}\` is not an array`;
-    for (const subschema of list) {
-      const problem = prepareForValidation(subschema);
-      if (problem !== undefined) return problem;
+    if (!isArr(list)) return `invalid ${key}`;
+    subs.push(...list);
+  }
+  for (const key of SUBSCHEMA_MAP_KEYWORDS) {
+    const map = schema[key];
+    if (map === undefined) continue;
+    if (!isObject(map)) return `invalid ${key}`;
+    for (const [k, sub] of Object.entries(map)) {
+      if (key === "patternProperties" && !isRegExpSource(k)) return "invalid pattern";
+      if (key === "dependencies" && isArr(sub)) {
+        if (!isStringArray(sub)) return "invalid dependencies";
+        continue;
+      }
+      subs.push(sub);
     }
   }
-  for (const keyword of SUBSCHEMA_MAP_KEYWORDS) {
-    const map = node[keyword];
-    if (map === undefined) continue;
-    if (typeof map !== "object" || map === null || Array.isArray(map)) {
-      return `\`${keyword}\` is not an object`;
-    }
-    for (const [key, subschema] of Object.entries(map)) {
-      if (keyword === "patternProperties" && !isRegExpSource(key)) {
-        return `invalid pattern ${JSON.stringify(key)}`;
-      }
-      if (keyword === "dependencies" && Array.isArray(subschema)) continue;
-      const problem = prepareForValidation(subschema);
-      if (problem !== undefined) return problem;
-    }
+  if (
+    schema.dependentRequired !== undefined &&
+    (!isObject(schema.dependentRequired) ||
+      !Object.values(schema.dependentRequired).every(isStringArray))
+  ) {
+    return "invalid dependentRequired";
+  }
+  for (const sub of subs) {
+    const err = validateSchema(root, sub, seen, activeResource);
+    if (err !== undefined) return err;
   }
   return undefined;
 }
 
 function isJsonType(value: unknown): boolean {
-  return typeof value === "string" && JSON_TYPES.has(value);
+  return isStr(value) && JSON_TYPES.has(value);
+}
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return isArr(value) && value.every(isStr);
 }
 
 function isRegExpSource(value: unknown): boolean {
-  if (typeof value !== "string") return false;
+  if (!isStr(value)) return false;
   try {
     new RegExp(value, "u");
     return true;
@@ -223,48 +189,484 @@ function isRegExpSource(value: unknown): boolean {
   }
 }
 
-function toIssues(errors: readonly OutputUnit[]): StandardSchemaV1.Issue[] {
-  const failures: Failure[] = [];
-  for (let index = 0; index < errors.length; index++) {
-    const unit = errors[index]!;
-    const rejected = errors[index + 1];
-    if (CLOSED_OBJECT_KEYWORD.test(unit.keywordLocation) && rejected?.keyword === "false") {
-      const key = decodeJsonPointer(rejected.instanceLocation).at(-1);
-      failures.push({
-        keyword: "false",
-        location: rejected.instanceLocation,
-        message: `Unrecognized key: ${JSON.stringify(key)}`,
-        object: unit.instanceLocation,
-      });
-      index++;
-    } else {
-      failures.push({
-        keyword: unit.keyword,
-        location: unit.instanceLocation,
-        message: unit.error,
-      });
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (isObject(a) && isObject(b)) {
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const k of keys) if (!Object.hasOwn(b, k) || !jsonEqual(a[k], b[k])) return false;
+    return true;
+  }
+  return false;
+}
+
+function matchesType(type: unknown, value: unknown): boolean {
+  if (isArr(type)) return type.some((entry) => matchesType(entry, value));
+  if (type === "null") return value === null;
+  if (type === "array") return isArr(value);
+  if (type === "object") return isObject(value);
+  if (type === "integer") return isNum(value) && Number.isInteger(value);
+  if (type === "number") return isNum(value) && Number.isFinite(value);
+  return typeof value === type;
+}
+
+function validateRoot(root: JsonObject, rootValue: unknown): StandardSchemaV1.Issue[] {
+  const push = (out: StandardSchemaV1.Issue[], path: readonly string[], message: string): void => {
+    if (out.length >= MAX_ISSUES) return;
+    out.push(path.length === 0 ? { message } : { message, path: [...path] });
+  };
+
+  const appendIssues = (
+    target: StandardSchemaV1.Issue[],
+    source: readonly StandardSchemaV1.Issue[],
+  ): void => {
+    for (const issue of source) {
+      if (target.length >= MAX_ISSUES) return;
+      target.push(issue);
+    }
+  };
+
+  const checkBounds = (
+    actual: number,
+    min: unknown,
+    max: unknown,
+    path: readonly string[],
+    out: StandardSchemaV1.Issue[],
+  ): void => {
+    if (isNum(min) && actual < min) push(out, path, `Expected >= ${min}.`);
+    if (isNum(max) && actual > max) push(out, path, `Expected <= ${max}.`);
+  };
+
+  let truncatedPath: readonly string[] | undefined;
+
+  const probe = (
+    schema: unknown,
+    value: unknown,
+    path: readonly string[],
+    depth: number,
+    resource: JsonObject,
+    evaluated?: Set<number | string>,
+    collected?: StandardSchemaV1.Issue[],
+  ): boolean => {
+    const out: StandardSchemaV1.Issue[] = [];
+    const child = evaluated && new Set<number | string>();
+    visit(schema, value, path, out, depth, child, resource);
+    if (out.length > 0) {
+      if (collected !== undefined && collected.length === 0) appendIssues(collected, out);
+      return false;
+    }
+    if (child !== undefined && evaluated !== undefined) {
+      for (const entry of child) evaluated.add(entry);
+    }
+    return true;
+  };
+
+  const checkRequired = (
+    obj: Record<string, unknown>,
+    reqs: readonly unknown[],
+    path: readonly string[],
+    out: StandardSchemaV1.Issue[],
+  ): void => {
+    for (const key of reqs) {
+      if (isStr(key) && !hasOwn(obj, key)) {
+        push(out, path, `Instance does not have required property ${stringify(key)}.`);
+      }
+    }
+  };
+
+  const checkExtra = (
+    sub: unknown,
+    obj: Record<string, unknown>,
+    skip: ReadonlySet<number | string>,
+    path: readonly string[],
+    out: StandardSchemaV1.Issue[],
+    depth: number,
+    resource: JsonObject,
+    evaluated?: Set<number | string>,
+  ): void => {
+    for (const key of Object.keys(obj)) {
+      if (skip.has(key)) continue;
+      evaluated?.add(key);
+      if (sub === false) push(out, path, `Unrecognized key: ${stringify(key)}`);
+      else visit(sub, obj[key], [...path, key], out, depth + 1, undefined, resource);
+    }
+  };
+
+  const MAX_BRANCH_VISITS = 4_096;
+  const MAX_TOTAL_VISITS = 100_000;
+  let visits = 0;
+  let branchVisits = 0;
+  let budgetExceeded = false;
+
+  const visit = (
+    rawSchema: unknown,
+    value: unknown,
+    path: readonly string[],
+    out: StandardSchemaV1.Issue[],
+    depth: number,
+    parentEval?: Set<number | string>,
+    resource: JsonObject = root,
+    fromBranch = false,
+  ): void => {
+    if (budgetExceeded || out.length >= MAX_ISSUES) return;
+    visits += 1;
+    if (fromBranch) branchVisits += 1;
+    if (branchVisits > MAX_BRANCH_VISITS || visits > MAX_TOTAL_VISITS) {
+      budgetExceeded = true;
+      truncatedPath ??= path;
+      push(out, path, `Schema validation exceeded maximum complexity budget.`);
+      return;
+    }
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      push(out, path, "Expected a finite number.");
+      return;
+    }
+    if (depth > MAX_DEPTH) {
+      truncatedPath ??= path;
+      push(out, path, `Value exceeds maximum validation depth (${String(MAX_DEPTH)}).`);
+      return;
+    }
+    if (isNum(value) && !Number.isFinite(value)) {
+      push(out, path, "Expected finite number.");
+      return;
+    }
+    const seen = new Set<object>();
+    let current: unknown = rawSchema;
+    while (current !== undefined) {
+      if (typeof current === "boolean") {
+        if (!current) push(out, path, "Disallowed value.");
+        return;
+      }
+      if (!isObject(current) || seen.has(current)) return;
+      seen.add(current);
+      const activeResource = schemaResourceOf(current, resource);
+      resource = activeResource;
+
+      const evaluated =
+        parentEval !== undefined ||
+        current.unevaluatedProperties !== undefined ||
+        current.unevaluatedItems !== undefined
+          ? new Set<number | string>()
+          : undefined;
+
+      if (current.type !== undefined && !matchesType(current.type, value)) {
+        const actual = value === null ? "null" : isArr(value) ? "array" : typeof value;
+        const expected = isArr(current.type)
+          ? current.type.map((entry) => stringify(entry)).join(" or ")
+          : stringify(current.type);
+        push(out, path, `Instance type "${actual}" is invalid. Expected ${expected}.`);
+      } else {
+        if ("const" in current && !jsonEqual(value, current.const)) {
+          push(out, path, `Expected ${stringify(current.const)}.`);
+        }
+        if (isArr(current.enum) && !current.enum.some((entry) => jsonEqual(value, entry))) {
+          push(out, path, "Invalid enum value.");
+        }
+        if (isNum(value)) {
+          const {
+            exclusiveMaximum: exMax,
+            exclusiveMinimum: exMin,
+            maximum: max,
+            minimum: min,
+            multipleOf: mul,
+          } = current;
+          if (isNum(min) && (exMin === true ? value <= min : value < min)) {
+            push(out, path, `Expected >= ${min}.`);
+          }
+          if (isNum(max) && (exMax === true ? value >= max : value > max)) {
+            push(out, path, `Expected <= ${max}.`);
+          }
+          if (isNum(exMin) && value <= exMin) push(out, path, `Expected > ${exMin}.`);
+          if (isNum(exMax) && value >= exMax) push(out, path, `Expected < ${exMax}.`);
+          if (
+            isNum(mul) &&
+            mul > 0 &&
+            !(Number.isInteger(mul)
+              ? value % mul === 0
+              : Math.abs(value / mul - Math.round(value / mul)) <= 1e-9)
+          ) {
+            push(out, path, `Expected multiple of ${mul}.`);
+          }
+        }
+        if (isStr(value)) {
+          if (isNum(current.minLength) || isNum(current.maxLength)) {
+            checkBounds(codePointLength(value), current.minLength, current.maxLength, path, out);
+          }
+          if (isStr(current.pattern) && !new RegExp(current.pattern, "u").test(value)) {
+            push(out, path, `Invalid pattern.`);
+          }
+        }
+        if (isArr(value)) {
+          checkBounds(value.length, current.minItems, current.maxItems, path, out);
+          if (current.uniqueItems === true && hasDuplicateItems(value)) {
+            push(out, path, "Items must be unique.");
+          }
+          const hasPrefix = isArr(current.prefixItems);
+          const tuple = hasPrefix
+            ? (current.prefixItems as readonly unknown[])
+            : isArr(current.items)
+              ? current.items
+              : undefined;
+          const rest = hasPrefix
+            ? isArr(current.items)
+              ? undefined
+              : current.items
+            : isArr(current.items)
+              ? current.additionalItems
+              : current.items;
+          const start = tuple?.length ?? 0;
+          if (tuple !== undefined) {
+            for (let i = 0; i < Math.min(tuple.length, value.length); i += 1) {
+              evaluated?.add(i);
+              visit(
+                tuple[i],
+                value[i],
+                [...path, String(i)],
+                out,
+                depth + 1,
+                undefined,
+                activeResource,
+              );
+            }
+          }
+          if (rest !== undefined) {
+            for (let i = start; i < value.length; i += 1) {
+              evaluated?.add(i);
+              visit(
+                rest,
+                value[i],
+                [...path, String(i)],
+                out,
+                depth + 1,
+                undefined,
+                activeResource,
+              );
+            }
+          }
+          if (current.contains !== undefined) {
+            let matches = 0;
+            for (let i = 0; i < value.length; i += 1) {
+              if (
+                probe(current.contains, value[i], [...path, String(i)], depth + 1, activeResource)
+              ) {
+                matches += 1;
+                evaluated?.add(i);
+              }
+            }
+            checkBounds(
+              matches,
+              isNum(current.minContains) ? current.minContains : 1,
+              current.maxContains,
+              path,
+              out,
+            );
+          }
+        }
+        if (isObject(value)) {
+          const keys = Object.keys(value);
+          checkBounds(keys.length, current.minProperties, current.maxProperties, path, out);
+          if (isArr(current.required)) checkRequired(value, current.required, path, out);
+          const props = isObject(current.properties) ? current.properties : undefined;
+          const patterns = isObject(current.patternProperties)
+            ? Object.entries(current.patternProperties).map(
+                ([s, sub]) => [new RegExp(s, "u"), sub] as const,
+              )
+            : undefined;
+          const matched = new Set<string>();
+          for (const key of keys) {
+            const childPath = [...path, key];
+            if (current.propertyNames !== undefined) {
+              visit(
+                current.propertyNames,
+                key,
+                childPath,
+                out,
+                depth + 1,
+                undefined,
+                activeResource,
+              );
+            }
+            if (props !== undefined && hasOwn(props, key)) {
+              matched.add(key);
+              evaluated?.add(key);
+              visit(props[key], value[key], childPath, out, depth + 1, undefined, activeResource);
+            }
+            if (patterns !== undefined) {
+              for (const [re, sub] of patterns) {
+                if (re.test(key)) {
+                  matched.add(key);
+                  evaluated?.add(key);
+                  visit(sub, value[key], childPath, out, depth + 1, undefined, activeResource);
+                }
+              }
+            }
+          }
+          if (current.additionalProperties !== undefined) {
+            checkExtra(
+              current.additionalProperties,
+              value,
+              matched,
+              path,
+              out,
+              depth,
+              activeResource,
+              evaluated,
+            );
+          }
+          for (const depMap of [
+            current.dependencies,
+            current.dependentRequired,
+            current.dependentSchemas,
+          ]) {
+            if (!isObject(depMap)) continue;
+            for (const [key, dep] of Object.entries(depMap)) {
+              if (!hasOwn(value, key)) continue;
+              if (isArr(dep)) checkRequired(value, dep, path, out);
+              else visit(dep, value, path, out, depth + 1, evaluated, activeResource);
+            }
+          }
+        }
+        if (isArr(current.allOf)) {
+          for (const sub of current.allOf) {
+            visit(sub, value, path, out, depth + 1, evaluated, activeResource);
+          }
+        }
+        if (isArr(current.anyOf)) {
+          let ok = false;
+          const branchIssues: StandardSchemaV1.Issue[] = [];
+          for (const sub of current.anyOf) {
+            if (probe(sub, value, path, depth + 1, activeResource, evaluated, branchIssues)) {
+              ok = true;
+            }
+          }
+          if (!ok) {
+            if (branchIssues.length > 0) appendIssues(out, branchIssues);
+            else push(out, path, "No matching schema.");
+          }
+        }
+        if (isArr(current.oneOf)) {
+          let count = 0;
+          const branchIssues: StandardSchemaV1.Issue[] = [];
+          for (const sub of current.oneOf) {
+            if (probe(sub, value, path, depth + 1, activeResource, evaluated, branchIssues)) {
+              count += 1;
+            }
+          }
+          if (count === 0 && branchIssues.length > 0) appendIssues(out, branchIssues);
+          else if (count !== 1) push(out, path, "Must match exactly one schema.");
+        }
+        if (
+          current.not !== undefined &&
+          probe(current.not, value, path, depth + 1, activeResource)
+        ) {
+          push(out, path, "Disallowed schema.");
+        }
+        if (current.if !== undefined) {
+          const branch = probe(current.if, value, path, depth + 1, activeResource, evaluated)
+            ? current.then
+            : current.else;
+          if (branch !== undefined) {
+            visit(branch, value, path, out, depth + 1, evaluated, activeResource);
+          }
+        }
+      }
+
+      const resolved = isStr(current.$ref)
+        ? resolveLocalRefWithResource(root, current.$ref, activeResource)
+        : undefined;
+      if (evaluated !== undefined) {
+        if (resolved !== undefined) {
+          visit(resolved.node, value, path, out, depth + 1, evaluated, resolved.resource);
+        }
+        if (isArr(value) && current.unevaluatedItems !== undefined) {
+          for (let i = 0; i < value.length; i += 1) {
+            if (evaluated.has(i)) continue;
+            evaluated.add(i);
+            visit(
+              current.unevaluatedItems,
+              value[i],
+              [...path, String(i)],
+              out,
+              depth + 1,
+              undefined,
+              activeResource,
+            );
+          }
+        }
+        if (isObject(value) && current.unevaluatedProperties !== undefined) {
+          checkExtra(
+            current.unevaluatedProperties,
+            value,
+            evaluated,
+            path,
+            out,
+            depth,
+            activeResource,
+            evaluated,
+          );
+        }
+        if (parentEval !== undefined) {
+          for (const entry of evaluated) parentEval.add(entry);
+        }
+        if (resolved !== undefined) return;
+      }
+      if (resolved !== undefined) {
+        resource = resolved.resource;
+        current = resolved.node;
+      } else {
+        current = undefined;
+      }
+    }
+  };
+
+  const issues: StandardSchemaV1.Issue[] = [];
+  visit(root, rootValue, [], issues, 0);
+  if (truncatedPath !== undefined && issues.length === 0) {
+    push(issues, truncatedPath, `Value exceeds maximum validation depth (${String(MAX_DEPTH)}).`);
+  }
+  return issues;
+}
+
+function applyDefaults(root: JsonObject, schema: unknown, value: unknown): unknown {
+  let result = value;
+  for (const node of followRefs(root, schema)) {
+    const { items, properties } = node;
+    if (isObject(result) && isObject(properties)) {
+      let updated = result;
+      for (const [key, property] of Object.entries(properties)) {
+        const current = hasOwn(result, key) ? result[key] : undefined;
+        let next = current;
+        if (current === undefined) {
+          for (const propNode of followRefs(root, property)) {
+            if ("default" in propNode) {
+              next = structuredClone(propNode.default);
+              break;
+            }
+          }
+        } else {
+          next = applyDefaults(root, property, current);
+        }
+        if (next === current) continue;
+        if (updated === result) updated = { ...result };
+        Object.defineProperty(updated, key, {
+          configurable: true,
+          enumerable: true,
+          value: next,
+          writable: true,
+        });
+      }
+      result = updated;
+    } else if (isArr(result) && isObject(items)) {
+      const list: unknown[] = result;
+      const next = list.map((item) => applyDefaults(root, items, item));
+      if (next.some((item, index) => item !== list[index])) result = next;
     }
   }
-
-  const relevant = failures.filter(
-    (failure) =>
-      failure.object === undefined ||
-      !failures.some(
-        (other) =>
-          other.object === undefined &&
-          (other.location === failure.location ||
-            other.location.startsWith(`${failure.location}/`)),
-      ),
-  );
-  return relevant
-    .filter((failure, index) => {
-      const next = relevant[index + 1];
-      if (next === undefined) return true;
-      if (next.location.startsWith(`${failure.location}/`)) return false;
-      return !(failure.keyword === "$ref" && next.location === failure.location);
-    })
-    .map(({ location, message, object }) => {
-      const path = decodeJsonPointer(object ?? location);
-      return path.length === 0 ? { message } : { message, path };
-    });
+  return result;
 }

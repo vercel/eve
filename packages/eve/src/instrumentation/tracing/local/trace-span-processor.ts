@@ -1,8 +1,8 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
-import { JsonTraceSerializer } from "#compiled/@opentelemetry/otlp-transformer/index.js";
-import type { SpanProcessor } from "#compiled/@vercel/otel/index.js";
+import { JsonTraceSerializer } from "@opentelemetry/otlp-transformer";
+import type { SpanProcessor } from "#instrumentation/tracing/eve/otel-configuration.js";
 
 import { createLogger, formatError } from "#context/logging.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
@@ -53,7 +53,9 @@ export class LocalTraceSpanProcessor implements SpanProcessor {
     if (!isReadableSpan(span)) return;
     const { spanId, traceId } = span.spanContext();
     if (!isHexId(traceId, 32) || !isHexId(spanId, 16)) return;
-    const payload = JsonTraceSerializer.serializeRequest([span]);
+    const payload = JsonTraceSerializer.serializeRequest([
+      span as Parameters<typeof JsonTraceSerializer.serializeRequest>[0][number],
+    ]);
     if (payload === undefined) return;
     const recordedConversationId = span.attributes["gen_ai.conversation.id"];
     const conversationId =

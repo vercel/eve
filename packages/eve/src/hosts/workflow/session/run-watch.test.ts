@@ -5,7 +5,7 @@ import { watchRunEnd } from "#hosts/workflow/session/run-watch.js";
 const sleeps: (() => void)[] = [];
 const hasRunEndedStepMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   sleep: () => new Promise<void>((resolve) => sleeps.push(resolve)),
 }));
 vi.mock("#hosts/workflow/session/handoff-steps.js", () => ({

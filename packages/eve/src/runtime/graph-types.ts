@@ -22,6 +22,7 @@ import type { SandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-
 export interface ResolvedRuntimeAgentNode {
   readonly agent: ResolvedAgent;
   readonly channels: readonly ResolvedChannelDefinition[];
+  readonly disabledToolNames?: readonly string[];
   readonly nodeId: string;
   readonly sandboxRegistry: RuntimeSandboxRegistry;
   readonly sourceId?: string;

@@ -43,7 +43,7 @@ vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => ({ snapshotId: "prepared-snapshot" })),
 }));
 
-vi.mock("#compiled/@vercel/oidc/index.js", () => ({
+vi.mock("@vercel/oidc", () => ({
   getVercelOidcToken: vi.fn(async () => {
     throw new Error("No ambient Vercel OIDC token in unit tests.");
   }),
@@ -52,7 +52,7 @@ vi.mock("#compiled/@vercel/oidc/index.js", () => ({
 const sdk = vi.hoisted(() => ({
   module: undefined as { Sandbox: object; Snapshot: object } | undefined,
 }));
-vi.mock("#compiled/@vercel/sandbox/index.js", () => ({
+vi.mock("@vercel/sandbox", () => ({
   get Sandbox() {
     return sdk.module?.Sandbox;
   },

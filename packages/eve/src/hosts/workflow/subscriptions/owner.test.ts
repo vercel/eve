@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import type { SubscriptionKeyIndex } from "./key-index.js";
 import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
 import type {

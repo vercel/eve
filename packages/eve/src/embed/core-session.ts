@@ -1,10 +1,14 @@
-import type { SessionCapabilities } from "#shared/session-types.js";
+import type { JsonObject } from "#shared/json.js";
+import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { HostPorts } from "#context/core-host.js";
-import { createCoreActorRuntime } from "#embed/core-subagents.js";
+import { createLogger } from "#context/logging.js";
+import { createCoreActorRuntime, type ChildUsageAttribution } from "#embed/core-subagents.js";
 import type {
+  ActorDeliverOptions,
   ActorDeliverResult,
+  ActorInterruptOptions,
   FencedActorConfig,
   FencedActorRuntime,
 } from "#hosts/fenced/fenced-actor.js";
@@ -16,11 +20,65 @@ import {
 import { loadHistoryChunks } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
-import type { SessionPublication } from "#harness/types.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import type {
+  AuthorizationCallbackInput,
+  HarnessStepInput,
+  SessionPublication,
+} from "#harness/types.js";
+import type { TurnPrincipalPolicy } from "#kernel/principal.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import { attachClientContext } from "#shared/client-context.js";
+import type { TokenUsage } from "#shared/token-usage.js";
+import { addTokenUsage, isUsageReading } from "#shared/token-usage-math.js";
+
+const log = /*#__PURE__*/ createLogger("embed.core-session");
+
+const ZERO_USAGE: TokenUsage = {
+  cacheReadTokens: 0,
+  cacheWriteTokens: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+};
+
+function normalizeUsageDelta(usage: Partial<TokenUsage>): TokenUsage | undefined {
+  const inputTokens = isUsageReading(usage.inputTokens) ? usage.inputTokens : 0;
+  const outputTokens = isUsageReading(usage.outputTokens) ? usage.outputTokens : 0;
+  const cacheReadTokens = isUsageReading(usage.cacheReadTokens) ? usage.cacheReadTokens : 0;
+  const cacheWriteTokens = isUsageReading(usage.cacheWriteTokens) ? usage.cacheWriteTokens : 0;
+  const costUsd = isUsageReading(usage.costUsd) ? usage.costUsd : undefined;
+  return inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens + (costUsd ?? 0) > 0
+    ? {
+        cacheReadTokens,
+        cacheWriteTokens,
+        ...(costUsd !== undefined && { costUsd }),
+        inputTokens,
+        outputTokens,
+      }
+    : undefined;
+}
 
 export type CoreSessionStreamOptions = StoredEventStreamOptions;
+
+export type CoreSessionExternalUsageProvider = (
+  sessionId: string,
+) => Promise<TokenUsage | undefined> | TokenUsage | undefined;
+
+export interface CoreSessionSendOptions {
+  readonly abortSignal?: AbortSignal;
+  readonly auth?: SessionAuthContext | null;
+  readonly clientContext?: readonly string[];
+  readonly initiator?: SessionAuthContext | null;
+  readonly metadata?: JsonObject;
+  readonly principalPolicy?: TurnPrincipalPolicy;
+  readonly steeredBy?: readonly SessionAuthContext[];
+  readonly turnPolicy?: "steer" | "queue";
+}
+
+export interface CoreSessionDeliverInput extends HarnessStepInput {
+  readonly clientContext?: readonly string[];
+}
 
 export interface CoreSessionReader {
   readonly id: string;
@@ -34,9 +92,11 @@ export interface CoreSessionOptions {
   readonly sessionId?: string;
   readonly capabilities?: SessionCapabilities;
   readonly continuations?: readonly ContinuationDriver[];
+  readonly externalUsage?: CoreSessionExternalUsageProvider;
   readonly hostPorts?: HostPorts;
   readonly leaseMs?: number;
   readonly now?: () => number;
+  readonly onChildUsage?: (attribution: ChildUsageAttribution) => void;
   readonly onEvent?: (
     publication: SessionPublication,
     messages?: readonly import("ai").ModelMessage[],
@@ -48,17 +108,24 @@ export interface CoreSessionHandle {
   readonly sessionId: string;
   readonly runtime: FencedActorRuntime;
   readonly storage: SessionStorage;
-  send(
-    message: string,
-    options?: { readonly abortSignal?: AbortSignal },
+  readonly closeSignal: AbortSignal;
+  deliver(
+    input: CoreSessionDeliverInput,
+    options?: ActorDeliverOptions,
   ): Promise<ActorDeliverResult>;
+  send(message: string, options?: CoreSessionSendOptions): Promise<ActorDeliverResult>;
   answer(
     interactionId: string,
     answer: { readonly optionId?: string; readonly text?: string },
+    options?: CoreSessionSendOptions,
+  ): Promise<ActorDeliverResult>;
+  completeAuthorization(
+    callbacks: readonly AuthorizationCallbackInput[],
     options?: { readonly abortSignal?: AbortSignal },
   ): Promise<ActorDeliverResult>;
   wake(options?: { readonly abortSignal?: AbortSignal }): Promise<ActorDeliverResult | undefined>;
   cancel(): Promise<ActorDeliverResult | undefined>;
+  interrupt(options?: ActorInterruptOptions): Promise<ActorDeliverResult | undefined>;
   clear(): Promise<ActorDeliverResult>;
   compact(options?: { readonly abortSignal?: AbortSignal }): Promise<ActorDeliverResult>;
   end(reason?: string): Promise<ActorDeliverResult>;
@@ -67,7 +134,10 @@ export interface CoreSessionHandle {
   agent(target: { readonly data: { readonly sessionId: string } } | string): CoreSessionReader;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   history(): Promise<readonly HarnessModelMessage[]>;
-  close(): void;
+  usage(): Promise<TokenUsage>;
+  recordExternalUsage(usage: Partial<TokenUsage>): void;
+  onClose(dispose: () => void | Promise<void>): () => void;
+  close(): Promise<void>;
 }
 
 export function memory(): SessionStorage {
@@ -80,14 +150,34 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
   const sessionId = options.sessionId ?? `session_${crypto.randomUUID()}`;
   const now = options.now ?? (() => Date.now());
   const lines = createActorLineStore(storage);
+  const closeController = new AbortController();
+  const disposers = new Set<{ readonly dispose: () => void | Promise<void> }>();
+  let closing: Promise<void> | undefined;
+  let recordedExternalUsage: TokenUsage | undefined;
+
+  const readCallerExternalUsage: FencedActorConfig["externalUsage"] = async (sid) => {
+    const a = await options.externalUsage?.(sid);
+    const b = sid === sessionId ? recordedExternalUsage : undefined;
+    return a === undefined ? b : b === undefined ? a : addTokenUsage(a, b);
+  };
+
+  const runDisposer = async (dispose: () => void | Promise<void>): Promise<void> => {
+    try {
+      await dispose();
+    } catch (error) {
+      log.warn("a session close disposer failed", { error, sessionId });
+    }
+  };
 
   const runtime = createCoreActorRuntime(options.agent, {
     capabilities: options.capabilities ?? { requestInput: true },
     continuations: options.continuations,
+    externalUsage: readCallerExternalUsage,
     hostPorts: options.hostPorts,
     leaseMs: options.leaseMs,
     lines,
     now,
+    onChildUsage: options.onChildUsage,
     onEvent:
       options.onEvent === undefined
         ? undefined
@@ -121,6 +211,15 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
     };
   };
 
+  const withDeliverFields = (
+    base: HarnessStepInput,
+    options: CoreSessionSendOptions | undefined,
+  ): HarnessStepInput => {
+    if (options === undefined) return base;
+    const { abortSignal: _abortSignal, clientContext, ...fields } = options;
+    return attachClientContext({ ...base, ...fields }, clientContext);
+  };
+
   return {
     agent: readerOf,
     async answer(interactionId, answer, deliverOptions) {
@@ -132,21 +231,26 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
       const targetInteractionId = owner?.targetInteractionId ?? interactionId;
       return await (owner?.runtime ?? runtime).deliver(
         owner?.sessionId ?? sessionId,
-        {
-          answers: [
-            {
-              deliveryId,
-              interactionId: targetInteractionId,
-              ...(answer.optionId !== undefined && { optionId: answer.optionId }),
-              responseId,
-              ...(answer.text !== undefined && { text: answer.text }),
-            },
-          ],
-          deliveries: [{ deliveryId, parts: [] }],
-        },
+        withDeliverFields(
+          {
+            answers: [
+              {
+                deliveryId,
+                interactionId: targetInteractionId,
+                ...(answer.optionId !== undefined && { optionId: answer.optionId }),
+                responseId,
+                ...(answer.text !== undefined && { text: answer.text }),
+              },
+            ],
+            deliveries: [{ deliveryId, parts: [] }],
+          },
+          deliverOptions,
+        ),
         deliverOptions,
       );
     },
+    completeAuthorization: (authorizationCallbacks, deliverOptions) =>
+      runtime.deliver(sessionId, { authorizationCallbacks }, deliverOptions),
     async cancel() {
       const result = await runtime.cancel(sessionId);
       if (await runtime.stopTasks(sessionId)) return result;
@@ -154,9 +258,32 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
     },
     clear: () => runtime.clear(sessionId),
     close() {
-      storage.close?.();
+      if (closing !== undefined) return closing;
+      const done = Promise.withResolvers<void>();
+      closing = done.promise;
+      closeController.abort();
+      const registered = [...disposers].reverse();
+      disposers.clear();
+      void (async () => {
+        try {
+          for (const entry of registered) await runDisposer(entry.dispose);
+          if (ownsStorage) await storage.close?.();
+          done.resolve();
+        } catch (error) {
+          done.reject(error);
+        }
+      })();
+      return closing;
     },
+    closeSignal: closeController.signal,
     compact: (compactOptions) => runtime.compact(sessionId, compactOptions),
+    deliver(input, deliverOptions) {
+      const { clientContext, ...stepFields } = input;
+      return runtime.deliver(sessionId, attachClientContext(stepFields, clientContext), {
+        ...deliverOptions,
+        detached: deliverOptions?.detached ?? true,
+      });
+    },
     async end(reason) {
       if (!(await runtime.stopTasks(sessionId))) return await stillRunning();
       const result = await runtime.end(sessionId, reason);
@@ -175,13 +302,56 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
         }
       }
     },
+    async interrupt(interruptOptions) {
+      let matched = false;
+      const onMatch = () => {
+        matched = true;
+        interruptOptions?.onMatch?.();
+      };
+      const result =
+        runtime.interrupt !== undefined
+          ? await runtime.interrupt(sessionId, { ...interruptOptions, onMatch })
+          : await runtime.cancel(sessionId, { ...interruptOptions, onMatch });
+      if (!matched && interruptOptions?.turnId !== undefined) {
+        return result;
+      }
+      if (await runtime.stopTasks(sessionId)) return result;
+      return { ...(result ?? (await stillRunning())), status: "running" };
+    },
+    onClose(dispose) {
+      if (closing !== undefined) {
+        void runDisposer(dispose);
+        return () => {};
+      }
+      const entry = { dispose };
+      disposers.add(entry);
+      return () => {
+        disposers.delete(entry);
+      };
+    },
     pending: async () => (await runtime.pending(sessionId)).map((entry) => entry.row),
+    recordExternalUsage(usage) {
+      const delta = normalizeUsageDelta(usage);
+      if (delta !== undefined) {
+        recordedExternalUsage =
+          recordedExternalUsage === undefined ? delta : addTokenUsage(recordedExternalUsage, delta);
+      }
+    },
     runtime,
     scanDueAlarms: (at) => runtime.scanDueAlarms(at),
-    send: (message, deliverOptions) => runtime.deliver(sessionId, { message }, deliverOptions),
+    send: (message, deliverOptions) =>
+      runtime.deliver(sessionId, withDeliverFields({ message }, deliverOptions), deliverOptions),
     sessionId,
     storage,
     stream: (streamOptions) => streamStoredEvents(lines, sessionId, streamOptions),
+    async usage() {
+      const [record, extra] = await Promise.all([
+        runtime.getRecord(sessionId),
+        runtime.externalUsage?.(sessionId),
+      ]);
+      const base = record?.state ? storedProjection(record.state).view.usage.total : ZERO_USAGE;
+      return extra === undefined ? { ...base } : addTokenUsage(base, extra);
+    },
     wake: (wakeOptions) => runtime.wake(sessionId, wakeOptions),
   };
 }

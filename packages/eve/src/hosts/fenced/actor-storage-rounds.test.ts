@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";

@@ -1,7 +1,9 @@
+export { defineBoardAddChannelUsersTool, defineBoardCreateChannelTool } from "./tools/channels.ts";
 export {
   defineBoardActorsTool,
   defineBoardBoardsTool,
   defineBoardChannelsTool,
+  defineBoardDownloadTool,
   defineBoardLabelTool,
   defineBoardNoteTool,
   defineBoardPostTool,

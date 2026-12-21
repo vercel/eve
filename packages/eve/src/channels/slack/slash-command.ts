@@ -1,4 +1,4 @@
-import { type parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
+import { type parseSlackWebhookBody } from "@chat-adapter/slack/webhook";
 
 import { createLogger } from "#context/logging.js";
 import { buildSlackWorkspaceHandle } from "#channels/slack/api.js";

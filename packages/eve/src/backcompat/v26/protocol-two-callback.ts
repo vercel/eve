@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import type { RelayedInteractionEvent, SubagentInteractionHookPayload } from "#channel/types.js";
 import { relayEvent } from "#channel/relay-event.js";
 import type { InteractionKind } from "#protocol/session-events/families/interaction.js";

@@ -34,9 +34,18 @@ import type {
 } from "#shared/connection-types.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { isLoopbackHostname } from "#shared/network-address.js";
+import { isBlockedDestinationHost, isLoopbackHostname } from "#shared/network-address.js";
 
 const log = createLogger("runtime.connections.openapi-client");
+
+const MAX_SPEC_BYTES = 5 * 1024 * 1024;
+const MAX_RESPONSE_BYTES = 5 * 1024 * 1024;
+const SPEC_FETCH_TIMEOUT_MS = 30_000;
+const OAS_RESERVED_HEADERS = new Set(["accept", "content-type", "authorization"]);
+const ALWAYS_PROTECTED_HEADERS = new Set(["accept", "content-type", "authorization", "host"]);
+const RFC7230_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_VALUE_FORBIDDEN_PATTERN = /[\r\n\0]/;
+const utf8Decoder = new TextDecoder();
 
 type SchemaConvert = SchemaConverter["convert"];
 
@@ -75,6 +84,8 @@ interface OpenApiToolResult {
 export class OpenApiConnectionClient implements ConnectionClient {
   #toolsPromise: Promise<OpenApiToolCache> | undefined;
   #tools: OpenApiToolCache | undefined;
+  #generation = 0;
+  #closeController = new AbortController();
   #connection: ResolvedConnectionDefinition;
 
   constructor(connection: ResolvedConnectionDefinition) {
@@ -109,6 +120,9 @@ export class OpenApiConnectionClient implements ConnectionClient {
   }
 
   async close(): Promise<void> {
+    this.#generation += 1;
+    this.#closeController.abort();
+    this.#closeController = new AbortController();
     this.#toolsPromise = undefined;
     this.#tools = undefined;
   }
@@ -120,18 +134,26 @@ export class OpenApiConnectionClient implements ConnectionClient {
     if (this.#toolsPromise !== undefined) {
       return this.#toolsPromise;
     }
-    this.#toolsPromise = this.#buildTools();
+    const generation = this.#generation;
+    const closeSignal = this.#closeController.signal;
+    const pending = this.#buildTools(closeSignal);
+    this.#toolsPromise = pending;
     try {
-      this.#tools = await this.#toolsPromise;
-      return this.#tools;
+      const built = await pending;
+      if (this.#generation === generation) {
+        this.#tools = built;
+      }
+      return built;
     } catch (error) {
-      this.#toolsPromise = undefined;
+      if (this.#toolsPromise === pending) {
+        this.#toolsPromise = undefined;
+      }
       throw error;
     }
   }
 
-  async #buildTools(): Promise<OpenApiToolCache> {
-    const document = await this.#loadDocument();
+  async #buildTools(closeSignal: AbortSignal): Promise<OpenApiToolCache> {
+    const document = await this.#loadDocument(closeSignal);
     const baseUrl = this.#resolveBaseUrl(document);
     const operations = this.#extractOperations(document);
 
@@ -173,20 +195,29 @@ export class OpenApiConnectionClient implements ConnectionClient {
 
   #resolveBaseUrl(document: Record<string, unknown>): string {
     const explicit = this.#connection.url;
-    const baseUrl =
-      typeof explicit === "string" && explicit.trim().length > 0
-        ? explicit
-        : extractServerUrl(document, this.#connection.spec);
+    const hasExplicit = typeof explicit === "string" && explicit.trim().length > 0;
+    const baseUrl = hasExplicit ? explicit : extractServerUrl(document, this.#connection.spec);
     if (baseUrl === undefined) {
       throw new Error(
         `OpenAPI connection "${this.#connection.connectionName}" has no base URL: set "baseUrl" or ensure the document declares an absolute "servers" entry or Swagger "host".`,
       );
     }
-    assertSecureUrl(baseUrl, this.#connection.connectionName, "base");
+    const spec = this.#connection.spec;
+    const specIsInline = typeof spec !== "string";
+    const specUrl = specIsInline ? null : URL.parse(spec);
+    const baseParsed = URL.parse(baseUrl);
+    const sameOriginAsSpec =
+      specUrl !== null && baseParsed !== null && baseParsed.origin === specUrl.origin;
+    const allowLoopback =
+      hasExplicit || specIsInline || (specUrl !== null && isLoopbackHostname(specUrl.hostname));
+    assertSecureUrl(baseUrl, this.#connection.connectionName, "base", {
+      allowLoopback,
+      allowPrivateHosts: hasExplicit || sameOriginAsSpec,
+    });
     return baseUrl;
   }
 
-  async #loadDocument(): Promise<Record<string, unknown>> {
+  async #loadDocument(closeSignal: AbortSignal): Promise<Record<string, unknown>> {
     const spec = this.#connection.spec;
     if (spec === undefined) {
       throw new Error(
@@ -198,39 +229,50 @@ export class OpenApiConnectionClient implements ConnectionClient {
       return spec;
     }
 
-    assertSecureUrl(spec, this.#connection.connectionName, "spec");
+    const sanitizedSpec = formatSanitizedUrl(spec);
+    const initialUrl = assertSecureUrl(spec, this.#connection.connectionName, "spec", {
+      allowLoopback: true,
+      allowPrivateHosts: true,
+    });
+    const allowLoopbackRedirects = isLoopbackHostname(initialUrl.hostname);
+    const signal = AbortSignal.any([closeSignal, AbortSignal.timeout(SPEC_FETCH_TIMEOUT_MS)]);
 
-    let response: Response;
-    try {
-      response = await fetch(spec, {
-        headers: { accept: "application/json, application/yaml, text/yaml, */*" },
-      });
-    } catch (error) {
-      throw new Error(
-        `OpenAPI connection "${this.#connection.connectionName}" failed to fetch its spec from "${spec}": ${String(error)}`,
-      );
-    }
+    const response = await fetchSpecDocument(
+      initialUrl,
+      this.#connection.connectionName,
+      signal,
+      allowLoopbackRedirects,
+    );
     if (response.redirected) {
-      assertSecureUrl(response.url, this.#connection.connectionName, "spec");
+      const redirectedUrl = URL.parse(response.url);
+      assertSecureUrl(response.url, this.#connection.connectionName, "spec", {
+        allowLoopback: allowLoopbackRedirects,
+        allowPrivateHosts: redirectedUrl !== null && redirectedUrl.origin === initialUrl.origin,
+      });
     }
     if (!response.ok) {
+      await response.body?.cancel();
       throw new Error(
-        `OpenAPI connection "${this.#connection.connectionName}" failed to fetch its spec from "${spec}": HTTP ${response.status}.`,
+        `OpenAPI connection "${this.#connection.connectionName}" failed to fetch its spec from "${sanitizedSpec}": HTTP ${response.status}.`,
       );
     }
 
-    const text = await response.text();
+    const text = await readBoundedText(
+      response,
+      MAX_SPEC_BYTES,
+      `OpenAPI connection "${this.#connection.connectionName}" spec at "${sanitizedSpec}" exceeds the ${MAX_SPEC_BYTES}-byte size limit.`,
+    );
     let parsed: unknown;
     try {
       parsed = parseSpecDocument(text);
     } catch (error) {
       throw new Error(
-        `OpenAPI connection "${this.#connection.connectionName}" spec at "${spec}" could not be parsed as JSON or YAML: ${String(error)}`,
+        `OpenAPI connection "${this.#connection.connectionName}" spec at "${sanitizedSpec}" could not be parsed as JSON or YAML: ${String(error)}`,
       );
     }
     if (!isObject(parsed)) {
       throw new Error(
-        `OpenAPI connection "${this.#connection.connectionName}" spec at "${spec}" is not an OpenAPI document object.`,
+        `OpenAPI connection "${this.#connection.connectionName}" spec at "${sanitizedSpec}" is not an OpenAPI document object.`,
       );
     }
     return parsed;
@@ -334,6 +376,9 @@ export class OpenApiConnectionClient implements ConnectionClient {
       if (typeof resolved.name !== "string") {
         continue;
       }
+      if (location === "header" && OAS_RESERVED_HEADERS.has(resolved.name.toLowerCase())) {
+        continue;
+      }
       const schema = this.#resolveParameterSchema(resolved, convert);
       params.push({
         name: resolved.name,
@@ -427,6 +472,10 @@ export class OpenApiConnectionClient implements ConnectionClient {
       toolName: operation.toolName,
     });
     const headers = await resolveHeaders(this.#connection);
+    const protectedHeaders = new Set<string>(ALWAYS_PROTECTED_HEADERS);
+    for (const key of Object.keys(headers)) {
+      protectedHeaders.add(key.toLowerCase());
+    }
 
     let path = operation.pathTemplate;
     const query = new URLSearchParams();
@@ -450,7 +499,22 @@ export class OpenApiConnectionClient implements ConnectionClient {
       } else if (param.location === "cookie") {
         cookies.push(`${param.name}=${encodeURIComponent(String(value))}`);
       } else {
-        headers[param.name] = String(value);
+        const lowerName = param.name.toLowerCase();
+        if (protectedHeaders.has(lowerName)) {
+          continue;
+        }
+        const headerValue = String(value);
+        if (!RFC7230_TOKEN_PATTERN.test(param.name)) {
+          throw new Error(
+            `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" is not a valid HTTP header token.`,
+          );
+        }
+        if (HEADER_VALUE_FORBIDDEN_PATTERN.test(headerValue)) {
+          throw new Error(
+            `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" contains invalid control characters.`,
+          );
+        }
+        headers[param.name] = headerValue;
       }
     }
 
@@ -485,7 +549,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     const result: OpenApiToolResult = {
       status: response.status,
       statusText: response.statusText,
-      body: await readResponseBody(response),
+      body: await readResponseBody(response, this.#connection.connectionName),
     };
     if (location !== undefined) result.location = location;
     return result;
@@ -494,6 +558,47 @@ export class OpenApiConnectionClient implements ConnectionClient {
 
 const MAX_REDIRECTS = 10;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+async function fetchSpecDocument(
+  initialUrl: URL,
+  connectionName: string,
+  signal: AbortSignal,
+  allowLoopback: boolean,
+): Promise<Response> {
+  let current = initialUrl;
+  const headers = { accept: "application/json, application/yaml, text/yaml, */*" };
+  for (let redirects = 0; ; redirects += 1) {
+    let response: Response;
+    try {
+      response = await fetch(current.href, { headers, redirect: "manual", signal });
+    } catch (error) {
+      throw new Error(
+        `OpenAPI connection "${connectionName}" failed to fetch its spec from "${formatSanitizedUrl(current.href)}": ${String(error)}`,
+      );
+    }
+    const location = response.headers.get("location");
+    if (!REDIRECT_STATUSES.has(response.status) || location === null) {
+      return response;
+    }
+    await response.body?.cancel();
+    const next = URL.parse(location, current.href);
+    if (next === null) {
+      throw new Error(
+        `OpenAPI connection "${connectionName}" spec redirect from "${formatSanitizedUrl(current.href)}" returned an invalid Location header.`,
+      );
+    }
+    assertSecureUrl(next.href, connectionName, "spec", {
+      allowLoopback,
+      allowPrivateHosts: next.origin === initialUrl.origin,
+    });
+    if (redirects >= MAX_REDIRECTS) {
+      throw new Error(
+        `OpenAPI connection "${connectionName}" stopped after ${MAX_REDIRECTS} redirects while fetching its spec from "${formatSanitizedUrl(initialUrl.href)}".`,
+      );
+    }
+    current = next;
+  }
+}
 
 interface OperationRequestInit {
   readonly method: string;
@@ -521,6 +626,12 @@ async function fetchWithinOrigin(
     }
     if (next.origin !== url.origin) {
       return { response, location: next.href };
+    }
+    if (next.username !== "" || next.password !== "") {
+      await response.body?.cancel();
+      throw new Error(
+        `OpenAPI connection "${connectionName}" redirect URL must not include credentials.`,
+      );
     }
     await response.body?.cancel();
     if (redirects >= MAX_REDIRECTS) {
@@ -562,28 +673,102 @@ function joinPath(baseUrl: string, path: string): string {
   return `${trimmedBase}${trimmedPath}`;
 }
 
-function assertSecureUrl(rawUrl: string, connectionName: string, kind: string): void {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new Error(
-      `OpenAPI connection "${connectionName}" has an invalid ${kind} URL "${rawUrl}".`,
-    );
+function formatSanitizedUrl(rawUrl: string): string {
+  const parsed = URL.parse(rawUrl);
+  if (parsed === null || parsed.origin === "null") {
+    return "<invalid URL>";
   }
-  if (url.protocol === "https:") {
-    return;
-  }
-  if (url.protocol === "http:" && isLoopbackHostname(url.hostname)) {
-    return;
-  }
-  throw new Error(
-    `OpenAPI connection "${connectionName}" must use https for its ${kind} (got "${url.protocol}//${url.host}").`,
-  );
+  return `${parsed.origin}${parsed.pathname}`;
 }
 
-async function readResponseBody(response: Response): Promise<unknown> {
-  const text = await response.text();
+function assertSecureUrl(
+  rawUrl: string,
+  connectionName: string,
+  kind: string,
+  options: { readonly allowLoopback: boolean; readonly allowPrivateHosts?: boolean },
+): URL {
+  const url = URL.parse(rawUrl);
+  if (url === null) {
+    throw new Error(`OpenAPI connection "${connectionName}" has an invalid ${kind} URL.`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error(
+      `OpenAPI connection "${connectionName}" ${kind} URL must not include credentials.`,
+    );
+  }
+  const isHttps = url.protocol === "https:";
+  const isLoopbackHttp = url.protocol === "http:" && isLoopbackHostname(url.hostname);
+  if (!isHttps && !isLoopbackHttp) {
+    throw new Error(
+      `OpenAPI connection "${connectionName}" must use https for its ${kind} (got "${url.protocol}//${url.host}").`,
+    );
+  }
+  if (
+    options.allowPrivateHosts !== true &&
+    isBlockedDestinationHost(url.hostname, { allowLoopback: options.allowLoopback })
+  ) {
+    throw new Error(
+      `OpenAPI connection "${connectionName}" ${kind} URL points to a blocked host ("${url.hostname}").`,
+    );
+  }
+  return url;
+}
+
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  tooLargeMessage: string,
+): Promise<string> {
+  const lengthHeader = response.headers.get("content-length");
+  if (lengthHeader !== null) {
+    const parsedLength = Number(lengthHeader);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await response.body?.cancel();
+      throw new Error(tooLargeMessage);
+    }
+  }
+  if (response.body === null) {
+    const buf = new Uint8Array(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error(tooLargeMessage);
+    }
+    return utf8Decoder.decode(buf);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value === undefined || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(tooLargeMessage);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (chunks.length === 0) return "";
+  if (chunks.length === 1) return utf8Decoder.decode(chunks[0]!);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return utf8Decoder.decode(out);
+}
+
+async function readResponseBody(response: Response, connectionName: string): Promise<unknown> {
+  const text = await readBoundedText(
+    response,
+    MAX_RESPONSE_BYTES,
+    `OpenAPI connection "${connectionName}" response body exceeds the ${MAX_RESPONSE_BYTES}-byte size limit.`,
+  );
   if (text.length === 0) {
     return null;
   }

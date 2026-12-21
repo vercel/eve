@@ -3,7 +3,7 @@ import type {
   AgentTurnTraceState,
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
-import type { TurnInput } from "#compiled/@vercel/agent-runs/index.js";
+import type { TurnInput } from "@vercel/agent-runs";
 import { checkpointContent } from "#instrumentation/tracing/eve/operation-input.js";
 
 export function eveActivationMetadata(input: {

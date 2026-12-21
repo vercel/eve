@@ -17,8 +17,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "typescript": "catalog:",
-    "typescript-compiler": "npm:typescript@6.0.3"
+    "typescript": "catalog:"
   },
   "engines": {
     "node": ">=24"

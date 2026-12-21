@@ -1,5 +1,5 @@
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
-import type { CompactionContext } from "#shared/compaction-strategy.js";
+import type { HarnessCompactContext } from "#shared/harness-definition.js";
 
 const UNKNOWN_WINDOW_THRESHOLD = 100_000;
 const TARGET_SHARE = 0.5;
@@ -36,7 +36,7 @@ export function budgetAgainstWindow(window: number): CompactionBudget {
 }
 
 export function belowThreshold(
-  ctx: Pick<CompactionContext, "overflow" | "requested" | "tokens">,
+  ctx: Pick<HarnessCompactContext, "overflow" | "requested" | "tokens">,
   threshold: number,
   overheadTokens = 0,
 ): boolean {
