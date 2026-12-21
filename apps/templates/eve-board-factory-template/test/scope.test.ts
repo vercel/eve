@@ -367,6 +367,19 @@ test("syncCredentials caches by triggering message and downgrades immediately wh
   assert.equal(appliedPolicies.length, 6);
   assert.equal(apiHeader(appliedPolicies[5]), "Bearer ghs_write");
 
+  // 6. A transient failure on initial turn.started (force: true) also fails closed without
+  // latching the rest of the trusted turn into read-only mode once the board recovers.
+  currentMe = null;
+  await runSync(true, 6_000);
+  assert.equal(appliedPolicies.length, 7);
+  assert.equal(apiHeader(appliedPolicies[6]), undefined);
+  assert.equal(cache.writeAuthorized, undefined);
+
+  currentMe = { principal: "vercel:project:prj_1" };
+  await runSync(false, 6_100);
+  assert.equal(appliedPolicies.length, 8);
+  assert.equal(apiHeader(appliedPolicies[7]), "Bearer ghs_write");
+
   // Also verify resolveGitHubAccess fails closed when deployment identity is missing.
   const failedAccess = await resolveGitHubAccess(
     getToken,

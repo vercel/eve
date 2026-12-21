@@ -196,10 +196,10 @@ export async function syncCredentials(deps: {
     return;
   }
   const sandbox = await getSandbox();
-  // Never escalate an untrusted turn to write credentials mid-turn on force: false.
+  // Never escalate a verified-untrusted turn (writeAuthorized === false) mid-turn on force: false.
   // A transient read failure (trigger === null) fails closed for this call without latching
-  // a trusted turn into read-only mode once the board responds again.
-  const allowWrite = force || cached.writeAuthorized === true;
+  // a trusted turn (including one whose initial turn.started lookup blipped) into read-only mode.
+  const allowWrite = force || cached.writeAuthorized !== false;
   const { github, writeAuthorized } = await resolveGitHubAccess(
     getToken,
     thread,
@@ -220,7 +220,8 @@ export async function syncCredentials(deps: {
   cache.set({
     until: trigger === null ? 0 : github ? now + GITHUB_MS : Infinity,
     trigger,
-    writeAuthorized: !force && trigger === null ? cached.writeAuthorized === true : writeAuthorized,
+    writeAuthorized:
+      trigger === null ? (force ? undefined : cached.writeAuthorized) : writeAuthorized,
   });
 }
 
