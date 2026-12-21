@@ -144,6 +144,7 @@ export async function syncCredentials(deps: {
   getToken: typeof import("@vercel/connect").getToken;
   configuredRepos?: readonly string[];
   configuredServices?: typeof serviceChannels;
+  configuredIssueRepos?: readonly IssueRepo[];
   issueRepo?: IssueRepo;
   checkWritePermission?: typeof hasRepoWritePermission;
 }): Promise<void> {
@@ -158,6 +159,7 @@ export async function syncCredentials(deps: {
     getToken,
     configuredRepos = writableRepos(),
     configuredServices = serviceChannels,
+    configuredIssueRepos = issueRepos,
     checkWritePermission = hasRepoWritePermission,
   } = deps;
   const [view, me] = await Promise.all([
@@ -177,7 +179,8 @@ export async function syncCredentials(deps: {
     return;
   }
   const sandbox = await getSandbox();
-  const entry = deps.issueRepo;
+  const entry =
+    deps.issueRepo ?? configuredIssueRepos.find((item) => item.channel === view?.message.channel);
   const { github, writeAuthorized } = entry
     ? {
         github:

@@ -161,4 +161,33 @@ test("an issue session stays read-only even if a teammate replies while the sand
   });
   assert.match(JSON.stringify(access), /contents:read/);
   assert.doesNotMatch(JSON.stringify(access), /:write/);
+
+  // Even without issueTurn/issueRepo, a thread in an issueRepos channel still stays read-only.
+  access.length = 0;
+  await syncCredentials({
+    configuredRepos: ["acme/other"],
+    configuredIssueRepos: [entry],
+    thread: root.id,
+    force: true,
+    now: 2,
+    getToken: getToken as never,
+    cache: { get: () => ({ until: 0, trigger: null }), set: () => {} },
+    readThread: async () =>
+      ({
+        message: { ...root, origin: null },
+        replies: [{ by: { principal: "teammate", profile: null } }],
+      }) as never,
+    readMe: async () => ({ principal: "factory" }),
+    getSandbox: async () => ({
+      run: async () => ({ exitCode: 0, stderr: "" }),
+      setNetworkPolicy: async (policy) => {
+        assert.deepEqual(Object.keys((policy as { allow: object }).allow).sort(), [
+          "api.github.com",
+          "github.com",
+        ]);
+      },
+    }),
+  });
+  assert.match(JSON.stringify(access), /contents:read/);
+  assert.doesNotMatch(JSON.stringify(access), /acme\/other|:write/);
 });
