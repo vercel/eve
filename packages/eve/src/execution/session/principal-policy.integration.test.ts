@@ -376,7 +376,6 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
 
   it("a message that waited out someone else's turn steers its sender's turn before that turn can block", async () => {
     const hold = gate();
-    const deployed: string[] = [];
     const model = markMockModel(
       new MockLanguageModelV4({
         doStream: async ({ prompt }) => {
@@ -389,49 +388,32 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
               toolName: "deploy",
             });
           }
-          return seen.includes("released")
-            ? textStreamResult("Done.")
-            : toolCallStreamResult({
-                input: "{}",
-                toolCallId: "call-hold_open",
-                toolName: "hold_open",
-              });
+          await hold.wait;
+          return textStreamResult("Done.");
         },
         modelId: "scripted-model",
         provider: "eve-test",
       }),
     );
-    const holdOpenCalls = new Set<string>();
     const fromBob = (messageId: string) => ({ ...BOB, attributes: { message_id: messageId } });
 
     await withSession(
       "principal-policy-waiting-steer",
       {
-        message: "Use hold_open.",
+        message: "Write the notes.",
         model,
         release: () => hold.open(),
         tools: {
           deploy: defineTool({
             approval: always(),
             description: "Deploy the site.",
-            execute: async () => {
-              deployed.push("site");
-              return { deployed: true };
-            },
-            inputSchema: {},
-          }),
-          hold_open: defineTool({
-            description: "Wait for release.",
-            execute: async () => {
-              await hold.wait;
-              return { released: true };
-            },
+            execute: async () => ({ deployed: true }),
             inputSchema: {},
           }),
         },
       },
       async (run) => {
-        await run.nextUntil("hold_open started", holdOpenStarted(holdOpenCalls));
+        await run.nextUntil("alice's turn started", (event) => event.type === "turn.started");
         await run.send(fromBob("m1"), "Deploy the site.");
         await run.send(fromBob("m2"), "Skip the deploy.");
         await run.flushDeliveries();
@@ -448,7 +430,6 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
           ["Skip the deploy."],
         ]);
         expect(filterEventsByType(bobsTurn, "interaction.opened")).toEqual([]);
-        expect(deployed).toEqual([]);
       },
     );
   }, 60_000);

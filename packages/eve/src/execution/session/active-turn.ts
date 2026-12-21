@@ -13,6 +13,7 @@ import {
   type SteeringOptions,
   type SteeringTurn,
 } from "#kernel/admission.js";
+import { ANONYMOUS_PRINCIPAL } from "#kernel/principal.js";
 import type { SessionExecutionInput } from "#execution/session/turn.js";
 import type { TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
@@ -144,7 +145,8 @@ export class ActiveTurn {
     const delivery = this.input.queue.delivery(sequence);
     return (
       delivery !== undefined &&
-      (this.input.queue.context(sequence) !== undefined ||
+      ((this.input.queue.context(sequence) !== undefined &&
+        isSteeringDelivery(delivery, this.identity, { heldOnPerson: true })) ||
         isSteeringMessage(delivery, this.identity, { paused: this.awaitsPerson }))
     );
   }
@@ -154,7 +156,7 @@ export class ActiveTurn {
   }
 
   async admitWaiting(): Promise<void> {
-    if (this.#control) return;
+    if (this.#control || this.identity.principal === ANONYMOUS_PRINCIPAL) return;
     for (const sequence of this.input.queue.sequencesBeforeControl()) await this.ingest(sequence);
     this.signalTrackedSteering();
   }

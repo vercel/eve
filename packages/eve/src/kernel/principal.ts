@@ -40,21 +40,6 @@ function preservableKeys(
   return preserveAttributes.filter((key) => key !== "__proto__" && key !== "eve:forwarded-by");
 }
 
-function authAttributesEqual(
-  a: PrincipalAuth["attributes"],
-  b: PrincipalAuth["attributes"],
-  ignored: readonly string[],
-): boolean {
-  const compared = (attributes: PrincipalAuth["attributes"]) =>
-    Object.keys(attributes ?? {}).filter(
-      (key) => attributes![key] !== undefined && !ignored.includes(key),
-    );
-  const keysA = compared(a);
-  const keysB = compared(b);
-  if (keysA.length !== keysB.length) return false;
-  return keysA.every((key) => Object.hasOwn(b!, key) && attributeValueEquals(a![key], b![key]));
-}
-
 export function sameAuthContext(
   a: PrincipalAuth | null | undefined,
   b: PrincipalAuth | null | undefined,
@@ -64,7 +49,11 @@ export function sameAuthContext(
   if (a == null || b == null) return false;
   if (principalOf(a) !== principalOf(b)) return false;
   if ((a.subject ?? undefined) !== (b.subject ?? undefined)) return false;
-  return authAttributesEqual(a.attributes, b.attributes, preservableKeys(b, preserveAttributes));
+  const ignored = preservableKeys(b, preserveAttributes);
+  return Object.keys({ ...a.attributes, ...b.attributes }).every(
+    (key) =>
+      ignored.includes(key) || attributeValueEquals(a.attributes?.[key], b.attributes?.[key]),
+  );
 }
 
 export function continueTurnAuth<

@@ -551,7 +551,9 @@ describe("SessionExecution checkpoints", () => {
     const correction = from({ ...bob, attributes: { ref: "b" } }, "Skip the deploy.");
     const later = from(bob, "Then write the notes.", "queue");
     const afterClear = from(bob, "Start over.");
-    for (const delivery of [alices, correction, later]) queue.enqueueDelivery(delivery);
+    const { sequence } = queue.enqueueDelivery(alices)!;
+    queue.replaceDelivery(sequence, alices, "Subagent task deploy (task-1) was stopped.");
+    for (const delivery of [correction, later]) queue.enqueueDelivery(delivery);
     queue.enqueueControl("clear");
     queue.enqueueDelivery(afterClear);
 
@@ -584,6 +586,35 @@ describe("SessionExecution checkpoints", () => {
     expect(queue.takeNext()).toMatchObject({ delivery: later });
     expect(queue.takeNext()).toEqual({ control: "clear", kind: "control" });
     expect(queue.takeNext()).toMatchObject({ delivery: afterClear });
+  });
+
+  it("keeps waiting anonymous messages out of another anonymous sender's turn", async () => {
+    const anonymous = (message: string): DeliverHookPayload => ({
+      auth: null,
+      kind: "deliver",
+      payloads: [{ message }],
+    });
+    const queue = new SessionInputQueue([]);
+    const waiting = anonymous("Where is my refund?");
+    queue.enqueueDelivery(waiting);
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementation(
+        turnStepWork(async (input) => ({
+          action: "done",
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      );
+
+    await createExecution({ inbox: idleInbox(), queue, sessionState: state("") }).runTurn({
+      delivery: anonymous("What are your hours?"),
+    });
+
+    expect(vi.mocked(turnStep).mock.calls.map(([step]) => step.steeringSignal?.aborted)).toEqual([
+      false,
+    ]);
+    expect(queue.takeNext()).toMatchObject({ delivery: waiting });
   });
 
   it("lets its caller's next message steer a turn whose input carries no caller", async () => {
