@@ -1,4 +1,4 @@
-import { slackMrkdwnToMarkdown } from "#compiled/@chat-adapter/slack/format.js";
+import { slackMrkdwnToMarkdown } from "@chat-adapter/slack/format";
 
 const BARE_USER_ID = /(?<![<A-Za-z0-9])@([UW](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,12})(?![A-Za-z0-9])/gu;
 const BARE_CHANNEL_ID = /(?<![<A-Za-z0-9])#([CG](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,12})(?![A-Za-z0-9])/gu;

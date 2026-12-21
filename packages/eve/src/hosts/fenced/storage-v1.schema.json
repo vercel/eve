@@ -127,6 +127,7 @@
         },
         "principalPolicy": { "enum": ["match", "retain"] },
         "turnPolicy": { "enum": ["steer", "queue"] },
+        "metadata": { "type": "object" },
         "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" },
         "channelMeta": { "$ref": "#/$defs/ChannelDeliveryMetaV1" }
       }

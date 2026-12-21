@@ -1,5 +1,3 @@
-import type { ModelMessage } from "ai";
-
 import {
   AGENT_MODELS_SERVE_WORKFLOW_NAME,
   programAgentCallWorkflowReference,
@@ -9,8 +7,6 @@ import {
   renderFinalOutputWhileWorkingError,
   renderModelOutputText,
   renderTaskResults,
-  renderTasksNote,
-  TASKS_NOTE_LABEL,
   type TaskResultBlock,
 } from "#execution/tasks/render.js";
 import {
@@ -20,6 +16,7 @@ import {
   readTaskTable,
   takeTaskResults,
   taskRequestKinds,
+  tasksWithResults,
   workingTaskIds,
   workingTasks,
   writeTaskTable,
@@ -31,22 +28,41 @@ import {
   resolveToolCallInputObject,
   type CoordinationToolCall,
 } from "#execution/tool-port/coordination.js";
+import { isAuthorizationPendingModelOutput } from "#harness/authorization.js";
 import { requireClearance, type Clearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import {
+  findBlockingWorkflowToolRun,
+  removeBlockingWorkflowToolRuns,
+} from "#execution/core/workflow-tool-runs.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import { storedProjection, type RuntimeWait } from "#harness/session-machine/view.js";
-import type { HarnessSession, HarnessToolLookup } from "#harness/types.js";
+import type {
+  BackgroundTaskOutputProjector,
+  BackgroundTasksPort,
+  HarnessSession,
+  HarnessToolLookup,
+  SessionStateMap,
+} from "#harness/types.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
+import type { HarnessTaskEntry, HarnessTasksSnapshot } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
+  RuntimeActionResult,
   RuntimeWorkflowTaskRequest,
   WorkflowToolCallEntry,
 } from "#shared/runtime-action-types.js";
 import { sha256Hex } from "#shared/sha256.js";
 import { snapshotValue } from "#shared/value-delta.js";
-import type { ToolModelOutputContext } from "#tools/model-output.js";
+import {
+  defaultToolModelOutput,
+  type ToolModelOutput,
+  type ToolModelOutputContext,
+} from "#tools/model-output.js";
 import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 export {
@@ -56,6 +72,67 @@ export {
   renderFinalOutputWhileWorkingError,
   workingTaskIds,
   writeTaskTable,
+};
+
+export function forgetFinishedRuns(
+  session: HarnessSession,
+  results: readonly RuntimeActionResult[],
+  turnId: string,
+): { readonly requestIds: readonly string[]; readonly session: HarnessSession } {
+  let next = session;
+  const requestIds: string[] = [];
+  for (const result of results) {
+    if (result.kind !== "tool-result") continue;
+    const record = findBlockingWorkflowToolRun(next.state, result.callId, turnId);
+    if (record === undefined) continue;
+    for (const [requestId, route] of readHitlState(next.state).relays) {
+      if (route.runId === record.address.runId) requestIds.push(requestId);
+    }
+    next = removeBlockingWorkflowToolRuns(next, turnId, record.callId);
+  }
+  return { requestIds, session: next };
+}
+
+export function snapshotTasks(
+  session: { readonly state?: SessionStateMap },
+  view?: SessionView,
+  options?: { readonly finalReplyOnly?: boolean },
+): HarnessTasksSnapshot {
+  const current = readTaskTable(session.state);
+  const resolvedView = view ?? storedProjection(session.state).view;
+  const kinds = taskRequestKinds(resolvedView, current);
+  const working: HarnessTaskEntry[] = workingTasks(current).map((r) => {
+    const waitingOn = kinds.get(r.id);
+    const hasWaitingOn = waitingOn !== undefined && waitingOn.length > 0;
+    return {
+      id: r.id,
+      status: hasWaitingOn ? "waiting_on_person" : "working",
+      tool: r.name,
+      ...(hasWaitingOn && { waitingOn }),
+    };
+  });
+  const idle: HarnessTaskEntry[] = idleTasks(current).map((r) => ({
+    id: r.id,
+    status: "idle",
+    tool: r.name,
+  }));
+  const pendingResults = tasksWithResults(current).reduce((sum, r) => sum + r.results.length, 0);
+  return {
+    ...(options?.finalReplyOnly !== undefined && { finalReplyOnly: options.finalReplyOnly }),
+    idle,
+    pendingResults,
+    working,
+  };
+}
+
+export const defaultBackgroundTasksPort: BackgroundTasksPort = {
+  appendContext: appendTaskContext,
+  clearResults: clearTaskResults,
+  dispatch: dispatchCalls,
+  forgetFinishedRuns,
+  snapshot: snapshotTasks,
+  workingError: renderFinalOutputWhileWorkingError,
+  workingTaskIds: (session) => workingTaskIds(session as HarnessSession),
 };
 
 const ABSENT_TASK_IDS: ReadonlySet<string> = new Set(["", "undefined", "null"]);
@@ -109,6 +186,7 @@ export async function appendTaskContext(input: {
   readonly messages: readonly HarnessModelMessage[];
   readonly observeOutput?: TaskOutputObserver;
   readonly outputContext: ToolModelOutputContextFactory;
+  readonly projectOutput?: BackgroundTaskOutputProjector;
   readonly session: HarnessSession;
   readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
 }): Promise<{
@@ -125,8 +203,18 @@ export async function appendTaskContext(input: {
       const def = tools.get(record.name);
       for (const result of record.results) {
         if (result.status === "failed") {
+          let body = result.error;
+          if (input.projectOutput !== undefined) {
+            const projected = await input.projectOutput({
+              authoredProjection: false,
+              callId: result.calls?.[0]?.callId ?? record.id,
+              output: { type: "error-text", value: result.error },
+              toolName: record.name,
+            });
+            body = renderModelOutputText(projected);
+          }
           blocks.push({
-            body: result.error,
+            body,
             status: "failed",
             taskId: record.id,
             tool: record.name,
@@ -139,6 +227,7 @@ export async function appendTaskContext(input: {
               def,
               input.outputContext,
               input.observeOutput,
+              input.projectOutput,
             ),
             status: "completed",
             taskId: record.id,
@@ -149,24 +238,6 @@ export async function appendTaskContext(input: {
     }
     session = writeTaskTable(session, table);
     appended.push(createFrameworkUserMessage("task.result", renderTaskResults(blocks)));
-  }
-  const current = readTaskTable(session.state);
-  const kinds = taskRequestKinds(storedProjection(session.state).view, current);
-  const working = workingTasks(current).map((r) => ({
-    id: r.id,
-    tool: r.name,
-    waitingOn: kinds.get(r.id),
-  }));
-  const idle = idleTasks(current).map((r) => ({ id: r.id, tool: r.name }));
-  const latest = [...input.messages, ...appended].findLast(
-    (m: ModelMessage) =>
-      m.role === "user" && typeof m.content === "string" && m.content.startsWith(TASKS_NOTE_LABEL),
-  );
-  if (latest !== undefined || working.length > 0 || idle.length > 0) {
-    const rendered = renderTasksNote({ idle, working });
-    if (latest?.content !== rendered) {
-      appended.push(createFrameworkUserMessage("context.state", rendered));
-    }
   }
   return { messages: appended, session };
 }
@@ -194,7 +265,10 @@ export function commitTask(
 ): CommittedCallEntry {
   const created = createTask(readTaskTable(session.state), {
     callId: call.callId,
-    kind: isAgentTool(call.definition) ? "agent" : "tool",
+    kind:
+      isAgentTool(call.definition) || isAgentModelsWorkflowId(call.definition?.workflowId)
+        ? "agent"
+        : "tool",
     name: call.toolName,
     resumable: entryPoint === "serve",
     turnId: call.turnId,
@@ -432,20 +506,40 @@ async function projectOutput(
   definition: HarnessToolDefinition | undefined,
   outputContext: ToolModelOutputContextFactory,
   observeOutput: TaskOutputObserver | undefined,
+  projectHarnessOutput?: BackgroundTaskOutputProjector,
 ): Promise<string> {
-  if (definition?.toModelOutput === undefined) return renderModelOutputText(result.output);
+  const authoredProjection = definition?.toModelOutput !== undefined;
+  if (!authoredProjection && projectHarnessOutput === undefined) {
+    return renderModelOutputText(result.output);
+  }
   const callId = result.calls?.[0]?.callId ?? taskId;
-  const project = async () =>
-    renderModelOutputText(
-      await definition.toModelOutput!(snapshotValue(result.output), outputContext(tool, callId)),
-    );
-  const recover = () => renderModelOutputText(result.output);
-  if (observeOutput !== undefined) {
-    return await observeOutput(tool, result.calls ?? [], project, recover);
+  let base: ToolModelOutput;
+  if (authoredProjection) {
+    const project = async () =>
+      (await definition.toModelOutput!(
+        snapshotValue(result.output),
+        outputContext(tool, callId),
+      )) as ToolModelOutput;
+    const recover = () => defaultToolModelOutput(result.output);
+    if (observeOutput !== undefined) {
+      base = await observeOutput(tool, result.calls ?? [], project, recover);
+    } else {
+      try {
+        base = await project();
+      } catch {
+        base = recover();
+      }
+    }
+  } else {
+    base = defaultToolModelOutput(result.output);
   }
-  try {
-    return await project();
-  } catch {
-    return recover();
+  if (projectHarnessOutput !== undefined && !isAuthorizationPendingModelOutput(result.output)) {
+    base = await projectHarnessOutput({
+      authoredProjection,
+      callId,
+      output: base,
+      toolName: tool,
+    });
   }
+  return renderModelOutputText(base);
 }

@@ -89,6 +89,7 @@ export interface EveToolMessage extends EveMessageEnvelope {
   readonly content: readonly (EveToolResultPart | EveProviderOpaquePart)[];
 }
 
+/** Normalized conversation message carried through harness stages and model requests. */
 export type EveModelMessage =
   | EveSystemMessage
   | EveUserMessage

@@ -4,6 +4,7 @@ import type { SessionSchedule } from "#context/session-schedule.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";
 import type { ConversationContext } from "#context/conversation-context.js";
+import type { JsonObject } from "#shared/json.js";
 
 /**
  * The session's latest turn, running or not. Its `id` keys a memo that runs once per turn: it
@@ -14,6 +15,9 @@ export interface DynamicTurn {
   readonly status: "running" | "paused" | "settled";
   /** The parts of the messages the turn opened with. Messages that steer it later don't count. */
   readonly input: readonly UserPart[];
+  /** Durable per-turn metadata passed when opening the turn. */
+  readonly metadata?: JsonObject;
+  readonly outputSchema?: JsonObject;
 }
 
 /** The session as of its latest commit: what every dynamic value and hook handler reads. */
@@ -46,6 +50,8 @@ export interface SessionFrame {
   readonly view: SessionView;
   /** The session's latest turn, or `null` before its first. */
   readonly turn: DynamicTurn | null;
+  /** Parent session ID when this session is a child subagent session. */
+  readonly parentSessionId?: string;
   /** The time of the session's latest commit, so it reads the same in every process. */
   readonly now: Date;
 }

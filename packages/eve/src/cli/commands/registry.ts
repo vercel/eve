@@ -4,8 +4,8 @@ import {
   searchRegistries,
   type RegistryConfig,
   type RegistrySearchItem,
-} from "#compiled/shadcn-registry/index.js";
-import semver from "#compiled/semver/index.js";
+} from "./registry-client.js";
+import semver from "semver";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   headlessAsker,

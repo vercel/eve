@@ -1,62 +1,88 @@
-import { join } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { exactRegex } from "#internal/bundler/filters.js";
-import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
+import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 
 const WORKFLOW_TEST_OUTPUT_DIR = ".workflow-vitest";
 const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url))
   .replaceAll("\\", "/")
   .replace(/\/$/u, "");
+const packageRequire = createRequire(join(PACKAGE_ROOT, "package.json"));
 const WORKFLOW_VITEST_ALIASES: ReadonlyArray<readonly [string, string]> = [
-  ["eve/workflow", "../hosts/workflow/runtime/index.ts"],
-  ["eve/experimental/workflow", "../public/experimental/workflow/index.ts"],
-  ["workflow", "../hosts/workflow/runtime/index.ts"],
-  ["eve/workflow/api", "../public/workflow/api.ts"],
-  ["workflow/api", "../hosts/workflow/runtime/runtime.ts"],
-  ["workflow/runtime", "../hosts/workflow/runtime/runtime.ts"],
-  ["workflow/internal/builtins", "../hosts/workflow/runtime/builtins.ts"],
-  ["workflow/errors", "../../.generated/compiled/@workflow/errors/index.js"],
-  ["workflow/internal/private", "../../.generated/compiled/@workflow/core/private.js"],
+  ["eve/workflow", fileURLToPath(new URL("../hosts/workflow/runtime/index.ts", import.meta.url))],
+  [
+    "eve/experimental/workflow",
+    fileURLToPath(new URL("../public/experimental/workflow/index.ts", import.meta.url)),
+  ],
+  ["workflow", fileURLToPath(new URL("../hosts/workflow/runtime/index.ts", import.meta.url))],
+  ["eve/workflow/api", fileURLToPath(new URL("../public/workflow/api.ts", import.meta.url))],
+  ["workflow/api", fileURLToPath(new URL("../hosts/workflow/runtime/runtime.ts", import.meta.url))],
+  [
+    "workflow/runtime",
+    fileURLToPath(new URL("../hosts/workflow/runtime/runtime.ts", import.meta.url)),
+  ],
+  [
+    "workflow/internal/builtins",
+    fileURLToPath(new URL("../hosts/workflow/runtime/builtins.ts", import.meta.url)),
+  ],
+  ["workflow/errors", packageRequire.resolve("@workflow/errors")],
+  [
+    "workflow/internal/private",
+    join(dirname(packageRequire.resolve("@workflow/core")), "private.js"),
+  ],
 ];
 
 interface Plugin {
-  readonly name: string;
-  readonly config?: () => unknown;
-  readonly resolveId?: (source: string) => string | null;
-  readonly transform?: (code: string, id: string) => unknown;
+  name: string;
+  enforce?: "pre" | "post";
+  config?: () => Record<string, unknown>;
+  resolveId?: (id: string) => string | undefined;
+  transform?: (
+    code: string,
+    id: string,
+  ) => Promise<{ code: string; map: null } | null> | { code: string; map: null } | null;
 }
 
 export function workflow(): Plugin[] {
   return [
-    createWorkflowTransformPlugin(),
     {
+      name: "eve-workflow-vitest-config",
       config() {
         return {
           resolve: {
             alias: WORKFLOW_VITEST_ALIASES.map(([specifier, target]) => ({
               find: exactRegex(specifier),
-              replacement: fileURLToPath(new URL(target, import.meta.url)).replaceAll("\\", "/"),
+              replacement: target.replaceAll("\\", "/"),
             })),
           },
           test: {
-            globalSetup: ["./test/setup/workflow-global-setup.ts"],
-            setupFiles: ["./test/setup/workflow-setup.ts"],
+            globalSetup: [
+              fileURLToPath(new URL("../../test/setup/workflow-global-setup.ts", import.meta.url)),
+            ],
+            setupFiles: [
+              fileURLToPath(new URL("../../test/setup/workflow-setup.ts", import.meta.url)),
+            ],
           },
         };
       },
-      name: "eve:workflow-vitest",
     },
+    createWorkflowTransformPlugin(),
   ];
 }
 
 function createWorkflowTransformPlugin(): Plugin {
   return {
-    name: "eve:workflow-transform",
-    resolveId(source: string) {
-      if (!source.startsWith("file://")) return null;
-      const url = new URL(source);
+    name: "eve-workflow-vitest-transform",
+    enforce: "pre",
+    resolveId(id: string) {
+      if (!id.startsWith("file://")) {
+        return undefined;
+      }
+
+      const url = new URL(id);
       return `${fileURLToPath(url).replaceAll("\\", "/")}${url.search}${url.hash}`;
     },
     async transform(code: string, id: string) {

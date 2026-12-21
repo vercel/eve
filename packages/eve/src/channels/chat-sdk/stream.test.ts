@@ -1,4 +1,4 @@
-import { NotImplementedError } from "#compiled/chat/index.js";
+import { NotImplementedError } from "chat";
 import { describe, expect, it, vi } from "vitest";
 
 import {

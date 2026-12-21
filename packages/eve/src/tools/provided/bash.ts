@@ -1,6 +1,7 @@
 import {
   BASH_MAX_YIELD_SECONDS,
   BASH_YIELD_SECONDS,
+  executeBashOnSandbox,
   resolveBashYieldSeconds,
   type BashInput,
 } from "#sandbox/runtime/bash.js";
@@ -115,7 +116,6 @@ export function createBashTool(
           bashInput.timeout <= BASH_MAX_YIELD_SECONDS
             ? "kill"
             : "background";
-        const { executeBashOnSandbox } = await import("#sandbox/runtime/bash.js");
         return await executeBashOnSandbox(await ctx.getSandbox(), bashInput, {
           abortSignal: ctx.abortSignal,
           allowTaskPromotion:

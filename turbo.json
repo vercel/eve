@@ -326,7 +326,7 @@
       "tags": ["ci"]
     },
     "//#docs:check": {
-      "dependsOn": ["eve#build:compiled"],
+      "dependsOn": ["eve#sync:extensions"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!.agents/**",
@@ -344,7 +344,7 @@
       "tags": ["ci"]
     },
     "//#guard:eve-core": {
-      "dependsOn": ["eve#build:compiled"],
+      "dependsOn": ["eve#sync:extensions"],
       "inputs": ["packages/eve/src/**", "packages/eve/package.json", "scripts/guard-eve-core.mjs"],
       "tags": ["ci"]
     },
@@ -356,7 +356,7 @@
       "tags": ["ci"]
     },
     "//#guard:safety-mutations": {
-      "dependsOn": ["eve#build:compiled"],
+      "dependsOn": ["eve#sync:extensions"],
       "inputs": [
         "packages/eve/src/**",
         "scripts/guard-safety-mutations.mjs",
@@ -560,7 +560,7 @@
       "outputs": []
     },
     "@eve/core#typecheck": {
-      "dependsOn": ["eve#build:compiled"],
+      "dependsOn": ["eve#sync:extensions"],
       "tags": ["ci"],
       "inputs": ["$TURBO_DEFAULT$", "../../packages/eve/src/**", "../../packages/eve/package.json"],
       "outputs": []

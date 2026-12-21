@@ -1,9 +1,5 @@
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
-import {
-  getStepMetadata,
-  getWorkflowMetadata,
-  getWritable,
-} from "#compiled/@workflow/core/index.js";
+import { getStepMetadata, getWorkflowMetadata, getWritable } from "@workflow/core";
 import { getAuthorizationResults } from "#harness/authorization.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { AlsContext } from "#context/container.js";

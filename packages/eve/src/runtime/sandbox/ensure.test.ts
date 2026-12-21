@@ -842,7 +842,7 @@ describe("idle stop marker", () => {
   });
 
   it("registers CoreHost fast-path forwarding so cold ensureSandboxAccess preserves connection fast paths", async () => {
-    expect(coreHost().attachments?.forwardSessionFastPaths).toBeTypeOf("function");
+    expect(coreHost().host?.sandbox?.forwardSessionFastPaths).toBeTypeOf("function");
     const runFast = vi.fn(async () => ({
       exitCode: 0,
       status: "completed" as const,

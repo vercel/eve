@@ -1,4 +1,4 @@
-import type { Attachment, Message } from "#compiled/chat/index.js";
+import type { Attachment, Message } from "chat";
 import { assertWithinLimit, overLimit, readLimitedBytes } from "#attachments/limited-read.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 

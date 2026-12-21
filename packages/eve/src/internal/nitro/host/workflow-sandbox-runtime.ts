@@ -1,9 +1,4 @@
-import {
-  createRunner,
-  createSignedContinuationCodec,
-  getHostFunctionContext,
-  RunError,
-} from "#compiled/run/index.js";
+import { createRunner, createSignedContinuationCodec, getHostFunctionContext, RunError } from "run";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 
 export function installWorkflowSandboxRuntime(): void {

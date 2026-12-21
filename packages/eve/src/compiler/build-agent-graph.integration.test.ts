@@ -13,7 +13,7 @@ import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { defineExtension } from "#definitions/authoring/extension.js";
 import { defineHook } from "#definitions/authoring/hook.js";
@@ -792,9 +792,10 @@ export default defineHook({ events: { "turn.started": async () => {} } });
   });
 
   it("does not auto-hold unserved memory graphs in the process-global held session agent map", async () => {
-    const held = (globalThis as Record<symbol, Map<string, unknown> | undefined>)[
-      Symbol.for("eve.held-session-agents")
-    ];
+    const { eveGlobalRegistry } = await import("#shared/eve-global.js");
+    const held = eveGlobalRegistry().get("eve.held-session-agents") as
+      | Map<string, unknown>
+      | undefined;
     const before = held?.size ?? 0;
     const model = markMockModel(
       new MockLanguageModelV4({
@@ -810,9 +811,8 @@ export default defineHook({ events: { "turn.started": async () => {} } });
       void fromAgentGraph(graph);
     }
     const after =
-      (globalThis as Record<symbol, Map<string, unknown> | undefined>)[
-        Symbol.for("eve.held-session-agents")
-      ]?.size ?? 0;
+      (eveGlobalRegistry().get("eve.held-session-agents") as Map<string, unknown> | undefined)
+        ?.size ?? 0;
     expect(after).toBe(before);
   });
 });

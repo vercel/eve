@@ -1,4 +1,4 @@
-import type { SpanContext } from "#compiled/@opentelemetry/api/index.js";
+import type { SpanContext } from "@opentelemetry/api";
 
 import type {
   InstrumentationParentLineage,
@@ -6,7 +6,7 @@ import type {
 } from "#instrumentation/lifecycle.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { InstrumentationDecision } from "#shared/trace-policy.js";
-import type { TraceSnapshot } from "#compiled/@vercel/agent-runs/index.js";
+import type { TraceSnapshot } from "@vercel/agent-runs";
 
 export interface AgentSessionTraceState {
   readonly traceSessionId: string;

@@ -1,7 +1,8 @@
+import { hasStage } from "#definitions/harness/stack.js";
 import { compactionConfig } from "#execution/compaction/config.js";
 import { getInputTokenCount } from "#execution/compaction/engine.js";
 import { decideHistory, lazyChange } from "#execution/compaction/step.js";
-import { effectiveSessionUsage } from "#execution/hitl/intake.js";
+import { effectiveSessionUsage } from "#execution/core/budget.js";
 import { resolveEffectiveRuntimeModel } from "#execution/model-port/call/model.js";
 import { credentialedModelOf } from "#execution/model-port/call/credentialed-model.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
@@ -13,7 +14,7 @@ import type { StepResult } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { nextChangeId, nextRunId } from "#protocol/session-projection.js";
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 export async function compactHistory(
   runtime: StepRuntime,
   store: SessionStore,
@@ -39,6 +40,10 @@ export async function compactHistory(
     await store.apply(settleDelivery(deliveryId, "failed", "session-usage-limit"));
     return { outcome: { kind: "idle" }, session: store.session() };
   }
+  if (!hasStage(config.harness, "compact")) {
+    await store.apply(settleDelivery(deliveryId, "applied"));
+    return { outcome: { kind: "idle" }, session: store.session() };
+  }
   const { projection } = store.view();
   const change = lazyChange(runtime, store, {
     changeId: nextChangeId(projection),
@@ -59,8 +64,13 @@ export async function compactHistory(
       betweenTurns: true,
       change,
       messages,
-      turnModel: () => credentialedModelOf(resolvedModel.model, runtime.hostPorts.modelCredentials),
+      ...(typeof resolvedModel.model !== "string" && { turnLiveModel: resolvedModel.model }),
+      turnModel: () =>
+        credentialedModelOf(resolvedModel.model, runtime.hostPorts.auth?.modelCredentials),
       turnReference,
+      ...(resolvedModel.choice.model !== undefined && {
+        turnSourceModel: resolvedModel.choice.model,
+      }),
       promptMessages: messages,
       requested: true,
       requestEnvelopeTokens: compaction.requestEnvelopeTokens,

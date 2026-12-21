@@ -67,7 +67,7 @@ vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
     mocks.resumeHook(typeof target === "string" ? target : target.token, message),
 }));
 vi.mock("./published-outcome.js", () => ({ readFirstPublished: mocks.readFirstPublished }));
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "owner-run" }),
   getStepMetadata: () => ({ attempt: 2 }),
   getWritable: ({ namespace }: { namespace: string }) => ({
@@ -80,7 +80,7 @@ vi.mock("#compiled/@workflow/core/index.js", () => ({
   }),
 }));
 
-const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+const { HookNotFoundError } = await import("@workflow/errors");
 const {
   dispatchSubscriptionStep,
   fanOutEventStep,

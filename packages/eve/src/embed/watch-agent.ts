@@ -31,7 +31,7 @@ export async function watchAgent(
   agentRoot: string,
   options: WatchAgentOptions = {},
 ): Promise<WatchedAgent> {
-  const chokidarPromise = import("#compiled/chokidar/index.js");
+  const chokidarPromise = import("chokidar");
   let generation = 0;
   let current = await loadAgent(agentRoot, {
     appRoot: options.appRoot,

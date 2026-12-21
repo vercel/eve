@@ -3,21 +3,35 @@ import { APICallError, StreamProviderError, TypeValidationError } from "ai";
 import { describe, expect, it } from "vitest";
 
 import {
-  classifyModelCallError,
+  classifyModelCallError as rawClassifyModelCallError,
   ContentFilteredModelResponseError,
-  describeModelCallError,
+  describeModelCallError as rawDescribeModelCallError,
   EmptyModelResponseError,
-  extractModelCallErrorDetails,
+  extractModelCallErrorDetails as rawExtractModelCallErrorDetails,
+  extractRetryAfterMs,
   extractUnsupportedProviderToolTypes,
+  extractUpstreamRejectionMessage as rawExtractUpstreamRejectionMessage,
   isImageRejectionError,
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   normalizeModelStreamError,
-  extractUpstreamRejectionMessage,
+  toModelCallError as rawToModelCallError,
 } from "#execution/model-port/call/errors.js";
-import { modelCallErrorInfo } from "#execution/model-port/call/failure.js";
+import { modelCallErrorInfo as rawModelCallErrorInfo } from "#execution/model-port/call/failure.js";
+import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
+
+const classifyModelCallError = (error: unknown) =>
+  rawClassifyModelCallError(error, eveModelErrorsPort);
+const describeModelCallError = (error: unknown) =>
+  rawDescribeModelCallError(error, eveModelErrorsPort);
+const extractModelCallErrorDetails = (error: unknown) =>
+  rawExtractModelCallErrorDetails(error, eveModelErrorsPort);
+const extractUpstreamRejectionMessage = (error: unknown) =>
+  rawExtractUpstreamRejectionMessage(error, eveModelErrorsPort);
+const toModelCallError = (error: unknown) => rawToModelCallError(error, eveModelErrorsPort);
+const modelCallErrorInfo = (error: unknown) => rawModelCallErrorInfo(error, eveModelErrorsPort);
 
 const cyberPolicyBody = {
   code: "cyber_policy",
@@ -1388,5 +1402,79 @@ describe("isImageRejectionError", () => {
     });
     expect(isImageRejectionError(error)).toBe(false);
     expect(classifyModelCallError(error)).toBe("terminal");
+  });
+
+  it("populates normalized semantic facts on request_rejected ModelErrorReason", () => {
+    const toolErr = toModelCallError(
+      directApiCallError({
+        message: "tool type 'web_search_20250305' is not supported",
+        responseBody: JSON.stringify({
+          error: { message: "tool type 'web_search_20250305' is not supported" },
+        }),
+        statusCode: 400,
+      }),
+    );
+    expect(toolErr.reason).toEqual({
+      kind: "request_rejected",
+      status: 400,
+      unsupportedTools: ["web_search"],
+    });
+
+    const imageErr = toModelCallError(
+      directApiCallError({
+        message: "Could not process image: image exceeds 5 MB maximum",
+        statusCode: 400,
+      }),
+    );
+    expect(imageErr.reason).toEqual({
+      imageRejected: true,
+      kind: "request_rejected",
+      status: 400,
+    });
+
+    const tokensErr = toModelCallError(
+      directApiCallError({
+        message: "max_tokens must be less than or equal to 8192",
+        statusCode: 400,
+      }),
+    );
+    expect(tokensErr.reason).toEqual({
+      kind: "request_rejected",
+      maxOutputTokensLimit: 8192,
+      status: 400,
+    });
+  });
+
+  it("prefers retry-after-ms over retry-after regardless of header order", () => {
+    const err = new APICallError({
+      message: "Too many requests",
+      requestBodyValues: {},
+      responseHeaders: {
+        "retry-after": "1",
+        "retry-after-ms": "20",
+      },
+      statusCode: 429,
+      url: "https://api.openai.com/v1/responses",
+    });
+    expect(extractRetryAfterMs(err)).toBe(20);
+  });
+
+  it("classifies 500 + isRetryable + invalid_request_error stream frames as terminal", () => {
+    const err = new APICallError({
+      isRetryable: true,
+      message: "Invalid schema for function 'x'.",
+      requestBodyValues: {},
+      responseBody: JSON.stringify({
+        error: {
+          code: "invalid_value",
+          message: "Invalid schema for function 'x'.",
+          type: "invalid_request_error",
+        },
+        type: "error",
+      }),
+      statusCode: 500,
+      url: "https://api.openai.com/v1/responses",
+    });
+    expect(classifyModelCallError(err)).toBe("terminal");
   });
 });

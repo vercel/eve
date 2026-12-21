@@ -1,3 +1,4 @@
+import type { FactOf } from "#protocol/session-events/facts.js";
 import type { ModelMessage } from "ai";
 
 import type { AuthorizationChallenge } from "#harness/authorization.js";
@@ -57,6 +58,7 @@ import type {
   ResponseRow,
 } from "#protocol/session-projection/tables.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Commit } from "#harness/types.js";
 import { commitOf, transition, type Transition } from "./commit.js";
@@ -85,6 +87,7 @@ export interface ContinuationTransitionHooks {
   recoverInterrupted?(
     continuation: ToolContinuation,
     calls: ReadonlyMap<string, InterruptedCall>,
+    options?: { readonly fullProjection?: true },
   ): ToolContinuation;
 }
 import { activeTurnId, turnPosition, type SessionView } from "./view.js";
@@ -124,6 +127,21 @@ function waitingDeliveries(
   );
 }
 
+const MAX_TURN_METADATA_BYTES = 65_536;
+
+function normalizeTurnMetadata(metadata: JsonObject | undefined): JsonObject | undefined {
+  if (metadata === undefined) return undefined;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    throw new Error("Turn metadata must be a JSON object.");
+  }
+  const s = JSON.stringify(metadata);
+  if (!s) throw new Error("Turn metadata must be JSON-serializable.");
+  if (new TextEncoder().encode(s).byteLength > MAX_TURN_METADATA_BYTES) {
+    throw new Error(`Turn metadata exceeds ${MAX_TURN_METADATA_BYTES} bytes.`);
+  }
+  return JSON.parse(s) as JsonObject;
+}
+
 export function consumed(delivery: ConsumedDelivery, turnId: string): SessionEvent {
   return fact("delivery.consumed", {
     deliveryId: delivery.deliveryId,
@@ -138,6 +156,7 @@ export function receive(
   input: {
     readonly deliveries?: readonly ConsumedDelivery[];
     readonly cause?: Cause;
+    readonly metadata?: JsonObject;
     readonly parent?: { readonly sessionId: string; readonly callId: string };
     readonly predecessor?: SessionPredecessor;
     readonly runtime?: RuntimeIdentity;
@@ -151,13 +170,22 @@ export function receive(
   const first = deliveries[0];
   const cause: Cause =
     first === undefined ? (input.cause ?? { policy: "system" }) : { deliveryId: first.deliveryId };
-  const { parent, predecessor, runtime, trace } = input;
+  const { metadata, parent, predecessor, runtime, trace } = input;
   const events: SessionEvent[] = [];
   if (!position.sessionStarted) {
     events.push(fact("session.started", { parent, predecessor, runtime, trace }));
   }
   if (position.turnId === "") {
-    events.push(fact("turn.started", { cause, follows: followedTurn(projection), trace, turnId }));
+    const safeMetadata = normalizeTurnMetadata(metadata);
+    events.push(
+      fact("turn.started", {
+        cause,
+        follows: followedTurn(projection),
+        ...(safeMetadata !== undefined && { metadata: safeMetadata }),
+        trace,
+        turnId,
+      }),
+    );
   }
   events.push(...deliveries.map((delivery) => consumed(delivery, turnId)));
   return unchanged(view, events);
@@ -312,14 +340,69 @@ export function interruptStartedCalls(
         "policy" in row.clearedBy &&
         row.clearedBy.policy === "provider"
       ) &&
-      !inWorkPhase(work.get(row.callId), "awaiting_sign_in", "running_driver", "running_task"),
+      !inWorkPhase(
+        work.get(row.callId),
+        "awaiting_approval",
+        "awaiting_sign_in",
+        "running_driver",
+        "running_task",
+      ),
   );
-  if (calls.length === 0) return undefined;
-  const attemptOf = (row: (typeof calls)[number]): InterruptedCall => ({
-    input: row.input,
-    name: row.capability.name,
-    started: true,
-  });
+  const ownedCalls = Object.values(tables.calls).filter(
+    (row) =>
+      "callId" in row.owner &&
+      row.taskId === undefined &&
+      (row.status === "running" || row.status === "settled") &&
+      !work.has(row.callId),
+  );
+  const childRunning = ownedCalls.filter((row) => row.status === "running");
+  const recoverHooks = new Map(
+    (continuations ?? []).flatMap((hook) =>
+      hook.recoverInterrupted === undefined ? [] : [[hook.kind, hook.recoverInterrupted] as const],
+    ),
+  );
+  const ownerBatch = new Set(
+    view.turn.batches.flatMap((batch) => (batch.owner === undefined ? [] : [batch.owner])),
+  );
+  const attemptOf = (row: (typeof calls)[number]): InterruptedCall =>
+    definedFields({
+      error: row.error?.message,
+      input: row.input,
+      name: row.capability.name,
+      outcome: row.outcome,
+      output: row.output,
+      started:
+        row.status === "running" ||
+        row.startedAt !== undefined ||
+        row.clearedBy !== undefined ||
+        row.outcome === "completed" ||
+        row.outcome === "failed",
+    });
+  const ownedAttempts = new Map(ownedCalls.map((row) => [row.callId, attemptOf(row)]));
+  let recoveredChanged = false;
+  let recoveredTurn = view.turn;
+  if (recoverHooks.size > 0 && ownedAttempts.size > 0) {
+    const batches = view.turn.batches.map((batch) => {
+      let next = batch;
+      for (const [callId, entryWork] of Object.entries(batch.work)) {
+        if (ownerBatch.has(callId) || !inWorkPhase(entryWork, "running_driver")) continue;
+        const recover = recoverHooks.get(entryWork.phase.driver.kind);
+        if (recover === undefined) continue;
+        const entry: ToolContinuation = { callId, ...entryWork.phase.driver };
+        const updated = recover(entry, ownedAttempts, { fullProjection: true });
+        if (updated !== entry) {
+          const { callId: _callId, ...nextDriver } = updated;
+          next = setWorkPhase(next, callId, (current) =>
+            reduceWorkPhase(current.phase, { driver: nextDriver, type: "start_driver" }),
+          );
+          recoveredChanged = true;
+        }
+      }
+      return next;
+    });
+    if (recoveredChanged) recoveredTurn = { ...view.turn, batches };
+  }
+  if (calls.length === 0 && childRunning.length === 0 && !recoveredChanged) return undefined;
   const results = calls.flatMap((row) =>
     work.has(row.callId)
       ? [
@@ -334,8 +417,9 @@ export function interruptStartedCalls(
         ]
       : [],
   );
+  const baseView = recoveredChanged ? { ...view, turn: recoveredTurn } : view;
   const settled =
-    results.length === 0 ? unchanged(view, []) : settle(view, { results }, continuations);
+    results.length === 0 ? unchanged(baseView, []) : settle(baseView, { results }, continuations);
   const note = interruptedAttemptNote(
     new Map(calls.flatMap((row) => (work.has(row.callId) ? [] : [[row.callId, attemptOf(row)]]))),
   );
@@ -351,7 +435,7 @@ export function interruptStartedCalls(
   return transition({
     ...settled,
     events: [
-      ...calls.map(({ callId }) =>
+      ...[...calls, ...childRunning].map(({ callId }) =>
         fact("call.settled", { callId, outcome: "interrupted", reason: "step-interrupted" }),
       ),
       ...[...runs].flatMap((runId) => runSettledFacts({ outcome: "interrupted", runId })),
@@ -454,17 +538,19 @@ export function runnableCalls(view: SessionView, batch: Batch): readonly Approve
     const signIns = workSignIns(work);
     if (signIns.some((challenge) => waiting.has(signInAttemptKey(challenge)))) continue;
     const { interactionId, responder } = work.phase;
-    calls.push({
-      call: {
-        callId,
-        input: work.call.input,
-        toolName: work.call.toolName,
-        ...(work.call.version !== undefined && { version: work.call.version }),
-      },
-      ...(interactionId !== undefined && { interactionId }),
-      ...(responder !== undefined && { responder }),
-      ...(signIns.length > 0 && { signIns }),
-    });
+    calls.push(
+      definedFields({
+        call: definedFields({
+          callId,
+          input: work.call.input,
+          toolName: work.call.toolName,
+          version: work.call.version,
+        }),
+        interactionId,
+        responder,
+        signIns: signIns.length ? signIns : undefined,
+      }),
+    );
   }
   return calls;
 }
@@ -503,12 +589,19 @@ export function askInteractions(view: SessionView, asks: readonly InteractionOpe
   return unchanged(view, asks.map(interactionOpened));
 }
 
-export function acceptAnswers(view: SessionView, answers: readonly ResponseRow[]) {
+export function acceptAnswers(
+  view: SessionView,
+  answers: readonly ResponseRow[],
+  outcomeOf?: (answer: ResponseRow) => "accepted" | "declined",
+) {
   return unchanged(
     view,
-    answers.flatMap(({ interactionId, responseId, value }) => [
-      responseSettled(responseId, "applied"),
-      interactionSettled(interactionId, "accepted", { cause: { responseId }, response: value }),
+    answers.flatMap((answer) => [
+      responseSettled(answer.responseId, "applied"),
+      interactionSettled(answer.interactionId, outcomeOf?.(answer) ?? "accepted", {
+        cause: { responseId: answer.responseId },
+        response: answer.value,
+      }),
     ]),
   );
 }
@@ -521,6 +614,26 @@ export function refuseAnswers(view: SessionView, answers: readonly ResponseRow[]
       fact("delivery.settled", { deliveryId, outcome: "refused", reason }),
     ),
   ]);
+}
+
+export function settleMirroredInteractions(
+  view: SessionView,
+  settlements: readonly {
+    readonly interactionId: string;
+    readonly outcome: FactOf<"interaction.settled">["data"]["outcome"];
+    readonly reason?: string;
+  }[],
+) {
+  return unchanged(
+    view,
+    settlements.map((s) =>
+      fact("interaction.settled", {
+        interactionId: s.interactionId,
+        outcome: s.outcome,
+        ...(s.reason !== undefined && { reason: s.reason }),
+      }),
+    ),
+  );
 }
 
 export function withdrawInteractions(

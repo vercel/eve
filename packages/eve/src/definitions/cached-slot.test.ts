@@ -1,6 +1,5 @@
 import type { ModelMessage } from "ai";
 import { sessionHarness } from "#definitions/agent.js";
-import { evaluateValues } from "#testing/definition-session.js";
 import {
   DefinitionFailedError,
   evaluateStepValues,
@@ -21,7 +20,7 @@ import { evaluateApproval, type ApprovalMemory } from "#approval/evaluation.js";
 import type { ApprovalDecision } from "#approval/status.js";
 import { session as publicSession } from "#protocol/session-projection/public-view.js";
 import { once } from "#tools/approval/policies.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import type { DynamicContext } from "#dynamic/definition.js";
 import {
   enterSessionProjection,
@@ -34,8 +33,7 @@ import type { HookContext } from "#definitions/authoring/hook.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineMemory } from "#public/memory/index.js";
-import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
-import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { toPublicTools } from "#definitions/harness/context.js";
 import { toolResultFrom } from "#tools/result.js";
 import {
@@ -48,11 +46,12 @@ import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
 import { takeTurnFailure } from "#compiler/stack/intents.js";
 import {
-  announcedNext,
+  announcedNext as announcedWithHarness,
   beforeModelCall,
+  definitionHarnessOf,
   definitionSession,
-  dynamicTools,
-} from "#testing/definition-session.js";
+  dynamicTools as dynamicToolsWithHarness,
+} from "#compiler/stack/stack.fixtures.js";
 import {
   MEMOS_CAP,
   dynamicSlotLayer,
@@ -133,7 +132,30 @@ async function commit(ctx: ContextContainer, input: Parameters<typeof runEffects
 }
 
 async function beforeCall(ctx: ContextContainer, conversation: readonly ModelMessage[] = []) {
-  return await contextStorage.run(ctx, async () => await evaluateValues(ctx, { conversation }));
+  const harness = await sessionHarness(ctx);
+  return await contextStorage.run(ctx, async () => {
+    const activeHarness = harness ?? (await sessionHarness(ctx));
+    return await evaluateStepValues(
+      {
+        config: { harness: activeHarness },
+        ctx,
+        finalReplyOnly: false,
+        session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
+      },
+      { conversation },
+    );
+  });
+}
+
+async function announcedNext(ctx: ContextContainer) {
+  return await announcedWithHarness(ctx, definitionHarnessOf(ctx) ?? (await sessionHarness(ctx)));
+}
+
+async function dynamicTools(ctx: ContextContainer) {
+  return await dynamicToolsWithHarness(
+    ctx,
+    definitionHarnessOf(ctx) ?? (await sessionHarness(ctx)),
+  );
 }
 
 const countTool = (count: unknown) =>
@@ -1115,13 +1137,23 @@ describe("concurrent dynamic evaluation and live caching", () => {
     ).toBeUndefined();
   });
 
-  it("overlaps dynamic instructions with memory recalls concurrently and skips inner dynamic tools when outer harness omits below()", async () => {
+  it("overlaps dynamic instructions and memory recalls concurrently within their stages and skips inner dynamic tools when outer harness omits below()", async () => {
     const started: string[] = [];
-    const gate = Promise.withResolvers<void>();
+    const instructionsGate = Promise.withResolvers<void>();
+    const memoryGate = Promise.withResolvers<void>();
     const enter = async (label: string) => {
       started.push(label);
-      if (started.length === 4) gate.resolve();
-      await gate.promise;
+      if (label.startsWith("instructions:")) {
+        if (started.filter((s) => s.startsWith("instructions:")).length === 2) {
+          instructionsGate.resolve();
+        }
+        await instructionsGate.promise;
+      } else {
+        if (started.filter((s) => s.startsWith("memory:")).length === 2) {
+          memoryGate.resolve();
+        }
+        await memoryGate.promise;
+      }
     };
 
     const ctx = new ContextContainer();
@@ -1196,13 +1228,9 @@ describe("concurrent dynamic evaluation and live caching", () => {
       "instructions:first",
       "instructions:second",
     ]);
-    expect(started.filter((entry) => entry.startsWith("memory:"))).toEqual([
+    expect(started.filter((entry) => entry.startsWith("memory:")).sort()).toEqual([
       "memory:personal",
       "memory:team",
-    ]);
-    expect(slotsOf(ctx, "memory").map(({ id }) => id)).toEqual([
-      "memory:personal:recall",
-      "memory:team:recall",
     ]);
 
     let innerRan = 0;
@@ -1217,11 +1245,14 @@ describe("concurrent dynamic evaluation and live caching", () => {
         },
       ],
     });
-    const contents = await agentContentsOf(compiledBundleOf(overridden.ctx)!);
-    const harness = buildAgentStack({
-      ...contents,
-      harness: stackOf([{ harness: defineHarness({ tools: () => ({}) }), label: "override" }]),
-    });
+    const override = stackOf([
+      { harness: defineHarness({ selectTools: () => ({}) }), label: "override" },
+    ]);
+    const harness: HarnessStack = {
+      ...overridden.harness,
+      activeStages: (overridden.harness.activeStages ?? 0) | (override.activeStages ?? 0),
+      layers: [...override.layers, ...overridden.harness.layers],
+    };
     await contextStorage.run(overridden.ctx, () =>
       evaluateStepValues(
         {
@@ -1326,7 +1357,7 @@ describe("concurrent dynamic evaluation and live caching", () => {
     const backgroundRun = Object.assign(async () => ({ ok: true }), {
       workflowId: "workflow//./tools/deploy//task",
     });
-    const { ctx } = definitionSession({
+    const { ctx, harness } = definitionSession({
       connections: [
         {
           evaluate: () => {
@@ -1367,7 +1398,6 @@ describe("concurrent dynamic evaluation and live caching", () => {
     expect([toolRuns, connRuns]).toEqual([1, 1]);
 
     forgetSessionLive(ctx.get(SessionIdKey)!);
-    const harness = await sessionHarness(ctx);
     const draft = await contextStorage.run(ctx, () =>
       stepDraft(
         {
@@ -1386,14 +1416,16 @@ describe("concurrent dynamic evaluation and live caching", () => {
 
     expect([toolRuns, connRuns]).toEqual([1, 1]);
     expect(tools.billing).toEqual({
-      deferred: true,
       description: "Inspect billing.",
       name: "billing",
+      source: "tool::billing",
+      visibility: "deferred",
     });
     expect(tools.linear).toEqual({
-      deferred: true,
       description: "Linear workspace.",
       name: "linear",
+      source: "connection:linear",
+      visibility: "deferred",
     });
     expect(table.entries.get("billing")?.definition.availableInSubagents).toBe(false);
     expect(table.entries.get("deploy")?.definition.promotesToTask).toBe(true);

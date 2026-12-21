@@ -143,7 +143,8 @@ describe("FencedActor SQLite full-lifecycle exhaustive CAS failpoint sweep", () 
               }
               await assertCleanStream(recoveredStorage, SESSION_ID);
             } finally {
-              recovered.close();
+              await recovered.close();
+              await recoveredStorage.close?.();
             }
           });
         },

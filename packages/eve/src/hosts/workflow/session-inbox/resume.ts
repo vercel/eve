@@ -8,8 +8,8 @@ import {
 } from "#hosts/workflow/session-inbox/handle.js";
 import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
 import type { SessionFailurePayload } from "#execution/session-inbox/inbox.js";
-import { HookNotFoundError, WorkflowWorldError } from "#compiled/@workflow/errors/index.js";
-import { startHookId } from "#compiled/@workflow/world/index.js";
+import { HookNotFoundError, WorkflowWorldError } from "@workflow/errors";
+import { startHookId } from "@workflow/world";
 import type {
   DeliverHookPayload,
   SessionCommand,

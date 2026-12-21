@@ -26,7 +26,7 @@ import {
 import {
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
-} from "#execution/session-workflow-tool-run.js";
+} from "#execution/session/workflow-tool-run.js";
 import type { AppliedRunMessage } from "#hosts/workflow/tools/apply-run-messages.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";

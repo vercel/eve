@@ -2,8 +2,8 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { QueueOptions, World } from "#compiled/@workflow/world/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { QueueOptions, World } from "@workflow/world";
+import { z } from "zod";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import type { WorldActorRuntime } from "#hosts/world/world-actor.js";
@@ -433,7 +433,7 @@ describe("World-native subagents", () => {
     createScriptedModel((opts) =>
       said(opts, marker)
         ? final
-        : { toolCall: { id, input: { prompt: "Run dangerous tool", target }, name: "agent" } },
+        : { toolCall: { id, input: { prompt: "Run dangerous tool" }, name: target } },
     ).model;
   const answer = async (
     runtime: WorldAgentRuntime,
@@ -502,11 +502,11 @@ describe("World-native subagents", () => {
       {
         toolCall: {
           id: "bg-1",
-          input: { background: true, prompt: "Count", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Count" },
+          name: "worker",
         },
       },
-      { toolCall: { id: "wait-1", input: { taskId: "bg-1" }, name: "task_wait" } },
+      { toolCall: { id: "wait-1", input: {}, name: "eve__task_wait" } },
       "Parent final: 7.",
     ]);
     const runtime = createWorldAgentRuntime(
@@ -553,8 +553,8 @@ describe("World-native subagents", () => {
           {
             toolCall: {
               id: "bg-nap",
-              input: { background: true, prompt: "Nap", target: "napper" },
-              name: "agent",
+              input: { background: true, prompt: "Nap" },
+              name: "napper",
             },
           },
           "Napping in the background.",

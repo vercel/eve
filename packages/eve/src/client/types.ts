@@ -1,6 +1,6 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { MessageContent } from "#shared/message-content.js";
-import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1 } from "#shared/standard-schema.js";
 
 import type { CancelTurnResult } from "#protocol/cancel-turn.js";
 import type { ClearStatus, CompactStatus } from "#protocol/session-control.js";
@@ -98,6 +98,12 @@ export interface ClientOptions {
    * `"follow"` explicitly permits forwarding custom headers on redirects.
    */
   readonly redirect?: ClientRedirectPolicy;
+
+  /**
+   * Custom fetch implementation used for every HTTP request, including streams
+   * and session controls. Defaults to `globalThis.fetch`.
+   */
+  readonly fetch?: typeof fetch;
 }
 
 /**
@@ -109,6 +115,8 @@ export interface SendTurnInput<TOutput = unknown> extends SendTurnOptions<TOutpu
 
 /** Request options for creating a conversation session before its first turn. */
 export interface CreateSessionOptions {
+  /** Stable operation identifier for idempotent session creation on authenticated requests. */
+  readonly operationId?: string;
   /**
    * Tool stubs stay fixed for this session and its local subagents.
    * The server must authorize their use.
@@ -124,6 +132,15 @@ export interface CreateSessionOptions {
 export interface SendTurnOptions<TOutput = unknown> {
   /** Policy for a message sent while the fixed session has an active turn. */
   readonly turnPolicy?: TurnMode;
+
+  /**
+   * Stable delivery identity, deduplicated within this session's recent-key window on HTTP sends.
+   * Ignored during session creation (use `operationId` instead) and on direct `SessionHandle` transports.
+   */
+  readonly idempotencyKey?: string;
+
+  /** Application-defined metadata attached to this turn delivery. */
+  readonly metadata?: JsonObject;
 
   /**
    * Ephemeral client/page context for the current turn.

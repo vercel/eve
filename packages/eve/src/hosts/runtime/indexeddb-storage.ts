@@ -74,7 +74,7 @@ export function createIndexedDbStorage(
   const idb = factory ?? (globalThis as IndexedDbGlobals).indexedDB;
   if (idb === undefined) {
     throw new Error(
-      "indexedDb() requires a browser or runtime with globalThis.indexedDB. Use memory(), sqlite(), postgres(), supabase(), upstash(), or vercel() on the server.",
+      "indexedDb() requires a browser or runtime with globalThis.indexedDB. Use memory(), kv(), or vercel() on the server.",
     );
   }
 

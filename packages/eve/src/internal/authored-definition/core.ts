@@ -1,5 +1,5 @@
-import { compactionStrategy } from "#shared/compaction-strategy.js";
 import { validateScheduleTimezone } from "#shared/schedule-timezone.js";
+import { isHarness, type HarnessMount } from "#shared/harness-definition.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import { normalizeAgentApproval } from "#internal/authored-definition/approval.js";
 import type {
@@ -22,6 +22,7 @@ import {
 } from "#internal/authored-module.js";
 import {
   AGENT_WORKFLOW_RETENTION_VALUES,
+  AGENT_WORKFLOW_VM_VALUES,
   type PublicAgentStaticModelDefinition,
   type SessionUsageLimit,
   type SessionUsageLimitSetting,
@@ -238,7 +239,7 @@ function normalizeAgentWorkflowDefinition(
   message: string,
 ): AgentWorkflowDefinition {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["modelCallsPerStep", "retention", "world"], message);
+  expectOnlyKnownKeys(record, ["modelCallsPerStep", "retention", "vm", "world"], message);
   const normalizedDefinition: Mutable<AgentWorkflowDefinition> = {};
 
   if (record.modelCallsPerStep !== undefined) {
@@ -249,8 +250,19 @@ function normalizeAgentWorkflowDefinition(
   }
 
   if (record.retention !== undefined) {
-    normalizedDefinition.retention = normalizeAgentWorkflowRetentionDefinition(
+    normalizedDefinition.retention = normalizeAllowedWorkflowValue(
       record.retention,
+      AGENT_WORKFLOW_RETENTION_VALUES,
+      "retention",
+      message,
+    );
+  }
+
+  if (record.vm !== undefined) {
+    normalizedDefinition.vm = normalizeAllowedWorkflowValue(
+      record.vm,
+      AGENT_WORKFLOW_VM_VALUES,
+      "vm",
       message,
     );
   }
@@ -262,16 +274,16 @@ function normalizeAgentWorkflowDefinition(
   return normalizedDefinition;
 }
 
-function normalizeAgentWorkflowRetentionDefinition(
+function normalizeAllowedWorkflowValue<T extends string | number>(
   value: unknown,
+  allowed: readonly T[],
+  field: string,
   message: string,
-): NonNullable<AgentWorkflowDefinition["retention"]> {
-  const match = AGENT_WORKFLOW_RETENTION_VALUES.find((accepted) => accepted === value);
+): T {
+  const match = allowed.find((accepted) => accepted === value);
   if (match === undefined) {
-    const accepted = AGENT_WORKFLOW_RETENTION_VALUES.map((entry) => JSON.stringify(entry)).join(
-      " or ",
-    );
-    throw new Error(`${message} "experimental.workflow.retention" must be ${accepted}.`);
+    const accepted = allowed.map((entry) => JSON.stringify(entry)).join(" or ");
+    throw new Error(`${message} "experimental.workflow.${field}" must be ${accepted}.`);
   }
 
   return match;
@@ -289,27 +301,34 @@ function normalizeAgentWorkflowWorldDefinition(
   return packageName;
 }
 
+function normalizeHarnessMount(value: unknown, message: string): HarnessMount {
+  if (value === false || isHarness(value)) return value;
+  if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const keys = Object.keys(value);
+    const replace = (value as { readonly replace?: unknown }).replace;
+    if (keys.length === 1 && keys[0] === "replace" && isHarness(replace)) {
+      return { replace };
+    }
+  }
+  throw new Error(
+    `${message} "experimental.harness" must be a harness created with defineHarness(), { replace: harness }, or false.`,
+  );
+}
+
 function normalizeAgentExperimentalDefinition(
   value: unknown,
   message: string,
 ): NonNullable<NormalizedAgentDefinition["experimental"]> {
   const record = expectObjectRecord(value, message);
-  expectOnlyKnownKeys(record, ["compaction", "eagerToolExecution", "workflow"], message);
+  expectOnlyKnownKeys(record, ["eagerToolExecution", "harness", "workflow"], message);
   const normalizedDefinition: Mutable<NonNullable<NormalizedAgentDefinition["experimental"]>> = {};
-
-  if (record.compaction !== undefined) {
-    try {
-      normalizedDefinition.compaction = compactionStrategy(
-        record.compaction,
-        "experimental.compaction",
-      );
-    } catch (error) {
-      throw new Error(`${message} ${(error as Error).message}`, { cause: error });
-    }
-  }
 
   if (record.eagerToolExecution !== undefined) {
     normalizedDefinition.eagerToolExecution = expectBoolean(record.eagerToolExecution, message);
+  }
+
+  if (record.harness !== undefined) {
+    normalizedDefinition.harness = normalizeHarnessMount(record.harness, message);
   }
 
   if (record.workflow !== undefined) {

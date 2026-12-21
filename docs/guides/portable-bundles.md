@@ -9,7 +9,7 @@ related:
 
 A portable bundle is an agent compiled into one directory that contains no path from the machine that built it. Use one when the build and the run happen in different places: you compile once, store the result, and a runner loads it later under a different directory, on a different machine, or after the source is deleted.
 
-`eve build` and `eve dev` write `.eve/compile/` with paths into the app and into `node_modules`, so that output only works where it was built. `compilePortableBundle` from `eve/bundle` writes the same directory without them.
+`eve build` and `eve info` write `.eve/compile/` with paths into the app and into `node_modules`, so that output only works where it was built (`eve dev` compiles in memory). `compilePortableBundle` from `eve/bundle` writes the same directory without them.
 
 ## Compile a bundle
 
@@ -59,7 +59,7 @@ The [portable bundle example](https://github.com/vercel/eve/tree/main/examples/p
 - `compile-metadata.json`, which records `bundleFormatVersion`.
 - The discovery and diagnostics files, and `sandbox-prepared-artifacts.json` when sandboxes were prepared.
 
-A path outside the app root, such as an extension installed in a hoisted `node_modules`, is written relative to its package, never as an absolute path. `compilePortableBundle` fails with an explicit error if the entry would still contain a host path, or if an extension imports an eve-internal module such as `eve/extensions/self-modification/local`.
+A path outside the app root, such as an extension installed in a hoisted `node_modules`, is written relative to its package, never as an absolute path. `compilePortableBundle` fails with an explicit error if the entry would still contain a host path, or if an extension imports an eve-internal module such as `eve/extensions/self-modification/local`. For `BUNDLE_FORMAT_VERSION = 1` compatibility across 1.x releases, framework contract imports (`zod`, `@opentelemetry/api`, `@opentelemetry/otlp-transformer`, `@vercel/otel`, `@vercel/connect`, and `@standard-schema/spec`) emitted from `eve` internals resolve through the frozen `eve/internal/compiled/*` compatibility shims.
 
 ## Check the format version
 

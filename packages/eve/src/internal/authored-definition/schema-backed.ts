@@ -1,20 +1,18 @@
+import { asSchema } from "ai";
+import { randomUUID } from "node:crypto";
 import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
   type WorkflowToolEntryPoint,
 } from "#tools/workflow-definition.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
-import { randomUUID } from "node:crypto";
 import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
-import type { JsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { getStandardSchemaProperties, readJsonSchemaEmitter } from "#shared/schema-emission.js";
 import { isDisabledToolSentinel } from "#tools/definition.js";
-import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
-import {
-  WEB_SEARCH_FALLBACK_PROVIDERS,
-  WEB_SEARCH_PROVIDERS,
-  type WebSearchSelection,
-} from "#shared/web-search.js";
+import { isWebSearchToolDefinition, type WebSearchSelection } from "#shared/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
   expectBoolean,
   expectFunction,
@@ -75,36 +73,23 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     return { kind: "disabled" };
   }
   if (isWebSearchToolDefinition(value)) {
-    const record = expectObjectRecord(value, message);
-    if (record.deferred !== undefined) {
-      throw new Error(
-        `${message} Provider tools can't be deferred: the provider has to see their definition. Remove "deferred".`,
-      );
-    }
-    expectOnlyKnownKeys(record, ["fallback", "kind", "provider"], message);
-    const provider = expectOneOf(record.provider, WEB_SEARCH_PROVIDERS, "provider", message);
-    if (record.fallback === undefined) {
-      return { kind: "web-search-tool", selection: { provider } };
-    }
-    if (provider !== "native") {
-      throw new Error(
-        `${message} "fallback" applies only to provider "native"; provider "${provider}" serves every AI Gateway model.`,
-      );
-    }
-    const fallback = expectOneOf(
-      record.fallback,
-      WEB_SEARCH_FALLBACK_PROVIDERS,
-      "fallback",
-      message,
-    );
-    return { kind: "web-search-tool", selection: { fallback, provider } };
+    return {
+      kind: "web-search-tool",
+      selection: validateWebSearchSelectionWithOptions(value, message),
+    };
   }
 
   const record = expectObjectRecord(value, message);
-  const workflow = isWorkflowToolDefinition(value)
-    ? readCompiledWorkflowEntry(record, message)
-    : undefined;
-  if (workflow === undefined && readWorkflowFunctionId(record.execute) !== undefined) {
+  const isCodeModeWorkflow = readWorkflowProgramOptions(value)?.tools === true;
+  const workflow =
+    isWorkflowToolDefinition(value) && !isCodeModeWorkflow
+      ? readCompiledWorkflowEntry(record, message)
+      : undefined;
+  if (
+    !isCodeModeWorkflow &&
+    workflow === undefined &&
+    readWorkflowFunctionId(record.execute) !== undefined
+  ) {
     throw new Error(
       `${message} Workflow executors require defineWorkflowTool() from "eve/tools". Replace defineTool() or the bare tool object with defineWorkflowTool().`,
     );
@@ -136,15 +121,18 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     ],
     message,
   );
-  const inputSchema =
+  const normalizedInputSource =
     record.inputSchema === undefined
-      ? null
-      : serializeInputSchema(record.inputSchema as ToolSchemaSource);
+      ? undefined
+      : normalizeLegacyZodInputSchema(record.inputSchema as ToolSchemaSource);
+  const inputSchema =
+    normalizedInputSource === undefined ? null : serializeInputSchema(normalizedInputSource);
   if (workflow?.entryPoint === "serve") assertNoOwnTaskIdInput(inputSchema, message);
   const outputSchema = serializeOutputSchema(record.outputSchema as ToolSchemaSource | undefined);
   const behavior = readToolBehavior(value);
   const workflowProgram = readWorkflowProgramOptions(value);
-  const hasExecute = workflow !== undefined || record.execute !== undefined;
+  const hasExecute =
+    workflow !== undefined || record.execute !== undefined || workflowProgram?.tools === true;
   if (!hasExecute && behavior?.handling?.kind !== "dispatch") {
     expectFunction(record.execute, message);
   }
@@ -166,7 +154,7 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     hasModelOutputProjection: record.toModelOutput !== undefined,
     inputSchema,
     modelInputSchema: modelInputSchemaOf(
-      record.inputSchema,
+      normalizedInputSource,
       workflow?.entryPoint === "serve" || behavior?.handling?.kind === "dispatch",
     ),
   };
@@ -178,7 +166,7 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
   }
   if (workflow !== undefined) {
     definition.workflow = workflow;
-  } else if (hasExecute) {
+  } else if (record.execute !== undefined) {
     definition.execute = expectFunction(record.execute, message) as ToolExecuteFn;
   }
   if (outputSchema !== undefined) {
@@ -230,6 +218,20 @@ function readCompiledWorkflowEntry(
   return { entryPoint, workflowId };
 }
 
+export function normalizeLegacyZodInputSchema(source: ToolSchemaSource): ToolSchemaSource {
+  const standard = getStandardSchemaProperties(source);
+  if (
+    standard === undefined ||
+    standard.vendor !== "zod" ||
+    readJsonSchemaEmitter(standard, "input") !== undefined
+  ) {
+    return source;
+  }
+  const schema = asSchema(source as Parameters<typeof asSchema>[0]);
+  const { $schema: _schemaVersion, ...canonical } = parseJsonObject(schema.jsonSchema);
+  return canonical;
+}
+
 function modelInputSchemaOf(source: unknown, serve: boolean): JsonObject {
   const schema = toInputSchema(source as ToolSchemaSource | undefined) ?? UNSPECIFIED_INPUT_SCHEMA;
   return serializeModelInputSchema(serve ? withTaskIdSchema(schema) : schema);
@@ -238,16 +240,3 @@ function modelInputSchemaOf(source: unknown, serve: boolean): JsonObject {
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 
 export { assertNoOwnTaskIdInput };
-
-function expectOneOf<const T extends string>(
-  value: unknown,
-  allowed: readonly T[],
-  field: string,
-  message: string,
-): T {
-  const text = expectString(value, message);
-  if (!(allowed as readonly string[]).includes(text)) {
-    throw new Error(`${message} Expected "${field}" to be one of: ${allowed.join(", ")}.`);
-  }
-  return text as T;
-}

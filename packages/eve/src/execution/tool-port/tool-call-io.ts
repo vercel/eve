@@ -1,7 +1,6 @@
 import type { Schema } from "ai";
 
-import { TypeValidationError } from "#compiled/@ai-sdk/provider/index.js";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
   authorizationPendingModelText,
@@ -62,8 +61,15 @@ function invalidInput(toolName: string, error: unknown): ToolCallInputCheck {
   };
 }
 
+const TYPE_VALIDATION_ERROR_MARKER = Symbol.for("vercel.ai.error.AI_TypeValidationError");
+
 function schemaIssues(error: unknown): readonly StandardSchemaV1.Issue[] {
-  const cause = TypeValidationError.isInstance(error) ? error.cause : undefined;
+  const cause =
+    error instanceof Error &&
+    (error.name === "AI_TypeValidationError" ||
+      Reflect.get(error, TYPE_VALIDATION_ERROR_MARKER) === true)
+      ? error.cause
+      : undefined;
   return Array.isArray(cause) && cause.every(isIssue)
     ? cause
     : [{ message: toErrorMessage(error) }];
@@ -73,6 +79,9 @@ function isIssue(value: unknown): value is StandardSchemaV1.Issue {
   return isObject(value) && typeof value.message === "string";
 }
 
+export const authoredToolOutputs = /*#__PURE__*/ new WeakSet<object>();
+export const skipProjectionOutputs = /*#__PURE__*/ new WeakSet<object>();
+
 export async function toolCallModelOutput(
   ctx: Pick<ContextAccessor, "get" | "set">,
   definition: Pick<HarnessToolDefinition, "name" | "toModelOutput">,
@@ -81,10 +90,15 @@ export async function toolCallModelOutput(
   contextOptions?: ToolModelOutputContextOptions,
 ): Promise<ToolModelOutputValue> {
   if (isAuthorizationPendingModelOutput(output)) {
-    return { type: "text", value: authorizationPendingModelText(output.connections) };
+    const pending: ToolModelOutputValue = {
+      type: "text",
+      value: authorizationPendingModelText(output.connections),
+    };
+    skipProjectionOutputs.add(pending);
+    return pending;
   }
   if (definition.toModelOutput !== undefined) {
-    return normalizeToolModelOutput({
+    const projected = normalizeToolModelOutput({
       output: await definition.toModelOutput(
         output,
         toolModelOutputContext(ctx, definition.name, toolCallId, contextOptions),
@@ -92,6 +106,8 @@ export async function toolCallModelOutput(
       toolCallId,
       toolName: definition.name,
     });
+    authoredToolOutputs.add(projected);
+    return projected;
   }
   if (typeof output === "string") return { type: "text", value: output };
   return normalizeToolModelOutput({

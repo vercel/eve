@@ -1,52 +1,57 @@
 import type { LanguageModel, ModelMessage, ToolSet } from "ai";
 
+import type { CredentialedModel } from "#context/core-host.js";
 import { AuthKey } from "#context/keys.js";
-import { harnessContext } from "#definitions/harness/context.js";
+import { runCallStage, type ModelChoice } from "#definitions/harness/stack.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import {
-  mergeProviderOptionsShallow,
-  type ModelChoice,
-  modelSnapshotOf,
-  runCallStage,
-  runRequestStage,
-} from "#definitions/harness/stack.js";
-import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+  foldCompactionSummaryMessages,
+  fromAiSdkMessages,
+  toAiSdkMessages,
+} from "#execution/model-port/message-codec.js";
 import {
+  applyLastToolCacheBreakpoint,
   modelIdentity,
-  prepareNativeCompactionRequest,
-  resolveModelProfile,
-} from "#execution/model-port/model-profile.js";
+  omitPromptCaching,
+  resolveBaseModelProfile,
+  stripToolCacheBreakpoints,
+} from "#execution/model-port/prompt-cache.js";
 import { resolveCallProviderOptions } from "#execution/model-port/provider-safety.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
 import type {
   AgentReasoningDefinition,
   PublicAgentStaticModelDefinition,
+  RuntimeModel,
+  RuntimeModelReference,
 } from "#shared/agent-definition.js";
-import type { HarnessRequest, HarnessTool, InstructionBlock } from "#shared/harness-definition.js";
+import {
+  EMPTY_TOOL_DIRECTORY,
+  type HarnessCallTimeout,
+  type HarnessRequest,
+  type HarnessTool,
+  type HarnessToolChoice,
+  type InstructionBlock,
+} from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { definedFields } from "#shared/objects.js";
 
-import type { CredentialedModel } from "#context/core-host.js";
+import {
+  mergeRequestHeaders,
+  modelAttempts,
+  prepareAndMaterializeShapedAttempt,
+  refreshSwitchedRequest,
+  resolveAttemptAttribution,
+  resolveAttemptModel,
+  runShapedRequest,
+  snapshotOf,
+  streamModelAttempt,
+  stripWebSearchInclude,
+  type AttemptModelTarget,
+} from "./attempt-helpers.js";
 import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
-import {
-  buildGatewayAttributionHeaders,
-  gatewayAgentTag,
-  withGatewayTraceContext,
-} from "./model.js";
-import {
-  modelInstructions,
-  publicToolsFromToolSet,
-  stripDisabledProviderToolOptions,
-} from "./request.js";
-import {
-  type AttemptModelTarget,
-  materializeAttempt,
-  modelAttempts,
-  resolveAttemptModel,
-  streamModelAttempt,
-} from "./run.js";
+import { withGatewayTraceContext } from "./model.js";
+import { modelInstructions, publicToolsFromToolSet } from "./request.js";
 import {
   extractGatewayCostUsd,
   extractTokenUsageDelta,
@@ -56,44 +61,43 @@ import {
 } from "./usage.js";
 
 export interface DirectModelRequest {
-  readonly messages: readonly ModelMessage[];
   readonly instructions?: readonly InstructionBlock[];
-  readonly tools?: ToolSet;
+  readonly maxOutputTokens?: number | null;
+  readonly messages: readonly ModelMessage[];
+  readonly promptCache?: "turn" | "none";
+  readonly providerOptions?: Readonly<Record<string, JsonObject>>;
   readonly publicTools?: Readonly<Record<string, HarnessTool>>;
   readonly reasoning?: AgentReasoningDefinition;
-  readonly maxOutputTokens?: number | null;
-  readonly providerOptions?: Readonly<Record<string, JsonObject>>;
-  readonly promptCache?: "turn" | "none";
+  readonly timeout?: HarnessCallTimeout;
+  readonly toolChoice?: HarnessToolChoice;
+  readonly tools?: ToolSet;
 }
 
 export interface DirectModelResult {
   readonly finishReason: string;
   readonly messages: ModelMessage[];
+  readonly responseModelId?: string;
   readonly text: string;
   readonly usage: TokenUsageDelta | undefined;
-  readonly responseModelId?: string;
 }
 
 export async function createDirectModelCaller(
   runtime: StepRuntime,
   store: SessionStore,
   input: {
+    readonly defaultChoice?: ModelChoice;
+    readonly model?: PublicAgentStaticModelDefinition;
     readonly runId: string;
-    readonly turnLiveModel?: LanguageModel;
+    readonly telemetryTurnId?: string;
+    readonly turnLiveModel?: RuntimeModel;
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
-    readonly telemetryTurnId?: string;
-    readonly model?: PublicAgentStaticModelDefinition;
-    readonly defaultChoice?: ModelChoice;
+    readonly turnSourceModel?: RuntimeModel;
   },
-): Promise<{
-  readonly model: LanguageModel;
-  readonly modelId: string;
-  run(prompt: DirectModelRequest): Promise<DirectModelResult>;
-}> {
+) {
   const { config } = runtime;
   const session = store.session();
-  const { defaultChoice, model: which, turnLiveModel, turnReference } = input;
+  const { defaultChoice, model: which, turnLiveModel, turnReference, turnSourceModel } = input;
   const reference =
     typeof which === "string"
       ? defaultChoice?.reference.id === which
@@ -107,26 +111,33 @@ export async function createDirectModelCaller(
     (reference === turnReference ||
       (reference?.id === turnReference.id &&
         reference.sourceField !== "compaction.model" &&
-        (defaultChoice?.model === undefined || defaultChoice.model === turnLiveModel)));
+        (defaultChoice?.model === undefined ||
+          defaultChoice.model === turnLiveModel ||
+          (turnSourceModel !== undefined && defaultChoice.model === turnSourceModel))));
   const { model, renew, scoped } =
     which !== undefined && typeof which !== "string"
       ? { model: which as LanguageModel, renew: undefined, scoped: undefined }
       : reusesTurnModel
         ? await input.turnModel()
-        : which === undefined && defaultChoice?.model !== undefined
-          ? await credentialedModelOf(defaultChoice.model, runtime.hostPorts.modelCredentials)
-          : await credentialedModelOf(
-              await config.resolveModel(reference!),
-              runtime.hostPorts.modelCredentials,
-            );
-  const profile = resolveModelProfile(model);
-  const stack = runtime.config.harness;
-  const headers = buildGatewayAttributionHeaders(profile, config.runtimeIdentity);
-  const agentTag = gatewayAgentTag(
-    reference?.gatewayAgentTag ?? turnReference.gatewayAgentTag,
-    headers,
+        : await credentialedModelOf(
+            which === undefined && defaultChoice?.model !== undefined
+              ? defaultChoice.model
+              : await config.resolveModel(reference!),
+            runtime.hostPorts.auth?.modelCredentials,
+          );
+  const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
+  const profile = resolveBaseModelProfile(
+    model,
+    undefined,
+    nativeCompaction?.nativeFor(modelIdentity(model)),
   );
-  const baseReference = reference ?? { id: modelIdentity(model).modelId };
+  const baseTarget = definedFields<AttemptModelTarget>({
+    model,
+    profile,
+    reference: reference ?? { id: modelIdentity(model).modelId },
+    renew,
+    scoped,
+  });
 
   const run = async (prompt: DirectModelRequest): Promise<DirectModelResult> => {
     const {
@@ -139,11 +150,11 @@ export async function createDirectModelCaller(
       reasoning: promptReasoning,
       tools,
     } = prompt;
-    const defaultReasoning = reference !== turnReference ? reference?.reasoning : undefined;
-    const initialReasoning = promptReasoning ?? defaultReasoning;
+    const initialReasoning =
+      promptReasoning ?? (reference !== turnReference ? reference?.reasoning : undefined);
     const isNative = profile.nativeCompaction?.isTrigger(providerOptions) === true;
     let attemptIndex = 0;
-    let activeRenew: CredentialedModel["renew"] = renew;
+    let activeRenew = renew;
     const strippedTools =
       tools === undefined
         ? undefined
@@ -155,117 +166,94 @@ export async function createDirectModelCaller(
     const estimatedInputTokens =
       estimateTokens(modelInstructions({ instructions: initialInstructions, profile }) ?? "") +
       estimateTokens(initialAiMessages) +
-      (strippedTools !== undefined ? estimateTokens(strippedTools) : 0);
-
-    const baseTarget: AttemptModelTarget = {
-      model,
-      profile,
-      reference: baseReference,
-      ...(renew !== undefined && { renew }),
-      ...(scoped !== undefined && { scoped }),
-    };
+      (strippedTools ? estimateTokens(strippedTools) : 0);
 
     const directAttempts = modelAttempts<DirectModelResult, AttemptModelTarget>(
       async (override, meta) => {
         const active = meta.resolvedTarget ?? baseTarget;
         activeRenew = active.renew;
-        const switched = active.model !== model;
-        const activeHeaders = switched
-          ? buildGatewayAttributionHeaders(active.profile, config.runtimeIdentity)
-          : headers;
-        const activeAgentTag = switched
-          ? gatewayAgentTag(
-              active.reference.gatewayAgentTag ?? turnReference.gatewayAgentTag,
-              activeHeaders,
-            )
-          : agentTag;
-
-        const attemptNumber = attemptIndex++;
-        const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
-        const shaped = await runRequestStage(
-          stack,
-          () => ({
-            ...harnessContext(runtime.ctx, {
-              history: initialAiMessages,
-              instructions: initialInstructions,
-              model: activeSnapshot,
-              sessionId: session.sessionId,
-              tools: initialTools,
-              view: store.view().projection.view,
-            }),
-            attempt: attemptNumber + 1,
-            model: activeSnapshot,
-            purpose: "compaction",
-            step: store.position().stepIndex,
-          }),
-          async () => ({
-            instructions: override.instructions,
-            messages: override.messages,
-            tools: override.tools,
-            ...(override.reasoning !== undefined && { reasoning: override.reasoning }),
-            ...(override.maxOutputTokens !== undefined && {
-              maxOutputTokens: override.maxOutputTokens,
-            }),
-            ...(override.providerOptions !== undefined && {
-              providerOptions: override.providerOptions,
-            }),
-          }),
+        const [agentTag, headers] = resolveAttemptAttribution(
+          active,
+          config.runtimeIdentity,
+          turnReference.gatewayAgentTag,
+          runtime.hostPorts.provider.gateway,
         );
-
-        const system = modelInstructions({
-          instructions: shaped.instructions,
-          profile: active.profile,
-        });
-        const encodedMessages =
-          shaped.messages === initialMessages
-            ? initialAiMessages
-            : toAiSdkMessages(shaped.messages);
+        const attemptNumber = attemptIndex++;
+        const { model: _, ...baseRequest } = override;
+        const [shaped, renderAttachment] = await runShapedRequest(
+          runtime,
+          store,
+          config.harness,
+          "compaction",
+          attemptNumber + 1,
+          snapshotOf(active),
+          initialAiMessages,
+          initialInstructions,
+          initialTools,
+          EMPTY_TOOL_DIRECTORY,
+          baseRequest,
+          undefined,
+          session.sessionId,
+        );
+        const disableCache = promptCache !== "turn" || shaped.promptCache?.mode === "off";
         let effectiveTools: ToolSet | undefined;
-        let removedTools: Set<string> | undefined;
-        if (strippedTools !== undefined) {
+        let droppedWebSearch = false;
+        if (strippedTools) {
           const kept: ToolSet = {};
-          const removed = new Set<string>();
           for (const [name, tool] of Object.entries(strippedTools)) {
-            if (name === REPLY_TOOL_NAME || Object.hasOwn(shaped.tools, name)) {
-              kept[name] = tool;
+            if (!Object.hasOwn(shaped.tools, name)) {
+              if (name === "web_search") droppedWebSearch = true;
+              continue;
+            }
+            const rawOpts = (tool as { readonly providerOptions?: Record<string, unknown> })
+              .providerOptions;
+            const opts = disableCache && rawOpts ? omitPromptCaching(rawOpts) : rawOpts;
+            if (opts !== rawOpts) {
+              const { providerOptions: _dropped, ...rest } = tool as ToolSet[string] & {
+                readonly providerOptions?: unknown;
+              };
+              kept[name] = (opts ? { ...rest, providerOptions: opts } : rest) as ToolSet[string];
             } else {
-              removed.add(name);
+              kept[name] = tool;
             }
           }
-          effectiveTools = Object.keys(kept).length > 0 ? kept : undefined;
-          if (removed.size > 0) removedTools = removed;
+          if (Object.keys(kept).length) effectiveTools = kept;
         }
-        const resolvedProviderOptions = resolveCallProviderOptions({
-          agentTag: activeAgentTag,
-          auth: runtime.ctx.get(AuthKey) ?? null,
-          ctx: runtime.ctx,
-          overrides: shaped.providerOptions,
-          profile: active.profile,
-          promptCache: promptCache === "turn" ? undefined : "none",
-          providerOptions: active.reference.providerOptions,
-          session,
-          suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
-        }) as Record<string, JsonObject> | undefined;
-        const cleanedProviderOptions =
-          removedTools !== undefined
-            ? stripDisabledProviderToolOptions(resolvedProviderOptions, removedTools)
-            : resolvedProviderOptions;
-        const nativePrepared = prepareNativeCompactionRequest(active.profile, {
-          messages: encodedMessages,
-          providerOptions: cleanedProviderOptions as Record<string, JsonObject> | undefined,
-        });
-        const messages = await materializeAttempt(
-          nativePrepared.messages,
-          active.profile,
-          runtime.ctx,
-          runtime.hostPorts.attachments,
+        const resolvedOpts = stripWebSearchInclude(
+          resolveCallProviderOptions({
+            agentTag,
+            auth: runtime.ctx.get(AuthKey) ?? null,
+            ctx: runtime.ctx,
+            overrides: shaped.providerOptions,
+            profile: active.profile,
+            promptCache: disableCache ? "none" : undefined,
+            providerOptions: active.reference.providerOptions,
+            session,
+            suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
+          }) as Record<string, JsonObject> | undefined,
+          droppedWebSearch,
         );
+        const [preparedProfile, disableProviderCaching, system, messages, nextProviderOptions] =
+          await prepareAndMaterializeShapedAttempt(
+            runtime,
+            active,
+            shaped.instructions,
+            shaped.messages === initialMessages
+              ? initialAiMessages
+              : toAiSdkMessages(shaped.messages),
+            disableCache ? { mode: "off" } : shaped.promptCache,
+            resolvedOpts,
+            renderAttachment,
+          );
+        if (effectiveTools !== undefined) {
+          const uncached = stripToolCacheBreakpoints(effectiveTools);
+          effectiveTools =
+            !disableProviderCaching && preparedProfile.anthropicCache !== undefined
+              ? applyLastToolCacheBreakpoint(uncached, preparedProfile.anthropicCache)
+              : uncached;
+        }
         const activeIsNative =
-          active.profile.nativeCompaction?.isTrigger(nativePrepared.providerOptions) === true;
-        const maxOutputTokens =
-          !activeIsNative && typeof shaped.maxOutputTokens === "number"
-            ? shaped.maxOutputTokens
-            : undefined;
+          active.profile.nativeCompaction?.isTrigger(nextProviderOptions) === true;
         const reasoning = shaped.reasoning ?? (activeIsNative ? undefined : "none");
         const runtimeContext = {
           "eve.compaction.request": isNative || activeIsNative ? "native" : "summary",
@@ -277,28 +265,34 @@ export async function createDirectModelCaller(
           turnId: input.telemetryTurnId,
         });
         const stream = streamModelAttempt(
-          { ...(reasoning !== undefined && { reasoning }) },
-          {
+          definedFields({
+            reasoning,
+            timeout: shaped.timeout,
+            toolChoice: shaped.toolChoice,
+          }),
+          definedFields({
             abortSignal: config.abortSignal,
-            headers: activeHeaders,
-            ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-            messages,
+            headers: mergeRequestHeaders(headers, shaped.headers),
+            maxOutputTokens:
+              !activeIsNative && typeof shaped.maxOutputTokens === "number"
+                ? shaped.maxOutputTokens
+                : undefined,
+            messages: foldCompactionSummaryMessages(messages),
             model: withGatewayTraceContext(
               active.model,
               active.profile,
               runtime.instrumentation?.gatewayTraceContextHeaders,
+              runtime.hostPorts.provider.gateway,
             ),
             onError: () => {},
-            onLanguageModelCallStart: attempt?.onLanguageModelCallStart,
             onLanguageModelCallEnd: attempt?.onLanguageModelCallEnd,
-            ...(nativePrepared.providerOptions !== undefined && {
-              providerOptions: nativePrepared.providerOptions,
-            }),
+            onLanguageModelCallStart: attempt?.onLanguageModelCallStart,
+            providerOptions: nextProviderOptions,
             runtimeContext,
-            ...(system !== undefined && { system }),
+            system,
             telemetry: attempt?.telemetry,
-            ...(effectiveTools !== undefined && { tools: effectiveTools }),
-          },
+            tools: effectiveTools,
+          }),
         );
         for await (const part of stream.fullStream) {
           if (part.type === "error") throw normalizeModelStreamError(part.error);
@@ -321,71 +315,57 @@ export async function createDirectModelCaller(
           }),
         };
       },
-      { abortSignal: config.abortSignal, renew: () => activeRenew },
+      {
+        abortSignal: config.abortSignal,
+        modelErrors: runtime.hostPorts.provider.modelErrors,
+        renew: () => activeRenew,
+      },
     );
 
     return runCallStage<DirectModelResult, AttemptModelTarget>(
-      stack,
+      config.harness,
       {
         abortSignal: config.abortSignal,
         estimatedInputTokens,
         hasEmittedOutput: false,
-        model: modelSnapshotOf(baseReference, modelIdentity(model))!,
+        model: snapshotOf(baseTarget),
         purpose: "compaction",
-        request: {
+        request: definedFields<HarnessRequest>({
           instructions: initialInstructions,
-          ...(initialMaxOutputTokens !== undefined && {
-            maxOutputTokens: initialMaxOutputTokens,
-          }),
+          maxOutputTokens: initialMaxOutputTokens,
           messages: initialMessages,
-          ...(providerOptions !== undefined && { providerOptions }),
-          ...(initialReasoning !== undefined && { reasoning: initialReasoning }),
+          providerOptions,
+          reasoning: initialReasoning,
+          timeout: prompt.timeout,
+          toolChoice: prompt.toolChoice,
           tools: initialTools,
-        },
+        }),
         sessionId: session.sessionId,
+        step: store.position().stepIndex,
         turnId: store.position().turnId,
       },
       directAttempts.run,
       {
-        resolveModelSwitch: async ({
-          current,
-          explicit,
-          explicitProviderOptions,
-          model: nextModel,
-        }) => {
+        resolveModelSwitch: async ({ current, explicit, explicitProviderOptions, model: next }) => {
           const active = await resolveAttemptModel(
-            nextModel,
+            next,
             baseTarget,
             config.resolveModel,
-            runtime.hostPorts.modelCredentials,
+            runtime.hostPorts.auth?.modelCredentials,
+            nativeCompaction,
           );
-          const activeSnapshot = modelSnapshotOf(active.reference, modelIdentity(active.model))!;
-          const destProviderOptions = mergeProviderOptionsShallow(
-            providerOptions,
-            explicitProviderOptions,
-          );
-          const destReasoning =
-            (active.reference !== turnReference ? active.reference.reasoning : undefined) ??
-            initialReasoning;
-          const refreshed: HarnessRequest = {
-            instructions: current.instructions,
-            messages: current.messages,
-            tools: current.tools,
-            ...(explicit.has("reasoning")
-              ? current.reasoning !== undefined && { reasoning: current.reasoning }
-              : destReasoning !== undefined && { reasoning: destReasoning }),
-            ...(explicit.has("maxOutputTokens")
-              ? current.maxOutputTokens !== undefined && {
-                  maxOutputTokens: current.maxOutputTokens,
-                }
-              : initialMaxOutputTokens !== undefined && {
-                  maxOutputTokens: initialMaxOutputTokens,
-                }),
-            ...(destProviderOptions !== undefined && { providerOptions: destProviderOptions }),
-          };
           return {
-            model: activeSnapshot,
-            request: refreshed,
+            model: snapshotOf(active),
+            request: refreshSwitchedRequest(
+              current,
+              explicit,
+              providerOptions,
+              explicitProviderOptions,
+              undefined,
+              initialMaxOutputTokens,
+              (active.reference !== turnReference ? active.reference.reasoning : undefined) ??
+                initialReasoning,
+            ),
             target: active,
           };
         },

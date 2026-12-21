@@ -3,10 +3,6 @@ import type { TestUserConfig } from "vitest/config";
 
 export const SCENARIO_ALIASES: AliasOptions = [
   {
-    find: /^#compiled\/(.+)\.js$/,
-    replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
-  },
-  {
     find: /^#(.+)\.js$/,
     replacement: new URL("./src/$1.ts", import.meta.url).pathname,
   },
@@ -51,6 +47,7 @@ export const PACKAGING_SCENARIO_FILES = [
   "test/scenarios/file-memory-provider.scenario.test.ts",
   "test/scenarios/mounted-extension-installed.scenario.test.ts",
   "test/scenarios/packed-host-build.scenario.test.ts",
+  "test/scenarios/quickjs-vendor-assets.scenario.test.ts",
 ];
 
 export const PRODUCTION_BUILD_SCENARIO_FILES = [

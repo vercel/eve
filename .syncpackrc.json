@@ -48,10 +48,10 @@
       "pinVersion": "workspace:*"
     },
     {
-      "label": "eve host peer ranges are intentionally broad",
-      "dependencies": ["next", "react"],
+      "label": "eve host peer and runtime contract ranges are intentionally broad",
+      "dependencies": ["next", "react", "zod"],
       "packages": ["eve"],
-      "dependencyTypes": ["peer"],
+      "dependencyTypes": ["peer", "prod"],
       "isIgnored": true
     },
     {

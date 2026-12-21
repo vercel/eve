@@ -13,8 +13,8 @@ import type {
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { pendingContinuation } from "#definitions/continuation.js";
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),
 }));
 vi.mock("#execution/session/ingest-delivery.js", () => ({

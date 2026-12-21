@@ -1,40 +1,50 @@
 import { describe, expect, it } from "vitest";
 
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import {
   catalogContext,
   fakeConnection,
   inlineTool,
   subagentTool,
-  workflowTool,
   type CatalogSkillSource,
 } from "#testing/catalog-fixtures.js";
 
-import { catalogAnnouncements } from "./listing.js";
+import { announcementsFromDirectory } from "./directory-harness.js";
+import { createSkillsSearchSource } from "#execution/skills/harness.js";
 
 interface CatalogState {
-  readonly channels?: readonly unknown[];
   readonly connections?: readonly { readonly description?: string; readonly name: string }[];
   readonly skills?: readonly CatalogSkillSource[];
   readonly tools?: readonly HarnessToolDefinition[];
 }
 
 async function announce(state: CatalogState, announced?: Readonly<Record<string, string>>) {
-  const { catalog, ctx } = await catalogContext({
-    channels: state.channels,
+  const { catalog } = await catalogContext({
     connections: (state.connections ?? []).map((connection) =>
       fakeConnection({ ...connection, tools: [] }),
     ),
     skills: state.skills,
     tools: state.tools,
   });
-  const channels = compiledBundleOf(ctx)?.resolvedAgent.channels ?? [];
+  const skillsSource = createSkillsSearchSource({
+    skills: [...catalog.skills.values()],
+  });
+  const entries = announcementsFromDirectory(catalog.directory, {
+    sources: [skillsSource],
+    trackDynamicTools: false,
+  });
+  const req = {
+    instructions: [],
+    messages: [],
+    tools: { eve__search: { description: "", name: "eve__search", visibility: "direct" as const } },
+  };
+  const resolved = entries
+    .map((entry) => (typeof entry === "function" ? entry(req) : entry))
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== undefined);
   return Object.fromEntries(
-    Object.entries(catalogAnnouncements({ ...catalog, channels })).filter(
-      ([key, announcement]) =>
-        announced?.[key] !== undefined || announcement.value !== announcement.initial,
-    ),
+    resolved
+      .filter((entry) => announced?.[entry.key] !== undefined || entry.value !== entry.initial)
+      .map((entry) => [entry.key, entry] as const),
   );
 }
 
@@ -82,7 +92,7 @@ const INK: CatalogState = {
   ],
 };
 
-describe("catalogAnnouncements", () => {
+describe("announcementsFromDirectory / catalogAnnouncementsFromInput", () => {
   it("names the kinds, namespaces, and connections, but no deferred entry", async () => {
     const listing = await baseline(INK);
 
@@ -283,29 +293,6 @@ describe("catalogAnnouncements", () => {
       ).toBe(await baseline(returned));
     });
 
-    it("lists subscribable sources and sends the model to eve__search for their events", async () => {
-      const channels = [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }];
-
-      expect(await baseline({ channels })).toBe(
-        'Subscribable sources: github. Find their events with eve__search ("subscriptions__<source>__") before calling eve__subscribe.',
-      );
-      expect(await baseline({ channels, tools: [deferred("tenant__sync")] })).toContain(
-        "Subscribable sources: github.",
-      );
-    });
-
-    it("caps subscribable sources at 20 by name, then 'and more'", async () => {
-      const channels = Array.from({ length: 21 }, (_, index) => ({
-        name: `src${String(index + 1).padStart(2, "0")}`,
-        definition: { onEvent: () => null, catalog: () => [] },
-      }));
-      const names = channels.slice(0, 20).map(({ name }) => name);
-
-      expect(await baseline({ channels })).toContain(
-        `Subscribable sources: ${names.join(", ")}, and more.`,
-      );
-    });
-
     it("treats an unreadable recorded value as a fresh baseline", async () => {
       const recorded = "not json";
 
@@ -315,42 +302,46 @@ describe("catalogAnnouncements", () => {
     });
   });
 
-  it("mentions batching from a tools-enabled workflow tool when tools or connections are deferred", async () => {
-    const programTool: HarnessToolDefinition = {
-      ...workflowTool("workflow", "execute"),
-      workflowProgram: { maxSubagents: 10, tools: true },
-    };
-    const agentsOnlyWorkflow: HarnessToolDefinition = {
-      ...workflowTool("workflow", "task"),
-      workflowProgram: { maxSubagents: 10 },
-    };
+  it("emits one unified tools, agents, and skills listing via announcementsFromDirectory for static deferred subagents", async () => {
+    const { catalog } = await catalogContext({
+      connections: [
+        fakeConnection({ description: "Pet store inventory API.", name: "petstore", tools: [] }),
+      ],
+      skills: [{ deferred: true, name: "pdf-forms" }],
+      tools: [
+        deferred("refund_invoice"),
+        deferred("ledger__us_west"),
+        subagentTool("billing_specialist", { deferred: true }),
+      ],
+    });
+    const skillsSource = createSkillsSearchSource({
+      skills: [{ deferred: true, description: "PDF forms.", markdown: "# PDF", name: "pdf-forms" }],
+    });
+    const entries = announcementsFromDirectory(catalog.directory, {
+      sources: [skillsSource],
+      trackDynamicTools: false,
+    });
+    const rendered = entries
+      .map((entry) =>
+        typeof entry === "function"
+          ? entry({
+              instructions: [],
+              messages: [],
+              tools: {
+                eve__search: { description: "", name: "eve__search", visibility: "direct" },
+              },
+            })
+          : entry,
+      )
+      .filter((entry) => entry !== undefined)
+      .map((entry) => entry.render(undefined))
+      .filter((text): text is string => text !== undefined);
 
-    expect(
-      await baseline({
-        connections: [{ name: "linear" }],
-        skills: [{ deferred: true, name: "triage" }],
-        tools: [deferred("sre__list_alerts"), programTool],
-      }),
-    ).toContain(
-      "Call tools with eve__tool({ name, input }), or call several from workflow as `tools.<name>(input)`, and load skills with eve__skill({ name }).",
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0]).toContain("You have more tools, agents, and skills than are loaded here.");
+    expect(rendered[0]).toContain(
+      'Namespaces, whose entries are named <namespace>__<name>; search one with "<namespace>__": ledger',
     );
-    expect(
-      await baseline({
-        tools: [deferred("sre__list_alerts"), programTool],
-      }),
-    ).toContain(
-      "Call them with eve__tool({ name, input }), or call several from workflow as `tools.<name>(input)`.",
-    );
-    expect(
-      await baseline({
-        skills: [{ deferred: true, name: "triage" }],
-        tools: [programTool],
-      }),
-    ).toContain("Load them with eve__skill({ name }).");
-    expect(
-      await baseline({
-        tools: [deferred("sre__list_alerts"), agentsOnlyWorkflow],
-      }),
-    ).toContain("Call them with eve__tool({ name, input }).");
+    expect(rendered[0]).toContain("\n- petstore: Pet store inventory API.");
   });
 });

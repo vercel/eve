@@ -53,7 +53,7 @@ const {
   writeFile: vi.fn(),
 }));
 
-vi.mock("#compiled/shadcn-registry/index.js", () => ({
+vi.mock("./registry-client.js", () => ({
   addRegistryItems,
   getRegistryItems,
   searchRegistries,

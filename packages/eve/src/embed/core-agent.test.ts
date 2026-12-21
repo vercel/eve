@@ -1,13 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
+import { buildDirectoryHarness } from "#compiler/stack/catalog.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { hasStage, stackOf } from "#definitions/harness/stack.js";
+import { assembleCoreAgent, createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { DEFAULT_CORE_TOOLS, defaultToolsHarness } from "#tools/core-default-tools.js";
+import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import { createKernel } from "#execution/core/kernel-host.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
+import { createStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { checkToolCallInput } from "#execution/tool-port/tool-call-io.js";
 import { eventsOf } from "#harness/publication.js";
 import { foldPublication } from "#harness/session-machine/current.js";
+import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { CALL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -70,7 +82,7 @@ describe("createCoreAgent", () => {
           });
         },
         instructions: async (_ctx, below) => [...(await below()), "Be concise."],
-        tools: async (_ctx, below) => {
+        selectTools: async (_ctx, below) => {
           const { hidden: _hidden, ...rest } = await below();
           return rest;
         },
@@ -210,14 +222,11 @@ describe("createCoreAgent", () => {
     expect(backup.callCount()).toBe(1);
   });
 
-  it("advertises deferred tools directly when no catalog policy is active and gates optional catalogLayer on extends: false while keeping approval preLayers", async () => {
-    const ordinaryScripted = createScriptedModel([
-      { toolCall: { id: "c0", input: {}, name: "deferred_check" } },
-      "Checked directly without catalog.",
-    ]);
-    const ordinaryCore = createCoreAgent({
+  it("keeps deferred tools hidden by default, allows promoting them via visibility, and supports opt-in toolCatalogHarness while keeping approval preLayers on extends: false", async () => {
+    const hiddenScripted = createScriptedModel(["No direct tools needed."]);
+    const hiddenCore = createCoreAgent({
       defaultTools: false,
-      model: ordinaryScripted.model,
+      model: hiddenScripted.model,
       tools: {
         deferred_check: defineTool({
           deferred: true,
@@ -227,34 +236,62 @@ describe("createCoreAgent", () => {
         }),
       },
     });
-    const ordinaryTurn = await runCoreTurn(ordinaryCore, "Run check.");
-    expect(ordinaryTurn.result.outcome).toEqual({
+    const hiddenTurn = await runCoreTurn(hiddenCore, "Run check.");
+    expect(hiddenTurn.result.outcome).toEqual({
       kind: "settled",
-      turn: { output: "Checked directly without catalog." },
+      turn: { output: "No direct tools needed." },
     });
-    expect((ordinaryScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
+    expect((hiddenScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([]);
+
+    const promotedScripted = createScriptedModel([
+      { toolCall: { id: "c0", input: {}, name: "deferred_check" } },
+      "Checked directly after promotion.",
+    ]);
+    const promotedCore = createCoreAgent({
+      defaultTools: false,
+      harness: defineHarness({
+        async selectTools(_ctx, below) {
+          const lower = await below();
+          return Object.fromEntries(
+            Object.entries(lower).map(([k, t]) => [k, { ...t, visibility: "direct" as const }]),
+          );
+        },
+      }),
+      model: promotedScripted.model,
+      tools: {
+        deferred_check: defineTool({
+          deferred: true,
+          description: "Run a direct check.",
+          execute: async () => "ok",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+    });
+    const promotedTurn = await runCoreTurn(promotedCore, "Run check.");
+    expect(promotedTurn.result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Checked directly after promotion." },
+    });
+    expect((promotedScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
       "deferred_check",
     ]);
 
-    const catalogLayer = { id: "eve.catalog", label: "catalog" };
     const approvalLayer = { id: "inline-agent-approval", label: "approval" };
-    const defaultWithCatalog = createCoreAgent({
-      catalogLayer,
+    const optedInCatalog = createCoreAgent({
       defaultTools: false,
+      harness: buildDirectoryHarness(),
       model: createScriptedModel(["ok"]).model,
       preLayers: [approvalLayer],
     });
-    const defaultLayerIds = defaultWithCatalog.harness.layers.map(({ id }) => id);
-    expect(defaultLayerIds.slice(0, 2)).toEqual(["eve.catalog", "inline-agent-approval"]);
+    const optedInLayerIds = optedInCatalog.harness.layers.map(({ id }) => id);
+    expect(optedInLayerIds).toContain("inline-agent-approval");
+    expect(hasStage(optedInCatalog.harness, "tools")).toBe(true);
+    expect(hasStage(optedInCatalog.harness, "request")).toBe(true);
 
-    const standaloneScripted = createScriptedModel([
-      { toolCall: { id: "c1", input: {}, name: "deferred_check" } },
-      "Checked standalone.",
-    ]);
+    const standaloneScripted = createScriptedModel(["Standalone ok."]);
     const standaloneCore = createCoreAgent({
-      catalogLayer,
       defaultTools: false,
-      harness: defineHarness({ extends: false }),
+      harness: false,
       model: standaloneScripted.model,
       preLayers: [approvalLayer],
       tools: {
@@ -273,21 +310,20 @@ describe("createCoreAgent", () => {
     const standaloneTurn = await runCoreTurn(standaloneCore, "Run check.");
     expect(standaloneTurn.result.outcome).toEqual({
       kind: "settled",
-      turn: { output: "Checked standalone." },
+      turn: { output: "Standalone ok." },
     });
-    expect((standaloneScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([
-      "deferred_check",
-    ]);
+    expect((standaloneScripted.calls[0]?.tools ?? []).map((tool) => tool.name)).toEqual([]);
   });
 
   it("advertises closed built-in schemas, strips unknown keys, and fails closed on invalid inputs", async () => {
     const core = createCoreAgent({
       model: createScriptedModel(["ok"]).model,
       subagents: { helper: { description: "Help" } },
+      tools: DEFAULT_CORE_TOOLS,
     });
     const sleep = core.tools.get("sleep")!;
     const ask = core.tools.get("ask_question")!;
-    const agent = core.tools.get("agent")!;
+    const helper = core.tools.get("helper")!;
 
     const toModel = (schema: unknown) => {
       if (!isToolSchema(schema)) throw new Error("Expected ToolSchema.");
@@ -306,17 +342,20 @@ describe("createCoreAgent", () => {
         {
           extra: 1,
           options: [
-            { extra: "drop", label: "A" },
-            { description: undefined, label: "B" },
+            { description: "First", extra: "drop", label: "A" },
+            { description: "Second", label: "B" },
           ],
           question: "Pick",
         },
         {
-          options: [{ label: "A" }, { description: undefined, label: "B" }],
+          options: [
+            { description: "First", label: "A" },
+            { description: "Second", label: "B" },
+          ],
           question: "Pick",
         },
       ],
-      [agent, { extra: true, prompt: "Go", target: "helper" }, { prompt: "Go", target: "helper" }],
+      [helper, { extra: true, prompt: "Go" }, { prompt: "Go" }],
     ] as const) {
       expect(await checkToolCallInput(tool, input, "ok")).toEqual({
         kind: "valid",
@@ -336,10 +375,483 @@ describe("createCoreAgent", () => {
       [ask, {}],
       [ask, { options: sparseOptions, question: "Pick" }],
       [ask, { options: [{ label: "" }, { label: "B" }], question: "Pick" }],
-      [agent, { prompt: "Go", target: "unknown" }],
-      [agent, { prompt: () => "Go", target: "helper" }],
+      [helper, { prompt: () => "Go" }],
+      [helper, { background: "yes", prompt: "Go" }],
     ] as const) {
       expect((await checkToolCallInput(tool, badInput, "bad")).kind).toBe("invalid");
     }
+  });
+
+  it("preserves default tools while letting tools override durable sleep without duplicate registration", async () => {
+    let clock = 2_000;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "sleep-override-1", input: { ms: 250 }, name: "sleep" } },
+      "Override sleep settled.",
+    ]);
+    const core = createCoreAgent({
+      harness: defineHarness({
+        tools: {
+          sleep: defineBuiltinDurableTool<{ readonly ms: number }>({
+            description: "Custom durable sleep.",
+            inputSchema: z.object({ ms: z.number() }),
+            run: async ({ ms }, ctx) => {
+              await ctx.sleep(ms);
+              return { customMs: ms };
+            },
+          }),
+        },
+      }),
+      model: scripted.model,
+      name: "core-override-sleep",
+      tools: { ask_question: DEFAULT_CORE_TOOLS.ask_question },
+    });
+
+    expect(core.tools.has("ask_question")).toBe(true);
+    expect(core.tools.has("sleep")).toBe(false);
+
+    const runtime = createFencedActorRuntime({
+      ...core,
+      now: () => clock,
+      storage: createMemoryStorage(),
+    });
+    const parked = await runtime.deliver("sess-override-sleep", { message: "pause" });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(2_250);
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "ask_question",
+      "sleep",
+    ]);
+
+    clock = 2_250;
+    const resumed = await runtime.wake("sess-override-sleep");
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn).toEqual({ output: "Override sleep settled." });
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"customMs":250');
+  });
+});
+
+describe("createBareCoreAgent", () => {
+  it("runs a minimal text turn without defaultEveHarness or defaultTools", async () => {
+    const scripted = createScriptedModel(["Hello from bare core."]);
+    const bare = createBareCoreAgent({
+      instructions: "Be direct.",
+      model: scripted.model,
+      name: "bare-agent",
+    });
+
+    expect(hasStage(bare.harness, "call")).toBe(false);
+    expect(hasStage(bare.harness, "compact")).toBe(false);
+    expect(hasStage(bare.harness, "next")).toBe(false);
+    expect(bare.tools.size).toBe(0);
+
+    const { result } = await runCoreTurn(bare, "Say hello");
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Hello from bare core." },
+    });
+    expect(scripted.calls[0]?.tools ?? []).toEqual([]);
+    expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Be direct.");
+  });
+
+  it("auto-registers durable tools when composed with defaultToolsHarness", async () => {
+    let clock = 10_000;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "bare-sleep-1", input: { seconds: 3 }, name: "sleep" } },
+      "Bare sleep finished.",
+    ]);
+    const bare = createBareCoreAgent({
+      harness: defaultToolsHarness,
+      model: scripted.model,
+      name: "bare-with-default-tools",
+    });
+    const runtime = createFencedActorRuntime({
+      ...bare,
+      now: () => clock,
+      storage: createMemoryStorage(),
+    });
+
+    const parked = await runtime.deliver("sess-bare-sleep", { message: "sleep 3s" });
+    expect(parked.status).toBe("parked");
+    expect(parked.wakeAt).toBe(13_000);
+    expect((scripted.calls[0]?.tools ?? []).map((t) => t.name).sort()).toEqual([
+      "ask_question",
+      "sleep",
+    ]);
+
+    clock = 13_000;
+    const resumed = await runtime.wake("sess-bare-sleep");
+    expect(resumed?.status).toBe("idle");
+    expect(resumed?.settledTurn).toEqual({ output: "Bare sleep finished." });
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"waitedSeconds":3');
+  });
+
+  it("runs a full tool-calling turn cleanly with no HITL handlers wired", async () => {
+    let lookups = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "bare-tool-1", input: { key: "status" }, name: "lookup" } },
+      "Status is green.",
+    ]);
+    const bare = createBareCoreAgent({
+      model: scripted.model,
+      name: "bare-tool-agent",
+      tools: {
+        lookup: defineCoreTool({
+          description: "Read a value.",
+          execute: async ({ key }) => {
+            lookups += 1;
+            return { key, value: "green" };
+          },
+          inputSchema: z.object({ key: z.string() }),
+        }),
+      },
+    });
+
+    expect(bare.harness.hitl).toBeUndefined();
+    const runtime = createFencedActorRuntime({
+      ...bare,
+      storage: createMemoryStorage(),
+    });
+    const delivered = await runtime.deliver("sess-bare-tool", { message: "Check status" });
+    expect(delivered.status).toBe("idle");
+    expect(delivered.settledTurn).toEqual({ output: "Status is green." });
+    expect(lookups).toBe(1);
+    expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain('"value":"green"');
+  });
+
+  it("fails closed when approval tools, answers, or authorization callbacks reach a bare runtime without HITL handlers", async () => {
+    expect(() =>
+      createBareCoreAgent({
+        model: createScriptedModel(["ok"]).model,
+        tools: {
+          deploy: defineCoreTool({
+            approval: () => "user-approval",
+            description: "Deploy.",
+            execute: () => "deployed",
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+    ).toThrow(HitlHandlersRequiredError);
+
+    let dynamicRuns = 0;
+    const dynamicBare = createBareCoreAgent({
+      harness: defineHarness({
+        tools: {
+          deploy: defineCoreTool({
+            approval: () => "user-approval",
+            description: "Deploy.",
+            execute: () => {
+              dynamicRuns += 1;
+              return "deployed";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      }),
+      model: createScriptedModel([{ toolCall: { id: "dyn-approve-1", input: {}, name: "deploy" } }])
+        .model,
+      name: "bare-dynamic-approval",
+    });
+    const dynamicRuntime = createFencedActorRuntime({
+      ...dynamicBare,
+      storage: createMemoryStorage(),
+    });
+    await expect(
+      dynamicRuntime.deliver("sess-bare-dynamic-approval", { message: "Deploy now" }),
+    ).rejects.toThrow(HitlHandlersRequiredError);
+    expect(dynamicRuns).toBe(0);
+
+    const bare = createBareCoreAgent({
+      model: createScriptedModel(["ok"]).model,
+      name: "bare-fail-closed",
+    });
+    const runtime = createFencedActorRuntime({
+      ...bare,
+      storage: createMemoryStorage(),
+    });
+    await expect(
+      runtime.deliver("sess-bare-answer", {
+        answers: [
+          {
+            deliveryId: "d-bare-ans",
+            interactionId: "req-1",
+            optionId: "approve",
+            responseId: "r-bare-ans",
+          },
+        ],
+        deliveries: [{ deliveryId: "d-bare-ans", parts: [] }],
+      }),
+    ).rejects.toThrow(HitlHandlersRequiredError);
+
+    await expect(
+      runtime.deliver("sess-bare-auth", {
+        authorizationCallbacks: [
+          {
+            attemptId: "att-1",
+            callback: { method: "GET", params: {} },
+            connectionName: "linear",
+          },
+        ],
+      }),
+    ).rejects.toThrow(HitlHandlersRequiredError);
+  });
+
+  it("wires full HITL handlers automatically on createCoreAgent and createCoreSession for approvals and stale responses", async () => {
+    let deployRuns = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "core-approve-1", input: { target: "prod" }, name: "deploy" } },
+      "Deployed to prod.",
+      "Received your follow-up.",
+    ]);
+    const agentInput = {
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      name: "core-hitl-default",
+      tools: {
+        deploy: defineCoreTool({
+          approval: () => "user-approval",
+          description: "Deploy target.",
+          execute: async ({ target }) => {
+            deployRuns += 1;
+            return { deployed: target };
+          },
+          inputSchema: z.object({ target: z.string() }),
+        }),
+      },
+    };
+    const core = createCoreAgent(agentInput);
+    expect(core.harness.hitl).toBeDefined();
+
+    const session = createCoreSession({
+      agent: agentInput,
+      storage: memory(),
+    });
+    const parked = await session.send("Deploy prod");
+    expect(parked.status).toBe("parked");
+    expect(deployRuns).toBe(0);
+    const [pending] = await session.pending();
+    expect(pending?.request.kind).toBe("approval");
+
+    const settled = await session.answer(pending!.interactionId, { optionId: "approve" });
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn).toEqual({ output: "Deployed to prod." });
+    expect(deployRuns).toBe(1);
+
+    const stale = await session.answer(pending!.interactionId, {
+      optionId: "approve",
+      text: "actually wait",
+    });
+    expect(stale.status).toBe("idle");
+  });
+});
+
+describe("createStructuredOutputHarness", () => {
+  const schema = {
+    additionalProperties: false,
+    properties: {
+      answer: { type: "string" },
+      count: { type: "number" },
+    },
+    required: ["answer", "count"],
+    type: "object",
+  } as const;
+
+  it("settles structured output via tools + next, self-corrects invalid input, retries prose, and fails on exhaustion", async () => {
+    const scripted = createScriptedModel([
+      "Plain prose first.",
+      { toolCall: { id: "bad-1", input: { answer: 42, count: "nope" }, name: "structured_reply" } },
+      { toolCall: { id: "good-1", input: { answer: "done", count: 3 }, name: "structured_reply" } },
+    ]);
+    const session = createCoreSession({
+      agent: {
+        harness: createStructuredOutputHarness(schema),
+        model: scripted.model,
+        name: "structured-trial",
+      },
+      storage: memory(),
+    });
+    const settled = await session.send("Give structured answer");
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toEqual({ answer: "done", count: 3 });
+    expect(scripted.callCount()).toBe(3);
+
+    const stubborn = createScriptedModel(["prose 1", "prose 2", "prose 3"]);
+    const failing = createCoreSession({
+      agent: {
+        harness: createStructuredOutputHarness(schema),
+        model: stubborn.model,
+        name: "structured-fail",
+      },
+      storage: memory(),
+    });
+    const failed = await failing.send("Refuse to call tool");
+    expect(failed.status).toBe("idle");
+    expect(failed.settledTurn?.isError).toBe(true);
+    expect(stubborn.callCount()).toBe(3);
+  });
+
+  it("enforces agent-wide denial and human approval with toolCatalogHarness for direct and deferred tools", async () => {
+    let directRuns = 0;
+    let deferredRuns = 0;
+    const tools = {
+      direct_op: defineTool({
+        description: "Direct tool.",
+        execute: () => {
+          directRuns += 1;
+          return { ok: true };
+        },
+        inputSchema: z.object({}),
+      }),
+      hidden_op: defineTool({
+        deferred: true,
+        description: "Deferred tool.",
+        execute: () => {
+          deferredRuns += 1;
+          return { ok: true };
+        },
+        inputSchema: z.object({}),
+      }),
+    };
+
+    const denyModel = createScriptedModel([
+      { toolCall: { id: "d-1", input: {}, name: "direct_op" } },
+      { toolCall: { id: "d-2", input: { input: {}, name: "hidden_op" }, name: CALL_TOOL_NAME } },
+      "Blocked both.",
+    ]);
+    const denySession = createCoreSession({
+      agent: {
+        approval: () => ({ reason: "blocked by policy", type: "denied" }),
+        harness: buildDirectoryHarness(),
+        model: denyModel.model,
+        name: "catalog-deny",
+        tools,
+      },
+      storage: memory(),
+    });
+    const denied = await denySession.send("Run both");
+    expect(denied.status).toBe("idle");
+    expect(directRuns).toBe(0);
+    expect(deferredRuns).toBe(0);
+    denySession.close();
+
+    const askModel = createScriptedModel([
+      { toolCall: { id: "a-1", input: { input: {}, name: "hidden_op" }, name: CALL_TOOL_NAME } },
+      "Approved deferred.",
+    ]);
+    const askSession = createCoreSession({
+      agent: {
+        approval: () => "user-approval",
+        harness: buildDirectoryHarness(),
+        model: askModel.model,
+        name: "catalog-ask",
+        tools,
+      },
+      storage: memory(),
+    });
+    const parked = await askSession.send("Run deferred");
+    expect(parked.status).toBe("parked");
+    expect(deferredRuns).toBe(0);
+    askSession.close();
+  });
+});
+
+describe("agent-level Approval configuration", () => {
+  it("composes agent-level Approval prompt as fallback when a tool lacks its own prompt and preserves tool-level prompt", async () => {
+    const scripted = createScriptedModel([
+      { toolCall: { id: "call-1", input: { target: "prod" }, name: "deploy" } },
+      { toolCall: { id: "call-2", input: { target: "prod" }, name: "custom_deploy" } },
+      "All deployed.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        approval: {
+          prompt: ({ input, toolName }) =>
+            `Agent gate for ${toolName}(${String((input as { target?: string }).target)})`,
+          request: () => "user-approval",
+        },
+        defaultTools: false,
+        model: scripted.model,
+        name: "approval-fallback",
+        tools: {
+          custom_deploy: defineTool({
+            approval: {
+              prompt: ({ input }) => `Tool-specific prompt for ${input.target}`,
+              request: () => "approved",
+            },
+            description: "Deploy with custom prompt.",
+            execute: () => ({ ok: true }),
+            inputSchema: z.object({ target: z.string() }),
+          }),
+          deploy: defineTool({
+            description: "Deploy without tool prompt.",
+            execute: () => ({ ok: true }),
+            inputSchema: z.object({ target: z.string() }),
+          }),
+        },
+      },
+      storage: memory(),
+    });
+    try {
+      const parked1 = await session.send("Deploy prod");
+      expect(parked1.status).toBe("parked");
+      const [ask1] = await session.pending();
+      expect(ask1?.request.prompt).toBe("Agent gate for deploy(prod)");
+
+      const parked2 = await session.answer(ask1!.interactionId, { optionId: "approve" });
+      expect(parked2.status).toBe("parked");
+      const [ask2] = await session.pending();
+      expect(ask2?.request.prompt).toBe("Tool-specific prompt for prod");
+
+      const done = await session.answer(ask2!.interactionId, { optionId: "approve" });
+      expect(done.status).toBe("idle");
+      expect(done.settledTurn?.output).toBe("All deployed.");
+    } finally {
+      session.close();
+    }
+  });
+
+  it("populates plain registration field on HarnessToolDefinition so struct spreads preserve it", () => {
+    const durable = defineBuiltinDurableTool({
+      description: "Wait briefly.",
+      inputSchema: z.object({}),
+      run: async () => "ok",
+    });
+    const core = createCoreAgent({
+      defaultTools: false,
+      model: "openai/gpt-5.4",
+      tools: { wait_brief: durable },
+    });
+    const def = core.tools.get("wait_brief");
+    expect(def?.registration?.kind).toBe("durable");
+    const { ...spread } = def!;
+    expect(registrationOf(spread)?.kind).toBe("durable");
+  });
+
+  it("folds defaults.extraBaseLayers definitions into activeStages", () => {
+    const extra = defineHarness({
+      on: { "turn.settled": () => {} },
+      tools: {
+        extra_ping: defineTool({
+          description: "Ping.",
+          execute: () => "pong",
+          inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+        }),
+      },
+      request: (_ctx, below) => below(),
+    });
+    const core = createCoreAgent({
+      defaultTools: true,
+      harness: false,
+      model: "openai/gpt-5.4",
+    });
+    expect(hasStage(core.harness, "tools")).toBe(false);
+
+    const custom = assembleCoreAgent(
+      { model: "openai/gpt-5.4" },
+      { extraBaseLayers: stackOf([{ harness: extra, label: "extra" }]).layers },
+    );
+    expect(hasStage(custom.harness, "tools")).toBe(true);
+    expect(hasStage(custom.harness, "request")).toBe(true);
+    expect(hasStage(custom.harness, "on")).toBe(true);
   });
 });

@@ -5,9 +5,8 @@ import { createRequire } from "node:module";
 import { dirname, extname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { copyCompiledAssets } from "./copy-compiled-assets.mjs";
 import { copyRuntimeAssets } from "./copy-runtime-assets.mjs";
-import { hasBuildPrerequisites } from "./sync-extensions.mjs";
+import { hasBuildPrerequisites, syncExtensions } from "./sync-extensions.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -63,7 +62,7 @@ async function computeTarballStamp(root) {
 }
 
 if (!process.env.TURBO_HASH || !(await hasBuildPrerequisites())) {
-  await runNode(["./scripts/vendor-compiled.mjs"]);
+  await syncExtensions();
 }
 
 await rm(new URL("../dist", import.meta.url), { recursive: true, force: true });
@@ -75,8 +74,6 @@ const results = await Promise.allSettled([
     "tsconfig.build.json",
   ]),
   runNode(["--conditions=eve-source", "./scripts/build-rolldown.mjs"]),
-  copyCompiledAssets(),
-  runNode(["./scripts/check-bin-runtime-dependencies.mjs"]),
   runNode(["../../scripts/copy-package-license.mjs", "."]),
   runNode(["./scripts/copy-docs.mjs", "--from-source"]),
 ]);
@@ -87,6 +84,7 @@ if (errors.length > 0) throw new AggregateError(errors, "Failed to build eve.");
 
 await copyRuntimeAssets();
 await runNode(["./scripts/stamp-version-tokens.mjs"]);
+await runNode(["./scripts/check-bin-runtime-dependencies.mjs"]);
 await runNode(["../../scripts/stage-package.mjs", "."]);
 await runNode(["./scripts/prune-declarations.mjs", ".package"]);
 

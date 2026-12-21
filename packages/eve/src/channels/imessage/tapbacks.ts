@@ -1,20 +1,15 @@
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { loadContext } from "#context/container.js";
-import type {
-  Adapter,
-  Author,
-  Chat,
-  Message,
-  ReactionEvent,
-  Thread,
-} from "#compiled/chat/index.js";
+import type { Adapter, Author, Chat, Message, ReactionEvent, Thread } from "chat";
 import type {
   ChatSdkChannel,
   ChatSdkChannelBridge,
   ChatSdkChannelState,
 } from "#channels/chat-sdk/index.js";
 import { isChannel } from "#channel/instrumentation.js";
+import { truncate } from "#channel/text.js";
 import { fetchMessageBestEffort } from "#channels/chat-sdk/fetch-message.js";
+import { graphemes } from "#shared/text-boundaries.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 
@@ -114,7 +109,6 @@ const TAPBACK_BY_GLYPH: Readonly<Record<string, IMessageTapbackType>> = {
 };
 
 const EMOJI = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 const ADDED_VERB: Readonly<Record<IMessageTapbackType, string>> = {
   dislike: "Disliked",
@@ -140,9 +134,7 @@ export function toIMessageTapback(event: ReactionEvent): IMessageTapback {
 
 export function iMessageTapbackText(tapback: IMessageTapback): string {
   const text = tapback.message?.text.trim();
-  const target = text
-    ? `“${text.length > MAX_QUOTED_CHARS ? `${text.slice(0, MAX_QUOTED_CHARS - 1)}…` : text}”`
-    : "a message";
+  const target = text ? `“${truncate(text, MAX_QUOTED_CHARS, "…")}”` : "a message";
   const standard = isStandardTapback(tapback.tapback);
   if (!tapback.added) {
     return `Tapback: Removed ${standard ? `a ${tapback.tapback} tapback` : tapback.tapback} from ${target}`;
@@ -246,7 +238,7 @@ function normalizeOutgoingTapback(value: string): string | undefined {
   if (isStandardTapback(lower)) return lower;
   const standard = TAPBACK_BY_GLYPH[trimmed];
   if (standard !== undefined) return standard;
-  const segments = [...graphemes.segment(trimmed)];
+  const segments = graphemes(trimmed);
   return segments.length === 1 && EMOJI.test(trimmed) ? trimmed : undefined;
 }
 

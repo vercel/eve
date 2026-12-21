@@ -1,7 +1,7 @@
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
-import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
+import { approvalsLayer } from "#embed/core-agent.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import {
@@ -15,6 +15,7 @@ import type { SessionAgentSettings } from "#runtime/sessions/session-agent.js";
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,
+  AgentWorkflowVmDefinition,
   PublicAgentDynamicModelResult,
   SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
@@ -23,28 +24,26 @@ import type {
   AgentToolModelResolver,
   AgentToolResolvedModelSelection,
 } from "#tools/agent-models.js";
-import { builtinsLayer } from "./builtins.js";
 import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
-import { catalogLayerFor, standaloneCatalogLayer } from "./catalog.js";
-import { connectionsLayer } from "./connections.js";
 import {
   DynamicModelSelectionError,
-  EMPTY_STACK,
   givenModel,
-  section,
-  SECTION_ORDER,
   type HarnessLayer,
-  type HarnessStack,
   type InternalLayerRun,
   type ModelChoice,
 } from "#definitions/harness/stack.js";
-import { instructionsLayer, workspaceLayer } from "./instructions.js";
-import { skillsLayer } from "./skills.js";
-import { staticToolsLayer } from "./tools.js";
+export {
+  assembleAgentPlanLayers,
+  buildAgentStack,
+  type AgentPlan,
+  type AssembledAgentPlan,
+  type ResolveHarnessModel,
+} from "./agent-plan.js";
+export type { DefaultRuntimeHarnessOptions } from "./default-runtime-harness.js";
 
 export async function resolveEveDynamicModel(
   result: PublicAgentDynamicModelResult,
-  bundle: CompiledBundle,
+  bundle: Pick<CompiledBundle, "modelMetadata">,
   defaults?: RuntimeModelSelectionDefaults,
 ): Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }> {
   const selection = await resolveRuntimeModelSelection({
@@ -64,50 +63,39 @@ export async function resolveEveDynamicModel(
   return { choice: live ?? { reference: selection.reference }, live };
 }
 
-export const approvalsLayer: HarnessLayer = {
-  id: "eve.approvals",
-  label: "pending approval notes",
-  resolveSystem: async (run, below) => {
-    const existing = await below();
-    const view = run.where.call === undefined ? undefined : run.where.step?.view?.();
-    const note = view === undefined ? undefined : pendingApprovalsNote(view);
-    return note === undefined
-      ? existing
-      : [
-          ...existing,
-          section("eve.approvals", note, { order: SECTION_ORDER.approvals, part: "own" }),
-        ];
-  },
-};
+export { approvalsLayer };
 
 const PARENT_MODEL_SLOT = {
   id: "eve.model.parent",
   label: "the model the session was given",
 } as const;
 
-export const parentModelLayer: HarnessLayer = {
-  ...PARENT_MODEL_SLOT,
-  resolveModel: async (run, below) => {
-    if (run.where.model?.purpose === "compaction") {
-      const reference = run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model;
-      return reference !== undefined ? { reference } : await below();
-    }
-    const reference = givenModel(run.container);
-    if (reference === undefined) return await below();
-    if (reference.sourceModelResolver !== true) return { reference };
-    return (await resolveParentModelResolver(run, reference)) ?? { reference };
-  },
-};
+export function parentModelLayerFor(bundle?: CompiledBundle): HarnessLayer {
+  return {
+    ...PARENT_MODEL_SLOT,
+    resolveModel: async (run, below) => {
+      if (run.where.model?.purpose === "compaction") {
+        const reference = run.container.get(DynamicSubagentAgentConfigKey)?.compaction?.model;
+        return reference !== undefined ? { reference } : await below();
+      }
+      const reference = givenModel(run.container);
+      if (reference === undefined) return await below();
+      if (reference.sourceModelResolver !== true) return { reference };
+      return (await resolveParentModelResolver(run, reference, bundle)) ?? { reference };
+    },
+  };
+}
 
 async function resolveParentModelResolver(
   run: InternalLayerRun,
   reference: RuntimeModelReference,
+  closedBundle?: CompiledBundle,
 ): Promise<ModelChoice | undefined> {
   const kept = await cachedSlot(
     run,
     PARENT_MODEL_SLOT,
     async (evaluation) => {
-      const bundle = compiledBundleOf(run.container);
+      const bundle = closedBundle ?? compiledBundleOf(run.container);
       if (bundle === undefined) {
         throw new DynamicModelSelectionError(
           new Error(
@@ -175,7 +163,9 @@ function loadAgentToolModelResolver(
   return models.resolve;
 }
 
-export const staticModelLayer = (bundle: CompiledBundle): HarnessLayer | undefined =>
+export const staticModelLayer = (bundle: {
+  readonly turnAgent: { readonly model?: RuntimeModelReference };
+}): HarnessLayer | undefined =>
   bundle.turnAgent.model === undefined
     ? undefined
     : {
@@ -199,25 +189,21 @@ export const compactionModelLayer = (
           run.where.model?.purpose === "compaction" ? { reference } : below(),
       };
 
-export async function loadDynamicModelLayer(
-  bundle: CompiledBundle,
-): Promise<HarnessLayer | undefined> {
-  const dynamicModel = bundle.turnAgent.dynamicModel;
-  if (dynamicModel === undefined) return undefined;
-  const definition = await loadDynamicRuntimeModelDefinition({
-    dynamicModel,
-    scope: { graph: bundle.graph, nodeId: bundle.nodeId },
-  });
-  const choose = authoredEvaluate(dynamicEvaluate(definition));
+export function dynamicModelSlotLayer(
+  slot: { readonly id: string; readonly label: string },
+  choose: (
+    ctx: Parameters<Parameters<typeof dynamicSlotLayer>[1]>[0],
+  ) => Promise<unknown> | unknown,
+  resolve: (
+    result: PublicAgentDynamicModelResult,
+  ) => Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }>,
+): HarnessLayer {
   return dynamicSlotLayer(
-    { id: "model:agent", label: `${dynamicModel.logicalPath}#model` },
+    slot,
     async (evaluation) => {
       const result = await choose(evaluation);
       try {
-        const { choice, live } = await resolveEveDynamicModel(
-          result as PublicAgentDynamicModelResult,
-          bundle,
-        );
+        const { choice, live } = await resolve(result as PublicAgentDynamicModelResult);
         return {
           ...(live !== undefined && { live }),
           value: parseJsonValue({ reference: choice.reference }),
@@ -240,53 +226,20 @@ export async function loadDynamicModelLayer(
   );
 }
 
-export interface AgentLayers {
-  readonly model: readonly HarnessLayer[];
-  readonly instructions: readonly HarnessLayer[];
-  readonly connections: readonly HarnessLayer[];
-  readonly tools: readonly HarnessLayer[];
-  readonly skills: readonly HarnessLayer[];
-  readonly harness?: HarnessStack;
-  readonly files: {
-    readonly hooks: readonly HarnessLayer[];
-    readonly dynamicSubagents: readonly HarnessLayer[];
-    readonly memory: readonly HarnessLayer[];
-    readonly scheduleTools: readonly HarnessLayer[];
-  };
-}
-
-export function buildAgentStack(contents: AgentLayers): HarnessStack {
-  const { files } = contents;
-  const harness = contents.harness ?? EMPTY_STACK;
-  const trackDynamicTools =
-    contents.tools.length > 0 ||
-    files.dynamicSubagents.length > 0 ||
-    files.scheduleTools.length > 0;
-  return {
-    activeStages: harness.activeStages,
-    layers: [
-      parentModelLayer,
-      harness.naked ? standaloneCatalogLayer : catalogLayerFor({ trackDynamicTools }),
-      ...harness.layers,
-      ...(!harness.naked ? [builtinsLayer] : []),
-      approvalsLayer,
-      ...(!harness.naked ? [workspaceLayer] : []),
-      skillsLayer,
-      ...[...contents.skills].reverse(),
-      connectionsLayer,
-      ...[...files.scheduleTools].reverse(),
-      ...[...contents.tools].reverse(),
-      ...[...files.memory].reverse(),
-      ...[...files.dynamicSubagents].reverse(),
-      staticToolsLayer,
-      ...[...contents.connections].reverse(),
-      ...[...contents.instructions].reverse(),
-      instructionsLayer,
-      ...[...contents.model].reverse(),
-      ...[...files.hooks].reverse(),
-    ],
-    naked: harness.naked,
-  };
+export async function loadDynamicModelLayer(
+  bundle: CompiledBundle,
+): Promise<HarnessLayer | undefined> {
+  const dynamicModel = bundle.turnAgent.dynamicModel;
+  if (dynamicModel === undefined) return undefined;
+  const definition = await loadDynamicRuntimeModelDefinition({
+    dynamicModel,
+    scope: { graph: bundle.graph, nodeId: bundle.nodeId },
+  });
+  return dynamicModelSlotLayer(
+    { id: "model:agent", label: `${dynamicModel.logicalPath}#model` },
+    authoredEvaluate(dynamicEvaluate(definition)),
+    (result) => resolveEveDynamicModel(result, bundle),
+  );
 }
 
 export interface AgentSettingsFields {
@@ -298,6 +251,7 @@ export interface AgentSettingsFields {
   readonly modelCallsPerStep?: number;
   readonly reasoning?: AgentReasoningDefinition;
   readonly retention?: AgentWorkflowRetentionDefinition;
+  readonly workflowVm?: AgentWorkflowVmDefinition;
 }
 
 export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
@@ -321,5 +275,6 @@ export function settingsOf(fields: AgentSettingsFields): SessionAgentSettings {
     modelCallsPerStep: fields.modelCallsPerStep,
     reasoning: fields.reasoning,
     retention: fields.retention,
+    workflowVm: fields.workflowVm,
   };
 }

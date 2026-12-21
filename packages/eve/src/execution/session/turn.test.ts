@@ -7,7 +7,7 @@ import type { SessionView } from "#harness/session-machine/view.js";
 import type { SessionInbox, SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import { SessionInputQueue } from "#execution/session/input-queue.js";
 import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.js";
-import { sleep } from "#compiled/@workflow/core/index.js";
+import { sleep } from "@workflow/core";
 import { createTurnControl } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { cancelTasksStep } from "#hosts/workflow/tasks/steps.js";
@@ -56,7 +56,7 @@ const WORKFLOW_TURN_HOST: SessionTurnHost = {
   until: (at) => sleep(new Date(at)),
 };
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
+vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal()),
   getWorkflowMetadata: () => ({ url: "https://parent.example" }),
   sleep: () => new Promise<never>(() => {}),

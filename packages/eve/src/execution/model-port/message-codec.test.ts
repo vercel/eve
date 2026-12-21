@@ -2,6 +2,7 @@ import { generateText, type ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
+import { createCoreSession, memory } from "#embed/core-session.js";
 import { moveToolResultFilesToUserMessages } from "#execution/model-port/call/request.js";
 import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
 import {
@@ -9,13 +10,18 @@ import {
   isInjectedMessage,
   type EveModelMessage,
 } from "#shared/eve-message.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
 import {
   decodeStoredMessage,
+  isLegacyAiSdkMessage,
+} from "#backcompat/legacy-message-codec/decode-stored-message.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import {
+  foldCompactionSummaryMessages,
   fromAiSdkMessage,
   fromAiSdkMessages,
-  isLegacyAiSdkMessage,
   toAiSdkMessage,
   toAiSdkMessages,
 } from "./message-codec.js";
@@ -1029,5 +1035,156 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     ).toEqual({ type: "url", url: new URL(blobUri) });
 
     expect(fromAiSdkMessage(sdk)).toEqual(eve);
+  });
+
+  it("folds leading context.compaction onto an immediately following user message on wire projection without altering default round-trip", () => {
+    const filePart = {
+      filename: "diagram.png",
+      mediaType: "image/png",
+      source: { data: "AQID", kind: "base64" as const },
+      type: "file" as const,
+    };
+    const messages: EveModelMessage[] = [
+      {
+        content: "Compacted summary of earlier work.",
+        kind: "context.compaction",
+        metadata: { compactionSource: "custom" },
+        role: "user",
+        summary: true,
+      },
+      {
+        content: [{ text: "Continue with this diagram.", type: "text" }, filePart],
+        kind: "user",
+        metadata: { "eve.turn": "turn_2" },
+        role: "user",
+      },
+      { content: "Acknowledged.", role: "assistant" },
+    ];
+
+    const durable = toAiSdkMessages(messages);
+    expect(durable).toHaveLength(3);
+    expect(durable[0]).toMatchObject({
+      content: "Compacted summary of earlier work.",
+      kind: "context.compaction",
+      role: "user",
+      summary: true,
+    });
+
+    const wire = toAiSdkMessages(messages, { foldCompactionSummary: true });
+    expect(wire).toHaveLength(2);
+    expect(wire[0]).toEqual({
+      content: [
+        { text: "Compacted summary of earlier work.", type: "text" },
+        { text: "Continue with this diagram.", type: "text" },
+        {
+          data: "AQID",
+          filename: "diagram.png",
+          mediaType: "image/png",
+          type: "file",
+        },
+      ],
+      kind: "user",
+      metadata: { compactionSource: "custom", "eve.turn": "turn_2" },
+      role: "user",
+    });
+    expect(wire[1]).toEqual({ content: "Acknowledged.", role: "assistant" });
+  });
+
+  it("leaves non-compaction adjacent user turns and compaction followed by assistant untouched", () => {
+    const adjacentNormal: ModelMessage[] = [
+      { content: "Brief", kind: "context.instruction", role: "user" } as ModelMessage,
+      { content: "Question", kind: "user", role: "user" } as ModelMessage,
+    ];
+    expect(foldCompactionSummaryMessages(adjacentNormal)).toEqual(adjacentNormal);
+
+    const compactionThenAssistant: ModelMessage[] = [
+      { content: "Summary", kind: "context.compaction", role: "user" } as ModelMessage,
+      { content: "Previous reply", role: "assistant" },
+      { content: "Next question", kind: "user", role: "user" } as ModelMessage,
+    ];
+    expect(foldCompactionSummaryMessages(compactionThenAssistant)).toEqual(compactionThenAssistant);
+
+    const trailingCompaction: ModelMessage[] = [
+      { content: "Hello", kind: "user", role: "user" } as ModelMessage,
+      { content: "Reply", role: "assistant" },
+      { content: "Summarize.", kind: "context.compaction", role: "user" } as ModelMessage,
+    ];
+    expect(foldCompactionSummaryMessages(trailingCompaction)).toEqual(trailingCompaction);
+  });
+
+  it("folds leading context.compaction onto the first kept user message on the wire while keeping durable history pure", async () => {
+    const seenHistoryShapes: Array<readonly string[]> = [];
+    const scripted = createScriptedModel(["First reply.", "Second reply."]);
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          compact: async (ctx) => {
+            seenHistoryShapes.push(
+              ctx.history.map((m) => (m.role === "user" ? `user:${m.kind ?? ""}` : m.role)),
+            );
+            if (!ctx.requested) return undefined;
+            const keptUser = ctx.history.find((m) => m.role === "user" && m.kind === "user");
+            return [
+              {
+                content: "Compacted summary.",
+                kind: "context.compaction",
+                role: "user",
+                summary: true,
+              },
+              ...(keptUser ? [keptUser] : []),
+            ];
+          },
+        }),
+        model: scripted.model,
+      },
+      storage: memory(),
+    });
+
+    await session.send("Original request.");
+    await session.compact();
+    await session.send("Follow-up question.");
+
+    expect(seenHistoryShapes.at(-1)).toEqual(["user:context.compaction", "user:user", "user:user"]);
+    const secondCallPrompt = scripted.calls[1]!.prompt;
+    const nonSystem = secondCallPrompt.filter((m) => m.role !== "system");
+    expect(nonSystem[0]).toEqual({
+      content: [
+        { text: "Compacted summary.", type: "text" },
+        { text: "Original request.", type: "text" },
+      ],
+      role: "user",
+    });
+    expect(nonSystem.some((m) => m.role === "assistant")).toBe(false);
+  });
+
+  it("does not fold non-user framework messages into context.compaction summaries", () => {
+    const messages = [
+      toAiSdkMessage({
+        content: "Compacted summary.",
+        kind: "context.compaction",
+        role: "user",
+        summary: true,
+      }),
+      toAiSdkMessage({
+        content: "Client context: page=/settings",
+        kind: "context.instruction",
+        role: "user",
+      }),
+      toAiSdkMessage({ content: "State snapshot", kind: "context.state", role: "user" }),
+      toAiSdkMessage({ content: "Loaded memory", kind: "memory.load", role: "user" }),
+      toAiSdkMessage({ content: "Actual user prompt", kind: "user", role: "user" }),
+    ];
+
+    const folded = foldCompactionSummaryMessages(messages).map(fromAiSdkMessage);
+
+    expect(folded).toHaveLength(5);
+    expect(folded[0]).toMatchObject({ content: "Compacted summary.", kind: "context.compaction" });
+    expect(folded[1]).toMatchObject({
+      content: "Client context: page=/settings",
+      kind: "context.instruction",
+    });
+    expect(folded[2]).toMatchObject({ content: "State snapshot", kind: "context.state" });
+    expect(folded[3]).toMatchObject({ content: "Loaded memory", kind: "memory.load" });
+    expect(folded[4]).toMatchObject({ content: "Actual user prompt", kind: "user" });
   });
 });

@@ -7,12 +7,11 @@ import {
   installedInProcessRuntime,
   installedSubscriptionOwners,
 } from "#execution/hosts.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import {
   requireCompiledBundle,
   type CompiledBundle,
 } from "#runtime/sessions/runtime-context-keys.js";
-import { retireSubscriptionOwner } from "#hosts/workflow/subscriptions/owner.js";
 import type {
   ChannelSubscriptionSource,
   SubscriptionBinding,
@@ -45,7 +44,7 @@ function subscriptionOf(binding: SubscriptionBinding): ChannelSubscription {
 async function retire(bindingId: string): Promise<void> {
   const owners = installedSubscriptionOwners();
   if (owners !== undefined) await owners.retire(bindingId);
-  else await retireSubscriptionOwner(bindingId);
+  else await workflowRuns.retireSubscriptionOwner(bindingId);
 }
 
 export const channelSource: SubscriptionSourceRuntime = {
@@ -93,10 +92,14 @@ export const channelSource: SubscriptionSourceRuntime = {
         `Channel subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
       );
     }
+    const createRuntime =
+      installedInProcessRuntime() === undefined
+        ? await workflowRuns.loadCreateRuntime()
+        : undefined;
     const attach = createAttachSessionFn(
       activeSessionRuntime({
         compiledArtifactsSource: bundle.compiledArtifactsSource,
-        createRuntime: createWorkflowRuntime,
+        createRuntime,
       }),
       {
         turnPolicy: "queue",

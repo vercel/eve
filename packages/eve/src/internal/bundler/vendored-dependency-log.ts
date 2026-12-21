@@ -21,11 +21,8 @@ function hasPathSegments(filePath: string, segments: readonly string[]): boolean
   );
 }
 
-function isCompiledVendorPath(filePath: string): boolean {
-  return (
-    hasPathSegments(filePath, [".generated", "compiled"]) ||
-    hasPathSegments(filePath, ["dist", "src", "compiled"])
-  );
+function isVendoredOutputPath(filePath: string): boolean {
+  return hasPathSegments(filePath, ["dist", "vendor"]);
 }
 
 function getLogFilePaths(log: unknown): string[] {
@@ -45,7 +42,7 @@ function isVendoredDependencyWarning(log: unknown): boolean {
   const filePaths = getLogFilePaths(log);
   return (
     filePaths.length > 0 &&
-    filePaths.every((filePath) => isNodeModulesPath(filePath) || isCompiledVendorPath(filePath))
+    filePaths.every((filePath) => isNodeModulesPath(filePath) || isVendoredOutputPath(filePath))
   );
 }
 

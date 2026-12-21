@@ -3,6 +3,7 @@ import {
   isAgentModelsWorkflowId,
   type ProgramWorkflowCall,
 } from "#execution/core/background-tasks.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
 import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
@@ -15,13 +16,15 @@ export type ProgramCallKind = "inline" | "workflow" | "agent" | "serve" | "progr
 
 export function programCallKind(definition: HarnessToolDefinition): ProgramCallKind {
   if (definition.execute !== undefined) return "inline";
-  if (isAgentTool(definition) || isAgentModelsWorkflowId(definition.workflowId)) return "agent";
-  if (isWorkflowProgramTool(definition)) return "program";
+  if (
+    isAgentTool(definition) ||
+    isAgentModelsWorkflowId(definition.workflowId) ||
+    registrationOf(definition)?.kind === "delegate"
+  ) {
+    return "agent";
+  }
+  if (definition.workflowProgram !== undefined) return "program";
   return entryPointOf(definition) === "serve" ? "serve" : "workflow";
-}
-
-function isWorkflowProgramTool(definition: HarnessToolDefinition): boolean {
-  return definition.workflowProgram !== undefined;
 }
 
 export function splitProgramAgentInput(

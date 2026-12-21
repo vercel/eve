@@ -6,8 +6,8 @@ import {
   modify as modifyJsonc,
   type ParseError,
   parse as parseJsonc,
-} from "#compiled/jsonc-parser/index.js";
-import type { RegistryConfig, RegistrySource } from "#compiled/shadcn-registry/index.js";
+} from "jsonc-parser";
+import type { RegistryConfig, RegistrySource } from "./registry-client.js";
 import { resolveEveProjectContext } from "#internal/project-context.js";
 import type { Asker } from "#setup/ask.js";
 import {

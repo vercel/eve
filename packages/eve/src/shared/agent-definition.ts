@@ -1,7 +1,7 @@
 import type { LanguageModel } from "ai";
-import type { CompactionStrategy } from "#shared/compaction-strategy.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
+import type { HarnessMount } from "#shared/harness-definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
@@ -271,12 +271,6 @@ export type SessionUsageLimitSetting = SessionUsageLimit | SessionUsageLimitConf
  */
 export interface AgentExperimentalDefinition {
   /**
-   * Replaces when and how eve compacts the history. eve calls it before every model call with the
-   * history and a `below()` that runs eve's built-in compaction, which `compaction` configures.
-   * Return the history to keep, or `undefined` to keep it as it is.
-   */
-  readonly compaction?: CompactionStrategy;
-  /**
    * Starts auto-approved inline tool calls eagerly as each `tool-call` part
    * arrives in the model stream instead of waiting for stream completion.
    *
@@ -297,6 +291,14 @@ export interface AgentExperimentalDefinition {
    * @default false
    */
   readonly eagerToolExecution?: boolean;
+  /**
+   * Composes experimental harness layers around this agent's turn loop.
+   *
+   * Pass a {@link Harness} to wrap eve's default operational harness stack,
+   * `{ replace: harness }` to replace the default stack, or `false` to disable
+   * operational defaults while preserving authored resources and safety floors.
+   */
+  readonly harness?: HarnessMount;
   /**
    * Durable Workflow runtime configuration.
    */
@@ -349,6 +351,20 @@ export const AGENT_WORKFLOW_RETENTION_VALUES = [0, "default"] as const;
 export type AgentWorkflowRetentionDefinition = (typeof AGENT_WORKFLOW_RETENTION_VALUES)[number];
 
 /**
+ * Supported Workflow SDK virtual-machine engines.
+ */
+export const AGENT_WORKFLOW_VM_VALUES = ["node", "quickjs"] as const;
+
+/**
+ * JavaScript engine that executes durable workflow functions.
+ *
+ * `"node"` uses Node.js `node:vm` (default). `"quickjs"` opts into the
+ * experimental QuickJS WebAssembly VM with VM-memory snapshotting and a
+ * build-time prebuilt baseline heap. Step functions always run on Node.js.
+ */
+export type AgentWorkflowVmDefinition = (typeof AGENT_WORKFLOW_VM_VALUES)[number];
+
+/**
  * Advanced durable-runtime configuration for eve's Workflow SDK integration.
  */
 export interface AgentWorkflowDefinition {
@@ -392,6 +408,21 @@ export interface AgentWorkflowDefinition {
    */
   readonly retention?: AgentWorkflowRetentionDefinition;
   /**
+   * Workflow virtual-machine engine used to execute durable workflow functions
+   * (`"node"` or `"quickjs"`). Root agent config only; subagents inherit the
+   * root agent's selection.
+   *
+   * Setting `"quickjs"` opts into the experimental QuickJS WebAssembly VM,
+   * bundles its engine assets and prebuilt baseline heap at build time, and
+   * starts runs on QuickJS when the `WORKFLOW_VM` environment variable is not set.
+   * Set `WORKFLOW_VM=quickjs` at both build time and runtime to opt in without
+   * changing `agent.ts`, or set `WORKFLOW_VM=node` at runtime to roll back a
+   * QuickJS build to Node without rebuilding.
+   *
+   * @default "node"
+   */
+  readonly vm?: AgentWorkflowVmDefinition;
+  /**
    * Workflow world module used for durable workflow storage, queueing, hooks,
    * and streaming.
    */
@@ -405,11 +436,8 @@ export interface AgentWorkflowDefinition {
  */
 export type AgentToolExposure = boolean | "deferred";
 
-export type InternalAgentExperimentalDefinition = Omit<
-  AgentExperimentalDefinition,
-  "compaction"
-> & {
-  readonly compaction?: true;
+export type InternalAgentExperimentalDefinition = Omit<AgentExperimentalDefinition, "harness"> & {
+  readonly harness?: true;
 };
 
 export type InternalAgentDefinition = {

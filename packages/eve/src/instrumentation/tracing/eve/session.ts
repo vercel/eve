@@ -1,4 +1,4 @@
-import type { Context, SpanContext } from "#compiled/@opentelemetry/api/index.js";
+import type { Context, SpanContext } from "@opentelemetry/api";
 import { enteredView } from "#harness/session-machine/current.js";
 import { contextStorage } from "#context/container.js";
 
@@ -30,18 +30,13 @@ import type { AgentTurnTraceState } from "#instrumentation/tracing/eve/agent-tra
 import { applyPrincipalTraceDecision } from "#instrumentation/principal-summary.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import type { ConversationEnvironment } from "#context/conversation-context.js";
-import { ROOT_CONTEXT } from "#compiled/@opentelemetry/api/index.js";
+import { ROOT_CONTEXT } from "@opentelemetry/api";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
 import {
   traceSessionIdOf,
   withOperationTraceContext,
 } from "#instrumentation/tracing/eve/conversation-context.js";
-import type {
-  AgentSpanIdGenerator,
-  AgentRun,
-  TraceLink,
-  TurnOperation,
-} from "#compiled/@vercel/agent-runs/index.js";
+import type { AgentSpanIdGenerator, AgentRun, TraceLink, TurnOperation } from "@vercel/agent-runs";
 
 interface EveSessionTracingInput {
   readonly tracing: AgentRun;

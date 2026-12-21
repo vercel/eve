@@ -1,18 +1,12 @@
 import type { FlexibleSchema, JSONSchema7, Schema } from "ai";
 
-import { TypeValidationError } from "#compiled/@ai-sdk/provider/index.js";
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 import { isObject } from "#shared/guards.js";
-import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { nodeBuiltin, nodeCwd } from "#shared/node-runtime.js";
-import { createCfworkerJsonSchemaValidator } from "#tools/json-schema-validator.js";
+import type { JsonObject } from "#shared/json.js";
+import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
   getStandardSchemaProperties,
-  readJsonSchemaEmitter,
   type SchemaDirection,
   type SchemaResult,
   type ToolSchemaSource,
@@ -94,7 +88,7 @@ export function defineJsonSchema<T = unknown>(
     "~standard": {
       version: 1,
       vendor: "eve",
-      validate: createCfworkerJsonSchemaValidator(
+      validate: createJsonSchemaValidator(
         schema,
         check as ((value: unknown) => string | undefined) | undefined,
       ),
@@ -125,35 +119,6 @@ export const UNSPECIFIED_INPUT_SCHEMA: ToolSchema = {
 };
 
 const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
-
-type AiAsSchema = typeof import("ai").asSchema;
-
-let cachedAsSchema: AiAsSchema | undefined;
-
-const LEGACY_ZOD_ERROR =
-  "Zod 3 input schemas require a Node.js runtime with the `ai` package available. Upgrade to Zod 4 or provide a plain JSON Schema object.";
-
-function loadLegacyZodAsSchema(): AiAsSchema {
-  if (cachedAsSchema !== undefined) return cachedAsSchema;
-  const nodeModule = nodeBuiltin("node:module");
-  if (nodeModule === undefined) {
-    throw new Error(LEGACY_ZOD_ERROR);
-  }
-  let ai: { readonly asSchema: AiAsSchema };
-  try {
-    ai = nodeModule.createRequire(import.meta.url)("ai") as { readonly asSchema: AiAsSchema };
-  } catch {
-    try {
-      ai = nodeModule.createRequire(`${nodeCwd()}/package.json`)("ai") as {
-        readonly asSchema: AiAsSchema;
-      };
-    } catch (cause) {
-      throw new Error(LEGACY_ZOD_ERROR, { cause });
-    }
-  }
-  cachedAsSchema = ai.asSchema;
-  return cachedAsSchema;
-}
 
 const modelSchemaCache: Record<SchemaDirection, WeakMap<object, Schema>> = {
   input: new WeakMap(),
@@ -186,12 +151,12 @@ export function toModelSchema(
     },
     validate: async (value: unknown) => {
       const result = await source["~standard"].validate(value);
-      return result.issues === undefined
-        ? { success: true as const, value: result.value }
-        : {
-            success: false as const,
-            error: new TypeValidationError({ value, cause: result.issues }),
-          };
+      if (result.issues === undefined) return { success: true as const, value: result.value };
+      const { TypeValidationError } = await import("ai");
+      return {
+        success: false as const,
+        error: new TypeValidationError({ value, cause: result.issues }),
+      };
     },
   };
   const result = lowered as Schema;
@@ -265,20 +230,114 @@ function serializeSchema(
 }
 
 function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): JsonObject {
-  if (direction === "input" && isLegacyZodSchema(source)) {
-    const asSchema = loadLegacyZodAsSchema();
-    const schema = asSchema(source as Parameters<AiAsSchema>[0]);
-    const { $schema: _schemaVersion, ...canonical } = parseJsonObject(schema.jsonSchema);
-    return canonical;
-  }
   return emitJsonSchema(source, direction);
 }
 
-function isLegacyZodSchema(source: ToolSchemaSource): boolean {
-  const standard = getStandardSchemaProperties(source);
-  return (
-    standard !== undefined &&
-    standard.vendor === "zod" &&
-    readJsonSchemaEmitter(standard, "input") === undefined
-  );
-}
+export const PORTABLE_BUILTIN_TOOL = Symbol.for("eve.portable-builtin-tool");
+
+export const ASK_QUESTION_TOOL_DESCRIPTION =
+  'Ask the user a question and wait for the answer. Use this only when you cannot make good progress without the user\'s input: to choose between materially different approaches, fill in a missing requirement, or confirm something risky or irreversible. Do not ask for information you can find with your other tools, and do not ask the user to confirm routine steps.\n\nUsage:\n- Ask one focused question that includes the context needed to answer it.\n- For a decision, offer 2-3 mutually exclusive options. Put the option you recommend first and end its label with "(Recommended)".\n- Do not add an "Other" option; the user can always type their own answer.\n- The result\'s `answer` is the chosen option\'s label or the user\'s own words.\n- If the question stopped early because a new message arrived, respond to that message instead.\n- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.';
+
+export const MAX_SLEEP_SECONDS = 9_007_199_254_740;
+export const SLEEP_TOOL_DESCRIPTION =
+  "Wait for a specified amount of time before continuing. Use this when a process or condition needs time to change before it is useful to check its progress or status again.";
+
+export const INTERRUPTED_TOOL_MODEL_TEXT =
+  "Interrupted: the user sent a new message. Respond to that message instead.";
+
+export const toInterruptibleToolModelOutput = (
+  output: unknown,
+):
+  | { readonly type: "text"; readonly value: string }
+  | { readonly type: "json"; readonly value: unknown } =>
+  isObject(output) && output.interrupted === true
+    ? { type: "text", value: INTERRUPTED_TOOL_MODEL_TEXT }
+    : { type: "json", value: output };
+
+export const sleepDurationMs = (seconds: number): number => Math.ceil(seconds * 1_000);
+
+const strictObj = (properties: JsonObject, required?: readonly string[]): JsonObject => ({
+  additionalProperties: false,
+  properties,
+  ...(required && { required }),
+  type: "object",
+});
+
+export const ASK_QUESTION_SCHEMA: JsonObject = /*#__PURE__*/ strictObj(
+  {
+    options: {
+      description:
+        'Two or three mutually exclusive choices, recommended option first. Omit for an open-ended question. Never include an "Other" option.',
+      items: /*#__PURE__*/ strictObj(
+        {
+          description: {
+            description: "One short sentence on the impact or tradeoff of choosing this option.",
+            maxLength: 200,
+            minLength: 1,
+            type: "string",
+          },
+          label: {
+            description: "User-facing label, 1-5 words.",
+            maxLength: 80,
+            minLength: 1,
+            type: "string",
+          },
+        },
+        ["description", "label"],
+      ),
+      maxItems: 3,
+      minItems: 2,
+      type: "array",
+    },
+    question: {
+      description: "The question to show the user, with the context needed to answer it.",
+      maxLength: 2000,
+      minLength: 1,
+      type: "string",
+    },
+  },
+  ["question"],
+);
+
+export const INTERRUPTED_OUTPUT_SCHEMA_DATA: JsonObject = /*#__PURE__*/ strictObj(
+  { interrupted: { const: true, type: "boolean" } },
+  ["interrupted"],
+);
+
+export const ASK_QUESTION_OUTPUT_SCHEMA_DATA: JsonObject = {
+  oneOf: [
+    /*#__PURE__*/ strictObj(
+      {
+        answer: {
+          description: "The chosen option's label, or the user's own words.",
+          type: "string",
+        },
+        status: { const: "answered", type: "string" },
+      },
+      ["answer", "status"],
+    ),
+    INTERRUPTED_OUTPUT_SCHEMA_DATA,
+    /*#__PURE__*/ strictObj({ status: { const: "unavailable", type: "string" } }, ["status"]),
+  ],
+};
+
+export const SLEEP_SCHEMA: JsonObject = /*#__PURE__*/ strictObj(
+  {
+    seconds: {
+      description: "How long to wait, in seconds.",
+      exclusiveMinimum: 0,
+      maximum: MAX_SLEEP_SECONDS,
+      type: "number",
+    },
+  },
+  ["seconds"],
+);
+
+export const SLEEP_OUTPUT_SCHEMA_DATA: JsonObject = {
+  oneOf: [
+    /*#__PURE__*/ strictObj({ waitedSeconds: { exclusiveMinimum: 0, type: "number" } }, [
+      "waitedSeconds",
+    ]),
+    INTERRUPTED_OUTPUT_SCHEMA_DATA,
+  ],
+};

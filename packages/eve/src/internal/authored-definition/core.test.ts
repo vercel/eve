@@ -6,6 +6,7 @@ import {
   normalizeScheduleDefinition,
 } from "#internal/authored-definition/core.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
 
 const FAILURE_MESSAGE = "Expected the agent config to match the public eve shape.";
 
@@ -162,31 +163,18 @@ describe("normalizeAgentDefinition", () => {
   });
 
   it("keeps an experimental compaction strategy, and rejects what isn't one", () => {
-    const fn = () => undefined;
-    expect(
-      normalizeAgentDefinition(
-        { model: "openai/gpt-5.4", experimental: { compaction: fn } },
-        FAILURE_MESSAGE,
-      ).experimental,
-    ).toEqual({ compaction: fn });
-    for (const compaction of [
-      "defaultCompaction",
-      { compact: () => undefined },
-      { fallback: () => undefined, strategy: () => undefined },
-    ]) {
-      expect(() =>
-        normalizeAgentDefinition(
-          { model: "openai/gpt-5.4", experimental: { compaction } },
-          FAILURE_MESSAGE,
-        ),
-      ).toThrow('"experimental.compaction" must be a compaction strategy');
-    }
     expect(() =>
       normalizeAgentDefinition(
-        { model: "openai/gpt-5.4", experimental: { harness: {} } },
+        { model: "openai/gpt-5.4", experimental: { compaction: () => undefined } },
         FAILURE_MESSAGE,
       ),
-    ).toThrow(/Unknown key "harness"/);
+    ).toThrow(/Unknown key "compaction"/);
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.4", experimental: { unknownExperimental: {} } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/Unknown key "unknownExperimental"/);
   });
 
   it("rejects a strategy set under the stable compaction key", () => {
@@ -362,6 +350,34 @@ describe("normalizeAgentDefinition", () => {
     expect(definition.experimental?.workflow?.modelCallsPerStep).toBe(4);
   });
 
+  it("accepts experimental.harness HarnessMount values and rejects invalid shapes", () => {
+    const harness = defineHarness({ instructions: "custom" });
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness } },
+        FAILURE_MESSAGE,
+      ).experimental?.harness,
+    ).toBe(harness);
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness: { replace: harness } } },
+        FAILURE_MESSAGE,
+      ).experimental?.harness,
+    ).toEqual({ replace: harness });
+    expect(
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness: false } },
+        FAILURE_MESSAGE,
+      ).experimental?.harness,
+    ).toBe(false);
+    expect(() =>
+      normalizeAgentDefinition(
+        { model: "openai/gpt-5.5", experimental: { harness: { instructions: "not-branded" } } },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow(/experimental\.harness/);
+  });
+
   it.each([0, 1.5, -1, Number.POSITIVE_INFINITY, "4"])(
     "rejects invalid model-call batch size %j",
     (value) => {
@@ -413,6 +429,38 @@ describe("normalizeAgentDefinition", () => {
         FAILURE_MESSAGE,
       ),
     ).toThrow('"experimental.workflow.world" must be a non-empty package name');
+  });
+
+  it.each(["node", "quickjs"] as const)("accepts workflow VM %j", (value) => {
+    const definition = normalizeAgentDefinition(
+      {
+        model: "openai/gpt-5.5",
+        experimental: {
+          workflow: {
+            vm: value,
+          },
+        },
+      },
+      FAILURE_MESSAGE,
+    );
+
+    expect(definition.experimental?.workflow?.vm).toBe(value);
+  });
+
+  it.each(["v8", "wasm", "", true, 1, null])("rejects invalid workflow VM %j", (value) => {
+    expect(() =>
+      normalizeAgentDefinition(
+        {
+          model: "openai/gpt-5.5",
+          experimental: {
+            workflow: {
+              vm: value,
+            },
+          },
+        },
+        FAILURE_MESSAGE,
+      ),
+    ).toThrow('"experimental.workflow.vm" must be "node" or "quickjs"');
   });
 
   it.each([0, "default"] as const)("accepts workflow retention %j", (value) => {

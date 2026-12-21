@@ -20,8 +20,8 @@ import { createContext, runInContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 import { useScenarioApp } from "#testing/scenario-app.js";
-import { FatalError, RetryableError } from "#compiled/@workflow/errors/index.js";
-import { dehydrateStepError, hydrateStepError } from "#compiled/@workflow/core/serialization.js";
+import { FatalError, RetryableError } from "@workflow/errors";
+import { dehydrateStepError, hydrateStepError } from "@workflow/core/serialization";
 import {
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,
@@ -557,10 +557,11 @@ describe("WorkflowBundleBuilder", () => {
           flowFilePath,
           [
             'import { createHook } from "eve/workflow";',
-            'import { rateLimit, RateLimitMaxWaitError } from "eve/experimental/workflow";',
+            'import { lock, LockLostError, rateLimit, RateLimitMaxWaitError } from "eve/experimental/workflow";',
             "export async function claimHook() {",
             '  "use workflow";',
             '  try { await rateLimit({ key: "shared", limit: 1, period: "1s" }); } catch (error) { if (!RateLimitMaxWaitError.is(error)) throw error; }',
+            '  try { await using slot = await lock("shared"); void slot.fencingToken; } catch (error) { if (!LockLostError.is(error)) throw error; }',
             '  const hook = createHook({ token: "shared-token" });',
             "  const conflict = await hook.getConflict();",
             "  return conflict?.runId ?? null;",
@@ -587,6 +588,8 @@ describe("WorkflowBundleBuilder", () => {
 
       expect(decodedWorkflowCode).toContain("getConflict");
       expect(decodedWorkflowCode).toContain("WORKFLOW_CREATE_HOOK");
+      expect(decodedWorkflowCode).toContain("WORKFLOW_LOCK");
+      expect(decodedWorkflowCode).toContain("LockLostError");
       expect(decodedWorkflowCode).toContain("WORKFLOW_RATE_LIMIT");
       expect(decodedWorkflowCode).toContain("RateLimitMaxWaitError");
       expect(decodedWorkflowCode).not.toContain("runtime/run.js");
