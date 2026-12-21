@@ -1,3 +1,23 @@
+## Set server instructions
+
+Use `instructions` to tell MCP clients what the server does or how its tools fit together. The text goes in `initialize` (2025-11-25) and `server/discover` (2026-07-28). eve never copies `agent/instructions.md` into these responses.
+
+```ts title="agent/channels/mcp.ts"
+import { localDev } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: localDev(),
+  agent: false,
+  tools: true,
+  instructions: "Look up the shipment before requesting a delivery update.",
+});
+```
+
+When `agent` is enabled, eve puts the custom text first, followed by a blank line and the built-in `agent_*` guidance. Set `instructionsMode: "replace"` to omit the built-in guidance without disabling the tools, even if there is no custom text.
+
+For caller-specific guidance, pass a function that receives `{ auth, signal }` after HTTP security and authentication, where `auth` is the route-authenticated caller (not a [forwarded principal](#forwarded-principals)). To vary guidance by request headers such as `Accept-Language`, project them into `auth.attributes` inside `auth`. Return a string or `undefined`, synchronously or asynchronously; eve trims whitespace, ignores blank text, and lowers `server/discover`'s `ttlMs` cache hint to `0`. If the resolver throws or returns a non-string, eve logs the error (unless the client disconnected) and answers the handshake without custom text.
+
 ## Publish the agent's tools
 
 Set `tools: true` to also publish every tool the agent can run outside a conversation. Set `agent: false` to stop serving the `agent_*` tools:
@@ -41,26 +61,6 @@ A tool that can't finish over MCP returns an error result with `isError: true` a
 | `authorization_required` | The tool needs a sign-in to a connection first. Sign in from a conversation, then call it again. |
 | `internal`               | The tool failed. The message carries an error id that matches the server logs.                   |
 
-### Set server instructions
-
-Use `instructions` to tell MCP clients what the server does or how its tools fit together. The text goes in `initialize` (2025-11-25) and `server/discover` (2026-07-28). eve never copies `agent/instructions.md` into these responses.
-
-```ts title="agent/channels/mcp.ts"
-import { localDev } from "eve/channels/auth";
-import { mcpChannel } from "eve/channels/mcp";
-
-export default mcpChannel({
-  auth: localDev(),
-  agent: false,
-  tools: true,
-  instructions: "Look up the shipment before requesting a delivery update.",
-});
-```
-
-When `agent` is enabled, eve puts the custom text first, followed by a blank line and the built-in `agent_*` guidance. Set `instructionsMode: "replace"` to omit the built-in guidance without disabling the tools, even if there is no custom text.
-
-For caller-specific guidance, pass a function that receives `{ auth, signal }` after the request passes HTTP security and authentication. Return a string or `undefined`, synchronously or asynchronously. eve trims whitespace and ignores blank text. If the resolver throws, eve logs the error and still answers the handshake without custom text.
-
 ### Trace context
 
 MCP clients send W3C trace context in each request's `params._meta`. A valid `_meta.traceparent` becomes the parent of everything the request runs, including a published tool's `execute_tool` span. It takes precedence over a parent from the HTTP headers. A missing, malformed, or all-zero `traceparent` leaves the header parent in place. eve keeps `_meta.tracestate` only with a valid `traceparent`, and only up to 512 characters.
@@ -92,7 +92,7 @@ A published tool called with an accepted header runs as the forwarded user:
 - `ctx.session.auth.initiator` is the named initiator, or that user.
 - Both carry the router's `principalId` in the `eve:forwarded-by` attribute.
 
-The `agent_*` tools act as the authenticated caller, not the forwarded user.
+The `agent_*` tools and `instructions` resolvers act as the authenticated route caller, not the forwarded user.
 
 | Request                                                | Response                         |
 | ------------------------------------------------------ | -------------------------------- |

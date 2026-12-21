@@ -181,9 +181,11 @@ export interface McpChannelConfig {
   /**
    * Custom client guidance sent in `initialize` (2025-11-25) and
    * `server/discover` (2026-07-28). Strings are trimmed and blank text is
-   * omitted. A resolver runs after auth on these requests; if it throws,
-   * eve logs the error and omits the custom text. Never reads the agent's
-   * model instructions automatically.
+   * omitted. A resolver runs after auth on these requests with the
+   * route-authenticated caller (`auth`, not a forwarded principal) and lowers
+   * `server/discover`'s `ttlMs` cache hint to `0`; if it throws or returns a
+   * non-string, eve logs the error (unless the client aborted) and omits the
+   * custom text. Never reads the agent's model instructions automatically.
    */
   readonly instructions?: string | McpInstructionsResolver;
   /**
@@ -535,7 +537,10 @@ function configureInstructions(
     throw new TypeError('mcpChannel instructionsMode must be "append" or "replace".');
   }
   const builtIn = agent && instructionsMode !== "replace" ? MCP_SERVER_INSTRUCTIONS : undefined;
-  const compose = (custom: string | undefined) => {
+  const compose = (custom: unknown) => {
+    if (custom !== undefined && typeof custom !== "string") {
+      throw new TypeError("mcpChannel instructions resolver must return a string or undefined.");
+    }
     const text = custom?.trim();
     return text ? (builtIn ? `${text}\n\n${builtIn}` : text) : builtIn;
   };
@@ -544,7 +549,9 @@ function configureInstructions(
       try {
         return compose(await instructions(context));
       } catch (error) {
-        logError(log, "MCP instructions resolver failed", error);
+        if (!context.signal.aborted) {
+          logError(log, "MCP instructions resolver failed", error);
+        }
         return builtIn;
       }
     };
