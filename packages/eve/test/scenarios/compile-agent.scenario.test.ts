@@ -163,7 +163,7 @@ describe("compiler artifacts", () => {
     );
   });
 
-  it("compiles the provided sleep definition as a workflow tool", async () => {
+  it("compiles the provided sleep definition as a resumable tool", async () => {
     const { agentRoot, appRoot } = await createAppRoot(
       "eve-compiler-workflow-sleep-",
       APP_ROOT_OPTIONS,
@@ -176,18 +176,12 @@ describe("compiler artifacts", () => {
     );
 
     const result = await compileAgent({ startPath: appRoot });
-    const packageInfo = resolveInstalledPackageInfo();
 
     expect(result.graph.root.agent.tools).toContainEqual(
       expect.objectContaining({
         behavior: {
           availability: [],
-          handling: {
-            entryPoint: "execute",
-            kind: "workflow-tool",
-            workflowId: `workflow//${packageInfo.name}@${packageInfo.version}//executeSleepTool`,
-          },
-          shape: { suspend: "workflow" },
+          shape: { suspend: "none" },
         },
         logicalPath: "tools/sleep.mjs",
         name: "sleep",

@@ -924,6 +924,18 @@ export function createChildSessionsHost<
         const relayApprovals = options.relayApprovals ?? existing?.relayApprovals ?? "human";
         const onSettle = options.onSettle ?? existing?.onSettle ?? "manual";
         const reopening = existing?.closed === true;
+        if (existing && !existing.closed) {
+          if (existing.target !== target) {
+            throw new Error(
+              `Child session "${name}" is already open for target "${existing.target}".`,
+            );
+          }
+          if (existing.relayApprovals === "human" && relayApprovals !== "human") {
+            throw new Error(
+              `Cannot downgrade live child session "${name}" from human approval relay.`,
+            );
+          }
+        }
         const epoch = reopening ? (existing.epoch ?? 0) + 1 : existing?.epoch;
         let cid = reopening
           ? SP.childIdOf(p, `${turnTag}:${name}:r${epoch}`)

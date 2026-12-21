@@ -73,11 +73,15 @@ export function resolveTypedApproval(
   const response =
     first.request.kind === "approval" || first.request.kind === "budget"
       ? answerFromText(text, first)
-      : first.request.kind === "question" && (first.request.options?.length ?? 0) > 0
-        ? answerFromText(text, {
-            interactionId: first.interactionId,
-            request: { allowFreeform: false, options: first.request.options },
-          })
+      : first.request.kind === "question"
+        ? first.origin === undefined
+          ? answerFromText(text, first)
+          : (first.request.options?.length ?? 0) > 0
+            ? answerFromText(text, {
+                interactionId: first.interactionId,
+                request: { allowFreeform: false, options: first.request.options },
+              })
+            : undefined
         : undefined;
   const answers = typedAnswers(stepInput, response === undefined ? [] : [response]);
   if (answers === undefined) return stepInput;

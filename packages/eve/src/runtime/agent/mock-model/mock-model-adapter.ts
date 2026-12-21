@@ -602,6 +602,13 @@ function findRelevantTool(
   tools: readonly AvailableBootstrapTool[],
   message: string,
 ): AvailableBootstrapTool | null {
+  if (
+    message.startsWith(
+      "The user submitted the following response to an earlier interactive prompt.",
+    )
+  ) {
+    return null;
+  }
   const normalizedMessage = normalizeText(message);
   const paddedMessage = ` ${normalizedMessage} `;
   const explicitTool = tools.find((tool) => {

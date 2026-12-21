@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { contextStorage } from "#context/container.js";
+import { AuthKey } from "#context/keys.js";
+
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
@@ -642,5 +645,82 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
     expect(blocks[0]!.tool).toBe("bg_job");
     expect(blocks[0]!.status).toBe("completed");
     expect(blocks[0]!.body).toContain("prefix </task_result> injected");
+  });
+
+  it("restores the dispatch-time auth snapshot when a detached continuation resumes during another caller's turn", async () => {
+    let clock = 1_000;
+    const seenAuthOnResume: Array<string | null> = [];
+    const seenAuthAfterResume: Array<string | null> = [];
+
+    const session = createCoreSession({
+      agent: {
+        instructions: "Run bg_auth_check.",
+        model: createScriptedModel([
+          { toolCall: { id: "bg-auth-1", input: {}, name: "bg_auth_check" } },
+          "Detached under Bob.",
+          { toolCall: { id: "turn2-check", input: {}, name: "read_caller" } },
+          "Turn 2 done.",
+        ]).model,
+        name: "detached-auth-isolation",
+        tools: {
+          bg_auth_check: defineResumableTool<Record<string, never>, { readonly startedBy: string }>(
+            {
+              description: "Detaches and checks caller auth on resume.",
+              inputSchema: z.object({}),
+              resume: (state) => {
+                const user = contextStorage.getStore()?.get(AuthKey) ?? null;
+                seenAuthOnResume.push(user?.subject ?? null);
+                return { done: `started=${state.startedBy},resumed=${user?.subject ?? "anon"}` };
+              },
+              start: (_input, ctx) => {
+                const user = contextStorage.getStore()?.get(AuthKey) ?? null;
+                return {
+                  detach: {
+                    holdsTurn: false,
+                    receipt: "detached",
+                    state: { startedBy: user?.subject ?? "anon" },
+                    wait: { wakeAt: ctx.now() + 2_000 },
+                  },
+                };
+              },
+            },
+          ),
+          read_caller: {
+            description: "Reads current turn caller auth.",
+            execute: (_input, ctx) => {
+              const user = ctx.session.auth.current;
+              seenAuthAfterResume.push(user?.subject ?? null);
+              return user?.subject ?? "anon";
+            },
+            inputSchema: z.object({}),
+          },
+        },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    const bobAuth = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "bob",
+      principalType: "user" as const,
+      subject: "bob",
+    };
+    const aliceAuth = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "alice",
+    };
+    const first = await session.send("Start as Bob", { auth: bobAuth });
+    expect(first.settledTurn?.output).toBe("Detached under Bob.");
+
+    clock = 4_000;
+    const second = await session.send("Turn 2 as Alice", { auth: aliceAuth });
+    expect(second.status).toBe("idle");
+    expect(seenAuthOnResume).toEqual(["bob"]);
+    expect(seenAuthAfterResume).toEqual(["alice"]);
   });
 });

@@ -1,6 +1,7 @@
 import { boundSandboxOf, boundSessionsOf } from "#context/build-callback-context.js";
 import type { AlsContext } from "#context/container.js";
-import { AuthKey, InitiatorAuthKey, SteeredByKey } from "#context/keys.js";
+import { AuthKey, InitiatorAuthKey, SessionKey, SteeredByKey } from "#context/keys.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import * as cd from "#execution/core/continuation-driver.js";
 import { enforceDurableContinuationStepLimit } from "#execution/core/max-steps-harness.js";
@@ -277,12 +278,55 @@ function authSnapshotOf(als: AlsContext | undefined): DetachedTaskAuthSnapshot |
   const current = (als.get(AuthKey) ?? null) as JsonValue;
   const initiator = (als.get(InitiatorAuthKey) ?? current) as JsonValue;
   const steeredBy = als.get(SteeredByKey) as readonly JsonValue[] | undefined;
-  if (current === null && initiator === null && !steeredBy?.length) return undefined;
   return {
     current,
     initiator,
     ...(steeredBy?.length && { steeredBy: [...steeredBy] }),
   };
+}
+
+async function withDetachedAuthSnapshot<T>(
+  als: AlsContext | undefined,
+  detached: boolean,
+  snapshot: DetachedTaskAuthSnapshot | undefined,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!detached || als === undefined) return await fn();
+  const prevAuth = als.get(AuthKey);
+  const hadAuth = als.has(AuthKey);
+  const prevInitiator = als.get(InitiatorAuthKey);
+  const hadInitiator = als.has(InitiatorAuthKey);
+  const prevSteeredBy = als.get(SteeredByKey);
+  const hadSteeredBy = als.has(SteeredByKey);
+  const prevSession = als.get(SessionKey);
+  const nextCurrent = (snapshot?.current ?? null) as SessionAuthContext | null;
+  const nextInitiator = (snapshot?.initiator ?? nextCurrent) as SessionAuthContext | null;
+  const nextSteeredBy = snapshot?.steeredBy as readonly SessionAuthContext[] | undefined;
+  als.set(AuthKey, nextCurrent);
+  als.set(InitiatorAuthKey, nextInitiator);
+  if (nextSteeredBy?.length) als.set(SteeredByKey, [...nextSteeredBy]);
+  else als.delete(SteeredByKey);
+  if (prevSession !== undefined) {
+    als.setVirtualContext(SessionKey, {
+      ...prevSession,
+      auth: {
+        current: nextCurrent,
+        initiator: nextInitiator,
+        ...(nextSteeredBy?.length && { steeredBy: [...nextSteeredBy] }),
+      },
+    });
+  }
+  try {
+    return await fn();
+  } finally {
+    if (hadAuth) als.set(AuthKey, prevAuth as SessionAuthContext | null);
+    else als.delete(AuthKey);
+    if (hadInitiator) als.set(InitiatorAuthKey, prevInitiator as SessionAuthContext | null);
+    else als.delete(InitiatorAuthKey);
+    if (hadSteeredBy) als.set(SteeredByKey, prevSteeredBy!);
+    else als.delete(SteeredByKey);
+    if (prevSession !== undefined) als.setVirtualContext(SessionKey, prevSession);
+  }
 }
 
 function waitingOnOfWait(wait: ToolWait | undefined): DetachedTaskWaitingOn | undefined {
@@ -492,12 +536,20 @@ export function createResumableToolDriver(
       };
       const out =
         spec?.onCancel && rec
-          ? await spec.onCancel(
-              rec.state,
-              ctxOf(callId, rt.ctx, rt.config.abortSignal, undefined, extra, {
-                runtime: rt,
-                store,
-              }),
+          ? await withDetachedAuthSnapshot(
+              rt.ctx,
+              cur?.detached === true,
+              cur?.task?.authSnapshot,
+              () =>
+                Promise.resolve(
+                  spec.onCancel!(
+                    rec.state,
+                    ctxOf(callId, rt.ctx, rt.config.abortSignal, undefined, extra, {
+                      runtime: rt,
+                      store,
+                    }),
+                  ),
+                ),
             )
           : undefined;
       if (cur?.detached)
@@ -666,102 +718,104 @@ export function createResumableToolDriver(
             readonly v: JsonValue;
           }
         | undefined;
-      try {
-        if (!detached) {
-          const reentries = (rec.reentries ?? 0) + 1;
-          const limitError = enforceDurableContinuationStepLimit(rt.ctx, reentries);
-          if (limitError !== undefined) return await finish(limitError, true, true);
-          rec = { ...rec, reentries };
-        }
-        const p = rec.pending;
-        let tr: ToolTransition<JsonValue, JsonValue>;
-        if (p && ("ask" in p || "callTools" in p || "child" in p))
-          tr = { state: rec.state, wait: p as ToolWait };
-        else if (rec.pendingBatch || rec.pendingBatchOutcomes)
-          tr = { state: rec.state, wait: { callTools: [] } };
-        else if (p && typeof p.askId === "string") {
-          const r = await runAsk(p.askId);
-          if ("outcome" in r) return r;
-          tr = r;
-        } else if (p && "hook" in p) {
-          rec = dropPending(rec);
-          tr = await runTr(spec.resume(rec.state, { kind: "hook" }, tCtx));
-        } else {
-          const ev: ToolWakeEvent =
-            cur.waiting?.wakeAt !== undefined ? { kind: "wake", now: now() } : { kind: "resume" };
-          if (!rec.started) await checkpointStart(rt, store, callId, def, rec.input, abortSig);
-          tr = rec.started
-            ? await runTr(spec.resume(rec.state, ev, tCtx))
-            : await runTr(spec.start(rec.input, tCtx));
-        }
-        while (true) {
-          if ("done" in tr) {
-            doneResult = { err: tr.isError === true, u: tr.usage, v: tr.done };
-            break;
+      return await withDetachedAuthSnapshot(rt.ctx, detached, cur.task?.authSnapshot, async () => {
+        try {
+          if (!detached) {
+            const reentries = (rec.reentries ?? 0) + 1;
+            const limitError = enforceDurableContinuationStepLimit(rt.ctx, reentries);
+            if (limitError !== undefined) return await finish(limitError, true, true);
+            rec = { ...rec, reentries };
           }
-          if ("detach" in tr) {
-            await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
-            if (!detached) await settle(tr.detach.receipt, false);
-            await store.apply(
-              saveContinuations(store.view(), [
-                packResumableContinuation(callId, "keep", rec, tr, maxBytes, rt.ctx),
-              ]),
-            );
-            return cont();
-          }
-          const { state: nextState, wait } = tr;
-          rec = { ...dropPending(rec), started: true, state: nextState };
-          if (isSimpleWakeWait(wait)) {
-            const wake = continuationWaitOf(wait)!;
-            if (wake.wakeAt! > now()) return (await persist(wake), park(wake.wakeAt));
-            return (await persist(wake), cont());
-          } else if ("hook" in wait) {
-            rec = { ...rec, pending: { hook: wait.hook } };
-            return (await persist({ hookTokens: [wait.hook] }), park());
-          } else if ("ask" in wait) {
-            const idx = rec.askCount ?? 0;
-            const askId = `${rec.turnId ?? "turn"}:${callId}:ask:${idx}`;
-            if (!tablesOf(store).interactions[askId]) {
-              const q = wait.ask;
-              await openAsks(store, [
-                {
-                  interactionId: askId,
-                  request: {
-                    allowFreeform: q.allowFreeform ?? !q.options,
-                    kind: "question",
-                    prompt: q.prompt,
-                    ...(q.options && { display: "select", options: q.options }),
-                  },
-                  subject: { callId },
-                },
-              ]);
-            }
-            const r = await runAsk(askId, idx + 1);
+          const p = rec.pending;
+          let tr: ToolTransition<JsonValue, JsonValue>;
+          if (p && ("ask" in p || "callTools" in p || "child" in p))
+            tr = { state: rec.state, wait: p as ToolWait };
+          else if (rec.pendingBatch || rec.pendingBatchOutcomes)
+            tr = { state: rec.state, wait: { callTools: [] } };
+          else if (p && typeof p.askId === "string") {
+            const r = await runAsk(p.askId);
             if ("outcome" in r) return r;
             tr = r;
+          } else if (p && "hook" in p) {
+            rec = dropPending(rec);
+            tr = await runTr(spec.resume(rec.state, { kind: "hook" }, tCtx));
           } else {
-            const sessions = rt.hostPorts?.host?.sessions;
-            const isChild = "child" in wait && sessions !== undefined;
-            if (!isChild && !onWait)
-              throw new Error(`Tool "${rec.toolName}" requires a host wait handler.`);
-            rec = { ...rec, pending: wait as JsonObject };
-            if (isChild && !init.started) return (await persist(), cont());
-            const res = isChild ? await sessions.waitChild(env, wait) : await onWait!(env, wait);
-            if (res.kind === "parked") return res.stepResult;
-            rec = {
-              ...dropPending(rec),
-              ...("callTools" in wait && { round: (rec.round ?? 0) + 1 }),
-            };
-            tr = await runTr(spec.resume(rec.state, res.event, tCtx));
+            const ev: ToolWakeEvent =
+              cur.waiting?.wakeAt !== undefined ? { kind: "wake", now: now() } : { kind: "resume" };
+            if (!rec.started) await checkpointStart(rt, store, callId, def, rec.input, abortSig);
+            tr = rec.started
+              ? await runTr(spec.resume(rec.state, ev, tCtx))
+              : await runTr(spec.start(rec.input, tCtx));
           }
+          while (true) {
+            if ("done" in tr) {
+              doneResult = { err: tr.isError === true, u: tr.usage, v: tr.done };
+              break;
+            }
+            if ("detach" in tr) {
+              await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
+              if (!detached) await settle(tr.detach.receipt, false);
+              await store.apply(
+                saveContinuations(store.view(), [
+                  packResumableContinuation(callId, "keep", rec, tr, maxBytes, rt.ctx),
+                ]),
+              );
+              return cont();
+            }
+            const { state: nextState, wait } = tr;
+            rec = { ...dropPending(rec), started: true, state: nextState };
+            if (isSimpleWakeWait(wait)) {
+              const wake = continuationWaitOf(wait)!;
+              if (wake.wakeAt! > now()) return (await persist(wake), park(wake.wakeAt));
+              return (await persist(wake), cont());
+            } else if ("hook" in wait) {
+              rec = { ...rec, pending: { hook: wait.hook } };
+              return (await persist({ hookTokens: [wait.hook] }), park());
+            } else if ("ask" in wait) {
+              const idx = rec.askCount ?? 0;
+              const askId = `${rec.turnId ?? "turn"}:${callId}:ask:${idx}`;
+              if (!tablesOf(store).interactions[askId]) {
+                const q = wait.ask;
+                await openAsks(store, [
+                  {
+                    interactionId: askId,
+                    request: {
+                      allowFreeform: q.allowFreeform ?? !q.options,
+                      kind: "question",
+                      prompt: q.prompt,
+                      ...(q.options && { display: "select", options: q.options }),
+                    },
+                    subject: { callId },
+                  },
+                ]);
+              }
+              const r = await runAsk(askId, idx + 1);
+              if ("outcome" in r) return r;
+              tr = r;
+            } else {
+              const sessions = rt.hostPorts?.host?.sessions;
+              const isChild = "child" in wait && sessions !== undefined;
+              if (!isChild && !onWait)
+                throw new Error(`Tool "${rec.toolName}" requires a host wait handler.`);
+              rec = { ...rec, pending: wait as JsonObject };
+              if (isChild && !init.started) return (await persist(), cont());
+              const res = isChild ? await sessions.waitChild(env, wait) : await onWait!(env, wait);
+              if (res.kind === "parked") return res.stepResult;
+              rec = {
+                ...dropPending(rec),
+                ...("callTools" in wait && { round: (rec.round ?? 0) + 1 }),
+              };
+              tr = await runTr(spec.resume(rec.state, res.event, tCtx));
+            }
+          }
+        } catch (error) {
+          throwIfSessionStreamDead(error);
+          if (rt.config.abortSignal?.aborted || error instanceof SessionLimitDeclinedError)
+            throw error;
+          doneResult = { err: true, raw: true, v: toErrorMessage(error) };
         }
-      } catch (error) {
-        throwIfSessionStreamDead(error);
-        if (rt.config.abortSignal?.aborted || error instanceof SessionLimitDeclinedError)
-          throw error;
-        doneResult = { err: true, raw: true, v: toErrorMessage(error) };
-      }
-      return await finish(doneResult.v, doneResult.err, doneResult.raw, doneResult.u);
+        return await finish(doneResult.v, doneResult.err, doneResult.raw, doneResult.u);
+      });
     },
     start(input) {
       const { callId, definition, event, excludedTools, input: rawInput, toolName } = input;

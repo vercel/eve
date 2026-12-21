@@ -220,7 +220,7 @@ describe("resumable tools on createCoreSession (unit)", () => {
             }),
             start: () => ({
               state: { tag: "confirm-deploy" },
-              wait: { ask: { prompt: "Proceed?" } },
+              wait: { ask: { allowFreeform: false, prompt: "Proceed?" } },
             }),
           }),
         },

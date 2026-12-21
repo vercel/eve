@@ -718,4 +718,66 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
     expect(view.session.outcome).toBe("failed");
     expect(view.session.error?.code).toBe("SESSION_USAGE_LIMIT_REACHED");
   });
+
+  it("rejects reopening a live child session with a mismatched target or downgraded relayApprovals", async () => {
+    const workerA = {
+      defaultTools: false as const,
+      description: "Worker A.",
+      model: createScriptedModel(["worker-a-reply"]).model,
+      modelContextWindowTokens: 128_000,
+      name: "worker-a",
+    };
+    const workerB = {
+      defaultTools: false as const,
+      description: "Worker B.",
+      model: createScriptedModel(["worker-b-reply"]).model,
+      modelContextWindowTokens: 128_000,
+      name: "worker-b",
+    };
+    const errors: string[] = [];
+
+    const harness = defineHarness({
+      tools: {
+        reopen_check: defineTool({
+          description: "Open a live child and attempt unsafe reopen.",
+          execute: async (_input, ctx) => {
+            await ctx.sessions!.open("guarded", { agent: workerA, relayApprovals: "human" });
+            try {
+              await ctx.sessions!.open("guarded", { agent: workerA, relayApprovals: "parent" });
+            } catch (error) {
+              errors.push(error instanceof Error ? error.message : String(error));
+            }
+            try {
+              await ctx.sessions!.open("guarded", { agent: workerB, relayApprovals: "human" });
+            } catch (error) {
+              errors.push(error instanceof Error ? error.message : String(error));
+            }
+            return "checked";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "c1", input: {}, name: "reopen_check" } },
+          "done",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      sessionId: "reopen-guard-parent",
+      storage: memory(),
+    });
+
+    const result = await session.send("Run check");
+    expect(result.status).toBe("idle");
+    expect(errors).toEqual([
+      'Cannot downgrade live child session "guarded" from human approval relay.',
+      expect.stringContaining('Child session "guarded" is already open for target'),
+    ]);
+  });
 });
