@@ -43,6 +43,7 @@ export interface DurableStepResultFields {
 }
 
 export interface SuspendedStatusKeepalive {
+  readonly firstRefreshMs?: number;
   readonly intervalMs: number;
   readonly maxRefreshes: number;
 }
