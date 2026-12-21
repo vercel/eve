@@ -11,6 +11,7 @@ import {
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { modelMetadataSchema, type ModelMetadata } from "#compiler/model-catalog.js";
+import { markMountedHostScheduleCollection } from "#schedules/tools/layers.js";
 import { stampScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { assertBundleFormatVersion, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import {
@@ -528,6 +529,7 @@ export async function resolveSessionAgentFromSource(input: {
                 logicalPath: `schedules/${collection}.ts`,
                 sourceId: `schedules/${collection}.ts`,
               });
+              markMountedHostScheduleCollection(bound);
               merged[collection] = bound;
             } else {
               merged[collection] = hostDef;

@@ -30,10 +30,9 @@ export function createEmitChannelEventFn(
       (Array.isArray(input) ? input : [input]).map((one) => checkEventInput(definition, one)),
     );
     const owners =
-      installedDurableHost()?.subscriptions ??
       ((globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")] as
         | SubscriptionOwners
-        | undefined);
+        | undefined) ?? installedDurableHost()?.subscriptions;
     if (owners === undefined)
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     const source = compiledArtifactsSource?.();

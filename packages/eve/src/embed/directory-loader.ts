@@ -8,6 +8,7 @@ import {
   type DevelopmentExtensionSelection,
 } from "#compiler/development-extensions.js";
 import type { CompilerDiagnostic } from "#compiler/diagnostics.js";
+import { listApplicationModulePaths } from "#compiler/project-sources.js";
 import { canonicalSourceSlot } from "#compiler/source-graph.js";
 import { discoverAgent } from "#discover/discover-agent.js";
 import { mountRefNamespace } from "#discover/extensions.js";
@@ -17,6 +18,10 @@ import {
   type ResolvedExtensionMount,
 } from "#discover/manifest.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
+import {
+  createAuthoredModuleGraph,
+  type AuthoredModuleGraph,
+} from "#internal/authored-module-graph.js";
 import {
   loadAuthoredModuleNamespace,
   type AuthoredModuleLoadOptions,
@@ -87,9 +92,11 @@ function toExtensionLoadOptions(
     readonly sourceRoot: string;
     readonly ancestors?: readonly (ExtensionMountEntry & { readonly mountId: string })[];
   },
+  graph?: AuthoredModuleGraph,
 ): AuthoredModuleLoadOptions {
   return {
     appRoot,
+    ...(graph !== undefined && { graph }),
     ...(mount !== undefined && {
       extension: {
         ...(mount.ancestors !== undefined &&
@@ -128,6 +135,7 @@ async function loadExtensionSpecFromManifest(
   cacheBust: string | undefined,
   parentModel: RuntimeAgentDefinition["model"] | undefined,
   ancestors: readonly (ExtensionMountEntry & { readonly mountId: string })[] = [],
+  appGraph?: AuthoredModuleGraph,
 ): Promise<InlineExtensionSpec> {
   const mountId = `${ancestors.map((a) => a.mountId).join("/")}${ancestors.length > 0 ? "/" : ""}${mount.namespace}`;
   const ref =
@@ -177,15 +185,36 @@ async function loadExtensionSpecFromManifest(
     prebuiltNamespace,
     false,
   );
+  const overrideParts =
+    mount.overrides !== undefined
+      ? await loadManifestResources(
+          mount.overrides,
+          appRoot,
+          cacheBust,
+          toExtensionLoadOptions(appRoot, cacheBust, undefined, appGraph),
+          parentModel,
+          nextAncestors,
+          undefined,
+          false,
+        )
+      : undefined;
+  const channels = { ...parts.channels, ...overrideParts?.channels };
+  const connections = { ...parts.connections, ...overrideParts?.connections };
+  const hooks = { ...parts.hooks, ...overrideParts?.hooks };
+  const instructions = { ...parts.instructions, ...overrideParts?.instructions };
+  const schedules = { ...parts.schedules, ...overrideParts?.schedules };
+  const skills = { ...parts.skills, ...overrideParts?.skills };
+  const subagents = { ...parts.subagents, ...overrideParts?.subagents };
+  const tools = { ...parts.tools, ...overrideParts?.tools };
   return definedFields<InlineExtensionSpec>({
-    channels: Object.keys(parts.channels).length > 0 ? parts.channels : undefined,
-    connections: Object.keys(parts.connections).length > 0 ? parts.connections : undefined,
-    hooks: Object.keys(parts.hooks).length > 0 ? parts.hooks : undefined,
-    instructions: Object.keys(parts.instructions).length > 0 ? parts.instructions : undefined,
-    schedules: Object.keys(parts.schedules).length > 0 ? parts.schedules : undefined,
-    skills: Object.keys(parts.skills).length > 0 ? parts.skills : undefined,
-    subagents: Object.keys(parts.subagents).length > 0 ? parts.subagents : undefined,
-    tools: Object.keys(parts.tools).length > 0 ? parts.tools : undefined,
+    channels: Object.keys(channels).length > 0 ? channels : undefined,
+    connections: Object.keys(connections).length > 0 ? connections : undefined,
+    hooks: Object.keys(hooks).length > 0 ? hooks : undefined,
+    instructions: Object.keys(instructions).length > 0 ? instructions : undefined,
+    schedules: Object.keys(schedules).length > 0 ? schedules : undefined,
+    skills: Object.keys(skills).length > 0 ? skills : undefined,
+    subagents: Object.keys(subagents).length > 0 ? subagents : undefined,
+    tools: Object.keys(tools).length > 0 ? tools : undefined,
   });
 }
 
@@ -343,13 +372,18 @@ async function loadManifestResources(
       cacheBust,
       parentModel,
       ancestors,
+      loadOpts.graph,
     );
   }
 
   const workspaceRootEntries = manifest.sandboxWorkspaces.flatMap((w) => w.rootEntries);
+  const workspaceSourcePaths = manifest.sandboxWorkspaces.map((w) => w.sourcePath);
   const workspaceSpec =
-    workspaceRootEntries.length > 0
-      ? { rootEntries: [...new Set(workspaceRootEntries)] }
+    workspaceRootEntries.length > 0 || workspaceSourcePaths.length > 0
+      ? {
+          rootEntries: [...new Set(workspaceRootEntries)],
+          ...(workspaceSourcePaths.length > 0 && { sourcePaths: workspaceSourcePaths }),
+        }
       : undefined;
 
   return {
@@ -500,7 +534,11 @@ export async function loadAgentConfigFromDirectory(
       }
       manifest = prepared.manifest;
     }
-    const loadOpts = toExtensionLoadOptions(appRoot, options.cacheBust);
+    const graph = createAuthoredModuleGraph(listApplicationModulePaths(manifest), {
+      appRoot,
+      ...(options.cacheBust !== undefined && { cacheBust: options.cacheBust }),
+    });
+    const loadOpts = toExtensionLoadOptions(appRoot, options.cacheBust, undefined, graph);
     const config = await loadManifestAsAgentConfig(manifest, appRoot, options.cacheBust, loadOpts);
     return {
       appRoot,

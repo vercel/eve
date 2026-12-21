@@ -259,7 +259,7 @@ export function buildAgentInfoResponse(
       readonly metadata?: Readonly<Record<string, string>>;
       readonly name?: string;
     };
-    const name = typeof rec.name === "string" ? rec.name : key;
+    const name = key;
     staticSkills.push({
       logicalPath: `skills/${name}.md`,
       owner: { kind: "application" },
@@ -374,7 +374,9 @@ export function buildAgentInfoResponse(
       revisionHash: "static",
     },
     schedules: schedules.map((schedule) => ({
-      ...toSource(rootMeta, { ...schedule, owner: { kind: "application" } }, false),
+      ...(schedule.sourceKind === "module" && rootMeta.bindings[schedule.sourceId] === undefined
+        ? defaultModuleSource(rootMeta, schedule.logicalPath, schedule.sourceId)
+        : toSource(rootMeta, { ...schedule, owner: { kind: "application" } }, false)),
       cron: schedule.cron,
       ...(schedule.timezone !== undefined && { timezone: schedule.timezone }),
       hasRun: schedule.hasRun,

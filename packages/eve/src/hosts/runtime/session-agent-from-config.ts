@@ -446,9 +446,11 @@ export function sessionAgentFromConfig(
           ...(options.compiledArtifactsSource !== undefined && {
             compiledArtifactsSource: options.compiledArtifactsSource,
           }),
-          prepareSandboxes: async () => {
-            preparedSandboxManifest = await sandboxInfo.prepare();
-          },
+          ...(options.preparedArtifacts === undefined && {
+            prepareSandboxes: async () => {
+              preparedSandboxManifest = await sandboxInfo.prepare();
+            },
+          }),
           preparedArtifacts: () => options.preparedArtifacts?.() ?? preparedSandboxManifest,
         },
       };

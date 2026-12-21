@@ -173,7 +173,9 @@ export type InlineAgentFields = {
   readonly schedules?: Readonly<Record<string, InlineScheduleEntry>>;
   readonly extensions?: Readonly<Record<string, InlineExtensionEntry>>;
   readonly subagents?: Readonly<Record<string, InlineSubagentEntry>>;
-  readonly workspaceSpec?: AgentPlan["workspaceSpec"];
+  readonly workspaceSpec?: AgentPlan["workspaceSpec"] & {
+    readonly sourcePaths?: readonly string[];
+  };
 };
 
 /** Compaction settings supported by inline agents in `createAgent()`. */

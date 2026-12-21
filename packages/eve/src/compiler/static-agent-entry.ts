@@ -1163,6 +1163,7 @@ export function formatManifestDiagnosticLines(
   const summary = summarizeCompilerDiagnostics(diagnostics);
   return [
     `Discovery failed with ${summary.errors} error(s) and ${summary.warnings} warning(s).`,
+    "Discovery diagnostics:",
     ...diagnostics.flatMap((d) => [
       `- ${d.severity === "error" ? "Error" : "Warning"}: ${d.message}`,
       `  source: ${d.sources.map((s) => s.sourcePath ?? s.logicalPath ?? s.sourceId ?? s.nodeId).join(", ")}`,

@@ -1,5 +1,4 @@
 import "#hosts/register-eve-host.js";
-import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,7 +41,7 @@ import type { StepLifecyclePort } from "#context/core-host.js";
 import { activeAlsContext } from "#context/container.js";
 import type { Runtime } from "#channel/types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
-import { SessionCallbackKey, ToolChannelKey } from "#context/keys.js";
+import { ParentSessionKey, SessionCallbackKey, ToolChannelKey } from "#context/keys.js";
 import { channelOf } from "#definitions/frame.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
@@ -77,7 +76,7 @@ import {
   dynamicInstructionsLayer,
   type StaticInstructionEntry,
 } from "#execution/instructions/layer.js";
-import { skillLayer } from "#execution/skills/layer.js";
+import { skillLayer, type StaticSkillEntry } from "#execution/skills/layer.js";
 import { readDynamicSubagentSelections, subagentLayerFor } from "#execution/subagents/layer.js";
 import {
   createPreparedWorkflowToolHarnessDefinition,
@@ -310,12 +309,9 @@ function normalizeInlineSkills(
   agentName: string,
   sandboxProvider: string | undefined,
 ) {
-  if (!skills) return { dynamic: [] as HarnessLayer[], static: [] as NamedSkillDefinition[] };
+  if (!skills) return { dynamic: [] as HarnessLayer[], static: [] as StaticSkillEntry[] };
   const entries = skillEntriesOf(skills);
-  const staticSkills: (NamedSkillDefinition & {
-    readonly owner?: import("#shared/agent-source.js").AgentSourceOwner;
-    readonly sourceId?: string;
-  })[] = [];
+  const staticSkills: StaticSkillEntry[] = [];
   const dynamic: HarnessLayer[] = [];
 
   for (const [name, entry] of entries) {
@@ -334,15 +330,15 @@ function normalizeInlineSkills(
         ),
       );
     } else {
-      const rec = entry as SkillPackageDefinition & {
+      const raw = entry as SkillPackageDefinition & {
         readonly owner?: import("#shared/agent-source.js").AgentSourceOwner;
         readonly sourceId?: string;
       };
       staticSkills.push({
-        ...rec,
+        ...raw,
         name,
-        owner: rec.owner ?? { kind: "application" },
-        sourceId: rec.sourceId ?? `skills/${name}/SKILL.md`,
+        owner: raw.owner ?? { kind: "application" },
+        sourceId: raw.sourceId ?? `skills/${name}/SKILL.md`,
       });
     }
   }
@@ -534,13 +530,15 @@ function buildInlineModelLayers(
                 providerOptions: sel?.modelOptions?.providerOptions,
                 reasoning: sel?.reasoning ?? defaults.reasoning,
               });
-              const choice: ModelChoice = { model: toAiSdkLanguageModel(raw), reference };
+              const model = toAiSdkLanguageModel(raw);
+              const choice: ModelChoice = { model, reference };
               return { choice, live: choice };
             }
             throw error;
           }
         },
       ),
+      parentModelLayerFor(),
     );
   }
   return layers;
@@ -652,6 +650,8 @@ function lowerCompiledWorkflowTool(
 function lowerServerWorkflowTool(
   toolName: string,
   entry: unknown,
+  resolveAgent?: (name: string, options?: { readonly model?: unknown }) => unknown,
+  agents?: Readonly<Record<string, { readonly description: string }>>,
 ): ToolDefinition<any, any> | undefined {
   if (!isObject(entry) || !isWorkflowToolDefinition(entry)) return undefined;
   const workflowProgram = readWorkflowProgramOptions(entry);
@@ -706,6 +706,8 @@ function lowerServerWorkflowTool(
         fn as (...args: readonly unknown[]) => unknown,
         ep,
         toolName,
+        resolveAgent,
+        agents,
       ),
     }),
   } as ToolDefinition<any, any>;
@@ -730,13 +732,19 @@ function createServerLoweringHooks(
     string,
     {
       readonly nodeId: string;
+      readonly prepare: () => Promise<
+        import("#shared/sandbox-prepared-artifacts.js").SandboxPreparedArtifactsManifest
+      >;
       readonly registry: import("#sandbox/registry.js").RuntimeSandboxRegistry;
     }
   >();
   const parentNodeIdOf = (id: string): string | undefined => {
+    const subIdx = id.lastIndexOf("/subagent:");
+    if (subIdx !== -1) return id.slice(0, subIdx);
+    const dirIdx = id.lastIndexOf("/subagents/");
+    if (dirIdx !== -1) return id.slice(0, dirIdx);
     if (id === ROOT_RUNTIME_AGENT_NODE_ID || id.startsWith("inline:")) return undefined;
-    const idx = id.lastIndexOf("/subagents/");
-    return idx === -1 ? ROOT_RUNTIME_AGENT_NODE_ID : id.slice(0, idx);
+    return ROOT_RUNTIME_AGENT_NODE_ID;
   };
   const findParentSandbox = (id: string) => {
     let cursor = parentNodeIdOf(id);
@@ -761,7 +769,7 @@ function createServerLoweringHooks(
       const isolatedSandboxAppRoot =
         def.sandbox === undefined
           ? undefined
-          : compiledTaskSubagents || existsSync(join(process.cwd(), ".eve", "sandbox-cache"))
+          : compiledTaskSubagents
             ? process.cwd()
             : join(tmpdir(), `eve-inline-sandbox-${safeAgent}-${crypto.randomUUID()}`);
       let resolvedStaticSkills: readonly NamedSkillDefinition[] = [];
@@ -775,10 +783,12 @@ function createServerLoweringHooks(
               isolatedSandboxAppRoot!,
               () => resolvedStaticSkills,
               findParentSandbox(resolvedNodeId),
+              def.workspaceSpec?.sourcePaths,
             );
       if (sandboxInfo !== undefined) {
         sandboxByNode.set(resolvedNodeId, {
           nodeId: resolvedNodeId,
+          prepare: sandboxInfo.prepare,
           registry: sandboxInfo.registry,
         });
       }
@@ -923,18 +933,116 @@ function createServerLoweringHooks(
               });
             }
           } else {
-            const compiledWorkflow = durableWorkflow
-              ? lowerCompiledWorkflowTool(toolName, entry)
-              : undefined;
-            if (compiledWorkflow !== undefined) {
-              compiledWorkflowEntries.push([toolName, compiledWorkflow]);
+            const portable = lowerPortableTool(toolName, entry, true);
+            if (portable !== undefined) {
+              staticTools[toolName] = portable;
             } else {
-              const workflowLowered = lowerServerWorkflowTool(toolName, entry);
-              if (workflowLowered !== undefined) {
-                staticTools[toolName] = workflowLowered;
+              const compiledWorkflow = durableWorkflow
+                ? lowerCompiledWorkflowTool(toolName, entry)
+                : undefined;
+              if (compiledWorkflow !== undefined) {
+                compiledWorkflowEntries.push([toolName, compiledWorkflow]);
               } else {
-                const portable = lowerPortableTool(toolName, entry);
-                staticTools[toolName] = portable ?? (entry as ToolDefinition<any, any>);
+                const workflowAgents: Record<string, { readonly description: string }> = {
+                  [AGENT_TOOL_NAME]: {
+                    description:
+                      def.description ??
+                      `Delegate a subtask to a fresh ${name} session with its own context.`,
+                  },
+                };
+                for (const [subName, subEntry] of Object.entries(def.subagents ?? {})) {
+                  if (isDynamicSentinel(subEntry)) {
+                    workflowAgents[subName] = { description: `Dynamic agent ${subName}.` };
+                  } else if (isRemoteAgentDefinition(subEntry)) {
+                    workflowAgents[subName] = {
+                      description: subEntry.description ?? `Remote agent ${subName}.`,
+                    };
+                  } else if (isObject(subEntry)) {
+                    const desc = Reflect.get(subEntry, "description");
+                    workflowAgents[subName] = {
+                      description: typeof desc === "string" ? desc : `Subagent ${subName}.`,
+                    };
+                  }
+                }
+                const workflowLowered = lowerServerWorkflowTool(
+                  toolName,
+                  entry,
+                  (targetName, opts) => {
+                    if (targetName === AGENT_TOOL_NAME) {
+                      const target = selfTargets?.get(resolvedNodeId);
+                      if (target === undefined) return targetName;
+                      const rawOverride = opts?.model;
+                      const modelOverride =
+                        rawOverride !== undefined
+                          ? (() => {
+                              if (typeof rawOverride === "string") {
+                                return { key: rawOverride, rawModel: rawOverride };
+                              }
+                              if (
+                                isRuntimeLanguageModel(rawOverride) &&
+                                !isDefinedModel(rawOverride)
+                              ) {
+                                return {
+                                  key: rawOverride.modelId || "override",
+                                  rawModel: rawOverride,
+                                };
+                              }
+                              return undefined;
+                            })()
+                          : undefined;
+                      const aiOverrideModel =
+                        modelOverride?.rawModel !== undefined &&
+                        isRuntimeLanguageModel(modelOverride.rawModel)
+                          ? toAiSdkLanguageModel(modelOverride.rawModel)
+                          : undefined;
+                      const overrideLayer: HarnessLayer | undefined =
+                        modelOverride !== undefined && aiOverrideModel !== undefined
+                          ? {
+                              id: `eve.agent-model-override:${modelOverride.key}`,
+                              label: `agent model override (${modelOverride.key})`,
+                              resolveModel: () => ({
+                                model: aiOverrideModel,
+                                reference: {
+                                  id:
+                                    typeof aiOverrideModel === "string"
+                                      ? aiOverrideModel
+                                      : aiOverrideModel.modelId || modelOverride.key,
+                                },
+                              }),
+                            }
+                          : undefined;
+                      const modelPatch: Partial<CoreSubagentDefinition> =
+                        modelOverride === undefined
+                          ? {}
+                          : overrideLayer !== undefined
+                            ? {
+                                id: `${target.id ?? AGENT_TOOL_NAME}:${modelOverride.key}`,
+                                preLayers: [overrideLayer, ...(target.preLayers ?? [])],
+                                model: aiOverrideModel,
+                              }
+                            : {
+                                id: `${target.id ?? AGENT_TOOL_NAME}:${modelOverride.key}`,
+                                model: modelOverride.key,
+                              };
+                      const baseSubDef: CoreSubagentDefinition = {
+                        ...target,
+                        ...modelPatch,
+                        description:
+                          def.description ??
+                          `Delegate a subtask to a fresh ${name} session with its own context.`,
+                      };
+                      return nodeStepLifecycle !== undefined
+                        ? (bindCoreAgentStepLifecycle(
+                            baseSubDef,
+                            nodeStepLifecycle,
+                          ) as CoreSubagentDefinition)
+                        : baseSubDef;
+                    }
+                    return targetName;
+                  },
+                  workflowAgents,
+                );
+                staticTools[toolName] = workflowLowered ?? (entry as ToolDefinition<any, any>);
               }
             }
           }
@@ -1007,13 +1115,20 @@ function createServerLoweringHooks(
         string,
         import("#subagents/registry.js").RuntimeRegisteredSubagent
       >();
-      const dynamicSubagentInfo = new Map<string, { readonly nodeId: string }>();
+      const dynamicSubagentInfo = new Map<
+        string,
+        { readonly nodeId: string; readonly siblings: Readonly<Record<string, unknown>> }
+      >();
       for (const [subName, subEntry] of Object.entries(
         def.tool === false ? {} : (def.subagents ?? {}),
       )) {
         const childNodeId = configSubagentNodeId(resolvedNodeId, subName);
         if (isDynamicSentinel(subEntry)) {
-          dynamicSubagentInfo.set(subName, { nodeId: childNodeId });
+          const siblings: Record<string, unknown> = {};
+          for (const [key, value] of Object.entries(subEntry)) {
+            if (value !== undefined) siblings[key] = value;
+          }
+          dynamicSubagentInfo.set(subName, { nodeId: childNodeId, siblings });
           inlineRemoteNodes.set(childNodeId, {
             definition: {
               description: `Dynamic agent ${subName}.`,
@@ -1162,6 +1277,7 @@ function createServerLoweringHooks(
                   ? (() => {
                       const cfg = selection.agentConfig;
                       const dynamicAgentDef = {
+                        ...info.siblings,
                         description: cfg.description,
                         model: cfg.model?.id ?? def.model,
                         ...(cfg.model?.contextWindowTokens !== undefined && {
@@ -1273,6 +1389,7 @@ function createServerLoweringHooks(
                       createRuntime: createChannelRuntime,
                       delegated:
                         !isRootNode ||
+                        stepArgs.ctx.get(ParentSessionKey) !== undefined ||
                         stepArgs.ctx.get(SessionCallbackKey) !== undefined ||
                         channelOf(stepArgs.ctx)?.kind === "subagent",
                       loadAgent: sessionAgent,

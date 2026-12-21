@@ -1,5 +1,5 @@
-import { mkdir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readdir, readFile as readFsFile } from "node:fs/promises";
+import { join, posix as pathPosix, resolve } from "node:path";
 
 import {
   getBoundSandboxEnvironment,
@@ -42,6 +42,29 @@ export interface InlineSandboxInfo {
   readonly registry: RuntimeSandboxRegistry;
 }
 
+async function collectWorkspaceSeedFiles(
+  sourcePaths: readonly string[] | undefined,
+): Promise<readonly { readonly path: string; readonly content: Uint8Array }[]> {
+  if (sourcePaths === undefined || sourcePaths.length === 0) return [];
+  const files: { readonly path: string; readonly content: Uint8Array }[] = [];
+  const walk = async (rootDir: string, relDir: string): Promise<void> => {
+    const entries = await readdir(join(rootDir, relDir), { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const relPath = relDir.length > 0 ? pathPosix.join(relDir, entry.name) : entry.name;
+      if (entry.isDirectory()) {
+        await walk(rootDir, relPath);
+      } else if (entry.isFile()) {
+        files.push({
+          content: new Uint8Array(await readFsFile(join(rootDir, relPath))),
+          path: relPath,
+        });
+      }
+    }
+  };
+  for (const dir of sourcePaths) await walk(dir, "");
+  return files;
+}
+
 export function normalizeInlineSandbox(
   sandbox: InlineSandboxDefinition,
   agentName: string,
@@ -50,8 +73,10 @@ export function normalizeInlineSandbox(
   staticSkills?: () => readonly NamedSkillDefinition[],
   parentSandbox?: {
     readonly nodeId: string;
+    readonly prepare?: () => Promise<SandboxPreparedArtifactsManifest>;
     readonly registry: RuntimeSandboxRegistry;
   },
+  workspaceSourcePaths?: readonly string[],
 ): InlineSandboxInfo {
   if (typeof sandbox === "function" && Reflect.get(sandbox, PARENT_SANDBOX_SYMBOL) === true) {
     const baseRegistry = createRuntimeSandboxRegistry({
@@ -82,7 +107,7 @@ export function normalizeInlineSandbox(
           }
         : undefined;
     return {
-      prepare: async () => createSandboxPreparedArtifactsManifest([]),
+      prepare: parentSandbox?.prepare ?? (async () => createSandboxPreparedArtifactsManifest([])),
       registry:
         inheritance !== undefined
           ? { sandbox: { ...baseRegistry.sandbox, inheritance } }
@@ -124,10 +149,11 @@ export function normalizeInlineSandbox(
   }
 
   const provider = getSandboxEnvironmentRuntime(environment);
+  const hasWorkspaceSources = workspaceSourcePaths !== undefined && workspaceSourcePaths.length > 0;
   const sourceRevision =
     explicitRevision !== undefined
       ? `inline:${agentName}:${explicitRevision}`
-      : provider.prepare === undefined
+      : provider.prepare === undefined && !hasWorkspaceSources
         ? `inline:${agentName}:${provider.providerName}:static`
         : `inline:${agentName}:${crypto.randomUUID()}`;
   const projectRoot = process.cwd();
@@ -135,20 +161,27 @@ export function normalizeInlineSandbox(
   const prepare = () => {
     preparedPromise ??= (async () => {
       const skills = (staticSkills?.() ?? []).map((skill) => normalizeSkillPackage(skill));
+      const workspaceFiles = await collectWorkspaceSeedFiles(workspaceSourcePaths);
       if (
         provider.providerName === "docker" ||
+        provider.providerName === "just-bash" ||
         provider.providerName === "local" ||
         provider.prepare !== undefined ||
-        skills.length > 0
+        skills.length > 0 ||
+        workspaceFiles.length > 0
       ) {
         await mkdir(isolatedAppRoot, { mode: 0o700, recursive: true });
       }
       const artifact = await provider.implementation.prepare({
         files: createSandboxProviderFiles(resolve(projectRoot, "sandbox")),
-        isEmpty: provider.prepare === undefined && skills.length === 0,
+        isEmpty:
+          provider.prepare === undefined && skills.length === 0 && workspaceFiles.length === 0,
         log: () => undefined,
         populate: async (c) => {
           const session = createConnectionSession(c);
+          if (workspaceFiles.length > 0) {
+            await session.writeFiles({ files: workspaceFiles });
+          }
           if (skills.length > 0) {
             await writeSkillPackagesToSandbox({ sandbox: session, skills });
           }
@@ -156,7 +189,7 @@ export function normalizeInlineSandbox(
         },
         resolveProjectPath: (p) => resolve(projectRoot, p),
         resourcesDirectory: async () => undefined,
-        storagePath: join(projectRoot, ".eve", "sandbox-cache"),
+        storagePath: join(isolatedAppRoot, ".eve", "sandbox-cache"),
         templateKey: (id) => createSandboxProviderIdentity({ ...id, sourceRevision }),
       });
       return createSandboxPreparedArtifactsManifest([

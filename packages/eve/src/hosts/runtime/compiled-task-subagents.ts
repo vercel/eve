@@ -1,6 +1,10 @@
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
-import type { CoreSubagentDefinition } from "#embed/core-agent.js";
+import {
+  bindCoreAgentStepLifecycle,
+  coreAgentStepLifecycleOf,
+  type CoreSubagentDefinition,
+} from "#embed/core-agent.js";
 import { createStructuredOutputHarness } from "#execution/core/structured-output-harness.js";
 import { renderTaskReceipt, renderTaskSentReceipt } from "#execution/tasks/render.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
@@ -18,11 +22,14 @@ function withStructuredOutput(
   const structured = createStructuredOutputHarness(outputSchema, { toolName: REPLY_TOOL_NAME });
   const { harness: existing, replaceDefaults } = resolveHarnessMount(target.harness);
   const combined = existing !== undefined ? defineHarness([structured, existing]) : structured;
-  return {
-    ...target,
-    id: `${target.id ?? "subagent"}:structured`,
-    harness: replaceDefaults ? { replace: combined } : combined,
-  };
+  return bindCoreAgentStepLifecycle(
+    {
+      ...target,
+      id: `${target.id ?? "subagent"}:structured`,
+      harness: replaceDefaults ? { replace: combined } : combined,
+    },
+    coreAgentStepLifecycleOf(target),
+  );
 }
 
 const compiledSubagentInputSchema = builtinJsonSchema(
@@ -64,10 +71,13 @@ function withDynamicSubagentConfig(
       return reference !== undefined ? { reference } : await below();
     },
   };
-  return {
-    ...target,
-    preLayers: [configLayer, ...(target.preLayers ?? [])],
-  };
+  return bindCoreAgentStepLifecycle(
+    {
+      ...target,
+      preLayers: [configLayer, ...(target.preLayers ?? [])],
+    },
+    coreAgentStepLifecycleOf(target),
+  );
 }
 
 export function createCompiledSubagentResumableTool(input: {
@@ -78,7 +88,7 @@ export function createCompiledSubagentResumableTool(input: {
   readonly target: string;
 }) {
   const { deferred, delegation, description, dynamicAgentConfig, target } = input;
-  return defineResumableTool<
+  const tool = defineResumableTool<
     {
       readonly message?: string;
       readonly outputSchema?: JsonObject;
@@ -173,6 +183,19 @@ export function createCompiledSubagentResumableTool(input: {
           wait: { child: [name] },
         },
       };
+    },
+  });
+  return Object.assign(tool, {
+    behavior: {
+      availability: [] as const,
+      handling: {
+        kind: "dispatch" as const,
+        target: {
+          kind: "subagent-call" as const,
+          nodeId: delegation.targets[target]?.id ?? target,
+          subagentName: target,
+        },
+      },
     },
   });
 }

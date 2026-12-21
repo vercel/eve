@@ -28,6 +28,7 @@ import {
 } from "#definitions/cached-slot.js";
 import { channelOf } from "#definitions/frame.js";
 import { SubscriptionRuntimeTargetKey } from "#execution/subscriptions/runtime-target.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { ScheduleDispatchTargetKey } from "#schedules/runtime/collection-client.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import { ResumeSignInKey } from "#execution/hitl/sign-in-callbacks.js";
@@ -181,10 +182,13 @@ export function createRuntimeStepLifecycle(
     }
   };
 
+  const sessionSandboxOwners = new Map<string, string>();
   const isRootNodeId = (nodeId: string | undefined): boolean =>
     nodeId === undefined ||
     nodeId === "__root__" ||
-    (!nodeId.startsWith("subagents/") && !nodeId.includes("/subagents/"));
+    (!nodeId.startsWith("subagents/") &&
+      !nodeId.includes("/subagents/") &&
+      !nodeId.includes("/subagent:"));
 
   const openStepWith = async (
     {
@@ -202,10 +206,25 @@ export function createRuntimeStepLifecycle(
     }
     const activeSessionId = ctx.get(SessionIdKey);
     const parentSession = ctx.get(ParentSessionKey);
+    const resolvedSandboxResource = resources?.sandbox ? await resources.sandbox() : undefined;
+    const usesParentSandbox =
+      resolvedSandboxResource?.registry.sandbox.definition.kind === "parent";
+    const parentSandboxOwner =
+      parentSession !== undefined
+        ? (sessionSandboxOwners.get(parentSession.sessionId) ?? parentSession.sessionId)
+        : undefined;
     const sandboxOwnerSessionId =
-      parentSession !== undefined && isRootNodeId(resources?.nodeId)
-        ? parentSession.rootSessionId
+      parentSession !== undefined && (usesParentSandbox || isRootNodeId(resources?.nodeId))
+        ? parentSandboxOwner
         : activeSessionId;
+    if (activeSessionId !== undefined && sandboxOwnerSessionId !== undefined) {
+      sessionSandboxOwners.delete(activeSessionId);
+      sessionSandboxOwners.set(activeSessionId, sandboxOwnerSessionId);
+      if (sessionSandboxOwners.size > MAX_TRACKED_ENTRIES) {
+        const oldest = sessionSandboxOwners.keys().next().value;
+        if (oldest !== undefined) sessionSandboxOwners.delete(oldest);
+      }
+    }
     if (activeSessionId !== undefined) activeStepSessions.add(activeSessionId);
     if (sandboxOwnerSessionId !== undefined) {
       activeStepSessions.add(sandboxOwnerSessionId);
@@ -331,8 +350,9 @@ export function createRuntimeStepLifecycle(
       (resources?.channels !== undefined && resources.channels.length > 0) ||
       (resolvedConnections !== undefined && resolvedConnections.length > 0)
     ) {
+      const servedAgentId = ctx.get(SessionAgentKey)?.source?.agentId;
       ctx.setVirtualContext(SubscriptionRuntimeTargetKey, {
-        ...(resources?.agentId !== undefined && { agentId: resources.agentId }),
+        ...(servedAgentId !== undefined && { agentId: servedAgentId }),
         channels: resources?.channels ?? [],
         connections: resolvedConnections ?? [],
       });
@@ -508,7 +528,7 @@ export function createRuntimeStepLifecycle(
             sharedSandboxStates.set(sandboxOwnerSessionId, stateToShare);
           }
         }
-        if (ensuredSandbox && parentSession === undefined) {
+        if (ensuredSandbox && sandboxOwnerSessionId === activeSessionId) {
           const proj = currentProjection(ctx);
           const idleTimeoutMs = ensuredSandbox.idleTimeoutMs;
           const hadStepWork = input !== undefined;

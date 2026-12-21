@@ -21,8 +21,9 @@ export function subscriptionTargetFromAgent(
   agent: SessionAgent,
   compiledArtifactsSource?: RuntimeCompiledArtifactsSource,
 ): SubscriptionRuntimeTarget {
+  const agentId = compiledArtifactsSource?.agentId ?? agent.source?.agentId;
   return {
-    agentId: compiledArtifactsSource?.agentId ?? agent.source?.agentId ?? agent.id,
+    ...(agentId !== undefined && { agentId }),
     channels: agent.channels?.() ?? [],
     ...((compiledArtifactsSource ?? agent.source) !== undefined && {
       compiledArtifactsSource: compiledArtifactsSource ?? agent.source,
@@ -44,7 +45,7 @@ export function resolveSubscriptionTarget(
   if (agent !== undefined || connections.length > 0 || channels.length > 0) {
     return {
       ...(agent !== undefined && {
-        agentId: agent.source?.agentId ?? agent.id,
+        ...(agent.source?.agentId !== undefined && { agentId: agent.source.agentId }),
         ...(agent.source !== undefined && { compiledArtifactsSource: agent.source }),
         sessionAgent: agent,
       }),
