@@ -17,6 +17,7 @@ import { byPrincipal } from "#public/memory/scope.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
+import { always } from "#public/tools/approval/index.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE, BOB, gate } from "#testing/core-session.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
@@ -369,6 +370,85 @@ describe("principal policy (host, channel, and Workflow cache integration)", () 
         expect(consumedAt).toBeGreaterThan(signedInAt);
         const turns = filterEventsByType(events, "turn.started");
         expect(turns).toHaveLength(2);
+      },
+    );
+  }, 60_000);
+
+  it("a message that waited out someone else's turn steers its sender's turn before that turn can block", async () => {
+    const hold = gate();
+    const deployed: string[] = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt }) => {
+          const seen = JSON.stringify(prompt);
+          if (seen.includes("Skip the deploy.")) return textStreamResult("Skipped.");
+          if (seen.includes("Deploy the site.")) {
+            return toolCallStreamResult({
+              input: "{}",
+              toolCallId: "call-deploy",
+              toolName: "deploy",
+            });
+          }
+          return seen.includes("released")
+            ? textStreamResult("Done.")
+            : toolCallStreamResult({
+                input: "{}",
+                toolCallId: "call-hold_open",
+                toolName: "hold_open",
+              });
+        },
+        modelId: "scripted-model",
+        provider: "eve-test",
+      }),
+    );
+    const holdOpenCalls = new Set<string>();
+    const fromBob = (messageId: string) => ({ ...BOB, attributes: { message_id: messageId } });
+
+    await withSession(
+      "principal-policy-waiting-steer",
+      {
+        message: "Use hold_open.",
+        model,
+        release: () => hold.open(),
+        tools: {
+          deploy: defineTool({
+            approval: always(),
+            description: "Deploy the site.",
+            execute: async () => {
+              deployed.push("site");
+              return { deployed: true };
+            },
+            inputSchema: {},
+          }),
+          hold_open: defineTool({
+            description: "Wait for release.",
+            execute: async () => {
+              await hold.wait;
+              return { released: true };
+            },
+            inputSchema: {},
+          }),
+        },
+      },
+      async (run) => {
+        await run.nextUntil("hold_open started", holdOpenStarted(holdOpenCalls));
+        await run.send(fromBob("m1"), "Deploy the site.");
+        await run.send(fromBob("m2"), "Skip the deploy.");
+        await run.flushDeliveries();
+        run.release();
+        await run.nextUntil("alice's turn settled", (event) => event.type === "turn.settled");
+        const bobsTurn = await run.nextUntil(
+          "bob's turn settled",
+          (event) => event.type === "turn.settled",
+        );
+
+        expect(filterEventsByType(bobsTurn, "turn.started")).toHaveLength(1);
+        expect(filterEventsByType(bobsTurn, "delivery.consumed").map(textOfDelivery)).toEqual([
+          ["Deploy the site."],
+          ["Skip the deploy."],
+        ]);
+        expect(filterEventsByType(bobsTurn, "interaction.opened")).toEqual([]);
+        expect(deployed).toEqual([]);
       },
     );
   }, 60_000);

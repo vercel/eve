@@ -297,6 +297,31 @@ describe("SessionInputQueue", () => {
     });
   });
 
+  it("coalesces deliveries whose only difference is a preserved attribute, keeping the latest value", () => {
+    const send = (queue: SessionInputQueue, token: string | undefined, ref = "a") =>
+      queue.enqueueDelivery({
+        auth: {
+          attributes: { ref, ...(token !== undefined && { action_token: token }) },
+          authenticator: "slack",
+          principalId: "ALICE",
+          principalType: "user",
+        },
+        kind: "deliver",
+        payloads: [{ message: "hello" }],
+        preserveAuthAttributes: ["action_token"],
+        turnPolicy: "queue",
+      })!.sequence;
+    const queue = new SessionInputQueue([]);
+    const batch = [send(queue, undefined), send(queue, "tok-1"), send(queue, "tok-2")];
+    const otherRef = send(queue, "tok-3", "b");
+
+    expect(queue.takeNext()).toMatchObject({
+      delivery: { auth: { attributes: { action_token: "tok-2", ref: "a" } } },
+      sequences: batch,
+    });
+    expect(queue.takeNext()).toMatchObject({ sequences: [otherRef] });
+  });
+
   describe("deliveries from an outside event source", () => {
     const alice = {
       attributes: {},
