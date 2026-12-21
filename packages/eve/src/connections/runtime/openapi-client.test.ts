@@ -1,5 +1,37 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("#execution/public-destination.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#execution/public-destination.js")>();
+  const viaFetch = async (
+    url: string | URL,
+    init: {
+      readonly body?: string;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly method?: string;
+      readonly redirect?: "error" | "manual";
+      readonly signal?: AbortSignal;
+    },
+  ) =>
+    await globalThis.fetch(url instanceof URL ? url : new URL(url), {
+      ...(init.body !== undefined && { body: init.body }),
+      ...(init.headers !== undefined && { headers: { ...init.headers } }),
+      ...(init.method !== undefined && { method: init.method }),
+      ...(init.redirect !== undefined && { redirect: init.redirect }),
+      ...(init.signal !== undefined && { signal: init.signal }),
+    });
+  return {
+    ...actual,
+    requestConfiguredDestination: vi.fn(async (url, init) => ({
+      resolvedAddresses: [],
+      response: await viaFetch(url, init),
+    })),
+    requestPublicDestination: vi.fn(async (url, policy, init) => {
+      actual.assertPublicHostname((url instanceof URL ? url : new URL(url)).hostname, policy);
+      return await viaFetch(url, init);
+    }),
+  };
+});
+
 import { contextStorage, ContextContainer } from "#context/container.js";
 import { AuthKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
 import type { SessionContext } from "#context/session-context.js";
