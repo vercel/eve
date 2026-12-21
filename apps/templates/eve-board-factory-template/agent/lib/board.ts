@@ -13,6 +13,10 @@ export function threadFrom(context: unknown): string | null {
 
 type Auth = { attributes: Readonly<Record<string, string | readonly string[]>> } | null | undefined;
 
+export function publicIssueTurn(session: { auth: { current: Auth } }): boolean {
+  return session.auth.current?.attributes.boardMode === "public-issue";
+}
+
 /** The thread a session works on, or null for one the board didn't start. */
 export function threadOf(session: { auth: { current: Auth; initiator: Auth } }): string | null {
   for (const auth of [session.auth.current, session.auth.initiator]) {

@@ -11,6 +11,25 @@ const own = ownRepo();
 /** Each repo (`owner/name`, as GitHub writes it) and the board channel its PRs and issues come into: one per repo. */
 export const repoChannels: Record<string, string> = own ? { [own]: channel("rsi") } : {};
 
+/**
+ * Optional repos whose PRs and reviews come into a board channel of their own, apart from their
+ * issues (`repoChannels`). Still under this factory's channel so the agent hears and reviews them,
+ * without mirroring noisy public PR traffic into Slack.
+ */
+export const prChannels: Record<string, string> = {
+  // "acme/web": channel("web-prs"),
+};
+
+/**
+ * Optional opt-in public repos (`owner/name`, also listed in `repoChannels`). Strangers' issues on
+ * these repos are rate-limited and LLM-triaged before waking an isolated read-only `public-issue`
+ * session that can only propose fixes through the host-reviewed `open_autofix_pr` tool. Leave empty
+ * for private repos.
+ */
+export const publicRepos: readonly string[] = [
+  // "acme/web",
+];
+
 /** Each Slack channel (a name or an ID) and the board channel it mirrors, both ways. */
 export const slackChannels: Record<string, string> = {
   // Where the factory updates itself: its own PRs and issues, and talk about how it works. Named

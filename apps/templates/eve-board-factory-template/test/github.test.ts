@@ -92,3 +92,37 @@ test("a comment only lands in a thread the board already has", async () => {
 test("nothing goes back to GitHub", async () => {
   assert.deepEqual(await imported({ type: "pr.opened", raw: pr("acme/web") }, "out"), []);
 });
+
+test("prChannels separates PRs from issues, and publicRepos captures issue bodies on issue.opened", async () => {
+  const routes = withoutForksOrOwn(
+    { "acme/web": "web" },
+    async () => "factory[bot]",
+    { "acme/web": "web-prs" },
+    ["acme/web"],
+  );
+  const fn = routes["acme/web"] as (sync: unknown) => Promise<void>;
+  const calls: { channel: string | undefined; text?: string }[] = [];
+  await fn({
+    direction: "in",
+    event: { type: "pr.opened", raw: pr("acme/web") },
+    import: async (channel?: string, opts?: { text?: string }) => {
+      calls.push({ channel, text: opts?.text });
+    },
+  });
+  await fn({
+    direction: "in",
+    event: {
+      type: "issue.opened",
+      title: "Bug title",
+      url: "https://github.com/acme/web/issues/7",
+      raw: { issue: { body: "Repro steps here" } },
+    },
+    import: async (channel?: string, opts?: { text?: string }) => {
+      calls.push({ channel, text: opts?.text });
+    },
+  });
+  assert.deepEqual(calls, [
+    { channel: "web-prs", text: undefined },
+    { channel: "web", text: "Bug title\nhttps://github.com/acme/web/issues/7\n\nRepro steps here" },
+  ]);
+});

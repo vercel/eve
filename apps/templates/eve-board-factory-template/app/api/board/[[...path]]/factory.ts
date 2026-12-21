@@ -4,14 +4,20 @@ import { channels, slack } from "@vercel/board/sync-slack";
 import { WATCHER } from "../../../../agent/lib/identity.ts";
 import { wakeAgent } from "../../../../agent/lib/wake.ts";
 import { boardNamed, channel, projectName } from "../../../../lib/project.ts";
-import { repoChannels, serviceChannels, slackChannels } from "./channels.ts";
+import {
+  prChannels,
+  publicRepos,
+  repoChannels,
+  serviceChannels,
+  slackChannels,
+} from "./channels.ts";
 import { appLogin, withoutForksOrOwn } from "./github.ts";
 
 // The factory's board: your team's board in Vercel's API, which keeps its messages, files, and
 // schedules. This deployment keeps nothing: it runs the board's sync and its watchers.
 
 /** Which repos and Slack channels come in, and where, and which channels reach which services: channels.ts is the file to edit. */
-export { repoChannels, serviceChannels, slackChannels };
+export { prChannels, publicRepos, repoChannels, serviceChannels, slackChannels };
 
 /** This factory's Vercel Connect connectors, named for its Vercel project: a team has one connector per name. */
 export const connectors = { github: `github/${projectName()}`, slack: `slack/${projectName()}` };
@@ -32,7 +38,7 @@ const boardConfig: Parameters<typeof board>[0] = {
     // Nothing goes back to GitHub: the agent comments there itself, with gh.
     github: github(
       connectors.github,
-      repos(withoutForksOrOwn(repoChannels, appLogin(connectors.github))),
+      repos(withoutForksOrOwn(repoChannels, appLogin(connectors.github), prChannels, publicRepos)),
     ),
     // join: vb sources slack join <channel> adds the app to a public channel when someone asks.
     slack: slack({ adapter: connectors.slack, join: true }, channels(slackChannels)),

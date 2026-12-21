@@ -18,21 +18,41 @@ const fromFork = (pr: PR) =>
 export function withoutForksOrOwn(
   map: Record<string, string>,
   factory: () => Promise<string | null>,
+  prMap: Record<string, string> = {},
+  publicList: readonly string[] = [],
 ): Record<string, GitHubRepo> {
+  const isPublic = new Set(publicList.map((repo) => repo.toLowerCase()));
   return Object.fromEntries(
-    Object.entries(map).map(([repo, channel]) => [repo, intoUnless(channel, factory)]),
+    Object.entries(map).map(([repo, channel]) => [
+      repo,
+      intoUnless(channel, factory, prMap[repo] ?? channel, isPublic.has(repo.toLowerCase())),
+    ]),
   );
 }
 
 /** Like `into()` from `@vercel/board/sync`, which imports everything. */
-function intoUnless(channel: string, factory: () => Promise<string | null>): SyncFn<GitHubEvent> {
+function intoUnless(
+  channel: string,
+  factory: () => Promise<string | null>,
+  prChannel: string = channel,
+  captureIssueBody = false,
+): SyncFn<GitHubEvent> {
   return async (sync) => {
     if (sync.direction !== "in") return;
+    if (captureIssueBody && sync.event.type === "issue.opened") {
+      // Board's issue lifecycle root omits the body; keep the webhook snapshot so public-repo
+      // triage and isolated `public-issue` sessions see the full report.
+      const body = sync.event.raw.issue.body?.trim();
+      const head = sync.event.url ? `${sync.event.title}\n${sync.event.url}` : sync.event.title;
+      await sync.import(channel, { text: body ? `${head}\n\n${body}` : head });
+      return;
+    }
     const pr = (sync.event.raw as { pull_request?: PR } | undefined)?.pull_request;
     const starts =
       /^(pr|issue|review)\./.test(sync.event.type) &&
       !(pr && (fromFork(pr) || pr.user?.login === (await factory())));
-    await sync.import(starts ? channel : undefined);
+    const into = /^(pr|review)\./.test(sync.event.type) ? prChannel : channel;
+    await sync.import(starts ? into : undefined);
   };
 }
 
