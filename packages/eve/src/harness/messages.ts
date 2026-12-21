@@ -206,10 +206,6 @@ export function isUserModelMessage(message: ModelMessage): message is UserModelM
   return isUserMessageKind(kind);
 }
 
-export function isFrameworkUserMessage(message: ModelMessage): message is FrameworkUserMessage {
-  return isUserModelMessage(message) && message.kind !== "user";
-}
-
 export function validateHarnessModelMessages(
   messages: readonly ModelMessage[],
 ): HarnessModelMessage[] {

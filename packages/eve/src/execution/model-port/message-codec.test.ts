@@ -5,11 +5,7 @@ import { describe, expect, it } from "vitest";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { moveToolResultFilesToUserMessages } from "#execution/model-port/call/request.js";
 import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
-import {
-  filterConversationHistory,
-  isInjectedMessage,
-  type EveModelMessage,
-} from "#shared/eve-message.js";
+import { isInjectedMessage, type EveModelMessage } from "#shared/eve-message.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
@@ -914,7 +910,9 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     expect(fromAiSdkMessages(sdk)).toEqual(messages);
 
     expect(messages.map(isInjectedMessage)).toEqual([true, true, true, false, true, false, true]);
-    expect(filterConversationHistory(messages)).toEqual([
+    expect(
+      messages.filter((m) => !isInjectedMessage(m) && (m.role !== "user" || m.kind === "user")),
+    ).toEqual([
       { content: "Real user turn", kind: "user", role: "user" },
       { content: "Real assistant reply", role: "assistant" },
     ]);

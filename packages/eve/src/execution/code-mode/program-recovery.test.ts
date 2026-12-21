@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { buildDirectoryHarness, catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { memory } from "#embed/core-session.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import {
@@ -352,7 +352,7 @@ describe("program step crash recovery", () => {
       harness: defineHarness([buildDirectoryHarness(), codeModeHarness()]),
       model: scripted.model,
       name: sessionId,
-      postLayers: [catalogFloorLayer],
+      postLayers: [catalogFloorLayerFor()],
       tools: {
         secret_billing: defineTool({
           deferred: true,

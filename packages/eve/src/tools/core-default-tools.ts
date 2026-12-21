@@ -1,7 +1,6 @@
 import { builtinJsonSchema } from "#embed/builtin-schema.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
 import { isObject } from "#shared/guards.js";
-import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { JsonValue } from "#shared/json.js";
 import {
   ASK_QUESTION_OUTPUT_SCHEMA_DATA,
@@ -70,10 +69,6 @@ export const DEFAULT_CORE_TOOLS = {
   ask_question: DEFAULT_ASK_QUESTION,
   sleep: DEFAULT_SLEEP,
 } as const;
-
-export const defaultToolsHarness: Harness = /*#__PURE__*/ defineHarness({
-  tools: DEFAULT_CORE_TOOLS,
-});
 
 export function lowerPortableTool(
   toolName: string,
