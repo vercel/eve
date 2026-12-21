@@ -75,7 +75,7 @@ export default linqChannel({
 });
 ```
 
-Set `route` to change the webhook path, or `webhookVerifier` (typed `LinqWebhookVerifier` from `eve/channels/linq`) to use a different trusted-forwarder verifier. A verifier receives the request and its raw body bytes. It rejects a webhook by throwing or returning a falsy value such as `null` or `false`.
+Set `route` to change the webhook path, or `credentials.webhookVerifier` (typed `LinqWebhookVerifier` from `eve/channels/linq`) to use a different trusted-forwarder verifier. A verifier receives the request and its raw body bytes. It rejects a webhook by throwing or returning a falsy value such as `null` or `false`.
 
 ## State and adapter
 
@@ -104,7 +104,7 @@ export default linqChannel({
 
 ## Options
 
-`linqChannel(config)` takes these options. All are optional.
+`linqChannel(config)` requires a config object (pass `{}` when using all defaults). All fields inside `config` are optional.
 
 | Option        | Default                               | Description                                                                                                                                                                                                         |
 | ------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
