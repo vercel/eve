@@ -6,7 +6,7 @@ import type { AlsContext, ContextContainer } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
 import * as K from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
-import { sessionAgent, sessionHarness } from "#definitions/agent.js";
+import { sessionHarness } from "#definitions/agent.js";
 import {
   REACTIONS_STATE_KEY,
   type Continuation,
@@ -47,6 +47,7 @@ import { announcementDigest, type Announcement } from "#harness/announcements.js
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { isNonEmptyString } from "#shared/guards.js";
@@ -583,10 +584,11 @@ export async function runEffects(
         "api"
       );
     };
+    const boundAgent = ctx.get(SessionAgentKey);
     const rtInput = {
       agent: {
-        id: identity?.id ?? sessionAgent(ctx)?.id ?? "",
-        name: identity?.name ?? sessionAgent(ctx)?.name ?? "",
+        id: identity?.id ?? boundAgent?.id ?? "",
+        name: identity?.name ?? boundAgent?.name ?? "",
       },
       auth: ctx.get(K.AuthKey),
       base: buildCallbackContext(),
