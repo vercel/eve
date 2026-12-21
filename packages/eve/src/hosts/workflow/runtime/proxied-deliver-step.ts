@@ -2,7 +2,13 @@ import { userPartsOf } from "#execution/attachments/user-parts.js";
 import { selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import { routeAnswer } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { principalOf } from "#execution/session/delivery-facts.js";
+import {
+  deliveryMetadataOf,
+  deliverySourceOf,
+  principalOf,
+} from "#execution/session/delivery-facts.js";
+import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
+import type { JsonObject } from "#shared/json.js";
 import { activeTurn, interactionOwner } from "#protocol/session-projection/selectors.js";
 import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
@@ -119,8 +125,9 @@ export async function routeProxiedDeliver(
   const routedDeliveries: Parameters<typeof routeAnswer>[1]["deliveries"][number][] = [];
   const refusedDeliveries: {
     readonly deliveryId: string;
+    readonly metadata?: JsonObject;
     readonly reason: string;
-    readonly source?: { readonly channel: string };
+    readonly source?: DeliverySource;
   }[] = [];
   const answers: ResponseSubmittedData[] = [];
 
@@ -144,12 +151,13 @@ export async function routeProxiedDeliver(
         routed.refused.map((answer) => answer.interactionId),
         tables,
       );
+      const deliveryMetadata = deliveryMetadataOf(payload.metadata);
       for (const metadata of payloadMetadata) {
         refusedDeliveries.push({
           deliveryId: metadata.deliveryId,
+          ...(deliveryMetadata !== undefined && { metadata: deliveryMetadata }),
           reason,
-          source:
-            metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
+          source: deliverySourceOf(metadata, { scheduleId: sourceDelivery.schedule?.definition }),
         });
       }
     } else if (routed.forSelf !== undefined) {
@@ -170,6 +178,7 @@ export async function routeProxiedDeliver(
       if (routed.forSelf === undefined && turnId !== undefined) {
         answerDeliveryIds.push(...payloadMetadata.map((metadata) => metadata.deliveryId));
       }
+      const deliveryMetadata = deliveryMetadataOf(payload.metadata);
       for (const metadata of payloadMetadata) {
         routedDeliveries.push({
           consumed:
@@ -181,9 +190,9 @@ export async function routeProxiedDeliver(
               : undefined,
           continues: routed.forSelf === undefined ? undefined : true,
           deliveryId: metadata.deliveryId,
+          ...(deliveryMetadata !== undefined && { metadata: deliveryMetadata }),
           principal: principalOf(sourceDelivery.auth),
-          source:
-            metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
+          source: deliverySourceOf(metadata, { scheduleId: sourceDelivery.schedule?.definition }),
         });
       }
       for (const forChild of routed.forChildren) {
@@ -252,6 +261,7 @@ export async function routeProxiedDeliver(
       activeDeliveryIds.add(delivery.deliveryId);
       routedDeliveries.push({
         deliveryId: delivery.deliveryId,
+        ...(delivery.metadata !== undefined && { metadata: delivery.metadata }),
         principal: principalOf(sourceDelivery.auth),
         refused: { reason: delivery.reason },
         source: delivery.source,
