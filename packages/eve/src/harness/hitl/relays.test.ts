@@ -37,4 +37,46 @@ describe("parseRelay", () => {
       ).toBeUndefined();
     }
   });
+
+  it("keeps a workflow ask route's requester identity and rejects malformed requester values", () => {
+    const requester = {
+      authenticator: "slack",
+      issuer: "team-1",
+      principalId: "U_ALICE",
+      principalType: "user",
+    };
+    expect(
+      parseRelay({
+        childContinuationToken: "ask-1",
+        workflowAsk: { control: "hook-1", requester },
+      }),
+    ).toEqual({
+      childContinuationToken: "ask-1",
+      workflowAsk: { control: "hook-1", requester },
+    });
+    expect(
+      parseRelay({
+        childContinuationToken: "ask-1",
+        workflowAsk: { control: "hook-1", requester: null },
+      }),
+    ).toEqual({
+      childContinuationToken: "ask-1",
+      workflowAsk: { control: "hook-1", requester: null },
+    });
+    expect(
+      parseRelay({
+        childContinuationToken: "ask-1",
+        workflowAsk: { control: "hook-1" },
+      }),
+    ).toEqual({
+      childContinuationToken: "ask-1",
+      workflowAsk: { control: "hook-1" },
+    });
+    expect(
+      parseRelay({
+        childContinuationToken: "ask-1",
+        workflowAsk: { control: "hook-1", requester: { authenticator: "slack" } },
+      }),
+    ).toBeUndefined();
+  });
 });

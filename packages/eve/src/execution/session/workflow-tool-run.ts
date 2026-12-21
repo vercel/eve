@@ -133,5 +133,7 @@ async function handleWorkflowToolRunWithdraw(
 }
 
 function createWorkflowAskRoute(ask: WorkflowToolAskRequest): WorkflowAskRoute {
-  return { control: ask.control };
+  return ask.requester === undefined
+    ? { control: ask.control }
+    : { control: ask.control, requester: ask.requester };
 }

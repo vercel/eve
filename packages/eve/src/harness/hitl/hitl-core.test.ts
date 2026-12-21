@@ -1,3 +1,7 @@
+import {
+  REQUESTER_ONLY_QUESTION_FEEDBACK,
+  UNAUTHENTICATED_QUESTION_FEEDBACK,
+} from "#approval/requester-only.js";
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
 import { z } from "#compiled/zod/index.js";
@@ -316,6 +320,89 @@ describe("core HITL approvals, responder authorization, and ask_question", () =>
     expect(staging).toBeDefined();
 
     const answered = await session.answer(req!.interactionId, { optionId: staging!.id });
+    expect(answered.status).toBe("idle");
+    expect(answered.settledTurn?.output).toBe("Chosen: Staging");
+  });
+
+  it("enforces requester-only responders on ask_question in shared sessions", async () => {
+    const [alice, bob] = [fixtureUser("alice"), fixtureUser("bob")];
+    const session = openSession(
+      "hitl-ask-question-requester-only",
+      [
+        {
+          toolCall: {
+            id: "ask-shared-1",
+            input: {
+              options: [
+                { description: "Ship to staging.", label: "Staging" },
+                { description: "Ship to production.", label: "Production" },
+              ],
+              question: "Which environment?",
+            },
+            name: "ask_question",
+          },
+        },
+        ({ prompt }) => {
+          const toolResult = prompt
+            .flatMap((msg) => (msg.role === "tool" ? msg.content : []))
+            .find((part) => part.type === "tool-result" && part.toolCallId === "ask-shared-1");
+          const answer =
+            toolResult?.type === "tool-result" &&
+            toolResult.output.type === "json" &&
+            typeof toolResult.output.value === "object" &&
+            toolResult.output.value !== null &&
+            "answer" in toolResult.output.value &&
+            typeof toolResult.output.value.answer === "string"
+              ? toolResult.output.value.answer
+              : undefined;
+          return answer !== undefined ? `Chosen: ${answer}` : "Missing label";
+        },
+      ],
+      { tools: { ask_question: DEFAULT_ASK_QUESTION } },
+    );
+
+    expect((await session.send("Ask which environment.", { auth: alice })).status).toBe("parked");
+    const [req] = await session.pending();
+    expect(req?.request.kind).toBe("question");
+
+    const refusedBob = await session.answer(
+      req!.interactionId,
+      { optionId: "Production" },
+      { auth: bob },
+    );
+    expect(refusedBob.status).toBe("parked");
+    expect((await session.pending()).map((row) => row.interactionId)).toEqual([req!.interactionId]);
+
+    const refusedAnon = await session.answer(
+      req!.interactionId,
+      { optionId: "Production" },
+      { auth: null },
+    );
+    expect(refusedAnon.status).toBe("parked");
+
+    const events = await session.readEvents();
+    expect(
+      events.some(
+        (event) =>
+          event.type === "response.settled" &&
+          event.data.outcome === "refused" &&
+          event.data.reason === REQUESTER_ONLY_QUESTION_FEEDBACK,
+      ),
+    ).toBe(true);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "response.settled" &&
+          event.data.outcome === "refused" &&
+          event.data.reason === UNAUTHENTICATED_QUESTION_FEEDBACK,
+      ),
+    ).toBe(true);
+
+    const answered = await session.answer(
+      req!.interactionId,
+      { optionId: "Staging" },
+      { auth: alice },
+    );
     expect(answered.status).toBe("idle");
     expect(answered.settledTurn?.output).toBe("Chosen: Staging");
   });

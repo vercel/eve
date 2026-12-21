@@ -1,3 +1,4 @@
+import { requesterIdentity } from "#approval/requester-only.js";
 import { turnCapabilities } from "#context/session-schedule.js";
 import type { WorkflowToolRunAskDecision } from "#execution/tools/workflow/messages.js";
 import type {
@@ -135,14 +136,15 @@ export function ask(
   if (options.signal !== undefined) signals.push(options.signal);
   if (signals.some((signal) => signal.aborted)) return Promise.resolve(CANCELLED);
 
-  const { asks, control, owner } = context;
+  const { asks, auth, control, owner } = context;
+  const requester = requesterIdentity(auth.current);
   const from = context.from;
   const { answer, requestId } = asks.open((replyTo) => {
     const sent = owner.send({
       kind: "request",
       from,
       replyTo,
-      request: { control, kind: "ask", request },
+      request: { control, kind: "ask", request, requester },
     });
     return () => sent.then(() => owner.send({ control, from, kind: "withdraw", replyTo }));
   });

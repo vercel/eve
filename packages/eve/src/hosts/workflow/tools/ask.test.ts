@@ -37,6 +37,36 @@ describe("ask", () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it("attaches the current authenticated requester identity (without attributes) to ask requests", () => {
+    const { ctx, send } = runContext({
+      auth: {
+        attributes: { secret: "claim" },
+        authenticator: "slack",
+        issuer: "team-1",
+        principalId: "U_ALICE",
+        principalType: "user",
+      },
+      requestInput: true,
+    });
+
+    void ask(ctx, { prompt: "Which region?" });
+
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        kind: "request",
+        request: expect.objectContaining({
+          kind: "ask",
+          requester: {
+            authenticator: "slack",
+            issuer: "team-1",
+            principalId: "U_ALICE",
+            principalType: "user",
+          },
+        }),
+      }),
+    );
+  });
+
   it("removes its abort listeners once answered", async () => {
     const call = new AbortController();
     const caller = new AbortController();
@@ -55,14 +85,19 @@ describe("ask", () => {
   });
 });
 
-function runContext(input: { readonly abortSignal?: AbortSignal; readonly requestInput: boolean }) {
+function runContext(input: {
+  readonly abortSignal?: AbortSignal;
+  readonly auth?: import("#shared/session-types.js").SessionAuthContext | null;
+  readonly requestInput: boolean;
+}) {
   const ctx = { abortSignal: input.abortSignal ?? new AbortController().signal } as ToolContext;
   const asks = new WorkflowToolRunAsks("run");
   const send = vi.fn(async (_message: { readonly kind: string }) => {});
+  const current = input.auth ?? null;
   attachWorkflowToolRunContext(ctx, {
     agentContext: { capabilities: { requestInput: input.requestInput } } as AgentSessionContext,
     asks,
-    auth: { current: null, initiator: null },
+    auth: { current, initiator: current },
     control: "control",
     host: workflowRunHost,
     from: {

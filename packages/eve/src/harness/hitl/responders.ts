@@ -1,4 +1,5 @@
 import {
+  checkQuestionResponder,
   REQUESTER_ONLY_FEEDBACK,
   requesterOnlyResponse,
   sameResponder,
@@ -80,6 +81,16 @@ export function checkResponders(
     if (view.projection.view.responses[responseId] !== undefined) continue;
     const found = batchForRequest(view, response.interactionId);
     if (found?.work.phase.kind !== "awaiting_approval") {
+      const interaction = view.projection.view.interactions[response.interactionId];
+      if (interaction?.status === "open" && interaction.request.kind === "question") {
+        const current = currentResponder(ctx);
+        const responder = auth !== undefined ? auth : current;
+        const decision = checkQuestionResponder(current, responder);
+        if (decision.status === "rejected") {
+          refuse(decision.reason, responseId);
+          continue;
+        }
+      }
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }

@@ -1,3 +1,4 @@
+import type { RequesterIdentity } from "#approval/requester-only.js";
 import type { RelayRoute, RemoteAgentBinding } from "#shared/session-types.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import { definedFields } from "#shared/objects.js";
@@ -6,6 +7,7 @@ import { isSessionInboxAddress } from "#shared/session-inbox-address.js";
 
 export interface WorkflowAskRoute {
   readonly control: string;
+  readonly requester?: RequesterIdentity | null;
 }
 
 export interface Relay extends RelayRoute {
@@ -34,11 +36,9 @@ export function parseRelay(value: unknown): Relay | undefined {
   }
   const parsedRemote = remote === undefined ? undefined : parseRemoteAgentBinding(remote);
   if (remote !== undefined && parsedRemote === undefined) return undefined;
-  const control =
-    isObject(workflowAsk) && isNonEmptyString(workflowAsk.control)
-      ? workflowAsk.control
-      : undefined;
-  if (workflowAsk !== undefined && control === undefined) return undefined;
+  const parsedWorkflowAsk =
+    workflowAsk === undefined ? undefined : parseWorkflowAskRoute(workflowAsk);
+  if (workflowAsk !== undefined && parsedWorkflowAsk === undefined) return undefined;
   const validReceipts =
     isObject(receipts) && Object.values(receipts).every((id) => typeof id === "string")
       ? (receipts as Record<string, string>)
@@ -50,8 +50,31 @@ export function parseRelay(value: unknown): Relay | undefined {
     receipts: validReceipts,
     remote: parsedRemote,
     runId,
-    workflowAsk: control !== undefined ? { control } : undefined,
+    workflowAsk: parsedWorkflowAsk,
   });
+}
+
+function parseWorkflowAskRoute(value: unknown): WorkflowAskRoute | undefined {
+  if (!isObject(value) || !isNonEmptyString(value.control)) return undefined;
+  const { control, requester } = value;
+  if (requester === undefined) return { control };
+  if (requester === null) return { control, requester: null };
+  const parsedRequester = parseRequesterIdentity(requester);
+  return parsedRequester === undefined ? undefined : { control, requester: parsedRequester };
+}
+
+function parseRequesterIdentity(value: unknown): RequesterIdentity | undefined {
+  if (!isObject(value)) return undefined;
+  const { authenticator, issuer, principalId, principalType } = value;
+  if (
+    !isNonEmptyString(authenticator) ||
+    !isNonEmptyString(principalId) ||
+    !isNonEmptyString(principalType) ||
+    (issuer !== undefined && typeof issuer !== "string")
+  ) {
+    return undefined;
+  }
+  return definedFields({ authenticator, issuer, principalId, principalType });
 }
 
 function parseRemoteAgentBinding(

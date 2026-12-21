@@ -1,3 +1,4 @@
+import type { RequesterIdentity } from "#approval/requester-only.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
 import type { SubagentInteractionHookPayload } from "#channel/types.js";
 import type { SessionAuth } from "#context/session-context.js";
@@ -20,6 +21,7 @@ export interface WorkflowToolAskRequest {
   readonly control: string;
   readonly kind: "ask";
   readonly request: ToolQuestion;
+  readonly requester?: RequesterIdentity | null;
 }
 
 export type WorkflowToolRequest = WorkflowToolRelay | WorkflowToolAskRequest;
