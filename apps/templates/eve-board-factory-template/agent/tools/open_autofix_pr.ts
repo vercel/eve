@@ -1,5 +1,6 @@
 import { defineDynamic, defineTool } from "eve/tools";
-import { connectors, factory, publicRepos } from "../../app/api/board/[[...path]]/factory.ts";
+import { repoConfig } from "../../app/api/board/[[...path]]/channels.ts";
+import { connectors, factory, repoChannels } from "../../app/api/board/[[...path]]/factory.ts";
 import { agentBoard, publicIssueTurn, threadOf } from "../lib/board.ts";
 import { inputSchema, openAutofixPr, reviewDiff } from "../lib/open-autofix-pr.ts";
 
@@ -15,6 +16,9 @@ const tool = defineTool({
     const sandbox = await ctx.getSandbox();
     const board = agentBoard(factory);
     const { getToken } = await import("@vercel/connect");
+    const publicRepos = Object.entries(repoChannels)
+      .filter(([, entry]) => repoConfig(entry).public === true)
+      .map(([repo]) => repo);
     return openAutofixPr(input, {
       thread,
       readThread: (id) => board.thread(id),

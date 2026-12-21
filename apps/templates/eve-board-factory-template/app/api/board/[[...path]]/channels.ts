@@ -6,29 +6,39 @@ import type { ServiceName } from "../../../../agent/lib/services.ts";
 // agent edits it when you ask it to onboard a repo. This factory's channels are all under one
 // named for its Vercel project: channel("web") is project-factory/web for a project named factory.
 
-const own = ownRepo();
-
-/** Each repo (`owner/name`, as GitHub writes it) and the board channel its PRs and issues come into: one per repo. */
-export const repoChannels: Record<string, string> = own ? { [own]: channel("rsi") } : {};
-
-/**
- * Optional repos whose PRs and reviews come into a board channel of their own, apart from their
- * issues (`repoChannels`). Still under this factory's channel so the agent hears and reviews them,
- * without mirroring noisy public PR traffic into Slack.
- */
-export const prChannels: Record<string, string> = {
-  // "acme/web": channel("web-prs"),
+export type RepoConfig = {
+  /** Board channel for this repo's issues (and PRs unless `prs` overrides it). */
+  channel: string;
+  /**
+   * Opt-in public-repo protections: captures issue bodies, rate-limits and LLM-triages strangers'
+   * issues, runs confirmed bugs in an isolated read-only `public-issue` session, and exposes the
+   * host-reviewed `open_autofix_pr` tool on those turns. Omit for private repos.
+   */
+  public?: boolean;
+  /**
+   * Where PRs and reviews go: `"all"` (default, same channel), `"board-only"` (`${channel}-prs`,
+   * unmirrored so busy PRs don't fill Slack), or `"ignore"`.
+   */
+  prs?: "all" | "board-only" | "ignore";
 };
 
+export type RepoEntry = string | RepoConfig;
+
+export const repoConfig = (entry: RepoEntry): RepoConfig =>
+  typeof entry === "string" ? { channel: entry } : entry;
+
+const own = ownRepo();
+
 /**
- * Optional opt-in public repos (`owner/name`, also listed in `repoChannels`). Strangers' issues on
- * these repos are rate-limited and LLM-triaged before waking an isolated read-only `public-issue`
- * session that can only propose fixes through the host-reviewed `open_autofix_pr` tool. Leave empty
- * for private repos.
+ * Each repo (`owner/name`, as GitHub writes it) and its board channel (or `RepoConfig`).
+ *
+ * String shorthand is the default for private repos:
+ *   "acme/app": channel("app")
+ *
+ * Pass a `RepoConfig` object for public repos:
+ *   "acme/oss": { channel: channel("oss"), public: true, prs: "board-only" }
  */
-export const publicRepos: readonly string[] = [
-  // "acme/web",
-];
+export const repoChannels: Record<string, RepoEntry> = own ? { [own]: channel("rsi") } : {};
 
 /** Each Slack channel (a name or an ID) and the board channel it mirrors, both ways. */
 export const slackChannels: Record<string, string> = {

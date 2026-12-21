@@ -948,7 +948,7 @@ test("the page where a project keeps its secrets is its own, on its team, from t
 
 /** This checkout's own config as a deployment with `env` loads it: where each repo and Slack channel comes in, and what its agent hears. */
 function configured(env: Record<string, string>): {
-  repos: Record<string, string>;
+  repos: Record<string, string | { channel: string }>;
   slack: Record<string, string>;
   hears: string;
 } {
@@ -969,7 +969,10 @@ test("this factory's own channels.ts, whatever it has onboarded, brings every re
   // once repos are onboarded, and fails for one that comes in where the agent wouldn't hear it.
   const git = { VERCEL_GIT_REPO_OWNER: "acme", VERCEL_GIT_REPO_SLUG: "factory" };
   const into = (config: ReturnType<typeof configured>) => [
-    ...new Set([...Object.values(config.repos), ...Object.values(config.slack)]),
+    ...new Set([
+      ...Object.values(config.repos).map((v) => (typeof v === "string" ? v : v.channel)),
+      ...Object.values(config.slack),
+    ]),
   ];
   const acme = configured({ VERCEL_PROJECT_NAME: "acme-factory", ...git });
   assert.equal(acme.hears, "project-acme-factory/");

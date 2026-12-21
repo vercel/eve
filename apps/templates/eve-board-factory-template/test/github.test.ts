@@ -93,34 +93,34 @@ test("nothing goes back to GitHub", async () => {
   assert.deepEqual(await imported({ type: "pr.opened", raw: pr("acme/web") }, "out"), []);
 });
 
-test("prChannels separates PRs from issues, and publicRepos captures issue bodies on issue.opened", async () => {
+test("RepoConfig supports prs: board-only, prs: ignore, and public: true issue-body capture", async () => {
   const routes = withoutForksOrOwn(
-    { "acme/web": "web" },
+    {
+      "acme/web": { channel: "web", public: true, prs: "board-only" },
+      "acme/oss": { channel: "oss", public: true, prs: "ignore" },
+    },
     async () => "factory[bot]",
-    { "acme/web": "web-prs" },
-    ["acme/web"],
   );
-  const fn = routes["acme/web"] as (sync: unknown) => Promise<void>;
+  const web = routes["acme/web"] as (sync: unknown) => Promise<void>;
+  const oss = routes["acme/oss"] as (sync: unknown) => Promise<void>;
   const calls: { channel: string | undefined; text?: string }[] = [];
-  await fn({
+  const makeSync = (event: unknown) => ({
     direction: "in",
-    event: { type: "pr.opened", raw: pr("acme/web") },
+    event,
     import: async (channel?: string, opts?: { text?: string }) => {
       calls.push({ channel, text: opts?.text });
     },
   });
-  await fn({
-    direction: "in",
-    event: {
+  await web(makeSync({ type: "pr.opened", raw: pr("acme/web") }));
+  await web(
+    makeSync({
       type: "issue.opened",
       title: "Bug title",
       url: "https://github.com/acme/web/issues/7",
       raw: { issue: { body: "Repro steps here" } },
-    },
-    import: async (channel?: string, opts?: { text?: string }) => {
-      calls.push({ channel, text: opts?.text });
-    },
-  });
+    }),
+  );
+  await oss(makeSync({ type: "pr.opened", raw: pr("acme/oss") }));
   assert.deepEqual(calls, [
     { channel: "web-prs", text: undefined },
     { channel: "web", text: "Bug title\nhttps://github.com/acme/web/issues/7\n\nRepro steps here" },

@@ -1,6 +1,6 @@
 import type { WatcherContext } from "@vercel/board";
 import { z } from "zod";
-import { prChannels, publicRepos, repoChannels } from "../../app/api/board/[[...path]]/channels.ts";
+import { repoChannels, repoConfig } from "../../app/api/board/[[...path]]/channels.ts";
 import {
   githubScope,
   githubSender,
@@ -218,10 +218,15 @@ async function mintReadToken(repos: string[]): Promise<string | null> {
 }
 
 export function gateDeps(board: WatcherContext["board"]): GateDeps {
+  const entries = Object.entries(repoChannels).map(
+    ([repo, entry]) => [repo, repoConfig(entry)] as const,
+  );
   return {
-    configuredRepos: Object.keys(repoChannels),
-    publicRepos,
-    prChannels: Object.values(prChannels),
+    configuredRepos: entries.map(([repo]) => repo),
+    publicRepos: entries.filter(([, cfg]) => cfg.public === true).map(([repo]) => repo),
+    prChannels: entries
+      .filter(([, cfg]) => cfg.prs === "board-only")
+      .map(([, cfg]) => `${cfg.channel}-prs`),
     readRoot: async (thread) => (await board.thread(thread)).message as Root,
     readToken: mintReadToken,
     checkWritePermission: hasRepoWritePermission,
