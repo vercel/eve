@@ -2681,6 +2681,58 @@ export default { description: "Read a note.", execute: () => note };`,
       namespaceTag: "[object Module]",
     });
   });
+
+  it("reports usesWorkflowProgram only when authored code imports eve/tools/workflow", async () => {
+    const dynamicWithoutWorkflow = await createApp({
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "Use dynamic tools.",
+        "agent/tools/echo.ts": [
+          'import { defineDynamic, defineTool } from "eve/tools";',
+          'const echo = defineTool({ description: "Echo.", execute: async () => "ok", inputSchema: {} });',
+          "export default defineDynamic(() => echo);",
+        ].join("\n"),
+      },
+      name: "dynamic-without-workflow-import",
+    });
+    const compiledWithout = await compileAgent({ startPath: dynamicWithoutWorkflow.appRoot });
+    const bundledWithout = await bundleAuthoredRuntimeEntriesForGeneration({
+      agentEntryPath: compiledWithout.paths.agentEntryPath,
+      appRoot: dynamicWithoutWorkflow.appRoot,
+      graph: compiledWithout.graph,
+      hostMetadata: compiledWithout.hostMetadata,
+    });
+    expect(bundledWithout.usesWorkflowProgram).toBe(false);
+
+    const dynamicWithWorkflow = await createApp({
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "Use dynamic workflow.",
+        "agent/lib/program.ts": [
+          'import { workflow } from "eve/tools/workflow";',
+          'export const makeProgram = () => workflow({ mode: "execute", tools: true });',
+        ].join("\n"),
+        "agent/subagents/worker/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ description: "Worker.", model: "openai/gpt-5.4" });',
+        "agent/subagents/worker/tools/workflow.ts": [
+          'import { defineDynamic } from "eve/tools";',
+          'import { makeProgram } from "../../../lib/program";',
+          "export default defineDynamic(() => makeProgram());",
+        ].join("\n"),
+      },
+      name: "dynamic-with-workflow-import",
+    });
+    const compiledWith = await compileAgent({ startPath: dynamicWithWorkflow.appRoot });
+    const bundledWith = await bundleAuthoredRuntimeEntriesForGeneration({
+      agentEntryPath: compiledWith.paths.agentEntryPath,
+      appRoot: dynamicWithWorkflow.appRoot,
+      graph: compiledWith.graph,
+      hostMetadata: compiledWith.hostMetadata,
+    });
+    expect(bundledWith.usesWorkflowProgram).toBe(true);
+  });
 });
 
 describe("workspace member workflow ids", () => {

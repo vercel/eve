@@ -148,7 +148,7 @@ function withSubagent(
 function spec(
   compiled: CompiledAgentFixture,
   mode: HostMode,
-  options: { readonly instrumented?: boolean } = {},
+  options: { readonly instrumented?: boolean; readonly usesWorkflowProgram?: boolean } = {},
 ) {
   const host: PreparedApplicationHost = {
     appRoot: APP_ROOT,
@@ -163,6 +163,7 @@ function spec(
       ...(options.instrumented === true && {
         instrumentationPluginPath: `${APP_ROOT}/.eve/instrumentation.mjs`,
       }),
+      ...(options.usesWorkflowProgram === true && { usesWorkflowProgram: true }),
     },
     scheduleRegistrations: [],
     schedules: [],
@@ -197,14 +198,15 @@ describe("createHostSpec", () => {
   });
 
   it.each([
-    ["an ordinary tool", "ordinary", false],
-    ["a workflow tool", "workflow", false],
-    ["a generated-program tool", "workflow-program", true],
-    ["a dynamic tool", "dynamic", true],
+    ["an ordinary tool", "ordinary", false, false],
+    ["a workflow tool", "workflow", false, false],
+    ["a generated-program tool", "workflow-program", false, true],
+    ["a dynamic tool that does not import eve/tools/workflow", "dynamic", false, false],
+    ["a dynamic tool that imports eve/tools/workflow", "dynamic", true, true],
   ] as const)(
     "installs the workflow sandbox runtime for %s: %s",
-    async (_label, tool, expected) => {
-      const { runtime } = spec(await compileAgent({ tool }), PRODUCTION);
+    async (_label, tool, usesWorkflowProgram, expected) => {
+      const { runtime } = spec(await compileAgent({ tool }), PRODUCTION, { usesWorkflowProgram });
       expect(runtime.workflowSandbox).toBe(expected);
     },
   );
@@ -214,11 +216,11 @@ describe("createHostSpec", () => {
     expect(runtime.workflowSandbox).toBe(false);
   });
 
-  it.each([
-    ["a generated-program tool", "workflow-program"],
-    ["a dynamic tool", "dynamic"],
-  ] as const)("installs the workflow sandbox runtime for a subagent's %s", async (_label, tool) => {
-    const manifest = withSubagent(await compileAgent(), await compileAgent({ tool }, "researcher"));
+  it("installs the workflow sandbox runtime for a subagent's generated-program tool", async () => {
+    const manifest = withSubagent(
+      await compileAgent(),
+      await compileAgent({ tool: "workflow-program" }, "researcher"),
+    );
     expect(spec(manifest, PRODUCTION).runtime.workflowSandbox).toBe(true);
   });
 

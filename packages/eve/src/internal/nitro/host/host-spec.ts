@@ -117,7 +117,7 @@ export function createHostSpec(
     routes,
     runtime: {
       lazyWorkflowWorld: preset === "vercel",
-      workflowSandbox: hasWorkflowProgram(graph),
+      workflowSandbox: hasWorkflowProgram(graph, compiledArtifacts),
     },
     runtimePlugins,
     skills: graph.root.agent.skills.map((skill) => skill.name),
@@ -133,10 +133,13 @@ export function createHostSpec(
   };
 }
 
-function hasWorkflowProgram(graph: ResolvedAgentGraphBundle): boolean {
+function hasWorkflowProgram(
+  graph: ResolvedAgentGraphBundle,
+  compiledArtifacts: Pick<GeneratedCompiledArtifactsFiles, "usesWorkflowProgram">,
+): boolean {
+  if (compiledArtifacts.usesWorkflowProgram === true) return true;
   for (const node of graph.nodesByNodeId.values()) {
     if (node.agent.tools.some((tool) => tool.workflowProgram !== undefined)) return true;
-    if (node.agent.definitions.some((definition) => definition.kind === "tool")) return true;
   }
   return false;
 }

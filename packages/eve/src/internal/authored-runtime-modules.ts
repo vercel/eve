@@ -22,6 +22,7 @@ export interface PreparedAuthoredRuntimeModules {
   readonly entryChunks: Readonly<Record<string, string>>;
   readonly hostBundledPackageRoots: readonly string[];
   readonly instrumentation: PreparedAuthoredRuntimeInstrumentation;
+  readonly usesWorkflowProgram: boolean;
 }
 
 export async function prepareAuthoredRuntimeModules(input: {
@@ -45,10 +46,11 @@ export async function prepareAuthoredRuntimeModules(input: {
           hostBundle,
           hostMetadata: input.hostMetadata,
           portable: true,
-        }).then(({ authoredWorkflowModules, code }) => ({
+        }).then(({ authoredWorkflowModules, code, usesWorkflowProgram }) => ({
           agentEntryCode: code,
           authoredWorkflowModules,
           entryChunks: { [COMPILED_AGENT_ENTRY_FILE_NAME]: code },
+          usesWorkflowProgram,
         }))
       : await bundleAuthoredRuntimeEntriesForGeneration({
           agentEntryPath: input.agentEntryPath,
@@ -56,10 +58,11 @@ export async function prepareAuthoredRuntimeModules(input: {
           graph: input.graph,
           hostBundle,
           hostMetadata: input.hostMetadata,
-        }).then(({ authoredWorkflowModules, chunks: entryChunks }) => ({
+        }).then(({ authoredWorkflowModules, chunks: entryChunks, usesWorkflowProgram }) => ({
           agentEntryCode: entryChunks[COMPILED_AGENT_ENTRY_FILE_NAME]!,
           authoredWorkflowModules,
           entryChunks,
+          usesWorkflowProgram,
         }));
   const layout = resolveInstrumentationLayout({ agentRoot: input.hostMetadata.agentRoot });
   const externalDependencies = input.hostMetadata.externalDependencies;

@@ -42,6 +42,7 @@ export interface GeneratedInstrumentationLayout {
 
 export interface GeneratedCompiledArtifactsFiles {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
+  readonly usesWorkflowProgram?: boolean;
   bootstrapPath: string;
   workflowWorldPluginPath: string;
   instrumentationPluginPath?: string;
@@ -99,6 +100,7 @@ export async function writeCompiledArtifactsFiles(input: {
     authoredWorkflowModules: prepared.authoredWorkflowModules,
     bootstrapPath,
     hostBundledPackageRoots: prepared.hostBundledPackageRoots,
+    ...(prepared.usesWorkflowProgram && { usesWorkflowProgram: true }),
     workflowWorldPluginPath,
   };
 
