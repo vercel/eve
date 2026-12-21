@@ -362,12 +362,53 @@ describe("Client.sessions", () => {
     expect(bodies).toEqual([
       { operationId: "op-empty" },
       {
-        idempotencyKey: "key-1",
         message: "first",
         metadata: { origin: "web" },
         operationId: "op-create",
       },
       { idempotencyKey: "key-2", message: "second", metadata: { step: 2 } },
     ]);
+  });
+
+  it("applies reconnect.headersTimeoutMs to eager GET streams opened during session.send", async () => {
+    vi.useFakeTimers();
+    try {
+      let getAborted = false;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          return Response.json(
+            { deliveryId: "d_eager", ok: true, sessionId: "session_eager" },
+            { status: 202 },
+          );
+        }
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            getAborted = true;
+            reject(init.signal?.reason ?? new Error("aborted"));
+          });
+        });
+      });
+
+      const client = new Client({ baseUrl: "https://eve.test" });
+      const session = client.sessions.attach("session_eager");
+      const callerController = new AbortController();
+      const delivery = await session.send("hello", {
+        reconnect: { baseDelayMs: 1, headersTimeoutMs: 50, maxAttempts: 1, maxDelayMs: 1 },
+        signal: callerController.signal,
+      });
+
+      const reading = (async () => {
+        for await (const _event of delivery.stream()) {
+        }
+      })();
+      const rejection = expect(reading).rejects.toThrow(
+        "Timed out waiting for session stream response headers after 50ms.",
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      await rejection;
+      expect(getAborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -604,9 +604,9 @@ describe("SessionStore adversarial DST fuzzer", () => {
         expect(storeBlocks, `seed=${seed}`).toEqual(oracleBlocks);
 
         for (const message of store.snapshot.messages) {
-          const meta = message as { readonly optimistic?: boolean; readonly status?: string };
+          const meta = message.metadata;
           expect(
-            meta.optimistic === true && meta.status === "submitted",
+            meta?.optimistic === true && meta.status === "submitted",
             `seed=${seed} stuck optimistic message`,
           ).toBe(false);
         }

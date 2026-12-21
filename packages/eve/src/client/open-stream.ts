@@ -61,7 +61,7 @@ export function isRetryableStreamError(
   return isStreamDisconnectError(error);
 }
 
-function resolveStreamReconnectPolicy(
+export function resolveStreamReconnectPolicy(
   options: false | ReconnectOptions | undefined,
 ): ResolvedStreamReconnectPolicy {
   if (options === false) return NO_STREAM_RECONNECT_POLICY;

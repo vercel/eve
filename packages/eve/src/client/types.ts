@@ -133,7 +133,10 @@ export interface SendTurnOptions<TOutput = unknown> {
   /** Policy for a message sent while the fixed session has an active turn. */
   readonly turnPolicy?: TurnMode;
 
-  /** Stable delivery identity, deduplicated within this session's recent-key window. */
+  /**
+   * Stable delivery identity, deduplicated within this session's recent-key window on HTTP sends.
+   * Ignored during session creation (use `operationId` instead) and on direct `SessionHandle` transports.
+   */
   readonly idempotencyKey?: string;
 
   /** Application-defined metadata attached to this turn delivery. */

@@ -15,10 +15,10 @@ import { messageForRequest } from "#client/file-parts.js";
 import { StreamDelivery, type ClientSendReceipt, type Delivery } from "#client/delivery.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
-  DEFAULT_STREAM_RECONNECT_POLICY,
   followStreamIterable,
   openStreamBody,
   openedStreamFromResponse,
+  resolveStreamReconnectPolicy,
   sleep,
   type FollowedEvent,
   type OpenedStream,
@@ -234,7 +234,7 @@ export class ClientSession implements SessionHandle {
         credentials: this.#context.credentials,
         redirect: this.#context.redirect,
         resolveHeaders: () => this.#context.resolveHeaders(input.headers),
-        retryPolicy: { ...DEFAULT_STREAM_RECONNECT_POLICY, maxAttempts: 1 },
+        retryPolicy: { ...resolveStreamReconnectPolicy(input.reconnect), maxAttempts: 1 },
         signal,
         startIndex,
       }),
@@ -668,7 +668,9 @@ function createMessageBody(
     body.turnPolicy = input.turnPolicy;
   }
   if (input.clientContext !== undefined) body.clientContext = input.clientContext;
-  if (input.idempotencyKey !== undefined) body.idempotencyKey = input.idempotencyKey;
+  if (!requireMessage && input.idempotencyKey !== undefined) {
+    body.idempotencyKey = input.idempotencyKey;
+  }
   if (input.metadata !== undefined) body.metadata = input.metadata;
   const outputSchema = serializeOutputSchema(input.outputSchema);
   if (outputSchema !== undefined) body.outputSchema = outputSchema;
