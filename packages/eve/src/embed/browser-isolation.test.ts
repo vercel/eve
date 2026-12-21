@@ -409,7 +409,7 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
 
     const seen: string[] = [];
     const makeLayer = (name: string) =>
-      slotMod.dynamicSlotLayer(
+      slotMod.dynamicLayer(
         { id: `tool::${name}`, label: `tools/${name}.ts` },
         async (evalCtx) => {
           const val = await evalCtx.memo(`k:${name}`, async () => {
@@ -423,7 +423,7 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
       );
 
     await containerMod.contextStorage.run(ctx, () =>
-      stackMod.evaluateStepValues(
+      stackMod.resolveStep(
         {
           config: {
             harness: {
@@ -436,7 +436,7 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
           finalReplyOnly: false,
           session: { rootSessionId: "iso-dynamic-memo" },
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
       ),
     );
 

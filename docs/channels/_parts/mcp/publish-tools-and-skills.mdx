@@ -163,3 +163,62 @@ eve serves a skill whole or not at all. It leaves out a skill, and logs a warnin
 A `SKILL.md` whose frontmatter names the skill and has a `description` is served as written. Otherwise, eve serves it with generated frontmatter that carries the name and description, as for flat `.md` and module skills. The digest covers the served document. eve doesn't serve skills from dynamic resolvers or subagents.
 
 Production builds embed skill files in the server bundle, so they count toward the deployed function's size.
+
+## Tool metadata and resources
+
+Pass an options object to `tools` (or `agent`) with `meta` to attach MCP `_meta` entries to listed tools. Pass `resources` to serve static or dynamic MCP resources through `resources/list` and `resources/read`, including [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) (`ui://`) views:
+
+```ts title="agent/channels/mcp.ts"
+import { oauthResource, oidc } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: oauthResource(
+    oidc({
+      audiences: ["https://agent.example.com/eve/v1/mcp"],
+      issuer: "https://auth.example.com",
+    }),
+    {
+      issuer: "https://auth.example.com",
+    },
+  ),
+  agent: {
+    meta: {
+      agent_update: { "anthropic/requiresUserInteraction": true },
+    },
+  },
+  tools: {
+    meta: {
+      get_job: {
+        ui: { resourceUri: "ui://app/approval-card" },
+      },
+      approve_job: {
+        ui: { resourceUri: "ui://app/approval-card", visibility: ["app"] },
+      },
+    },
+  },
+  resources: [
+    {
+      uri: "ui://app/approval-card",
+      name: "Approval Card",
+      description: "Interactive card for reviewing a pending job.",
+      meta: {
+        ui: {
+          csp: {
+            resourceDomains: ["https://cdn.example.com"],
+          },
+        },
+      },
+      read: () => "<!doctype html><html><body>...</body></html>",
+    },
+  ],
+});
+```
+
+When you register one or more `ui://` resources:
+
+- `mimeType` defaults to `text/html;profile=mcp-app` unless you set it explicitly.
+- Both `initialize` (`2025-11-25`) and `server/discover` (`2026-07-28`) advertise `capabilities.resources` and `capabilities.extensions["io.modelcontextprotocol/ui"]` with the registered `ui://` MIME types.
+- A resource's `meta` (such as `ui.csp`) is emitted as `_meta` in `resources/list` and by default on `resources/read` contents; `read` can also return `{ text, mimeType?, meta? }` or `{ bytes, mimeType?, meta? }` to override per request, or `undefined` to return resource not found.
+
+`resources` composes with `skills: true`: `resources/list` returns both custom resources and served skills, and `resources/read` dispatches by URI. The `skill://` scheme is reserved for `skills: true`. Every `resources/*` request runs the same HTTP security and `auth` checks as `tools/*`, and unexpected errors thrown by `read` are logged and sanitized behind an `errorId`.

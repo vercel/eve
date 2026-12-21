@@ -1,20 +1,16 @@
-import type { JSONValue, ModelMessage } from "ai";
+import type { ModelMessage } from "ai";
 
 import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/runtime-action-types.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
 import {
-  normalizeToolModelOutput,
-  toolModelOutputContext,
-} from "#execution/tool-port/tool-model-output.js";
-import { authoredToolOutputs } from "#execution/tool-port/tool-call-io.js";
-import {
-  isDetachingResumable,
-  startsTasks,
-  type HarnessToolDefinition,
-} from "#harness/execute-tool.js";
+  projectToolSettlement,
+  type ProjectToolOutputScope,
+} from "#execution/tool-port/project-tool-output.js";
 import type { ContextAccessor } from "#context/key.js";
 import type { HarnessToolLookup } from "#harness/types.js";
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
+export { resolveToolCallInputObject };
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
 type ToolResultPart = Extract<ToolResponsePart, { type: "tool-result" }>;
 
@@ -35,36 +31,43 @@ export async function runtimeResultCalls(
   tools: HarnessToolLookup | undefined,
   ctx: Pick<ContextAccessor, "get" | "set">,
   programCalls: ReadonlySet<string> = new Set(),
+  scope?: ProjectToolOutputScope,
 ): Promise<{ readonly part: ToolResultPart; readonly result: RuntimeActionResult }[]> {
   const settled: { part: ToolResultPart; result: RuntimeActionResult }[] = [];
   for (const result of results) {
+    let toolName: string;
     switch (result.kind) {
       case "load-skill-result":
-        settled.push({
-          part: toolResult(result, SKILL_TOOL_NAME, toToolResultOutput(result)),
-          result,
-        });
-        continue;
+        toolName = SKILL_TOOL_NAME;
+        break;
       case "subagent-result":
-        settled.push({
-          part: toolResult(result, result.subagentName, toToolResultOutput(result)),
-          result,
-        });
-        continue;
+        toolName = result.subagentName;
+        break;
       case "tool-result":
-        settled.push({
-          part: toolResult(
-            result,
-            result.toolName,
-            programCalls.has(result.callId)
-              ? toToolResultOutput(result)
-              : await projectToolResultOutput(result, tools?.get(result.toolName), ctx),
-          ),
-          result,
-        });
-        continue;
+        toolName = result.toolName;
+        break;
+      default:
+        throw new Error(`Unsupported runtime action result kind "${String(result)}".`);
     }
-    throw new Error(`Unsupported runtime action result kind "${String(result)}".`);
+    const raw = programCalls.has(result.callId);
+    const definition = result.kind === "tool-result" ? tools?.get(toolName) : undefined;
+    settled.push({
+      part: toolResult(
+        result,
+        toolName,
+        await projectToolSettlement({
+          callId: result.callId,
+          ctx,
+          definition,
+          isError: result.isError === true,
+          output: result.output,
+          raw,
+          scope,
+          toolName,
+        }),
+      ),
+      result,
+    });
   }
   return settled;
 }
@@ -119,41 +122,5 @@ export function createRuntimeActionRequestFromToolCall(input: {
     input: toolInput,
     kind: "tool-call",
     toolName: input.toolCall.toolName,
-  };
-}
-
-import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
-export { resolveToolCallInputObject };
-
-async function projectToolResultOutput(
-  result: Extract<RuntimeActionResult, { kind: "tool-result" }>,
-  definition: HarnessToolDefinition | undefined,
-  ctx: Pick<ContextAccessor, "get" | "set">,
-): Promise<ToolResultPart["output"]> {
-  if (
-    result.isError === true ||
-    definition?.toModelOutput === undefined ||
-    (startsTasks(definition) && !isDetachingResumable(definition))
-  ) {
-    return toToolResultOutput(result);
-  }
-  const projected = normalizeToolModelOutput({
-    output: await definition.toModelOutput(
-      result.output,
-      toolModelOutputContext(ctx, result.toolName, result.callId),
-    ),
-    toolCallId: result.callId,
-    toolName: result.toolName,
-  });
-  authoredToolOutputs.add(projected);
-  return projected;
-}
-
-function toToolResultOutput(result: RuntimeActionResult): ToolResultPart["output"] {
-  if (typeof result.output === "string")
-    return { type: result.isError === true ? "error-text" : "text", value: result.output };
-  return {
-    type: result.isError === true ? "error-json" : "json",
-    value: structuredClone(result.output) as JSONValue,
   };
 }

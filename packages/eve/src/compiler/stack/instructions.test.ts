@@ -10,7 +10,7 @@ import {
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
 import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
-import { evaluateStepValues, stepSystem } from "#definitions/harness/stack.js";
+import { resolveStep, stepSystem } from "#definitions/harness/stack.js";
 import { restoreStack as restoreDefinitions } from "#definitions/cached-slot.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
@@ -145,7 +145,7 @@ describe("workspace working directory instruction", () => {
       finalReplyOnly: false,
       session: {},
     };
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
     const blocks = await stepSystem(step);
     const prompt = blocks.map((block) => block.text).join("\n\n");
 
@@ -164,7 +164,7 @@ describe("workspace working directory instruction", () => {
       finalReplyOnly: false,
       session: {},
     };
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
     const prompt = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(prompt).not.toContain("Current working directory:");
@@ -185,9 +185,9 @@ describe("workspace working directory instruction", () => {
       finalReplyOnly: false,
       session: {},
     };
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
     const first = (await stepSystem(step)).map((block) => block.text).join("\n\n");
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
     const second = (await stepSystem(step)).map((block) => block.text).join("\n\n");
 
     expect(first).toContain("Current working directory: /testbed");

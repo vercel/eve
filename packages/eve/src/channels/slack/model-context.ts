@@ -246,18 +246,32 @@ function slackModelContent(input: string): string {
   return markdown;
 }
 
+export interface SlackPendingThreadContextMessage {
+  readonly text: string;
+  readonly ts: string;
+}
+
+export interface SlackThreadContextDeliveryState {
+  lastDeliveredMessageTs?: string | null;
+  pendingThreadContext?: readonly SlackPendingThreadContextMessage[] | null;
+}
+
+export function wrapSlackThreadContext(formattedMessages: readonly string[]): string | undefined {
+  if (formattedMessages.length === 0) return undefined;
+
+  return ["<slack_thread_context>", ...formattedMessages, "</slack_thread_context>"].join("\n");
+}
+
 function formatThreadContext(
   messages: readonly SlackModelThreadMessage[],
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): string {
-  return [
-    "<slack_thread_context>",
-    ...messages.map((message) => formatThreadMessage(message, users)),
-    "</slack_thread_context>",
-  ].join("\n");
+  return wrapSlackThreadContext(
+    messages.map((message) => formatSlackThreadMessage(message, users)),
+  )!;
 }
 
-function formatThreadMessage(
+export function formatSlackThreadMessage(
   message: SlackModelThreadMessage,
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): string {
@@ -286,6 +300,6 @@ function threadSessionHistory(
     const markdown = slackMrkdwnToGfm(message.text);
     if (markdown.trim().length === 0) return [];
     if (message.isMe) return [{ id: message.ts, role: "assistant", text: markdown }];
-    return [{ id: message.ts, role: "user", text: formatThreadMessage(message, users) }];
+    return [{ id: message.ts, role: "user", text: formatSlackThreadMessage(message, users) }];
   });
 }

@@ -40,12 +40,9 @@ import {
 } from "#execution/core/continuation-driver.js";
 import { isWorkflowTool } from "#harness/execute-tool.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
+import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
-import {
-  asErrorModelOutput,
-  skipProjectionOutputs,
-  toolCallModelOutput,
-} from "#execution/tool-port/tool-call-io.js";
+import { skipProjectionOutputs } from "#execution/tool-port/tool-call-io.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import {
   attachApprovalToolDirectory,
@@ -534,13 +531,17 @@ export async function runClearedToolCall(
       toolName,
       type: "tool-result",
     } as TypedToolResult<ToolSet>);
-    const modelOutput = inlineDoneError
-      ? asErrorModelOutput(await toolCallModelOutput(input.ctx, definition, output, callId))
-      : failed
-        ? { type: "error-text" as const, value: failure }
-        : inlineDetached
-          ? { type: "text" as const, value: String(output) }
-          : await toolCallModelOutput(input.ctx, definition, output, callId);
+    const modelOutput = inlineDetached
+      ? { type: "text" as const, value: String(output) }
+      : await projectToolSettlement({
+          callId,
+          ctx: input.ctx,
+          definition,
+          isError: failed,
+          output: failed && !inlineDoneError ? failure : output,
+          projectErrorOutput: inlineDoneError,
+          toolName,
+        });
     if (inlineDetached) skipProjectionOutputs.add(modelOutput);
     const skillLoad =
       !failed && modelOutput.type === "text" ? definition.skillLoad?.(args) : undefined;

@@ -27,13 +27,7 @@ import {
   writeSkillPackagesToSandbox,
 } from "#sandbox/skill-package.js";
 import { MODEL_HOST_SKILL_ROOT, MODEL_SKILL_ROOT } from "#sandbox/skill-paths.js";
-import {
-  authoredEvaluate,
-  dynamicSlotLayer,
-  mergeSkills,
-  slotsOf,
-  slotValueOf,
-} from "#definitions/cached-slot.js";
+import { authoredEvaluate, dynamicLayer, mergeSkills, slotsOf } from "#definitions/cached-slot.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
@@ -204,7 +198,7 @@ export function skillLayer(
     (options?.orderedSkillIds !== undefined
       ? (ctx: ContextContainer) => syncDynamicSkillFiles(ctx, options.orderedSkillIds)
       : syncDynamicSkillFiles);
-  return dynamicSlotLayer(
+  return dynamicLayer(
     { id, install, label: resolver.logicalPath },
     async (evaluation) => {
       const skills = namedEntries(resolver, await evaluate(evaluation), SKILLS).map(
@@ -224,7 +218,7 @@ export function skillLayer(
             ? modelSkillRootForProvider(options.sandboxProvider)
             : modelSkillRootOf(run.container);
         const hasSandbox = run.container.get(SandboxKey) !== undefined;
-        const own = slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(kept?.value ?? null);
+        const own = (kept?.value ?? null) as readonly DurableDynamicSkillMetadata[] | null;
         const added = new Map(
           (own ?? []).map((skill) => [
             skill.name,
@@ -268,7 +262,7 @@ function ownedSkills(
   return ordered.map(({ id, live, slot }) => ({
     id,
     live,
-    skills: (slotValueOf<readonly DurableDynamicSkillMetadata[] | null>(slot.value) ?? []).filter(
+    skills: ((slot.value as readonly DurableDynamicSkillMetadata[] | null) ?? []).filter(
       (skill) => {
         if (owners.has(skill.name)) return false;
         owners.add(skill.name);

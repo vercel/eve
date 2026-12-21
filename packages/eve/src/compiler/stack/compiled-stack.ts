@@ -24,7 +24,7 @@ import type {
   AgentToolModelResolver,
   AgentToolResolvedModelSelection,
 } from "#tools/agent-models.js";
-import { authoredEvaluate, cachedSlot, dynamicSlotLayer } from "#definitions/cached-slot.js";
+import { authoredEvaluate, dynamicLayer, evaluateDynamic } from "#definitions/cached-slot.js";
 import {
   DynamicModelSelectionError,
   givenModel,
@@ -91,7 +91,7 @@ async function resolveParentModelResolver(
   reference: RuntimeModelReference,
   closedBundle?: CompiledBundle,
 ): Promise<ModelChoice | undefined> {
-  const kept = await cachedSlot(
+  const kept = await evaluateDynamic(
     run,
     PARENT_MODEL_SLOT,
     async (evaluation) => {
@@ -191,14 +191,12 @@ export const compactionModelLayer = (
 
 export function dynamicModelSlotLayer(
   slot: { readonly id: string; readonly label: string },
-  choose: (
-    ctx: Parameters<Parameters<typeof dynamicSlotLayer>[1]>[0],
-  ) => Promise<unknown> | unknown,
+  choose: (ctx: Parameters<Parameters<typeof dynamicLayer>[1]>[0]) => Promise<unknown> | unknown,
   resolve: (
     result: PublicAgentDynamicModelResult,
   ) => Promise<{ readonly choice: ModelChoice; readonly live?: ModelChoice }>,
 ): HarnessLayer {
-  return dynamicSlotLayer(
+  return dynamicLayer(
     slot,
     async (evaluation) => {
       const result = await choose(evaluation);

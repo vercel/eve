@@ -31,7 +31,12 @@ import type {
   SlackMessage,
   SlackMessageEdit,
 } from "#channels/slack/inbound.js";
-import { slackModelTurn } from "#channels/slack/model-context.js";
+import {
+  formatSlackThreadMessage,
+  slackModelTurn,
+  type SlackPendingThreadContextMessage,
+  type SlackThreadContextDeliveryState,
+} from "#channels/slack/model-context.js";
 import type {
   SlackConversationKind,
   SlackConversationKindReader,
@@ -301,6 +306,10 @@ export async function dispatchSlackMessage(input: {
     resolvesTypedInput: input.resolvesTypedInput,
     result,
     sessionOperations,
+    setPendingThreadContext: (entries) => {
+      (channelState as SlackChannelState & SlackThreadContextDeliveryState).pendingThreadContext =
+        entries;
+    },
     thread,
     threadContext: input.threadContext,
     uploadPolicy: input.uploadPolicy,
@@ -461,6 +470,7 @@ export async function deliverSlackMessage(input: {
   readonly edit: SlackMessageEdit | undefined;
   readonly resolvesTypedInput: boolean;
   readonly result: Exclude<SlackInboundResult, null>;
+  readonly setPendingThreadContext?: (entries: readonly SlackPendingThreadContextMessage[]) => void;
   readonly thread: SlackThread;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly uploadPolicy: UploadPolicy;
@@ -521,6 +531,21 @@ export async function deliverSlackMessage(input: {
     input.applyConversationKind(conversationKind);
     const startsSession =
       input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined);
+    const seedsHistory =
+      priorMessages.length > 0 && input.result.history === undefined && startsSession;
+    const deferThreadContext =
+      !seedsHistory &&
+      priorMessages.length > 0 &&
+      input.threadContext?.since === "last-agent-reply" &&
+      input.setPendingThreadContext !== undefined;
+    if (deferThreadContext) {
+      input.setPendingThreadContext!(
+        priorMessages.map((prior) => ({
+          text: formatSlackThreadMessage(prior, users),
+          ts: prior.ts,
+        })),
+      );
+    }
     const shared = {
       botUserId: input.botUserId,
       guidance: input.result.guidance,
@@ -533,7 +558,7 @@ export async function deliverSlackMessage(input: {
             ...shared,
             history: input.result.history,
             thread: {
-              messages: priorMessages,
+              messages: deferThreadContext ? [] : priorMessages,
               startsSession,
               users,
             },

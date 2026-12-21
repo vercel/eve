@@ -48,11 +48,7 @@ import {
   join,
   settle,
 } from "#harness/session-machine/transitions.js";
-import {
-  committedEndingStep,
-  endingStepKeys,
-  turnPosition,
-} from "#harness/session-machine/view.js";
+import { committedEndingStep, endingStepKeys } from "#harness/session-machine/view.js";
 import type {
   HarnessStepInput,
   KernelConfig,
@@ -131,7 +127,6 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
         const live = stepProjection(ctx, current.state);
         const generation = new GenerationSteering({
           abortSignal: config.abortSignal,
-          outputStarted: turnPosition(live.read()).assistantOutputStarted,
           steeringSignal: config.steeringSignal,
         });
         let frameworkTools: ReadonlySet<string> = new Set();

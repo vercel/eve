@@ -6,7 +6,7 @@ import {
   authorizationPendingModelText,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   normalizeToolModelOutput,
@@ -83,11 +83,37 @@ export const authoredToolOutputs = /*#__PURE__*/ new WeakSet<object>();
 export const skipProjectionOutputs = /*#__PURE__*/ new WeakSet<object>();
 
 export function asErrorModelOutput(projected: ToolModelOutputValue): ToolResultPart["output"] {
-  return projected.type === "text" || projected.type === "error-text"
-    ? { type: "error-text", value: projected.value }
-    : projected.type === "json"
-      ? { type: "error-json", value: projected.value }
-      : projected;
+  if (projected.type === "error-text") return projected;
+  const result: ToolResultPart["output"] =
+    projected.type === "text"
+      ? { type: "error-text", value: projected.value }
+      : projected.type === "json"
+        ? { type: "error-json", value: projected.value }
+        : {
+            type: "error-text",
+            value: contentErrorText(projected.value),
+          };
+  if (authoredToolOutputs.has(projected)) authoredToolOutputs.add(result);
+  if (skipProjectionOutputs.has(projected)) skipProjectionOutputs.add(result);
+  return result;
+}
+
+function contentErrorText(
+  parts: Extract<ToolModelOutputValue, { readonly type: "content" }>["value"],
+): string {
+  const text = parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+  if (text.length > 0) return text;
+  return parts
+    .flatMap((part) =>
+      part.type === "file"
+        ? [
+            part.filename !== undefined
+              ? `[file: ${part.filename} (${part.mediaType})]`
+              : `[file: ${part.mediaType}]`,
+          ]
+        : [],
+    )
+    .join("\n");
 }
 
 export async function toolCallModelOutput(

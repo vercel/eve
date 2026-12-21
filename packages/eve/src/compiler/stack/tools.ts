@@ -51,7 +51,7 @@ import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
   digestOf,
-  dynamicSlotLayer,
+  dynamicLayer,
   entryVersions,
   mergeToolEntries,
   sessionConnectionNames,
@@ -141,7 +141,7 @@ export function toolsLayer(
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   return {
-    ...dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+    ...dynamicLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
       finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
       tools: (lower, kept, run) => {
         const declarations = Array.isArray(kept?.value) ? kept.value : [];
