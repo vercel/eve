@@ -126,6 +126,34 @@ describe("reusing a session inbox handle", () => {
     expect(issueInboxHandle(hook)).toBeUndefined();
   });
 
+  it("skips a cached or remembered owner whose deploymentId differs from the current deployment", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    runtime.getWorld.mockResolvedValue({
+      capabilities: { deploymentAffinity: true, resolvedHookResume: true },
+    });
+    const successor = {
+      ...hook,
+      hookId: "hook_new",
+      resumeContext: { ...hook.resumeContext, deploymentId: "dpl_new" },
+      runId: "wrun_new",
+    };
+    runtime.resumeHook.mockResolvedValue(successor);
+
+    const viaRemembered = await resumeRunnableHook(hook.token, payload, undefined, hook);
+    expect(viaRemembered).toEqual(successor);
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(hook.token, payload);
+
+    runtime.resumeHook.mockClear();
+    const viaMatchingDeployment = await resumeRunnableHook(
+      hook.token,
+      payload,
+      undefined,
+      successor,
+    );
+    expect(viaMatchingDeployment).toEqual(successor);
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(successor, payload);
+  });
+
   it.each(["malformed", JSON.stringify(hook)])(
     "resolves the token normally for an unsigned hint: %s",
     async (hint) => {

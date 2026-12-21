@@ -5,12 +5,11 @@ import { SessionIdKey, SessionKey, TaskOutputObserverKey, ToolStubsKey } from "#
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession } from "#harness/types.js";
-import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
+import { appendTaskContext, defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import { previewPrompt } from "#execution/step/prompt.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
-import { appendTaskContext } from "#execution/tasks/model-step.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { toolCallContext } from "#testing/tool-output-context.js";
 import { toolOutputContext } from "#testing/tool-output-context.js";
@@ -176,9 +175,10 @@ describe("durable tool stub playback", () => {
               return;
             }
             const delivered = await appendTaskContext({
-              session,
               messages: [],
+              observeOutput: observeToolOutput,
               outputContext: toolOutputContext,
+              session,
               tools: new Map([["lookup", definition]]),
             });
             expect(JSON.stringify(delivered.messages)).toContain("raw");

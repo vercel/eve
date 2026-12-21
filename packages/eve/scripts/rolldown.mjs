@@ -20,6 +20,18 @@ export function parsePackageName(specifier) {
   return specifier.split("/", 1)[0];
 }
 
+export function specifierToFacadeId(specifier, extraEntries = []) {
+  for (const entry of extraEntries) {
+    if (entry.input === specifier) return entry.id;
+  }
+  const pkg = parsePackageName(specifier);
+  const subpath = specifier.length > pkg.length ? specifier.slice(pkg.length + 1) : "";
+  const normalizedPkg = pkg.replace(/^@/u, "").replaceAll("/", "-");
+  if (subpath.length === 0) return normalizedPkg;
+  const normalizedSub = subpath.replace(/\.js$/u, "").replaceAll("/", "-");
+  return `${normalizedPkg}--${normalizedSub}`;
+}
+
 export function isBareSpecifier(specifier) {
   return (
     specifier.length > 0 &&

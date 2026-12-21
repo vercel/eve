@@ -130,13 +130,18 @@ export async function executeAttemptStream(
           })
         : undefined;
     try {
+      const prewarmTool = createToolPrewarmer(catalog, runtime, generation.signal);
+      const startedToolNames = new Set<string>();
       const { invalidInputToolCallIds, trailingInlineToolResultParts } = await emitStreamContent(
         publish,
         store.position(),
         toEntryStream(
           interruptStreamOnFailure(streamResult.fullStream, generation.signal),
           catalog.resolve,
-          createToolPrewarmer(catalog, runtime, generation.signal),
+          (toolName) => {
+            startedToolNames.add(toolName);
+            prewarmTool(toolName);
+          },
           catalog.routes,
         ),
         {
@@ -185,6 +190,8 @@ export async function executeAttemptStream(
       assertUsableResponse(stepResult, responseMessages, {
         allowEmptyStop: !runtime.hasDelegatedCaller,
         hasInlineResults: trailingInlineToolResultParts.length > 0,
+        ...(stepResult.finishReason === "length" &&
+          startedToolNames.size > 0 && { truncatedToolNames: [...startedToolNames] }),
       });
       let notifiedInlineUsage = false;
       const notifyInlineUsage = () => {

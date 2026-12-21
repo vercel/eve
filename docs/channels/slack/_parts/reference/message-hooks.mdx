@@ -195,3 +195,55 @@ Deploy **api** to production
 Slack doesn't always include the text before an edit. Then, and for a message too long to compare, `<edit>` has a `diff:` line that says why there is no `<diff>`.
 
 Slack sends edits only through the `message.channels`, `message.groups`, `message.im`, and `message.mpim` events, which need the `channels:history`, `groups:history`, `im:history`, and `mpim:history` scopes. The generated app manifest includes them. Vercel Connect's defaults include all of them except `message.mpim` and `mpim:history`; add those to the connector to receive edits in group DMs.
+
+#### Reproduce the model input
+
+`slackModelTurn()` from `eve/channels/slack` returns the input the Slack channel gives the model for one inbound message, built from plain data without calling Slack. The Slack channel builds every inbound message with it. Use it in an [eval](/docs/evals) or test to send an agent the same input over another channel:
+
+```ts title="evals/slack-reply.eval.ts"
+import { slackModelTurn } from "eve/channels/slack";
+import { defineEval } from "eve/evals";
+
+const threadTs = "1700000000.000001";
+
+export default defineEval({
+  async test(t) {
+    const { message } = slackModelTurn({
+      botUserId: "U07654321",
+      isMentioned: false,
+      guidance: "This reply doesn't mention you. Answer only if it's meant for you.",
+      message: {
+        author: { userId: "U01234567", displayName: "alice" },
+        channelId: "C01234567",
+        teamId: "T01234567",
+        text: "Can someone roll back *web*?",
+        threadTs,
+        ts: "1700000000.000004",
+      },
+      thread: {
+        messages: [
+          { isMe: false, text: "Is the deploy green?", threadTs, ts: threadTs, user: "U01234567" },
+          { isMe: true, text: "Yes, all checks passed.", threadTs, ts: "1700000000.000002" },
+        ],
+        startsSession: false,
+      },
+    });
+    await t.send(message);
+  },
+});
+```
+
+Pass the message your hook receives as `message`. With `messageContext.users`, eve adds the author's profile to a mention, a direct message, or an edit before the hook runs. For a channel message that doesn't mention the app, eve adds the profile after the hook runs, so the hook's message lacks `displayName`, `fullName`, and `email`. Add them to match the Slack channel's input.
+
+Pass the `guidance` and `history` your hook returns, and `thread` with the messages the channel's `threadContext` option loads. For an edit, pass the edit your `onMessageEdited` hook receives as `edit` and its `message` as `message`. The result leaves out attached files and the hook's `context`.
+
+With `startsSession: false`, the input matches a message to a thread that already has a session: the earlier messages go into a `<slack_thread_context>` block before the message. With `startsSession: true` and without a hook `history`, it matches a message that starts the thread's session: the earlier messages become `history`. When you pass `history`, the result keeps it and the earlier messages go into `<slack_thread_context>`. Starting an eval session from history requires dev routes and a local development caller; see [Starting from fixed history](/docs/evals/cases#starting-from-fixed-history):
+
+```ts
+const { message, history } = slackModelTurn({
+  ...options,
+  thread: { ...thread, startsSession: true },
+});
+const session = await t.session(history === undefined ? {} : { history });
+await session.send(message);
+```

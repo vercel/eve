@@ -31,11 +31,19 @@
   "LinearReceiveTarget",
   "LinearSessionContext",
   "LinearUser",
+  "LinearVerifyOptions",
   "LinearWebhookSecret",
   "LinearWebhookVerifier",
   "callLinearGraphQL",
   "createLinearAgentActivity",
+  "createLinearAgentSessionOnComment",
+  "createLinearAgentSessionOnIssue",
   "defaultLinearAuth",
   "linearChannel",
-  "linearContinuationToken"
+  "linearContinuationToken",
+  "listLinearAgentSessionActivities",
+  "parseLinearWebhookEvent",
+  "signLinearWebhookBody",
+  "updateLinearAgentSession",
+  "verifyLinearRequest"
 ]

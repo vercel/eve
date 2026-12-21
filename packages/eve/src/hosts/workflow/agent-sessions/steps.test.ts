@@ -584,11 +584,13 @@ describe("commands to a session that opened without waiting", () => {
     );
   });
 
-  it("fails a message to a session that ended", async () => {
+  it("fails a message to a session that ended with a NonRetryableError", async () => {
     mocks.dispatch.mockResolvedValue({ status: "session_not_active" });
     mocks.resolveSessionInbox.mockRejectedValue(new HookNotFoundError("child-continuation"));
 
-    await expect(sendAgentSessionMessageStep(message)).rejects.toThrow(
+    const error = await sendAgentSessionMessageStep(message).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(NonRetryableError);
+    expect((error as Error).message).toBe(
       'Agent "reviewer" can no longer receive messages; its session ended.',
     );
     expect(mocks.dispatch).toHaveBeenCalledOnce();

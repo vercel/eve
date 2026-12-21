@@ -358,6 +358,17 @@ export function createAgentOtelInstrumentation(
         operation.attributes({ "gen_ai.generation.id": cost.generationId });
       const routing = gatewayRoutingAttributes(event.providerMetadata);
       if (routing !== undefined) target.attributes(routing);
+      if (
+        operation !== undefined &&
+        event.providerToolCalls !== undefined &&
+        event.providerToolCalls.length > 0
+      ) {
+        const names = [...new Set(event.providerToolCalls.map((call) => call.toolName))];
+        operation.attributes({
+          "eve.provider_tool_calls.count": event.providerToolCalls.length,
+          "eve.provider_tool_calls.names": names,
+        });
+      }
     }
     if (operation === undefined) return;
     if (event.outcome === "completed")

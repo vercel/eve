@@ -178,8 +178,8 @@ describe("runNextStage default policies", () => {
   it.each([
     [
       "length",
-      3,
-      "reached the output length limit",
+      2,
+      "reached the single-step output length limit",
       { finishReason: "length", text: "", toolCalls: [] as const },
       undefined,
     ],
@@ -769,7 +769,6 @@ describe("runNextStage actions", () => {
 
     expect((await lengthStep()).outcome.kind).toBe("continue");
     expect((await lengthStep()).outcome.kind).toBe("continue");
-    expect((await lengthStep()).outcome.kind).toBe("continue");
     expect((await lengthStep()).outcome.kind).toBe("settled");
   });
 
@@ -832,7 +831,7 @@ describe("runNextStage actions", () => {
       },
     });
     const outcomes: string[] = [];
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       const result = await contextStorage.run(setup.runtime.ctx, () =>
         runNextStage(setup.runtime, setup.store, {
           defaultAction: () => ({ settle: { text: "truncated prose" } }),
@@ -853,7 +852,7 @@ describe("runNextStage actions", () => {
       outcomes.push(result.outcome.kind);
     }
 
-    expect(outcomes).toEqual(["continue", "continue", "continue", "settled"]);
+    expect(outcomes).toEqual(["continue", "continue", "settled"]);
     expect(setup.emitted.find((event) => event.type === "turn.settled")?.data).toMatchObject({
       error: { code: "OUTPUT_SCHEMA_NOT_FULFILLED" },
       outcome: "failed",
