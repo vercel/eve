@@ -793,6 +793,140 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
     expect(sessionState).not.toHaveProperty("eve.work");
     expect(sessionState["eve.harness.requestEnvelopeTokens"]).toBe(512);
   });
+
+  it("preserves undelivered v20 task.results for finished and live serve tasks across active and idle turns", () => {
+    const legacyWork = {
+      calls: [],
+      tasks: [
+        {
+          calls: [],
+          id: "finished-1",
+          kind: "tool",
+          name: "audit",
+          results: [{ output: { ok: true }, status: "completed" }],
+          resumable: false,
+        },
+        {
+          calls: [],
+          id: "serve-1",
+          kind: "tool",
+          name: "worker",
+          results: [{ error: "partial failure", status: "failed" }],
+          resumable: true,
+          run: { hookToken: "eve:task:s:serve-1", runId: "wrun_serve_1", started: true },
+        },
+      ],
+      version: 1,
+    };
+
+    const idleUpgraded = migrateSessionCheckpoint({
+      ...eve083Checkpoint({ "eve.work": legacyWork }),
+      version: 20,
+    });
+    expect(idleUpgraded.kind).toBe("current");
+    if (idleUpgraded.kind !== "current") return;
+    const idleTurn = (
+      idleUpgraded.checkpoint.sessionState as {
+        snapshot: { session: { state: Record<string, unknown> } };
+      }
+    ).snapshot.session.state["eve.harness.turnState"] as {
+      detached?: readonly unknown[];
+      queued?: { message?: string };
+    };
+    expect(idleTurn.queued?.message).toContain(
+      '<task_result id="finished-1" tool="audit" status="completed">{"ok":true}</task_result>',
+    );
+    expect(idleTurn.queued?.message).toContain(
+      '<task_result id="serve-1" tool="worker" status="failed">partial failure</task_result>',
+    );
+    expect(idleTurn.detached).toHaveLength(1);
+
+    const activeUpgraded = migrateSessionCheckpoint({
+      ...eve083Checkpoint({
+        [PROJECTION]: {
+          nextSequence: 1,
+          started: true,
+          view: { turns: { turn_0: { status: "open" } } },
+        },
+        "eve.work": legacyWork,
+      }),
+      version: 20,
+    });
+    expect(activeUpgraded.kind).toBe("current");
+    if (activeUpgraded.kind !== "current") return;
+    const appended = activeUpgraded.checkpoint.history.at(-1);
+    expect(appended).toMatchObject({
+      kind: "task.result",
+      metadata: { "eve.turn": "turn_0" },
+      role: "user",
+    });
+    expect(JSON.stringify(appended)).toContain("finished-1");
+    expect(JSON.stringify(appended)).toContain("partial failure");
+  });
+
+  it("migrates buffered v20 serve held call and cancel commands into state.heldCommands", () => {
+    const upgraded = migrateSessionCheckpoint({
+      ...eve083Checkpoint({
+        "eve.work": {
+          calls: [],
+          tasks: [
+            {
+              calls: [
+                { callId: "call-1", turnId: "turn_0" },
+                { callId: "call-2", turnId: "turn_0" },
+              ],
+              held: [
+                {
+                  call: {
+                    callId: "call-2",
+                    executeInput: { message: "follow up", target: "worker" },
+                    input: { job: "beta" },
+                    sequence: 0,
+                    stepIndex: 1,
+                    turnId: "turn_0",
+                  },
+                  kind: "call",
+                },
+                { kind: "cancel", reason: "user-stopped" },
+              ],
+              id: "worker-abc",
+              kind: "tool",
+              name: "worker",
+              results: [],
+              resumable: true,
+              run: { hookToken: "eve:task:s:worker-abc", runId: "wrun_1", started: false },
+            },
+          ],
+          version: 1,
+        },
+      }),
+      version: 20,
+    });
+    expect(upgraded.kind).toBe("current");
+    if (upgraded.kind !== "current") return;
+    const turnState = (
+      upgraded.checkpoint.sessionState as {
+        snapshot: { session: { state: Record<string, unknown> } };
+      }
+    ).snapshot.session.state["eve.harness.turnState"] as {
+      detached?: readonly { state?: Record<string, unknown> }[];
+    };
+    expect(turnState.detached?.[0]?.state).toMatchObject({
+      heldCommands: [
+        {
+          callId: "call-2",
+          executeInput: { message: "follow up", target: "worker" },
+          input: { job: "beta" },
+          kind: "call",
+          sequence: 0,
+          stepIndex: 1,
+          turnId: "turn_0",
+        },
+        { kind: "cancel", reason: "user-stopped" },
+      ],
+      started: false,
+    });
+  });
 });
 
 const PROJECTION = "eve.harness.sessionProjection";

@@ -919,10 +919,7 @@ export function createResumableToolDriver(
             } else if ("tasks" in wait) {
               const wake = continuationWaitOf(wait)!;
               rec = { ...rec, pending: { settled: [], tasks: true } };
-              if (wake.wakeAt !== undefined && wake.wakeAt <= now()) {
-                return (await persist(wake), cont());
-              }
-              return (await persist(wake), park(wake.wakeAt));
+              return (await persist(wake), cont());
             } else if ("hook" in wait) {
               rec = { ...rec, pending: { hook: wait.hook } };
               return (await persist({ hookTokens: [wait.hook] }), park());

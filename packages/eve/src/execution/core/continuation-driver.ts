@@ -5,10 +5,9 @@ import type { SessionStore, StepRuntime } from "#execution/core/step-session.js"
 import type { SettledTaskWaitEntry } from "#execution/core/tool-registration.js";
 import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
 import {
-  projectAndFinalizeToolOutput,
+  projectToolSettlement,
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
-import { asErrorModelOutput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { queueInput } from "#harness/hitl/index.js";
 import {
@@ -232,19 +231,19 @@ async function projectContinuationOutput(
   output: JsonValue,
   isError: boolean,
 ): Promise<ToolResultPart["output"]> {
-  const projected = definition
-    ? await toolCallModelOutput(runtime.ctx, definition, output, callId)
-    : { type: "json" as const, value: output };
-  const raw = isError ? asErrorModelOutput(projected) : projected;
-  return !toolName || !runtime.config?.harness || !runtime.hostPorts
-    ? raw
-    : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
-        authoredProjection: definition?.toModelOutput !== undefined,
-        callId,
-        definition,
-        output: raw,
-        toolName,
-      });
+  return await projectToolSettlement({
+    callId,
+    ctx: runtime.ctx,
+    definition,
+    isError,
+    output,
+    projectErrorOutput: true,
+    scope:
+      toolName && runtime.config?.harness && runtime.hostPorts
+        ? toolOutputScope(runtime, store)
+        : undefined,
+    toolName: toolName ?? callId,
+  });
 }
 
 export async function settleProjectedContinuationCall(

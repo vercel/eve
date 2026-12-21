@@ -9,9 +9,21 @@ import {
 } from "#backcompat/v26/pre-v27-checkpoint.js";
 import { CheckpointRefusal, refuse } from "#backcompat/checkpoints/checkpoint-refusal.js";
 import { REACTIONS_STATE_KEY } from "#definitions/continuation.js";
+import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
+import {
+  TASK_CANCEL_REASON,
+  type WorkflowToolHeldCommand,
+} from "#execution/tools/workflow/continuation-state.js";
+import {
+  anchorToTurn,
+  createFrameworkUserMessage,
+  frameworkMessageKindForStepInput,
+  markFrameworkStepInput,
+} from "#harness/messages.js";
+import type { HarnessStepInput } from "#harness/types.js";
 import { isObject } from "#shared/guards.js";
 import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
-import type { JsonValue } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import {
   DELIVERY_IDEMPOTENCY_WINDOW,
   MAX_DELIVERY_IDEMPOTENCY_KEY_LENGTH,
@@ -46,6 +58,50 @@ const PROJECTION_STATE_KEY = SESSION_STATE_KEYS.sessionProjection;
 const HITL_REQUESTS_STATE_KEY = SESSION_STATE_KEYS.hitlRequests;
 const TOOL_EXECUTION_DENIED_MESSAGE = "Tool execution was denied.";
 
+function activeTurnIdFromProjection(projection: unknown): string | undefined {
+  if (!isObject(projection)) return undefined;
+  const turns =
+    isObject(projection.view) && isObject(projection.view.turns)
+      ? projection.view.turns
+      : isObject(projection.turns)
+        ? projection.turns
+        : undefined;
+  if (turns === undefined) return undefined;
+  for (const [turnId, row] of Object.entries(turns)) {
+    if (isObject(row) && (row.status === "open" || row.status === "active")) return turnId;
+  }
+  return undefined;
+}
+
+function migrateLegacyHeldCommands(rawHeld: unknown): WorkflowToolHeldCommand[] {
+  if (!Array.isArray(rawHeld)) return [];
+  const commands: WorkflowToolHeldCommand[] = [];
+  for (const item of rawHeld) {
+    if (!isObject(item) || typeof item.kind !== "string") continue;
+    if (item.kind === "cancel") {
+      commands.push({
+        kind: "cancel",
+        reason: typeof item.reason === "string" ? item.reason : TASK_CANCEL_REASON,
+      });
+      continue;
+    }
+    if (item.kind === "call" && isObject(item.call) && typeof item.call.callId === "string") {
+      const call = item.call;
+      const callId = item.call.callId;
+      commands.push({
+        callId,
+        ...(call.executeInput !== undefined && { executeInput: call.executeInput as JsonValue }),
+        input: isObject(call.input) ? (call.input as JsonObject) : {},
+        kind: "call",
+        sequence: typeof call.sequence === "number" ? call.sequence : 0,
+        stepIndex: typeof call.stepIndex === "number" ? call.stepIndex : 0,
+        turnId: typeof call.turnId === "string" ? call.turnId : "",
+      });
+    }
+  }
+  return commands;
+}
+
 function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecord {
   const sessionState = checkpoint.sessionState;
   if (!isObject(sessionState) || !isObject(sessionState.snapshot)) return checkpoint;
@@ -68,12 +124,39 @@ function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecor
   );
 
   const migratedDetached: CheckpointRecord[] = [];
+  const pendingResults: {
+    readonly body: string;
+    readonly status: "completed" | "failed";
+    readonly taskId: string;
+    readonly tool: string;
+  }[] = [];
+
   if (isObject(rawWork) && Array.isArray(rawWork.tasks)) {
     for (const task of rawWork.tasks) {
+      if (!isObject(task) || typeof task.id !== "string" || typeof task.name !== "string") {
+        continue;
+      }
+      if (Array.isArray(task.results)) {
+        for (const result of task.results) {
+          if (!isObject(result)) continue;
+          if (result.status === "completed") {
+            pendingResults.push({
+              body: renderModelOutputText(result.output ?? null),
+              status: "completed",
+              taskId: task.id,
+              tool: task.name,
+            });
+          } else if (result.status === "failed" && typeof result.error === "string") {
+            pendingResults.push({
+              body: result.error,
+              status: "failed",
+              taskId: task.id,
+              tool: task.name,
+            });
+          }
+        }
+      }
       if (
-        !isObject(task) ||
-        typeof task.id !== "string" ||
-        typeof task.name !== "string" ||
         !isObject(task.run) ||
         typeof task.run.runId !== "string" ||
         typeof task.run.hookToken !== "string" ||
@@ -87,6 +170,7 @@ function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecor
               isObject(call) && typeof call.callId === "string" && typeof call.turnId === "string",
           )
         : [];
+      const heldCommands = migrateLegacyHeldCommands(task.held);
       const cancelled = task.cancelled === true;
       const resumable = task.resumable === true;
       const taskKind = task.kind === "agent" ? "agent" : "tool";
@@ -101,6 +185,7 @@ function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecor
         state: {
           activeCalls: calls,
           ...(cancelled && { cancelled: true }),
+          ...(heldCommands.length > 0 && { heldCommands }),
           hookToken: task.run.hookToken,
           phase: "detached",
           resumable,
@@ -189,25 +274,62 @@ function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecor
         });
 
   const nextDetached = [...existingDetached, ...migratedDetached];
+  let nextQueued = rawTurn?.queued;
+  let appendedHistoryMessage: unknown;
+  if (pendingResults.length > 0) {
+    const block = renderTaskResults(pendingResults);
+    const activeTurnId = activeTurnIdFromProjection(restState[PROJECTION_STATE_KEY]);
+    const queuedInput = isObject(nextQueued) ? (nextQueued as HarnessStepInput) : undefined;
+    const queuedHasNonTaskResult =
+      queuedInput?.message !== undefined &&
+      frameworkMessageKindForStepInput(queuedInput) !== "task.result";
+    if (activeTurnId !== undefined || queuedHasNonTaskResult) {
+      const msg = createFrameworkUserMessage("task.result", block);
+      appendedHistoryMessage = activeTurnId === undefined ? msg : anchorToTurn(msg, activeTurnId);
+    } else if (typeof queuedInput?.message === "string") {
+      nextQueued = markFrameworkStepInput(
+        { ...queuedInput, message: `${queuedInput.message}\n${block}` },
+        "task.result",
+      );
+    } else {
+      nextQueued = markFrameworkStepInput({ ...queuedInput, message: block }, "task.result");
+    }
+  }
+
   const nextTurn: CheckpointRecord | undefined =
-    rawTurn !== undefined || nextDetached.length > 0
+    rawTurn !== undefined || nextDetached.length > 0 || nextQueued !== undefined
       ? {
           batches: nextBatches,
           remembered: isObject(rawTurn?.remembered) ? rawTurn.remembered : {},
-          ...(rawTurn?.queued !== undefined && { queued: rawTurn.queued }),
+          ...(nextQueued !== undefined && { queued: nextQueued }),
           ...(rawTurn?.next !== undefined && { next: rawTurn.next }),
           ...(nextDetached.length > 0 && { detached: nextDetached }),
         }
       : undefined;
 
+  const topHistory = Array.isArray(checkpoint.history) ? checkpoint.history : undefined;
+  const nextTopHistory =
+    appendedHistoryMessage !== undefined && topHistory !== undefined
+      ? [...topHistory, appendedHistoryMessage]
+      : topHistory;
+  const sessionHistory = Array.isArray(snapshot.session.history)
+    ? snapshot.session.history
+    : undefined;
+  const nextSessionHistory =
+    appendedHistoryMessage !== undefined && topHistory === undefined && sessionHistory !== undefined
+      ? [...sessionHistory, appendedHistoryMessage]
+      : snapshot.session.history;
+
   return {
     ...checkpoint,
+    ...(topHistory !== undefined && { history: nextTopHistory }),
     sessionState: {
       ...sessionState,
       snapshot: {
         ...snapshot,
         session: {
           ...snapshot.session,
+          ...(nextSessionHistory !== undefined && { history: nextSessionHistory }),
           state: {
             ...restState,
             ...(nextTurn !== undefined && { [TURN_STATE_KEY]: nextTurn }),

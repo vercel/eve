@@ -1223,7 +1223,7 @@ export function createChildSessionsHost<
               races.push(
                 new Promise<"timeout">((r) => {
                   const arm = () => {
-                    const left = wait.wakeAt! - Date.now();
+                    const left = wait.wakeAt! - now();
                     if (left <= 0) return r("timeout");
                     timer = setTimeout(arm, Math.min(left, 2_147_483_647));
                     (timer as { unref?: () => void }).unref?.();

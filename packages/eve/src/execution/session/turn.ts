@@ -377,6 +377,11 @@ export class SessionExecution {
         if (steering !== undefined) return steering;
       }
       if (paused.on === "continuations" || paused.on === "tasks") {
+        const applied = turn.takeAppliedRunMessages();
+        if (applied.length > 0) {
+          await this.applyRunMessages(applied, turn);
+          continue;
+        }
         const readyWakes = await this.prepareContinuationWakes(turn.takeContinuationWakes());
         if (readyWakes !== undefined) {
           return this.withSteering(turn, { continuationWakes: readyWakes });
