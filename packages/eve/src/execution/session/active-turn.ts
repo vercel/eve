@@ -106,7 +106,7 @@ export class ActiveTurn {
       this.steeringController.abort();
   };
 
-  private get awaitsPerson(): boolean {
+  get awaitsPerson(): boolean {
     const { state } = readDurableSession(this.input.cursor.sessionState);
     const view = storedProjection(state).view;
     return openRequests(view).length > 0 || openSignIns(view).length > 0;

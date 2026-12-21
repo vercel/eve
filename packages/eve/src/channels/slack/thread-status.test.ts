@@ -19,11 +19,14 @@ import { captureLogRecords } from "#testing/log-records.js";
 import type { SlackChannelState, SlackEventContext } from "#channels/slack/types.js";
 import {
   clearStatus,
+  hasActiveStatus,
   hideStatus,
+  refreshActiveStatus,
   restoreStatus,
   showStatus,
   showStatusBehindTurn,
   STATUS_KEEPALIVE_INTERVAL_MS,
+  STATUS_SUSPENDED_MAX_REFRESHES,
   statusWritesSettled,
   stopStatusKeepalive,
 } from "#channels/slack/thread-status.js";
@@ -604,6 +607,38 @@ describe("Slack thread status active-step keepalive", () => {
     gates[2]!.resolve();
     await statusWritesSettled(channel);
     stopStatusKeepalive(channel.state, { close: true });
+  });
+
+  it("refreshes active status once via refreshActiveStatus without arming an in-process timer", async () => {
+    vi.useFakeTimers();
+    const { channel, startTyping } = createActiveHarness();
+    expect(hasActiveStatus(channel.state)).toBe(false);
+    await expect(refreshActiveStatus(channel)).resolves.toBe(false);
+
+    channel.state.threadStatus = { atMs: Date.now() - 80_000, text: "Waiting on subagent..." };
+    expect(hasActiveStatus(channel.state)).toBe(true);
+    await expect(refreshActiveStatus(channel)).resolves.toBe(true);
+    expect(startTyping.mock.calls.map(([text]) => text)).toEqual(["Waiting on subagent..."]);
+
+    await vi.advanceTimersByTimeAsync(STATUS_KEEPALIVE_INTERVAL_MS * 3);
+    expect(startTyping).toHaveBeenCalledTimes(1);
+
+    channel.state.threadStatus = { atMs: 0, text: "Hidden..." };
+    expect(hasActiveStatus(channel.state)).toBe(false);
+    await expect(refreshActiveStatus(channel)).resolves.toBe(false);
+
+    channel.state.threadStatus = { atMs: Date.now(), text: "Quiet..." };
+    channel.state.quietStatus = true;
+    expect(hasActiveStatus(channel.state)).toBe(false);
+
+    const compiled = slackChannel();
+    expect(isCompiledChannel(compiled)).toBe(true);
+    if (isCompiledChannel(compiled)) {
+      expect(compiled.adapter.statusKeepalive).toMatchObject({
+        intervalMs: STATUS_KEEPALIVE_INTERVAL_MS,
+        maxRefreshes: STATUS_SUSPENDED_MAX_REFRESHES,
+      });
+    }
   });
 });
 
