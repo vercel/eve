@@ -64,7 +64,7 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@vercel/blob": "3.0.0",
+    "@vercel/blob": "3.0.1",
     "ai": "catalog:",
     "zod": "catalog:"
   },

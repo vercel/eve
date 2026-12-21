@@ -13,6 +13,11 @@ import type { DynamicToolEntry } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
 import {
+  assertWebSearchToolName,
+  isWebSearchToolDefinition,
+  validateWebSearchSelection,
+} from "#shared/web-search.js";
+import {
   normalizeInstructionsInput,
   type InstructionBlock,
   type InstructionsInput,
@@ -713,8 +718,16 @@ function check(
   }
   if (definition.tools !== undefined) {
     for (const [name, tool] of Object.entries(definition.tools)) {
-      if (tool !== undefined && !isBrandedTool(tool)) {
-        throw new Error(`Harness layer "tools.${name}" must be a defineTool() definition.`);
+      if (tool === undefined) continue;
+      if (isWebSearchToolDefinition(tool)) {
+        assertWebSearchToolName(name);
+        validateWebSearchSelection(tool, `Harness layer "tools.${name}":`);
+        continue;
+      }
+      if (!isBrandedTool(tool)) {
+        throw new Error(
+          `Harness layer "tools.${name}" must be a defineTool() or webSearch() definition.`,
+        );
       }
     }
   }

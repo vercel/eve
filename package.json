@@ -63,7 +63,7 @@
     "@manypkg/get-packages": "3.1.0",
     "@microsoft/api-extractor": "7.60.1",
     "@types/node": "catalog:",
-    "@vercel/blob": "3.0.0",
+    "@vercel/blob": "3.0.1",
     "js-yaml": "5.5.0",
     "oxfmt": "0.83.0",
     "oxlint": "1.98.0",

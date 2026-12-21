@@ -257,6 +257,7 @@ export async function shapeAttemptRequest(
     }
   }
 
+  const toolMessages = messages;
   messages = foldCompactionSummaryMessages(messages);
 
   let envelopeTokens: number | undefined;
@@ -289,5 +290,6 @@ export async function shapeAttemptRequest(
     profile,
     disablePromptCaching,
     requestHeaders,
+    toolMessages,
   ] as const;
 }
