@@ -15,12 +15,17 @@ import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
 import type { ResolvedAgent } from "#runtime/types.js";
 import type { JsonObject } from "#shared/json.js";
 import { normalizeSkillPackage } from "#sandbox/skill-package.js";
+import type { ToolAnnotations } from "#tools/definition.js";
 import { serializeInputSchema, serializeOutputSchema } from "#tools/schema.js";
 
 /** One compiled tool a caller can invoke outside a turn. */
 export interface AgentToolDescription {
   readonly name: string;
+  /** Authored display name, when provided. */
+  readonly title?: string;
   readonly description: string;
+  /** Authored MCP hints, independent of approval policy. */
+  readonly annotations?: ToolAnnotations;
   readonly inputSchema: JsonObject;
   readonly outputSchema?: JsonObject;
   /** The tool declares an approval policy. */
@@ -208,6 +213,8 @@ export function describeResolvedAgent(
         };
       const outputSchema = serializeOutputSchema(tool.outputSchema);
       if (outputSchema !== undefined) description.outputSchema = outputSchema;
+      if (tool.title !== undefined) description.title = tool.title;
+      if (tool.annotations !== undefined) description.annotations = tool.annotations;
       return description;
     });
   const skills = [...agent.skills]

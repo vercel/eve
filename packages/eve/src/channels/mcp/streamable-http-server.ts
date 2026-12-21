@@ -40,6 +40,7 @@ const CACHE_HINTED_METHODS = [
 
 interface McpToolDefinition<TInputSchema extends StandardSchemaWithJSON = StandardSchemaWithJSON> {
   readonly name: string;
+  readonly title?: string;
   readonly description?: string;
   readonly annotations?: McpToolAnnotations;
   readonly meta?: McpJsonObject;
@@ -180,6 +181,7 @@ export function defineMcpTool<
         description?: string;
         inputSchema: StandardSchemaWithJSON;
         outputSchema?: StandardSchemaWithJSON;
+        title?: string;
       } = {
         inputSchema: advertiseOnly(input.definition.inputSchema),
       };
@@ -194,6 +196,9 @@ export function defineMcpTool<
       }
       if (input.definition.outputSchema !== undefined) {
         config.outputSchema = input.definition.outputSchema;
+      }
+      if (input.definition.title !== undefined) {
+        config.title = input.definition.title;
       }
       type RegisteredToolResult = Awaited<ReturnType<Parameters<typeof server.registerTool>[2]>>;
       server.registerTool(input.definition.name, config, async (value, context) => {

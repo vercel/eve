@@ -50,12 +50,14 @@ export function createPublishedTools(input: {
       const meta = input.toolMeta?.get(tool.name);
       return defineMcpTool({
         definition: {
+          ...(tool.annotations !== undefined && { annotations: tool.annotations }),
           description: tool.description,
           inputSchema: fromMcpJsonSchema(tool.inputSchema),
           meta,
           name: tool.name,
           outputSchema:
             tool.outputSchema === undefined ? undefined : fromMcpJsonSchema(tool.outputSchema),
+          ...(tool.title !== undefined && { title: tool.title }),
         },
         async call(value, context) {
           const { current, forwarder, initiator } = input.principals;

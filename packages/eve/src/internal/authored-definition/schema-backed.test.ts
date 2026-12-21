@@ -31,6 +31,29 @@ describe("normalizeToolDefinition", () => {
     expect(typeof entry.definition.execute).toBe("function");
   });
 
+  it.each([
+    [{ title: 42 }, '"title" must be a non-empty string'],
+    [{ title: "" }, '"title" must be a non-empty string'],
+    [{ title: " \t" }, '"title" must be a non-empty string'],
+    [{ annotations: null }, '"annotations" must be a plain object'],
+    [{ annotations: [] }, '"annotations" must be a plain object'],
+    [{ annotations: new Date(0) }, '"annotations" must be a plain object'],
+    [{ annotations: { title: "Nested title" } }, 'Unknown key "annotations.title"'],
+    [{ annotations: { readOnlyHint: "true" } }, '"annotations.readOnlyHint" must be a boolean'],
+    [{ annotations: { idempotentHint: null } }, '"annotations.idempotentHint" must be a boolean'],
+  ])("rejects invalid MCP metadata %j at definition and compile time", (metadata, detail) => {
+    const definition = {
+      description: "Lists recipes.",
+      inputSchema: z.object({}),
+      execute: () => null,
+      ...(metadata as Record<string, unknown>),
+    };
+    expect(() => defineTool(definition)).toThrow(`defineTool: ${detail}`);
+    expect(() => normalizeToolDefinition(definition, FAILURE_MESSAGE)).toThrow(
+      `${FAILURE_MESSAGE} ${detail}`,
+    );
+  });
+
   it("preserves subagent visibility and turn ending", () => {
     const tool = defineTool({
       availableInSubagents: false,
@@ -90,6 +113,8 @@ describe("normalizeToolDefinition", () => {
     async function serve() {}
     Reflect.set(serve, "workflowId", "workflow//test//review");
     const tool = defineWorkflowTool({
+      title: "Review pull request",
+      annotations: { readOnlyHint: true },
       description: "Reviews a pull request.",
       inputSchema: z.object({ pr: z.number() }),
       serve,
@@ -98,6 +123,10 @@ describe("normalizeToolDefinition", () => {
     const entry = normalizeToolDefinition(tool, FAILURE_MESSAGE);
 
     if (entry.kind !== "tool") throw new Error("expected tool kind");
+    expect(entry.definition).toMatchObject({
+      title: "Review pull request",
+      annotations: { readOnlyHint: true },
+    });
     expect(entry.definition.inputSchema).not.toHaveProperty("properties.taskId");
     expect(entry.definition.modelInputSchema).toMatchObject({
       additionalProperties: false,

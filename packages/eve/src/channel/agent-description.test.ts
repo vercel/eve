@@ -12,6 +12,7 @@ import {
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
 } from "#runtime/sessions/runtime-session.js";
+import { defineTool, type ToolAnnotations } from "#public/tools/index.js";
 import { toInputSchema, toOutputSchema } from "#tools/schema.js";
 
 it("describes only the tools invokeTool can run, sorted by name", () => {
@@ -98,6 +99,41 @@ describe("loadDescribedAgent", () => {
       });
       await expect(args.listSkillFiles("other")).rejects.toMatchObject({ code: "unknown-skill" });
       await expect(args.readSkill("other")).rejects.toMatchObject({ code: "unknown-skill" });
+    });
+  });
+
+  it("describes authored MCP metadata without treating it as approval policy", async () => {
+    const annotations: ToolAnnotations = {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    };
+    const { graph, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      tools: {
+        lookup: defineTool({
+          title: "Look up an order",
+          annotations,
+          description: "Looks up one order.",
+          inputSchema: { type: "object" },
+          execute: () => null,
+        }),
+      },
+    });
+
+    await withBundledCompiledArtifacts({ graph, hostMetadata }, async () => {
+      const { args } = createAgentDescriptionRouteArgs(() => source);
+      await expect(args.describe()).resolves.toMatchObject({
+        tools: [
+          {
+            approval: false,
+            annotations,
+            name: "lookup",
+            title: "Look up an order",
+          },
+        ],
+      });
     });
   });
 

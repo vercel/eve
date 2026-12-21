@@ -592,6 +592,27 @@ describe("mcpChannel tools", () => {
     );
   });
 
+  it("publishes MCP metadata when authored and omits it when unset", async () => {
+    const annotations = {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    };
+    const rpc = serve({ agent: false, tools: true }, vi.fn(), [
+      { ...lookup, title: "Look up an order", annotations },
+      note,
+    ]);
+
+    const { result } = await rpc("tools/list");
+    expect(result!.tools).toEqual([
+      expect.objectContaining({ name: "lookup", title: "Look up an order", annotations }),
+      expect.objectContaining({ name: "note" }),
+    ]);
+    expect(result!.tools[1]).not.toHaveProperty("title");
+    expect(result!.tools[1]).not.toHaveProperty("annotations");
+  });
+
   it("describes once per request, and serves skills only from the route's skill files", async () => {
     const describe = vi.fn<() => Promise<AgentDescription>>(async () => ({
       name: "compiled-agent",
