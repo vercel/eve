@@ -24,7 +24,9 @@ export function awaitedRequestIds(view: SessionView): ReadonlySet<string> {
   return new Set([
     ...ownOpenRequestIds(view),
     ...(view.turn.continuations ?? []).flatMap((entry) =>
-      (entry.waiting?.askIds ?? []).filter((id) => tables.interactions[id]?.status === "open"),
+      [...(entry.waiting?.askIds ?? []), ...(entry.waiting?.hookTokens ?? [])].filter(
+        (id) => tables.interactions[id]?.status === "open",
+      ),
     ),
     ...view.turn.batches.flatMap((batch) =>
       batchApprovalAsks(batch)
@@ -64,7 +66,9 @@ export function resolveTypedApproval(
         batchApprovalAsks(batch).some((ask) => ask.interactionId === row.interactionId),
       )) ||
     (view.turn.continuations ?? []).some(
-      (entry) => entry.waiting?.askIds?.includes(row.interactionId) === true,
+      (entry) =>
+        entry.waiting?.askIds?.includes(row.interactionId) === true ||
+        entry.waiting?.hookTokens?.includes(row.interactionId) === true,
     );
   const first = promptQueueHead(view.projection.view, (interactionId) =>
     answered.has(interactionId),

@@ -80,7 +80,6 @@ export interface TurnPosition {
   readonly sequence: number;
   readonly stepIndex: number;
   readonly turnId: string;
-  readonly assistantOutputStarted?: boolean;
   readonly runId?: string;
 }
 
@@ -94,7 +93,6 @@ export function turnPosition(projection: SessionProjection): TurnPosition {
     turnId: turnId ?? "",
   };
   if (turnId === undefined) return position;
-  if (projection.outputStarted === turnId) position.assistantOutputStarted = true;
   const runId = openRunOf(projection, turnId);
   if (runId !== undefined) position.runId = runId;
   return position;

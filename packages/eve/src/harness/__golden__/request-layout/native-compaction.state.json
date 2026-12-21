@@ -75,7 +75,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "vJgO2-K3ACRpQj5AbMtyI3"
+      "shape": "cps8-iW_xsc-d66gPsuhzP"
     },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
@@ -119,6 +119,11 @@
               "id": "openai/layout"
             }
           }
+        },
+        "tool::team": {
+          "digest": "dCNOmK_nSY-12vHzasLXis",
+          "since": 1,
+          "value": null
         }
       }
     },

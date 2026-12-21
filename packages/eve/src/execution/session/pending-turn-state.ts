@@ -12,6 +12,7 @@ export type TurnPause =
       readonly on: "interaction";
       readonly attemptIds: readonly string[];
       readonly requestIds: readonly string[];
+      readonly wakeAt?: number;
     }
   | { readonly on: "tasks"; readonly taskIds: readonly string[]; readonly wakeAt?: number }
   | {
@@ -23,6 +24,7 @@ export type TurnPause =
 export function pausedOnInteraction(
   session: HarnessSession,
   projection: SessionProjection,
+  wakeAt?: number,
 ): TurnPause {
   const challenges = sessionView(projection, session.state).signIns;
   return {
@@ -31,6 +33,7 @@ export function pausedOnInteraction(
     ),
     on: "interaction",
     requestIds: [...ownOpenRequestIds(sessionView(projection, session.state))],
+    ...(wakeAt !== undefined && { wakeAt }),
   };
 }
 

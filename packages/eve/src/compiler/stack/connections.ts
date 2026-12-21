@@ -13,7 +13,7 @@ import {
   authoredEvaluate,
   digestOf,
   dynamicConnectionVersions,
-  dynamicSlotLayer,
+  dynamicLayer,
   sessionConnectionNames,
   slotsOf,
 } from "#definitions/cached-slot.js";
@@ -158,7 +158,7 @@ export function connectionLayer(
   node?: ConnectionNodeInfo,
 ): HarnessLayer {
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return dynamicSlotLayer(
+  return dynamicLayer(
     {
       id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
       label: resolver.logicalPath,

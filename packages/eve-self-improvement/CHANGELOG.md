@@ -1,5 +1,18 @@
 # @eve/self-improvement
 
+## 0.8.2
+
+Released 2026-12-21 · [Compare with 0.8.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.1...%40eve%2Fself-improvement%400.8.2)
+
+### Features
+
+- Update `@vercel/blob` to `3.0.1` so vendored and bundled Blob SDK builds drop `undici` and other removed runtime dependencies.
+  Also removes the obsolete `undici` replacement rule and `scripts/shims/fetch.mjs` from `eve`'s vendor policy, along with the removed transitive license notices from `@eve/self-improvement`. ([#8138](https://github.com/vercel/eve/pull/8138))
+
+### Dependencies
+
+- Updated eve to 1.22.0.
+
 ## 0.8.1
 
 Released 2026-12-19 · [Compare with 0.8.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.0...%40eve%2Fself-improvement%400.8.1)

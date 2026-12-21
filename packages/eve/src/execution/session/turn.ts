@@ -354,8 +354,7 @@ export class SessionExecution {
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
     const CONTINUATION_WAKE_ID = "__continuation_wake__";
-    const continuationWakeAt =
-      paused.on === "continuations" || paused.on === "tasks" ? paused.wakeAt : undefined;
+    const continuationWakeAt = paused.wakeAt;
     let continuationTimer: Promise<string> | undefined =
       continuationWakeAt !== undefined
         ? this.input.host.until(continuationWakeAt).then(() => CONTINUATION_WAKE_ID)

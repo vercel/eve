@@ -16,7 +16,7 @@
   },
   "dependencies": {
     "@vercel/blob": "2.8.2",
-    "eve": "1.18.0",
+    "eve": "1.21.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

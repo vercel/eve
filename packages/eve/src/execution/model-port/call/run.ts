@@ -6,11 +6,10 @@ import { createLogger, logError } from "#context/logging.js";
 import { partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
-  evaluateStepValues,
   hasStage,
+  resolveStep,
   runCallStage,
   stepCatalogFromTable,
-  stepDraft,
   stepMessages,
   type CallAttemptMeta,
   type CallAttemptRequest,
@@ -296,7 +295,7 @@ export async function runModelStep(
       historyState: runtime.ctx.get(HistoryStateKey) ?? {},
       record: prompt.messages,
     };
-    draft = await stepDraft(stepSourceOf(runtime, store), call);
+    ({ draft } = await resolveStep(stepSourceOf(runtime, store), { call }));
     const table = await draft.tools();
     const subagent = store.session().rootSessionId !== undefined;
     draftTools = toPublicTools(table, subagent);
@@ -514,14 +513,14 @@ export async function runModelStep(
             projectedMessages = projectPrompt(prompt);
             throwIfTurnAborted(runtime.config.abortSignal);
             try {
-              await evaluateStepValues(
-                stepSourceOf(runtime, store),
-                {
+              await resolveStep(stepSourceOf(runtime, store), {
+                evaluate: {
                   abortSignal: runtime.config.abortSignal,
                   conversation: validateHarnessModelMessages(withClientContext(prompt)),
                 },
-                { evaluateTurnContext: false, keepModel: true },
-              );
+                evaluateTurnContext: false,
+                keepModel: true,
+              });
             } catch (error) {
               failCompaction(error);
             }
