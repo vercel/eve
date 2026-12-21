@@ -430,7 +430,7 @@ describe("runtime results", () => {
         },
       ],
     ]);
-    const [rawCall, projectedCall] = await runtimeResultCalls(
+    const [rawCall, projectedCall, runtimeErrorCall] = await runtimeResultCalls(
       [
         {
           callId: "call-raw",
@@ -444,6 +444,13 @@ describe("runtime results", () => {
           output: { url: "https://proj.example" },
           toolName: "deploy",
         },
+        {
+          callId: "call-runtime-err",
+          isError: true,
+          kind: "tool-result",
+          output: "deploy timed out",
+          toolName: "deploy",
+        },
       ],
       tools,
       ctx,
@@ -455,7 +462,11 @@ describe("runtime results", () => {
       type: "text",
       value: "deployed https://proj.example",
     });
-    expect(seenAuthored).toEqual([true, true, true]);
+    expect(runtimeErrorCall?.part.output).toEqual({
+      type: "error-text",
+      value: "deploy timed out",
+    });
+    expect(seenAuthored).toEqual([true, true, true, true]);
   });
 });
 

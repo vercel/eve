@@ -406,7 +406,6 @@ export async function projectToolSettlement(input: ProjectToolSettlementInput): 
   }
   if (scope === undefined || input.raw === true) return projected;
   return await projectAndFinalizeToolOutput(scope, {
-    authoredProjection: useDefinition && definition.toModelOutput !== undefined,
     callId,
     definition,
     output: projected,
