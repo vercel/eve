@@ -144,6 +144,24 @@ describe("loadDescribedAgent", () => {
       });
       expect(Object.isFrozen(described.tools[0]!.annotations)).toBe(true);
     });
+
+    const arrayCompiled = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      tools: [
+        {
+          annotations,
+          description: "Looks up one order.",
+          name: "lookup",
+          title: "Look up an order",
+        },
+      ],
+    });
+    await withBundledCompiledArtifacts(arrayCompiled, async () => {
+      const { args } = createAgentDescriptionRouteArgs(() => source);
+      await expect(args.describe()).resolves.toMatchObject({
+        tools: [{ annotations, name: "lookup", title: "Look up an order" }],
+      });
+    });
   });
 
   it("caches per runtime session and reloads when the installed snapshot changes", async () => {
