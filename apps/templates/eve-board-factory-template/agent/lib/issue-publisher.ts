@@ -128,6 +128,34 @@ const sensitive =
 const privateReference =
   /slack\.com\/(archives|files|client)\/|slack:user:|vercel:project:|board thread #/i;
 
+export const MAX_FILE_BYTES = 200_000;
+export const MAX_TOTAL_READ_BYTES = 1_000_000;
+
+/** Reads a stream up to `maxBytes`, cancelling and rejecting before buffering unbounded data. */
+export async function readBoundedStream(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error("Expected a small text file");
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // Never trust a sandbox's git diff. Compare the proposed bytes to GitHub's
 // base on the host, then publish only those same in-memory bytes.
 async function reviewedFiles(input: z.infer<typeof proposal>, deps: Publish, base: string) {
@@ -143,7 +171,7 @@ async function reviewedFiles(input: z.infer<typeof proposal>, deps: Publish, bas
   if (paths.size !== input.files.length) throw new Error("Duplicate paths");
   const changes: Change[] = [];
   let diff = "";
-  const max = 200000;
+  const max = MAX_FILE_BYTES;
   const decode = (bytes: Uint8Array) => {
     if (bytes.length > max || bytes.includes(0)) throw new Error("Expected a small text file");
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);

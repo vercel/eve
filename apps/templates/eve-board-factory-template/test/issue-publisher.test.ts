@@ -5,6 +5,7 @@ import {
   proposal,
   publicationRequest,
   publish,
+  readBoundedStream,
   workspaceMember,
 } from "../agent/lib/issue-publisher.ts";
 
@@ -374,4 +375,30 @@ test("publish updates an existing bot PR only when Slack-allowed, owned by the b
       deletions: [{ path: "src/old.ts" }],
     },
   });
+});
+
+test("readBoundedStream returns exact bytes within budget and cancels immediately on overflow", async () => {
+  const within = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([65, 66]));
+      controller.enqueue(new Uint8Array([67, 68]));
+      controller.close();
+    },
+  });
+  assert.deepEqual(await readBoundedStream(within, 4), Buffer.from("ABCD"));
+
+  let pulls = 0;
+  let cancelled = false;
+  const oversized = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(new Uint8Array(60).fill(97));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await assert.rejects(readBoundedStream(oversized, 100), /Expected a small text file/);
+  assert.equal(cancelled, true);
+  assert.equal(pulls, 2);
 });

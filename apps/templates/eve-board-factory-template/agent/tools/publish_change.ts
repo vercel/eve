@@ -7,7 +7,15 @@ import { issueRepos } from "../../app/api/board/[[...path]]/channels.ts";
 import { githubScope } from "../../lib/github.ts";
 import { agentBoard, threadOf } from "../lib/board.ts";
 import { issueTurn } from "../lib/issue-intake.ts";
-import { proposal, publicationRequest, publish, workspaceMember } from "../lib/issue-publisher.ts";
+import {
+  MAX_FILE_BYTES,
+  MAX_TOTAL_READ_BYTES,
+  proposal,
+  publicationRequest,
+  publish,
+  readBoundedStream,
+  workspaceMember,
+} from "../lib/issue-publisher.ts";
 
 const publishChange = defineTool({
   description:
@@ -39,13 +47,22 @@ const publishChange = defineTool({
         ["contents:write", "pull_requests:write", "metadata:read"],
       )!,
     });
+    let remainingBytes = MAX_TOTAL_READ_BYTES;
     return publish(input, {
       repo: entry.repo,
       thread,
       issue: request.issue,
       updateAllowed: !!request.slackUser,
       login: botLogin,
-      read: async (path) => sandbox.readBinaryFile({ path: `/workspace/repo/${path}` }),
+      read: async (path) => {
+        const signal = AbortSignal.any([ctx.abortSignal, AbortSignal.timeout(30_000)]);
+        const stream = await sandbox.readFile({ path: `/workspace/repo/${path}`, signal });
+        if (stream === null) return null;
+        const budget = Math.min(MAX_FILE_BYTES, remainingBytes);
+        const bytes = await readBoundedStream(stream, budget);
+        remainingBytes -= bytes.byteLength;
+        return bytes;
+      },
       github: async (path, body) => {
         const response = await fetch(`https://api.github.com${path}`, {
           method: body ? "POST" : "GET",
