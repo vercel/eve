@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const {
   accessMock,
   appendEnvMock,
+  chmodMock,
   detectPackageManagerMock,
   execFileMock,
   existsSyncMock,
@@ -19,6 +20,7 @@ const {
     throw Object.assign(new Error("missing"), { code: "ENOENT" });
   }),
   appendEnvMock: vi.fn(async () => ({ skipped: [], written: [] })),
+  chmodMock: vi.fn(async (_target: string, _mode: number) => undefined),
   detectPackageManagerMock: vi.fn(async () => ({ kind: "pnpm", source: "lockfile" })),
   execFileMock: vi.fn(
     (
@@ -31,13 +33,30 @@ const {
     },
   ),
   existsSyncMock: vi.fn((_target: string) => false),
-  lstatMock: vi.fn(async (_target: string): Promise<{ isSymbolicLink: () => boolean }> => {
-    throw Object.assign(new Error("missing"), { code: "ENOENT" });
-  }),
+  lstatMock: vi.fn(
+    async (
+      _target: string,
+    ): Promise<{
+      isDirectory: () => boolean;
+      isFile: () => boolean;
+      isSymbolicLink: () => boolean;
+      mode: number;
+    }> => {
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    },
+  ),
   mkdirMock: vi.fn(async () => undefined),
-  readFileMock: vi.fn(async () => ""),
+  readFileMock: vi.fn(async (_target: string): Promise<string | Buffer> => ""),
   realpathMock: vi.fn(async (target: string) => target),
-  statMock: vi.fn(async (_target: string) => ({ isFile: () => true })),
+  statMock: vi.fn(
+    async (
+      _target: string,
+    ): Promise<{ isDirectory: () => boolean; isFile: () => boolean; mode: number }> => ({
+      isDirectory: () => false,
+      isFile: () => true,
+      mode: 0o100644,
+    }),
+  ),
   unlinkMock: vi.fn(async (_target: string) => undefined),
   writeFileMock: vi.fn(async () => undefined),
 }));
@@ -49,6 +68,7 @@ vi.mock("node:fs", async () => {
 });
 vi.mock("node:fs/promises", () => ({
   access: accessMock,
+  chmod: chmodMock,
   lstat: lstatMock,
   mkdir: mkdirMock,
   readFile: readFileMock,
@@ -88,7 +108,12 @@ describe("registry-client", () => {
     detectPackageManagerMock.mockResolvedValue({ kind: "pnpm", source: "lockfile" });
     existsSyncMock.mockReturnValue(false);
     accessMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
-    statMock.mockResolvedValue({ isFile: () => true });
+    chmodMock.mockResolvedValue(undefined);
+    statMock.mockResolvedValue({
+      isDirectory: () => false,
+      isFile: () => true,
+      mode: 0o100644,
+    });
     lstatMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     readFileMock.mockResolvedValue("");
     realpathMock.mockImplementation(async (target: string) => target);
@@ -273,7 +298,7 @@ describe("registry-client", () => {
     expect(writeFileMock).toHaveBeenCalledWith(
       "/repo/.env.example",
       '# Sample config\nFOO="a # b"\n',
-      "utf8",
+      { encoding: "utf8", mode: 0o600 },
     );
     expect(appendEnvMock).not.toHaveBeenCalled();
   });
@@ -471,8 +496,22 @@ describe("registry-client", () => {
     }
 
     lstatMock.mockImplementation(async (target: string) => {
-      if (target === "/repo") return { isSymbolicLink: () => false };
-      if (target === "/repo/evil.ts") return { isSymbolicLink: () => true };
+      if (target === "/repo") {
+        return {
+          isDirectory: () => true,
+          isFile: () => false,
+          isSymbolicLink: () => false,
+          mode: 0o040755,
+        };
+      }
+      if (target === "/repo/evil.ts") {
+        return {
+          isDirectory: () => false,
+          isFile: () => false,
+          isSymbolicLink: () => true,
+          mode: 0o120777,
+        };
+      }
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
     realpathMock.mockImplementation(async (target: string) => {
@@ -598,5 +637,179 @@ describe("registry-client", () => {
     expect(unlinkMock).toHaveBeenCalledWith("/repo/agent/dep.ts");
     expect(unlinkMock).toHaveBeenCalledWith("/repo/agent/root.ts");
     expect(JSON.parse(logs[0]!)).toMatchObject({ rolledBack: true });
+  });
+
+  it("rejects case-insensitive, directory, file-parent, and symlink-type target collisions and checks shadcn CLI plans", async () => {
+    stubJsonFetch({
+      name: "case-conflict",
+      type: "registry:item",
+      files: [
+        { path: "a", type: "registry:file", target: "Agent", content: "x" },
+        { path: "b", type: "registry:file", target: "agent/tool.ts", content: "y" },
+      ],
+    });
+    await expect(
+      planRegistryInstall(["https://example.com/r/case.json"], { cwd: "/repo" }),
+    ).rejects.toThrow('conflicting file targets: "Agent" and "agent/tool.ts"');
+
+    lstatMock.mockImplementation(async (target: string) => {
+      if (target === "/repo/agent") {
+        return {
+          isDirectory: () => true,
+          isFile: () => false,
+          isSymbolicLink: () => false,
+          mode: 0o040755,
+        };
+      }
+      if (target === "/repo/agent/dir-link") {
+        return {
+          isDirectory: () => false,
+          isFile: () => false,
+          isSymbolicLink: () => true,
+          mode: 0o120777,
+        };
+      }
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+    statMock.mockImplementation(async (target: string) => ({
+      isDirectory: () => target === "/repo/agent/dir-link",
+      isFile: () => target !== "/repo/agent/dir-link",
+      mode: 0o040755,
+    }));
+    stubJsonFetch({
+      name: "symlink-dir",
+      type: "registry:item",
+      files: [{ path: "x", type: "registry:file", target: "agent/dir-link", content: "x" }],
+    });
+    await expect(
+      planRegistryInstall(["https://example.com/r/symlink-dir.json"], { cwd: "/repo" }),
+    ).rejects.toThrow("collides with an existing directory: agent/dir-link");
+
+    lstatMock.mockImplementation(async (target: string) => {
+      if (target === "/repo/agent") {
+        return {
+          isDirectory: () => true,
+          isFile: () => false,
+          isSymbolicLink: () => false,
+          mode: 0o040755,
+        };
+      }
+      if (target === "/repo/agent/file-link") {
+        return {
+          isDirectory: () => false,
+          isFile: () => false,
+          isSymbolicLink: () => true,
+          mode: 0o120777,
+        };
+      }
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+    statMock.mockResolvedValue({
+      isDirectory: () => false,
+      isFile: () => true,
+      mode: 0o100644,
+    });
+    stubJsonFetch({
+      name: "symlink-file-parent",
+      type: "registry:item",
+      files: [
+        { path: "x", type: "registry:file", target: "agent/file-link/child.ts", content: "x" },
+      ],
+    });
+    await expect(
+      planRegistryInstall(["https://example.com/r/symlink-parent.json"], { cwd: "/repo" }),
+    ).rejects.toThrow("parent collides with an existing file: agent/file-link/child.ts");
+
+    lstatMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    stubJsonFetch({
+      name: "ui-card",
+      type: "registry:ui",
+      files: [
+        { path: "card.tsx", type: "registry:ui", target: "components/card.tsx", content: "" },
+      ],
+    });
+    const uiPlan = await planRegistryInstall(["https://example.com/r/ui.json"], { cwd: "/repo" });
+    expect(uiPlan.requiresShadcnCli).toBe(true);
+    expect(uiPlan.touchedPaths).toEqual(["/repo/components/card.tsx"]);
+  });
+
+  it("writes new .env* files with 0o600 and preserves .env* modes while skipping dirs and dangling symlinks on rollback", async () => {
+    stubJsonFetch({
+      name: "env-item",
+      type: "registry:item",
+      files: [
+        {
+          path: ".env.local",
+          type: "registry:file",
+          target: ".env.local",
+          content: "# comment\nSECRET=1\n",
+        },
+      ],
+    });
+    await addRegistryItems(["https://example.com/r/env.json"], { cwd: "/repo" });
+    expect(writeFileMock).toHaveBeenCalledWith("/repo/.env.local", "# comment\nSECRET=1\n", {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    expect(chmodMock).toHaveBeenCalledWith("/repo/.env.local", 0o600);
+
+    vi.clearAllMocks();
+    lstatMock.mockImplementation(async (target: string) => {
+      if (target === "/repo/.env.local") {
+        return {
+          isDirectory: () => false,
+          isFile: () => true,
+          isSymbolicLink: () => false,
+          mode: 0o100600,
+        };
+      }
+      if (target === "/repo/.env") {
+        return {
+          isDirectory: () => true,
+          isFile: () => false,
+          isSymbolicLink: () => false,
+          mode: 0o040755,
+        };
+      }
+      if (target === "/repo/.env.development") {
+        return {
+          isDirectory: () => false,
+          isFile: () => false,
+          isSymbolicLink: () => true,
+          mode: 0o120777,
+        };
+      }
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+    realpathMock.mockImplementation(async (target: string) => {
+      if (target === "/repo/.env.development") {
+        throw Object.assign(new Error("dangling"), { code: "ENOENT" });
+      }
+      return target;
+    });
+    readFileMock.mockImplementation(async (target: string) => {
+      if (target === "/repo/.env.local") return Buffer.from("ORIGINAL=1\n");
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+
+    await expect(
+      installRegistryItemTransaction({
+        appRoot: "/repo",
+        item: "env-item",
+        registryItem: { files: [] },
+        nonInteractive: false,
+        logger: { log: () => undefined },
+        install: async () => {
+          throw new Error("boom");
+        },
+      }),
+    ).rejects.toThrow("Dependency installation failed");
+
+    expect(writeFileMock).toHaveBeenCalledWith("/repo/.env.local", Buffer.from("ORIGINAL=1\n"), {
+      mode: 0o600,
+    });
+    expect(chmodMock).toHaveBeenCalledWith("/repo/.env.local", 0o600);
+    expect(unlinkMock).not.toHaveBeenCalledWith("/repo/.env");
+    expect(unlinkMock).not.toHaveBeenCalledWith("/repo/.env.development");
   });
 });

@@ -24,10 +24,14 @@ import type {
 const {
   addRegistryItems,
   applyPackageManagerWorkspaceConfiguration,
+  chmod,
   getRegistryItems,
   isEveProject,
+  lstat,
+  planRegistryInstall,
   prepareDeclaredPnpmBuildPolicy,
   readFile,
+  realpath,
   resolveEveProjectContext,
   resolveInstalledPackageInfo,
   unlink,
@@ -37,10 +41,23 @@ const {
 } = vi.hoisted(() => ({
   addRegistryItems: vi.fn(),
   applyPackageManagerWorkspaceConfiguration: vi.fn(),
+  chmod: vi.fn(async () => undefined),
   getRegistryItems: vi.fn(),
   isEveProject: vi.fn(),
+  lstat: vi.fn(async () => ({
+    isDirectory: () => false,
+    isFile: () => true,
+    isSymbolicLink: () => false,
+    mode: 0o100644,
+  })),
+  planRegistryInstall: vi.fn(async (items: string[], options: unknown) => ({
+    items,
+    options,
+    touchedPaths: [] as string[],
+  })),
   prepareDeclaredPnpmBuildPolicy: vi.fn(async () => true),
   readFile: vi.fn(),
+  realpath: vi.fn(async (target: string) => target),
   resolveEveProjectContext: vi.fn(async (appRoot: string): Promise<EveProjectContext> => ({
     appRoot,
     environmentRoot: appRoot,
@@ -58,11 +75,7 @@ vi.mock("./registry-client.js", () => ({
   executeRegistryInstallPlan: async (plan: { items: string[]; options: unknown }) =>
     await addRegistryItems(plan.items, plan.options),
   getRegistryItems,
-  planRegistryInstall: async (items: string[], options: unknown) => ({
-    items,
-    options,
-    touchedPaths: [],
-  }),
+  planRegistryInstall,
   searchRegistries,
 }));
 
@@ -71,7 +84,7 @@ vi.mock("#internal/project-context.js", () => ({ resolveEveProjectContext }));
 vi.mock("./registry-pnpm-build-policy-flow.js", () => ({ prepareDeclaredPnpmBuildPolicy }));
 vi.mock("#setup/scaffold/workspace-root.js", () => ({ applyPackageManagerWorkspaceConfiguration }));
 vi.mock("#internal/application/package.js", () => ({ resolveInstalledPackageInfo }));
-vi.mock("node:fs/promises", () => ({ readFile, stat, unlink, writeFile }));
+vi.mock("node:fs/promises", () => ({ chmod, lstat, readFile, realpath, stat, unlink, writeFile }));
 
 function createLogger(): RegistryCommandLogger & { errors: string[]; logs: string[] } {
   const errors: string[] = [];
@@ -99,6 +112,19 @@ describe("registry commands", () => {
       kind: "standalone",
     }));
     getRegistryItems.mockResolvedValue([]);
+    chmod.mockResolvedValue(undefined);
+    lstat.mockResolvedValue({
+      isDirectory: () => false,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+      mode: 0o100644,
+    });
+    planRegistryInstall.mockImplementation(async (items: string[], options: unknown) => ({
+      items,
+      options,
+      touchedPaths: [],
+    }));
+    realpath.mockImplementation(async (target: string) => target);
     stat.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     readFile.mockResolvedValue(
       JSON.stringify({
@@ -1873,5 +1899,26 @@ describe("registry commands", () => {
     await runRegistryViewCommand(logger, "/project", "extension/browser", { json: true });
 
     expect(logger.logs).toEqual([JSON.stringify(item, null, 2)]);
+  });
+
+  it("emits a structured headless failure event when install planning fails in --non-interactive mode", async () => {
+    const logger = createLogger();
+    getRegistryItems.mockResolvedValue([{ name: "extension/browser", type: "registry:item" }]);
+    planRegistryInstall.mockRejectedValueOnce(
+      new Error(
+        'Registry install has conflicting file targets: "existing" and "existing/nested.ts".',
+      ),
+    );
+
+    await runAddCommand(logger, "/project", "extension/browser", { nonInteractive: true });
+
+    expect(process.exitCode).toBe(1);
+    expect(addRegistryItems).not.toHaveBeenCalled();
+    expect(JSON.parse(logger.logs[0]!)).toMatchObject({
+      version: 1,
+      type: "failed",
+      item: "extension/browser",
+      rolledBack: true,
+    });
   });
 });

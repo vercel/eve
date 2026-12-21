@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -768,7 +768,7 @@ export interface RegistryInstallPlan {
   readonly cwd: string;
   readonly dependencies: readonly string[];
   readonly devDependencies: readonly string[];
-  readonly envTargetPath?: string;
+  readonly envTargetPath?: string | undefined;
   readonly envVars: Readonly<Record<string, string>>;
   readonly items: readonly string[];
   readonly options: AddRegistryItemsOptions;
@@ -785,16 +785,25 @@ async function assertNoTargetPathConflicts(
 ): Promise<void> {
   const normalized = [
     ...new Set(targetPaths.map((target) => relative(cwd, target).replaceAll("\\", "/"))),
-  ].sort();
-  const targetSet = new Set(normalized);
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const lowerTargets = new Map<string, string>();
+  for (const rel of normalized) {
+    const lower = rel.toLowerCase();
+    const existing = lowerTargets.get(lower);
+    if (existing !== undefined && existing !== rel) {
+      throw new Error(`Registry install has conflicting file targets: "${existing}" and "${rel}".`);
+    }
+    lowerTargets.set(lower, rel);
+  }
 
   for (const rel of normalized) {
     const segments = rel.split("/").filter(Boolean);
     for (let depth = 1; depth < segments.length; depth += 1) {
-      const ancestor = segments.slice(0, depth).join("/");
-      if (targetSet.has(ancestor)) {
+      const ancestor = segments.slice(0, depth).join("/").toLowerCase();
+      const matchingTarget = lowerTargets.get(ancestor);
+      if (matchingTarget !== undefined) {
         throw new Error(
-          `Registry install has conflicting file targets: "${ancestor}" and "${rel}".`,
+          `Registry install has conflicting file targets: "${matchingTarget}" and "${rel}".`,
         );
       }
     }
@@ -807,12 +816,21 @@ async function assertNoTargetPathConflicts(
       current = join(current, segments[index]!);
       const stats = await safeLstat(current);
       if (stats === undefined) break;
-      const isDir = typeof stats.isDirectory === "function" && stats.isDirectory();
+      let isDir: boolean;
+      if (stats.isSymbolicLink()) {
+        const resolvedStats = await stat(current).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+          throw error;
+        });
+        isDir = resolvedStats?.isDirectory() === true;
+      } else {
+        isDir = stats.isDirectory();
+      }
       const isLast = index === segments.length - 1;
       if (isLast && isDir) {
         throw new Error(`Registry file target collides with an existing directory: ${rel}`);
       }
-      if (!isLast && !isDir && !stats.isSymbolicLink()) {
+      if (!isLast && !isDir) {
         throw new Error(`Registry file target parent collides with an existing file: ${rel}`);
       }
     }
@@ -825,7 +843,6 @@ export async function planRegistryInstall(
 ): Promise<RegistryInstallPlan> {
   const cwd = resolve(options.cwd ?? process.cwd());
   if (items.length === 0) {
-    const packageManager = await detectPackageManager(cwd);
     return {
       cwd,
       dependencies: [],
@@ -833,7 +850,7 @@ export async function planRegistryInstall(
       envVars: {},
       items: [],
       options,
-      packageManagerKind: packageManager.kind,
+      packageManagerKind: "pnpm",
       plannedFiles: [],
       requiresShadcnCli: false,
       specifiers: [],
@@ -872,6 +889,8 @@ export async function planRegistryInstall(
         }
       }
     }
+    const uniqueTouchedPaths = [...new Set(touchedPaths)];
+    await assertNoTargetPathConflicts(cwd, uniqueTouchedPaths);
     return {
       cwd,
       dependencies: [],
@@ -883,7 +902,7 @@ export async function planRegistryInstall(
       plannedFiles: [],
       requiresShadcnCli: true,
       specifiers,
-      touchedPaths: [...new Set(touchedPaths)],
+      touchedPaths: uniqueTouchedPaths,
     };
   }
 
@@ -929,23 +948,11 @@ export async function planRegistryInstall(
   }
   await assertNoTargetPathConflicts(cwd, touchedPaths);
 
-  const plan: {
-    cwd: string;
-    dependencies: readonly string[];
-    devDependencies: readonly string[];
-    envTargetPath?: string;
-    envVars: Readonly<Record<string, string>>;
-    items: readonly string[];
-    options: AddRegistryItemsOptions;
-    packageManagerKind: PackageManagerKind;
-    plannedFiles: readonly PlannedRegistryFile[];
-    requiresShadcnCli: boolean;
-    specifiers: readonly string[];
-    touchedPaths: readonly string[];
-  } = {
+  return {
     cwd,
     dependencies: [...dependencies],
     devDependencies: [...devDependencies],
+    envTargetPath,
     envVars,
     items: [...items],
     options,
@@ -955,8 +962,6 @@ export async function planRegistryInstall(
     specifiers,
     touchedPaths,
   };
-  if (envTargetPath !== undefined) plan.envTargetPath = envTargetPath;
-  return plan;
 }
 
 export async function executeRegistryInstallPlan(plan: RegistryInstallPlan): Promise<void> {
@@ -982,19 +987,29 @@ export async function executeRegistryInstallPlan(plan: RegistryInstallPlan): Pro
   }
 
   for (const { content, parsedEnv, targetPath } of plan.plannedFiles) {
-    await mkdir(dirname(targetPath), { recursive: true });
-    if (existsSync(targetPath)) {
+    const safeTargetPath = await resolveSafeTargetPath(plan.cwd, relative(plan.cwd, targetPath));
+    await mkdir(dirname(safeTargetPath), { recursive: true });
+    if (existsSync(safeTargetPath)) {
       if (parsedEnv !== undefined) {
-        await appendEnv(targetPath, parsedEnv);
+        await appendEnv(safeTargetPath, parsedEnv);
         continue;
       }
       if (plan.options.overwrite !== true) continue;
     }
-    await writeFile(targetPath, content, "utf8");
+    if (parsedEnv !== undefined) {
+      await writeFile(safeTargetPath, content, { encoding: "utf8", mode: 0o600 });
+      await chmod(safeTargetPath, 0o600).catch(() => undefined);
+    } else {
+      await writeFile(safeTargetPath, content, "utf8");
+    }
   }
 
   if (plan.envTargetPath !== undefined) {
-    await appendEnv(plan.envTargetPath, plan.envVars);
+    const safeEnvTargetPath = await resolveSafeTargetPath(
+      plan.cwd,
+      relative(plan.cwd, plan.envTargetPath),
+    );
+    await appendEnv(safeEnvTargetPath, plan.envVars);
   }
 }
 

@@ -4,6 +4,7 @@ import {
   planRegistryInstall,
   searchRegistries,
   type RegistryConfig,
+  type RegistryInstallPlan,
   type RegistrySearchItem,
 } from "./registry-client.js";
 import semver from "semver";
@@ -596,31 +597,37 @@ export async function runAddCommand(
     });
     if (!installReady) return false;
 
+    let installPlan: RegistryInstallPlan | undefined;
     let restoreHostedWebConfig = async () => {};
-    if (webChatFramework !== undefined) {
-      await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(
-        projectRoot,
-        webChatFramework,
-      );
-      restoreHostedWebConfig = await (
-        dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
-      )(projectRoot, webChatFramework);
-    }
-    const installPlan = await planRegistryInstall([installAddress], {
-      config,
-      cwd: projectRoot,
-      overwrite: options.overwrite,
-      silent: options.silent,
-    });
     await installRegistryItemTransaction({
       appRoot: projectRoot,
       item,
       registryItem,
-      plannedTargets: installPlan.touchedPaths,
+      plannedTargets: webChatFramework !== undefined ? ["tsconfig.json", "components.json"] : [],
+      plan: async () => {
+        if (webChatFramework !== undefined) {
+          await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(
+            projectRoot,
+            webChatFramework,
+          );
+          restoreHostedWebConfig = await (
+            dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
+          )(projectRoot, webChatFramework);
+        }
+        installPlan = await planRegistryInstall([installAddress], {
+          config,
+          cwd: projectRoot,
+          overwrite: options.overwrite,
+          silent: options.silent,
+        });
+        return installPlan.touchedPaths;
+      },
       nonInteractive: options.nonInteractive,
       logger,
       install: async () => {
-        await executeRegistryInstallPlan(installPlan);
+        if (installPlan !== undefined) {
+          await executeRegistryInstallPlan(installPlan);
+        }
         await restoreHostedWebConfig();
       },
     });

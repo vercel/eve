@@ -1,7 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { isBuiltin } from "node:module";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -60,18 +60,50 @@ for await (const path of walkJavaScriptFiles(binRoot)) {
 
 const vendorExportsCache = new Map();
 
-async function collectExportedBindings(filePath, visited = new Set()) {
+function isExistingFile(filePath) {
+  return statSync(filePath, { throwIfNoEntry: false })?.isFile() === true;
+}
+
+function isInsideDirectory(rootDir, targetPath) {
+  const rel = relative(rootDir, targetPath).replaceAll("\\", "/");
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
+}
+
+function collectPatternNames(pattern, names) {
+  if (pattern === null || pattern === undefined || typeof pattern !== "object") return;
+  if (pattern.type === "Identifier" && typeof pattern.name === "string") {
+    names.add(pattern.name);
+  } else if (pattern.type === "ObjectPattern") {
+    for (const prop of pattern.properties ?? []) {
+      collectPatternNames(prop.type === "RestElement" ? prop.argument : prop.value, names);
+    }
+  } else if (pattern.type === "ArrayPattern") {
+    for (const element of pattern.elements ?? []) {
+      collectPatternNames(element, names);
+    }
+  } else if (pattern.type === "RestElement") {
+    collectPatternNames(pattern.argument, names);
+  } else if (pattern.type === "AssignmentPattern") {
+    collectPatternNames(pattern.left, names);
+  }
+}
+
+async function collectExportedBindings(filePath, activeStack = new Set()) {
   const cached = vendorExportsCache.get(filePath);
   if (cached !== undefined) return cached;
-  if (visited.has(filePath) || !existsSync(filePath)) {
-    return { hasExternalWildcard: false, names: new Set() };
+  if (activeStack.has(filePath)) {
+    return { hasCycle: true, hasExternalWildcard: false, names: new Set() };
   }
-  visited.add(filePath);
+  if (!isExistingFile(filePath)) {
+    return { hasCycle: false, hasExternalWildcard: false, names: new Set() };
+  }
+  activeStack.add(filePath);
   const source = await readFile(filePath, "utf8");
   const relPath = relative(packageRoot, filePath).replaceAll("\\", "/");
   const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, relPath);
   const names = new Set();
   let hasExternalWildcard = false;
+  let hasCycle = false;
 
   for (const node of ast.body ?? []) {
     if (node.type === "ExportDefaultDeclaration") {
@@ -86,7 +118,7 @@ async function collectExportedBindings(filePath, visited = new Set()) {
         names.add(decl.id.name);
       } else if (decl?.type === "VariableDeclaration") {
         for (const item of decl.declarations ?? []) {
-          if (item.id?.name !== undefined) names.add(item.id.name);
+          collectPatternNames(item.id, names);
         }
       }
     } else if (node.type === "ExportAllDeclaration") {
@@ -98,8 +130,9 @@ async function collectExportedBindings(filePath, visited = new Set()) {
       const src = node.source?.value;
       if (typeof src === "string" && src.startsWith(".")) {
         const target = resolve(dirname(filePath), src.split(/[?#]/u, 1)[0] ?? src);
-        const child = await collectExportedBindings(target, visited);
+        const child = await collectExportedBindings(target, activeStack);
         if (child.hasExternalWildcard) hasExternalWildcard = true;
+        if (child.hasCycle) hasCycle = true;
         for (const name of child.names) {
           if (name !== "default") names.add(name);
         }
@@ -109,8 +142,11 @@ async function collectExportedBindings(filePath, visited = new Set()) {
     }
   }
 
-  const result = { hasExternalWildcard, names };
-  vendorExportsCache.set(filePath, result);
+  activeStack.delete(filePath);
+  const result = { hasCycle, hasExternalWildcard, names };
+  if (!hasCycle) {
+    vendorExportsCache.set(filePath, result);
+  }
   return result;
 }
 
@@ -157,7 +193,24 @@ function resolveDistHashTarget(specifier) {
   const subpath = specifier.slice(1).split(/[?#]/u, 1)[0] ?? "";
   const override = hashImportOverrides.get(`#${subpath}`);
   if (override !== undefined) return override;
-  return join(distSrcRoot, subpath);
+  if (!subpath.endsWith(".js") || subpath.startsWith("/") || subpath.includes("\\")) {
+    return undefined;
+  }
+  const segments = subpath.split("/");
+  if (
+    segments.some(
+      (segment) =>
+        segment === "" ||
+        segment === "." ||
+        segment === ".." ||
+        segment === "node_modules" ||
+        segment.includes("%"),
+    )
+  ) {
+    return undefined;
+  }
+  const target = resolve(distSrcRoot, subpath);
+  return isInsideDirectory(distSrcRoot, target) ? target : undefined;
 }
 
 if (existsSync(distRoot)) {
@@ -175,9 +228,9 @@ if (existsSync(distRoot)) {
       }
       if (specifier.startsWith("#")) {
         const target = resolveDistHashTarget(specifier);
-        if (!existsSync(target)) {
+        if (target === undefined || !isExistingFile(target)) {
           violations.push(
-            `${relPath} has unresolved # import "${specifier}" -> ${relative(packageRoot, target).replaceAll("\\", "/")}.`,
+            `${relPath} has invalid or unresolved # import "${specifier}"${target !== undefined ? ` -> ${relative(packageRoot, target).replaceAll("\\", "/")}` : ""}.`,
           );
         }
         continue;
@@ -185,7 +238,7 @@ if (existsSync(distRoot)) {
       if (specifier.startsWith(".")) {
         const cleanSpec = specifier.split(/[?#]/u, 1)[0] ?? specifier;
         const target = resolve(dirname(path), cleanSpec);
-        if (!existsSync(target)) {
+        if (!isExistingFile(target)) {
           violations.push(
             `${relPath} has unresolved relative import "${specifier}" -> ${relative(packageRoot, target).replaceAll("\\", "/")}.`,
           );
@@ -206,8 +259,8 @@ if (existsSync(distRoot)) {
         if (!importSource.startsWith(".")) continue;
         const cleanSpec = importSource.split(/[?#]/u, 1)[0] ?? importSource;
         const target = resolve(dirname(path), cleanSpec);
+        if (!isInsideDirectory(distVendorRoot, target) || !isExistingFile(target)) continue;
         const relToVendor = relative(distVendorRoot, target).replaceAll("\\", "/");
-        if (relToVendor.startsWith("..") || !existsSync(target)) continue;
         const exported = await collectExportedBindings(target);
         if (exported.hasExternalWildcard) continue;
         for (const name of needed) {
@@ -263,14 +316,14 @@ if (existsSync(distRoot)) {
           target = resolve(dirname(file), specifier);
         }
         if (target !== undefined) {
-          const relToVendor = relative(distVendorRoot, target).replaceAll("\\", "/");
-          if (!relToVendor.startsWith("..")) {
+          if (isInsideDirectory(distVendorRoot, target)) {
+            const relToVendor = relative(distVendorRoot, target).replaceAll("\\", "/");
             violations.push(
               `Browser entrypoint "${entryRel}" reaches dist/vendor/${relToVendor} via ${rel}.`,
             );
             continue;
           }
-          if (!visited.has(target)) queue.push(target);
+          if (isExistingFile(target) && !visited.has(target)) queue.push(target);
         }
       }
     }

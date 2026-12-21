@@ -218,8 +218,21 @@ function resolvePolicyPackageFile(pkgName, file, packageRoot) {
 
 function createPolicyReplacePlugin(policy, packageRoot) {
   const rules = policy.replace ?? [];
+  const validKinds = new Set([
+    "module",
+    "package-file",
+    "stamp-package-version",
+    "throw-on-call",
+    "throw-on-import",
+  ]);
+  for (const rule of rules) {
+    if (!validKinds.has(rule.kind)) {
+      throw new Error(`Unknown vendor policy replace rule kind: "${String(rule.kind)}".`);
+    }
+  }
   const virtualModules = new Map();
-  const matchedRules = new Set();
+  const matchedSpecifiers = new Set();
+  const matchedStampedRules = new Set();
 
   return {
     name: "eve:vendor-policy-replace",
@@ -236,7 +249,7 @@ function createPolicyReplacePlugin(policy, packageRoot) {
           const normalized = importer.replaceAll("\\", "/");
           if (!normalized.includes(`/${rule.importer}/`)) continue;
         }
-        matchedRules.add(index);
+        matchedSpecifiers.add(`${index}:${source}`);
         if (rule.kind === "module") {
           return resolve(packageRoot, rule.with);
         }
@@ -282,7 +295,7 @@ function createPolicyReplacePlugin(policy, packageRoot) {
             `Expected "${rule.find}" in "${rule.package}/${rule.file}" for stamp-package-version rule.`,
           );
         }
-        matchedRules.add(index);
+        matchedStampedRules.add(index);
         return {
           code: code.replace(rule.find, `version: ${JSON.stringify(info.version)}`),
           map: null,
@@ -294,18 +307,26 @@ function createPolicyReplacePlugin(policy, packageRoot) {
       if (error !== undefined) return;
       for (let index = 0; index < rules.length; index += 1) {
         const rule = rules[index];
+        if (rule.kind === "stamp-package-version") {
+          if (!matchedStampedRules.has(index)) {
+            throw new Error(
+              `Vendor policy replace rule (stamp-package-version: ${rule.package}/${rule.file}) was not applied.`,
+            );
+          }
+          continue;
+        }
         if (
-          (rule.kind === "stamp-package-version" ||
-            rule.kind === "package-file" ||
-            rule.kind === "module" ||
-            rule.kind === "throw-on-call") &&
-          !matchedRules.has(index)
+          rule.kind === "package-file" ||
+          rule.kind === "module" ||
+          rule.kind === "throw-on-call"
         ) {
-          const target =
-            rule.package !== undefined
-              ? `${rule.package}/${rule.file}`
-              : (rule.specifiers ?? []).join(", ");
-          throw new Error(`Vendor policy replace rule (${rule.kind}: ${target}) was not applied.`);
+          for (const specifier of rule.specifiers ?? []) {
+            if (!matchedSpecifiers.has(`${index}:${specifier}`)) {
+              throw new Error(
+                `Vendor policy replace rule (${rule.kind}: ${specifier}) was not applied.`,
+              );
+            }
+          }
         }
       }
     },
@@ -920,13 +941,16 @@ async function runStagedVendorBuild({
 
   const facadeMap = Object.fromEntries(
     [...allSpecifiers.keys()]
-      .sort((a, b) => a.localeCompare(b))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
       .map((specifier) => [specifier, `${specifierToFacadeId(specifier, extraEntries)}.js`]),
   );
-  await writeFile(
-    join(packageRoot, ".vendor-facades.json"),
-    `${JSON.stringify(facadeMap, null, 2)}\n`,
+  const facadeMapPath = join(packageRoot, ".vendor-facades.json");
+  const facadeMapTmp = join(
+    packageRoot,
+    `.vendor-facades.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`,
   );
+  await writeFile(facadeMapTmp, `${JSON.stringify(facadeMap, null, 2)}\n`);
+  await rename(facadeMapTmp, facadeMapPath);
 
   return {
     emittedFileCount: actualEntries.length,

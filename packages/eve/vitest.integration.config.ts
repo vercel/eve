@@ -120,6 +120,22 @@ const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]
   ["integration-workflow-shared", SHARD_WORKFLOW_SHARED, false, true],
 ];
 
+const VENDOR_DIST_EXCLUDED_SPECIFIERS = new Set([
+  "@ai-sdk/provider",
+  "@modelcontextprotocol/server",
+  "@photon-ai/chat-adapter-imessage",
+  "@workflow/core/serialization",
+  "@workflow/world",
+  "jose",
+]);
+
+function normalizeFilesystemPath(rawPath: string): string {
+  const withoutQuery = rawPath.split(/[?#]/u, 1)[0] ?? rawPath;
+  const slashed = withoutQuery.replaceAll("\\", "/");
+  const normalized = /^\/[A-Za-z]:\//u.test(slashed) ? slashed.slice(1) : slashed;
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
 function createVendorDistParityPlugin() {
   if (process.env.EVE_TEST_VENDOR_DIST !== "1") return [];
   const facadeMapPath = join(ROOT, ".vendor-facades.json");
@@ -129,23 +145,32 @@ function createVendorDistParityPlugin() {
     );
   }
   const facadeMap = JSON.parse(readFileSync(facadeMapPath, "utf8")) as Record<string, string>;
-  const srcRootNormalized = join(ROOT, "src").replaceAll("\\", "/") + "/";
-  const testingRootNormalized = join(ROOT, "src", "testing").replaceAll("\\", "/") + "/";
+  const resolvedFacades = new Map<string, string>();
+  for (const [specifier, fileName] of Object.entries(facadeMap)) {
+    if (VENDOR_DIST_EXCLUDED_SPECIFIERS.has(specifier)) continue;
+    const facadePath = join(ROOT, "dist", "vendor", fileName);
+    if (!existsSync(facadePath)) {
+      throw new Error(
+        `EVE_TEST_VENDOR_DIST=1 expected vendor facade ${facadePath}. Run "pnpm --filter eve build" first.`,
+      );
+    }
+    resolvedFacades.set(specifier, facadePath.replaceAll("\\", "/"));
+  }
+  const rootNormalized = `${normalizeFilesystemPath(ROOT).replace(/\/$/u, "")}/`;
+  const vendorRootNormalized = `${normalizeFilesystemPath(join(ROOT, "dist", "vendor")).replace(/\/$/u, "")}/`;
   return [
     {
       name: "eve:test-vendor-dist-parity",
       enforce: "pre" as const,
       resolveId(source: string, importer: string | undefined) {
-        if (importer === undefined) return null;
-        const facadeFile = Object.hasOwn(facadeMap, source) ? facadeMap[source] : undefined;
-        if (facadeFile === undefined) return null;
-        const normalizedImporter = importer.split(/[?#]/u, 1)[0]!.replaceAll("\\", "/");
-        if (!normalizedImporter.startsWith(srcRootNormalized)) return null;
-        if (normalizedImporter.startsWith(testingRootNormalized)) return null;
-        if (/\.(?:integration\.|scenario\.)?test\.[cm]?[jt]sx?$/u.test(normalizedImporter)) {
-          return null;
+        const facadePath = resolvedFacades.get(source);
+        if (facadePath === undefined) return null;
+        if (importer !== undefined) {
+          const normalizedImporter = normalizeFilesystemPath(importer);
+          if (normalizedImporter.startsWith(vendorRootNormalized)) return null;
+          if (!normalizedImporter.startsWith(rootNormalized)) return null;
         }
-        return join(ROOT, "dist", "vendor", facadeFile).replaceAll("\\", "/");
+        return facadePath;
       },
     },
   ];

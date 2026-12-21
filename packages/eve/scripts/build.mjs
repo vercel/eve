@@ -66,6 +66,7 @@ if (!process.env.TURBO_HASH || !(await hasBuildPrerequisites())) {
 }
 
 await rm(new URL("../dist", import.meta.url), { recursive: true, force: true });
+await rm(new URL("../.vendor-facades.json", import.meta.url), { force: true });
 
 const results = await Promise.allSettled([
   runNode([
