@@ -10,25 +10,16 @@ import {
   isBareSpecifier,
   loadRolldownParseAst,
   parsePackageName,
+  specifierToFacadeId,
 } from "./rolldown.mjs";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
+
+export { specifierToFacadeId };
 
 const VIRTUAL_FACADE_PREFIX = "\0eve-vendor-facade:";
 const ESM_INTEROP_PREFIX = "\0eve-vendor-esm-interop:";
 const REPLACE_PREFIX = "\0eve-vendor-replace:";
 const NEUTRAL_REF_PREFIX = "__EVE_NEUTRAL_VENDOR_REF__/";
-
-export function specifierToFacadeId(specifier, extraEntries = []) {
-  for (const entry of extraEntries) {
-    if (entry.input === specifier) return entry.id;
-  }
-  const pkg = parsePackageName(specifier);
-  const subpath = specifier.length > pkg.length ? specifier.slice(pkg.length + 1) : "";
-  const normalizedPkg = pkg.replace(/^@/u, "").replaceAll("/", "-");
-  if (subpath.length === 0) return normalizedPkg;
-  const normalizedSub = subpath.replace(/\.js$/u, "").replaceAll("/", "-");
-  return `${normalizedPkg}--${normalizedSub}`;
-}
 
 function matchesPackageOrSubpath(specifier, packageSet) {
   const pkg = parsePackageName(specifier);
@@ -708,6 +699,35 @@ async function runStagedVendorBuild({
             for (const file of collectBundlePackages(bundle, passName, packagesByName)) {
               expectedFiles.add(file);
             }
+            if (passName === "node" && bundle["vercel-oidc.js"]?.type === "chunk") {
+              const visited = new Set();
+              const queue = ["vercel-oidc.js"];
+              let hasDynamicImport = false;
+              while (queue.length > 0) {
+                const fileName = queue.pop();
+                if (visited.has(fileName)) continue;
+                visited.add(fileName);
+                const chunk = bundle[fileName];
+                if (chunk?.type !== "chunk") continue;
+                const moduleIds = chunk.moduleIds ?? Object.keys(chunk.modules ?? {});
+                for (const moduleId of moduleIds) {
+                  if (findOwningPackageInfo(moduleId)?.name === "@vercel/cli-exec") {
+                    throw new Error(
+                      `Static closure of dist/vendor/vercel-oidc.js inlines @vercel/cli-exec via "${fileName}".`,
+                    );
+                  }
+                }
+                if (chunk.dynamicImports.length > 0) hasDynamicImport = true;
+                for (const imported of chunk.imports) {
+                  if (!visited.has(imported)) queue.push(imported);
+                }
+              }
+              if (!hasDynamicImport) {
+                throw new Error(
+                  "Expected dist/vendor/vercel-oidc.js static closure to keep token-util lazily imported.",
+                );
+              }
+            }
           },
         },
       ],
@@ -938,19 +958,6 @@ async function runStagedVendorBuild({
       await rm(previousDir, { recursive: true, force: true });
     }
   }
-
-  const facadeMap = Object.fromEntries(
-    [...allSpecifiers.keys()]
-      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-      .map((specifier) => [specifier, `${specifierToFacadeId(specifier, extraEntries)}.js`]),
-  );
-  const facadeMapPath = join(packageRoot, ".vendor-facades.json");
-  const facadeMapTmp = join(
-    packageRoot,
-    `.vendor-facades.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`,
-  );
-  await writeFile(facadeMapTmp, `${JSON.stringify(facadeMap, null, 2)}\n`);
-  await rename(facadeMapTmp, facadeMapPath);
 
   return {
     emittedFileCount: actualEntries.length,

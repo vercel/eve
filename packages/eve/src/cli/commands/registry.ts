@@ -1,10 +1,8 @@
 import {
-  executeRegistryInstallPlan,
+  addRegistryItems,
   getRegistryItems,
-  planRegistryInstall,
   searchRegistries,
   type RegistryConfig,
-  type RegistryInstallPlan,
   type RegistrySearchItem,
 } from "./registry-client.js";
 import semver from "semver";
@@ -55,6 +53,7 @@ import {
   preserveHostedWebConfig,
   readRegistryConfig,
   resolveWebChatFramework,
+  webRegistrySnapshotTargets,
 } from "./registry-project.js";
 export { runRegistryAddCommand } from "./registry-add-command.js";
 export type { RegistryCommandLogger } from "./registry-recovery.js";
@@ -597,14 +596,16 @@ export async function runAddCommand(
     });
     if (!installReady) return false;
 
-    let installPlan: RegistryInstallPlan | undefined;
-    let restoreHostedWebConfig = async () => {};
     await installRegistryItemTransaction({
       appRoot: projectRoot,
       item,
       registryItem,
-      plannedTargets: webChatFramework !== undefined ? ["tsconfig.json", "components.json"] : [],
-      plan: async () => {
+      plannedTargets:
+        webChatFramework !== undefined ? webRegistrySnapshotTargets(webChatFramework) : [],
+      nonInteractive: options.nonInteractive,
+      logger,
+      install: async (snapshotTargets) => {
+        let restoreHostedWebConfig = async () => {};
         if (webChatFramework !== undefined) {
           await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(
             projectRoot,
@@ -614,20 +615,13 @@ export async function runAddCommand(
             dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
           )(projectRoot, webChatFramework);
         }
-        installPlan = await planRegistryInstall([installAddress], {
+        await addRegistryItems([installAddress], {
           config,
           cwd: projectRoot,
           overwrite: options.overwrite,
           silent: options.silent,
+          onPlannedTargets: snapshotTargets,
         });
-        return installPlan.touchedPaths;
-      },
-      nonInteractive: options.nonInteractive,
-      logger,
-      install: async () => {
-        if (installPlan !== undefined) {
-          await executeRegistryInstallPlan(installPlan);
-        }
         await restoreHostedWebConfig();
       },
     });

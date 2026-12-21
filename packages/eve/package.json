@@ -800,7 +800,7 @@
     "linkDirectory": false
   },
   "scripts": {
-    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('.vendor-facades.json', { force: true })\"",
+    "clean": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\"",
     "build": "node ./scripts/build.mjs",
     "sync:extensions": "node ./scripts/sync-extensions.mjs",
     "build:js": "node ./scripts/build-js.mjs",
@@ -830,7 +830,7 @@
     "test:scenario": "vitest run --config vitest.scenario.config.ts",
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "test:vendor-smoke": "node ./scripts/smoke-vendor.mjs",
-    "test:integration:vendor": "EVE_TEST_VENDOR_DIST=1 vitest run --config vitest.integration.config.ts",
+    "test:integration:vendor": "node -e \"const { spawnSync } = require('node:child_process'); const { dirname, join } = require('node:path'); const args = process.argv.slice(1); if (args[0] === '--') args.shift(); const r = spawnSync(process.execPath, [join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs'), 'run', '--config', 'vitest.integration.config.ts', ...args], { stdio: 'inherit', env: { ...process.env, EVE_TEST_VENDOR_DIST: '1' } }); process.exit(r.status ?? 1);\" --",
     "test:unit:1": "vitest run --config vitest.unit.config.ts --shard=1/2",
     "test:unit:2": "vitest run --config vitest.unit.config.ts --shard=2/2",
     "test:watch": "vitest --config vitest.unit.config.ts",

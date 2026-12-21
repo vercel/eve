@@ -88,16 +88,34 @@ vi.mock("#setup/package-manager.js", () => ({
 
 import {
   addRegistryItems,
-  executeRegistryInstallPlan,
   getRegistryItems,
-  planRegistryInstall,
   RegistryNotFoundError,
   searchRegistries,
 } from "./registry-client.js";
 import { installRegistryItemTransaction } from "./registry-install-transaction.js";
 
+function fakeStat(kind: "file" | "dir" | "symlink", mode?: number) {
+  const defaultMode = kind === "dir" ? 0o040755 : kind === "symlink" ? 0o120777 : 0o100644;
+  return {
+    isDirectory: () => kind === "dir",
+    isFile: () => kind === "file",
+    isSymbolicLink: () => kind === "symlink",
+    mode: mode ?? defaultMode,
+  };
+}
+
 function stubJsonFetch(payload: unknown, init?: ResponseInit) {
   const mock = vi.fn(async () => new Response(JSON.stringify(payload), init));
+  vi.stubGlobal("fetch", mock);
+  return mock;
+}
+
+function stubJsonRoutes(routes: Record<string, unknown>) {
+  const mock = vi.fn(async (url: string) => {
+    const match = Object.entries(routes).find(([suffix]) => url.endsWith(suffix));
+    if (match === undefined) return new Response("not found", { status: 404 });
+    return new Response(JSON.stringify(match[1]));
+  });
   vi.stubGlobal("fetch", mock);
   return mock;
 }
@@ -292,14 +310,25 @@ describe("registry-client", () => {
           target: ".env.example",
           content: '# Sample config\nFOO="a # b"\n',
         },
+        {
+          path: ".env.local",
+          type: "registry:file",
+          target: ".env.local",
+          content: "# Secret\nTOKEN=1\n",
+        },
       ],
     });
     await addRegistryItems(["https://eve.dev/r/env-example.json"], { cwd: "/repo" });
     expect(writeFileMock).toHaveBeenCalledWith(
       "/repo/.env.example",
       '# Sample config\nFOO="a # b"\n',
-      { encoding: "utf8", mode: 0o600 },
+      "utf8",
     );
+    expect(writeFileMock).toHaveBeenCalledWith("/repo/.env.local", "# Secret\nTOKEN=1\n", {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    expect(chmodMock).toHaveBeenCalledWith("/repo/.env.local", 0o600);
     expect(appendEnvMock).not.toHaveBeenCalled();
   });
 
@@ -496,22 +525,8 @@ describe("registry-client", () => {
     }
 
     lstatMock.mockImplementation(async (target: string) => {
-      if (target === "/repo") {
-        return {
-          isDirectory: () => true,
-          isFile: () => false,
-          isSymbolicLink: () => false,
-          mode: 0o040755,
-        };
-      }
-      if (target === "/repo/evil.ts") {
-        return {
-          isDirectory: () => false,
-          isFile: () => false,
-          isSymbolicLink: () => true,
-          mode: 0o120777,
-        };
-      }
+      if (target === "/repo") return fakeStat("dir");
+      if (target === "/repo/evil.ts") return fakeStat("symlink");
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
     realpathMock.mockImplementation(async (target: string) => {
@@ -530,92 +545,121 @@ describe("registry-client", () => {
     expect(execFileMock).not.toHaveBeenCalled();
   });
 
-  it("plans transitive dependency targets upfront, rejects conflicting file/dir targets, and rolls back dependency files", async () => {
-    const fetchMock = vi.fn(async (url: string) => {
-      if (url.endsWith("/root.json")) {
-        return new Response(
-          JSON.stringify({
-            name: "root",
-            type: "registry:item",
-            registryDependencies: ["https://example.com/r/dep.json"],
-            files: [
-              {
-                path: "nested.ts",
-                type: "registry:file",
-                target: "existing/nested.ts",
-                content: "export const nested = 1;\n",
-              },
-            ],
-          }),
-        );
-      }
-      return new Response(
-        JSON.stringify({
+  it.each([
+    {
+      name: "transitive ancestor/child targets",
+      routes: {
+        "/root.json": {
+          name: "root",
+          type: "registry:item",
+          registryDependencies: ["https://example.com/r/dep.json"],
+          files: [
+            { path: "n.ts", type: "registry:file", target: "existing/nested.ts", content: "1" },
+          ],
+        },
+        "/dep.json": {
           name: "dep",
           type: "registry:item",
           files: [
-            {
-              path: "existing",
-              type: "registry:file",
-              target: "existing",
-              content: "collision\n",
-            },
-            {
-              path: "existing-sibling",
-              type: "registry:file",
-              target: "existing-sibling",
-              content: "sibling\n",
-            },
+            { path: "e", type: "registry:file", target: "existing", content: "x" },
+            { path: "s", type: "registry:file", target: "existing-sibling", content: "y" },
           ],
-        }),
-      );
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
+        },
+      },
+      expectedError: 'conflicting file targets: "existing" and "existing/nested.ts"',
+    },
+    {
+      name: "case-insensitive ancestor/child targets",
+      routes: {
+        "/root.json": {
+          name: "case-conflict",
+          type: "registry:item",
+          files: [
+            { path: "a", type: "registry:file", target: "Agent", content: "x" },
+            { path: "b", type: "registry:file", target: "agent/tool.ts", content: "y" },
+          ],
+        },
+      },
+      expectedError: 'conflicting file targets: "Agent" and "agent/tool.ts"',
+    },
+    {
+      name: "symlink-to-directory target",
+      routes: {
+        "/root.json": {
+          name: "symlink-dir",
+          type: "registry:item",
+          files: [{ path: "x", type: "registry:file", target: "agent/dir-link", content: "x" }],
+        },
+      },
+      setupFs: () => {
+        lstatMock.mockImplementation(async (t: string) => {
+          if (t === "/repo/agent") return fakeStat("dir");
+          if (t === "/repo/agent/dir-link") return fakeStat("symlink");
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        });
+        statMock.mockImplementation(async (t: string) =>
+          fakeStat(t === "/repo/agent/dir-link" ? "dir" : "file"),
+        );
+      },
+      expectedError: "collides with an existing directory: agent/dir-link",
+    },
+    {
+      name: "symlink-to-file parent",
+      routes: {
+        "/root.json": {
+          name: "symlink-file-parent",
+          type: "registry:item",
+          files: [
+            { path: "x", type: "registry:file", target: "agent/file-link/child.ts", content: "x" },
+          ],
+        },
+      },
+      setupFs: () => {
+        lstatMock.mockImplementation(async (t: string) => {
+          if (t === "/repo" || t === "/repo/agent") return fakeStat("dir");
+          if (t === "/repo/agent/file-link") return fakeStat("symlink");
+          if (t === "/repo/agent/file-link/child.ts") {
+            throw Object.assign(new Error("not a dir"), { code: "ENOTDIR" });
+          }
+          throw Object.assign(new Error("missing"), { code: "ENOENT" });
+        });
+        statMock.mockResolvedValue(fakeStat("file"));
+      },
+      expectedError: "parent collides with an existing file: agent/file-link/child.ts",
+    },
+  ])("rejects $name upfront before side effects", async ({ routes, setupFs, expectedError }) => {
+    setupFs?.();
+    stubJsonRoutes(routes);
     await expect(
-      planRegistryInstall(["https://example.com/r/root.json"], { cwd: "/repo" }),
-    ).rejects.toThrow('conflicting file targets: "existing" and "existing/nested.ts"');
+      addRegistryItems(["https://example.com/r/root.json"], { cwd: "/repo" }),
+    ).rejects.toThrow(expectedError);
     expect(execFileMock).not.toHaveBeenCalled();
     expect(writeFileMock).not.toHaveBeenCalled();
+  });
 
-    const fetchClean = vi.fn(async (url: string) => {
-      if (url.endsWith("/root.json")) {
-        return new Response(
-          JSON.stringify({
-            name: "root",
-            type: "registry:item",
-            registryDependencies: ["https://example.com/r/dep.json"],
-            files: [
-              {
-                path: "root.ts",
-                type: "registry:file",
-                target: "~/agent/root.ts",
-                content: "export const root = 1;\n",
-              },
-            ],
-          }),
-        );
-      }
-      return new Response(
-        JSON.stringify({
-          name: "dep",
-          type: "registry:item",
-          files: [
-            {
-              path: "dep.ts",
-              type: "registry:file",
-              target: "~/agent/dep.ts",
-              content: "export const dep = 1;\n",
-            },
-          ],
-        }),
-      );
+  it("snapshots transitive targets via onPlannedTargets and rolls back dependency files, preserving modes and skipping dirs/dangling/escaping symlinks", async () => {
+    stubJsonRoutes({
+      "/root.json": {
+        name: "root",
+        type: "registry:item",
+        registryDependencies: ["https://example.com/r/dep.json"],
+        files: [
+          { path: "root.ts", type: "registry:file", target: "~/agent/root.ts", content: "root\n" },
+        ],
+      },
+      "/dep.json": {
+        name: "dep",
+        type: "registry:item",
+        files: [
+          { path: "dep.ts", type: "registry:file", target: "~/agent/dep.ts", content: "dep\n" },
+        ],
+      },
     });
-    vi.stubGlobal("fetch", fetchClean);
-
-    const plan = await planRegistryInstall(["https://example.com/r/root.json"], { cwd: "/repo" });
-    expect(plan.touchedPaths).toEqual(["/repo/agent/dep.ts", "/repo/agent/root.ts"]);
-
+    const planned: string[] = [];
+    lstatMock.mockImplementation(async (target: string) => {
+      if (target === "/repo") return fakeStat("dir");
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
     readFileMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
     writeFileMock
       .mockResolvedValueOnce(undefined)
@@ -627,100 +671,26 @@ describe("registry-client", () => {
         appRoot: "/repo",
         item: "root",
         registryItem: { files: [{ target: "~/agent/root.ts" }] },
-        plannedTargets: plan.touchedPaths,
         nonInteractive: true,
         logger: { log: (line) => logs.push(line) },
-        install: () => executeRegistryInstallPlan(plan),
+        install: (snapshotTargets) =>
+          addRegistryItems(["https://example.com/r/root.json"], {
+            cwd: "/repo",
+            onPlannedTargets: async (targets) => {
+              planned.push(...targets);
+              await snapshotTargets(targets);
+            },
+          }),
       }),
     ).rejects.toThrow("Dependency installation failed");
 
+    expect(planned).toEqual(["/repo/agent/dep.ts", "/repo/agent/root.ts"]);
     expect(unlinkMock).toHaveBeenCalledWith("/repo/agent/dep.ts");
     expect(unlinkMock).toHaveBeenCalledWith("/repo/agent/root.ts");
     expect(JSON.parse(logs[0]!)).toMatchObject({ rolledBack: true });
-  });
 
-  it("rejects case-insensitive, directory, file-parent, and symlink-type target collisions and checks shadcn CLI plans", async () => {
-    stubJsonFetch({
-      name: "case-conflict",
-      type: "registry:item",
-      files: [
-        { path: "a", type: "registry:file", target: "Agent", content: "x" },
-        { path: "b", type: "registry:file", target: "agent/tool.ts", content: "y" },
-      ],
-    });
-    await expect(
-      planRegistryInstall(["https://example.com/r/case.json"], { cwd: "/repo" }),
-    ).rejects.toThrow('conflicting file targets: "Agent" and "agent/tool.ts"');
-
-    lstatMock.mockImplementation(async (target: string) => {
-      if (target === "/repo/agent") {
-        return {
-          isDirectory: () => true,
-          isFile: () => false,
-          isSymbolicLink: () => false,
-          mode: 0o040755,
-        };
-      }
-      if (target === "/repo/agent/dir-link") {
-        return {
-          isDirectory: () => false,
-          isFile: () => false,
-          isSymbolicLink: () => true,
-          mode: 0o120777,
-        };
-      }
-      throw Object.assign(new Error("missing"), { code: "ENOENT" });
-    });
-    statMock.mockImplementation(async (target: string) => ({
-      isDirectory: () => target === "/repo/agent/dir-link",
-      isFile: () => target !== "/repo/agent/dir-link",
-      mode: 0o040755,
-    }));
-    stubJsonFetch({
-      name: "symlink-dir",
-      type: "registry:item",
-      files: [{ path: "x", type: "registry:file", target: "agent/dir-link", content: "x" }],
-    });
-    await expect(
-      planRegistryInstall(["https://example.com/r/symlink-dir.json"], { cwd: "/repo" }),
-    ).rejects.toThrow("collides with an existing directory: agent/dir-link");
-
-    lstatMock.mockImplementation(async (target: string) => {
-      if (target === "/repo/agent") {
-        return {
-          isDirectory: () => true,
-          isFile: () => false,
-          isSymbolicLink: () => false,
-          mode: 0o040755,
-        };
-      }
-      if (target === "/repo/agent/file-link") {
-        return {
-          isDirectory: () => false,
-          isFile: () => false,
-          isSymbolicLink: () => true,
-          mode: 0o120777,
-        };
-      }
-      throw Object.assign(new Error("missing"), { code: "ENOENT" });
-    });
-    statMock.mockResolvedValue({
-      isDirectory: () => false,
-      isFile: () => true,
-      mode: 0o100644,
-    });
-    stubJsonFetch({
-      name: "symlink-file-parent",
-      type: "registry:item",
-      files: [
-        { path: "x", type: "registry:file", target: "agent/file-link/child.ts", content: "x" },
-      ],
-    });
-    await expect(
-      planRegistryInstall(["https://example.com/r/symlink-parent.json"], { cwd: "/repo" }),
-    ).rejects.toThrow("parent collides with an existing file: agent/file-link/child.ts");
-
-    lstatMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    vi.clearAllMocks();
+    const uiPlanned: string[] = [];
     stubJsonFetch({
       name: "ui-card",
       type: "registry:ui",
@@ -728,67 +698,54 @@ describe("registry-client", () => {
         { path: "card.tsx", type: "registry:ui", target: "components/card.tsx", content: "" },
       ],
     });
-    const uiPlan = await planRegistryInstall(["https://example.com/r/ui.json"], { cwd: "/repo" });
-    expect(uiPlan.requiresShadcnCli).toBe(true);
-    expect(uiPlan.touchedPaths).toEqual(["/repo/components/card.tsx"]);
-  });
-
-  it("writes new .env* files with 0o600 and preserves .env* modes while skipping dirs and dangling symlinks on rollback", async () => {
-    stubJsonFetch({
-      name: "env-item",
-      type: "registry:item",
-      files: [
-        {
-          path: ".env.local",
-          type: "registry:file",
-          target: ".env.local",
-          content: "# comment\nSECRET=1\n",
-        },
-      ],
+    await addRegistryItems(["https://example.com/r/ui.json"], {
+      cwd: "/repo",
+      onPlannedTargets: async (targets) => {
+        uiPlanned.push(...targets);
+      },
     });
-    await addRegistryItems(["https://example.com/r/env.json"], { cwd: "/repo" });
-    expect(writeFileMock).toHaveBeenCalledWith("/repo/.env.local", "# comment\nSECRET=1\n", {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    expect(chmodMock).toHaveBeenCalledWith("/repo/.env.local", 0o600);
+    expect(uiPlanned).toEqual(["/repo/components/card.tsx"]);
 
     vi.clearAllMocks();
+    let mutatedEnvLocal = false;
+    let replacedWithDanglingSymlink = false;
     lstatMock.mockImplementation(async (target: string) => {
+      if (target === "/repo") return fakeStat("dir");
       if (target === "/repo/.env.local") {
-        return {
-          isDirectory: () => false,
-          isFile: () => true,
-          isSymbolicLink: () => false,
-          mode: 0o100600,
-        };
+        return replacedWithDanglingSymlink ? fakeStat("symlink") : fakeStat("file", 0o100600);
       }
-      if (target === "/repo/.env") {
-        return {
-          isDirectory: () => true,
-          isFile: () => false,
-          isSymbolicLink: () => false,
-          mode: 0o040755,
-        };
-      }
-      if (target === "/repo/.env.development") {
-        return {
-          isDirectory: () => false,
-          isFile: () => false,
-          isSymbolicLink: () => true,
-          mode: 0o120777,
-        };
-      }
+      if (target === "/repo/.env.example") return fakeStat("file", 0o100644);
+      if (target === "/repo/.env") return fakeStat("dir");
+      if (target === "/repo/.env.development") return fakeStat("symlink");
+      if (target === "/repo/.env.development.local") return fakeStat("file", 0o100400);
+      if (target === "/repo/escape/secret.env") return fakeStat("file", 0o100600);
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    });
+    statMock.mockImplementation(async (target: string) => {
+      if (target === "/repo/.env.local") return fakeStat("file", 0o100600);
+      if (target === "/repo/.env.example") return fakeStat("file", 0o100644);
+      if (target === "/repo/.env.development.local") return fakeStat("file", 0o100400);
+      return fakeStat("file");
     });
     realpathMock.mockImplementation(async (target: string) => {
       if (target === "/repo/.env.development") {
         throw Object.assign(new Error("dangling"), { code: "ENOENT" });
       }
+      if (target === "/repo/.env.local" && replacedWithDanglingSymlink) {
+        throw Object.assign(new Error("dangling"), { code: "ENOENT" });
+      }
+      if (target === "/repo/escape" || target === "/repo/escape/secret.env") {
+        return "/outside/secret.env";
+      }
       return target;
     });
     readFileMock.mockImplementation(async (target: string) => {
-      if (target === "/repo/.env.local") return Buffer.from("ORIGINAL=1\n");
+      if (target === "/repo/.env.local") {
+        return Buffer.from(mutatedEnvLocal ? "MUTATED=1\n" : "ORIGINAL=1\n");
+      }
+      if (target === "/repo/.env.example") return Buffer.from("EXAMPLE=1\n");
+      if (target === "/repo/.env.development.local") return Buffer.from("READONLY=1\n");
+      if (target === "/repo/escape/secret.env") return Buffer.from("OUTSIDE=1\n");
       throw Object.assign(new Error("missing"), { code: "ENOENT" });
     });
 
@@ -796,10 +753,11 @@ describe("registry-client", () => {
       installRegistryItemTransaction({
         appRoot: "/repo",
         item: "env-item",
-        registryItem: { files: [] },
+        registryItem: { files: [{ target: "escape/secret.env" }] },
         nonInteractive: false,
         logger: { log: () => undefined },
         install: async () => {
+          mutatedEnvLocal = true;
           throw new Error("boom");
         },
       }),
@@ -809,7 +767,49 @@ describe("registry-client", () => {
       mode: 0o600,
     });
     expect(chmodMock).toHaveBeenCalledWith("/repo/.env.local", 0o600);
+    expect(writeFileMock).not.toHaveBeenCalledWith(
+      "/repo/.env.example",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(writeFileMock).not.toHaveBeenCalledWith("/repo/.env.example", expect.anything());
+    expect(writeFileMock).not.toHaveBeenCalledWith(
+      "/repo/.env.development.local",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(writeFileMock).not.toHaveBeenCalledWith(
+      "/repo/escape/secret.env",
+      expect.anything(),
+      expect.anything(),
+    );
     expect(unlinkMock).not.toHaveBeenCalledWith("/repo/.env");
     expect(unlinkMock).not.toHaveBeenCalledWith("/repo/.env.development");
+
+    writeFileMock.mockClear();
+    mutatedEnvLocal = false;
+    const danglingLogs: string[] = [];
+    await expect(
+      installRegistryItemTransaction({
+        appRoot: "/repo",
+        item: "env-item",
+        registryItem: { files: [] },
+        nonInteractive: true,
+        logger: { log: (line) => danglingLogs.push(line) },
+        install: async () => {
+          replacedWithDanglingSymlink = true;
+          throw new Error("boom");
+        },
+      }),
+    ).rejects.toThrow("Dependency installation failed");
+    expect(writeFileMock).not.toHaveBeenCalledWith(
+      "/repo/.env.local",
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(JSON.parse(danglingLogs[0]!)).toMatchObject({
+      rolledBack: false,
+      changed: [".env.local"],
+    });
   });
 });

@@ -5,33 +5,30 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  ZERO_ZOD_BROWSER_ENTRY_STEMS,
   collectModuleSpecifiers,
   isBareSpecifier,
   loadRolldownParseAst,
   parsePackageName,
-  ZERO_ZOD_BROWSER_ENTRY_STEMS,
 } from "./rolldown.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const packageJson = JSON.parse(await readFile(join(packageRoot, "package.json"), "utf8"));
 const runtimeDependencies = new Set(Object.keys(packageJson.dependencies ?? {}));
 const allowedDistPackages = new Set([
+  packageJson.name,
   ...runtimeDependencies,
   ...Object.keys(packageJson.peerDependencies ?? {}),
-  packageJson.name,
 ]);
-const binRoot = join(packageRoot, "bin");
-const distRoot = join(packageRoot, "dist");
-const distSrcRoot = join(distRoot, "src");
-const distVendorRoot = join(distRoot, "vendor");
 const { parseAst } = await loadRolldownParseAst();
 
 async function* walkJavaScriptFiles(directory) {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  for (const entry of entries) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
       yield* walkJavaScriptFiles(path);
-    } else if (entry.isFile() && /\.(?:c|m)?js$/.test(entry.name)) {
+    } else if (entry.isFile() && /\.(?:[cm]?js)$/u.test(entry.name)) {
       yield path;
     }
   }
@@ -39,26 +36,24 @@ async function* walkJavaScriptFiles(directory) {
 
 const violations = [];
 
-for await (const path of walkJavaScriptFiles(binRoot)) {
+for await (const path of walkJavaScriptFiles(join(packageRoot, "bin"))) {
   const source = await readFile(path, "utf8");
-  const ast = parseAst(
-    source,
-    { astType: "ts", lang: "js", range: true, sourceType: "module" },
-    relative(packageRoot, path),
-  );
-
+  const relPath = relative(packageRoot, path).replaceAll("\\", "/");
+  const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, relPath);
   for (const specifier of collectModuleSpecifiers(ast)) {
     if (!isBareSpecifier(specifier)) continue;
     const dependency = parsePackageName(specifier);
     if (!runtimeDependencies.has(dependency)) {
       violations.push(
-        `${relative(packageRoot, path)} imports "${specifier}", but "${dependency}" is not declared in package.json dependencies.`,
+        `${relPath} imports "${specifier}", but "${dependency}" is not in package.json dependencies.`,
       );
     }
   }
 }
 
-const vendorExportsCache = new Map();
+const distRoot = join(packageRoot, "dist");
+const distSrcRoot = join(distRoot, "src");
+const distVendorRoot = join(distRoot, "vendor");
 
 function isExistingFile(filePath) {
   return statSync(filePath, { throwIfNoEntry: false })?.isFile() === true;
@@ -69,41 +64,10 @@ function isInsideDirectory(rootDir, targetPath) {
   return rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
 }
 
-function collectPatternNames(pattern, names) {
-  if (pattern === null || pattern === undefined || typeof pattern !== "object") return;
-  if (pattern.type === "Identifier" && typeof pattern.name === "string") {
-    names.add(pattern.name);
-  } else if (pattern.type === "ObjectPattern") {
-    for (const prop of pattern.properties ?? []) {
-      collectPatternNames(prop.type === "RestElement" ? prop.argument : prop.value, names);
-    }
-  } else if (pattern.type === "ArrayPattern") {
-    for (const element of pattern.elements ?? []) {
-      collectPatternNames(element, names);
-    }
-  } else if (pattern.type === "RestElement") {
-    collectPatternNames(pattern.argument, names);
-  } else if (pattern.type === "AssignmentPattern") {
-    collectPatternNames(pattern.left, names);
-  }
-}
-
-async function collectExportedBindings(filePath, activeStack = new Set()) {
-  const cached = vendorExportsCache.get(filePath);
-  if (cached !== undefined) return cached;
-  if (activeStack.has(filePath)) {
-    return { hasCycle: true, hasExternalWildcard: false, names: new Set() };
-  }
-  if (!isExistingFile(filePath)) {
-    return { hasCycle: false, hasExternalWildcard: false, names: new Set() };
-  }
-  activeStack.add(filePath);
-  const source = await readFile(filePath, "utf8");
-  const relPath = relative(packageRoot, filePath).replaceAll("\\", "/");
-  const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, relPath);
+function extractRawExportSummary(ast, filePath) {
   const names = new Set();
+  const starSources = [];
   let hasExternalWildcard = false;
-  let hasCycle = false;
 
   for (const node of ast.body ?? []) {
     if (node.type === "ExportDefaultDeclaration") {
@@ -118,7 +82,7 @@ async function collectExportedBindings(filePath, activeStack = new Set()) {
         names.add(decl.id.name);
       } else if (decl?.type === "VariableDeclaration") {
         for (const item of decl.declarations ?? []) {
-          collectPatternNames(item.id, names);
+          if (item.id?.name !== undefined) names.add(item.id.name);
         }
       }
     } else if (node.type === "ExportAllDeclaration") {
@@ -129,25 +93,14 @@ async function collectExportedBindings(filePath, activeStack = new Set()) {
       }
       const src = node.source?.value;
       if (typeof src === "string" && src.startsWith(".")) {
-        const target = resolve(dirname(filePath), src.split(/[?#]/u, 1)[0] ?? src);
-        const child = await collectExportedBindings(target, activeStack);
-        if (child.hasExternalWildcard) hasExternalWildcard = true;
-        if (child.hasCycle) hasCycle = true;
-        for (const name of child.names) {
-          if (name !== "default") names.add(name);
-        }
+        starSources.push(resolve(dirname(filePath), src.split(/[?#]/u, 1)[0] ?? src));
       } else {
         hasExternalWildcard = true;
       }
     }
   }
 
-  activeStack.delete(filePath);
-  const result = { hasCycle, hasExternalWildcard, names };
-  if (!hasCycle) {
-    vendorExportsCache.set(filePath, result);
-  }
-  return result;
+  return { hasExternalWildcard, names, starSources };
 }
 
 function collectStaticImportedBindings(ast) {
@@ -214,6 +167,10 @@ function resolveDistHashTarget(specifier) {
 }
 
 if (existsSync(distRoot)) {
+  const fileSpecifiers = new Map();
+  const rawVendorExports = new Map();
+  const pendingVendorChecks = [];
+
   for await (const path of walkJavaScriptFiles(distRoot)) {
     const relPath = relative(packageRoot, path).replaceAll("\\", "/");
     if (relPath.split("/").includes("node_modules")) {
@@ -221,12 +178,25 @@ if (existsSync(distRoot)) {
     }
     const source = await readFile(path, "utf8");
     const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, relPath);
-    for (const specifier of collectModuleSpecifiers(ast)) {
+    const specifiers = collectModuleSpecifiers(ast);
+    fileSpecifiers.set(path, specifiers);
+
+    if (isInsideDirectory(distVendorRoot, path)) {
+      rawVendorExports.set(path, extractRawExportSummary(ast, path));
+    }
+
+    for (const specifier of specifiers) {
       if (specifier.startsWith("#compiled/")) {
         violations.push(`${relPath} contains banned #compiled/* import "${specifier}".`);
         continue;
       }
       if (specifier.startsWith("#")) {
+        if (!relPath.startsWith("dist/src/self-modification/")) {
+          violations.push(
+            `${relPath} contains unexpected # import "${specifier}" outside dist/src/self-modification/.`,
+          );
+          continue;
+        }
         const target = resolveDistHashTarget(specifier);
         if (target === undefined || !isExistingFile(target)) {
           violations.push(
@@ -259,17 +229,51 @@ if (existsSync(distRoot)) {
         if (!importSource.startsWith(".")) continue;
         const cleanSpec = importSource.split(/[?#]/u, 1)[0] ?? importSource;
         const target = resolve(dirname(path), cleanSpec);
-        if (!isInsideDirectory(distVendorRoot, target) || !isExistingFile(target)) continue;
-        const relToVendor = relative(distVendorRoot, target).replaceAll("\\", "/");
-        const exported = await collectExportedBindings(target);
-        if (exported.hasExternalWildcard) continue;
-        for (const name of needed) {
-          if (!exported.names.has(name)) {
-            violations.push(
-              `${relPath} imports "${name}" from dist/vendor/${relToVendor}, which does not export "${name}".`,
-            );
-          }
+        if (isInsideDirectory(distVendorRoot, target) && isExistingFile(target)) {
+          pendingVendorChecks.push({ needed, relPath, target });
         }
+      }
+    }
+  }
+
+  const resolvedVendorExports = new Map();
+  const resolveVendorExports = (filePath, activeStack = new Set()) => {
+    const cached = resolvedVendorExports.get(filePath);
+    if (cached !== undefined) return cached;
+    if (activeStack.has(filePath)) {
+      return { hasCycle: true, hasExternalWildcard: false, names: new Set() };
+    }
+    const raw = rawVendorExports.get(filePath);
+    if (raw === undefined) {
+      return { hasCycle: false, hasExternalWildcard: false, names: new Set() };
+    }
+    activeStack.add(filePath);
+    const names = new Set(raw.names);
+    let hasExternalWildcard = raw.hasExternalWildcard;
+    let hasCycle = false;
+    for (const starTarget of raw.starSources) {
+      const child = resolveVendorExports(starTarget, activeStack);
+      if (child.hasExternalWildcard) hasExternalWildcard = true;
+      if (child.hasCycle) hasCycle = true;
+      for (const name of child.names) {
+        if (name !== "default") names.add(name);
+      }
+    }
+    activeStack.delete(filePath);
+    const result = { hasCycle, hasExternalWildcard, names };
+    if (!hasCycle) resolvedVendorExports.set(filePath, result);
+    return result;
+  };
+
+  for (const { needed, relPath, target } of pendingVendorChecks) {
+    const exported = resolveVendorExports(target);
+    if (exported.hasExternalWildcard) continue;
+    const relToVendor = relative(distVendorRoot, target).replaceAll("\\", "/");
+    for (const name of needed) {
+      if (!exported.names.has(name)) {
+        violations.push(
+          `${relPath} imports "${name}" from dist/vendor/${relToVendor}, which does not export "${name}".`,
+        );
       }
     }
   }
@@ -281,9 +285,9 @@ if (existsSync(distRoot)) {
     "public/experimental/agent/storage/browser.js",
   ];
 
-  const checkBrowserClosure = async (entryRel, forbidZod) => {
+  const checkBrowserClosure = (entryRel, forbidZod) => {
     const entryPath = join(distSrcRoot, entryRel);
-    if (!existsSync(entryPath)) {
+    if (!isExistingFile(entryPath)) {
       violations.push(`Expected browser entrypoint "${entryRel}" was not emitted under dist/src.`);
       return;
     }
@@ -291,12 +295,12 @@ if (existsSync(distRoot)) {
     const queue = [entryPath];
     while (queue.length > 0) {
       const file = queue.pop();
-      if (visited.has(file) || !existsSync(file)) continue;
+      if (visited.has(file)) continue;
+      const specifiers = fileSpecifiers.get(file);
+      if (specifiers === undefined) continue;
       visited.add(file);
-      const source = await readFile(file, "utf8");
       const rel = relative(packageRoot, file).replaceAll("\\", "/");
-      const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, rel);
-      for (const specifier of collectModuleSpecifiers(ast)) {
+      for (const specifier of specifiers) {
         if (specifier.startsWith("node:") || isBuiltin(specifier)) {
           violations.push(
             `Browser entrypoint "${entryRel}" reaches Node builtin "${specifier}" via ${rel}.`,
@@ -313,7 +317,8 @@ if (existsSync(distRoot)) {
         if (specifier.startsWith("#")) {
           target = resolveDistHashTarget(specifier);
         } else if (specifier.startsWith(".")) {
-          target = resolve(dirname(file), specifier);
+          const cleanSpec = specifier.split(/[?#]/u, 1)[0] ?? specifier;
+          target = resolve(dirname(file), cleanSpec);
         }
         if (target !== undefined) {
           if (isInsideDirectory(distVendorRoot, target)) {
@@ -330,7 +335,7 @@ if (existsSync(distRoot)) {
   };
 
   for (const entry of ZERO_VENDOR_BROWSER_ENTRIES) {
-    await checkBrowserClosure(entry, ZERO_ZOD_BROWSER_ENTRIES.includes(entry));
+    checkBrowserClosure(entry, ZERO_ZOD_BROWSER_ENTRIES.includes(entry));
   }
 }
 

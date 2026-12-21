@@ -1,9 +1,12 @@
-import { existsSync, globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
+
+import { isBareSpecifier, parsePackageName, specifierToFacadeId } from "./scripts/rolldown.mjs";
+import vendorPolicy from "./vendor.policy.mjs";
 
 import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
@@ -138,39 +141,41 @@ function normalizeFilesystemPath(rawPath: string): string {
 
 function createVendorDistParityPlugin() {
   if (process.env.EVE_TEST_VENDOR_DIST !== "1") return [];
-  const facadeMapPath = join(ROOT, ".vendor-facades.json");
-  if (!existsSync(facadeMapPath)) {
+  const vendorDir = join(ROOT, "dist", "vendor");
+  if (!existsSync(vendorDir)) {
     throw new Error(
-      `EVE_TEST_VENDOR_DIST=1 requires ${facadeMapPath}. Run "pnpm --filter eve build" first.`,
+      `EVE_TEST_VENDOR_DIST=1 requires ${vendorDir}. Run "pnpm --filter eve build" first.`,
     );
   }
-  const facadeMap = JSON.parse(readFileSync(facadeMapPath, "utf8")) as Record<string, string>;
-  const resolvedFacades = new Map<string, string>();
-  for (const [specifier, fileName] of Object.entries(facadeMap)) {
-    if (VENDOR_DIST_EXCLUDED_SPECIFIERS.has(specifier)) continue;
-    const facadePath = join(ROOT, "dist", "vendor", fileName);
-    if (!existsSync(facadePath)) {
-      throw new Error(
-        `EVE_TEST_VENDOR_DIST=1 expected vendor facade ${facadePath}. Run "pnpm --filter eve build" first.`,
-      );
-    }
-    resolvedFacades.set(specifier, facadePath.replaceAll("\\", "/"));
+  const emittedFacades = new Set(readdirSync(vendorDir).filter((file) => file.endsWith(".js")));
+  if (emittedFacades.size === 0) {
+    throw new Error(
+      `EVE_TEST_VENDOR_DIST=1 found no facades in ${vendorDir}. Run "pnpm --filter eve build" first.`,
+    );
   }
+  const vendoredPackages = new Set<string>(vendorPolicy.vendored);
   const rootNormalized = `${normalizeFilesystemPath(ROOT).replace(/\/$/u, "")}/`;
-  const vendorRootNormalized = `${normalizeFilesystemPath(join(ROOT, "dist", "vendor")).replace(/\/$/u, "")}/`;
+  const vendorRootNormalized = `${normalizeFilesystemPath(vendorDir).replace(/\/$/u, "")}/`;
   return [
     {
       name: "eve:test-vendor-dist-parity",
       enforce: "pre" as const,
       resolveId(source: string, importer: string | undefined) {
-        const facadePath = resolvedFacades.get(source);
-        if (facadePath === undefined) return null;
+        if (!isBareSpecifier(source) || VENDOR_DIST_EXCLUDED_SPECIFIERS.has(source)) return null;
+        if (!vendoredPackages.has(parsePackageName(source))) return null;
+        const facadeFile = `${specifierToFacadeId(source, vendorPolicy.extraEntries)}.js`;
+        if (!emittedFacades.has(facadeFile)) return null;
         if (importer !== undefined) {
           const normalizedImporter = normalizeFilesystemPath(importer);
-          if (normalizedImporter.startsWith(vendorRootNormalized)) return null;
-          if (!normalizedImporter.startsWith(rootNormalized)) return null;
+          if (
+            normalizedImporter.startsWith(vendorRootNormalized) ||
+            normalizedImporter.includes("/node_modules/") ||
+            !normalizedImporter.startsWith(rootNormalized)
+          ) {
+            return null;
+          }
         }
-        return facadePath;
+        return join(vendorDir, facadeFile).replaceAll("\\", "/");
       },
     },
   ];
