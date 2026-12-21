@@ -22,7 +22,7 @@ import type {
   IndexedDbRequest,
   IndexedDbTransaction,
 } from "#hosts/runtime/indexeddb-storage.js";
-import { sqlite } from "#hosts/runtime/node-strategies.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import type { EveRuntime, SessionStrategy } from "#hosts/runtime/types.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
@@ -364,15 +364,15 @@ function createStrategyFixture(
   deps?: {
     readonly createMemoryStorageFn?: typeof createMemoryStorage;
     readonly createSimulatedWorldFn?: typeof createSimulatedWorld;
+    readonly createSqliteStorageFn?: typeof createSqliteStorage;
     readonly indexedDbFn?: typeof indexedDb;
     readonly memoryFn?: typeof memory;
-    readonly sqliteFn?: typeof sqlite;
     readonly storageFn?: typeof storageStrategy;
     readonly vercelFn?: typeof vercel;
   },
 ): StrategyFixture {
   const mkMemory = deps?.memoryFn ?? memory;
-  const mkSqlite = deps?.sqliteFn ?? sqlite;
+  const mkSqliteStore = deps?.createSqliteStorageFn ?? createSqliteStorage;
   const mkIndexedDb = deps?.indexedDbFn ?? indexedDb;
   const mkStorage = deps?.storageFn ?? storageStrategy;
   const mkVercel = deps?.vercelFn ?? vercel;
@@ -420,7 +420,7 @@ function createStrategyFixture(
         for (const fn of teardowns.reverse()) await fn();
       },
       createStrategy(opts) {
-        return mkSqlite(dbPath, { leaseMs: opts?.leaseMs ?? LEASE_MS });
+        return mkStorage(mkSqliteStore(dbPath), { leaseMs: opts?.leaseMs ?? LEASE_MS });
       },
       kind,
       now: () => clock,
@@ -1105,11 +1105,11 @@ describe("runtime strategy conformance battery", () => {
       readonly createAgent: typeof import("#hosts/runtime/create-runtime.js").createAgent;
       readonly createScriptedModel: typeof import("#testing/scripted-model.js").createScriptedModel;
       readonly createSimulatedWorld: typeof import("#testing/simulated-world.js").createSimulatedWorld;
+      readonly createSqliteStorage: typeof import("#hosts/fenced/sqlite-storage.js").createSqliteStorage;
       readonly defineBuiltinDurableTool: typeof import("#hosts/fenced/durable-tools.js").defineBuiltinDurableTool;
       readonly defineTool: typeof import("#tools/definition.js").defineTool;
       readonly indexedDb: typeof import("#hosts/runtime/fenced-strategy.js").indexedDb;
       readonly memory: typeof import("#hosts/runtime/fenced-strategy.js").memory;
-      readonly sqlite: typeof import("#hosts/runtime/node-strategies.js").sqlite;
       readonly storage: typeof import("#hosts/runtime/fenced-strategy.js").storage;
       readonly vercel: typeof import("#hosts/runtime/world-strategy.js").vercel;
     }
@@ -1159,7 +1159,7 @@ describe("runtime strategy conformance battery", () => {
         simWorldMod,
         toolMod,
         fencedStratMod,
-        nodeStratMod,
+        sqliteMod,
         worldStratMod,
       ] = await Promise.all([
         import("#embed/core-session.js"),
@@ -1170,7 +1170,7 @@ describe("runtime strategy conformance battery", () => {
         import("#testing/simulated-world.js"),
         import("#tools/definition.js"),
         import("#hosts/runtime/fenced-strategy.js"),
-        import("#hosts/runtime/node-strategies.js"),
+        import("#hosts/fenced/sqlite-storage.js"),
         import("#hosts/runtime/world-strategy.js"),
       ]);
 
@@ -1180,11 +1180,11 @@ describe("runtime strategy conformance battery", () => {
         createAgent: createRuntimeMod.createAgent,
         createScriptedModel: scriptedMod.createScriptedModel,
         createSimulatedWorld: simWorldMod.createSimulatedWorld,
+        createSqliteStorage: sqliteMod.createSqliteStorage,
         defineBuiltinDurableTool: durableToolsMod.defineBuiltinDurableTool,
         defineTool: toolMod.defineTool,
         indexedDb: fencedStratMod.indexedDb,
         memory: fencedStratMod.memory,
-        sqlite: nodeStratMod.sqlite,
         storage: fencedStratMod.storage,
         vercel: worldStratMod.vercel,
       };
@@ -1200,9 +1200,9 @@ describe("runtime strategy conformance battery", () => {
         const fixture = createStrategyFixture(kind, {
           createMemoryStorageFn: mods.createMemoryStorage,
           createSimulatedWorldFn: mods.createSimulatedWorld,
+          createSqliteStorageFn: mods.createSqliteStorage,
           indexedDbFn: mods.indexedDb,
           memoryFn: mods.memory,
-          sqliteFn: mods.sqlite,
           storageFn: mods.storage,
           vercelFn: mods.vercel,
         });
@@ -1272,9 +1272,9 @@ describe("runtime strategy conformance battery", () => {
         const fixture = createStrategyFixture(kind, {
           createMemoryStorageFn: mods.createMemoryStorage,
           createSimulatedWorldFn: mods.createSimulatedWorld,
+          createSqliteStorageFn: mods.createSqliteStorage,
           indexedDbFn: mods.indexedDb,
           memoryFn: mods.memory,
-          sqliteFn: mods.sqlite,
           storageFn: mods.storage,
           vercelFn: mods.vercel,
         });
@@ -1388,9 +1388,9 @@ describe("runtime strategy conformance battery", () => {
       const fixture = createStrategyFixture("indexedDb", {
         createMemoryStorageFn: mods.createMemoryStorage,
         createSimulatedWorldFn: mods.createSimulatedWorld,
+        createSqliteStorageFn: mods.createSqliteStorage,
         indexedDbFn: mods.indexedDb,
         memoryFn: mods.memory,
-        sqliteFn: mods.sqlite,
         storageFn: mods.storage,
         vercelFn: mods.vercel,
       });

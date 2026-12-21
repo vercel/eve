@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { createChannelRoute as createNextChannelRoute } from "#framework/adapters/next/runtime.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
@@ -302,7 +301,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       { channels: { slack: singleRouteChannel }, storage: vercel({ dataDir }) },
     );
 
-    const { POST: POSTHandler } = createNextChannelRoute(rt, "slack", {
+    const POSTHandler = createChannelHandler(rt, "slack", {
       waitUntil: (p) => tasks.push(p),
     });
 
@@ -1094,10 +1093,10 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     );
 
     const pumpTasks: Promise<unknown>[] = [];
-    const { OPTIONS, POST: nextPost } = createNextChannelRoute(rt, "slack-priv", {
+    const nextPost = createChannelHandler(rt, "slack-priv", {
       waitUntil: (p) => pumpTasks.push(p),
     });
-    const preflight = await OPTIONS(
+    const preflight = await nextPost(
       new Request("https://app.test/msg", {
         headers: {
           "access-control-request-method": "POST",

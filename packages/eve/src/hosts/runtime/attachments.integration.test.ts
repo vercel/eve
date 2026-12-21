@@ -7,7 +7,8 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
-import { sqlite } from "#hosts/runtime/node-strategies.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
+import { storage as kvStorage } from "#hosts/runtime/fenced-strategy.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import type { PlatformBlobStore } from "#hosts/storage/blobs.js";
@@ -116,7 +117,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
         model: scripted.model,
         modelContextWindowTokens: 128_000,
       },
-      { storage: sqlite(dbPath, { blobs: spyBlobs.store }) },
+      { storage: kvStorage(createSqliteStorage(dbPath), { blobs: spyBlobs.store }) },
     );
     trackRuntime(rt);
 
@@ -246,7 +247,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
         model: reloadedScripted.model,
         modelContextWindowTokens: 128_000,
       },
-      { storage: sqlite(dbPath, { blobs: spyBlobs.store }) },
+      { storage: kvStorage(createSqliteStorage(dbPath), { blobs: spyBlobs.store }) },
     );
     trackRuntime(reloadedRt);
     const reloadedHandler = createFetchHandler(reloadedRt, { public: true });
@@ -395,7 +396,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
         model: createScriptedModel(["Got SVG."]).model,
         modelContextWindowTokens: 128_000,
       },
-      { storage: sqlite(":memory:") },
+      { storage: kvStorage(createSqliteStorage(":memory:")) },
     );
     trackRuntime(rt);
     const handler = createFetchHandler(rt, { public: true });
@@ -426,7 +427,7 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
         model: createScriptedModel(["Never called."]).model,
         modelContextWindowTokens: 128_000,
       },
-      { storage: sqlite(":memory:") },
+      { storage: kvStorage(createSqliteStorage(":memory:")) },
     );
     trackRuntime(rt);
     const handler = createFetchHandler(rt, {
