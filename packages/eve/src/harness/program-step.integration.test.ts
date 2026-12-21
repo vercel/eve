@@ -21,6 +21,7 @@ import { defineOpenAPIConnection } from "#definitions/authoring/connections/open
 import agentTool from "#public/tools/agent.js";
 import { workflow } from "#public/tools/workflow.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 
@@ -316,5 +317,93 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
         expect(await violations(runtime, delivery.sessionId)).toEqual([]);
       },
     );
+  });
+
+  it("gates workflow({ mode: 'execute', tools: true }) dynamically per turn via defineDynamic()", async () => {
+    let offerWorkflow = false;
+    const offeredTools: string[][] = [];
+    const results: ProgramResults = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt, tools }) => {
+          const names = (tools ?? []).map((entry) => entry.name);
+          offeredTools.push(names);
+          const read = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.output] : [],
+                )
+              : [],
+          );
+          if (names.includes("workflow") && read.length === 0) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({ js: 'return await tools.echo({ text: "hello" });' }),
+                toolCallId: "call-dynamic-program",
+                toolName: "workflow",
+              },
+            ]);
+          }
+          if (read.length > 0 && results.length === 0) {
+            const output = read.at(-1)!;
+            results.push("value" in output ? output.value : output);
+          }
+          return textStreamResult(names.includes("workflow") ? "Program done." : "No workflow.");
+        },
+        modelId: "dynamic-program-scripted",
+        provider: "eve-test",
+      }),
+    );
+
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "dynamic-program-session",
+      },
+      tools: {
+        echo: defineTool({
+          description: "Echo a message.",
+          execute: async ({ text }: { text: string }) => ({ echoed: text }),
+          inputSchema: {
+            properties: { text: { type: "string" } },
+            required: ["text"],
+            type: "object",
+          },
+        }),
+        workflow: defineDynamic(() =>
+          offerWorkflow ? workflow({ mode: "execute", tools: true }) : null,
+        ),
+      },
+    });
+
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      try {
+        const alice = address(runtime, "alice-dynamic-program");
+        const first = await alice.send("Turn one without workflow.", { auth: null });
+        expect((await first.result()).reply).toBe("No workflow.");
+        expect(offeredTools[0]).toContain("echo");
+        expect(offeredTools[0]).not.toContain("workflow");
+
+        offerWorkflow = true;
+        const second = await alice.send("Turn two with workflow.", { auth: null });
+        expect((await second.result()).reply).toBe("Program done.");
+        expect(offeredTools.at(-1)).toContain("workflow");
+        expect(results).toEqual([
+          {
+            calls: { completed: 1 },
+            result: { echoed: "hello" },
+          },
+        ]);
+        expect(await violations(runtime, second.sessionId)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    });
   });
 });
