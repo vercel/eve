@@ -14,15 +14,10 @@ export class GenerationSteering {
   private effectsStarted = false;
   private readonly steeringSignal: AbortSignal | undefined;
   readonly signal: AbortSignal;
-  outputStarted: boolean;
+  outputStarted = false;
 
-  constructor(input: {
-    abortSignal?: AbortSignal;
-    steeringSignal?: AbortSignal;
-    outputStarted?: boolean;
-  }) {
+  constructor(input: { abortSignal?: AbortSignal; steeringSignal?: AbortSignal }) {
     this.steeringSignal = input.steeringSignal;
-    this.outputStarted = input.outputStarted === true;
     this.signal =
       input.steeringSignal === undefined && input.abortSignal !== undefined
         ? input.abortSignal

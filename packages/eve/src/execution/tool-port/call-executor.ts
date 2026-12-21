@@ -40,8 +40,8 @@ import {
 } from "#execution/core/continuation-driver.js";
 import { cancelPromotedTasks, isWorkflowTool } from "#harness/execute-tool.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
+import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
 import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
-import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import {
   attachApprovalToolDirectory,
@@ -505,9 +505,14 @@ export async function runClearedToolCall(
       toolName,
       type: "tool-result",
     } as TypedToolResult<ToolSet>);
-    const modelOutput = failed
-      ? { type: "error-text" as const, value: failure }
-      : await toolCallModelOutput(input.ctx, definition, output, callId);
+    const modelOutput = await projectToolSettlement({
+      callId,
+      ctx: input.ctx,
+      definition,
+      isError: failed,
+      output: failed ? failure : output,
+      toolName,
+    });
     const skillLoad =
       !failed && modelOutput.type === "text" ? definition.skillLoad?.(args) : undefined;
     completed = {
