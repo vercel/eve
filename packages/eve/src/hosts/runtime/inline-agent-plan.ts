@@ -363,10 +363,8 @@ function lowerInlineNode(
           behavior: {
             availability: [],
             handling: {
-              ...(selection.exa !== undefined && { exa: selection.exa }),
-              ...(selection.fallback !== undefined && { fallback: selection.fallback }),
               kind: "provider-tool",
-              provider: selection.provider,
+              ...selection,
             },
           },
           description: WEB_SEARCH_TOOL_DESCRIPTION,

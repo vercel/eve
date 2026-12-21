@@ -537,13 +537,15 @@ describe("buildToolSet", () => {
           behavior: {
             availability: [],
             handling: {
-              exa: {
-                contents: { highlights: { maxCharacters: 200 } },
-                numResults: 5,
-                type: "fast",
-              },
               kind: "provider-tool",
               provider: "exa",
+              providerOptions: {
+                exa: {
+                  contents: { highlights: { maxCharacters: 200 } },
+                  numResults: 5,
+                  type: "fast",
+                },
+              },
             },
           },
           description: "Web search.",
@@ -575,10 +577,10 @@ describe("buildToolSet", () => {
           behavior: {
             availability: [],
             handling: {
-              exa: { numResults: 3 },
               fallback: "exa",
               kind: "provider-tool",
               provider: "native",
+              providerOptions: { exa: { numResults: 3 } },
             },
           },
           description: "Web search.",

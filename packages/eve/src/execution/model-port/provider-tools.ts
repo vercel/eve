@@ -86,7 +86,9 @@ export async function resolveWebSearchProviderTool(
     case "exa": {
       const { gateway } = await import("ai");
       return attachWebSearchOutputSchema(
-        gateway.tools.exaSearch(toGatewayExaSearchConfig(selection?.exa)) as ToolSet[string],
+        gateway.tools.exaSearch(
+          toGatewayExaSearchConfig(selection?.providerOptions?.exa),
+        ) as ToolSet[string],
         backend,
       );
     }

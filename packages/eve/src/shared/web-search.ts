@@ -1,5 +1,5 @@
 import { isObject } from "#shared/guards.js";
-import type { WebSearchExaOptions } from "#shared/web-search-exa.js";
+import type { WebSearchProviderOptions } from "#shared/web-search-exa.js";
 
 export type {
   WebSearchExaCategory,
@@ -11,6 +11,7 @@ export type {
   WebSearchExaTextSection,
   WebSearchExaTextVerbosity,
   WebSearchExaType,
+  WebSearchProviderOptions,
 } from "#shared/web-search-exa.js";
 
 /** Web search providers that AI Gateway runs for any Gateway model. */
@@ -36,8 +37,8 @@ export interface WebSearchSelection {
   readonly provider: WebSearchProvider;
   /** Used when `provider` can't serve the model; without it, that model gets no `web_search`. */
   readonly fallback?: WebSearchFallbackProvider;
-  /** Exa Search options forwarded to AI Gateway when `provider` or `fallback` is `"exa"`. */
-  readonly exa?: WebSearchExaOptions;
+  /** Per-provider options forwarded to the matching search backend when it runs. */
+  readonly providerOptions?: WebSearchProviderOptions;
 }
 
 export const WEB_SEARCH_TOOL_KIND = "eve:web-search-tool";
@@ -53,8 +54,8 @@ export interface WebSearchToolDefinition {
   readonly kind: typeof WEB_SEARCH_TOOL_KIND;
   readonly provider: WebSearchProvider;
   readonly fallback?: WebSearchFallbackProvider;
-  /** Exa Search options forwarded to AI Gateway when `provider` or `fallback` is `"exa"`. */
-  readonly exa?: WebSearchExaOptions;
+  /** Per-provider options forwarded to the matching search backend when it runs. */
+  readonly providerOptions?: WebSearchProviderOptions;
 }
 
 export const WEB_SEARCH_TOOL_NAME = "web_search";
@@ -90,22 +91,22 @@ export function validateWebSearchSelection(value: unknown, message: string): Web
     return candidate as T;
   }
   if (!isObject(value)) fail("Expected an object.");
-  const { deferred, exa, fallback, provider: rawProvider } = value;
+  const { deferred, fallback, provider: rawProvider, providerOptions } = value;
   if (deferred !== undefined) {
     fail(
       'Provider tools can\'t be deferred: the provider has to see their definition. Remove "deferred".',
     );
   }
   for (const key of Object.keys(value)) {
-    if (key !== "exa" && key !== "fallback" && key !== "kind" && key !== "provider") {
+    if (key !== "fallback" && key !== "kind" && key !== "provider" && key !== "providerOptions") {
       fail(`Unknown key "${key}".`);
     }
   }
   const provider = oneOf(rawProvider, WEB_SEARCH_PROVIDERS, "provider");
   const selection: {
-    exa?: WebSearchExaOptions;
     fallback?: WebSearchFallbackProvider;
     provider: WebSearchProvider;
+    providerOptions?: WebSearchProviderOptions;
   } = { provider };
   if (fallback !== undefined) {
     if (provider !== "native") {
@@ -115,12 +116,11 @@ export function validateWebSearchSelection(value: unknown, message: string): Web
     }
     selection.fallback = oneOf(fallback, WEB_SEARCH_FALLBACK_PROVIDERS, "fallback");
   }
-  if (exa !== undefined) {
-    if (provider !== "exa" && selection.fallback !== "exa") {
-      fail('"exa" applies only when "provider" or "fallback" is "exa".');
+  if (providerOptions !== undefined) {
+    if (!isObject(providerOptions)) fail('Expected "providerOptions" to be an object.');
+    if (Object.keys(providerOptions).length > 0) {
+      selection.providerOptions = providerOptions as WebSearchProviderOptions;
     }
-    if (!isObject(exa)) fail('Expected "exa" to be an object.');
-    if (Object.keys(exa).length > 0) selection.exa = exa as WebSearchExaOptions;
   }
   return selection;
 }

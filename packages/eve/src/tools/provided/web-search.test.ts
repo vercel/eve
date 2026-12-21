@@ -10,21 +10,23 @@ describe("webSearch", () => {
     });
   });
 
-  it("configures Exa options on provider: exa and fallback: exa", () => {
-    const exa = {
-      contents: { highlights: { maxCharacters: 200 } },
-      numResults: 5,
+  it("configures Exa providerOptions on provider: exa and fallback: exa", () => {
+    const providerOptions = {
+      exa: {
+        contents: { highlights: { maxCharacters: 200 } },
+        numResults: 5,
+      },
     };
-    expect(webSearch({ exa, provider: "exa" })).toMatchObject({
-      exa,
+    expect(webSearch({ provider: "exa", providerOptions })).toMatchObject({
       kind: "eve:web-search-tool",
       provider: "exa",
+      providerOptions,
     });
-    expect(webSearch({ exa, fallback: "exa", provider: "native" })).toMatchObject({
-      exa,
+    expect(webSearch({ fallback: "exa", provider: "native", providerOptions })).toMatchObject({
       fallback: "exa",
       kind: "eve:web-search-tool",
       provider: "native",
+      providerOptions,
     });
   });
 });

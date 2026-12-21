@@ -131,7 +131,7 @@ describe("normalizeToolDefinition", () => {
     ).toEqual({ kind: "web-search-tool", selection: { fallback: "exa", provider: "native" } });
   });
 
-  it("normalizes Exa search options on provider and fallback, omitting an empty exa object", () => {
+  it("normalizes Exa providerOptions on provider and fallback, omitting empty providerOptions", () => {
     const exa = {
       category: "news" as const,
       contents: {
@@ -158,83 +158,128 @@ describe("normalizeToolDefinition", () => {
       userLocation: "US",
     };
 
-    expect(normalizeToolDefinition(webSearch({ exa, provider: "exa" }), FAILURE_MESSAGE)).toEqual({
-      kind: "web-search-tool",
-      selection: { exa, provider: "exa" },
-    });
-
     expect(
       normalizeToolDefinition(
-        webSearch({ exa: { numResults: 3 }, fallback: "exa", provider: "native" }),
+        webSearch({ provider: "exa", providerOptions: { exa } }),
         FAILURE_MESSAGE,
       ),
     ).toEqual({
       kind: "web-search-tool",
-      selection: { exa: { numResults: 3 }, fallback: "exa", provider: "native" },
+      selection: { provider: "exa", providerOptions: { exa } },
     });
 
     expect(
-      normalizeToolDefinition(webSearch({ exa: {}, provider: "exa" }), FAILURE_MESSAGE),
+      normalizeToolDefinition(
+        webSearch({
+          fallback: "exa",
+          provider: "native",
+          providerOptions: { exa: { numResults: 3 } },
+        }),
+        FAILURE_MESSAGE,
+      ),
+    ).toEqual({
+      kind: "web-search-tool",
+      selection: {
+        fallback: "exa",
+        provider: "native",
+        providerOptions: { exa: { numResults: 3 } },
+      },
+    });
+
+    expect(
+      normalizeToolDefinition(webSearch({ provider: "exa", providerOptions: {} }), FAILURE_MESSAGE),
+    ).toEqual({ kind: "web-search-tool", selection: { provider: "exa" } });
+
+    expect(
+      normalizeToolDefinition(
+        webSearch({ provider: "exa", providerOptions: { exa: {} } }),
+        FAILURE_MESSAGE,
+      ),
     ).toEqual({ kind: "web-search-tool", selection: { provider: "exa" } });
   });
 
   it.each([
     [
       "exa options with a non-Exa provider",
-      { exa: { numResults: 5 }, kind: "eve:web-search-tool", provider: "parallel" },
-      '"exa" applies only when "provider" or "fallback" is "exa"',
+      {
+        kind: "eve:web-search-tool",
+        provider: "parallel",
+        providerOptions: { exa: { numResults: 5 } },
+      },
+      '"providerOptions.exa" applies only when "provider" or "fallback" is "exa"',
     ],
     [
       "exa options with native and non-Exa fallback",
       {
-        exa: { numResults: 5 },
         fallback: "parallel",
         kind: "eve:web-search-tool",
         provider: "native",
+        providerOptions: { exa: { numResults: 5 } },
       },
-      '"exa" applies only when "provider" or "fallback" is "exa"',
+      '"providerOptions.exa" applies only when "provider" or "fallback" is "exa"',
+    ],
+    [
+      "unknown providerOptions key",
+      {
+        kind: "eve:web-search-tool",
+        provider: "exa",
+        providerOptions: { parallel: {} },
+      },
+      'Unknown key "providerOptions.parallel"',
     ],
     [
       "unknown key in exa options",
-      { exa: { extra: true }, kind: "eve:web-search-tool", provider: "exa" },
-      'Unknown key "exa.extra"',
+      {
+        kind: "eve:web-search-tool",
+        provider: "exa",
+        providerOptions: { exa: { extra: true } },
+      },
+      'Unknown key "providerOptions.exa.extra"',
     ],
     [
       "out-of-range numResults",
-      { exa: { numResults: 0 }, kind: "eve:web-search-tool", provider: "exa" },
-      'Expected "exa.numResults" to be between 1 and 100',
+      {
+        kind: "eve:web-search-tool",
+        provider: "exa",
+        providerOptions: { exa: { numResults: 0 } },
+      },
+      'Expected "providerOptions.exa.numResults" to be between 1 and 100',
     ],
     [
       "non-ISO userLocation",
-      { exa: { userLocation: "USA" }, kind: "eve:web-search-tool", provider: "exa" },
-      'Expected "exa.userLocation" to be a 2-letter ISO country code',
+      {
+        kind: "eve:web-search-tool",
+        provider: "exa",
+        providerOptions: { exa: { userLocation: "USA" } },
+      },
+      'Expected "providerOptions.exa.userLocation" to be a 2-letter ISO country code',
     ],
     [
       "invalid highlights maxCharacters",
       {
-        exa: { contents: { highlights: { maxCharacters: 0 } } },
         kind: "eve:web-search-tool",
         provider: "exa",
+        providerOptions: { exa: { contents: { highlights: { maxCharacters: 0 } } } },
       },
-      'Expected "exa.contents.highlights.maxCharacters" to be at least 1',
+      'Expected "providerOptions.exa.contents.highlights.maxCharacters" to be at least 1',
     ],
     [
       "invalid text section",
       {
-        exa: { contents: { text: { includeSections: ["unknown"] } } },
         kind: "eve:web-search-tool",
         provider: "exa",
+        providerOptions: { exa: { contents: { text: { includeSections: ["unknown"] } } } },
       },
-      'Expected "exa.contents.text.includeSections" to be one of:',
+      'Expected "providerOptions.exa.contents.text.includeSections" to be one of:',
     ],
     [
       "unknown nested contents key",
       {
-        exa: { contents: { summary: true } },
         kind: "eve:web-search-tool",
         provider: "exa",
+        providerOptions: { exa: { contents: { summary: true } } },
       },
-      'Unknown key "exa.contents.summary"',
+      'Unknown key "providerOptions.exa.contents.summary"',
     ],
   ])("rejects %s", (_label, value, expectedError) => {
     expect(() => normalizeToolDefinition(value, FAILURE_MESSAGE)).toThrow(expectedError);

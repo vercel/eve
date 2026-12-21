@@ -10,6 +10,7 @@
   "WebSearchExaType",
   "WebSearchFallbackProvider",
   "WebSearchProvider",
+  "WebSearchProviderOptions",
   "WebSearchToolDefinition",
   "WebSearchToolInput",
   "webSearch"

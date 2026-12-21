@@ -122,8 +122,8 @@ describe("resolveWebSearchBackend", () => {
 
   it("forwards Exa options to gateway exaSearch while preserving unset defaults", async () => {
     await resolveWebSearchProviderTool("exa", {
-      exa: { contents: { highlights: { maxCharacters: 200 } } },
       provider: "exa",
+      providerOptions: { exa: { contents: { highlights: { maxCharacters: 200 } } } },
     });
 
     expect(gatewayExaSearch).toHaveBeenLastCalledWith({
@@ -132,22 +132,24 @@ describe("resolveWebSearchBackend", () => {
     });
 
     await resolveWebSearchProviderTool("exa", {
-      exa: {
-        category: "news",
-        contents: {
-          extras: { imageLinks: 2, links: 3 },
-          livecrawlTimeout: 5_000,
-          maxAgeHours: 24,
-          subpages: 1,
-          subpageTarget: ["docs"],
-          text: { includeSections: ["body"], maxCharacters: 4_000, verbosity: "compact" },
-        },
-        includeDomains: ["reuters.com"],
-        numResults: 5,
-        type: "fast",
-        userLocation: "US",
-      },
       provider: "exa",
+      providerOptions: {
+        exa: {
+          category: "news",
+          contents: {
+            extras: { imageLinks: 2, links: 3 },
+            livecrawlTimeout: 5_000,
+            maxAgeHours: 24,
+            subpages: 1,
+            subpageTarget: ["docs"],
+            text: { includeSections: ["body"], maxCharacters: 4_000, verbosity: "compact" },
+          },
+          includeDomains: ["reuters.com"],
+          numResults: 5,
+          type: "fast",
+          userLocation: "US",
+        },
+      },
     });
 
     expect(gatewayExaSearch).toHaveBeenLastCalledWith({
@@ -167,9 +169,9 @@ describe("resolveWebSearchBackend", () => {
     });
 
     await resolveWebSearchProviderTool("exa", {
-      exa: { numResults: 3 },
       fallback: "exa",
       provider: "native",
+      providerOptions: { exa: { numResults: 3 } },
     });
 
     expect(gatewayExaSearch).toHaveBeenLastCalledWith({

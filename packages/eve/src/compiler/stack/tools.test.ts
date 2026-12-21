@@ -499,16 +499,18 @@ describe("dynamic tools", () => {
             if (provider === "native") {
               return {
                 web_search: webSearch({
-                  exa: { numResults: 4 },
                   fallback: "exa",
                   provider: "native",
+                  providerOptions: { exa: { numResults: 4 } },
                 }),
               };
             }
             return provider === "exa"
               ? webSearch({
-                  exa: { contents: { highlights: { maxCharacters: exaMaxCharacters } } },
                   provider: "exa",
+                  providerOptions: {
+                    exa: { contents: { highlights: { maxCharacters: exaMaxCharacters } } },
+                  },
                 })
               : webSearch({ provider });
           },
@@ -523,9 +525,9 @@ describe("dynamic tools", () => {
       behavior: {
         availability: [],
         handling: {
-          exa: { contents: { highlights: { maxCharacters: 200 } } },
           kind: "provider-tool",
           provider: "exa",
+          providerOptions: { exa: { contents: { highlights: { maxCharacters: 200 } } } },
         },
       },
       description: WEB_SEARCH_TOOL_DESCRIPTION,
@@ -539,9 +541,9 @@ describe("dynamic tools", () => {
     await beforeModelCall(ctx);
     const [updatedExaTool] = await dynamicTools(ctx);
     expect(updatedExaTool?.behavior?.handling).toEqual({
-      exa: { contents: { highlights: { maxCharacters: 500 } } },
       kind: "provider-tool",
       provider: "exa",
+      providerOptions: { exa: { contents: { highlights: { maxCharacters: 500 } } } },
     });
     expect(updatedExaTool?.version).not.toBe(exaVersion);
 
@@ -558,10 +560,10 @@ describe("dynamic tools", () => {
     await beforeModelCall(ctx);
     const [nativeTool] = await dynamicTools(ctx);
     expect(nativeTool?.behavior?.handling).toEqual({
-      exa: { numResults: 4 },
       fallback: "exa",
       kind: "provider-tool",
       provider: "native",
+      providerOptions: { exa: { numResults: 4 } },
     });
 
     const evalsBeforeMetadata = evaluations;
@@ -585,10 +587,10 @@ describe("dynamic tools", () => {
       behavior: {
         availability: [],
         handling: {
-          exa: { numResults: 4 },
           fallback: "exa",
           kind: "provider-tool",
           provider: "native",
+          providerOptions: { exa: { numResults: 4 } },
         },
       },
       description: WEB_SEARCH_TOOL_DESCRIPTION,
@@ -631,22 +633,28 @@ describe("dynamic tools", () => {
     );
 
     const harness = defineHarness({
-      tools: { web_search: webSearch({ exa: { numResults: 5 }, provider: "exa" }) },
+      tools: {
+        web_search: webSearch({ provider: "exa", providerOptions: { exa: { numResults: 5 } } }),
+      },
     });
     expect(harness.layers[0]?.tools?.web_search).toMatchObject({
-      exa: { numResults: 5 },
       kind: "eve:web-search-tool",
       provider: "exa",
+      providerOptions: { exa: { numResults: 5 } },
     });
     const exaDefaultDef = coreToolDefinition("web_search", webSearch({ provider: "exa" }));
     const exaConfiguredDef = coreToolDefinition(
       "web_search",
-      webSearch({ exa: { numResults: 5 }, provider: "exa" }),
+      webSearch({ provider: "exa", providerOptions: { exa: { numResults: 5 } } }),
     );
     expect(exaConfiguredDef).toMatchObject({
       behavior: {
         availability: [],
-        handling: { exa: { numResults: 5 }, kind: "provider-tool", provider: "exa" },
+        handling: {
+          kind: "provider-tool",
+          provider: "exa",
+          providerOptions: { exa: { numResults: 5 } },
+        },
       },
       description: WEB_SEARCH_TOOL_DESCRIPTION,
       frameworkTool: true,

@@ -14,9 +14,10 @@ import {
   type WebSearchExaType,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
+  type WebSearchProviderOptions,
   type WebSearchToolDefinition,
 } from "#shared/web-search.js";
-import { validateWebSearchExaOptions } from "#shared/web-search-exa.js";
+import { validateWebSearchProviderOptions } from "#shared/web-search-exa.js";
 import { frameworkTool } from "./framework-tool.js";
 
 export {
@@ -34,19 +35,20 @@ export {
   type WebSearchExaType,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
+  type WebSearchProviderOptions,
   type WebSearchToolDefinition,
 };
 
 /**
  * Configuration accepted by {@link webSearch}: the provider to use when the agent model is routed
- * through AI Gateway, plus optional provider-specific settings.
+ * through AI Gateway, plus optional per-provider settings in `providerOptions`.
  */
 export type WebSearchToolInput =
   | {
       /** Selects an AI Gateway search provider with default options. */
       readonly provider: WebSearchProvider;
       readonly fallback?: never;
-      readonly exa?: never;
+      readonly providerOptions?: never;
     }
   | {
       /**
@@ -56,7 +58,7 @@ export type WebSearchToolInput =
       readonly provider: "native";
       /** Provider for Gateway models without native search. Without it, they don't get `web_search`. */
       readonly fallback?: Exclude<WebSearchFallbackProvider, "exa">;
-      readonly exa?: never;
+      readonly providerOptions?: never;
     }
   | {
       /**
@@ -66,15 +68,15 @@ export type WebSearchToolInput =
       readonly provider: "native";
       /** Uses Exa Search for Gateway models without native search. */
       readonly fallback: "exa";
-      /** Exa Search options forwarded to AI Gateway when the `"exa"` fallback runs. */
-      readonly exa?: WebSearchExaOptions;
+      /** Per-provider options forwarded to the matching search backend when it runs. */
+      readonly providerOptions?: Pick<WebSearchProviderOptions, "exa">;
     }
   | {
       /** Uses Exa Search through AI Gateway for any Gateway model. */
       readonly provider: "exa";
       readonly fallback?: never;
-      /** Exa Search options forwarded to AI Gateway. Overrides eve's defaults when provided. */
-      readonly exa?: WebSearchExaOptions;
+      /** Per-provider options forwarded to AI Gateway's Exa Search tool. */
+      readonly providerOptions?: Pick<WebSearchProviderOptions, "exa">;
     };
 
 /**
@@ -91,20 +93,29 @@ export type WebSearchToolInput =
  *
  * export default webSearch({
  *   provider: "exa",
- *   exa: { numResults: 5, contents: { highlights: { maxCharacters: 500 } } },
+ *   providerOptions: {
+ *     exa: { numResults: 5, contents: { highlights: { maxCharacters: 500 } } },
+ *   },
  * });
  * ```
  */
 export function webSearch(input: WebSearchToolInput): WebSearchToolDefinition {
-  const exa =
-    input.exa !== undefined
-      ? validateWebSearchExaOptions(input.exa, "Invalid webSearch():")
+  const providerOptions =
+    input.providerOptions !== undefined
+      ? validateWebSearchProviderOptions(
+          input.providerOptions,
+          {
+            ...(input.fallback !== undefined && { fallback: input.fallback }),
+            provider: input.provider,
+          },
+          "Invalid webSearch():",
+        )
       : undefined;
   return frameworkTool({
     kind: WEB_SEARCH_TOOL_KIND,
     provider: input.provider,
     ...(input.fallback !== undefined && { fallback: input.fallback }),
-    ...(exa !== undefined && { exa }),
+    ...(providerOptions !== undefined && { providerOptions }),
   });
 }
 

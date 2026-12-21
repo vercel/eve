@@ -10,6 +10,7 @@ export {
   type WebSearchExaType,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
+  type WebSearchProviderOptions,
   type WebSearchToolDefinition,
   type WebSearchToolInput,
   webSearch,

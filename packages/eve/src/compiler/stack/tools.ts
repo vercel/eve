@@ -29,9 +29,9 @@ import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
-  type WebSearchExaOptions,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
+  type WebSearchProviderOptions,
 } from "#shared/web-search.js";
 import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
@@ -156,11 +156,11 @@ export function toolsLayer(
                     readonly deferred?: boolean;
                     readonly description?: string;
                     readonly endsTurn?: boolean;
-                    readonly exa?: WebSearchExaOptions;
                     readonly fallback?: WebSearchFallbackProvider;
                     readonly name: string;
                     readonly promotesToTask?: boolean;
                     readonly provider?: WebSearchProvider;
+                    readonly providerOptions?: WebSearchProviderOptions;
                   };
                   return [
                     info.name,
@@ -170,9 +170,11 @@ export function toolsLayer(
                           ? webSearchHarnessToolDefinition(
                               info.name,
                               {
-                                ...(info.exa !== undefined && { exa: info.exa }),
                                 ...(info.fallback !== undefined && { fallback: info.fallback }),
                                 provider: info.provider,
+                                ...(info.providerOptions !== undefined && {
+                                  providerOptions: info.providerOptions,
+                                }),
                               },
                               { version: versionOf(decl) },
                             )
@@ -497,8 +499,8 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
     if (tool.behavior.handling.fallback !== undefined) {
       result.fallback = tool.behavior.handling.fallback;
     }
-    if (tool.behavior.handling.exa !== undefined) {
-      result.exa = parseJsonObject(tool.behavior.handling.exa);
+    if (tool.behavior.handling.providerOptions !== undefined) {
+      result.providerOptions = parseJsonObject(tool.behavior.handling.providerOptions);
     }
   }
   return result;

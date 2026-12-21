@@ -111,6 +111,12 @@ export interface WebSearchExaOptions {
   readonly contents?: WebSearchExaContentsOptions;
 }
 
+/** Per-provider options forwarded to the matching search backend when it runs. */
+export interface WebSearchProviderOptions {
+  /** Exa Search options forwarded to AI Gateway when `provider` or `fallback` is `"exa"`. */
+  readonly exa?: WebSearchExaOptions;
+}
+
 const EXA_OPTION_KEYS = new Set([
   "category",
   "contents",
@@ -244,9 +250,11 @@ function validateExaTextOptions(
 ): boolean | WebSearchExaTextOptions {
   if (typeof value === "boolean") return value;
   if (!isObject(value)) {
-    throw new Error(`${message} Expected "exa.contents.text" to be a boolean or an object.`);
+    throw new Error(
+      `${message} Expected "providerOptions.exa.contents.text" to be a boolean or an object.`,
+    );
   }
-  assertAllowedKeys(value, EXA_TEXT_KEYS, "exa.contents.text.", message);
+  assertAllowedKeys(value, EXA_TEXT_KEYS, "providerOptions.exa.contents.text.", message);
   const result: {
     excludeSections?: readonly WebSearchExaTextSection[];
     includeHtmlTags?: boolean;
@@ -257,7 +265,7 @@ function validateExaTextOptions(
   if (value.maxCharacters !== undefined) {
     result.maxCharacters = readInteger(
       value.maxCharacters,
-      "exa.contents.text.maxCharacters",
+      "providerOptions.exa.contents.text.maxCharacters",
       message,
       { min: 1 },
     );
@@ -265,7 +273,7 @@ function validateExaTextOptions(
   if (value.includeHtmlTags !== undefined) {
     result.includeHtmlTags = readBoolean(
       value.includeHtmlTags,
-      "exa.contents.text.includeHtmlTags",
+      "providerOptions.exa.contents.text.includeHtmlTags",
       message,
     );
   }
@@ -273,21 +281,21 @@ function validateExaTextOptions(
     result.verbosity = readOneOf(
       value.verbosity,
       WEB_SEARCH_EXA_TEXT_VERBOSITIES,
-      "exa.contents.text.verbosity",
+      "providerOptions.exa.contents.text.verbosity",
       message,
     );
   }
   if (value.includeSections !== undefined) {
     result.includeSections = readSectionArray(
       value.includeSections,
-      "exa.contents.text.includeSections",
+      "providerOptions.exa.contents.text.includeSections",
       message,
     );
   }
   if (value.excludeSections !== undefined) {
     result.excludeSections = readSectionArray(
       value.excludeSections,
-      "exa.contents.text.excludeSections",
+      "providerOptions.exa.contents.text.excludeSections",
       message,
     );
   }
@@ -300,17 +308,28 @@ function validateExaHighlightsOptions(
 ): boolean | WebSearchExaHighlightsOptions {
   if (typeof value === "boolean") return value;
   if (!isObject(value)) {
-    throw new Error(`${message} Expected "exa.contents.highlights" to be a boolean or an object.`);
+    throw new Error(
+      `${message} Expected "providerOptions.exa.contents.highlights" to be a boolean or an object.`,
+    );
   }
-  assertAllowedKeys(value, EXA_HIGHLIGHTS_KEYS, "exa.contents.highlights.", message);
+  assertAllowedKeys(
+    value,
+    EXA_HIGHLIGHTS_KEYS,
+    "providerOptions.exa.contents.highlights.",
+    message,
+  );
   const result: { maxCharacters?: number; query?: string } = {};
   if (value.query !== undefined) {
-    result.query = readNonEmptyStringField(value.query, "exa.contents.highlights.query", message);
+    result.query = readNonEmptyStringField(
+      value.query,
+      "providerOptions.exa.contents.highlights.query",
+      message,
+    );
   }
   if (value.maxCharacters !== undefined) {
     result.maxCharacters = readInteger(
       value.maxCharacters,
-      "exa.contents.highlights.maxCharacters",
+      "providerOptions.exa.contents.highlights.maxCharacters",
       message,
       { min: 1 },
     );
@@ -320,26 +339,33 @@ function validateExaHighlightsOptions(
 
 function validateExaExtrasOptions(value: unknown, message: string): WebSearchExaExtrasOptions {
   if (!isObject(value)) {
-    throw new Error(`${message} Expected "exa.contents.extras" to be an object.`);
+    throw new Error(`${message} Expected "providerOptions.exa.contents.extras" to be an object.`);
   }
-  assertAllowedKeys(value, EXA_EXTRAS_KEYS, "exa.contents.extras.", message);
+  assertAllowedKeys(value, EXA_EXTRAS_KEYS, "providerOptions.exa.contents.extras.", message);
   const result: { imageLinks?: number; links?: number } = {};
   if (value.links !== undefined) {
-    result.links = readInteger(value.links, "exa.contents.extras.links", message, { min: 0 });
-  }
-  if (value.imageLinks !== undefined) {
-    result.imageLinks = readInteger(value.imageLinks, "exa.contents.extras.imageLinks", message, {
+    result.links = readInteger(value.links, "providerOptions.exa.contents.extras.links", message, {
       min: 0,
     });
+  }
+  if (value.imageLinks !== undefined) {
+    result.imageLinks = readInteger(
+      value.imageLinks,
+      "providerOptions.exa.contents.extras.imageLinks",
+      message,
+      {
+        min: 0,
+      },
+    );
   }
   return result;
 }
 
 function validateExaContentsOptions(value: unknown, message: string): WebSearchExaContentsOptions {
   if (!isObject(value)) {
-    throw new Error(`${message} Expected "exa.contents" to be an object.`);
+    throw new Error(`${message} Expected "providerOptions.exa.contents" to be an object.`);
   }
-  assertAllowedKeys(value, EXA_CONTENTS_KEYS, "exa.contents.", message);
+  assertAllowedKeys(value, EXA_CONTENTS_KEYS, "providerOptions.exa.contents.", message);
   const result: {
     extras?: WebSearchExaExtrasOptions;
     highlights?: boolean | WebSearchExaHighlightsOptions;
@@ -356,37 +382,47 @@ function validateExaContentsOptions(value: unknown, message: string): WebSearchE
     result.highlights = validateExaHighlightsOptions(value.highlights, message);
   }
   if (value.maxAgeHours !== undefined) {
-    result.maxAgeHours = readInteger(value.maxAgeHours, "exa.contents.maxAgeHours", message, {
-      min: -1,
-    });
+    result.maxAgeHours = readInteger(
+      value.maxAgeHours,
+      "providerOptions.exa.contents.maxAgeHours",
+      message,
+      {
+        min: -1,
+      },
+    );
   }
   if (value.livecrawlTimeout !== undefined) {
     result.livecrawlTimeout = readInteger(
       value.livecrawlTimeout,
-      "exa.contents.livecrawlTimeout",
+      "providerOptions.exa.contents.livecrawlTimeout",
       message,
       { min: 0 },
     );
   }
   if (value.subpages !== undefined) {
-    result.subpages = readInteger(value.subpages, "exa.contents.subpages", message, { min: 0 });
+    result.subpages = readInteger(
+      value.subpages,
+      "providerOptions.exa.contents.subpages",
+      message,
+      { min: 0 },
+    );
   }
   if (value.subpageTarget !== undefined) {
     if (typeof value.subpageTarget === "string") {
       result.subpageTarget = readNonEmptyStringField(
         value.subpageTarget,
-        "exa.contents.subpageTarget",
+        "providerOptions.exa.contents.subpageTarget",
         message,
       );
     } else if (Array.isArray(value.subpageTarget)) {
       result.subpageTarget = readStringArray(
         value.subpageTarget,
-        "exa.contents.subpageTarget",
+        "providerOptions.exa.contents.subpageTarget",
         message,
       );
     } else {
       throw new Error(
-        `${message} Expected "exa.contents.subpageTarget" to be a non-empty string or an array of non-empty strings.`,
+        `${message} Expected "providerOptions.exa.contents.subpageTarget" to be a non-empty string or an array of non-empty strings.`,
       );
     }
   }
@@ -401,9 +437,9 @@ export function validateWebSearchExaOptions(
   message: string,
 ): WebSearchExaOptions | undefined {
   if (!isObject(value)) {
-    throw new Error(`${message} Expected "exa" to be an object.`);
+    throw new Error(`${message} Expected "providerOptions.exa" to be an object.`);
   }
-  assertAllowedKeys(value, EXA_OPTION_KEYS, "exa.", message);
+  assertAllowedKeys(value, EXA_OPTION_KEYS, "providerOptions.exa.", message);
   const result: {
     category?: WebSearchExaCategory;
     contents?: WebSearchExaContentsOptions;
@@ -416,21 +452,26 @@ export function validateWebSearchExaOptions(
     userLocation?: string;
   } = {};
   if (value.type !== undefined) {
-    result.type = readOneOf(value.type, WEB_SEARCH_EXA_TYPES, "exa.type", message);
+    result.type = readOneOf(value.type, WEB_SEARCH_EXA_TYPES, "providerOptions.exa.type", message);
   }
   if (value.numResults !== undefined) {
-    result.numResults = readInteger(value.numResults, "exa.numResults", message, {
+    result.numResults = readInteger(value.numResults, "providerOptions.exa.numResults", message, {
       max: 100,
       min: 1,
     });
   }
   if (value.category !== undefined) {
-    result.category = readOneOf(value.category, WEB_SEARCH_EXA_CATEGORIES, "exa.category", message);
+    result.category = readOneOf(
+      value.category,
+      WEB_SEARCH_EXA_CATEGORIES,
+      "providerOptions.exa.category",
+      message,
+    );
   }
   if (value.userLocation !== undefined) {
     if (typeof value.userLocation !== "string" || !/^[A-Za-z]{2}$/.test(value.userLocation)) {
       throw new Error(
-        `${message} Expected "exa.userLocation" to be a 2-letter ISO country code (for example "US").`,
+        `${message} Expected "providerOptions.exa.userLocation" to be a 2-letter ISO country code (for example "US").`,
       );
     }
     result.userLocation = value.userLocation;
@@ -438,7 +479,7 @@ export function validateWebSearchExaOptions(
   if (value.includeDomains !== undefined) {
     result.includeDomains = readStringArray(
       value.includeDomains,
-      "exa.includeDomains",
+      "providerOptions.exa.includeDomains",
       message,
       1200,
     );
@@ -446,7 +487,7 @@ export function validateWebSearchExaOptions(
   if (value.excludeDomains !== undefined) {
     result.excludeDomains = readStringArray(
       value.excludeDomains,
-      "exa.excludeDomains",
+      "providerOptions.exa.excludeDomains",
       message,
       1200,
     );
@@ -454,14 +495,14 @@ export function validateWebSearchExaOptions(
   if (value.startPublishedDate !== undefined) {
     result.startPublishedDate = readNonEmptyStringField(
       value.startPublishedDate,
-      "exa.startPublishedDate",
+      "providerOptions.exa.startPublishedDate",
       message,
     );
   }
   if (value.endPublishedDate !== undefined) {
     result.endPublishedDate = readNonEmptyStringField(
       value.endPublishedDate,
-      "exa.endPublishedDate",
+      "providerOptions.exa.endPublishedDate",
       message,
     );
   }
@@ -471,16 +512,43 @@ export function validateWebSearchExaOptions(
   return Object.keys(result).length === 0 ? undefined : result;
 }
 
+export function validateWebSearchProviderOptions(
+  value: unknown,
+  selection: Pick<WebSearchSelection, "fallback" | "provider">,
+  message: string,
+): WebSearchProviderOptions | undefined {
+  if (!isObject(value)) {
+    throw new Error(`${message} Expected "providerOptions" to be an object.`);
+  }
+  for (const key of Object.keys(value)) {
+    if (key !== "exa") {
+      throw new Error(`${message} Unknown key "providerOptions.${key}".`);
+    }
+  }
+  if (value.exa === undefined) return undefined;
+  if (selection.provider !== "exa" && selection.fallback !== "exa") {
+    throw new Error(
+      `${message} "providerOptions.exa" applies only when "provider" or "fallback" is "exa".`,
+    );
+  }
+  const exa = validateWebSearchExaOptions(value.exa, message);
+  return exa !== undefined ? { exa } : undefined;
+}
+
 export function validateWebSearchSelectionWithOptions(
   value: unknown,
   message: string,
 ): WebSearchSelection {
   const selection = validateWebSearchSelection(value, message);
-  if (selection.exa === undefined) return selection;
-  const exa = validateWebSearchExaOptions(selection.exa, message);
+  if (selection.providerOptions === undefined) return selection;
+  const providerOptions = validateWebSearchProviderOptions(
+    selection.providerOptions,
+    selection,
+    message,
+  );
   return {
-    ...(exa !== undefined && { exa }),
     ...(selection.fallback !== undefined && { fallback: selection.fallback }),
     provider: selection.provider,
+    ...(providerOptions !== undefined && { providerOptions }),
   };
 }
