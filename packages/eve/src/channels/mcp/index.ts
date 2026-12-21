@@ -1,7 +1,7 @@
 import { readOAuthResourceOptions } from "#channel/auth/definitions.js";
 import { interactionJsonSchema } from "#protocol/interaction-json.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
-import { parseJsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { z } from "zod";
 import {
   defineChannel,
@@ -31,6 +31,13 @@ import type { TrustedForwarders } from "#channel/forwarded-principal.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { createMcpSkillsFeature } from "#channels/mcp/skills.js";
 import {
+  createMcpResourcesFeature,
+  validateMcpAgentMeta,
+  validateMcpResources,
+  validateMcpToolMeta,
+  type NormalizedMcpResource,
+} from "#channels/mcp/resources.js";
+import {
   clientUrl,
   type PlainHttpPolicy,
   validateHttpEndpointRequest,
@@ -57,9 +64,89 @@ import {
   readRouteSessionCreator,
   readSkillFileSource,
 } from "#channel/route-context.js";
+/** JSON-serializable MCP `_meta` object attached to a tool, resource, or resource content item. */
+export type McpMeta = Readonly<Record<string, unknown>>;
+
+/** Built-in durable invocation tool names served when `agent` is enabled on {@link mcpChannel}. */
+export type McpAgentToolName = "agent_start" | "agent_get" | "agent_update" | "agent_cancel";
+
+/** Options for publishing the built-in `agent_*` tools on {@link mcpChannel}. */
+export interface McpAgentOptions {
+  /**
+   * Additional MCP `_meta` entries attached to built-in `agent_*` tools in
+   * `tools/list`, keyed by tool name.
+   */
+  readonly meta?: Readonly<Partial<Record<McpAgentToolName, McpMeta>>>;
+}
+
+/** Options for publishing the agent's invocable tools on {@link mcpChannel}. */
+export interface McpToolsOptions {
+  /**
+   * Additional MCP `_meta` entries attached to published agent tools in
+   * `tools/list`, keyed by tool name (for example, `ui.resourceUri` and
+   * `ui.visibility` for MCP Apps).
+   */
+  readonly meta?: Readonly<Record<string, McpMeta>>;
+}
+
+/** Context passed to an {@link McpResource} `read` callback during `resources/read`. */
+export interface McpResourceReadContext {
+  /** Authenticated caller for the MCP request. */
+  readonly auth: SessionAuthContext;
+  /** Abort signal cancelled when the client disconnects. */
+  readonly signal: AbortSignal;
+  /** Requested resource URI. */
+  readonly uri: string;
+}
+
+/** Structured body returned by an {@link McpResource} `read` callback. */
+export type McpResourceContent =
+  | {
+      /** UTF-8 text body of the resource. */
+      readonly text: string;
+      /** Override the resource's declared MIME type for this response. */
+      readonly mimeType?: string;
+      /** Override the resource's declared MCP `_meta` on the returned content item. */
+      readonly meta?: McpMeta;
+    }
+  | {
+      /** Binary body of the resource, encoded as base64 on the wire. */
+      readonly bytes: Uint8Array;
+      /** Override the resource's declared MIME type for this response. */
+      readonly mimeType?: string;
+      /** Override the resource's declared MCP `_meta` on the returned content item. */
+      readonly meta?: McpMeta;
+    };
+
+/** Static or dynamic MCP resource served by {@link mcpChannel}. */
+export interface McpResource {
+  /** Unique resource URI, such as `ui://app/approval-card`. */
+  readonly uri: string;
+  /** Human-readable name returned in `resources/list`. */
+  readonly name: string;
+  /** Optional description returned in `resources/list`. */
+  readonly description?: string;
+  /** MIME type of the resource. Defaults to `text/html;profile=mcp-app` for `ui://` URIs. */
+  readonly mimeType?: string;
+  /** Optional MCP `_meta` included on `resources/list` and by default on `resources/read` contents. */
+  readonly meta?: McpMeta;
+  /**
+   * Returns the resource body for `resources/read`, or `undefined` to answer
+   * with resource not found.
+   */
+  read(
+    context: McpResourceReadContext,
+  ):
+    | string
+    | Uint8Array
+    | McpResourceContent
+    | undefined
+    | Promise<string | Uint8Array | McpResourceContent | undefined>;
+}
+
 /**
  * Options for {@link mcpChannel}: the required route auth, the route path, and which of the agent's
- * `agent_*` tools, tools, and skills to publish.
+ * `agent_*` tools, tools, skills, and custom resources to publish.
  */
 export interface McpChannelConfig {
   /** Existing eve route-auth policy. Use `none()` for explicit public access. */
@@ -68,19 +155,22 @@ export interface McpChannelConfig {
   readonly route?: string;
   /**
    * Serve the `agent_*` tools, which start and follow a durable agent task.
-   * With `false`, the channel serves only what `tools` and `skills` publish.
+   * Pass an options object to attach per-tool MCP `_meta` (implies enabled).
+   * With `false`, the channel serves only what `tools`, `skills`, and
+   * `resources` publish.
    * @default true
    */
-  readonly agent?: boolean;
+  readonly agent?: boolean | McpAgentOptions;
   /**
    * Also publish the agent's invocable tools, each `tools/call` running the
-   * tool as the route-authenticated caller. While `agent` is on, an agent
+   * tool as the route-authenticated caller. Pass an options object to attach
+   * per-tool MCP `_meta` (implies enabled). While `agent` is on, an agent
    * tool named like an `agent_*` tool is not published. Also advertises the
    * `dev.eve/tool-sessions` extension: a client that declares it joins a tool
    * session by sending `_meta["dev.eve/tool-session"]` on `tools/call`.
    * @default false
    */
-  readonly tools?: boolean;
+  readonly tools?: boolean | McpToolsOptions;
   /**
    * Lets a route-authenticated forwarder, such as another eve agent's
    * `forwardPrincipal` connection, run the published tools as a user it names
@@ -98,6 +188,14 @@ export interface McpChannelConfig {
    * @default false
    */
   readonly skills?: boolean;
+  /**
+   * Additional MCP resources served through `resources/list` and
+   * `resources/read`, readable by every route-authenticated caller. Any `ui://`
+   * resource defaults to `text/html;profile=mcp-app` and advertises the
+   * `io.modelcontextprotocol/ui` extension capability. Composes with
+   * `skills: true`; `skill://` URIs are reserved for agent skills.
+   */
+  readonly resources?: readonly McpResource[];
   /**
    * When a request that reached eve over plain HTTP is accepted. `"loopback"` accepts it only
    * from a loopback host, such as a local `eve dev`. `"forwarded-https"` also accepts it when
@@ -128,12 +226,23 @@ export function mcpChannel(input: McpChannelConfig): McpChannel {
   if (input?.auth === undefined) {
     throw new Error("mcpChannel requires auth. Use none() for explicit public access.");
   }
+  const agentOption = input.agent ?? true;
+  const toolsOption = input.tools ?? false;
   const publish: McpPublishOptions = {
-    agent: input.agent ?? true,
+    agent: agentOption !== false,
+    agentMeta:
+      typeof agentOption === "object" && agentOption !== null
+        ? validateMcpAgentMeta(agentOption.meta)
+        : new Map(),
+    resources: validateMcpResources(input.resources),
     skills: input.skills ?? false,
-    tools: input.tools ?? false,
+    toolMeta:
+      typeof toolsOption === "object" && toolsOption !== null
+        ? validateMcpToolMeta(toolsOption.meta, "tools.meta")
+        : new Map(),
+    tools: toolsOption !== false,
   };
-  if (!publish.agent && !publish.tools && !publish.skills) {
+  if (!publish.agent && !publish.tools && !publish.skills && publish.resources.length === 0) {
     throw new Error(
       "mcpChannel publishes nothing with agent, tools, and skills all false. Enable one.",
     );
@@ -280,7 +389,10 @@ async function authenticateMcpRequest(
 
 interface McpPublishOptions {
   readonly agent: boolean;
+  readonly agentMeta: ReadonlyMap<string, JsonObject>;
+  readonly resources: readonly NormalizedMcpResource[];
   readonly skills: boolean;
+  readonly toolMeta: ReadonlyMap<string, JsonObject>;
   readonly tools: boolean;
 }
 
@@ -321,6 +433,7 @@ async function handleMcpRequest(
         execution,
         description,
         auth.authenticator === "none" && auth.principalType === "anonymous",
+        publish.agentMeta,
       )
     : [];
   const described = publish.tools || publish.skills ? await args.describe() : undefined;
@@ -330,6 +443,7 @@ async function handleMcpRequest(
           invokeTool: args.invokeTool,
           principals,
           reserved: new Set(agentTools.map((tool) => tool.name)),
+          toolMeta: publish.toolMeta,
           tools: described.tools,
         })
       : [];
@@ -337,8 +451,10 @@ async function handleMcpRequest(
   if (publish.tools) {
     features.push({
       capabilities: { extensions: { [MCP_TOOL_SESSIONS_EXTENSION]: {} } },
-      register() {},
     });
+  }
+  if (publish.resources.length > 0) {
+    features.push(createMcpResourcesFeature({ auth, resources: publish.resources }));
   }
   if (publish.skills && described !== undefined) {
     const files = readSkillFileSource(args);
@@ -372,6 +488,7 @@ function createInvocationTools(
   execution: AgentInvocationExecution,
   agentDescription: string | undefined,
   publicAccess: boolean,
+  toolMeta: ReadonlyMap<string, JsonObject>,
 ): readonly McpServerTool[] {
   const publicHandleDescription = publicAccess
     ? " On this public channel, the invocation ID is a bearer capability until workflow retention expires."
@@ -396,6 +513,7 @@ function createInvocationTools(
         inputSchema: z.strictObject({
           message: utf8Bounded(MAX_MESSAGE_BYTES).min(1),
         }),
+        meta: toolMeta.get("agent_start"),
         name: "agent_start",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },
@@ -421,6 +539,7 @@ function createInvocationTools(
           "Terminal statuses are completed, failed, and cancelled. input_required includes questions, approvals, and sign-ins. " +
           `Answer questions and approvals with agent_update; follow sign-in instructions and poll for sign-ins.${publicHandleDescription}`,
         inputSchema: z.strictObject({ invocationId: z.string().min(1).max(MAX_ID_CHARS) }),
+        meta: toolMeta.get("agent_get"),
         name: "agent_get",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },
@@ -452,6 +571,7 @@ function createInvocationTools(
           invocationId: z.string().min(1).max(MAX_ID_CHARS),
           responses: z.array(MCP_INPUT_RESPONSE_SCHEMA).min(1).max(MAX_RESPONSES_PER_UPDATE),
         }),
+        meta: toolMeta.get("agent_update"),
         name: "agent_update",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },
@@ -480,6 +600,7 @@ function createInvocationTools(
           "can race with completion: poll agent_get until status is terminal (cancelled, completed, or failed). " +
           "Safe to call repeatedly.",
         inputSchema: z.strictObject({ invocationId: z.string().min(1).max(MAX_ID_CHARS) }),
+        meta: toolMeta.get("agent_cancel"),
         name: "agent_cancel",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },
