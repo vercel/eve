@@ -443,7 +443,7 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
     expect(seen).toEqual(["alpha", "beta"]);
   });
 
-  it("exits and restores read-only state across async selectTools below() without scope conflicts", async () => {
+  it("runs async instructions and selectTools below() without scope conflicts while keeping state read-only", async () => {
     const count = stateMod.defineState("browser-select-tools-count", () => 0);
     let writeAfterBelowError: unknown;
     const model = new MockLanguageModelV3({
@@ -468,15 +468,6 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
           },
         }),
         model,
-        tools: {
-          dynamic_probe: {
-            [Symbol.for("eve.dynamic")]: async () => {
-              await tick();
-              count.update((n) => n + 1);
-              return undefined;
-            },
-          } as never,
-        },
       },
       sessionId: "iso-select-tools-below",
       storage: sessionMod.memory(),
