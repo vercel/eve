@@ -1,10 +1,17 @@
 import { resolvedPromptLabel, responderName } from "#channel/resolved-prompt.js";
 import { optionStyle, type RequestSettlement } from "#channel/interaction-prompts.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
+import type { Answer } from "#shared/input.js";
 import type { CardChild } from "chat";
 import { Actions, Button, Card, CardText } from "chat";
 
 const FREEFORM_HINT = "Reply with your answer.";
+
+// Telegram caps callback data at 64 bytes, so buttons carry a `<request>.<option>` key
+// that the pressed card in `pendingInputCards` resolves.
+const CARD_ACTION_KEY = /^(\d+)\.(\d+)$/u;
+
+const CARD_ACTION_ANSWER_PREFIX = "chat_sdk_card:";
 
 export function renderInteractions(
   requests: readonly Interaction[],
@@ -20,10 +27,10 @@ export function renderInteractions(
   };
   return {
     card: Card({
-      children: requests.flatMap((request) => {
+      children: requests.flatMap((request, requestIndex) => {
         const label = outcome(request);
         return label === undefined
-          ? renderInteraction(request, inputActionPrefix)
+          ? renderInteraction(request, requestIndex, inputActionPrefix)
           : [CardText(request.request.prompt), CardText(label)];
       }),
     }),
@@ -59,17 +66,16 @@ function renderInteractionText(request: Interaction): string {
   ].join("\n");
 }
 
-function renderInteraction(request: Interaction, inputActionPrefix: string) {
+function renderInteraction(request: Interaction, requestIndex: number, inputActionPrefix: string) {
   const children: CardChild[] = [CardText(request.request.prompt)];
   if (request.request.options && request.request.options.length > 0) {
     children.push(
       Actions(
-        request.request.options.map((option) =>
+        request.request.options.map((option, optionIndex) =>
           Button({
-            id: encodeInputAction(inputActionPrefix, request.interactionId, option.id),
+            id: `${inputActionPrefix}${requestIndex}.${optionIndex}`,
             label: option.label,
             style: optionStyle(option),
-            value: option.id,
           }),
         ),
       ),
@@ -82,17 +88,21 @@ function renderInteraction(request: Interaction, inputActionPrefix: string) {
   return children;
 }
 
-function encodeInputAction(prefix: string, requestId: string, optionId: string): string {
-  return `${prefix}${encodeURIComponent(requestId)}:${encodeURIComponent(optionId)}`;
-}
-
 export function decodeInputAction(
   actionId: string,
   prefix: string,
   value: string | undefined,
-): { interactionId: string; optionId: string } | null {
+  messageId: string | undefined,
+): Answer | null {
   if (!actionId.startsWith(prefix)) return null;
   const encoded = actionId.slice(prefix.length);
+  if (CARD_ACTION_KEY.test(encoded)) {
+    if (!messageId) return null;
+    return {
+      interactionId: `${CARD_ACTION_ANSWER_PREFIX}${encoded}:${messageId}`,
+      optionId: encoded,
+    };
+  }
   const separator = encoded.indexOf(":");
   if (separator <= 0) return null;
   try {
@@ -102,4 +112,20 @@ export function decodeInputAction(
   } catch {
     return null;
   }
+}
+
+export function resolveCardActionAnswer(
+  cards: Readonly<Record<string, { readonly requests: readonly Interaction[] }>> | undefined,
+  answer: Answer,
+): Answer {
+  if (!answer.interactionId.startsWith(CARD_ACTION_ANSWER_PREFIX)) return answer;
+  const rest = answer.interactionId.slice(CARD_ACTION_ANSWER_PREFIX.length);
+  const separator = rest.indexOf(":");
+  const key = CARD_ACTION_KEY.exec(rest.slice(0, separator));
+  if (separator <= 0 || key === null) return answer;
+  const request = cards?.[rest.slice(separator + 1)]?.requests[Number(key[1])];
+  const option = request?.request.options?.[Number(key[2])];
+  return request === undefined || option === undefined
+    ? answer
+    : { interactionId: request.interactionId, optionId: option.id };
 }

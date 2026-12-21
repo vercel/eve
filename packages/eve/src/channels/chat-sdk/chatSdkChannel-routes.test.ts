@@ -193,6 +193,45 @@ describe("chatSdkChannel typed answers", () => {
   });
 });
 
+describe("chatSdkChannel pressed card buttons", () => {
+  it("resolves a pressed button's key against the card it was posted on", async () => {
+    const bridge = chatSdkChannel({
+      adapters: { test: testAdapter() },
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    if (!isCompiledChannel(bridge.channel)) throw new Error("Expected a compiled channel.");
+    const interactionId = "e216a297-6d46-43dc-9274-d84e9c0e8371";
+    const state: Pick<ChatSdkChannelState, "pendingInputCards"> = {
+      pendingInputCards: {
+        "message-1": {
+          requests: [
+            {
+              interactionId,
+              request: {
+                kind: "approval",
+                options: [
+                  { id: "approve", label: "Approve" },
+                  { id: "deny", label: "Deny" },
+                ],
+              },
+            } as never,
+          ],
+          resolved: {},
+        },
+      },
+    };
+
+    const delivered = await bridge.channel.adapter.deliver?.(
+      { answers: [{ interactionId: "chat_sdk_card:0.1:message-1", optionId: "0.1" }] },
+      { session: { auth: { current: null } }, state } as never,
+    );
+
+    expect(delivered).toMatchObject({ answers: [{ interactionId, optionId: "deny" }] });
+  });
+});
+
 describe("chatSdkChannel completing a streamed reply", () => {
   function streamingReply(streamingEditIntervalMs = 0) {
     const adapter = testAdapter();

@@ -44,6 +44,7 @@ import {
   decodeInputAction,
   renderInteractions,
   renderRetiredInputRequest,
+  resolveCardActionAnswer,
 } from "#channels/chat-sdk/input-actions.js";
 import {
   reportUndeliveredReply,
@@ -322,7 +323,12 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
   };
 
   bot.onAction(async (event: ActionEvent) => {
-    const response = decodeInputAction(event.actionId, inputActionPrefix, event.value);
+    const response = decodeInputAction(
+      event.actionId,
+      inputActionPrefix,
+      event.value,
+      event.messageId,
+    );
     if (!response) return;
     const { thread } = event;
     if (!thread) {
@@ -418,7 +424,14 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
       const answer = resolveInputAnswer(channel.state, payload);
       if (answer !== undefined)
         return { answers: parseAnswers([answer]), context: payload.context };
-      return withUndeliveredReplyNote(channel.state, payload, SURFACE_NAME);
+      const answers = payload.answers?.map((pressed) =>
+        resolveCardActionAnswer(channel.state.pendingInputCards, pressed),
+      );
+      return withUndeliveredReplyNote(
+        channel.state,
+        answers === undefined ? payload : { ...payload, answers: parseAnswers(answers) },
+        SURFACE_NAME,
+      );
     },
     events: mergedEvents,
   });
