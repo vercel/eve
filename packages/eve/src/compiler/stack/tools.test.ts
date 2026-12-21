@@ -21,6 +21,7 @@ import { defineTool } from "#tools/definition.js";
 import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
+import { noReply } from "#tools/provided/no-reply.js";
 import { bash } from "#tools/provided/bash.js";
 import { WEB_SEARCH_TOOL_DESCRIPTION, webSearch } from "#tools/provided/web-search.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -686,6 +687,26 @@ describe("dynamic tools", () => {
     expect(() =>
       webSearch({ provider: "exa", providerOptions: { exa: { numResults: 0 } } }),
     ).toThrow('Expected "providerOptions.exa.numResults" to be between 1 and 100');
+  });
+
+  it("propagates interactionOnly for dynamic interaction-only tools", async () => {
+    const { ctx } = definitionSession({
+      tools: [
+        {
+          evaluate: () =>
+            defineTool({
+              description: "End without replying dynamically.",
+              execute: noReply.execute,
+              inputSchema: noReply.inputSchema,
+            }),
+          slug: "no_reply_dyn",
+        },
+      ],
+    });
+    await beforeModelCall(ctx);
+    const resolved = await dynamicTools(ctx);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.interactionOnly).toBe(true);
   });
 });
 

@@ -2,7 +2,7 @@ import type { LanguageModel, ModelMessage } from "ai";
 
 import { ContextContainer, contextStorage, hasNativeAsyncContext } from "#context/container.js";
 import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
-import { runInReadOnlyState } from "#context/read-only-state.js";
+import { runInReadOnlyState, runOutsideReadOnlyState } from "#context/read-only-state.js";
 import {
   AgentSessionRuntimeOverridesKey,
   AuthKey,
@@ -480,10 +480,12 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
     if (selectTools === undefined) return mergeProvidedTools(await below(), provided!, label);
     let lower: ToolTable | undefined;
     const resolvedLazy = new Map<string, ToolEntry>();
-    const load = once(async () => {
-      const base = await below();
-      return (lower = provided === undefined ? base : mergeProvidedTools(base, provided, label));
-    });
+    const load = once(async () =>
+      runOutsideReadOnlyState(async () => {
+        const base = await below();
+        return (lower = provided === undefined ? base : mergeProvidedTools(base, provided, label));
+      }),
+    );
     const isSubagent = run.where.step?.session.rootSessionId !== undefined;
     const toolsCtx: HarnessToolsContext = {
       ...observerCtxFor(run),
@@ -496,7 +498,7 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
         const table = await load();
         const existing = table.entries.get(name) ?? resolvedLazy.get(name);
         if (existing !== undefined) return toPublicTool(name, existing);
-        const entry = await table.lazySource?.resolve(name);
+        const entry = await runOutsideReadOnlyState(() => table.lazySource?.resolve(name));
         if (entry === undefined) return undefined;
         resolvedLazy.set(name, entry);
         return toPublicTool(name, entry);
@@ -547,7 +549,7 @@ function publicSystemResolver(layer: HarnessLayer): Resolver<readonly Section[]>
         : lower;
     }
     let lower: readonly Section[] | undefined;
-    const load = once(async () => (lower = await below()));
+    const load = once(async () => (lower = await runOutsideReadOnlyState(() => below())));
     const parts = await runInReadOnlyState(
       () =>
         instructions(
@@ -713,16 +715,15 @@ export function runRequestStage(
   const layers = stageEntries(stack, "request");
   if (layers.length === 0) return bottom();
   let ctx: HarnessRequestContext | undefined;
-  return runInReadOnlyState(
-    () =>
-      runOnion(
-        layers,
-        undefined,
-        async ({ fn, label }, _, below) =>
-          validateHarnessRequest(await fn((ctx ??= makeCtx()), () => below()), label),
-        bottom,
+  return runOnion(
+    layers,
+    undefined,
+    async ({ fn, label }, _, below) =>
+      validateHarnessRequest(
+        await runInReadOnlyState(() => fn((ctx ??= makeCtx()), below), "request"),
+        label,
       ),
-    "request",
+    bottom,
   );
 }
 
@@ -1687,7 +1688,10 @@ async function layerModel(
         ? definedFields({ model: turnLiveModel, reference: turnModel })
         : undefined;
     const belowResult = once(
-      async () => ((called = true), modelResultOf((under = await loadBelow()) ?? fallback)),
+      async () => (
+        (called = true),
+        modelResultOf((under = await runOutsideReadOnlyState(() => loadBelow())) ?? fallback)
+      ),
     );
     const chosen = await runInReadOnlyState(
       () => model(definedFields({ ...observerCtxFor(run), purpose, turnModel }), belowResult),

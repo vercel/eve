@@ -23,9 +23,11 @@ import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
+import { eveGlobalRegistry } from "#shared/eve-global.js";
+
 type Choice = "first" | "second";
 
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
+const REGISTRY_GLOBAL_KEY = "eve.harness-instrumentation-providers";
 const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
 
 const choice = defineState<Choice>("test.turn-choice", () => "first");
@@ -137,7 +139,7 @@ describe("state a turn.started hook writes", () => {
     trace.disable();
     context.disable();
     propagation.disable();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
+    eveGlobalRegistry().delete(REGISTRY_GLOBAL_KEY);
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
   });
 

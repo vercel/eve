@@ -5,7 +5,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { z } from "zod";
 
-const STORAGE_GLOBAL_KEY = Symbol.for("eve.context-storage");
+import { eveGlobalRegistry } from "#shared/eve-global.js";
+
+const STORAGE_GLOBAL_KEY = "eve.context-storage";
 
 const USAGE = {
   inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 10, total: 10 },
@@ -49,12 +51,13 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
 
   beforeAll(async () => {
     const globalRecord = globalThis as Record<PropertyKey, unknown>;
-    const prevStorage = globalRecord[STORAGE_GLOBAL_KEY];
+    const registry = eveGlobalRegistry();
+    const prevStorage = registry.get(STORAGE_GLOBAL_KEY);
     const prevAls = Object.getOwnPropertyDescriptor(globalThis, "AsyncLocalStorage");
     const prevAsyncContext = Object.getOwnPropertyDescriptor(globalThis, "AsyncContext");
     const originalGetBuiltinModule = process.getBuiltinModule;
 
-    delete globalRecord[STORAGE_GLOBAL_KEY];
+    registry.delete(STORAGE_GLOBAL_KEY);
     delete globalRecord.AsyncLocalStorage;
     delete globalRecord.AsyncContext;
     process.getBuiltinModule = ((id: string) =>
@@ -69,8 +72,8 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
       else Object.defineProperty(globalThis, "AsyncLocalStorage", prevAls);
       if (prevAsyncContext === undefined) delete globalRecord.AsyncContext;
       else Object.defineProperty(globalThis, "AsyncContext", prevAsyncContext);
-      if (prevStorage === undefined) delete globalRecord[STORAGE_GLOBAL_KEY];
-      else globalRecord[STORAGE_GLOBAL_KEY] = prevStorage;
+      if (prevStorage === undefined) registry.delete(STORAGE_GLOBAL_KEY);
+      else registry.set(STORAGE_GLOBAL_KEY, prevStorage);
       vi.resetModules();
     };
 
@@ -438,5 +441,89 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
     );
 
     expect(seen).toEqual(["alpha", "beta"]);
+  });
+
+  it("runs async instructions and selectTools below() without scope conflicts while keeping state read-only", async () => {
+    const count = stateMod.defineState("browser-select-tools-count", () => 0);
+    let writeAfterBelowError: unknown;
+    const model = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: streamFromChunks(textChunks("t1", ["ok"])),
+      }),
+    });
+
+    const session = sessionMod.createCoreSession({
+      agent: {
+        harness: harnessMod.defineHarness({
+          instructions: async (_ctx, below) => [...(await below()), "Browser layer."],
+          selectTools: async (_ctx, below) => {
+            await tick();
+            const tools = await below();
+            try {
+              count.update((n) => n + 10);
+            } catch (error) {
+              writeAfterBelowError = error;
+            }
+            return tools;
+          },
+        }),
+        model,
+      },
+      sessionId: "iso-select-tools-below",
+      storage: sessionMod.memory(),
+    });
+
+    try {
+      const result = await session.send("hello");
+      expect(result.status).toBe("idle");
+      expect(writeAfterBelowError).toBeInstanceOf(Error);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("keeps request callbacks read-only when below() is pending across synchronous and async writes", async () => {
+    const count = stateMod.defineState("browser-pending-below-count", () => 0);
+    let syncWriteError: unknown;
+    let asyncWriteError: unknown;
+    const model = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: streamFromChunks(textChunks("t1", ["ok"])),
+      }),
+    });
+
+    const session = sessionMod.createCoreSession({
+      agent: {
+        harness: harnessMod.defineHarness({
+          request: async (_ctx, below) => {
+            const pending = below();
+            try {
+              count.update((n) => n + 1);
+            } catch (error) {
+              syncWriteError = error;
+            }
+            await Promise.resolve();
+            try {
+              count.update((n) => n + 1);
+            } catch (error) {
+              asyncWriteError = error;
+            }
+            return pending;
+          },
+        }),
+        model,
+      },
+      sessionId: "iso-pending-below-write",
+      storage: sessionMod.memory(),
+    });
+
+    try {
+      const result = await session.send("hello");
+      expect(result.status).toBe("idle");
+      expect(syncWriteError).toBeInstanceOf(Error);
+      expect(asyncWriteError).toBeInstanceOf(Error);
+    } finally {
+      session.close();
+    }
   });
 });

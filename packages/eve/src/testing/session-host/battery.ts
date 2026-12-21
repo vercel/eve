@@ -701,10 +701,9 @@ export function describeSessionHost(name: string, kind: SessionHostKind): void {
             }),
           });
           await finalizeInstrumentationProviders({ serviceName: agentName });
-          onTestFinished(() => {
-            delete (globalThis as Record<symbol, unknown>)[
-              Symbol.for("eve.harness-instrumentation-providers")
-            ];
+          onTestFinished(async () => {
+            const { eveGlobalRegistry } = await import("#shared/eve-global.js");
+            eveGlobalRegistry().delete("eve.harness-instrumentation-providers");
             delete (globalThis as Record<symbol, unknown>)[
               Symbol.for("eve.instrumentation-runtime")
             ];
