@@ -245,4 +245,27 @@ describe("collectOtelPipeline env OTLP fallback", () => {
         .spanProcessors,
     ).toHaveLength(0);
   });
+
+  it("still adds the env OTLP exporter when only eve-managed integrations are seeded alongside otelIntegration()", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example.com");
+    const collected = collectOtelPipeline([
+      agentRunsIntegration(),
+      managedOtelIntegration({ spanProcessors: [processor()] }),
+      otelIntegration(),
+    ]);
+    expect(collected.configuration.spanProcessors).toHaveLength(3);
+  });
+
+  it("skips the env OTLP fallback when OTEL_EXPORTER_OTLP_PROTOCOL is grpc or unsupported", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const collected = collectOtelPipeline([otelIntegration()]);
+      expect(collected.configuration.spanProcessors).toHaveLength(0);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

@@ -792,6 +792,9 @@ describe("fallback target identity", () => {
       "anthropic/claude-sonnet-4-5",
       "anthropic/claude-haiku-4-5",
       "anthropic/claude-opus-4-1",
+      "anthropic/claude-sonnet-4-20250514",
+      "anthropic/claude-opus-4-20250514",
+      "anthropic/claude-sonnet-4-5-20250929",
       "anthropic/claude-3-haiku-20240307",
       "openai/gpt-5",
     ]) {

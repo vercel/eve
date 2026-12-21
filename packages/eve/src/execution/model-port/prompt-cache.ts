@@ -50,7 +50,7 @@ const PRE_GEMINI_3_MODEL =
   /(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;
 
 const ADAPTIVE_CLAUDE_MODEL =
-  /(?:^|\/)claude-[a-z]+-(?:4[.-](?:[6-9]|\d{2,})|[5-9](?:[.-]|$)|\d{2,}(?:[.-]|$))/i;
+  /(?:^|\/)claude-[a-z]+-(?:4[.-](?:[6-9]|[1-9]\d)(?!\d)|[5-9](?:[.-]|$)|\d{2,}(?:[.-]|$))/i;
 
 function lowerCaseOrEmpty(value: unknown): string {
   return typeof value === "string" ? value.toLowerCase() : "";
