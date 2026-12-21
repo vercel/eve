@@ -150,6 +150,13 @@ export class SessionInputQueue {
     return taken.map((entry) => entry.payload);
   }
 
+  sequencesBeforeControl(): readonly number[] {
+    const control = this.entries.findIndex((entry) => entry.kind === "control");
+    return (control === -1 ? this.entries : this.entries.slice(0, control)).flatMap((entry) =>
+      entry.kind === "delivery" ? [entry.sequence] : [],
+    );
+  }
+
   delivery(sequence: number): DeliverHookPayload | undefined {
     return this.queued(sequence)?.delivery;
   }

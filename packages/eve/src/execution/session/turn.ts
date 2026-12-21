@@ -155,6 +155,7 @@ export class SessionExecution {
       options.control,
     );
     try {
+      await turn.admitWaiting();
       const outcome = await this.runTurnSteps(turn, delivery);
       await this.handleBoundaryMessages(turn.takeBoundaryMessages(), outcome.kind === "done");
       if (outcome.kind === "park" && outcome.settled !== undefined) {

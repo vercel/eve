@@ -99,9 +99,9 @@ export default defineChannel({
 });
 ```
 
-Adjacent queued messages combine into one turn only when their full auth contexts match, including identity, issuer, authenticator, and authorization attributes. Their attachments and context stay in payload order. A different auth context ends the batch, and eve doesn't regroup messages across intervening senders. Anonymous messages stay separate. Turns still share the session's conversation history.
+Adjacent queued messages combine into one turn only when their full auth contexts match, including identity, issuer, authenticator, and authorization attributes. Attributes a channel lists in [`preserveAuthAttributes`](/docs/channels/custom#preserving-auth-attributes-mid-turn) don't count, and the latest value applies. Attachments and context stay in payload order. A different auth context ends the batch, and eve doesn't regroup messages across intervening senders. Anonymous messages stay separate. Turns still share the session's conversation history.
 
-By default, a steering message joins only a turn whose caller is its sender. Set `principal` on a steering `turnPolicy` to decide what a message does when the running turn belongs to someone else:
+By default, a steering message joins only a turn whose caller is its sender. One that waits for someone else's turn to end joins its sender's next turn, even when that turn has already started from an earlier message. Set `principal` on a steering `turnPolicy` to decide what a message does when the running turn belongs to someone else:
 
 ```ts
 export default defineChannel({
