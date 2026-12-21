@@ -9,6 +9,7 @@ import {
   createLogger,
   formatError,
   logError,
+  renderLogFields,
   setLogRecordSubscriber,
   type LogRecord,
 } from "#context/logging.js";
@@ -425,5 +426,22 @@ describe("logError", () => {
     expect(detail).toContain("original failure");
     expect(detail).toContain("detail: [Getter]");
     expect(detail).not.toContain("getter failed");
+  });
+
+  it("preserves safe machine error codes while redacting error content", () => {
+    const err = Object.assign(new Error("secret-provider-response"), { code: "ETIMEDOUT" });
+    const rendered = renderLogFields({ error: formatError(err) }, { redactErrors: true });
+    expect(rendered.error).toMatchObject({
+      code: "ETIMEDOUT",
+      message: "[redacted]",
+    });
+    expect(JSON.stringify(rendered)).not.toContain("secret-provider-response");
+
+    const unsafeCode = Object.assign(new Error("secret"), { code: "contains spaces / secrets" });
+    const renderedUnsafe = renderLogFields(
+      { error: formatError(unsafeCode) },
+      { redactErrors: true },
+    );
+    expect((renderedUnsafe.error as Record<string, unknown>).code).toBeUndefined();
   });
 });

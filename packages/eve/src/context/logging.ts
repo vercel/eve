@@ -49,13 +49,21 @@ export function createErrorId(): string {
 }
 
 export function formatError(error: unknown, errorId?: string): JsonObject {
+  const code = extractErrorCode(error);
   const name = extractErrorName(error);
   return {
+    ...(code !== undefined && { code }),
     detail: inspectError(error),
     errorId: errorId ?? createErrorId(),
     message: extractErrorMessage(error),
     ...(name !== undefined && { name }),
   };
+}
+
+function extractErrorCode(error: unknown): string | number | undefined {
+  const code = isObject(error) ? error.code : undefined;
+  if (typeof code === "number" && Number.isFinite(code)) return code;
+  return typeof code === "string" && /^[A-Za-z0-9_.:-]{1,64}$/u.test(code) ? code : undefined;
 }
 
 function extractErrorName(error: unknown): string | undefined {
@@ -112,17 +120,23 @@ export function setLogRecordSubscriber(
   logRecordSubscriber = subscriber;
 }
 
-function isFormattedErrorObject(
-  value: unknown,
-): value is { readonly errorId: string; readonly message: string; readonly name?: string } {
+function isFormattedErrorObject(value: unknown): value is {
+  readonly code?: unknown;
+  readonly errorId: string;
+  readonly message: string;
+  readonly name?: string;
+} {
   return isObject(value) && typeof value.errorId === "string" && typeof value.message === "string";
 }
 
 function redactErrorObject(value: {
+  readonly code?: unknown;
   readonly errorId: string;
   readonly name?: unknown;
 }): JsonObject {
+  const code = extractErrorCode(value);
   return {
+    ...(code !== undefined && { code }),
     errorId: value.errorId,
     message: "[redacted]",
     ...(isNonEmptyString(value.name) && { name: value.name }),
@@ -161,7 +175,11 @@ export function renderLogFields(
     if (value instanceof Error) {
       const formatted = formatError(value);
       out[key] = redactErrors
-        ? redactErrorObject({ errorId: String(formatted.errorId), name: formatted.name })
+        ? redactErrorObject({
+            code: formatted.code,
+            errorId: String(formatted.errorId),
+            name: formatted.name,
+          })
         : formatted;
     } else if (redactErrors && isFormattedErrorObject(value)) {
       out[key] = redactErrorObject(value);
