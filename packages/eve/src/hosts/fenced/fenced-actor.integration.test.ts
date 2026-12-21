@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession } from "#embed/core-session.js";

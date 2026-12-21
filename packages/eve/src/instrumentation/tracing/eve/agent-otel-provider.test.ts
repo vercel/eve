@@ -7,7 +7,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator, otelTelemetry } from "@vercel/agent-runs";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";

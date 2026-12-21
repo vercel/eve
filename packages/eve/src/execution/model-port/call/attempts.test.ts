@@ -459,6 +459,68 @@ describe("model attempts", () => {
       { outcome: "abandoned", runId: "run_0", type: "model.settled" },
     ]);
   });
+
+  it("interrupts step 1 mid-reasoning on steering even after step 0 streamed pre-tool narration", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const step0 = await createBareStepRunner({
+      agent: { model: { id: "m" } },
+      handleEvent: async () => {},
+      resolveModel: async () =>
+        new MockLanguageModelV4({
+          doStream: async () =>
+            streamChunks([
+              { type: "stream-start", warnings: [] },
+              { id: "t0", type: "text-start" },
+              { delta: "Let me look that up.", id: "t0", type: "text-delta" },
+              { id: "t0", type: "text-end" },
+              { input: "{}", toolCallId: "call_0", toolName: "lookup", type: "tool-call" },
+              { finishReason: { raw: undefined, unified: "tool-calls" }, type: "finish", usage },
+            ]),
+        }),
+      tools: lookupTools(),
+    })(sessionOf("per-step-steering"), { message: "Alice asks for the weekly summary." });
+    expect(step0.outcome).toEqual({ kind: "continue" });
+
+    const steering = new AbortController();
+    const step1Events: SessionEvent[] = [];
+    const step1 = await createBareStepRunner({
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async (event) => {
+        step1Events.push(event);
+        if (event.type === "content.delta" && event.data.kind === "reasoning") steering.abort();
+      }),
+      resolveModel: async () =>
+        new MockLanguageModelV4({
+          doStream: async () =>
+            streamChunks([
+              { type: "stream-start", warnings: [] },
+              { id: "r1", type: "reasoning-start" },
+              { delta: "Thinking about step 1", id: "r1", type: "reasoning-delta" },
+              { id: "r1", type: "reasoning-end" },
+              { id: "t1", type: "text-start" },
+              { delta: "Should not stream.", id: "t1", type: "text-delta" },
+              { id: "t1", type: "text-end" },
+              { finishReason: { raw: undefined, unified: "stop" }, type: "finish", usage },
+            ]),
+        }),
+      steeringSignal: steering.signal,
+      tools: lookupTools(),
+    })(step0.session);
+
+    expect(steering.signal.aborted).toBe(true);
+    expect(step1.outcome).toEqual({ kind: "continue", checkpoint: true });
+    expect(step1Events.some((e) => e.type === "content.delta" && e.data.kind === "text")).toBe(
+      false,
+    );
+    expect(flatFacts(step1Events.filter((event) => event.type.startsWith("model.")))).toMatchObject(
+      [
+        { runId: "run_1", type: "model.requested" },
+        { attempt: 0, runId: "run_1", type: "model.started" },
+        { finishReason: "other", outcome: "completed", runId: "run_1", type: "model.settled" },
+      ],
+    );
+  });
 });
 
 describe("run attributes", () => {
@@ -706,5 +768,130 @@ describe("image rejection recovery", () => {
     );
     expect(result.outcome).toEqual({ kind: "settled", turn: { output: "Finished." } });
     expect(seenReasoning).toEqual(["xhigh", "low"]);
+  });
+
+  it("forwards toolChoice and chunk timeouts from harness request stage into model doStream", async () => {
+    const { defineHarness } = await import("#shared/harness-definition.js");
+    const { validateHarnessRequest } = await import("#shared/validate-harness-request.js");
+    const seenToolChoices: unknown[] = [];
+    const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async (options) => {
+      seenToolChoices.push(options.toolChoice);
+      return seenToolChoices.length === 1 ? lookupCall() : reply("Done.");
+    });
+
+    const ctx = new ContextContainer();
+    const kernel = createBareStepRunner({
+      agent: {
+        harness: defineHarness({
+          request: async (requestCtx, below) => {
+            const base = await below();
+            return {
+              ...base,
+              timeout: { chunkMs: 5_000, firstChunkMs: 10_000 },
+              toolChoice: requestCtx.step === 0 ? { tool: "lookup" } : "auto",
+            };
+          },
+        }),
+        model: { id: "anthropic/claude-opus-5.5" },
+      },
+      handleEvent: async () => {},
+      resolveModel: async () => new MockLanguageModelV4({ doStream }),
+      tools: new Map([
+        [
+          "lookup",
+          {
+            description: "Look up data",
+            execute: async () => "ok",
+            inputSchema: jsonSchema({ type: "object" }),
+            name: "lookup",
+          },
+        ],
+      ]),
+    });
+
+    const result = await contextStorage.run(ctx, () =>
+      kernel(sessionOf("tool-choice-timeouts"), { message: "Check lookup." }),
+    );
+    expect(result.outcome).toEqual({ kind: "continue" });
+    expect(seenToolChoices).toEqual([{ toolName: "lookup", type: "tool" }]);
+
+    const { DefinitionFailedError } = await import("#shared/definition-error.js");
+    const { refreshSwitchedRequest, streamModelAttempt } =
+      await import("#execution/model-port/call/attempt-helpers.js");
+
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: "invalid", tools: {} },
+        "test",
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: "required", tools: {} },
+        "test",
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], toolChoice: { tool: "missing" }, tools: {} },
+        "test",
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: "invalid", tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { firstChunkMs: 0 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.firstChunkMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { firstChunkMs: 2_147_483_648 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.firstChunkMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { chunkMs: -1 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.chunkMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { chunkMs: 2_147_483_648 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.chunkMs/);
+
+    const switched = refreshSwitchedRequest(
+      {
+        instructions: [],
+        messages: [],
+        timeout: { chunkMs: 4_000, firstChunkMs: 5_000 },
+        toolChoice: "none",
+        tools: {},
+      },
+      new Set(["timeout", "toolChoice"]),
+    );
+    expect(switched.toolChoice).toBe("none");
+    expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000 });
+
+    expect(() =>
+      streamModelAttempt(
+        { timeout: { chunkMs: 2_147_483_648 } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      streamModelAttempt(
+        { toolChoice: { tool: "missing" } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
   });
 });

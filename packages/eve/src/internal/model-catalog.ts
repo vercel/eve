@@ -1,34 +1,20 @@
-import { z } from "#compiled/zod/index.js";
-
 const THINKING_SUFFIX = "-thinking";
 const MODEL_METADATA_KIND = "eve-model-metadata";
 const MODEL_METADATA_VERSION = 1;
 
-export const catalogModelProviderSchema = z
-  .object({
-    provider: z.string().min(1),
-    providerModelId: z.string().min(1),
-    contextWindowTokens: z.number().int().nonnegative().optional(),
-    maxOutputTokens: z.number().int().nonnegative().optional(),
-  })
-  .passthrough();
+export interface CatalogModelProvider {
+  [key: string]: unknown;
+  provider: string;
+  providerModelId: string;
+  contextWindowTokens?: number | undefined;
+  maxOutputTokens?: number | undefined;
+}
 
-export const catalogModelSchema = z
-  .object({
-    slug: z.string().min(1),
-    providers: z.array(catalogModelProviderSchema).min(1),
-  })
-  .passthrough();
-
-export const modelCatalogResponseSchema = z
-  .object({
-    models: z.array(catalogModelSchema),
-    providerAliases: z.record(z.string(), z.string()),
-  })
-  .passthrough();
-
-export type CatalogModelProvider = z.infer<typeof catalogModelProviderSchema>;
-export type CatalogModel = z.infer<typeof catalogModelSchema>;
+export interface CatalogModel {
+  [key: string]: unknown;
+  slug: string;
+  providers: CatalogModelProvider[];
+}
 
 export interface ModelCatalog {
   readonly models: readonly CatalogModel[];
@@ -41,35 +27,21 @@ export interface ModelCatalogEntry {
   readonly slug: string;
 }
 
-export const modelMetadataSchema = z
-  .object({
-    fetchedAt: z.string().nullable(),
-    kind: z.literal(MODEL_METADATA_KIND),
-    models: z.array(
-      z
-        .object({
-          slug: z.string().min(1),
-          providers: z
-            .array(
-              z
-                .object({
-                  contextWindowTokens: z.number().int().positive(),
-                  maxOutputTokens: z.number().int().positive().optional(),
-                  provider: z.string().min(1),
-                  providerModelId: z.string().min(1),
-                })
-                .strict(),
-            )
-            .min(1),
-        })
-        .strict(),
-    ),
-    providerAliases: z.record(z.string(), z.string()),
-    version: z.literal(MODEL_METADATA_VERSION),
-  })
-  .strict();
-
-export type ModelMetadata = z.infer<typeof modelMetadataSchema>;
+export interface ModelMetadata {
+  fetchedAt: string | null;
+  kind: typeof MODEL_METADATA_KIND;
+  models: {
+    slug: string;
+    providers: {
+      contextWindowTokens: number;
+      maxOutputTokens?: number | undefined;
+      provider: string;
+      providerModelId: string;
+    }[];
+  }[];
+  providerAliases: Record<string, string>;
+  version: typeof MODEL_METADATA_VERSION;
+}
 
 export function createModelMetadata(
   input: { readonly catalog: ModelCatalog; readonly fetchedAt: string } | null,

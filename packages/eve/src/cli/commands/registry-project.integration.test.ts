@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { parse as parseJsonc } from "#compiled/jsonc-parser/index.js";
+import { parse as parseJsonc } from "jsonc-parser";
 
 import {
   prepareWebChatProjectRoot,

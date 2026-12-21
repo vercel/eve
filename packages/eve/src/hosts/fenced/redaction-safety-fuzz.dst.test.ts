@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { MAX_INLINE_HISTORY_RESULT_BYTES } from "#execution/tool-port/project-tool-output.js";

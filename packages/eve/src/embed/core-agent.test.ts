@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { buildDirectoryHarness } from "#compiler/stack/catalog.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -8,7 +8,7 @@ import { hasStage, stackOf } from "#definitions/harness/stack.js";
 import { assembleCoreAgent, createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { createCoreAgent, defineTool as defineCoreTool } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { DEFAULT_CORE_TOOLS, defaultToolsHarness } from "#tools/core-default-tools.js";
+import { DEFAULT_CORE_TOOLS } from "#tools/core-default-tools.js";
 import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
@@ -453,14 +453,14 @@ describe("createBareCoreAgent", () => {
     expect(JSON.stringify(scripted.calls[0]?.prompt)).toContain("Be direct.");
   });
 
-  it("auto-registers durable tools when composed with defaultToolsHarness", async () => {
+  it("auto-registers durable tools when composed with a tools harness", async () => {
     let clock = 10_000;
     const scripted = createScriptedModel([
       { toolCall: { id: "bare-sleep-1", input: { seconds: 3 }, name: "sleep" } },
       "Bare sleep finished.",
     ]);
     const bare = createBareCoreAgent({
-      harness: defaultToolsHarness,
+      harness: defineHarness({ tools: DEFAULT_CORE_TOOLS }),
       model: scripted.model,
       name: "bare-with-default-tools",
     });

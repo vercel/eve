@@ -7,7 +7,7 @@ import {
   LockWaitlistFullError as SdkLockWaitlistFullError,
   RateLimitMaxWaitError as SdkRateLimitMaxWaitError,
   RetryableError as SdkRetryableError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 import { sanitizeWorkflowLockOptions } from "#shared/workflow-lock.js";
 
 const WORKFLOW_CONTEXT_SYMBOL = Symbol.for("WORKFLOW_CONTEXT");

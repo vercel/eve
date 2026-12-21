@@ -1,4 +1,4 @@
-import type { World } from "#compiled/@workflow/world/index.js";
+import type { World } from "@workflow/world";
 import { walkCauseChain } from "#shared/errors.js";
 import { isRunExpired, isRunNotFound } from "#shared/run-errors.js";
 

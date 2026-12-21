@@ -1,17 +1,15 @@
-import {
-  updateProjectTrustedSourcesFromJSON,
-  type UpdateProjectTrustedSources,
-  trustedSourcesToJSON,
-} from "#compiled/@vercel/sdk/index.js";
 import { captureVercel } from "#setup/primitives/index.js";
 import type { Prompter } from "#setup/prompter.js";
 import { normalizeVercelApiResult } from "#setup/vercel-api-failure.js";
 import type { VerifiedVercelTarget } from "#setup/vercel-deployment.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import {
+  parseTrustedSources,
   planTrustedSourceAccess,
+  trustedSourcesToJSON,
   type TrustedSourceProject,
+  type UpdateProjectTrustedSources,
 } from "./vercel-trusted-sources-policy.js";
 
 type VercelTrustedSourcePreparation =
@@ -56,13 +54,6 @@ function parseJson(stdout: string): unknown {
   } catch {
     return undefined;
   }
-}
-
-function parseTrustedSources(value: unknown): UpdateProjectTrustedSources | undefined {
-  const json = JSON.stringify(value);
-  if (json === undefined) return undefined;
-  const parsed = updateProjectTrustedSourcesFromJSON(json);
-  return parsed.ok ? parsed.value : undefined;
 }
 
 function parseProject(stdout: string): VercelProject | undefined {

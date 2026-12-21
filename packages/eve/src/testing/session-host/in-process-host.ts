@@ -1,8 +1,5 @@
 import type { Runtime } from "#channel/types.js";
-import {
-  dehydrateStepArguments,
-  hydrateStepArguments,
-} from "#compiled/@workflow/core/serialization.js";
+import { dehydrateStepArguments, hydrateStepArguments } from "@workflow/core/serialization";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";

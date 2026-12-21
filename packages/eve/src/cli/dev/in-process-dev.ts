@@ -124,9 +124,7 @@ export async function startInProcessDev(
   if (options.isClosed?.() === true) {
     throw new Error("In-process development server was closed during startup.");
   }
-  const restoreWorkflowSandbox = installWorkflowSandboxLoader(
-    () => import("#compiled/run/index.js"),
-  );
+  const restoreWorkflowSandbox = installWorkflowSandboxLoader(() => import("run"));
   await loadDevelopmentEnvironmentFiles(options.appRoot);
   const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const restoreEnv = patchEnv({
@@ -325,10 +323,10 @@ export function createInProcessDevelopmentServer(
       wroteServerState = false;
     }
     await httpServer?.close().catch(() => undefined);
+    await sharedRuntime?.dispose().catch(() => undefined);
     unregisterSubscriptions?.();
     subscriptions?.close();
     unregisterRuntime?.();
-    await sharedRuntime?.dispose().catch(() => undefined);
     releaseAgent?.();
     await devHandle?.close().catch(() => undefined);
     restoreEnv?.();
@@ -515,22 +513,24 @@ export function createInProcessDevelopmentServer(
             return bootSubscriptionsPromise;
           };
 
+          const activeRuntime = (): Promise<LocalRuntime> =>
+            sharedRuntime !== undefined ? Promise.resolve(sharedRuntime) : ensureRuntime();
           const lazyRuntime: Runtime = {
             createSession: async (input) => await (await ensureRuntime()).createSession(input),
             dispatchContinuation: async (input) =>
-              await (await ensureRuntime()).dispatchContinuation(input),
-            dispatchSession: async (input) => await (await ensureRuntime()).dispatchSession(input),
+              await (await activeRuntime()).dispatchContinuation(input),
+            dispatchSession: async (input) => await (await activeRuntime()).dispatchSession(input),
             resolveContinuation: async (token, opts) =>
-              await (await ensureRuntime()).resolveContinuation(token, opts),
+              await (await activeRuntime()).resolveContinuation(token, opts),
             getEventStream: async (sessionId, opts) =>
-              await (await ensureRuntime()).getEventStream(sessionId, opts),
+              await (await activeRuntime()).getEventStream(sessionId, opts),
             getLineStream: async (sessionId, opts) =>
-              await (await ensureRuntime()).getLineStream(sessionId, opts),
+              await (await activeRuntime()).getLineStream(sessionId, opts),
             getStreamTailIndex: async (sessionId) =>
-              await (await ensureRuntime()).getStreamTailIndex(sessionId),
+              await (await activeRuntime()).getStreamTailIndex(sessionId),
             readChildBinding: async (sessionId, childSessionId) =>
               await (
-                await ensureRuntime()
+                await activeRuntime()
               ).readChildBinding!(sessionId, childSessionId),
           };
           unregisterRuntime = registerInProcessRuntime(lazyRuntime);
@@ -623,7 +623,7 @@ export function createInProcessDevelopmentServer(
               { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
               { declared },
             ] = await Promise.all([
-              import("#compiled/@vercel/queue/index.js"),
+              import("@vercel/queue"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#schedules/internal/consumer-route.js"),
               import("#runtime/types.js"),

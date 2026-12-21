@@ -1,18 +1,12 @@
 import "#runtime/register-eve-host.js";
 import { formatTraceparent } from "#protocol/traceparent.js";
-import {
-  context,
-  ROOT_CONTEXT,
-  trace,
-  type Context,
-  type SpanContext,
-} from "#compiled/@opentelemetry/api/index.js";
-import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { context, ROOT_CONTEXT, trace, type Context, type SpanContext } from "@opentelemetry/api";
+import { otelTelemetry } from "@vercel/agent-runs";
 import {
   activeTraceOperation,
   truncateTelemetryText,
   withErrorContent,
-} from "#compiled/@vercel/agent-runs/otel.js";
+} from "@vercel/agent-runs/otel";
 import { contextStorage, type AlsContext } from "#context/container.js";
 import { AgentIdentityKey, SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
@@ -100,6 +94,18 @@ export function connectionEventError(error: unknown): Error {
   return summary;
 }
 
+export function connectionEventErrorFields(error: Error): Record<string, string | number> {
+  const candidate = error as { code?: unknown; statusCode?: unknown };
+  return {
+    ...(typeof candidate.code === "string" || typeof candidate.code === "number"
+      ? { errorCode: candidate.code }
+      : undefined),
+    ...(typeof candidate.statusCode === "number"
+      ? { statusCode: candidate.statusCode }
+      : undefined),
+  };
+}
+
 type EventOperation =
   | "catalog"
   | "subscribe"
@@ -134,8 +140,10 @@ export async function withConnectionEventSpan<T>(
       try {
         return await execute(reference);
       } catch (error) {
-        logError(log, "connection event operation failed", connectionEventError(error), {
+        const sanitized = connectionEventError(error);
+        logError(log, "connection event operation failed", sanitized, {
           ...attributes,
+          ...connectionEventErrorFields(sanitized),
           operation: input.operation,
         });
         throw error;

@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { conversationOf } from "#client/conversation.js";
-import { hookLayer } from "#compiler/stack/hooks.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { SessionIdKey } from "#context/keys.js";
+import { contextStorage } from "#context/container.js";
+import { hookLayer, runHookLayer } from "#compiler/stack/hooks.js";
 import { ContextContainer } from "#context/container.js";
 import { HandleEventKey, SessionKey } from "#context/keys.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
@@ -62,15 +65,53 @@ describe("core tool ctx.emitData over coreTestSession and createToolExecuteWithA
     const view = foldEvents(emptySessionView(), events);
     const tablesView = viewOfEvents(events).view;
     const hookCtx = sessionContext("core-custom-data-tool");
-    const matchedTypes = events.flatMap((event, index) => {
-      const effects =
-        wildcardLayer.resolveEffects?.(
-          hookCtx,
-          { written: [{ event, position: { index, line: 0 }, progress: false, view: tablesView }] },
-          {},
-        ) ?? [];
-      return effects.length > 0 ? [event.type] : [];
+    hookCtx.set(SessionIdKey, "core-custom-data-tool");
+    enterSessionProjection(hookCtx, undefined);
+    const matchedTypes: string[] = [];
+    const seen = new Set<string>();
+    const spyLayer = hookLayer({
+      events: {
+        "*": (event) => {
+          seen.add(event.type);
+          matchedTypes.push(event.type);
+        },
+      },
+      logicalPath: "hooks/wildcard.ts",
+      slug: "wildcard",
+      sourceId: "hooks/wildcard.ts",
+      sourceKind: "module",
     });
+    void wildcardLayer;
+    await contextStorage.run(hookCtx, () =>
+      runHookLayer(spyLayer, {
+        agent: { name: "test", nodeId: "root" },
+        auth: null,
+        base: {
+          channel: { id: "ch", kind: "direct" } as never,
+          getSandbox: (() => {
+            throw new Error("no sandbox");
+          }) as never,
+          getToken: (async () => undefined) as never,
+          requireAuth: (async () => {
+            throw new Error("no auth");
+          }) as never,
+          session: { auth: { current: null, initiator: null }, id: "core-custom-data-tool" },
+          to: () => {
+            throw new Error("no channel");
+          },
+        } as never,
+        channelKind: "direct",
+        channelName: "direct",
+        ctx: hookCtx,
+        onEmitData: () => {},
+        written: events.map((event, index) => ({
+          event,
+          position: { index, line: 0 },
+          progress: false,
+          view: tablesView,
+        })),
+      }),
+    );
     expect(ofType(events, "data.emitted")).toHaveLength(2);
     expect(matchedTypes).toContain("call.settled");
     expect(matchedTypes).not.toContain("data.emitted");

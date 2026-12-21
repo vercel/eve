@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import {
   buildDirectoryHarness,
@@ -713,7 +713,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
 
     const { ContextContainer, contextStorage } = await import("#context/container.js");
     const { SessionIdKey, SessionKey } = await import("#context/keys.js");
-    const { catalogFloorLayer } = await import("#compiler/stack/catalog.js");
+    const { catalogFloorLayerFor } = await import("#compiler/stack/catalog.js");
     const { harnessStepDraft, stackOf, stepCatalogFromTable } =
       await import("#definitions/harness/stack.js");
     const { enterSessionProjection } = await import("#harness/session-machine/current.js");
@@ -748,7 +748,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     ]);
     const stack = {
       ...policy,
-      layers: [...policy.layers, catalogFloorLayer, connSeed],
+      layers: [...policy.layers, catalogFloorLayerFor(), connSeed],
     };
     const catalog = await contextStorage.run(container, async () => {
       const draft = harnessStepDraft(stack, {
@@ -777,7 +777,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     const directPolicy = stackOf([{ harness: promoteThenDrop, label: "test" }]);
     const directStack = {
       ...directPolicy,
-      layers: [...directPolicy.layers, catalogFloorLayer, connSeed],
+      layers: [...directPolicy.layers, catalogFloorLayerFor(), connSeed],
     };
     const directCatalog = await contextStorage.run(container, async () => {
       const draft = harnessStepDraft(directStack, {

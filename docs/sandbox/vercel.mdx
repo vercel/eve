@@ -57,9 +57,13 @@ Outside Vercel and without a linked project, such as in CI or on a self-hosted s
 
 ## Live sandbox options
 
-`open()` accepts Vercel compute resources, timeout, environment variables, network policy, managed credentials, and Drive mounts. They apply only when eve creates the sandbox. Reopening the sandbox or resuming it keeps the original environment variables, mounts, and network policy. This also applies to sandboxes created without a snapshot: the configured network policy is active during base setup, even if initialization fails. Pass `env` to `run()` or `spawn()` to override a variable for one command, or call `setNetworkPolicy()` to change the live policy.
+`open()` accepts Vercel compute resources, timeout, environment variables, network policy, managed credentials, Drive mounts, `region`, `failoverRegions`, `ports`, `snapshotExpiration`, and `keepLastSnapshots`. All of them except `mounts` can also be set on `VercelSandbox.environment()` as defaults. They apply only when eve creates the sandbox. Reopening the sandbox or resuming it keeps the original environment variables, mounts, and network policy. This also applies to sandboxes created without a snapshot: the configured network policy is active during base setup, even if initialization fails. Pass `env` to `run()` or `spawn()` to override a variable for one command, or call `setNetworkPolicy()` to change the live policy.
 
-Set `image`, `source`, `tags`, project credentials, and `fetch` on the environment, because `open()` doesn't accept them. eve sets the sandbox's name and persistence itself.
+- `region` and `failoverRegions`: set the primary Vercel region (such as `"iad1"`) and ordered fallback regions.
+- `ports`: TCP ports (`number[]`) to expose from the sandbox.
+- `snapshotExpiration` and `keepLastSnapshots`: configure persistent-sandbox snapshot retention (`snapshotExpiration` in milliseconds; `keepLastSnapshots` accepts `{ count, expiration?, deleteEvicted? }`).
+
+Set `image`, `source`, `tags`, project credentials, and `fetch` on the environment, because `open()` doesn't accept them. Vercel Sandbox allows at most 5 `tags` per sandbox, with `"agent"`, `"channel"`, and `"sessionId"` reserved by eve. eve sets the sandbox's name and persistence itself.
 
 If initialization fails, eve keeps the sandbox and runs the selector against it again on the next access. If the named Vercel Sandbox later disappears, or it stopped and its snapshot expired, eve runs the selector again to start a fresh sandbox. Files from the old sandbox are not kept.
 

@@ -1,6 +1,6 @@
 // @linux-only: HTTP /eve/v1/connections/callback route smoke test for tool OAuth and subagent model sign-in relay
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/agent.js";

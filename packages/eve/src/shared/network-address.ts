@@ -1,6 +1,6 @@
 import { BlockList, isIP } from "node:net";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 export const httpServerUrlSchema = z.url({ protocol: /^https?$/ });
 
@@ -44,6 +44,12 @@ function normalizeAddress(host: string): string {
     const candidate = withoutZone.slice("::ffff:".length);
     if (isIP(candidate) === 4) {
       return candidate;
+    }
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(candidate);
+    if (hexMatch !== null) {
+      const high = Number.parseInt(hexMatch[1]!, 16);
+      const low = Number.parseInt(hexMatch[2]!, 16);
+      return `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`;
     }
   }
 

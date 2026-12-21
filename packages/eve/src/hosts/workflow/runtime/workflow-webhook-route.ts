@@ -1,4 +1,4 @@
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 
 import { resumeWebhook } from "#hosts/workflow/runtime/runtime.js";
 import { WORKFLOW_WEBHOOK_ROUTE_PATTERN } from "#protocol/routes.js";

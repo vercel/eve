@@ -11,12 +11,8 @@ import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { getStandardSchemaProperties, readJsonSchemaEmitter } from "#shared/schema-emission.js";
 import { isDisabledToolSentinel } from "#tools/definition.js";
-import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
-import {
-  WEB_SEARCH_FALLBACK_PROVIDERS,
-  WEB_SEARCH_PROVIDERS,
-  type WebSearchSelection,
-} from "#shared/web-search.js";
+import { isWebSearchToolDefinition, type WebSearchSelection } from "#shared/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
   expectBoolean,
   expectFunction,
@@ -77,29 +73,10 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     return { kind: "disabled" };
   }
   if (isWebSearchToolDefinition(value)) {
-    const record = expectObjectRecord(value, message);
-    if (record.deferred !== undefined) {
-      throw new Error(
-        `${message} Provider tools can't be deferred: the provider has to see their definition. Remove "deferred".`,
-      );
-    }
-    expectOnlyKnownKeys(record, ["fallback", "kind", "provider"], message);
-    const provider = expectOneOf(record.provider, WEB_SEARCH_PROVIDERS, "provider", message);
-    if (record.fallback === undefined) {
-      return { kind: "web-search-tool", selection: { provider } };
-    }
-    if (provider !== "native") {
-      throw new Error(
-        `${message} "fallback" applies only to provider "native"; provider "${provider}" serves every AI Gateway model.`,
-      );
-    }
-    const fallback = expectOneOf(
-      record.fallback,
-      WEB_SEARCH_FALLBACK_PROVIDERS,
-      "fallback",
-      message,
-    );
-    return { kind: "web-search-tool", selection: { fallback, provider } };
+    return {
+      kind: "web-search-tool",
+      selection: validateWebSearchSelectionWithOptions(value, message),
+    };
   }
 
   const record = expectObjectRecord(value, message);
@@ -263,16 +240,3 @@ function modelInputSchemaOf(source: unknown, serve: boolean): JsonObject {
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 
 export { assertNoOwnTaskIdInput };
-
-function expectOneOf<const T extends string>(
-  value: unknown,
-  allowed: readonly T[],
-  field: string,
-  message: string,
-): T {
-  const text = expectString(value, message);
-  if (!(allowed as readonly string[]).includes(text)) {
-    throw new Error(`${message} Expected "${field}" to be one of: ${allowed.join(", ")}.`);
-  }
-  return text as T;
-}

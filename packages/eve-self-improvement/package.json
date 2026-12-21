@@ -1,6 +1,6 @@
 {
   "name": "@eve/self-improvement",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Evidence-backed self-improvement for eve agents on Vercel",
   "keywords": [
     "eve",
@@ -65,7 +65,7 @@
     "@electric-sql/pglite": "0.5.16",
     "@types/node": "catalog:",
     "@types/pg": "8.23.1",
-    "@vercel/blob": "3.0.0",
+    "@vercel/blob": "3.0.1",
     "esbuild": "0.28.2",
     "eve": "workspace:*",
     "pg": "8.23.1",

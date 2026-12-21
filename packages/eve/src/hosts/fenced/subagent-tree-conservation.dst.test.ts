@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { CORE_TASK_CANCEL_TOOL_NAME, CORE_TASK_WAIT_TOOL_NAME } from "#embed/bare-core-agent.js";
 import { createCoreSession } from "#embed/core-session.js";

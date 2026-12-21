@@ -38,8 +38,8 @@ vi.mock("#channels/chat-sdk/index.js", () => ({
   })),
   messageContentOf: (message: Message) => message.text,
 }));
-vi.mock("#compiled/@chat-adapter/state-memory/index.js", () => ({ createMemoryState }));
-vi.mock("#compiled/@photon-ai/chat-adapter-imessage/index.js", () => ({
+vi.mock("@chat-adapter/state-memory", () => ({ createMemoryState }));
+vi.mock("@photon-ai/chat-adapter-imessage", () => ({
   createiMessageAdapter,
 }));
 vi.mock("#channel/auth/definitions.js", () => ({ vercelOidc }));
@@ -48,7 +48,7 @@ import {
   defaultPhotonAuth,
   photonIMessageChannel,
 } from "#channels/photon/photonIMessageChannel.js";
-import { getEmoji, Message } from "#compiled/chat/index.js";
+import { getEmoji, Message } from "chat";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 

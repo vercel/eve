@@ -121,15 +121,16 @@ The response has `cache-control: no-store` and a `{ ok: false, code, error }` JS
 
 `eve/channels/auth` ships these helpers:
 
-| Helper           | Use when                                                                                           |
-| ---------------- | -------------------------------------------------------------------------------------------------- |
-| `localDev()`     | Local development. Accepts requests only while the process is an `eve dev` or `vercel dev` server. |
-| `vercelOidc()`   | The common Vercel deployment path. Verifies a Vercel OIDC bearer JWT.                              |
-| `none()`         | You want to accept anonymous traffic explicitly (use as the final entry).                          |
-| `httpBasic(...)` | Operator or service access via a shared username/password.                                         |
-| `jwtHmac(...)`   | You control a shared-secret JWT signer.                                                            |
-| `jwtEcdsa(...)`  | You verify asymmetric JWTs minted by another system.                                               |
-| `oidc(...)`      | You want eve to verify OIDC-issued tokens from an arbitrary issuer.                                |
+| Helper               | Use when                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `localDev()`         | Local development. Accepts requests only while the process is an `eve dev` or `vercel dev` server.                       |
+| `vercelOidc()`       | The common Vercel deployment path. Verifies a Vercel OIDC bearer JWT.                                                    |
+| `none()`             | You want to accept anonymous traffic explicitly (use as the final entry).                                                |
+| `httpBasic(...)`     | Operator or service access via a shared username/password.                                                               |
+| `jwtHmac(...)`       | You control a shared-secret JWT signer.                                                                                  |
+| `jwtEcdsa(...)`      | You verify asymmetric JWTs minted by another system.                                                                     |
+| `oidc(...)`          | You want eve to verify OIDC-issued tokens from an arbitrary issuer.                                                      |
+| `oauthResource(...)` | Wrap an auth policy with OAuth protected-resource metadata (see [Interactive OAuth](../channels/mcp#interactive-oauth)). |
 
 `httpBasic(credentials, { realm })` renders `realm` on the `WWW-Authenticate: Basic` challenge (e.g. `Basic realm="agent", charset="UTF-8"`) so browsers label their login prompt. Omit `realm` to use `"eve"`. Usernames and passwords are normalized to Unicode NFC before comparison. If either credential is unset or is not a string with non-whitespace content, `httpBasic()` rejects requests and logs an error once per authenticator.
 

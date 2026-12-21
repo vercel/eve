@@ -1,4 +1,4 @@
-import type { Command } from "#compiled/commander/index.js";
+import type { Command } from "commander";
 import type { ResolvedDiscoveryProject } from "#discover/project.js";
 import type { EveProjectContext } from "#internal/project-context.js";
 

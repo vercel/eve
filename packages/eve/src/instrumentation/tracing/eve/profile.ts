@@ -1,8 +1,4 @@
-import type {
-  Attributes,
-  MappingContext,
-  OutputMapping,
-} from "#compiled/@vercel/agent-runs/index.js";
+import type { Attributes, MappingContext, OutputMapping } from "@vercel/agent-runs";
 import { currentTraceSessionId } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 
 export function eveOutputMapping(options?: {

@@ -13,6 +13,7 @@ import {
   type SteeringOptions,
   type SteeringTurn,
 } from "#kernel/admission.js";
+import { ANONYMOUS_PRINCIPAL } from "#kernel/principal.js";
 import type { SessionExecutionInput } from "#execution/session/turn.js";
 import type { TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
@@ -106,7 +107,7 @@ export class ActiveTurn {
       this.steeringController.abort();
   };
 
-  private get awaitsPerson(): boolean {
+  get awaitsPerson(): boolean {
     const { state } = readDurableSession(this.input.cursor.sessionState);
     const view = storedProjection(state).view;
     return openRequests(view).length > 0 || openSignIns(view).length > 0;
@@ -132,17 +133,32 @@ export class ActiveTurn {
     this.unsubscribeDelivery = this.input.inbox.onDelivery(this.signalSteering);
   }
 
+  private signalTrackedSteering(): void {
+    if (
+      !this.input.cursor.sessionState.hasProxyInputRequests &&
+      [...this.tracked.keys()].some((sequence) => this.steersNow(sequence))
+    )
+      this.steeringController.abort();
+  }
+
   private steersNow(sequence: number): boolean {
     const delivery = this.input.queue.delivery(sequence);
     return (
       delivery !== undefined &&
-      (this.input.queue.context(sequence) !== undefined ||
+      ((this.input.queue.context(sequence) !== undefined &&
+        isSteeringDelivery(delivery, this.identity, { heldOnPerson: true })) ||
         isSteeringMessage(delivery, this.identity, { paused: this.awaitsPerson }))
     );
   }
 
   private forget(sequence: number): void {
     this.tracked.delete(sequence);
+  }
+
+  async admitWaiting(): Promise<void> {
+    if (this.#control || this.identity.principal === ANONYMOUS_PRINCIPAL) return;
+    for (const sequence of this.input.queue.sequencesBeforeControl()) await this.ingest(sequence);
+    this.signalTrackedSteering();
   }
 
   async admitBoundary(settled = false): Promise<void> {
@@ -162,11 +178,7 @@ export class ActiveTurn {
     });
     for (const sequence of selection?.sequences ?? []) this.forget(sequence);
     this.resetSteering();
-    if (
-      !this.input.cursor.sessionState.hasProxyInputRequests &&
-      [...this.tracked.keys()].some((sequence) => this.steersNow(sequence))
-    )
-      this.steeringController.abort();
+    this.signalTrackedSteering();
     if (selection === undefined) return undefined;
     const { context, delivery } = selection;
     if (delivery.caller !== undefined) this.caller = delivery.caller;

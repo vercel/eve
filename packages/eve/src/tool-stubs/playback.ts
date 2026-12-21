@@ -1,6 +1,7 @@
 import { isObject } from "#shared/guards.js";
 import { createStubValidator } from "#tool-stubs/schema.js";
 import type { StubCall, StubResult, ToolStub } from "#tool-stubs/types.js";
+import { JsonSchemaValidationLimitError } from "#tools/json-schema-validator.js";
 
 export class StubPlayback {
   private readonly rules;
@@ -44,24 +45,46 @@ export class StubPlayback {
         error: `Persistent tool "${call.tool}" requires an unconditional stub.`,
       });
     }
-    const rule = candidates.find((rule) =>
-      rule.constraints.every(
-        ({ property, validator }) =>
-          isObject(call.input) &&
-          Object.hasOwn(call.input, property) &&
-          validator.validate(call.input[property]).valid,
-      ),
-    );
-    if (rule === undefined) return this.record(call, { kind: "real" });
-    const outcomes = rule.outcomes ?? [rule.outcome!];
-    const position = Math.min(this.positions.get(rule.id) ?? 0, outcomes.length - 1);
-    this.positions.set(rule.id, position + 1);
-    return this.record(call, {
-      kind: "stub",
-      ruleId: rule.id,
-      position,
-      outcome: outcomes[position]!,
-    });
+    const input = isObject(call.input) ? call.input : undefined;
+    for (const candidate of candidates) {
+      if (
+        candidate.constraints.length > 0 &&
+        (input === undefined ||
+          candidate.constraints.some(({ property }) => !Object.hasOwn(input, property)))
+      ) {
+        continue;
+      }
+      let matched = true;
+      let limitError: string | undefined;
+      for (const { property, validator } of candidate.constraints) {
+        try {
+          if (!validator.validate(input![property]).valid) {
+            matched = false;
+            break;
+          }
+        } catch (error) {
+          if (error instanceof JsonSchemaValidationLimitError) {
+            limitError ??= `Tool stub "${candidate.id}" matcher "${property}" could not evaluate input for tool "${call.tool}": ${error.message}`;
+            continue;
+          }
+          throw error;
+        }
+      }
+      if (!matched) continue;
+      if (limitError !== undefined) {
+        return this.record(call, { kind: "error", error: limitError });
+      }
+      const outcomes = candidate.outcomes ?? [candidate.outcome!];
+      const position = Math.min(this.positions.get(candidate.id) ?? 0, outcomes.length - 1);
+      this.positions.set(candidate.id, position + 1);
+      return this.record(call, {
+        kind: "stub",
+        ruleId: candidate.id,
+        position,
+        outcome: outcomes[position]!,
+      });
+    }
+    return this.record(call, { kind: "real" });
   }
 
   private record(call: StubCall, result: StubResult): StubResult {

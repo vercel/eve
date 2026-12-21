@@ -529,6 +529,24 @@ describe("Slack input request cards", () => {
     expect(calls("chat.update")).toEqual([]);
   });
 
+  it("notifies a refused clicker on a relayed approval card by falling back to parsing Slack principalId", async () => {
+    const { answer, ask, calls, commit } = harness();
+    await ask(approval("a_relayed", "release", { target: "prod" }));
+    await answer("a_relayed", { optionId: "approve" }, "slack:T1:U99999999");
+
+    await commit({
+      data: { outcome: "refused", reason: "Only Alice can approve.", responseId: "r_a_relayed" },
+      type: "response.settled",
+    });
+
+    const notices = calls("chat.postEphemeral");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.body).toMatchObject({
+      text: "Only Alice can approve.",
+      user: "U99999999",
+    });
+  });
+
   const invalid: {
     readonly name: string;
     readonly render: (parts: SlackInteractionCardParts) => SlackInteractionCardParts;

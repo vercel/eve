@@ -1,5 +1,5 @@
 import type { ChannelFrom } from "#channel/channel-operations.js";
-import { sendSlackResponseUrl } from "#compiled/@chat-adapter/slack/api.js";
+import { sendSlackResponseUrl } from "@chat-adapter/slack/api";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { createLogger } from "#context/logging.js";
 import type { SlackChannelState, SlackSessionTarget } from "#channels/slack/types.js";

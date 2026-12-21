@@ -15,12 +15,12 @@ const snapshots = join(eve, "public-api");
  * @param {{
  *   api: import("typescript/sync").API;
  *   write?: boolean;
- *   skipVendorCompiled?: boolean;
+ *   skipSyncExtensions?: boolean;
  * }} options
  */
-export async function checkPublicExports({ api, write = false, skipVendorCompiled = false }) {
-  if (!skipVendorCompiled) {
-    execFileSync(process.execPath, [join(eve, "scripts/vendor-compiled.mjs")], {
+export async function checkPublicExports({ api, write = false, skipSyncExtensions = false }) {
+  if (!skipSyncExtensions) {
+    execFileSync(process.execPath, [join(eve, "scripts/sync-extensions.mjs")], {
       cwd: eve,
       stdio: ["ignore", "pipe", "pipe"],
     });

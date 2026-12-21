@@ -1,4 +1,4 @@
-import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { isErrnoCode } from "#shared/guards.js";
 import { MODEL_CONNECTION_ENV } from "#shared/model-helper.js";
 import { resolveModelApiKey } from "./api-key.js";

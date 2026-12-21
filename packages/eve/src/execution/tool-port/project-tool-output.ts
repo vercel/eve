@@ -6,8 +6,16 @@ import { createLogger } from "#context/logging.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
 import { hasStage, runProjectToolOutput, type HarnessStack } from "#definitions/harness/stack.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { authoredToolOutputs, skipProjectionOutputs } from "#execution/tool-port/tool-call-io.js";
-import { normalizeToolModelOutput } from "#execution/tool-port/tool-model-output.js";
+import {
+  asErrorModelOutput,
+  authoredToolOutputs,
+  skipProjectionOutputs,
+  toolCallModelOutput,
+} from "#execution/tool-port/tool-call-io.js";
+import {
+  normalizeToolModelOutput,
+  type ToolModelOutputContextOptions,
+} from "#execution/tool-port/tool-model-output.js";
 import { startsTasks, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessToolLookup } from "#harness/types.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
@@ -15,7 +23,11 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 import { estimateBase64ByteLength, utf8ByteLength } from "#shared/bytes.js";
 import type { HarnessToolResultOutcome } from "#shared/harness-definition.js";
 import { definedFields } from "#shared/objects.js";
-import type { ToolModelOutput, ToolModelOutputPart } from "#tools/model-output.js";
+import {
+  defaultToolModelOutput,
+  type ToolModelOutput,
+  type ToolModelOutputPart,
+} from "#tools/model-output.js";
 
 const log = /*#__PURE__*/ createLogger("harness.project-tool-output");
 
@@ -349,6 +361,56 @@ export async function projectAndFinalizeToolOutput(
     };
   });
   return changed ? { ...base, value: next } : base;
+}
+
+export interface ProjectToolSettlementInput {
+  readonly callId: string;
+  readonly contextOptions?: ToolModelOutputContextOptions;
+  readonly ctx: Pick<ContextAccessor, "get" | "set">;
+  readonly definition?: HarnessToolDefinition;
+  readonly isError?: boolean;
+  readonly output: unknown;
+  readonly projectErrorOutput?: boolean;
+  readonly raw?: boolean;
+  readonly scope?: ProjectToolOutputScope;
+  readonly toolName: string;
+}
+
+export async function projectToolSettlement(input: ProjectToolSettlementInput): Promise<Out> {
+  const { callId, definition, output, scope, toolName } = input;
+  const isError = input.isError === true;
+  const useDefinition =
+    input.raw !== true &&
+    definition !== undefined &&
+    !startsTasks(definition) &&
+    (!isError || input.projectErrorOutput === true);
+  let projected: Out;
+  if (useDefinition) {
+    const base = await toolCallModelOutput(
+      input.ctx,
+      definition,
+      output,
+      callId,
+      input.contextOptions,
+    );
+    projected = isError ? asErrorModelOutput(base) : base;
+  } else if (typeof output === "string") {
+    projected = { type: isError ? "error-text" : "text", value: output };
+  } else {
+    const normalized = normalizeToolModelOutput({
+      output: defaultToolModelOutput(output),
+      toolCallId: callId,
+      toolName,
+    });
+    projected = isError ? asErrorModelOutput(normalized) : normalized;
+  }
+  if (scope === undefined || input.raw === true) return projected;
+  return await projectAndFinalizeToolOutput(scope, {
+    callId,
+    definition,
+    output: projected,
+    toolName,
+  });
 }
 
 export async function finalizeToolResultMessages<T extends ModelMessage>(

@@ -4,7 +4,7 @@ import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ToolCallLike } from "#harness/types.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { Route, RouteContext, RouteToolConfig, StepCatalog } from "#shared/step-catalog.js";
-import type { DynamicToolEntry, ToolExecuteOptions } from "#tools/definition.js";
+import type { ToolDefinition, ToolExecuteOptions } from "#tools/definition.js";
 import { defineJsonSchema, markPlainJsonSchema, type ToolSchema } from "#tools/schema.js";
 
 export function buildRouteTool(
@@ -19,7 +19,8 @@ export function buildRouteTool(
     "~standard": {
       ...base["~standard"],
       validate: async (value: unknown) => {
-        const res = await base["~standard"].validate(value);
+        const normalized = route.normalizeInput !== undefined ? route.normalizeInput(value) : value;
+        const res = await base["~standard"].validate(normalized);
         if (res.issues !== undefined) return res;
         const target = route.target(res.value, routeCtx);
         if ("issue" in target) return { issues: [{ message: target.issue, path: [target.path] }] };
@@ -65,12 +66,14 @@ export function buildRouteTool(
   };
 }
 
-export function defineRouteTool(config: RouteToolConfig): DynamicToolEntry {
+export function defineRouteTool(
+  config: RouteToolConfig,
+): Pick<ToolDefinition, "description" | "inputSchema"> {
   const route: Route = {
     ...config.route,
     build: config.route.build ?? buildRouteTool,
   };
-  const entry: DynamicToolEntry = {
+  const entry: Pick<ToolDefinition, "description" | "inputSchema"> = {
     description: config.description,
     inputSchema: config.inputSchema,
   };

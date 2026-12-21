@@ -4,7 +4,7 @@ import { findPackageJSON } from "node:module";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { searchActionValue } from "#setup/cli/select-state.js";
 import { createProcessOutputBuffer } from "#setup/primitives/process-output.js";
 import type { Prompter, PrompterValue, SingleSelectOptions } from "#setup/prompter.js";

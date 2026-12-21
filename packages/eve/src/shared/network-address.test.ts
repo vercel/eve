@@ -55,6 +55,8 @@ describe("isReservedIpAddress", () => {
   it("blocks non-public IPv4 and IPv6 address ranges", () => {
     for (const host of [
       "169.254.169.254",
+      "[::ffff:169.254.169.254]",
+      "[::ffff:a9fe:a9fe]",
       "10.0.0.1",
       "172.16.5.4",
       "192.168.1.1",

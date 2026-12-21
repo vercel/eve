@@ -15,16 +15,15 @@ import {
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { DynamicDefinitionKind, ResolvedConnectionDefinition } from "#runtime/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { authoredEvaluate, dynamicSlotLayer } from "#definitions/cached-slot.js";
+import { authoredEvaluate, dynamicLayer } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { harnessContext, toPublicTools } from "#definitions/harness/context.js";
 import {
   DynamicModelSelectionError,
-  evaluateStepValues,
+  resolveStep,
   runCallStage,
   runRequestStage,
   stepCatalogFromTable,
-  stepDraft,
   stepMessages,
   type HarnessLayer,
   type HarnessStack,
@@ -69,15 +68,17 @@ export const evaluateValues = async (
   run: ValueRun,
   harness?: HarnessStack,
 ) =>
-  evaluateStepValues(
-    {
-      config: { harness: await requireHarness(ctx, harness) },
-      ctx,
-      finalReplyOnly: false,
-      session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
-    },
-    run,
-  );
+  (
+    await resolveStep(
+      {
+        config: { harness: await requireHarness(ctx, harness) },
+        ctx,
+        finalReplyOnly: false,
+        session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
+      },
+      { evaluate: run },
+    )
+  ).turnContext;
 
 type Evaluate = (ctx: DynamicContext) => unknown;
 
@@ -117,7 +118,7 @@ function testDynamicModelLayer(
   evaluate: (ctx: DynamicModelContext) => string | Promise<string>,
 ): HarnessLayer {
   const choose = authoredEvaluate(dynamicEvaluate(defineDynamic(evaluate)));
-  return dynamicSlotLayer(
+  return dynamicLayer(
     { id: "model:agent", label: "agent.ts#model" },
     async (evaluation) => {
       const result = await choose(evaluation);
@@ -285,14 +286,14 @@ export async function announcedNext(
       historyState: ctx.get(HistoryStateKey) ?? {},
       record: [],
     };
-    const draft = await stepDraft(
+    const { draft } = await resolveStep(
       {
         config: { harness: activeHarness },
         ctx,
         finalReplyOnly: false,
         session: { rootSessionId: "" },
       },
-      call,
+      { call },
     );
     const base = await stepMessages(draft, { call, project: (r) => [...r] });
     const pending: HarnessAnnouncementInput[] = [];
@@ -372,7 +373,7 @@ export async function callSkills(
 ): Promise<ReadonlyMap<string, CatalogSkill>> {
   const activeHarness = await requireHarness(ctx, harness);
   return await contextStorage.run(ctx, async () => {
-    const draft = await stepDraft({
+    const { draft } = await resolveStep({
       config: { harness: activeHarness },
       ctx,
       finalReplyOnly: false,
@@ -388,7 +389,7 @@ export async function dynamicTools(
 ): Promise<HarnessToolDefinition[]> {
   const activeHarness = await requireHarness(ctx, harness);
   const tools = await contextStorage.run(ctx, async () => {
-    const draft = await stepDraft({
+    const { draft } = await resolveStep({
       config: { harness: activeHarness },
       ctx,
       finalReplyOnly: false,

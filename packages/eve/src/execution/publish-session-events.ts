@@ -1,4 +1,4 @@
-import { installedDurableHost } from "#execution/hosts.js";
+import { hasSessionLineStore, installedDurableHost } from "#execution/hosts.js";
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
   publishTerminalSessionEventWithHost,
@@ -50,6 +50,12 @@ export async function publishTerminalSessionEvent(input: TerminalSessionEventInp
 }
 
 async function assertSessionAnchorKeyAvailable(sessionId: string): Promise<void> {
-  if (sessionId.length === 0 || installedDurableHost()?.name !== "workflow") return;
+  if (
+    sessionId.length === 0 ||
+    hasSessionLineStore(sessionId) ||
+    installedDurableHost()?.name !== "workflow"
+  ) {
+    return;
+  }
   await workflowStorage.assertSessionAnchorKeyAvailable(sessionId);
 }

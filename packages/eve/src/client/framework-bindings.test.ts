@@ -703,4 +703,79 @@ describe("the Solid binding", () => {
     expect(binding.messages().map((message) => message.role)).toEqual(["user"]);
     dispose();
   });
+
+  it("forwards redirect and operationId from all 4 framework bindings", async () => {
+    vi.stubGlobal("window", {});
+    const requests: Array<{ readonly body?: string; readonly redirect?: RequestInit["redirect"] }> =
+      [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        requests.push({ body: init?.body as string | undefined, redirect: init?.redirect });
+        return Response.json(
+          { deliveryId: `d_${requests.length}`, ok: true, sessionId: `s_${requests.length}` },
+          { status: 202 },
+        );
+      }
+      return new Response(JSON.stringify({ $eve: "stream.ended" }) + "\n", {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    let reactAgent!: UseEveAgentReturn;
+    function Harness() {
+      reactAgent = useReactAgent({
+        baseUrl: "https://eve.test",
+        operationId: "op-react",
+        redirect: "manual",
+      });
+      return null;
+    }
+    let renderer!: ReturnType<typeof createRenderer>;
+    await act(async () => {
+      renderer = createRenderer(createElement(Harness));
+    });
+    await reactAgent.prewarm();
+    await act(async () => {
+      renderer.unmount();
+    });
+
+    const solidCleanup = createRoot((dispose) => {
+      const solidAgent = useSolidAgent({
+        baseUrl: "https://eve.test",
+        operationId: "op-solid",
+        redirect: "follow",
+      });
+      return { dispose, solidAgent };
+    });
+    await solidCleanup.solidAgent.prewarm();
+    solidCleanup.dispose();
+
+    const svelteAgent = useSvelteAgent({
+      baseUrl: "https://eve.test",
+      operationId: "op-svelte",
+      redirect: "manual",
+    });
+    await svelteAgent.prewarm();
+
+    const vueScope = effectScope();
+    const vueAgent = vueScope.run(() =>
+      useVueAgent({
+        baseUrl: "https://eve.test",
+        operationId: "op-vue",
+        redirect: "follow",
+      }),
+    )!;
+    await vueAgent.prewarm();
+    vueScope.stop();
+
+    expect(requests).toEqual([
+      { body: JSON.stringify({ operationId: "op-react" }), redirect: "manual" },
+      { body: JSON.stringify({ operationId: "op-solid" }), redirect: "follow" },
+      { body: JSON.stringify({ operationId: "op-svelte" }), redirect: "manual" },
+      { body: JSON.stringify({ operationId: "op-vue" }), redirect: "follow" },
+    ]);
+  });
 });

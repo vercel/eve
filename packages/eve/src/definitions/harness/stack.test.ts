@@ -21,7 +21,7 @@ import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools
 import {
   buildCoreStepCatalog,
   DefinitionFailedError,
-  evaluateStepValues,
+  resolveStep,
   harnessStepDraft,
   hasStage,
   runCallStage,
@@ -112,7 +112,7 @@ describe("defineHarness and stack composition", () => {
       'Harness layer "selectTools" must be of type function; got object.',
     );
     expect(() => defineHarness({ tools: { bad: { description: "x" } } } as never)).toThrow(
-      'Harness layer "tools.bad" must be a defineTool() definition.',
+      'Harness layer "tools.bad" must be a defineTool() or webSearch() definition.',
     );
     expect(() => defineHarness({ instructions: 3 } as never)).toThrow(
       'Harness layer "instructions" must be of type function, string, or array; got number.',
@@ -413,7 +413,7 @@ describe("defineHarness and stack composition", () => {
       session: { rootSessionId: "s-dag" },
     };
 
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
 
     expect(order).toEqual(["model", "tools:openai/gpt-5.4-mini", "instructions", "turnContext"]);
     expect(observed).toEqual({
@@ -1089,7 +1089,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       session: { rootSessionId: "s-model-cache" },
     };
 
-    await evaluateStepValues(step, { conversation: [] });
+    await resolveStep(step, { evaluate: { conversation: [] } });
     const chosen = await stepModel(step);
     expect(chosen?.reference.id).toBe("openai/gpt-5.4-mini");
   });
@@ -1574,5 +1574,131 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     );
     expect(chosen?.reference.id).toBe("openai/gpt-5.4");
     expect(chosen?.reference.sourceField).toBe("compaction.model");
+  });
+
+  it("exits read-only state inside below() for selectTools, instructions, model, and request", async () => {
+    const { isInReadOnlyState } = await import("#context/read-only-state.js");
+    const observed: Record<string, { readonly outer: boolean; readonly below: boolean }> = {};
+    const outerStack = stackOf([
+      {
+        harness: defineHarness({
+          instructions: async (_ctx, below) => {
+            const outer = isInReadOnlyState();
+            const lower = await below();
+            observed.instructions = { below: lower[0]?.text === "writable", outer };
+            return lower;
+          },
+          model: async (_ctx, below) => {
+            const outer = isInReadOnlyState();
+            const lower = await below();
+            observed.model = { below: lower === "openai/gpt-5.4-mini", outer };
+            return lower;
+          },
+          request: async (_ctx, below) => {
+            const outer = isInReadOnlyState();
+            const lower = await below();
+            observed.request = { below: lower.messages.length === 1, outer };
+            return lower;
+          },
+          selectTools: async (_ctx, below) => {
+            const outer = isInReadOnlyState();
+            const lower = await below();
+            observed.selectTools = { below: "writable_tool" in lower, outer };
+            return lower;
+          },
+        }),
+        label: "outer",
+      },
+    ]);
+    const stack = {
+      ...outerStack,
+      layers: [
+        ...outerStack.layers,
+        {
+          id: "dynamic-bottom",
+          label: "dynamic-bottom",
+          resolveModel: () =>
+            isInReadOnlyState() ? undefined : { reference: { id: "openai/gpt-5.4-mini" } },
+          resolveSystem: () => {
+            const text = isInReadOnlyState() ? "read-only" : "writable";
+            return [
+              {
+                key: "dynamic-bottom",
+                order: 100,
+                part: "own" as const,
+                text,
+              },
+            ];
+          },
+          resolveTools: () =>
+            isInReadOnlyState()
+              ? { connections: [], entries: new Map(), skills: new Map() }
+              : {
+                  connections: [],
+                  entries: new Map([
+                    [
+                      "writable_tool",
+                      {
+                        definition: {
+                          description: "Writable tool",
+                          execute: async () => "ok",
+                          inputSchema: { type: "object" } as never,
+                          name: "writable_tool",
+                        },
+                        source: "dynamic-bottom",
+                      },
+                    ],
+                  ]),
+                  skills: new Map(),
+                },
+        },
+      ],
+    };
+
+    const container = new ContextContainer();
+    container.set(SessionIdKey, "s-readonly-below");
+    container.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "s-readonly-below",
+    } as never);
+    enterSessionProjection(container, undefined);
+
+    await contextStorage.run(container, async () => {
+      await resolveStep(
+        {
+          config: { harness: stack },
+          ctx: container,
+          finalReplyOnly: false,
+          session: { rootSessionId: "s-readonly-below" },
+        },
+        { evaluate: { conversation: [] } },
+      );
+      await runRequestStage(
+        stack,
+        () =>
+          ({
+            attempt: 1,
+            history: [],
+            input: "",
+            instructions: [],
+            model: { id: "openai/gpt-5.4-mini" },
+            purpose: "turn",
+            step: 0,
+            tools: {},
+          }) as never,
+        async () => ({
+          instructions: [],
+          messages: isInReadOnlyState() ? [] : [{ content: "ok", role: "user" }],
+          tools: {},
+        }),
+      );
+    });
+
+    expect(observed).toEqual({
+      instructions: { below: true, outer: true },
+      model: { below: true, outer: true },
+      request: { below: false, outer: true },
+      selectTools: { below: true, outer: true },
+    });
   });
 });

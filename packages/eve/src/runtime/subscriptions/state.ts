@@ -1,4 +1,4 @@
-import type { SpanContext } from "#compiled/@opentelemetry/api/index.js";
+import type { SpanContext } from "@opentelemetry/api";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { SessionTraceSeed } from "#context/keys.js";
 import { ANONYMOUS_PRINCIPAL } from "#execution/session/principal.js";

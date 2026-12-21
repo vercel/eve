@@ -1,3 +1,4 @@
+import { OTLPHttpJsonTraceExporter, OTLPHttpProtoTraceExporter } from "@vercel/otel";
 import { PROVIDER, type InstrumentationProvider } from "#instrumentation/provider.js";
 import type { InstrumentationModelStartedInput } from "#instrumentation/public-types.js";
 import type { JsonObject } from "#shared/json.js";
@@ -144,6 +145,7 @@ export interface OtelIntegrationOptions extends ManagedTraceOptions {
 
 const OTEL_DECLARATION = Symbol.for("eve.instrumentation.otel");
 const OTEL_INTEGRATION = Symbol.for("eve.instrumentation.otel-integration");
+const OTEL_MANAGED = Symbol.for("eve.instrumentation.otel-managed");
 
 /**
  * The declared OpenTelemetry pipeline settings. eve collects this before
@@ -157,6 +159,10 @@ export interface OtelDeclaration extends InstrumentationProvider {
 /** One declared destination. A process may have as many as it has files. */
 export interface OtelIntegration extends InstrumentationProvider {
   readonly [OTEL_INTEGRATION]: true;
+  readonly [OTEL_MANAGED]?: true;
+  readonly envTraceFallback?: {
+    readonly exportPolicy?: SpanExportPolicy | readonly SpanExportPolicy[];
+  };
   readonly metricReaders: readonly MetricReader[];
   readonly runtimeContext?: (input: InstrumentationModelStartedInput) => JsonObject | undefined;
   readonly spanProcessors: readonly SpanProcessorSetting[];
@@ -189,7 +195,59 @@ export function otelIntegration(options: OtelIntegrationOptions = {}): OtelInteg
 
 /** @internal */
 export function managedOtelIntegration(options: OtelIntegrationOptions = {}): OtelIntegration {
-  return createOtelIntegration(options);
+  return { ...createOtelIntegration(options), [OTEL_MANAGED]: true };
+}
+
+function parseOtlpHeaders(raw: string | undefined): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (raw === undefined || raw.trim().length === 0) return headers;
+  for (const entry of raw.split(",")) {
+    const separator = entry.indexOf("=");
+    if (separator <= 0) continue;
+    const rawKey = entry.slice(0, separator).trim();
+    const rawValue = entry.slice(separator + 1).trim();
+    if (rawKey.length === 0) continue;
+    let key = rawKey;
+    let value = rawValue;
+    try {
+      key = decodeURIComponent(rawKey);
+      value = decodeURIComponent(rawValue);
+    } catch {}
+    headers[key] = value;
+  }
+  return headers;
+}
+
+function buildEnvOtlpTraceExporter(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): SpanExporter | undefined {
+  const tracesEndpoint = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT?.trim();
+  const baseEndpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim();
+  const url =
+    tracesEndpoint !== undefined && tracesEndpoint.length > 0
+      ? tracesEndpoint
+      : baseEndpoint !== undefined && baseEndpoint.length > 0
+        ? `${baseEndpoint.replace(/\/+$/u, "")}/v1/traces`
+        : undefined;
+  if (url === undefined) return undefined;
+
+  const headers = {
+    ...parseOtlpHeaders(env.OTEL_EXPORTER_OTLP_HEADERS),
+    ...parseOtlpHeaders(env.OTEL_EXPORTER_OTLP_TRACES_HEADERS),
+  };
+  const protocol = (
+    env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL?.trim() ||
+    env.OTEL_EXPORTER_OTLP_PROTOCOL?.trim() ||
+    "http/protobuf"
+  ).toLowerCase();
+  const config = Object.keys(headers).length > 0 ? { headers, url } : { url };
+  if (protocol === "http/json") return new OTLPHttpJsonTraceExporter(config);
+  if (protocol === "http/protobuf") return new OTLPHttpProtoTraceExporter(config);
+  log.warn(
+    `Skipping OTEL_EXPORTER_OTLP_ENDPOINT trace exporter fallback: unsupported protocol "${protocol}". Use "http/protobuf" or "http/json", or pass an explicit traceExporter.`,
+    { protocol, url },
+  );
+  return undefined;
 }
 
 function createOtelIntegration(options: OtelIntegrationOptions): OtelIntegration {
@@ -208,11 +266,20 @@ function createOtelIntegration(options: OtelIntegrationOptions): OtelIntegration
               }),
           }),
         ];
+  const metricReaders = options.metricReaders ?? [];
+  const eligibleForEnvTraceFallback =
+    options.traceExporter === undefined &&
+    declared.length === 0 &&
+    metricReaders.length === 0 &&
+    options.runtimeContext === undefined;
 
   return {
     [OTEL_INTEGRATION]: true,
     [PROVIDER]: true,
-    metricReaders: options.metricReaders ?? [],
+    ...(eligibleForEnvTraceFallback && {
+      envTraceFallback: { exportPolicy: options.exportPolicy },
+    }),
+    metricReaders,
     runtimeContext: options.runtimeContext,
     spanProcessors: spanProcessors.map((processor) =>
       contentFilteringProcessor(processor, options.exportPolicy),
@@ -225,6 +292,7 @@ export function agentRunsIntegration(options: ManagedTraceOptions = {}): OtelInt
   assertNoRemovedContentOptions(options);
   return {
     [OTEL_INTEGRATION]: true,
+    [OTEL_MANAGED]: true,
     [PROVIDER]: true,
     metricReaders: [],
     spanProcessors: [contentFilteringProcessor(vercelRuntimeSpanProcessor(), options.exportPolicy)],
@@ -278,14 +346,28 @@ export function collectOtelPipeline(values: readonly unknown[]): CollectedOtel {
   const runtimeContextResolvers: RuntimeContextResolver[] = [];
   let declaration: OtelDeclaration | undefined;
   let declared = false;
+  let hasUserSpanProcessors = false;
+  let envTraceFallback:
+    | { readonly exportPolicy?: SpanExportPolicy | readonly SpanExportPolicy[] }
+    | undefined;
 
   for (const value of values) {
     if (isOtelIntegration(value)) {
       declared = true;
       spanProcessors.push(...value.spanProcessors);
+      if (value[OTEL_MANAGED] !== true && value.spanProcessors.length > 0) {
+        hasUserSpanProcessors = true;
+      }
       metricReaders.push(...value.metricReaders);
       if (value.runtimeContext !== undefined) {
         runtimeContextResolvers.push(value.runtimeContext);
+      }
+      if (
+        value[OTEL_MANAGED] !== true &&
+        envTraceFallback === undefined &&
+        value.envTraceFallback !== undefined
+      ) {
+        envTraceFallback = value.envTraceFallback;
       }
       continue;
     }
@@ -297,6 +379,24 @@ export function collectOtelPipeline(values: readonly unknown[]): CollectedOtel {
     }
     declared = true;
     declaration = value;
+  }
+
+  if (!hasUserSpanProcessors && envTraceFallback !== undefined) {
+    const exporter = buildEnvOtlpTraceExporter();
+    if (exporter !== undefined) {
+      spanProcessors.push(
+        contentFilteringProcessor(
+          batchSpanProcessor(exporter, {
+            diagnostic: (message, details) =>
+              log.warn(message, {
+                ...details,
+                error: details.error === undefined ? undefined : formatError(details.error),
+              }),
+          }),
+          envTraceFallback.exportPolicy,
+        ),
+      );
+    }
   }
 
   const options = declaration?.options ?? {};

@@ -1,6 +1,6 @@
 import type { DeliverHookPayload } from "#channel/types.js";
 import type { Telemetry, TelemetryOptions } from "ai";
-import { context as otelContext, trace } from "#compiled/@opentelemetry/api/index.js";
+import { context as otelContext, trace } from "@opentelemetry/api";
 
 import type {
   InstrumentationContextRunner,
@@ -33,15 +33,15 @@ import type {
   OtelHarnessSettings,
   RuntimeContextResolver,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
-import type { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import type { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { contextStorage, type ContextContainer } from "#context/container.js";
 import {
   createMemoryInstrumentation,
   type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
 import { ConversationIdKey, ParentSessionKey } from "#context/keys.js";
-import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
+import { withCapture } from "@vercel/agent-runs/otel";
+import type { AgentRun } from "@vercel/agent-runs";
 import type { SamplingOperation as AgentSamplingOperation } from "#instrumentation/tracing/eve/otel-registration.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";

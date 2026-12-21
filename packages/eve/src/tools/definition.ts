@@ -2,10 +2,7 @@ import type { JsonValue, Principal } from "#protocol/session-events/envelope.js"
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { ToolExecutionOptions } from "ai";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 
 import type { Approval } from "#approval/definition.js";
 import type { CrossChannelToFn } from "#shared/channel-context.js";
@@ -20,6 +17,7 @@ import type { TokenResult } from "#shared/connection-types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
+import type { WebSearchToolDefinition } from "#shared/web-search.js";
 import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
 type ApprovalContextInput<TInput> = 0 extends 1 & TInput
@@ -40,6 +38,7 @@ export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> 
   readonly approval?: { readonly responder: SessionAuthContext };
   readonly ctx?: AlsContext;
   readonly excludedTools?: readonly string[];
+  readonly onProgress?: (partial: unknown) => void;
   readonly toolDirectory?: ToolDirectory;
 };
 
@@ -276,12 +275,14 @@ export interface ApprovalResponder extends SessionAuthContext {
 }
 
 /**
- * One tool a dynamic resolver returns, created with `defineTool()`, or a `defineWorkflowTool()`
- * that a top-level `const` holds. A single returned entry is named after the file; entries of a
- * returned map are named by their keys, prefixed with the mount namespace for an extension's
- * resolver.
+ * One tool a dynamic resolver returns, created with `defineTool()`, `webSearch()`, or a
+ * `defineWorkflowTool()` that a top-level `const` holds. A single returned entry is named after
+ * the file; entries of a returned map are named by their keys, prefixed with the mount namespace
+ * for an extension's resolver.
  */
-export type DynamicToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
+export type DynamicToolEntry =
+  | Pick<ToolDefinition, "description" | "inputSchema">
+  | WebSearchToolDefinition;
 
 /**
  * Public tool definition authored in `agent/tools/*.ts`.

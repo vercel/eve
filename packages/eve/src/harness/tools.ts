@@ -130,10 +130,7 @@ export async function buildToolSetWithProviderTools(input: {
 
   for (const definition of input.tools.values()) {
     const handling = definition.behavior?.handling;
-    if (
-      handling?.kind === "provider-tool" &&
-      !disabled?.has(definition.name)
-    ) {
+    if (handling?.kind === "provider-tool" && !disabled?.has(definition.name)) {
       const webSearchProvider =
         input.webSearchProvider ?? resolvedCoreHost().provider.webSearchProvider;
       const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
@@ -146,7 +143,10 @@ export async function buildToolSetWithProviderTools(input: {
         });
         delete tools[definition.name];
       } else if (definition.execute === undefined) {
-        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(backend);
+        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(
+          backend,
+          handling,
+        );
       }
     }
   }

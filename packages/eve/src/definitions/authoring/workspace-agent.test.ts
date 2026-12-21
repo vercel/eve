@@ -6,7 +6,7 @@ const { getVercelOidcToken } = vi.hoisted(() => ({
   getVercelOidcToken: vi.fn().mockResolvedValue("oidc-token"),
 }));
 
-vi.mock("#compiled/@vercel/oidc/index.js", () => ({ getVercelOidcToken }));
+vi.mock("@vercel/oidc", () => ({ getVercelOidcToken }));
 
 afterEach(() => {
   getVercelOidcToken.mockClear();

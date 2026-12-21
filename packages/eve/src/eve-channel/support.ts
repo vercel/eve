@@ -146,6 +146,7 @@ interface OnMessageOutcome {
   readonly clientContext?: readonly string[];
   readonly context?: readonly string[];
   readonly history?: readonly SessionHistoryMessage[];
+  readonly message?: MessageContent;
   readonly title?: string;
   readonly turnPolicy?: TurnPolicy;
 }
@@ -197,6 +198,7 @@ export async function resolveOnMessage(input: {
     clientContext: resolveTurnClientContext(result.clientContext, input.clientContext),
     context: result.context,
     history: result.history,
+    ...(result.message !== undefined && { message: result.message }),
     title: result.title,
     turnPolicy: result.turnPolicy,
   };

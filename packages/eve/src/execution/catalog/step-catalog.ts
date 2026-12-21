@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { resolveApprovalPolicy, type Approval, type ApprovalPolicy } from "#approval/definition.js";
 import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";
@@ -15,7 +15,7 @@ import { buildRouteTool } from "./route-tool.js";
 
 import type { ContextReader } from "#context/key.js";
 import { ConnectionRegistryKey, ToolStubsKey } from "#context/keys.js";
-import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
+import { isProgramTool } from "#harness/execute-tool.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { Callable as CoreCallable, StepCatalog } from "#shared/step-catalog.js";
 import type { HarnessSession } from "#harness/types.js";

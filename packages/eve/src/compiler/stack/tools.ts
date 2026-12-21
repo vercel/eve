@@ -13,7 +13,7 @@ import {
 import { programFields } from "#execution/code-mode/harness.js";
 import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
 import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
-import { startsTasks } from "#execution/tasks/tool-entry-point.js";
+import { startsTasks } from "#harness/execute-tool.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
@@ -22,15 +22,22 @@ import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js"
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
-import { parseJsonValue, type JsonObject } from "#shared/json.js";
+import { parseJsonObject, parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
-import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
+import {
+  isFrameworkTool,
+  isInteractionOnly,
+  isPromotesToTask,
+} from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
-  resolveWebSearchActivityLabel,
-} from "#tools/provided/web-search.js";
+  type WebSearchFallbackProvider,
+  type WebSearchProvider,
+  type WebSearchProviderOptions,
+} from "#shared/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
   serializeInputSchema,
   serializeOutputSchema,
@@ -48,13 +55,14 @@ import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
   digestOf,
-  dynamicSlotLayer,
+  dynamicLayer,
   entryVersions,
   mergeToolEntries,
   sessionConnectionNames,
   slotsOf,
   type InternalContext,
 } from "#definitions/cached-slot.js";
+import { webSearchHarnessToolDefinition } from "#definitions/harness/context.js";
 import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
@@ -137,7 +145,7 @@ export function toolsLayer(
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   return {
-    ...dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+    ...dynamicLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
       finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
       tools: (lower, kept, run) => {
         const declarations = Array.isArray(kept?.value) ? kept.value : [];
@@ -152,22 +160,40 @@ export function toolsLayer(
                     readonly deferred?: boolean;
                     readonly description?: string;
                     readonly endsTurn?: boolean;
+                    readonly fallback?: WebSearchFallbackProvider;
                     readonly name: string;
                     readonly promotesToTask?: boolean;
+                    readonly provider?: WebSearchProvider;
+                    readonly providerOptions?: WebSearchProviderOptions;
                   };
                   return [
                     info.name,
                     {
-                      definition: {
-                        ...(info.availableInSubagents === false && { availableInSubagents: false }),
-                        ...(info.deferred === true && { deferred: true }),
-                        description: info.description ?? "",
-                        ...(info.endsTurn === true && { endsTurn: true }),
-                        inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-                        name: info.name,
-                        ...(info.promotesToTask === true && { promotesToTask: true }),
-                        version: versionOf(decl),
-                      },
+                      definition:
+                        info.provider !== undefined
+                          ? webSearchHarnessToolDefinition(
+                              info.name,
+                              {
+                                ...(info.fallback !== undefined && { fallback: info.fallback }),
+                                provider: info.provider,
+                                ...(info.providerOptions !== undefined && {
+                                  providerOptions: info.providerOptions,
+                                }),
+                              },
+                              { version: versionOf(decl) },
+                            )
+                          : {
+                              ...(info.availableInSubagents === false && {
+                                availableInSubagents: false,
+                              }),
+                              ...(info.deferred === true && { deferred: true }),
+                              description: info.description ?? "",
+                              ...(info.endsTurn === true && { endsTurn: true }),
+                              inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+                              name: info.name,
+                              ...(info.promotesToTask === true && { promotesToTask: true }),
+                              version: versionOf(decl),
+                            },
                       source: id,
                     },
                   ];
@@ -287,7 +313,7 @@ export function contributeTools(
 
 const TOOLS: EntryKind = {
   is: (value) => isBrandedToolEntry(value) || isWebSearchToolDefinition(value),
-  made: "defineTool()",
+  made: "defineTool() or webSearch()",
   noun: "tool",
   pattern: TOOL_SLUG_PATTERN,
   qualifiedPattern: TOOL_SLUG_PATTERN,
@@ -384,22 +410,11 @@ function liveTool(
   authored: DynamicToolEntry,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(authored)) {
-    const entry = authored;
-    return {
-      behavior: {
-        availability: [],
-        handling: {
-          ...(entry.fallback !== undefined && { fallback: entry.fallback }),
-          kind: "provider-tool",
-          provider: entry.provider,
-        },
-      },
-      description: entry.description,
-      frameworkTool: true,
-      inputSchema: UNSPECIFIED_INPUT_SCHEMA,
-      label: { start: resolveWebSearchActivityLabel },
-      name,
-    };
+    const selection = validateWebSearchSelectionWithOptions(
+      authored,
+      `The defineDynamic() in "${source.logicalPath}" returned an invalid webSearch() tool "${name}":`,
+    );
+    return webSearchHarnessToolDefinition(name, selection);
   }
   const entry = authored as ToolDefinition<unknown, unknown>;
   const definition = entry as ToolDefinition<unknown, unknown> & Partial<InternalToolDefinition>;
@@ -410,6 +425,9 @@ function liveTool(
     description: entry.description,
     endsTurn: entry.endsTurn,
     frameworkTool: isFrameworkTool(entry) || undefined,
+    ...(isInteractionOnly(entry) || isInteractionOnly(entry.execute)
+      ? { interactionOnly: true }
+      : undefined),
     inputSchema: toInputSchema(
       normalizeLegacyZodInputSchema(entry.inputSchema as ToolSchemaSource),
     ),
@@ -483,5 +501,14 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
   if (tool.endsTurn === true) result.endsTurn = true;
   if (tool.availableInSubagents === false) result.availableInSubagents = false;
   if (startsTasks(tool) || tool.promotesToTask === true) result.promotesToTask = true;
+  if (tool.behavior?.handling?.kind === "provider-tool") {
+    result.provider = tool.behavior.handling.provider;
+    if (tool.behavior.handling.fallback !== undefined) {
+      result.fallback = tool.behavior.handling.fallback;
+    }
+    if (tool.behavior.handling.providerOptions !== undefined) {
+      result.providerOptions = parseJsonObject(tool.behavior.handling.providerOptions);
+    }
+  }
   return result;
 }

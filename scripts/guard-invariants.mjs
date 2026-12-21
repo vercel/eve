@@ -55,15 +55,12 @@
  *             Release metadata is consumed before `pnpm release`, so bad
  *             changeset package names must fail in PR CI rather than in the
  *             post-merge release workflow.
- *   rule 30 — The compiled-vendor pipeline (`scripts/vendor-compiled/**`)
- *             must not write a per-package `package.json` into a vendored
- *             output directory. Such a file creates a package scope that
- *             shadows eve's `#compiled/*` imports map, so a cross-package
- *             `#compiled/<pkg>` reference inside one vendored `.d.ts`
- *             (e.g. `@workflow/core` → `@workflow/world` → `zod`) silently
- *             degrades to `any` under `skipLibCheck`. The bundled ESM
- *             inherits `"type": "module"` from eve's root package.json, so
- *             no per-package file is needed. See `prepareCompiledModule`.
+ *   rule 30 — No shadow vendor tree (`#compiled/*`, `scripts/vendor-compiled/`,
+ *             `.generated/compiled/`), no `package.json` under `dist/vendor/`,
+ *             no `node_modules` path segment under `dist/`, and every entry in
+ *             `pnpm-workspace.yaml#patchedDependencies` and
+ *             `packages/eve/vendor.policy.mjs#replace` must carry an upstream
+ *             issue URL, sunset condition, and target only vendored packages.
  *   rule 31 — Active source and docs must not reference the removed
  *             `create-eve` package or `eve setup` command. Use `eve init`
  *             for project creation and the dedicated current commands
@@ -344,13 +341,11 @@
  * may only shrink (as offenders are removed) — they may never grow.
  * Rules 67 and 68 have no baseline.
  */
-import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { glob, readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { load as loadYaml } from "js-yaml";
 import { API } from "typescript/sync";
@@ -360,7 +355,6 @@ import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-
 import { createSourceFileCache } from "./guard-ast.mjs";
 import { runSyntaxRules } from "./guard-syntax-rules.mjs";
 
-const execFileAsync = promisify(execFile);
 const WORKER_URL = new URL("./guard-worker.mjs", import.meta.url);
 
 /** @param {"public-exports" | "comment-policy"} task */
@@ -614,6 +608,8 @@ const BROWSER_ENTRIES = [
   "packages/eve/src/public/events/index.ts",
   "packages/eve/src/public/experimental/agent/browser.ts",
   "packages/eve/src/public/experimental/agent/storage/browser.ts",
+  "packages/eve/src/public/tools/ask-question-browser.ts",
+  "packages/eve/src/public/tools/sleep-browser.ts",
   "packages/eve/src/backcompat/v26/legacy-events.ts",
 ];
 const NODE_BUILTINS = new Set(require("node:module").builtinModules);
@@ -649,7 +645,12 @@ async function checkRule65(sourceFileCache) {
     for (const imp of sourceFileCache.getImports(source).imports) {
       if (imp.isTypeOnly) continue;
       const specifier = imp.specifier;
-      if (NODE_BUILTINS.has(specifier) || specifier.startsWith("node:")) {
+      if (
+        NODE_BUILTINS.has(specifier) ||
+        specifier.startsWith("node:") ||
+        specifier === "@workflow/core" ||
+        specifier.startsWith("@workflow/")
+      ) {
         const chain = [file];
         for (let at = parents.get(file); at !== undefined; at = parents.get(at)) chain.push(at);
         violations.push({
@@ -763,29 +764,144 @@ async function checkRule29ChangesetPackageNames(workspacePackageNames) {
   return violations;
 }
 
-// ---------- Rule 30: vendored compiled output has no per-package package.json ----------
+// ---------- Rule 30: no shadow vendor tree & vendor policy / patch governance ----------
 
-const VENDOR_COMPILED_DIR = "packages/eve/scripts/vendor-compiled";
-const COMPILED_PACKAGE_JSON_WRITE_RE =
-  /(?:writeFile|copyFile)\s*\(\s*join\([^)]*["']package\.json["']/;
+const LEGACY_VENDOR_PATHS = [
+  "packages/eve/scripts/vendor-compiled",
+  "packages/eve/scripts/vendor-compiled.mjs",
+  "packages/eve/scripts/copy-compiled-assets.mjs",
+  "packages/eve/.generated/compiled",
+];
+const BANNED_COMPILED_IMPORT_RE = /(?:from|import\s*\(|import)\s*["']#compiled\//u;
 
 /** @returns {Promise<Violation[]>} */
-async function checkRule30VendoredCompiledPackageJson() {
+async function checkRule30VendorPolicyAndNoShadowTree() {
   /** @type {Violation[]} */
   const violations = [];
-  const files = await collectFilesUnder(join(REPO_ROOT, VENDOR_COMPILED_DIR));
-  for (const { absPath, posix } of files) {
-    if (!absPath.endsWith(".mjs")) continue;
+
+  for (const relPath of LEGACY_VENDOR_PATHS) {
+    if (existsSync(join(REPO_ROOT, relPath))) {
+      violations.push({
+        rule: 30,
+        file: relPath,
+        message: `Legacy shadow vendor path "${relPath}" is banned. Use packages/eve/vendor.policy.mjs and dist/vendor/.`,
+      });
+    }
+  }
+
+  const eveSrcDir = join(REPO_ROOT, "packages/eve/src");
+  for (const { absPath, posix } of await collectFilesUnder(eveSrcDir)) {
+    if (!/\.(?:[cm]?ts|tsx|[cm]?js)$/u.test(posix)) continue;
     const content = await readFile(absPath, "utf8");
-    if (COMPILED_PACKAGE_JSON_WRITE_RE.test(content)) {
+    if (BANNED_COMPILED_IMPORT_RE.test(content)) {
       violations.push({
         rule: 30,
         file: posix,
         message:
-          'vendored-compile pipeline writes a package.json into the compiled output. Remove it: a per-package package.json creates a scope that shadows eve\'s `#compiled/*` imports map, so cross-package vendored type references (e.g. @workflow/core -> @workflow/world -> zod) silently resolve to `any` under skipLibCheck. The bundled ESM inherits `"type": "module"` from eve\'s root package.json, so no per-package file is needed.',
+          "Banned `#compiled/*` import detected. Use bare npm package specifiers governed by packages/eve/vendor.policy.mjs.",
       });
     }
   }
+
+  const distDir = join(REPO_ROOT, "packages/eve/dist");
+  if (existsSync(distDir)) {
+    for (const { posix } of await collectFilesUnder(distDir)) {
+      const segments = posix.split("/");
+      if (segments.includes("node_modules")) {
+        violations.push({
+          rule: 30,
+          file: posix,
+          message: "Forbidden `node_modules` path segment emitted under packages/eve/dist/.",
+        });
+      }
+      if (posix.startsWith("packages/eve/dist/vendor/") && segments.at(-1) === "package.json") {
+        violations.push({
+          rule: 30,
+          file: posix,
+          message: "Forbidden `package.json` emitted under packages/eve/dist/vendor/.",
+        });
+      }
+    }
+  }
+
+  const policyPath = join(REPO_ROOT, "packages/eve/vendor.policy.mjs");
+  if (!existsSync(policyPath)) {
+    violations.push({
+      rule: 30,
+      file: "packages/eve/vendor.policy.mjs",
+      message: "Missing packages/eve/vendor.policy.mjs.",
+    });
+    return violations;
+  }
+
+  const { default: policy } = await import(pathToFileURL(policyPath).href);
+  const vendoredSet = new Set(policy.vendored ?? []);
+
+  for (const rule of policy.replace ?? []) {
+    if (typeof rule.issue !== "string" || !/^https?:\/\//u.test(rule.issue)) {
+      violations.push({
+        rule: 30,
+        file: "packages/eve/vendor.policy.mjs",
+        message: `vendor.policy.mjs#replace rule for ${JSON.stringify(rule.specifiers)} must declare an upstream issue URL.`,
+      });
+    }
+    if (typeof rule.sunset !== "string" || rule.sunset.trim().length === 0) {
+      violations.push({
+        rule: 30,
+        file: "packages/eve/vendor.policy.mjs",
+        message: `vendor.policy.mjs#replace rule for ${JSON.stringify(rule.specifiers)} must declare a non-empty sunset condition.`,
+      });
+    }
+  }
+
+  const workspaceYaml = /** @type {Record<string, any> | null} */ (
+    loadYaml(await readFile(join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"))
+  );
+  const patchedDeps = workspaceYaml?.patchedDependencies ?? {};
+  const patchMetaByPackage = new Map((policy.patches ?? []).map((entry) => [entry.package, entry]));
+
+  for (const [pkgKey, patchPath] of Object.entries(patchedDeps)) {
+    const lastAt = pkgKey.lastIndexOf("@");
+    const pkgName = lastAt > 0 ? pkgKey.slice(0, lastAt) : pkgKey;
+    if (!vendoredSet.has(pkgName)) {
+      violations.push({
+        rule: 30,
+        file: "pnpm-workspace.yaml",
+        message: `patchedDependencies entry "${pkgKey}" targets non-vendored package "${pkgName}". pnpm patches are restricted strictly to vendored packages.`,
+      });
+    }
+    const meta = patchMetaByPackage.get(pkgKey);
+    if (
+      meta === undefined ||
+      typeof meta.issue !== "string" ||
+      !/^https?:\/\//u.test(meta.issue) ||
+      typeof meta.sunset !== "string" ||
+      meta.sunset.trim().length === 0 ||
+      meta.path !== patchPath
+    ) {
+      violations.push({
+        rule: 30,
+        file: "packages/eve/vendor.policy.mjs",
+        message: `patchedDependencies entry "${pkgKey}" (${patchPath}) must be documented in vendor.policy.mjs#patches with path, upstream issue URL, and sunset condition.`,
+      });
+    }
+  }
+
+  const patchesDir = join(REPO_ROOT, "patches");
+  if (existsSync(patchesDir)) {
+    const registeredPaths = new Set(Object.values(patchedDeps));
+    for (const { posix } of await collectFilesUnder(patchesDir)) {
+      if (!posix.endsWith(".patch")) continue;
+      if (!registeredPaths.has(posix)) {
+        violations.push({
+          rule: 30,
+          file: posix,
+          message: `Orphan patch file "${posix}" is not referenced in pnpm-workspace.yaml#patchedDependencies.`,
+        });
+      }
+    }
+  }
+
   return violations;
 }
 
@@ -1192,40 +1308,54 @@ export async function checkRule93PackagingAndCiIntegrity(
     ["on.pull_request.paths", bundleAnalysisYaml?.on?.pull_request?.paths],
   ];
   /** @type {{ label: string; key: string; paths: Set<string> }[]} */
-  const ciCompiledCacheSteps = [];
+  const ciExtensionCacheSteps = [];
   for (const [jobName, job] of Object.entries(ciYaml?.jobs ?? {})) {
     for (const step of job?.steps ?? []) {
       const uses = typeof step?.uses === "string" ? step.uses : "";
       const rawPath = typeof step?.with?.path === "string" ? step.with.path : "";
-      if (!uses.startsWith("actions/cache") || !rawPath.includes(".generated/compiled")) continue;
+      if (
+        !uses.startsWith("actions/cache") ||
+        (!rawPath.includes("packages/eve/src/extensions/") &&
+          !rawPath.includes("packages/eve/src/computer-use/extension") &&
+          !rawPath.includes(".generated/compiled"))
+      ) {
+        continue;
+      }
       const label = `${jobName} / ${step?.name ?? uses}`;
+      if (rawPath.includes(".generated/compiled")) {
+        violations.push({
+          rule: 93,
+          file: ".github/workflows/ci.yml",
+          message: `cache step "${label}" still caches removed path "packages/eve/.generated/compiled".`,
+        });
+      }
       const paths = new Set(
         rawPath
           .split(/\r?\n/u)
           .map((line) => line.trim())
           .filter(Boolean),
       );
-      ciCompiledCacheSteps.push({
+      ciExtensionCacheSteps.push({
         label,
         key: typeof step?.with?.key === "string" ? step.with.key : "",
         paths,
       });
     }
   }
-  const ciHashCacheSteps = ciCompiledCacheSteps.filter((step) => step.key.includes("hashFiles("));
+  const ciHashCacheSteps = ciExtensionCacheSteps.filter((step) => step.key.includes("hashFiles("));
 
-  if (extEntries.length > 0 && ciCompiledCacheSteps.length === 0) {
+  if (extEntries.length > 0 && ciExtensionCacheSteps.length === 0) {
     violations.push({
       rule: 93,
       file: ".github/workflows/ci.yml",
-      message: "missing compiled eve assets cache step covering built-in extensions.",
+      message: "missing synced eve extensions cache step covering built-in extensions.",
     });
   }
   if (extEntries.length > 0 && ciHashCacheSteps.length === 0) {
     violations.push({
       rule: 93,
       file: ".github/workflows/ci.yml",
-      message: "missing compiled eve assets cache key hashing built-in extension sources.",
+      message: "missing synced eve extensions cache key hashing built-in extension sources.",
     });
   }
 
@@ -1250,7 +1380,7 @@ export async function checkRule93PackagingAndCiIntegrity(
         });
       }
     }
-    for (const step of ciCompiledCacheSteps) {
+    for (const step of ciExtensionCacheSteps) {
       if (!step.paths.has(targetRel)) {
         violations.push({
           rule: 93,
@@ -1297,15 +1427,11 @@ function diffCounts(current, baseline) {
 async function main() {
   using api = new API();
   const sourceFileCache = createSourceFileCache(api);
-  const eveDir = join(REPO_ROOT, "packages/eve");
   const [inlineFactTypes, baselineRaw, workspacePackageDirs] = await Promise.all([
     loadInlineFactTypes(),
     readFile(BASELINE_PATH, "utf8"),
     readPnpmWorkspacePackageDirs(),
     syncExtensions(),
-    execFileAsync(process.execPath, [join(eveDir, "scripts/vendor-compiled.mjs")], {
-      cwd: eveDir,
-    }),
   ]);
   const baseline = JSON.parse(baselineRaw);
 
@@ -1472,7 +1598,7 @@ async function main() {
     commentIssues,
   ] = await Promise.all([
     checkRule29ChangesetPackageNames(workspacePackageNames),
-    checkRule30VendoredCompiledPackageJson(),
+    checkRule30VendorPolicyAndNoShadowTree(),
     checkRule32ResearchFrontmatter(),
     checkRule38NoNestedEveBuild(workspacePackageDirs),
     checkRule65(sourceFileCache),

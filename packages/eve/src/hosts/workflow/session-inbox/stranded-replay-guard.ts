@@ -1,4 +1,4 @@
-import type { World } from "#compiled/@workflow/world/index.js";
+import type { World } from "@workflow/world";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
   findRetiredOwnerRun,

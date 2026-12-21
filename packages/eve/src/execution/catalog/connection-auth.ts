@@ -166,7 +166,7 @@ function assertPendingSignInInstance(
     if (result.name !== connection.connectionName || result.instanceId === undefined) continue;
     if (result.instanceId === connection.instanceId) continue;
     throw new Error(
-      `Authorization for "${result.name}" cannot complete because its resolved connection changed while sign-in was pending. Sign in again with ${CALL_TOOL_NAME}({ name: "${result.name}" }).`,
+      `Authorization for "${result.name}" cannot complete because its resolved connection changed while sign-in was pending. Sign in again with ${CALL_TOOL_NAME}({ name: "${result.name}", input: {} }).`,
     );
   }
 }

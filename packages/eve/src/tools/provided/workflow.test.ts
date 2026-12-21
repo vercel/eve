@@ -206,4 +206,34 @@ describe("workflow", () => {
     expect(mocks.runJsProgram).toHaveBeenNthCalledWith(1, "return 1", ctx, { maxSubagents: 3 });
     expect(mocks.runJsProgram).toHaveBeenNthCalledWith(2, "return 2", ctx, { maxSubagents: 5 });
   });
+
+  it("uses custom toModelOutput when configured and preserves program options across object spread", async () => {
+    const custom = () => ({ type: "text" as const, value: "custom-output" });
+    const taskTool = workflow({ maxSubagents: 7, toModelOutput: custom });
+    const execTool = workflow({ maxSubagents: 8, mode: "execute", toModelOutput: custom });
+    const codeTool = workflow({
+      maxSubagents: 9,
+      mode: "execute",
+      toModelOutput: custom,
+      tools: true,
+    });
+
+    expect(await taskTool.toModelOutput!({ ok: true })).toEqual({
+      type: "text",
+      value: "custom-output",
+    });
+    expect(await execTool.toModelOutput!({ ok: true })).toEqual({
+      type: "text",
+      value: "custom-output",
+    });
+    expect(await codeTool.toModelOutput!({ ok: true })).toEqual({
+      type: "text",
+      value: "custom-output",
+    });
+
+    const spreadTask = { ...taskTool, description: "Overridden description" };
+    expect(readWorkflowProgramOptions(spreadTask)).toEqual({ maxSubagents: 7 });
+    const spreadExec = { ...execTool, description: "Overridden execute" };
+    expect(readWorkflowProgramOptions(spreadExec)).toEqual({ maxSubagents: 8 });
+  });
 });

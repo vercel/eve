@@ -42,11 +42,13 @@ async function read(input: {
   readonly startIndex: number;
   readonly follow?: boolean;
   readonly onCaughtUp?: () => void;
+  readonly reconnect?: Parameters<typeof followStreamLines>[0]["reconnect"];
 }) {
   const positions: number[] = [];
   for await (const { position } of followStreamLines({
     follow: input.follow,
     onCaughtUp: input.onCaughtUp,
+    reconnect: input.reconnect,
     baseUrl: "https://eve.test",
     path: "/eve/v1/session/s/stream",
     resolveHeaders: async () => new Headers(),
@@ -533,5 +535,70 @@ describe("followStreamLines", () => {
       { cursor: 2, index: 0, line: 1, type: "content.delta" },
       { cursor: 3, index: 0, line: 2, type: "delivery.admitted" },
     ]);
+  });
+
+  it("aborts and retries hanging stream opens after headersTimeoutMs", async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError"));
+          });
+        });
+      }
+      return new Response(
+        `${JSON.stringify(line("a"))}\n${JSON.stringify({ $eve: "stream.ended" })}\n`,
+        {
+          headers: {
+            [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+          },
+        },
+      );
+    });
+
+    const reading = read({
+      reconnect: { baseDelayMs: 50, headersTimeoutMs: 100, maxAttempts: 2 },
+      startIndex: 0,
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await reading).toEqual([0]);
+    expect(attempts).toBe(2);
+  });
+
+  it("fails a following stream after maxConsecutiveDisconnects unless position advances", async () => {
+    vi.useFakeTimers();
+    const starts = serve([[{ $eve: "position", next: 1 }], [{ $eve: "position", next: 2 }], []]);
+
+    const reading = read({
+      reconnect: { baseDelayMs: 10, maxConsecutiveDisconnects: 2, maxDelayMs: 10 },
+      startIndex: 0,
+    });
+    const rejection = expect(reading).rejects.toThrow(
+      "The session stream kept disconnecting without making progress.",
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    await rejection;
+    expect(starts).toEqual([0, 1, 2]);
+  });
+
+  it("keeps bounded reads constrained by maxAttempts even when maxConsecutiveDisconnects is larger", async () => {
+    vi.useFakeTimers();
+    const starts = serve([[], [], []], 1);
+
+    const reading = read({
+      follow: false,
+      reconnect: { baseDelayMs: 10, maxAttempts: 1, maxConsecutiveDisconnects: 3, maxDelayMs: 10 },
+      startIndex: 0,
+    });
+    const rejection = expect(reading).rejects.toThrow(
+      "The session stream kept disconnecting before the read reached its tail.",
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    await rejection;
+    expect(starts).toEqual([0]);
   });
 });

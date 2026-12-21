@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { captureConsoleOutput } from "#testing/log-records.js";

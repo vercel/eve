@@ -1,6 +1,16 @@
 [
+  "WebSearchExaCategory",
+  "WebSearchExaContentsOptions",
+  "WebSearchExaExtrasOptions",
+  "WebSearchExaHighlightsOptions",
+  "WebSearchExaOptions",
+  "WebSearchExaTextOptions",
+  "WebSearchExaTextSection",
+  "WebSearchExaTextVerbosity",
+  "WebSearchExaType",
   "WebSearchFallbackProvider",
   "WebSearchProvider",
+  "WebSearchProviderOptions",
   "WebSearchToolDefinition",
   "WebSearchToolInput",
   "webSearch"

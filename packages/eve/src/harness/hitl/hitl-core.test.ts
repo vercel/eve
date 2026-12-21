@@ -1,6 +1,6 @@
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { Approval } from "#approval/definition.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
@@ -318,5 +318,51 @@ describe("core HITL approvals, responder authorization, and ask_question", () =>
     const answered = await session.answer(req!.interactionId, { optionId: staging!.id });
     expect(answered.status).toBe("idle");
     expect(answered.settledTurn?.output).toBe("Chosen: Staging");
+  });
+
+  it("uses optional option ids for built-in ask_question options and returned answers", async () => {
+    const session = openSession(
+      "hitl-ask-question-option-id",
+      [
+        {
+          toolCall: {
+            id: "ask-2",
+            input: {
+              options: [
+                { description: "Ship to staging.", id: "env_staging", label: "Staging" },
+                { description: "Ship to production.", id: "env_prod", label: "Production" },
+              ],
+              question: "Which environment?",
+            },
+            name: "ask_question",
+          },
+        },
+        ({ prompt }) => {
+          const toolResult = prompt
+            .flatMap((msg) => (msg.role === "tool" ? msg.content : []))
+            .find((part) => part.type === "tool-result" && part.toolCallId === "ask-2");
+          const answer =
+            toolResult?.type === "tool-result" &&
+            toolResult.output.type === "json" &&
+            typeof toolResult.output.value === "object" &&
+            toolResult.output.value !== null &&
+            "answer" in toolResult.output.value &&
+            typeof toolResult.output.value.answer === "string"
+              ? toolResult.output.value.answer
+              : undefined;
+          return answer !== undefined ? `Chosen: ${answer}` : "Missing id";
+        },
+      ],
+      { tools: { ask_question: DEFAULT_ASK_QUESTION } },
+    );
+
+    expect((await session.send("Ask which environment.")).status).toBe("parked");
+    const [req] = await session.pending();
+    const staging = req?.request.options?.find((option) => option.label === "Staging");
+    expect(staging?.id).toBe("env_staging");
+
+    const answered = await session.answer(req!.interactionId, { optionId: "env_staging" });
+    expect(answered.status).toBe("idle");
+    expect(answered.settledTurn?.output).toBe("Chosen: env_staging");
   });
 });

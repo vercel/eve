@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
 import { prepareStepRequest } from "#execution/model-port/call/request.js";
-import { resolveModelProfile } from "#execution/model-port/model-profile.js";
+import { resolveModelProfile } from "#testing/model-profile.js";
 import type { HarnessSession } from "#harness/types.js";
 
 function createSession(): HarnessSession {

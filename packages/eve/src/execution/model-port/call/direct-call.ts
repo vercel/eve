@@ -26,8 +26,10 @@ import type {
 } from "#shared/agent-definition.js";
 import {
   EMPTY_TOOL_DIRECTORY,
+  type HarnessCallTimeout,
   type HarnessRequest,
   type HarnessTool,
+  type HarnessToolChoice,
   type InstructionBlock,
 } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
@@ -66,6 +68,8 @@ export interface DirectModelRequest {
   readonly providerOptions?: Readonly<Record<string, JsonObject>>;
   readonly publicTools?: Readonly<Record<string, HarnessTool>>;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly timeout?: HarnessCallTimeout;
+  readonly toolChoice?: HarnessToolChoice;
   readonly tools?: ToolSet;
 }
 
@@ -261,7 +265,11 @@ export async function createDirectModelCaller(
           turnId: input.telemetryTurnId,
         });
         const stream = streamModelAttempt(
-          definedFields({ reasoning }),
+          definedFields({
+            reasoning,
+            timeout: shaped.timeout,
+            toolChoice: shaped.toolChoice,
+          }),
           definedFields({
             abortSignal: config.abortSignal,
             headers: mergeRequestHeaders(headers, shaped.headers),
@@ -328,6 +336,8 @@ export async function createDirectModelCaller(
           messages: initialMessages,
           providerOptions,
           reasoning: initialReasoning,
+          timeout: prompt.timeout,
+          toolChoice: prompt.toolChoice,
           tools: initialTools,
         }),
         sessionId: session.sessionId,

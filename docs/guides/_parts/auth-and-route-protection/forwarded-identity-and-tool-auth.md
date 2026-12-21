@@ -84,7 +84,7 @@ The caller stays the same for the whole turn; only its claims can change:
 
 Use the caller on `auth.current` (or `auth.initiator`) to limit tools, choose [dynamic tools, skills, and other definitions](/docs/guides/dynamic-capabilities) per user, or enforce tenant boundaries.
 
-Route auth doesn't check who may use a session, and eve adds no per-session access list. If multiple users or tenants can reach the same route, implement the per-user, per-tenant, or per-session authorization your application requires.
+On `eveChannel()`, eve enforces per-session membership by default: session routes serve only the principals recorded when the session was created (plus `localDev()` on a dev server and the deployment's own `runtime` principal from `vercelOidc()`). Pass `sessionAccess` to `eveChannel({ sessionAccess })` to admit other callers such as teammates or approvers; see [Session access](/docs/channels/eve#session-access). Callers that authenticate as the same principal—such as anonymous callers under `none()` or callers sharing a service token—still share sessions, so enforce any per-user or per-tenant boundary your application requires.
 
 ## Tool replacement permission
 

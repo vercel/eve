@@ -12,7 +12,7 @@ export async function askQuestionBody(
 export function toAskQuestionRequest(input: AskQuestionInput): ToolQuestion {
   const options = input.options?.map((option) => ({
     description: option.description,
-    id: option.label,
+    id: option.id ?? option.label,
     label: option.label,
   }));
   return {

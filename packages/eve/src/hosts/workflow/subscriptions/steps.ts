@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { RetryableError } from "#hosts/workflow/retryable-error.js";
 import { SubscriptionRetryError } from "#shared/channel-subscriptions.js";
-import {
-  getStepMetadata,
-  getWorkflowMetadata,
-  getWritable,
-} from "#compiled/@workflow/core/index.js";
+import { getStepMetadata, getWorkflowMetadata, getWritable } from "@workflow/core";
 import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { deserializeContext } from "#runtime/sessions/serialize-context.js";

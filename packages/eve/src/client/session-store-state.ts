@@ -7,6 +7,7 @@ import type { ConversationState, FollowAgents } from "#client/conversation-state
 import type { ClientSession } from "#client/session.js";
 import type {
   ClientAuth,
+  ClientRedirectPolicy,
   ClientSessionState,
   ClientCredentialsPolicy,
   HeadersValue,
@@ -78,15 +79,19 @@ export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
  */
 export interface SessionStoreInit {
   readonly prewarm?: boolean;
-  /** Configured client for store-owned sessions; replaces `baseUrl`, `auth`, `headers`, `credentials`, and `fetch`. */
+  /** Configured client for store-owned sessions; replaces `baseUrl`, `auth`, `headers`, `credentials`, `redirect`, and `fetch`. */
   readonly client?: Client;
   readonly auth?: ClientAuth;
   readonly headers?: HeadersValue;
   /** Fetch credentials mode for requests made by a store-owned client. */
   readonly credentials?: ClientCredentialsPolicy;
+  /** Redirect policy for requests made by a store-owned client. Defaults to `"error"`. */
+  readonly redirect?: ClientRedirectPolicy;
   readonly baseUrl?: string;
   /** Custom fetch implementation for store-owned HTTP requests. Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof fetch;
+  /** Stable operation identifier for idempotent creation of the store's initial session on authenticated requests. Cleared after creation or `newSession()`. */
+  readonly operationId?: string;
   /**
    * Ordered prefix of this session's stream. Preserve reader metadata, including `meta.next`
    * when source lines emitted no events. Partial commits replay from their first source line.

@@ -236,10 +236,9 @@ it("retries a step whose stream write failed, and each model attempt settles onc
     }),
   });
   await finalizeInstrumentationProviders({ serviceName: name });
-  onTestFinished(() => {
-    delete (globalThis as Record<symbol, unknown>)[
-      Symbol.for("eve.harness-instrumentation-providers")
-    ];
+  onTestFinished(async () => {
+    const { eveGlobalRegistry } = await import("#shared/eve-global.js");
+    eveGlobalRegistry().delete("eve.harness-instrumentation-providers");
     delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.instrumentation-runtime")];
   });
 
