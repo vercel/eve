@@ -317,6 +317,14 @@ describe("compact JSON Schema validator & HTTP/multipart boundary property fuzze
     const invalidRegexRes = invalidRegex("abc");
     expect("issues" in invalidRegexRes && (invalidRegexRes.issues?.length ?? 0) > 0).toBe(true);
 
+    const backtrackingRegex = createJsonSchemaValidator(
+      { pattern: "^(a+)+$", type: "string" },
+      undefined,
+      { failClosed: true },
+    );
+    const backtrackingRes = backtrackingRegex(`${"a".repeat(40)}!`);
+    expect("issues" in backtrackingRes && (backtrackingRes.issues?.length ?? 0) > 0).toBe(true);
+
     assertNoPrototypePollution();
   });
 

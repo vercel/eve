@@ -292,7 +292,7 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
   };
 }
 
-export const hasNativeAsyncContext: boolean = (() => {
+export const hasNativeAsyncContext: boolean = /*#__PURE__*/ (() => {
   const globals = globalThis as AsyncContextGlobals;
   return (
     (globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage) !==

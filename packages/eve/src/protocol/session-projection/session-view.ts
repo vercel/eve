@@ -15,13 +15,13 @@ interface Snapshot {
   readonly pending: readonly ReceivedEvent[];
 }
 
-const KEY = Symbol.for("eve.session-view-registry.v1");
+const KEY = /*#__PURE__*/ Symbol.for("eve.session-view-registry.v1");
 type Shared = typeof globalThis & { [KEY]?: WeakMap<SessionView, Snapshot> };
-const snapshots = ((globalThis as Shared)[KEY] ??= new WeakMap());
-const immutableRows = new WeakMap<object, object>();
+const snapshots = /*#__PURE__*/ (() => ((globalThis as Shared)[KEY] ??= new WeakMap()))();
+const immutableRows = /*#__PURE__*/ new WeakMap<object, object>();
 
-const EMPTY_TABLE: Readonly<Record<string, never>> = Object.freeze({});
-const EMPTY_LIST: readonly never[] = Object.freeze([]);
+const EMPTY_TABLE: Readonly<Record<string, never>> = /*#__PURE__*/ Object.freeze({});
+const EMPTY_LIST: readonly never[] = /*#__PURE__*/ Object.freeze([]);
 
 function immutable(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;

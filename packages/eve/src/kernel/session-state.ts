@@ -31,7 +31,7 @@ export function sessionStateSlot<T>(key: SessionStateKey): SessionStateSlot<T> {
   };
 }
 
-export const nextTaskHold = sessionStateSlot<{
+export const nextTaskHold = /*#__PURE__*/ sessionStateSlot<{
   readonly turnId: string;
   readonly taskIds: readonly string[];
   readonly woke?: true;
@@ -39,9 +39,10 @@ export const nextTaskHold = sessionStateSlot<{
 
 export const MAX_TURN_INTERRUPTIONS = 3;
 
-const TURN_INTERRUPTIONS = sessionStateSlot<{ readonly turnId: string; readonly count: number }>(
-  SESSION_STATE_KEYS.turnInterruptions,
-);
+const TURN_INTERRUPTIONS = /*#__PURE__*/ sessionStateSlot<{
+  readonly turnId: string;
+  readonly count: number;
+}>(SESSION_STATE_KEYS.turnInterruptions);
 
 export function turnInterruptions(state: StateMap | undefined, turnId: string): number {
   const stored = TURN_INTERRUPTIONS.read(state);

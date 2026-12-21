@@ -578,7 +578,7 @@ interface InternalHarness extends Harness {
 /** Mount specification for an agent harness: a {@link Harness} wrapping defaults, `{ replace }` replacing defaults, or `false` disabling operational defaults. */
 export type HarnessMount = Harness | { readonly replace: Harness } | false;
 
-const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(Object.keys(HARNESS_STAGE));
+const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(/*#__PURE__*/ Object.keys(HARNESS_STAGE));
 const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "admitLengthCalls",
   "scheduleToolCalls",

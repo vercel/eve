@@ -134,7 +134,7 @@ export class SessionLineTooLargeError extends Error {
   }
 }
 
-const lineEncoder = new TextEncoder();
+const lineEncoder = /*#__PURE__*/ new TextEncoder();
 
 export function encodeLineBytes(line: StoredLine | TransportRecord): Uint8Array {
   const bytes = lineEncoder.encode(encodeLine(line));

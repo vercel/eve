@@ -54,6 +54,7 @@ const ALLOWED_CORE_PREFIXES = [
   "internal/runtime-model.ts",
   "models/definition.ts",
   "tools/json-schema-refs.ts",
+  "tools/json-schema-regex.ts",
   "tools/json-schema-validator.ts",
   "tools/model-output.ts",
   "tools/schema.ts",
