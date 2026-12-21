@@ -17,7 +17,7 @@ const TELEGRAM_BUTTON_LABEL_MAX_LENGTH = 64;
 const TELEGRAM_INPUT_PLACEHOLDER_MAX_LENGTH = 64;
 const TELEGRAM_PROMPT_MAX_LENGTH = 4000;
 const TELEGRAM_TRUNCATED_APPROVAL_NOTE =
-  "\n\n[Prompt truncated to fit Telegram's 4,000-character limit — part of the request is not shown.]";
+  "\n\n[Approval prompt was truncated to fit Telegram's 4,000-character limit; approve from another channel or deny here.]";
 const TELEGRAM_INLINE_ROW_SIZE = 2;
 const TELEGRAM_RESOLVED_LABEL_MAX_LENGTH = 90;
 const TELEGRAM_SETTLED_PROMPTS_MAX = 50;
@@ -63,9 +63,11 @@ export function renderTelegramInteraction(
   state: TelegramHitlState,
 ): TelegramInteractionMessage {
   const promptTruncated = request.request.prompt.length > TELEGRAM_PROMPT_MAX_LENGTH;
-  const warnTruncated = promptTruncated && request.request.kind === "approval";
-  const options = request.request.options;
-  const text = warnTruncated
+  const omitApprove = promptTruncated && request.request.kind === "approval";
+  const options = omitApprove
+    ? request.request.options?.filter((option) => option.id !== "approve")
+    : request.request.options;
+  const text = omitApprove
     ? `${truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH - TELEGRAM_TRUNCATED_APPROVAL_NOTE.length)}${TELEGRAM_TRUNCATED_APPROVAL_NOTE}`
     : truncate(request.request.prompt, TELEGRAM_PROMPT_MAX_LENGTH);
   if (options && options.length > 0) {

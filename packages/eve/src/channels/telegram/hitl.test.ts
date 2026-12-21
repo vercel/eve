@@ -49,7 +49,7 @@ describe("renderTelegramInteraction", () => {
     expect(resolveTelegramAnswers(state, [telegramCallbackAnswer("eve:0", "99")])).toEqual([]);
   });
 
-  it("warns clearly when an approval prompt exceeds TELEGRAM_PROMPT_MAX_LENGTH while keeping Approve and Deny", () => {
+  it("omits the approve button with a truncation warning when an approval prompt exceeds TELEGRAM_PROMPT_MAX_LENGTH", () => {
     const state: TelegramHitlState = {};
     const request = {
       call: { callId: "call_big", input: {}, name: "send_email" },
@@ -70,8 +70,8 @@ describe("renderTelegramInteraction", () => {
     const keyboard = (rendered.replyMarkup as { inline_keyboard: Array<Array<{ text: string }>> })
       .inline_keyboard;
     expect(rendered.text.length).toBeLessThanOrEqual(4000);
-    expect(rendered.text).toContain("Prompt truncated to fit Telegram's 4,000-character limit");
-    expect(keyboard.flat().map((b) => b.text)).toEqual(["Approve", "Deny"]);
+    expect(rendered.text).toContain("truncated to fit Telegram's 4,000-character limit");
+    expect(keyboard.flat().map((b) => b.text)).toEqual(["Deny"]);
   });
 
   it("renders freeform requests as ForceReply prompts", () => {
