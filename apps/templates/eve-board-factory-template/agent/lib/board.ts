@@ -1,3 +1,8 @@
+import type { Board } from "@vercel/board";
+import { githubSender, type ThreadMessage } from "../../lib/github.ts";
+import { boardNamed, channel } from "../../lib/project.ts";
+import { byAgent, WATCHER } from "./identity.ts";
+
 // The board thread a session works on: named by each wake-up, kept on the session by channels/eve.ts.
 
 /** The thread a wake-up names, or null when it names none. */
@@ -15,4 +20,40 @@ export function threadOf(session: { auth: { current: Auth; initiator: Auth } }):
     if (typeof thread === "string" && thread) return thread;
   }
   return null;
+}
+
+/** What the agent may do on the board, and where: read, post, react and label in this factory's channels. */
+export const AGENT_CAN = { [`${channel()}/`]: ["read", "post", "react", "label"] } as const;
+
+/**
+ * The agent on `board`: this deployment itself, held to its own channels. `null` says no profile,
+ * whatever `BOARD_PROFILE` names in the environment: under a profile its own replies would read as
+ * someone else's, and wake it.
+ */
+export const agentBoard = (board: Board): Board => board.as(null, { can: AGENT_CAN });
+
+/**
+ * The board name to pin `@eve/board` to: `"General"` (the team's default board) in production,
+ * `"factory-dev"` in preview/dev, or `BOARD_NAME` when explicitly configured. Pinning by name
+ * disables cross-board discovery so tools can never target another team board.
+ */
+export const factoryBoardName = (env: Record<string, string | undefined> = process.env): string =>
+  boardNamed(env) ?? "General";
+
+type Readable = ThreadMessage & { by: { principal: string; profile: string | null } };
+
+/**
+ * Whether a thread holds anything the team wrote on the board or in Slack: a message that isn't the
+ * agent's, its watcher's, or synced from GitHub. An untrusted turn reads no such thread.
+ */
+export function threadHasInternalMessages(
+  view: { message: Readable; replies: readonly Readable[] },
+  principal: string,
+): boolean {
+  return [view.message, ...view.replies].some(
+    (message) =>
+      !byAgent(message.by, principal) &&
+      !(message.by.principal === principal && message.by.profile === WATCHER) &&
+      githubSender(message) === null,
+  );
 }

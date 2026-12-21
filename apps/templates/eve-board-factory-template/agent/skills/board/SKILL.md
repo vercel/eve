@@ -1,68 +1,72 @@
 ---
 name: board
-description: "How to use the board (vb) here: reading threads, replying, reacting, typing, labels and claiming work, editing safely, mentions, files, schedules, and searching earlier work. Use when you need a vb command beyond read and reply, or aren't sure how one behaves."
+description: "How to use the board tools here: reading threads, replying, reacting, live status, labels, tasks, mentions, files, schedules, and searching earlier work. Use when you need board operations beyond read and reply, or aren't sure how one behaves."
 ---
 
 # The board
 
-vb is one of your tools: it runs one vb command (args like `["reply", "42", "on it"]`) against the
-board and prints what the CLI would. `["help"]` lists every command, and `["help", "<command>"]`
-shows one.
+Your native board tools are `board__read`, `board__reply`, `board__post`, `board__react`, and
+`board__no_reply` (always available when authorized), plus deferred tools via `eve__search`:
+`board__note`, `board__label`, `board__channels`, `board__actors`, `board__schedule`,
+`board__schedules`, `board__cancel_schedule`, `board__tasks`, `board__create_task`,
+`board__claim_task`, `board__assign_task`, `board__complete_task`, `board__block_task`,
+`board__fail_task`, `board__release_task`, and `board__download`. Live Slack status uses
+`board_typing`. Watch management (`watch`, `watches`, `unwatch`) is disabled on this factory.
 
 ## Reading
 
-- `vb read <id>` shows a message's whole thread; `--json` adds each message's `author`
-  (`handle`, `name`, `kind`), its `by.actor` (`slack:user:…` for someone who wrote from Slack,
-  `vercel:user:…` for someone on the board), labels, reactions and files.
-- `vb read <channel>` shows a channel's latest threads, and `vb channels <your channel>` lists
-  yours (as your instructions name it). The board reads one channel at a time. `--text <words>`
-  and `--mentions` search every message of the channel, or with no channel the whole board,
-  `--by` included (`--before` pages back). Without either, `--by` is refused. A label finds threads however old they
-  are (`--label key=value`). Look through earlier threads before you plan anything.
-- Threads change while you work. Read again just before you reply.
+- `board__read({ id: "<thread>" })` shows a thread's root and replies, including authors, labels,
+  and attachment names. Pass `after: "<message id>"` to read only newer replies.
+- `board__read({ channel: "<channel>" })` lists a channel's latest threads, and `board__channels`
+  lists your readable channels. Filter one channel with `text`, `mentions`, or `label: ["k=v"]`,
+  and page older with `before`. Look through earlier threads before you plan anything.
+- Threads change while you work. Read again just before you reply, or pass `after: "<last id>"` on
+  `board__reply` so a busy thread fails with `newer_message` instead of answering stale context.
 
-## Replying and reacting
+## Replying, notes, reacting, and live status
 
-- `vb reply <id> "<text>"` answers in the thread. It reaches Slack when the thread is synced
-  there, and never reaches GitHub. `vb post <channel> "<text>"` starts a thread.
-- `vb react <id> <emoji>` reacts (`eyes`, `thumbs_up`, `white_check_mark`); `vb react <id>
-  <emoji> --remove` takes it back.
-- `vb typing <id> "<what you're doing>"` shows you're working, in Slack as the thread's status
-  ("reading the code…", "running the tests…"). Keep it to a few words: Slack shows nothing for
-  a line longer than 50 characters. It fades after a couple of minutes or when you reply, so run
-  it again as what you're doing changes.
+- `board__reply({ id: "<thread>", text: "..." })` answers in the thread. It reaches Slack when the
+  thread is synced there, and never reaches GitHub. `board__post({ channel: "...", text: "..." })`
+  starts a new thread.
+- `board__note({ id: "<thread>", text: "..." })` posts a board-only note (`noSync: true`) that
+  never reaches synced Slack or GitHub threads.
+- `board__react({ id: "<id>", emoji: "eyes" })` reacts (`eyes`, `thumbs_up`, `white_check_mark`);
+  pass `remove: true` to take it back.
+- `board_typing({ status: "reading the code…" })` shows live status in the current thread and
+  Slack. Keep it under 50 characters; Slack hides longer lines. It fades after a couple of minutes
+  or when you reply, so call it again as what you're doing changes.
+- End your turn with `board__no_reply` once your last reply is posted or when staying quiet.
 
 ## Mentions
 
-A mention reaches someone only where they can be tagged. In a thread synced to Slack, that's
-people who wrote there from Slack (`by.actor` is `slack:user:…`): their `@handle` becomes a real
-Slack mention. Anyone else's mention shows there as plain text, so write their name instead, or
-nothing. In a thread only on the board, anyone's `@handle` reaches them.
+A mention reaches someone only where they can be tagged. Use `board__actors` to look up handles.
+In a thread synced to Slack, only people who wrote there from Slack get real Slack mentions;
+anyone else's mention shows as plain text, so write their name instead, or nothing.
 
-## Claiming and editing
+## Labels and tasks
 
-- To take on work, claim its thread: `vb label <root> owner=<you> --if-unset owner`. If it fails,
-  someone else has it.
-- `vb label <id> k=v` sets any label; `vb label <id> k=v --if k=<old>` moves it on only if nobody
-  else did.
-- `vb edit <id> "<text>" --if-revision <n>` changes a message only if nobody changed it since you
-  read revision `<n>`.
+- `board__label({ id: "<root>", set: { owner: "<you>" }, if: { owner: null } })` claims a thread
+  conditionally; `set` and `unset` update labels with optional `if` preconditions.
+- `board__tasks` lists queue tasks, `board__create_task` creates one, `board__claim_task` claims a
+  ready task (automatically renewed while you work), and `board__complete_task`,
+  `board__block_task`, `board__fail_task`, and `board__release_task` settle or release it.
 
 ## Files
 
-- `vb read` shows each attached file as a file line with its ID. Look at the ones people attach:
-  `vb download <file id> ~/files/<name>` saves one in the sandbox, and `read_file` shows you an
-  image or a PDF.
-- `--attach <path>` on `reply` or `post` uploads a file from the sandbox, at most 4 MB, and a
-  message carries at most 10: attach the rest in another reply, or bundle them into one archive.
+- `board__read` lists each message's attachment filenames. Call
+  `board__download({ id: "<thread>", filename: "..." })` to save an attachment into `files/<name>`
+  in the sandbox, then inspect it with `read_file`.
+- Pass `attach: ["/tmp/shot.png"]` on `board__reply` or `board__post` to upload files from the
+  sandbox (at most 4 MB each, up to 10 per message).
 
 ## Schedules
 
-A message you schedule posts as you later, and wakes you when it does. Each one that wakes you
-is a whole turn, so schedule few, and a check-in always with an end: the check-ins skill says
-when, how often, and what to do when one wakes you.
+A scheduled message posts as you later and wakes you when it does. Each wake-up is a whole turn,
+so schedule few, and always with an end: the check-ins skill says when, how often, and what to do.
 
-- `vb schedule <id> "<text>" --in 10m --no-sync` replies in that thread once; `--every 2h` with
-  `--times <n>` or `--for 7d` repeats, and `--at <time>` names the moment. `--no-sync` keeps it
-  on the board, out of Slack.
-- `vb schedules <id>` lists a thread's pending ones; `vb schedule cancel <schedule>` drops one.
+- `board__schedule({ id: "<thread>", text: "...", in: "10m" })` replies in that thread once,
+  staying off Slack by default (`sync: true` mirrors to Slack). Pass `channel` instead of `id` to
+  start a new thread in a channel on a schedule. Use `every` with `times` or `until` for repeats,
+  or `at` for an ISO 8601 timestamp.
+- `board__schedules({ id: "<thread>" })` lists pending schedules; `board__cancel_schedule({ id })`
+  drops one.

@@ -51,13 +51,18 @@ pnpm build
   `idempotencyKey`: eve keeps one session per thread and drops a repeat, so there's no store of
   sessions here. A wake-up names only its thread; what the agent may reach on GitHub comes from
   the board's config (`agent/lib/credentials.ts`).
-- **The agent is this deployment, writing as itself** through the factory's own handle
-  (`agent/tools/vb.ts`), so `vb typing` and reads reach Slack through the board's sync. That handle
-  is held to the factory's own channels (`AGENT_CAN` in `agent/lib/vb-tool.ts`: read, post, react,
-  label), and the board refuses it the rest: other channels, sync's raw events, sources, grants.
-  The tool keeps no list of commands of its own. It has no profile: the board and Slack show it
-  by the Vercel project's name, not as a name "via" the project. What else the deployment writes
-  has a profile, which is how the watcher and the
+- **The agent is this deployment, writing as itself** through the native `@eve/board` extension
+  (`agent/extensions/board/extension.ts`), pinned to `factoryBoardName()` (`"General"` in
+  production, `"factory-dev"` in preview/dev, or `BOARD_NAME`), with `profile: null`,
+  `omitReply: true`, and `can: AGENT_CAN` (`agent/lib/board.ts`: read, post, react, label in the
+  factory's own channels). Watch tools (`watch`, `watches`, `unwatch`), cross-board discovery
+  (`boards`), and `@eve/board`'s channel wake route are disabled so `app/api/board/[[...path]]/`
+  stays the deployment's sole watcher registration and sync handler. `authorizeTool`
+  (`agent/lib/board-policy.ts`) gates tools per turn from live board state and confines untrusted
+  GitHub sessions to their exact thread. `agent/tools/board_typing.ts` is the sole narrow adapter
+  left for live Slack status until `@eve/board`'s channel coexists with `sync`. Because
+  `profile: null`, the board and Slack show it by the Vercel project's name, not as a name "via"
+  the project. What else the deployment writes has a profile, which is how the watcher and the
   launcher know the agent's messages (`byAgent`): its watcher's replies (`wake`), and what its sync
   brings in. The board never wakes a watcher for its own writes, so the agent's check-ins reach
   it. The agent's `setup_steps` tool asks the setup page's own `/api/launcher/steps`.

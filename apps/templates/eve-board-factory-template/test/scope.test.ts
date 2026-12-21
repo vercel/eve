@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import channel from "../agent/channels/eve.ts";
+import channel, { turnPolicyFor } from "../agent/channels/eve.ts";
 import credentialsHook from "../agent/hooks/credentials.ts";
 import {
   resolveGitHubAccess,
@@ -206,8 +206,11 @@ test("hasRepoWritePermission requires verified write, maintain, or admin permiss
   );
 });
 
-test("eve channel queues follow-up wake-ups instead of steering them into an active turn", () => {
+test("eve channel queues GitHub/default wake-ups and steers Slack wake-ups into an active turn", () => {
   assert.equal((channel as { turnPolicy?: unknown }).turnPolicy, "queue");
+  assert.equal(turnPolicyFor(null), "queue");
+  assert.equal(turnPolicyFor({ board: { thread: "42" } }), "queue");
+  assert.equal(turnPolicyFor({ board: { thread: "42", steer: true } }), "steer");
   assert.equal(typeof credentialsHook.events["turn.started"], "function");
   assert.equal(typeof credentialsHook.events["delivery.consumed"], "function");
 });

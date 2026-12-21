@@ -21,7 +21,7 @@ import {
 import { byAgent, NAME, WATCHER } from "./identity.ts";
 import { policy } from "./policy.ts";
 import { threadServices } from "./services.ts";
-import { agentBoard } from "./vb-tool.ts";
+import { agentBoard } from "./board.ts";
 import { stale } from "./tokens.ts";
 
 const GITHUB_MS = 30 * 60_000;
