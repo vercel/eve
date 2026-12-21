@@ -216,6 +216,7 @@ export function createStubValidator(value: JsonObject | boolean): StubValidator 
   const validate = createJsonSchemaValidator(structuredClone(value), undefined, {
     applyDefaults: false,
     failClosed: true,
+    throwOnLimit: true,
   });
   return {
     validate: (candidate) => ({ valid: validate(candidate).issues === undefined }),

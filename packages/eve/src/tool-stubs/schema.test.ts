@@ -79,6 +79,79 @@ describe("supported tool stub constraints", () => {
       cloneSpy.mockRestore();
     }
   });
+
+  it("fails closed with an error instead of falling through to real execution on validation exhaustion", () => {
+    const arraySchema: JsonObject = { type: "array", items: { type: "integer" } };
+    const playback = new StubPlayback(
+      parseToolStubs([
+        {
+          id: "large-array",
+          tool: "lookup",
+          match: { value: arraySchema },
+          outcome: { response: "matched" },
+        },
+      ]),
+    );
+    const withinBudget = Array.from({ length: 99_999 }, () => 1);
+    expect(
+      playback.call({ callId: "ok", tool: "lookup", input: { value: withinBudget } }).kind,
+    ).toBe("stub");
+
+    const overBudget = Array.from({ length: 100_000 }, () => 1);
+    const exceeded = playback.call({
+      callId: "over",
+      tool: "lookup",
+      input: { value: overBudget },
+    });
+    expect(exceeded.kind).toBe("error");
+    if (exceeded.kind === "error") {
+      expect(exceeded.error).toContain("large-array");
+      expect(exceeded.error).toContain("complexity budget");
+    }
+    expect(playback.call({ callId: "over", tool: "lookup", input: { value: overBudget } })).toEqual(
+      exceeded,
+    );
+
+    const negatedPlayback = new StubPlayback(
+      parseToolStubs([
+        {
+          id: "negated",
+          tool: "lookup",
+          match: { value: { not: arraySchema } },
+          outcome: { response: "matched" },
+        },
+      ]),
+    );
+    expect(
+      negatedPlayback.call({ callId: "neg-over", tool: "lookup", input: { value: overBudget } })
+        .kind,
+    ).toBe("error");
+
+    const scopedPlayback = new StubPlayback(
+      parseToolStubs([
+        {
+          id: "scoped",
+          tool: "lookup",
+          match: { mode: { const: "batch" }, value: arraySchema },
+          outcome: { response: "matched" },
+        },
+      ]),
+    );
+    expect(
+      scopedPlayback.call({
+        callId: "other-mode",
+        tool: "lookup",
+        input: { mode: "single", value: overBudget },
+      }).kind,
+    ).toBe("real");
+    expect(
+      scopedPlayback.call({
+        callId: "matching-mode",
+        tool: "lookup",
+        input: { mode: "batch", value: overBudget },
+      }).kind,
+    ).toBe("error");
+  });
 });
 
 const invalid: JsonObject[] = [
