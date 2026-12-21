@@ -136,8 +136,8 @@ about no one repo goes in `project-<name>`.
 
 ## Make it yours
 
-For an approved goal, the `decompose-goal`, `claim-work` and `validate-work` skills help workers
-coordinate edits and reuse checks. Scope labels are advisory, not file locks.
+For multi-part or parallel work, the `decompose-goal`, `claim-work` and `validate-work` skills help
+workers coordinate file edits and avoid redundant checks. Scope labels are advisory, not file locks.
 
 | To change                                                                                                                                                                                                                               | Edit                                    |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
