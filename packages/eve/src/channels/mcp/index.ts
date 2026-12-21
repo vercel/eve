@@ -101,9 +101,19 @@ export type McpToolsFilter = (
 
 /** Options for publishing the agent's invocable tools on {@link mcpChannel}. */
 export interface McpToolsOptions {
-  /** Only publish these agent tool names. An empty array publishes no agent tools. */
+  /**
+   * Only publish these agent tool names for direct MCP `tools/list` and
+   * `tools/call`. An empty array publishes no agent tools. Does not restrict
+   * tools invoked inside `agent_start` turns; set `agent: false` or enforce
+   * authorization in-turn when needed.
+   */
   readonly include?: readonly string[];
-  /** Further narrow the tools available to this caller. Throws and invalid results fail the request. */
+  /**
+   * Further narrow the tools available to this caller on `tools/list` and
+   * non-built-in `tools/call` (still called with `tools: []` when no candidates
+   * remain). Throws and invalid results fail that MCP request with a sanitized
+   * internal error. Does not restrict tools invoked inside `agent_start` turns.
+   */
   readonly filter?: McpToolsFilter;
   /**
    * Additional MCP `_meta` entries attached to published agent tools in
@@ -285,6 +295,9 @@ export function mcpChannel(input: McpChannelConfig): McpChannel {
   const instructions = configureInstructions(input, agentOption !== false);
   const toolsOption = input.tools ?? false;
   const toolOptions = typeof toolsOption === "object" ? toolsOption : undefined;
+  if (toolOptions?.filter !== undefined && typeof toolOptions.filter !== "function") {
+    throw new TypeError("mcpChannel tools.filter must be a function.");
+  }
   const publish: McpPublishOptions = {
     agent: agentOption !== false,
     agentMeta:
@@ -508,18 +521,18 @@ async function handleMcpRequest(
   const described = publish.tools || publish.skills ? await args.describe() : undefined;
   const publishedTools =
     publish.tools && described !== undefined
-      ? await createPublishedTools({
-          filter: publish.toolFilter,
-          include: publish.toolInclude,
-          invokeTool: args.invokeTool,
-          principals,
-          reserved: new Set(agentTools.map((tool) => tool.name)),
-          signal: request.signal,
-          toolMeta: publish.toolMeta,
-          tools: described.tools,
-        })
-      : [];
-  if (publishedTools instanceof Response) return publishedTools;
+      ? () =>
+          createPublishedTools({
+            filter: publish.toolFilter,
+            include: publish.toolInclude,
+            invokeTool: args.invokeTool,
+            principals,
+            reserved: new Set(agentTools.map((tool) => tool.name)),
+            signal: request.signal,
+            toolMeta: publish.toolMeta,
+            tools: described.tools,
+          })
+      : undefined;
   const features: McpServerFeature[] = [];
   if (publish.tools) {
     features.push({
@@ -545,7 +558,8 @@ async function handleMcpRequest(
         ? () => instructions({ auth, signal: request.signal })
         : instructions,
     name: agentInfo.agent.name,
-    tools: publish.agent || publish.tools ? [...agentTools, ...publishedTools] : undefined,
+    publishedTools,
+    tools: publish.agent ? agentTools : undefined,
     version: resolveInstalledPackageInfo().version,
   })(request);
 }

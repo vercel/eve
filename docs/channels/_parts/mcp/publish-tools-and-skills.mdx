@@ -63,13 +63,14 @@ A tool that can't finish over MCP returns an error result with `isError: true` a
 
 ### Choose which tools to publish
 
-Set `tools: { include: ["lookup_status"] }` to publish only named tools. `include` must be an array of non-empty names; `include: []` publishes no agent tools. The built-in `agent_*` tools, skills, and resources are configured separately.
+Set `tools: { include: ["lookup_status"] }` to publish only named tools. `include` must be an array of non-empty names; names not present on the agent are ignored, and `include: []` publishes no agent tools. The built-in `agent_*` tools, skills, and resources are configured separately.
 
 Use `filter` to narrow the list by caller. For example, with a verified `role` attribute from your route auth policy:
 
 ```ts
 mcpChannel({
   auth: authenticateRequest,
+  agent: false,
   tools: {
     include: ["lookup_status", "confirm_status"],
     filter: ({ principal, tools }) =>
@@ -80,9 +81,11 @@ mcpChannel({
 });
 ```
 
-The filter receives only eligible tools that survived `include`, the effective `principal`, and the request's abort `signal`. Return an array or `Set` of tool names, or a promise of either. Names outside the candidates have no effect. Without `include` or `filter`, all eligible agent tools are available to any caller that passes route auth.
+`include` and `filter` restrict only direct MCP `tools/list` and `tools/call`. They do not constrain tools the agent runs inside an `agent_start` turn, so set `agent: false` (or enforce the same authorization inside the tool or its approval policy) when hiding privileged tools from a caller.
 
-Both `tools/list` and `tools/call` evaluate the filter after authentication. If the filter throws or returns an invalid result, the channel fails the request with a sanitized server error. A call to an excluded tool gets the same error as a call to an unknown tool. The `tools/list` cache hint remains private.
+The filter receives only eligible tools that survived `include` (still called with `tools: []` when none remain), the effective `principal`, and the request's abort `signal`. Return an array or `Set` of tool names, or a promise of either. Names outside the candidates have no effect. Without `include` or `filter`, all eligible agent tools are available to any caller that passes route auth.
+
+Only `tools/list` and `tools/call` for non-built-in tools evaluate the filter, after transport validation and authentication and within the request's trace context. `initialize`, `server/discover`, `ping`, `resources/*`, `skills/*`, and built-in `agent_*` calls do not run it. If the filter throws or returns an invalid result, the channel fails that JSON-RPC request with a sanitized server error. A call to an excluded tool gets the same error as a call to an unknown tool. The `tools/list` cache hint remains private.
 
 ### Trace context
 

@@ -1,4 +1,4 @@
-import { fromJsonSchema, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import { fromJsonSchema, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
 import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
 
 import type { AgentToolDescription } from "#channel/agent-description.js";
@@ -38,9 +38,10 @@ export async function createPublishedTools(input: {
   readonly signal: AbortSignal;
   readonly toolMeta?: ReadonlyMap<string, JsonObject>;
   readonly tools: readonly AgentToolDescription[];
-}): Promise<McpServerTool[] | Response> {
+}): Promise<McpServerTool[]> {
   let tools = input.tools.filter((tool) => {
-    if (!input.reserved.has(tool.name)) return input.include?.has(tool.name) ?? true;
+    if (input.include !== undefined && !input.include.has(tool.name)) return false;
+    if (!input.reserved.has(tool.name)) return true;
     if (!warnedReserved.has(tool.name)) {
       warnedReserved.add(tool.name);
       log.warn(
@@ -54,22 +55,24 @@ export async function createPublishedTools(input: {
       const selected = await input.filter({
         principal: input.principals.current,
         signal: input.signal,
-        tools: tools.slice(),
+        tools: Object.freeze(
+          tools.map((tool) =>
+            Object.freeze({
+              ...tool,
+              ...(tool.annotations !== undefined && {
+                annotations: Object.freeze({ ...tool.annotations }),
+              }),
+            }),
+          ),
+        ),
       });
       const names = readSelectedToolNames(selected);
       tools = tools.filter((tool) => names.has(tool.name));
     } catch (error) {
       const errorId = logError(log, "MCP tool filter failed", error);
-      return Response.json(
-        {
-          error: {
-            code: ProtocolErrorCode.InternalError,
-            message: `The server could not select tools. (errorId: ${errorId})`,
-          },
-          id: null,
-          jsonrpc: "2.0",
-        },
-        { status: 500, headers: { "cache-control": "no-store" } },
+      throw new ProtocolError(
+        ProtocolErrorCode.InternalError,
+        `The server could not select tools. (errorId: ${errorId})`,
       );
     }
   }
