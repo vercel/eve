@@ -216,7 +216,8 @@
                     }
                   ],
                   "source": {
-                    "channel": "channel:http"
+                    "channel": "channel:http",
+                    "channelName": "http"
                   },
                   "startedAt": "<time>",
                   "status": "settled",

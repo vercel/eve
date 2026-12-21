@@ -173,11 +173,11 @@ describe("hook ctx.continue()", () => {
       { queued: false, reason: "already-queued" },
     ]);
     expect(log.filter((entry) => /^(admitted|principal):/u.test(entry))).toEqual([
-      'admitted:{"channel":"http"}',
+      'admitted:{"channel":"http","channelName":"http"}',
       "principal:alice",
-      'admitted:{"channel":"http","hook":"until-done"}',
+      'admitted:{"channel":"http","channelName":"http","hook":"until-done"}',
       "principal:none",
-      'admitted:{"channel":"http","hook":"until-done"}',
+      'admitted:{"channel":"http","channelName":"http","hook":"until-done"}',
       "principal:bob",
     ]);
     const note = "sent automatically after the last turn, not by a person";
@@ -221,7 +221,7 @@ describe("hook ctx.continue()", () => {
     let settled = 0;
     const { inputs, log } = await runSession({
       drive: async ({ continuationToken, log, runtime }) => {
-        await until(log, 'admitted:{"channel":"http"}', 1);
+        await until(log, 'admitted:{"channel":"http","channelName":"http"}', 1);
         await runtime.dispatchContinuation({
           command: {
             auth: ALICE,
@@ -265,7 +265,9 @@ describe("hook ctx.continue()", () => {
       "Bob asks for the appendix.",
       "Alice checks in.",
     ]);
-    expect(log).not.toContain('admitted:{"channel":"http","hook":"until-done"}');
+    expect(log).not.toContain(
+      'admitted:{"channel":"http","channelName":"http","hook":"until-done"}',
+    );
   });
 
   it("runs no continuation when a clear cancels the turn that asked for it", async () => {
@@ -276,7 +278,7 @@ describe("hook ctx.continue()", () => {
     const results: unknown[] = [];
     const { inputs, log } = await runSession({
       drive: async ({ continuationToken, log, runtime }) => {
-        await until(log, 'admitted:{"channel":"http"}', 1);
+        await until(log, 'admitted:{"channel":"http","channelName":"http"}', 1);
         await runtime.dispatchContinuation({
           command: { deliveryId: "clear-1", kind: "clear" },
           continuationToken,
@@ -362,10 +364,10 @@ describe("hook ctx.continue()", () => {
     expect(inputs[1]).toContain("Review the summary.");
     expect(inputs[1]).not.toContain("Audit it.");
     expect(log.filter((entry) => entry.startsWith("admitted:"))).toEqual([
-      'admitted:{"channel":"http"}',
-      'admitted:{"channel":"http","hook":"goal"}',
-      'admitted:{"channel":"http","hook":"lint"}',
-      'admitted:{"channel":"http","hook":"review"}',
+      'admitted:{"channel":"http","channelName":"http"}',
+      'admitted:{"channel":"http","channelName":"http","hook":"goal"}',
+      'admitted:{"channel":"http","channelName":"http","hook":"lint"}',
+      'admitted:{"channel":"http","channelName":"http","hook":"review"}',
     ]);
     expect(prompts[1]?.split("not by a person")).toHaveLength(2);
   });
