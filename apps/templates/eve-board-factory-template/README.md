@@ -136,6 +136,9 @@ about no one repo goes in `project-<name>`.
 
 ## Make it yours
 
+For an approved goal, the `decompose-goal`, `claim-work` and `validate-work` skills help workers
+coordinate edits and reuse checks. Scope labels are advisory, not file locks.
+
 | To change                                                                                                                                                                                                                               | Edit                                    |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
 | How it works on every turn: what it answers, how it triages, how it writes                                                                                                                                                              | `agent/lib/instructions.ts`             |
