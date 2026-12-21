@@ -45,29 +45,12 @@ async function packageRoot(name, resolver = require) {
     directory = parent;
   }
 }
-const blobRoot = await packageRoot("@vercel/blob");
-const blobRequire = createRequire(join(blobRoot, "package.json"));
-const retryRequire = createRequire(
-  join(await packageRoot("async-retry", blobRequire), "package.json"),
-);
-const licenses = [
-  ["@vercel/blob", "license.md", require],
-  ["undici", "LICENSE", blobRequire],
-  ["undici", "lib/web/fetch/LICENSE", blobRequire],
-  ["async-retry", "LICENSE.md", blobRequire],
-  ["retry", "License", retryRequire],
-  ["is-buffer", "LICENSE", blobRequire],
-  ["throttleit", "license", blobRequire],
-  ["is-node-process", null, blobRequire],
-];
 const notices = await Promise.all(
-  licenses.map(async ([name, file, resolver]) => {
+  [["@vercel/blob", "license.md", require]].map(async ([name, file, resolver]) => {
     const root = await packageRoot(name, resolver);
     const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-    const text = file
-      ? await readFile(join(root, file), "utf8")
-      : "The published package declares the MIT license and includes no separate license file.\nSource: https://github.com/mswjs/is-node-process";
-    return `${name}@${manifest.version} — ${manifest.license}\n${file ?? "package.json license declaration"}\n\n${text}`;
+    const text = await readFile(join(root, file), "utf8");
+    return `${name}@${manifest.version} — ${manifest.license}\n${file}\n\n${text}`;
   }),
 );
 await writeFile(
