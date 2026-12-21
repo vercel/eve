@@ -2181,4 +2181,42 @@ describe("SessionStore with a follow predicate", () => {
       },
     ]);
   });
+
+  it("re-attaches idle operationId before posting the message if an earlier idle prewarm lost its response", async () => {
+    const posts: Array<{ readonly body: Record<string, unknown>; readonly url: string }> = [];
+    let attempt = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url =
+        typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
+      if ((init?.method ?? "GET") === "POST") {
+        attempt += 1;
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        posts.push({ body, url });
+        if (attempt === 1) throw new TypeError("network drop after server created idle session");
+        if (url.endsWith("/eve/v1/session")) {
+          return Response.json({ ok: true, sessionId: "session_idle_op" }, { status: 201 });
+        }
+        return Response.json(
+          { deliveryId: "d_after_idle", ok: true, sessionId: "session_idle_op" },
+          { status: 202 },
+        );
+      }
+      return new Response(new ReadableStream(), {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const current = store({ operationId: "op-idle-retry" });
+    await expect(current.prewarm()).rejects.toThrow("network drop");
+    await current.send({ message: "hello" });
+
+    expect(posts).toEqual([
+      { body: { operationId: "op-idle-retry" }, url: "https://eve.test/eve/v1/session" },
+      { body: { operationId: "op-idle-retry" }, url: "https://eve.test/eve/v1/session" },
+      { body: { message: "hello" }, url: "https://eve.test/eve/v1/session/session_idle_op" },
+    ]);
+  });
 });

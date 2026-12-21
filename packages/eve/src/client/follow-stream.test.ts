@@ -584,4 +584,21 @@ describe("followStreamLines", () => {
     await rejection;
     expect(starts).toEqual([0, 1, 2]);
   });
+
+  it("keeps bounded reads constrained by maxAttempts even when maxConsecutiveDisconnects is larger", async () => {
+    vi.useFakeTimers();
+    const starts = serve([[], [], []], 1);
+
+    const reading = read({
+      follow: false,
+      reconnect: { baseDelayMs: 10, maxAttempts: 1, maxConsecutiveDisconnects: 3, maxDelayMs: 10 },
+      startIndex: 0,
+    });
+    const rejection = expect(reading).rejects.toThrow(
+      "The session stream kept disconnecting before the read reached its tail.",
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    await rejection;
+    expect(starts).toEqual([0]);
+  });
 });

@@ -56,6 +56,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
   readonly #followChildStreams: NonNullable<SessionStoreInit["followAgents"]>;
   readonly #followWhile: NonNullable<SessionStoreInit["followWhile"]>;
   #operationId: string | undefined;
+  #operationIdStartedIdle = false;
   #externalSession: boolean;
   readonly #subscribers = new Set<() => void>();
   readonly #turnWaiters = new Set<() => void>();
@@ -411,6 +412,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
 
   newSession(): void {
     this.#operationId = undefined;
+    this.#operationIdStartedIdle = false;
     this.#stop();
     this.#clearSessionState(!this.#externalSession);
     if (this.#attached) this.#followAgents();
@@ -467,6 +469,7 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
     const promise = (async (): Promise<Delivery | undefined> => {
       const activate = (session: SessionStoreTransport) => {
         this.#operationId = undefined;
+        this.#operationIdStartedIdle = false;
         this.#session = session;
         this.#clearError();
         this.#callbacks.onSessionChange?.(this.#sessionState);
@@ -488,13 +491,26 @@ export class SessionStore<TData extends AppDataMap = AppDataMap> {
         return undefined;
       }
       if (input?.message === undefined) {
+        const operationId = this.#operationId;
+        if (operationId !== undefined) this.#operationIdStartedIdle = true;
         const { session } = await client!.sessions.create({
-          ...(this.#operationId !== undefined && { operationId: this.#operationId }),
+          ...(operationId !== undefined && { operationId }),
           signal,
         });
         throwIfAborted(lifetime.signal);
         activate(createHttpSessionTransport(session));
         return undefined;
+      }
+      if (this.#operationId !== undefined && this.#operationIdStartedIdle) {
+        const { session } = await client!.sessions.create({
+          operationId: this.#operationId,
+          signal,
+        });
+        throwIfAborted(lifetime.signal);
+        const transport = createHttpSessionTransport(session);
+        activate(transport);
+        this.#ensureStream(input);
+        return await transport.sendTurn(input);
       }
       const { session, delivery } = await client!.sessions.create({
         ...input,

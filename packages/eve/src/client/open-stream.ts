@@ -257,8 +257,11 @@ export async function* followStreamLines(input: FollowStreamInput): AsyncGenerat
 
     failures += 1;
     const maxDisconnects =
-      retryPolicy.maxConsecutiveDisconnects ??
-      (input.follow === false ? retryPolicy.maxAttempts : undefined);
+      input.follow === false
+        ? retryPolicy.maxConsecutiveDisconnects === undefined
+          ? retryPolicy.maxAttempts
+          : Math.min(retryPolicy.maxAttempts, retryPolicy.maxConsecutiveDisconnects)
+        : retryPolicy.maxConsecutiveDisconnects;
     if (maxDisconnects !== undefined && failures >= maxDisconnects) {
       throw new Error(
         input.follow === false
