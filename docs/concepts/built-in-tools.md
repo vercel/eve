@@ -209,24 +209,20 @@ eve add tool/web_fetch
 export { default } from "eve/tools/web_fetch";
 ```
 
-Override it:
+Configure a URL admission guard (`urlPolicy`) or fetch backend (`provider`) with `createWebFetch`:
 
 ```ts title="agent/tools/web_fetch.ts"
-import { defineTool } from "eve/tools";
-import { webFetch } from "eve/tools/web_fetch";
+import { createWebFetch, seenUrls } from "eve/tools/web_fetch";
 
-export default defineTool({
-  ...webFetch,
-  description: "Fetch approved public documentation URLs.",
-  async execute(input, ctx) {
-    const hostname = new URL(input.url).hostname;
-    if (hostname !== "docs.example.com") {
-      throw new Error("web_fetch is limited to docs.example.com");
-    }
-    return webFetch.execute(input, ctx);
-  },
+export default createWebFetch({
+  provider: "exa",
+  urlPolicy: seenUrls({ allowDomains: ["docs.example.com"] }),
 });
 ```
+
+`urlPolicy: "seen-only"` (or `seenUrls()`) blocks model-invented URLs before any request runs. It admits URLs from direct user messages and structured `web_search` `.url` results, excluding `eve.imported`, `<slack_thread_context>`, framework messages, and untrusted tool output by default. Redirects are blocked pre-request on `"http"` and checked against the reported final URL before returning content on remote providers. Pass a custom function to inspect `messages`, `isSeenUrl()`, `phase`, and `ctx.channel`.
+
+`provider: "exa"` calls Exa Contents (`EXA_API_KEY`) for JS-rendered pages, 5-second live crawl with cache fallback, multi-URL batching (`urls`, up to 10 by default), and `prompt`-focused summaries. Pass `{ kind: "exa", ... }` to tune freshness or `{ kind: "custom", fetch }` for another backend. Wrap `webFetch` with `defineTool({ ...webFetch })` to customize its description or approval.
 
 Disable it:
 
@@ -323,6 +319,17 @@ const mantle = createOpenAI({
 });
 
 export default defineAgent({ model: mantle("openai.gpt-5.6-sol") });
+```
+
+Gate or switch `webSearch()` per session with `defineDynamic()`:
+
+```ts title="agent/tools/web_search.ts"
+import { defineDynamic } from "eve/tools";
+import { webSearch } from "eve/tools/web_search";
+
+export default defineDynamic((ctx) =>
+  ctx.channel.kind === "channel:slack" ? webSearch({ provider: "exa" }) : null,
+);
 ```
 
 Replace provider-managed search with an authored implementation:

@@ -40,7 +40,12 @@ import {
 } from "#harness/session-stream-write-error.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
+import {
+  StepToolProvenanceKey,
+  type StepProviderToolResultPart,
+} from "#execution/tool-port/step-provenance.js";
 import type { HarnessModelSnapshot } from "#shared/harness-definition.js";
+import type { JsonValue } from "#shared/json.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
 import type { streamModelAttempt } from "./attempt-helpers.js";
@@ -76,11 +81,24 @@ export async function executeAttemptStream(
   onRetryBlocked: (error: unknown) => void,
   onInterruptedNote: (note: HarnessModelMessage) => void,
   modelSnapshot?: HarnessModelSnapshot,
+  unfoldedMessages: readonly ModelMessage[] = messages,
 ): Promise<HarnessStepResult> {
   const beforeToolStart = async () => {
     await runtime.config.checkpoint?.(store.session());
   };
   const hasScheduleHook = hasToolScheduleHook(runtime.config.harness);
+  const previousProvenance = runtime.ctx.get(StepToolProvenanceKey);
+  const providerToolResults: StepProviderToolResultPart[] = [];
+  const seenProviderResultIds = new Set<string>();
+  const appendProviderToolResult = (part: StepProviderToolResultPart): void => {
+    if (seenProviderResultIds.has(part.toolCallId)) return;
+    seenProviderResultIds.add(part.toolCallId);
+    providerToolResults.push(part);
+  };
+  runtime.ctx.setVirtualContext(StepToolProvenanceKey, {
+    providerToolResults,
+    unfoldedMessages,
+  });
   try {
     const streamResult = createStream();
     let attemptAbandoned = false;
@@ -129,6 +147,17 @@ export async function executeAttemptStream(
             (runtime.hostPorts.host.backgroundTasks?.workingTaskIds(store.session()).length ?? 0) >
               0,
           interruptSignal: generation.signal,
+          onProviderToolResult: (result) => {
+            appendProviderToolResult({
+              output:
+                typeof result.output === "string"
+                  ? { type: "text", value: result.output }
+                  : { type: "json", value: (result.output ?? null) as JsonValue },
+              toolCallId: result.toolCallId,
+              toolName: result.toolName,
+              type: "tool-result",
+            });
+          },
           ...(eager && { onToolCall: (c, p) => eager.observe(c, p) }),
           sessionCall: (callId) => store.view().projection.view.calls[callId],
           tools: catalog,
@@ -140,6 +169,19 @@ export async function executeAttemptStream(
         ...(await Promise.all([streamResult.finalStep, streamResult.responseMessages])),
         catalog.resolve,
       );
+      for (const message of responseMessages) {
+        if (
+          (message.role !== "assistant" && message.role !== "tool") ||
+          !Array.isArray(message.content)
+        ) {
+          continue;
+        }
+        for (const part of message.content) {
+          if (part.type === "tool-result") {
+            appendProviderToolResult(part);
+          }
+        }
+      }
       assertUsableResponse(stepResult, responseMessages, {
         allowEmptyStop: !runtime.hasDelegatedCaller,
         hasInlineResults: trailingInlineToolResultParts.length > 0,
@@ -349,5 +391,11 @@ export async function executeAttemptStream(
     }
     if (isNoOutputGeneratedError(error)) throw new EmptyModelResponseError({ cause: error });
     throw error;
+  } finally {
+    if (previousProvenance !== undefined) {
+      runtime.ctx.setVirtualContext(StepToolProvenanceKey, previousProvenance);
+    } else {
+      runtime.ctx.delete(StepToolProvenanceKey);
+    }
   }
 }

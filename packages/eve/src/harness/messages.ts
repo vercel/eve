@@ -53,7 +53,7 @@ export function createUserMessage(
 
 export const IMPORTED_MESSAGE_METADATA_KEY = "eve.imported";
 
-const IMPORTED_CALL_ID_PREFIX = "imported_";
+export const IMPORTED_CALL_ID_PREFIX = "imported_";
 
 export function createImportedHistoryMessages(
   history: readonly SessionHistoryMessage[],
