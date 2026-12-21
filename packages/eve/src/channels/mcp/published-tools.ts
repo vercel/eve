@@ -14,7 +14,7 @@ import {
   type McpToolCallContext,
 } from "#channels/mcp/streamable-http-server.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
-import { isJsonObjectValue, type JsonValue } from "#shared/json.js";
+import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
 
 export const MCP_TOOL_SESSIONS_EXTENSION = "dev.eve/tool-sessions";
@@ -32,6 +32,7 @@ export function createPublishedTools(input: {
   readonly invokeTool: InvokeToolFn;
   readonly principals: McpRequestPrincipals;
   readonly reserved: ReadonlySet<string>;
+  readonly toolMeta?: ReadonlyMap<string, JsonObject>;
   readonly tools: readonly AgentToolDescription[];
 }): McpServerTool[] {
   return input.tools
@@ -45,11 +46,13 @@ export function createPublishedTools(input: {
       }
       return false;
     })
-    .map((tool) =>
-      defineMcpTool({
+    .map((tool) => {
+      const meta = input.toolMeta?.get(tool.name);
+      return defineMcpTool({
         definition: {
           description: tool.description,
           inputSchema: fromMcpJsonSchema(tool.inputSchema),
+          meta,
           name: tool.name,
           outputSchema:
             tool.outputSchema === undefined ? undefined : fromMcpJsonSchema(tool.outputSchema),
@@ -66,8 +69,8 @@ export function createPublishedTools(input: {
           });
           return toCallToolResult(tool.name, result, tool.outputSchema !== undefined);
         },
-      }),
-    );
+      });
+    });
 }
 
 function toolSessionKey(context: McpToolCallContext): string | undefined {

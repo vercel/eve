@@ -1,7 +1,7 @@
 import { readOAuthResourceOptions } from "#channel/auth/definitions.js";
 import { interactionJsonSchema } from "#protocol/interaction-json.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
-import { parseJsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { z } from "zod";
 import {
   defineChannel,
@@ -30,6 +30,17 @@ import {
 import type { TrustedForwarders } from "#channel/forwarded-principal.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { createMcpSkillsFeature } from "#channels/mcp/skills.js";
+import {
+  createMcpResourcesFeature,
+  validateMcpResources,
+  validateMcpToolMeta,
+  type McpMeta,
+  type McpResource,
+  type McpResourceContent,
+  type McpResourceReadContext,
+  type NormalizedMcpResource,
+} from "#channels/mcp/resources.js";
+export type { McpMeta, McpResource, McpResourceContent, McpResourceReadContext };
 import {
   clientUrl,
   type PlainHttpPolicy,
@@ -99,6 +110,21 @@ export interface McpChannelConfig {
    */
   readonly skills?: boolean;
   /**
+   * Additional MCP `_meta` entries attached to tools in `tools/list`, keyed by
+   * tool name. Applies to both `agent_*` tools and tools published via
+   * `tools: true` (for example, `_meta.ui.resourceUri` and `_meta.ui.visibility`
+   * for MCP Apps).
+   */
+  readonly toolMeta?: Readonly<Record<string, McpMeta>>;
+  /**
+   * Additional MCP resources served through `resources/list` and
+   * `resources/read`, readable by every route-authenticated caller. Any `ui://`
+   * resource defaults to `text/html;profile=mcp-app` and advertises the
+   * `io.modelcontextprotocol/ui` extension capability. Composes with
+   * `skills: true`; `skill://` URIs are reserved for agent skills.
+   */
+  readonly resources?: readonly McpResource[];
+  /**
    * When a request that reached eve over plain HTTP is accepted. `"loopback"` accepts it only
    * from a loopback host, such as a local `eve dev`. `"forwarded-https"` also accepts it when
    * `X-Forwarded-Proto` says the client used HTTPS, for a proxy that terminates TLS and sets
@@ -130,10 +156,12 @@ export function mcpChannel(input: McpChannelConfig): McpChannel {
   }
   const publish: McpPublishOptions = {
     agent: input.agent ?? true,
+    resources: validateMcpResources(input.resources),
     skills: input.skills ?? false,
+    toolMeta: validateMcpToolMeta(input.toolMeta),
     tools: input.tools ?? false,
   };
-  if (!publish.agent && !publish.tools && !publish.skills) {
+  if (!publish.agent && !publish.tools && !publish.skills && publish.resources.length === 0) {
     throw new Error(
       "mcpChannel publishes nothing with agent, tools, and skills all false. Enable one.",
     );
@@ -280,7 +308,9 @@ async function authenticateMcpRequest(
 
 interface McpPublishOptions {
   readonly agent: boolean;
+  readonly resources: readonly NormalizedMcpResource[];
   readonly skills: boolean;
+  readonly toolMeta: ReadonlyMap<string, JsonObject>;
   readonly tools: boolean;
 }
 
@@ -321,6 +351,7 @@ async function handleMcpRequest(
         execution,
         description,
         auth.authenticator === "none" && auth.principalType === "anonymous",
+        publish.toolMeta,
       )
     : [];
   const described = publish.tools || publish.skills ? await args.describe() : undefined;
@@ -330,6 +361,7 @@ async function handleMcpRequest(
           invokeTool: args.invokeTool,
           principals,
           reserved: new Set(agentTools.map((tool) => tool.name)),
+          toolMeta: publish.toolMeta,
           tools: described.tools,
         })
       : [];
@@ -337,8 +369,10 @@ async function handleMcpRequest(
   if (publish.tools) {
     features.push({
       capabilities: { extensions: { [MCP_TOOL_SESSIONS_EXTENSION]: {} } },
-      register() {},
     });
+  }
+  if (publish.resources.length > 0) {
+    features.push(createMcpResourcesFeature({ auth, resources: publish.resources }));
   }
   if (publish.skills && described !== undefined) {
     const files = readSkillFileSource(args);
@@ -372,6 +406,7 @@ function createInvocationTools(
   execution: AgentInvocationExecution,
   agentDescription: string | undefined,
   publicAccess: boolean,
+  toolMeta: ReadonlyMap<string, JsonObject>,
 ): readonly McpServerTool[] {
   const publicHandleDescription = publicAccess
     ? " On this public channel, the invocation ID is a bearer capability until workflow retention expires."
@@ -396,6 +431,7 @@ function createInvocationTools(
         inputSchema: z.strictObject({
           message: utf8Bounded(MAX_MESSAGE_BYTES).min(1),
         }),
+        meta: toolMeta.get("agent_start"),
         name: "agent_start",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },
@@ -421,6 +457,7 @@ function createInvocationTools(
           "Terminal statuses are completed, failed, and cancelled. input_required includes questions, approvals, and sign-ins. " +
           `Answer questions and approvals with agent_update; follow sign-in instructions and poll for sign-ins.${publicHandleDescription}`,
         inputSchema: z.strictObject({ invocationId: z.string().min(1).max(MAX_ID_CHARS) }),
+        meta: toolMeta.get("agent_get"),
         name: "agent_get",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },
@@ -452,6 +489,7 @@ function createInvocationTools(
           invocationId: z.string().min(1).max(MAX_ID_CHARS),
           responses: z.array(MCP_INPUT_RESPONSE_SCHEMA).min(1).max(MAX_RESPONSES_PER_UPDATE),
         }),
+        meta: toolMeta.get("agent_update"),
         name: "agent_update",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },
@@ -480,6 +518,7 @@ function createInvocationTools(
           "can race with completion: poll agent_get until status is terminal (cancelled, completed, or failed). " +
           "Safe to call repeatedly.",
         inputSchema: z.strictObject({ invocationId: z.string().min(1).max(MAX_ID_CHARS) }),
+        meta: toolMeta.get("agent_cancel"),
         name: "agent_cancel",
         outputSchema: AGENT_INVOCATION_OUTPUT_SCHEMA,
       },

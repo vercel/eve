@@ -22,6 +22,7 @@ import { parseFrontmatter } from "#internal/helpers/frontmatter.js";
 import { createLogger } from "#context/logging.js";
 import {
   MCP_LIST_CACHE_HINT,
+  type McpResourceProvider,
   type McpServerFeature,
 } from "#channels/mcp/streamable-http-server.js";
 import type { JsonObject } from "#shared/json.js";
@@ -61,14 +62,16 @@ interface McpSkillEntry {
 }
 
 export function createMcpSkillsFeature(source: McpSkillSource): McpServerFeature {
+  const catalog = createSkillCatalog(source);
   return {
     capabilities: {
       resources: { listChanged: false },
       extensions: { [MCP_SKILLS_EXTENSION]: { directoryRead: true } },
     },
     register(server) {
-      registerSkillHandlers(server, source.files, createSkillCatalog(source));
+      registerSkillHandlers(server, catalog);
     },
+    resources: createSkillResourceProvider(source.files, catalog),
   };
 }
 
@@ -125,11 +128,7 @@ function createSkillCatalog({ files, skills }: McpSkillSource): SkillCatalog {
   };
 }
 
-function registerSkillHandlers(
-  server: McpServer,
-  files: SkillFileSource,
-  catalog: SkillCatalog,
-): void {
+function registerSkillHandlers(server: McpServer, catalog: SkillCatalog): void {
   const low = server.server;
 
   low.setRequestHandler(
@@ -170,45 +169,39 @@ function registerSkillHandlers(
       return { resources, ...MCP_LIST_CACHE_HINT };
     },
   );
+}
 
-  low.setRequestHandler("resources/list", async (request) => {
-    rejectCursor(request.params?.cursor);
-    const resources = (await catalog.served()).map((snapshot) => ({
-      uri: snapshot.entry.uri,
-      name: snapshot.name,
-      description: snapshot.description,
-      mimeType: mimeTypeFor(SKILL_ENTRY_FILE_NAME),
-      size: snapshot.document.bytes.byteLength,
-    }));
-    return { resources };
-  });
-
-  low.setRequestHandler("resources/templates/list", async (request) => {
-    rejectCursor(request.params?.cursor);
-    return { resourceTemplates: [] };
-  });
-
-  low.setRequestHandler("resources/read", async (request) => {
-    const uri = request.params?.uri;
-    if (typeof uri !== "string") {
-      throw new ProtocolError(ProtocolErrorCode.InvalidParams, "params.uri must be a string.");
-    }
-    const parsed = parseSkillUri(uri);
-    const snapshot = parsed?.path === undefined ? undefined : await catalog.skill(parsed.skill);
-    const file = parsed?.path === undefined ? undefined : snapshot?.files.get(parsed.path);
-    if (snapshot === undefined || parsed?.path === undefined || file === undefined) {
-      throw new ResourceNotFoundError(uri);
-    }
-    const served =
-      parsed.path === SKILL_ENTRY_FILE_NAME
-        ? snapshot.document
-        : toServedFile(await readListedFile(files, snapshot.name, parsed.path, uri));
-    const contents =
-      served.text === undefined
+function createSkillResourceProvider(
+  files: SkillFileSource,
+  catalog: SkillCatalog,
+): McpResourceProvider {
+  return {
+    async list() {
+      return (await catalog.served()).map((snapshot) => ({
+        uri: snapshot.entry.uri,
+        name: snapshot.name,
+        description: snapshot.description,
+        mimeType: mimeTypeFor(SKILL_ENTRY_FILE_NAME),
+        size: snapshot.document.bytes.byteLength,
+      }));
+    },
+    async read(uri) {
+      const parsed = parseSkillUri(uri);
+      if (parsed === undefined) return undefined;
+      const snapshot = parsed.path === undefined ? undefined : await catalog.skill(parsed.skill);
+      const file = parsed.path === undefined ? undefined : snapshot?.files.get(parsed.path);
+      if (snapshot === undefined || parsed.path === undefined || file === undefined) {
+        throw new ResourceNotFoundError(uri);
+      }
+      const served =
+        parsed.path === SKILL_ENTRY_FILE_NAME
+          ? snapshot.document
+          : toServedFile(await readListedFile(files, snapshot.name, parsed.path, uri));
+      return served.text === undefined
         ? { uri, mimeType: file.mimeType, blob: Buffer.from(served.bytes).toString("base64") }
         : { uri, mimeType: file.mimeType, text: served.text };
-    return { contents: [contents] };
-  });
+    },
+  };
 }
 
 async function readListedFile(

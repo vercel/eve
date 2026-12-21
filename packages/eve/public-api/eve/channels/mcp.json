@@ -1,5 +1,9 @@
 [
   "McpChannel",
   "McpChannelConfig",
+  "McpMeta",
+  "McpResource",
+  "McpResourceContent",
+  "McpResourceReadContext",
   "mcpChannel"
 ]
