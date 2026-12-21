@@ -1,14 +1,35 @@
-import {
-  graphemeBoundaryAtOrAfter,
-  nextGraphemeBoundary,
-  previousGraphemeBoundary,
-} from "#shared/text-boundaries.js";
+import { graphemeBoundaryAtOrAfter, previousGraphemeBoundary } from "#shared/text-boundaries.js";
+
+const SEGMENT_WINDOW_LOOKBEHIND = 256;
+const SEGMENT_WINDOW_LOOKAHEAD = 64;
 
 function graphemeBoundaryAtOrBefore(text: string, offset: number): number {
   const clamped = Math.max(0, Math.min(offset, text.length));
   if (clamped === 0 || clamped === text.length) return clamped;
-  const after = graphemeBoundaryAtOrAfter(text, clamped);
-  return after === clamped ? clamped : previousGraphemeBoundary(text, clamped);
+  const prev = text.charCodeAt(clamped - 1);
+  const next = text.charCodeAt(clamped);
+  if (prev < 0x80 && next < 0x80 && !(prev === 0x0d && next === 0x0a)) return clamped;
+
+  const windowStart = Math.max(0, clamped - SEGMENT_WINDOW_LOOKBEHIND);
+  const windowEnd = Math.min(text.length, clamped + SEGMENT_WINDOW_LOOKAHEAD);
+  const windowText = text.slice(windowStart, windowEnd);
+  const localOffset = clamped - windowStart;
+  const after = graphemeBoundaryAtOrAfter(windowText, localOffset);
+  if (after === localOffset) return clamped;
+  const prevBoundary = previousGraphemeBoundary(windowText, localOffset);
+  if (prevBoundary > 0 || windowStart === 0) return windowStart + prevBoundary;
+
+  const prefix = text.slice(0, windowEnd);
+  const prefixAfter = graphemeBoundaryAtOrAfter(prefix, clamped);
+  return prefixAfter === clamped ? clamped : previousGraphemeBoundary(prefix, clamped);
+}
+
+function hardCutWithinBudget(text: string, budget: number): number {
+  if (budget <= 0) return 0;
+  if (budget >= text.length) return text.length;
+  const prev = text.charCodeAt(budget - 1);
+  if (prev >= 0xd800 && prev <= 0xdbff && budget > 1) return budget - 1;
+  return budget;
 }
 
 export function truncate(value: string, maxLength: number, ellipsis = "..."): string {
@@ -82,18 +103,20 @@ function scanFenceState(text: string, initial: FenceState | undefined): FenceSta
 function findSplitOffset(
   text: string,
   budget: number,
-  options?: { readonly preferBlankLine?: boolean },
+  options?: { readonly minSplitRatio?: number; readonly preferBlankLine?: boolean },
 ): number {
   const safeLimit = graphemeBoundaryAtOrBefore(text, budget);
   if (safeLimit === 0) {
-    return nextGraphemeBoundary(text, 0);
+    return hardCutWithinBudget(text, budget);
   }
+  const minCut =
+    options?.minSplitRatio !== undefined ? Math.floor(budget * options.minSplitRatio) : 0;
   let cut = options?.preferBlankLine ? text.lastIndexOf("\n\n", safeLimit) : -1;
-  if (cut <= 0) cut = text.lastIndexOf("\n", safeLimit);
-  if (cut <= 0) cut = text.lastIndexOf(" ", safeLimit);
-  if (cut <= 0) return safeLimit;
+  if (cut <= minCut) cut = text.lastIndexOf("\n", safeLimit);
+  if (cut <= minCut) cut = text.lastIndexOf(" ", safeLimit);
+  if (cut <= minCut) return safeLimit;
   const aligned = graphemeBoundaryAtOrBefore(text, cut);
-  return aligned > 0 ? aligned : safeLimit;
+  return aligned > minCut ? aligned : safeLimit;
 }
 
 function stripLeadingNewline(text: string): string {
@@ -113,7 +136,7 @@ function trimTrailingHorizontalWhitespace(text: string): string {
 export function splitMessageText(
   content: string,
   maxLength: number,
-  options?: { readonly preferBlankLine?: boolean },
+  options?: { readonly minSplitRatio?: number; readonly preferBlankLine?: boolean },
 ): readonly string[] {
   if (!Number.isInteger(maxLength) || maxLength <= 0) {
     throw new RangeError(`maxLength must be a positive integer, got ${maxLength}.`);

@@ -6,5 +6,5 @@ export function splitGitHubCommentBody(
   body: string,
   maxLength = GITHUB_COMMENT_BODY_MAX_LENGTH,
 ): readonly string[] {
-  return splitMessageText(body, maxLength);
+  return splitMessageText(body, maxLength, { minSplitRatio: 0.5 });
 }

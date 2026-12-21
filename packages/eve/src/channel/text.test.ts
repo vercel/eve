@@ -229,4 +229,29 @@ describe("splitMessageText", () => {
       expect(hasBalancedFences(chunk)).toBe(true);
     }
   });
+
+  it("enforces maxLength even when a single grapheme cluster exceeds the budget", () => {
+    const zalgo = `a${"\u0301".repeat(2_000)}b`;
+    const chunks = splitDiscordMessageContent(zalgo);
+    expect(chunks.map((chunk) => chunk.length)).toEqual([2_000, 2]);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(2_000);
+      expect(hasLoneSurrogate(chunk)).toBe(false);
+    }
+  });
+
+  it("preserves GitHub's half-budget minimum split guard for short leading headings", () => {
+    const body = `Summary:\n${"a".repeat(70_000)}`;
+    const chunks = splitGitHubCommentBody(body);
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]!.length).toBe(65_536);
+    expect(chunks[1]!.length).toBe(body.length - 65_536);
+  });
+
+  it("splits multi-megabyte replies in linear time without scanning the entire suffix per chunk", () => {
+    const huge = "a".repeat(4 * 1024 * 1024);
+    const chunks = splitDiscordMessageContent(huge);
+    expect(chunks.length).toBe(Math.ceil(huge.length / 2_000));
+    expect(chunks[0]!.length).toBe(2_000);
+  });
 });
