@@ -40,6 +40,12 @@ The same decision also controls AI Gateway transcripts on gateway-routed model c
 - Allowing both inputs and outputs leaves `providerOptions.gateway.transcripts` unset, so AI Gateway's own setting applies.
 - Dropping the trace or excluding inputs or outputs sends `providerOptions.gateway.transcripts: false` and disables matching AI SDK telemetry content capture. This ceiling overrides any authored `providerOptions.gateway.transcripts` value, applies even when OpenTelemetry is disabled (using the default audience policy), and propagates to local subagents and remote agents through `eve.audience` baggage. Direct provider model instances aren't modified.
 
+`otel()` also accepts these process-wide options:
+
+- `functionId`: sets `ai.telemetry.functionId` on telemetry spans (defaults to the agent name).
+- `traceChannelRequests`: emits an eve-owned HTTP `SERVER` span around each channel request when `true` (defaults to `false`). For a one-to-one delivery, the turn stays a separate trace root linked to this span; when disabled, it links to any active upstream request or function span instead.
+- `redactSpanAttributes`: `(key, value, { spanName }) => value | undefined`, invoked before export across all span processors and span event fields. Return a replacement value to transform the attribute; returning `undefined` or throwing drops it.
+
 ## Add an OpenTelemetry destination
 
 To send traces to a third-party destination, install `@vercel/otel` for its exporters:
@@ -65,7 +71,7 @@ export default otelIntegration({
 });
 ```
 
-The example's `exportPolicy` keeps span metadata but removes inputs and outputs from this destination. Pass `spanProcessors` to `otelIntegration()` when a custom destination needs filtering or transformation. Processors and exporters from any `@opentelemetry/*` build satisfy the `SpanProcessor` and `SpanExporter` types from `eve/instrumentation/otel`. `SpanProcessorOrName` also accepts `"auto"`.
+The example's `exportPolicy` keeps span metadata but removes inputs and outputs from this destination. Pass `spanProcessors` to `otelIntegration()` when a custom destination needs filtering or transformation, or `metricReaders` (from `@opentelemetry/sdk-metrics`) to collect metrics into the process's meter provider in declaration order (without any, `metrics.getMeter()` returns a no-op meter). Processors and exporters from any `@opentelemetry/*` build satisfy the `SpanProcessor` and `SpanExporter` types from `eve/instrumentation/otel`. `SpanProcessorOrName` also accepts `"auto"`.
 
 ## Filter a destination
 
@@ -203,7 +209,8 @@ A remote child starts a separate trace with a root `invoke_agent` span. Its firs
 | `agent.run.id`           | Identify one agent session, not the full conversation.                               |
 | `gen_ai.tool.call.id`    | Match tool spans with their approval spans.                                          |
 | `agent.task.id`          | Group the calls that started or continued one task. Unique within `agent.run.id`.    |
-| `error.type`             | Classify tool failures.                                                              |
+| `error.type`             | Classify failed turn, model, tool, and channel-delivery spans.                       |
+| `gen_ai.response.model`  | Resolved model ID returned by the provider on completed model spans.                 |
 | `gen_ai.usage.*`         | Token counts on model and activation spans.                                          |
 | `agent.usage.*`          | Token counts on step and tool spans.                                                 |
 | `gen_ai.memory.store.id` | Find every recall, capture, and memory provider tool call for one memory scope.      |
