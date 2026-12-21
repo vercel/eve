@@ -1,32 +1,5 @@
-import { defineExtension } from "eve/extension";
+import { defineExtension, type StandardSchemaV1 } from "eve/extension";
 import { z } from "zod";
-
-type StandardConfigSchema<Input, Output = Input> = {
-  readonly "~standard": {
-    readonly version: 1;
-    readonly vendor: string;
-    readonly validate: (value: unknown) =>
-      | { readonly value: Output; readonly issues?: undefined }
-      | {
-          readonly issues: ReadonlyArray<{
-            readonly message: string;
-            readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
-          }>;
-        }
-      | Promise<
-          | { readonly value: Output; readonly issues?: undefined }
-          | {
-              readonly issues: ReadonlyArray<{
-                readonly message: string;
-                readonly path?:
-                  | ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
-                  | undefined;
-              }>;
-            }
-        >;
-    readonly types?: { readonly input: Input; readonly output: Output } | undefined;
-  };
-};
 
 interface GitExtensionConfig {
   /**
@@ -118,7 +91,7 @@ const githubBase = {
   attribution: fn<GitHubAttribution>().optional(),
 };
 
-const gitConfigSchema: StandardConfigSchema<GitExtensionConfig> = z.object({
+const gitConfigSchema: StandardSchemaV1<GitExtensionConfig> = z.object({
   github: z
     .discriminatedUnion("principalType", [
       z.object({

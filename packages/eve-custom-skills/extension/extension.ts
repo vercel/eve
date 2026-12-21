@@ -1,34 +1,7 @@
-import { defineExtension } from "eve/extension";
+import { defineExtension, type StandardSchemaV1 } from "eve/extension";
 import type { MemoryDocumentBackend } from "eve/memory/file";
 import type { ApprovalResponsePolicy } from "eve/tools/approval";
 import { z } from "zod";
-
-type StandardConfigSchema<Input, Output = Input> = {
-  readonly "~standard": {
-    readonly version: 1;
-    readonly vendor: string;
-    readonly validate: (value: unknown) =>
-      | { readonly value: Output; readonly issues?: undefined }
-      | {
-          readonly issues: ReadonlyArray<{
-            readonly message: string;
-            readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
-          }>;
-        }
-      | Promise<
-          | { readonly value: Output; readonly issues?: undefined }
-          | {
-              readonly issues: ReadonlyArray<{
-                readonly message: string;
-                readonly path?:
-                  | ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
-                  | undefined;
-              }>;
-            }
-        >;
-    readonly types?: { readonly input: Input; readonly output: Output } | undefined;
-  };
-};
 
 interface CustomSkillsApprovalConfig {
   /**
@@ -129,7 +102,7 @@ const fn = <T>() => z.custom<T>((value) => typeof value === "function");
 const object = <T>() => z.custom<T>((value) => typeof value === "object" && value !== null);
 const limit = (max: number) => z.number().int().positive().max(max).optional();
 
-const customSkillsConfigSchema: StandardConfigSchema<
+const customSkillsConfigSchema: StandardSchemaV1<
   CustomSkillsExtensionConfigInput,
   CustomSkillsExtensionConfigOutput
 > = z.object({

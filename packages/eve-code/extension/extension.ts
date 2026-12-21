@@ -1,33 +1,6 @@
-import { defineExtension } from "eve/extension";
+import { defineExtension, type StandardSchemaV1 } from "eve/extension";
 import type { SandboxSession } from "eve/sandbox";
 import { z } from "zod";
-
-type StandardConfigSchema<Input, Output = Input> = {
-  readonly "~standard": {
-    readonly version: 1;
-    readonly vendor: string;
-    readonly validate: (value: unknown) =>
-      | { readonly value: Output; readonly issues?: undefined }
-      | {
-          readonly issues: ReadonlyArray<{
-            readonly message: string;
-            readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
-          }>;
-        }
-      | Promise<
-          | { readonly value: Output; readonly issues?: undefined }
-          | {
-              readonly issues: ReadonlyArray<{
-                readonly message: string;
-                readonly path?:
-                  | ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>
-                  | undefined;
-              }>;
-            }
-        >;
-    readonly types?: { readonly input: Input; readonly output: Output } | undefined;
-  };
-};
 
 interface CodeExtensionConfigInput {
   readonly vercel?:
@@ -71,7 +44,7 @@ function removedWorkerMessage(keys: readonly string[]): string | undefined {
   return `eve-code no longer ships a worker subagent; delegate with the built-in \`agent\` tool and remove the \`worker\` option.${also}`;
 }
 
-const codeConfigSchema: StandardConfigSchema<CodeExtensionConfigInput, CodeExtensionConfigOutput> =
+const codeConfigSchema: StandardSchemaV1<CodeExtensionConfigInput, CodeExtensionConfigOutput> =
   z.strictObject(
     {
       vercel: z
