@@ -1879,7 +1879,7 @@ importers:
         specifier: ^0.47.1
         version: 0.47.1
       '@opentelemetry/api':
-        specifier: ^1.9.0
+        specifier: ^1.0.0
         version: 1.9.1
       braintrust:
         specifier: ^3.0.0

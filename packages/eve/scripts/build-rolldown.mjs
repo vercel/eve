@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { isBuiltin } from "node:module";
 import { dirname, join, parse, relative, resolve } from "node:path";
@@ -123,31 +123,9 @@ const EXCLUDED_DIRECTORIES = new Set(["testing"]);
 const DIRECT_EXTERNAL_PACKAGES = new Set([...vendorPolicy.dependencies, ...vendorPolicy.peers]);
 const VENDORED_PACKAGES = new Set(vendorPolicy.vendored);
 
-const DIST_HASH_IMPORT_OVERRIDES = new Map(
-  Object.entries(PACKAGE_JSON.imports ?? {}).flatMap(([key, value]) => {
-    if (!key.startsWith("#") || key.includes("*")) return [];
-    const target = typeof value === "string" ? value : value?.default;
-    if (typeof target !== "string" || !target.startsWith("./dist/src/")) return [];
-    return [[key, target.slice("./dist/src/".length)]];
-  }),
-);
-
-function resolveInternalHashTarget(source) {
-  const override = DIST_HASH_IMPORT_OVERRIDES.get(source);
-  if (override !== undefined) return override;
-  if (!source.startsWith("#") || !source.endsWith(".js")) return undefined;
-  const subpath = source.slice(1, -".js".length);
-  for (const ext of [".ts", ".tsx", ".js", ".mjs"]) {
-    if (existsSync(join(SRC_ABS_DIR, `${subpath}${ext}`))) {
-      return `${subpath}.js`;
-    }
-  }
-  return undefined;
-}
-
 function isPass1External(source) {
   if (source === "eve" || source.startsWith("eve/")) return true;
-  if (source.startsWith("#")) return resolveInternalHashTarget(source) === undefined;
+  if (source.startsWith("#")) return true;
   if (isBuiltin(source)) return true;
   if (isBareSpecifier(source)) {
     const pkg = parsePackageName(source);
@@ -179,14 +157,7 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
     name: "eve:pass1-vendor-collector",
     resolveId(source, importer, options) {
       if (importer === undefined) return null;
-      if (source.startsWith("#") && typeof importer === "string") {
-        const targetSubpath = resolveInternalHashTarget(source);
-        if (targetSubpath !== undefined) {
-          const id = relativeDistTarget(importer, join(DIST_SRC_ABS_DIR, targetSubpath));
-          if (id !== undefined) return { id, external: true };
-        }
-        return null;
-      }
+      if (source.startsWith("#")) return { id: source, external: true };
       if (!isBareSpecifier(source)) return null;
       if (source === "eve" || source.startsWith("eve/")) return null;
       const pkg = parsePackageName(source);

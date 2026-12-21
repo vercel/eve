@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -209,5 +209,15 @@ assert.ok(slugs.includes("publish") && slugs.includes("registry_add"));
         `Packed eve leaked a package-private import into the application build:\n${output}`,
       );
     }
+    const serverOutputRoot = join(appRoot, ".output", "server");
+    const serverEntries = await readdir(serverOutputRoot, { recursive: true, withFileTypes: true });
+    let contextScopeOccurrences = 0;
+    for (const entry of serverEntries) {
+      if (!entry.isFile() || !/\.(?:m|c)?js$/u.test(entry.name)) continue;
+      const contents = await readFile(join(entry.parentPath, entry.name), "utf8");
+      const matches = contents.match(/Concurrent async context scopes require/gu);
+      if (matches !== null) contextScopeOccurrences += matches.length;
+    }
+    expect(contextScopeOccurrences).toBe(1);
   }, 120_000);
 });

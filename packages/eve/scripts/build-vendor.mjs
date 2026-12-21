@@ -219,7 +219,7 @@ function resolvePolicyPackageFile(pkgName, file, packageRoot) {
 function createPolicyReplacePlugin(policy, packageRoot) {
   const rules = policy.replace ?? [];
   const virtualModules = new Map();
-  const stampedRules = new Set();
+  const matchedRules = new Set();
 
   return {
     name: "eve:vendor-policy-replace",
@@ -236,6 +236,7 @@ function createPolicyReplacePlugin(policy, packageRoot) {
           const normalized = importer.replaceAll("\\", "/");
           if (!normalized.includes(`/${rule.importer}/`)) continue;
         }
+        matchedRules.add(index);
         if (rule.kind === "module") {
           return resolve(packageRoot, rule.with);
         }
@@ -281,7 +282,7 @@ function createPolicyReplacePlugin(policy, packageRoot) {
             `Expected "${rule.find}" in "${rule.package}/${rule.file}" for stamp-package-version rule.`,
           );
         }
-        stampedRules.add(index);
+        matchedRules.add(index);
         return {
           code: code.replace(rule.find, `version: ${JSON.stringify(info.version)}`),
           map: null,
@@ -293,10 +294,18 @@ function createPolicyReplacePlugin(policy, packageRoot) {
       if (error !== undefined) return;
       for (let index = 0; index < rules.length; index += 1) {
         const rule = rules[index];
-        if (rule.kind === "stamp-package-version" && !stampedRules.has(index)) {
-          throw new Error(
-            `stamp-package-version rule for "${rule.package}/${rule.file}" was not applied.`,
-          );
+        if (
+          (rule.kind === "stamp-package-version" ||
+            rule.kind === "package-file" ||
+            rule.kind === "module" ||
+            rule.kind === "throw-on-call") &&
+          !matchedRules.has(index)
+        ) {
+          const target =
+            rule.package !== undefined
+              ? `${rule.package}/${rule.file}`
+              : (rule.specifiers ?? []).join(", ");
+          throw new Error(`Vendor policy replace rule (${rule.kind}: ${target}) was not applied.`);
         }
       }
     },
@@ -908,6 +917,16 @@ async function runStagedVendorBuild({
       await rm(previousDir, { recursive: true, force: true });
     }
   }
+
+  const facadeMap = Object.fromEntries(
+    [...allSpecifiers.keys()]
+      .sort((a, b) => a.localeCompare(b))
+      .map((specifier) => [specifier, `${specifierToFacadeId(specifier, extraEntries)}.js`]),
+  );
+  await writeFile(
+    join(packageRoot, ".vendor-facades.json"),
+    `${JSON.stringify(facadeMap, null, 2)}\n`,
+  );
 
   return {
     emittedFileCount: actualEntries.length,

@@ -1,6 +1,7 @@
 import {
-  addRegistryItems,
+  executeRegistryInstallPlan,
   getRegistryItems,
+  planRegistryInstall,
   searchRegistries,
   type RegistryConfig,
   type RegistrySearchItem,
@@ -605,19 +606,21 @@ export async function runAddCommand(
         dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
       )(projectRoot, webChatFramework);
     }
+    const installPlan = await planRegistryInstall([installAddress], {
+      config,
+      cwd: projectRoot,
+      overwrite: options.overwrite,
+      silent: options.silent,
+    });
     await installRegistryItemTransaction({
       appRoot: projectRoot,
       item,
       registryItem,
+      plannedTargets: installPlan.touchedPaths,
       nonInteractive: options.nonInteractive,
       logger,
       install: async () => {
-        await addRegistryItems([installAddress], {
-          config,
-          cwd: projectRoot,
-          overwrite: options.overwrite,
-          silent: options.silent,
-        });
+        await executeRegistryInstallPlan(installPlan);
         await restoreHostedWebConfig();
       },
     });

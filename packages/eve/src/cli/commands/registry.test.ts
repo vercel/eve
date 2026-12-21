@@ -55,7 +55,14 @@ const {
 
 vi.mock("./registry-client.js", () => ({
   addRegistryItems,
+  executeRegistryInstallPlan: async (plan: { items: string[]; options: unknown }) =>
+    await addRegistryItems(plan.items, plan.options),
   getRegistryItems,
+  planRegistryInstall: async (items: string[], options: unknown) => ({
+    items,
+    options,
+    touchedPaths: [],
+  }),
   searchRegistries,
 }));
 

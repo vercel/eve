@@ -12,6 +12,7 @@ const {
   readFileMock,
   realpathMock,
   statMock,
+  unlinkMock,
   writeFileMock,
 } = vi.hoisted(() => ({
   accessMock: vi.fn(async (_target: string): Promise<void> => {
@@ -37,6 +38,7 @@ const {
   readFileMock: vi.fn(async () => ""),
   realpathMock: vi.fn(async (target: string) => target),
   statMock: vi.fn(async (_target: string) => ({ isFile: () => true })),
+  unlinkMock: vi.fn(async (_target: string) => undefined),
   writeFileMock: vi.fn(async () => undefined),
 }));
 
@@ -52,6 +54,7 @@ vi.mock("node:fs/promises", () => ({
   readFile: readFileMock,
   realpath: realpathMock,
   stat: statMock,
+  unlink: unlinkMock,
   writeFile: writeFileMock,
 }));
 vi.mock("#setup/append-env.js", async () => {
@@ -65,10 +68,13 @@ vi.mock("#setup/package-manager.js", () => ({
 
 import {
   addRegistryItems,
+  executeRegistryInstallPlan,
   getRegistryItems,
+  planRegistryInstall,
   RegistryNotFoundError,
   searchRegistries,
 } from "./registry-client.js";
+import { installRegistryItemTransaction } from "./registry-install-transaction.js";
 
 function stubJsonFetch(payload: unknown, init?: ResponseInit) {
   const mock = vi.fn(async () => new Response(JSON.stringify(payload), init));
@@ -483,5 +489,114 @@ describe("registry-client", () => {
       addRegistryItems(["https://example.com/r/evil.json"], { cwd: "/repo" }),
     ).rejects.toThrow("escapes the project root via symlink");
     expect(execFileMock).not.toHaveBeenCalled();
+  });
+
+  it("plans transitive dependency targets upfront, rejects conflicting file/dir targets, and rolls back dependency files", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith("/root.json")) {
+        return new Response(
+          JSON.stringify({
+            name: "root",
+            type: "registry:item",
+            registryDependencies: ["https://example.com/r/dep.json"],
+            files: [
+              {
+                path: "nested.ts",
+                type: "registry:file",
+                target: "existing/nested.ts",
+                content: "export const nested = 1;\n",
+              },
+            ],
+          }),
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          name: "dep",
+          type: "registry:item",
+          files: [
+            {
+              path: "existing",
+              type: "registry:file",
+              target: "existing",
+              content: "collision\n",
+            },
+            {
+              path: "existing-sibling",
+              type: "registry:file",
+              target: "existing-sibling",
+              content: "sibling\n",
+            },
+          ],
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      planRegistryInstall(["https://example.com/r/root.json"], { cwd: "/repo" }),
+    ).rejects.toThrow('conflicting file targets: "existing" and "existing/nested.ts"');
+    expect(execFileMock).not.toHaveBeenCalled();
+    expect(writeFileMock).not.toHaveBeenCalled();
+
+    const fetchClean = vi.fn(async (url: string) => {
+      if (url.endsWith("/root.json")) {
+        return new Response(
+          JSON.stringify({
+            name: "root",
+            type: "registry:item",
+            registryDependencies: ["https://example.com/r/dep.json"],
+            files: [
+              {
+                path: "root.ts",
+                type: "registry:file",
+                target: "~/agent/root.ts",
+                content: "export const root = 1;\n",
+              },
+            ],
+          }),
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          name: "dep",
+          type: "registry:item",
+          files: [
+            {
+              path: "dep.ts",
+              type: "registry:file",
+              target: "~/agent/dep.ts",
+              content: "export const dep = 1;\n",
+            },
+          ],
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchClean);
+
+    const plan = await planRegistryInstall(["https://example.com/r/root.json"], { cwd: "/repo" });
+    expect(plan.touchedPaths).toEqual(["/repo/agent/dep.ts", "/repo/agent/root.ts"]);
+
+    readFileMock.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    writeFileMock
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("disk full on second write"));
+
+    const logs: string[] = [];
+    await expect(
+      installRegistryItemTransaction({
+        appRoot: "/repo",
+        item: "root",
+        registryItem: { files: [{ target: "~/agent/root.ts" }] },
+        plannedTargets: plan.touchedPaths,
+        nonInteractive: true,
+        logger: { log: (line) => logs.push(line) },
+        install: () => executeRegistryInstallPlan(plan),
+      }),
+    ).rejects.toThrow("Dependency installation failed");
+
+    expect(unlinkMock).toHaveBeenCalledWith("/repo/agent/dep.ts");
+    expect(unlinkMock).toHaveBeenCalledWith("/repo/agent/root.ts");
+    expect(JSON.parse(logs[0]!)).toMatchObject({ rolledBack: true });
   });
 });

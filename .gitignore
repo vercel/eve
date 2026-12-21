@@ -30,6 +30,7 @@ test-results/
 # Package lifecycle artifacts (copied from the repo root at prepack)
 packages/eve/docs/
 packages/eve/.cli-build-lock/
+packages/eve/.vendor-facades.json
 packages/eve/LICENSE
 packages/eve/NOTICE
 packages/tracing/LICENSE

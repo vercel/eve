@@ -58,6 +58,108 @@ for await (const path of walkJavaScriptFiles(binRoot)) {
   }
 }
 
+const vendorExportsCache = new Map();
+
+async function collectExportedBindings(filePath, visited = new Set()) {
+  const cached = vendorExportsCache.get(filePath);
+  if (cached !== undefined) return cached;
+  if (visited.has(filePath) || !existsSync(filePath)) {
+    return { hasExternalWildcard: false, names: new Set() };
+  }
+  visited.add(filePath);
+  const source = await readFile(filePath, "utf8");
+  const relPath = relative(packageRoot, filePath).replaceAll("\\", "/");
+  const ast = parseAst(source, { astType: "ts", lang: "js", sourceType: "module" }, relPath);
+  const names = new Set();
+  let hasExternalWildcard = false;
+
+  for (const node of ast.body ?? []) {
+    if (node.type === "ExportDefaultDeclaration") {
+      names.add("default");
+    } else if (node.type === "ExportNamedDeclaration") {
+      for (const spec of node.specifiers ?? []) {
+        const exported = spec.exported?.name ?? spec.exported?.value;
+        if (typeof exported === "string") names.add(exported);
+      }
+      const decl = node.declaration;
+      if (decl?.id?.name !== undefined) {
+        names.add(decl.id.name);
+      } else if (decl?.type === "VariableDeclaration") {
+        for (const item of decl.declarations ?? []) {
+          if (item.id?.name !== undefined) names.add(item.id.name);
+        }
+      }
+    } else if (node.type === "ExportAllDeclaration") {
+      const exported = node.exported?.name ?? node.exported?.value;
+      if (typeof exported === "string") {
+        names.add(exported);
+        continue;
+      }
+      const src = node.source?.value;
+      if (typeof src === "string" && src.startsWith(".")) {
+        const target = resolve(dirname(filePath), src.split(/[?#]/u, 1)[0] ?? src);
+        const child = await collectExportedBindings(target, visited);
+        if (child.hasExternalWildcard) hasExternalWildcard = true;
+        for (const name of child.names) {
+          if (name !== "default") names.add(name);
+        }
+      } else {
+        hasExternalWildcard = true;
+      }
+    }
+  }
+
+  const result = { hasExternalWildcard, names };
+  vendorExportsCache.set(filePath, result);
+  return result;
+}
+
+function collectStaticImportedBindings(ast) {
+  const imports = [];
+  for (const node of ast.body ?? []) {
+    if (node.type === "ImportDeclaration" && typeof node.source?.value === "string") {
+      const needed = [];
+      for (const spec of node.specifiers ?? []) {
+        if (spec.type === "ImportDefaultSpecifier") {
+          needed.push("default");
+        } else if (spec.type === "ImportSpecifier") {
+          const name = spec.imported?.name ?? spec.imported?.value;
+          if (typeof name === "string") needed.push(name);
+        }
+      }
+      if (needed.length > 0) imports.push({ needed, source: node.source.value });
+    } else if (
+      node.type === "ExportNamedDeclaration" &&
+      typeof node.source?.value === "string" &&
+      Array.isArray(node.specifiers)
+    ) {
+      const needed = [];
+      for (const spec of node.specifiers) {
+        const name = spec.local?.name ?? spec.local?.value;
+        if (typeof name === "string") needed.push(name);
+      }
+      if (needed.length > 0) imports.push({ needed, source: node.source.value });
+    }
+  }
+  return imports;
+}
+
+const hashImportOverrides = new Map(
+  Object.entries(packageJson.imports ?? {}).flatMap(([key, value]) => {
+    if (!key.startsWith("#") || key.includes("*")) return [];
+    const target = typeof value === "string" ? value : value?.default;
+    if (typeof target !== "string") return [];
+    return [[key, resolve(packageRoot, target)]];
+  }),
+);
+
+function resolveDistHashTarget(specifier) {
+  const subpath = specifier.slice(1).split(/[?#]/u, 1)[0] ?? "";
+  const override = hashImportOverrides.get(`#${subpath}`);
+  if (override !== undefined) return override;
+  return join(distSrcRoot, subpath);
+}
+
 if (existsSync(distRoot)) {
   for await (const path of walkJavaScriptFiles(distRoot)) {
     const relPath = relative(packageRoot, path).replaceAll("\\", "/");
@@ -69,6 +171,15 @@ if (existsSync(distRoot)) {
     for (const specifier of collectModuleSpecifiers(ast)) {
       if (specifier.startsWith("#compiled/")) {
         violations.push(`${relPath} contains banned #compiled/* import "${specifier}".`);
+        continue;
+      }
+      if (specifier.startsWith("#")) {
+        const target = resolveDistHashTarget(specifier);
+        if (!existsSync(target)) {
+          violations.push(
+            `${relPath} has unresolved # import "${specifier}" -> ${relative(packageRoot, target).replaceAll("\\", "/")}.`,
+          );
+        }
         continue;
       }
       if (specifier.startsWith(".")) {
@@ -87,6 +198,25 @@ if (existsSync(distRoot)) {
         violations.push(
           `${relPath} imports "${specifier}", but "${dependency}" is not in package.json dependencies or peerDependencies.`,
         );
+      }
+    }
+
+    if (relPath.startsWith("dist/src/")) {
+      for (const { needed, source: importSource } of collectStaticImportedBindings(ast)) {
+        if (!importSource.startsWith(".")) continue;
+        const cleanSpec = importSource.split(/[?#]/u, 1)[0] ?? importSource;
+        const target = resolve(dirname(path), cleanSpec);
+        const relToVendor = relative(distVendorRoot, target).replaceAll("\\", "/");
+        if (relToVendor.startsWith("..") || !existsSync(target)) continue;
+        const exported = await collectExportedBindings(target);
+        if (exported.hasExternalWildcard) continue;
+        for (const name of needed) {
+          if (!exported.names.has(name)) {
+            violations.push(
+              `${relPath} imports "${name}" from dist/vendor/${relToVendor}, which does not export "${name}".`,
+            );
+          }
+        }
       }
     }
   }
@@ -128,7 +258,7 @@ if (existsSync(distRoot)) {
         }
         let target;
         if (specifier.startsWith("#")) {
-          target = join(distSrcRoot, specifier.slice(1));
+          target = resolveDistHashTarget(specifier);
         } else if (specifier.startsWith(".")) {
           target = resolve(dirname(file), specifier);
         }

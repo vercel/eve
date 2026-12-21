@@ -1,6 +1,6 @@
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
@@ -120,6 +120,39 @@ const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]
   ["integration-workflow-shared", SHARD_WORKFLOW_SHARED, false, true],
 ];
 
+function createVendorDistParityPlugin() {
+  if (process.env.EVE_TEST_VENDOR_DIST !== "1") return [];
+  const facadeMapPath = join(ROOT, ".vendor-facades.json");
+  if (!existsSync(facadeMapPath)) {
+    throw new Error(
+      `EVE_TEST_VENDOR_DIST=1 requires ${facadeMapPath}. Run "pnpm --filter eve build" first.`,
+    );
+  }
+  const facadeMap = JSON.parse(readFileSync(facadeMapPath, "utf8")) as Record<string, string>;
+  const srcRootNormalized = join(ROOT, "src").replaceAll("\\", "/") + "/";
+  const testingRootNormalized = join(ROOT, "src", "testing").replaceAll("\\", "/") + "/";
+  return [
+    {
+      name: "eve:test-vendor-dist-parity",
+      enforce: "pre" as const,
+      resolveId(source: string, importer: string | undefined) {
+        if (importer === undefined) return null;
+        const facadeFile = Object.hasOwn(facadeMap, source) ? facadeMap[source] : undefined;
+        if (facadeFile === undefined) return null;
+        const normalizedImporter = importer.split(/[?#]/u, 1)[0]!.replaceAll("\\", "/");
+        if (!normalizedImporter.startsWith(srcRootNormalized)) return null;
+        if (normalizedImporter.startsWith(testingRootNormalized)) return null;
+        if (/\.(?:integration\.|scenario\.)?test\.[cm]?[jt]sx?$/u.test(normalizedImporter)) {
+          return null;
+        }
+        return join(ROOT, "dist", "vendor", facadeFile).replaceAll("\\", "/");
+      },
+    },
+  ];
+}
+
+const vendorDistPlugins = createVendorDistParityPlugin();
+
 export default defineConfig({
   resolve: {
     alias: [
@@ -152,7 +185,7 @@ export default defineConfig({
       const baseSetup = isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES;
       return {
         extends: true as const,
-        plugins: useWorkflow ? [workflow()] : [],
+        plugins: [...vendorDistPlugins, ...(useWorkflow ? [workflow()] : [])],
         test: {
           name,
           include,

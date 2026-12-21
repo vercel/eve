@@ -17,9 +17,28 @@ const PROJECT_INSTALL_FILES = [
   "yarn.lock",
   "bun.lock",
   "bun.lockb",
+  ".env",
   ".env.example",
   ".env.local",
+  ".env.development",
+  ".env.development.local",
 ] as const;
+
+function normalizeTargetPath(appRoot: string, rawTarget: string): string | undefined {
+  const normalized = rawTarget.startsWith("~/") ? rawTarget.slice(2) : rawTarget;
+  if (normalized.length === 0) return undefined;
+  const absolute = resolve(appRoot, normalized);
+  const projectRelative = relative(appRoot, absolute);
+  if (
+    projectRelative.length === 0 ||
+    projectRelative === "." ||
+    isAbsolute(projectRelative) ||
+    projectRelative.startsWith("..")
+  ) {
+    return undefined;
+  }
+  return projectRelative;
+}
 
 function registryTargets(appRoot: string, item: unknown): string[] {
   if (typeof item !== "object" || item === null || !("files" in item)) return [];
@@ -29,10 +48,8 @@ function registryTargets(appRoot: string, item: unknown): string[] {
     if (typeof file !== "object" || file === null || !("target" in file)) return [];
     const target = (file as { target?: unknown }).target;
     if (typeof target !== "string" || target.length === 0) return [];
-    const absolute = resolve(appRoot, target);
-    const projectRelative = relative(appRoot, absolute);
-    if (isAbsolute(projectRelative) || projectRelative.startsWith("..")) return [];
-    return [projectRelative];
+    const normalized = normalizeTargetPath(appRoot, target);
+    return normalized === undefined ? [] : [normalized];
   });
 }
 
@@ -48,8 +65,15 @@ async function snapshotFile(path: string): Promise<Snapshot> {
 async function snapshotRegistryInstall(
   appRoot: string,
   item: unknown,
+  plannedTargets: readonly string[] = [],
 ): Promise<readonly Snapshot[]> {
-  const paths = [...new Set([...PROJECT_INSTALL_FILES, ...registryTargets(appRoot, item)])];
+  const extraTargets = plannedTargets.flatMap((target) => {
+    const normalized = normalizeTargetPath(appRoot, target);
+    return normalized === undefined ? [] : [normalized];
+  });
+  const paths = [
+    ...new Set([...PROJECT_INSTALL_FILES, ...registryTargets(appRoot, item), ...extraTargets]),
+  ];
   return await Promise.all(paths.map((path) => snapshotFile(resolve(appRoot, path))));
 }
 
@@ -91,11 +115,16 @@ export async function installRegistryItemTransaction(input: {
   readonly appRoot: string;
   readonly item: string;
   readonly registryItem: unknown;
+  readonly plannedTargets?: readonly string[];
   readonly nonInteractive: boolean | undefined;
   readonly logger: { log(message: string): void };
   readonly install: () => Promise<void>;
 }): Promise<void> {
-  const snapshot = await snapshotRegistryInstall(input.appRoot, input.registryItem);
+  const snapshot = await snapshotRegistryInstall(
+    input.appRoot,
+    input.registryItem,
+    input.plannedTargets,
+  );
   try {
     await input.install();
   } catch (error) {

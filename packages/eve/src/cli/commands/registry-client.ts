@@ -758,12 +758,88 @@ async function execCommand(command: string, args: readonly string[], cwd: string
   }
 }
 
-export async function addRegistryItems(
+export interface PlannedRegistryFile {
+  readonly content: string;
+  readonly parsedEnv?: Record<string, string>;
+  readonly targetPath: string;
+}
+
+export interface RegistryInstallPlan {
+  readonly cwd: string;
+  readonly dependencies: readonly string[];
+  readonly devDependencies: readonly string[];
+  readonly envTargetPath?: string;
+  readonly envVars: Readonly<Record<string, string>>;
+  readonly items: readonly string[];
+  readonly options: AddRegistryItemsOptions;
+  readonly packageManagerKind: PackageManagerKind;
+  readonly plannedFiles: readonly PlannedRegistryFile[];
+  readonly requiresShadcnCli: boolean;
+  readonly specifiers: readonly string[];
+  readonly touchedPaths: readonly string[];
+}
+
+async function assertNoTargetPathConflicts(
+  cwd: string,
+  targetPaths: readonly string[],
+): Promise<void> {
+  const normalized = [
+    ...new Set(targetPaths.map((target) => relative(cwd, target).replaceAll("\\", "/"))),
+  ].sort();
+  const targetSet = new Set(normalized);
+
+  for (const rel of normalized) {
+    const segments = rel.split("/").filter(Boolean);
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      const ancestor = segments.slice(0, depth).join("/");
+      if (targetSet.has(ancestor)) {
+        throw new Error(
+          `Registry install has conflicting file targets: "${ancestor}" and "${rel}".`,
+        );
+      }
+    }
+  }
+
+  for (const rel of normalized) {
+    const segments = rel.split("/").filter(Boolean);
+    let current = cwd;
+    for (let index = 0; index < segments.length; index += 1) {
+      current = join(current, segments[index]!);
+      const stats = await safeLstat(current);
+      if (stats === undefined) break;
+      const isDir = typeof stats.isDirectory === "function" && stats.isDirectory();
+      const isLast = index === segments.length - 1;
+      if (isLast && isDir) {
+        throw new Error(`Registry file target collides with an existing directory: ${rel}`);
+      }
+      if (!isLast && !isDir && !stats.isSymbolicLink()) {
+        throw new Error(`Registry file target parent collides with an existing file: ${rel}`);
+      }
+    }
+  }
+}
+
+export async function planRegistryInstall(
   items: string[],
   options: AddRegistryItemsOptions = {},
-): Promise<void> {
-  if (items.length === 0) return;
+): Promise<RegistryInstallPlan> {
   const cwd = resolve(options.cwd ?? process.cwd());
+  if (items.length === 0) {
+    const packageManager = await detectPackageManager(cwd);
+    return {
+      cwd,
+      dependencies: [],
+      devDependencies: [],
+      envVars: {},
+      items: [],
+      options,
+      packageManagerKind: packageManager.kind,
+      plannedFiles: [],
+      requiresShadcnCli: false,
+      specifiers: [],
+      touchedPaths: [],
+    };
+  }
   const {
     items: resolvedItems,
     requiresShadcnCli,
@@ -788,19 +864,33 @@ export async function addRegistryItems(
         `Registry item requires the shadcn CLI, but namespace(s) ${[...missingNamespaces].join(", ")} are not configured in components.json.`,
       );
     }
-    const [command, args] = shadcnCliCommand(packageManager.kind, items, options);
-    await execCommand(command, args, cwd);
-    return;
+    const touchedPaths: string[] = [];
+    for (const item of resolvedItems) {
+      for (const file of item.files ?? []) {
+        if (typeof file.target === "string" && file.target.length > 0) {
+          touchedPaths.push(await resolveSafeTargetPath(cwd, file.target));
+        }
+      }
+    }
+    return {
+      cwd,
+      dependencies: [],
+      devDependencies: [],
+      envVars: {},
+      items: [...items],
+      options,
+      packageManagerKind: packageManager.kind,
+      plannedFiles: [],
+      requiresShadcnCli: true,
+      specifiers,
+      touchedPaths: [...new Set(touchedPaths)],
+    };
   }
 
   const dependencies = new Set<string>();
   const devDependencies = new Set<string>();
   const envVars: Record<string, string> = {};
-  const plannedFiles: Array<{
-    readonly content: string;
-    readonly parsedEnv?: Record<string, string>;
-    readonly targetPath: string;
-  }> = [];
+  const plannedFiles: PlannedRegistryFile[] = [];
 
   for (const item of resolvedItems) {
     for (const dep of item.dependencies ?? []) {
@@ -833,33 +923,86 @@ export async function addRegistryItems(
         )
       : undefined;
 
-  for (const [pkgs, isDev] of [
-    [dependencies, false],
-    [devDependencies, true],
-  ] as const) {
-    if (pkgs.size === 0) continue;
-    const [command, args] = packageManagerAddArgs(
-      packageManager.kind,
-      [...pkgs],
-      isDev,
-      options.silent === true,
-    );
-    await execCommand(command, args, cwd);
+  const touchedPaths = [...new Set(plannedFiles.map((file) => file.targetPath))];
+  if (envTargetPath !== undefined && !touchedPaths.includes(envTargetPath)) {
+    touchedPaths.push(envTargetPath);
+  }
+  await assertNoTargetPathConflicts(cwd, touchedPaths);
+
+  const plan: {
+    cwd: string;
+    dependencies: readonly string[];
+    devDependencies: readonly string[];
+    envTargetPath?: string;
+    envVars: Readonly<Record<string, string>>;
+    items: readonly string[];
+    options: AddRegistryItemsOptions;
+    packageManagerKind: PackageManagerKind;
+    plannedFiles: readonly PlannedRegistryFile[];
+    requiresShadcnCli: boolean;
+    specifiers: readonly string[];
+    touchedPaths: readonly string[];
+  } = {
+    cwd,
+    dependencies: [...dependencies],
+    devDependencies: [...devDependencies],
+    envVars,
+    items: [...items],
+    options,
+    packageManagerKind: packageManager.kind,
+    plannedFiles,
+    requiresShadcnCli: false,
+    specifiers,
+    touchedPaths,
+  };
+  if (envTargetPath !== undefined) plan.envTargetPath = envTargetPath;
+  return plan;
+}
+
+export async function executeRegistryInstallPlan(plan: RegistryInstallPlan): Promise<void> {
+  if (plan.items.length === 0) return;
+  if (plan.requiresShadcnCli) {
+    const [command, args] = shadcnCliCommand(plan.packageManagerKind, plan.items, plan.options);
+    await execCommand(command, args, plan.cwd);
+    return;
   }
 
-  for (const { content, parsedEnv, targetPath } of plannedFiles) {
+  for (const [pkgs, isDev] of [
+    [plan.dependencies, false],
+    [plan.devDependencies, true],
+  ] as const) {
+    if (pkgs.length === 0) continue;
+    const [command, args] = packageManagerAddArgs(
+      plan.packageManagerKind,
+      pkgs,
+      isDev,
+      plan.options.silent === true,
+    );
+    await execCommand(command, args, plan.cwd);
+  }
+
+  for (const { content, parsedEnv, targetPath } of plan.plannedFiles) {
     await mkdir(dirname(targetPath), { recursive: true });
     if (existsSync(targetPath)) {
       if (parsedEnv !== undefined) {
         await appendEnv(targetPath, parsedEnv);
         continue;
       }
-      if (options.overwrite !== true) continue;
+      if (plan.options.overwrite !== true) continue;
     }
     await writeFile(targetPath, content, "utf8");
   }
 
-  if (envTargetPath !== undefined) {
-    await appendEnv(envTargetPath, envVars);
+  if (plan.envTargetPath !== undefined) {
+    await appendEnv(plan.envTargetPath, plan.envVars);
   }
+}
+
+export async function addRegistryItems(
+  items: string[],
+  options: AddRegistryItemsOptions = {},
+): Promise<void> {
+  if (items.length === 0) return;
+  const plan = await planRegistryInstall(items, options);
+  await executeRegistryInstallPlan(plan);
 }

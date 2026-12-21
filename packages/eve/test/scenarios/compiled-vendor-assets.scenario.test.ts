@@ -199,4 +199,13 @@ describe("dist/vendor build assets", () => {
     expect(typeof localWrapper.createWorld).toBe("function");
     expect(typeof vercelFacade.createWorld).toBe("function");
   });
+
+  it("imports every dist/vendor facade and exercises policy.replace + interop paths", async () => {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [join(EVE_PACKAGE_ROOT, "scripts", "smoke-vendor.mjs")],
+      { cwd: EVE_PACKAGE_ROOT },
+    );
+    expect(stdout).toContain("[eve:smoke-vendor] ok");
+  });
 });
