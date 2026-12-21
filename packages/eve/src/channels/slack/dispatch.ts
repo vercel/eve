@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { createBackgroundWork } from "#channel/background-work.js";
 import { startsNewAddress, type StartsNewAddressOption } from "#channel/channel-address.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
 import { toSessionSendOptions } from "#channel/session.js";
@@ -373,7 +374,8 @@ export async function dispatchSlackEvent(input: {
       : typeof input.envelope.team_id === "string"
         ? input.envelope.team_id
         : undefined;
-  const waitUntilTasks: Promise<unknown>[] = [];
+  const background = createBackgroundWork({ adapterKind: "slack" });
+  const waitUntil = background.waitUntilFor(input.envelope.event.type);
   const targetSendCounts = new Map<string, number>();
   const sourceFor = (target: SlackSessionTarget) => input.from(slackSessionToken(target));
   const ctx: SlackInboundEventContext = {
@@ -427,9 +429,7 @@ export async function dispatchSlackEvent(input: {
       installationTeamId: input.installationTeamId,
       teamId,
     }),
-    waitUntil(task) {
-      waitUntilTasks.push(task);
-    },
+    waitUntil,
   };
 
   try {
@@ -439,9 +439,10 @@ export async function dispatchSlackEvent(input: {
       eventId: input.envelope.event_id,
       eventType: input.envelope.event.type,
     });
+  } finally {
+    await background.settle(Number.POSITIVE_INFINITY);
+    background.close();
   }
-
-  await Promise.allSettled(waitUntilTasks);
 }
 
 export async function deliverSlackMessage(input: {
