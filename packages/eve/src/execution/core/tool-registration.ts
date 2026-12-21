@@ -1,7 +1,7 @@
 import type { Approval } from "#approval/definition.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { CoreSubagentDefinition } from "#embed/bare-core-agent.js";
-import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
+import type { AwaitingTask } from "#protocol/task-calls.js";
 /** The method a workflow tool defines, which decides how its calls run. */
 export type WorkflowToolEntryPoint = "execute" | "task" | "serve";
 
@@ -18,8 +18,16 @@ export interface WorkflowProgramOptions {
 }
 import type { SessionContext } from "#context/session-context.js";
 import type { ChildSessionEvent, ChildSessionsPort } from "#execution/core/sessions-port.js";
+import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { ContinuationSteerPolicy, DetachedTaskWaitingOn } from "#kernel/continuation.js";
+import type { StepCoordinates, StepResult } from "#harness/types.js";
+import type {
+  ContinuationSteerPolicy,
+  ContinuationWait,
+  DetachedTaskWaitingOn,
+  ToolContinuation,
+} from "#kernel/continuation.js";
+import { isObject } from "#shared/guards.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { Route, StepCatalog } from "#shared/step-catalog.js";
@@ -74,6 +82,32 @@ export interface DurableToolCallBatchOptions {
   readonly timeoutMs?: number;
 }
 
+export interface SettledTaskWaitEntry {
+  readonly [key: string]: JsonValue;
+  readonly block: string;
+  readonly id: string;
+  readonly status: "completed" | "failed";
+}
+
+export interface DetachedTasksSnapshot {
+  readonly awaiting: readonly AwaitingTask[];
+  readonly earliestWakeAt?: number;
+  readonly working: readonly string[];
+}
+
+export interface DetachedTaskCancelResult {
+  readonly resumable: boolean;
+  readonly status: "already_finished" | "cancelled";
+  readonly tool: string;
+}
+
+export interface DetachedTasksPort {
+  readonly cancel: (taskId: string) => Promise<DetachedTaskCancelResult | undefined>;
+  readonly deliverResultsAfterSettle: (blocks: readonly string[]) => void;
+  readonly settled?: readonly SettledTaskWaitEntry[];
+  readonly snapshot: () => DetachedTasksSnapshot;
+}
+
 export type ToolWait =
   | { readonly wakeAt: number }
   | { readonly ask: ToolQuestion }
@@ -82,7 +116,8 @@ export type ToolWait =
       readonly callTools: readonly DurableToolRequest[];
       readonly options?: DurableToolCallBatchOptions;
     }
-  | { readonly child: readonly string[]; readonly wakeAt?: number };
+  | { readonly child: readonly string[]; readonly wakeAt?: number }
+  | { readonly tasks: true; readonly wakeAt?: number };
 
 export type ToolWakeEvent =
   | { readonly kind: "resume" }
@@ -98,7 +133,8 @@ export type ToolWakeEvent =
       readonly kind: "child";
       readonly childEvents: readonly ChildSessionEvent[];
       readonly timedOut?: true;
-    };
+    }
+  | { readonly kind: "tasks"; readonly settled: readonly SettledTaskWaitEntry[] };
 
 export type ToolTransition<TState extends JsonValue = JsonValue, TOutput = JsonValue> =
   | { readonly done: TOutput; readonly isError?: boolean; readonly usage?: TokenUsage }
@@ -128,6 +164,7 @@ export interface ResumableToolContext {
   readonly sessions?: ChildSessionsPort;
   readonly signal: AbortSignal;
   readonly steeringSignal?: AbortSignal;
+  readonly tasks?: DetachedTasksPort;
   readonly toolDirectory: ToolDirectory;
   readonly toolPolicy?: (name: string) => "excluded" | "gated" | "open";
 }
@@ -219,7 +256,6 @@ export interface DurableToolAdmission {
 export interface DurableRegistration {
   readonly admission?: DurableToolAdmission;
   readonly batch?: true;
-  readonly build?: StackContinuationBuilder;
   readonly delegation?: DelegateRegistration["delegation"];
   readonly detaches?: true;
   readonly external?: true;
@@ -227,10 +263,10 @@ export interface DurableRegistration {
   readonly onSteer: ContinuationSteerPolicy;
   readonly program?: WorkflowProgramOptions & { readonly tools: true };
   readonly spec?: ResumableToolSpec<any, any, any>;
+  readonly tasks?: true;
 }
 
 export interface DelegateRegistration {
-  readonly build?: StackContinuationBuilder;
   readonly delegation: {
     readonly parentApproval?: Approval;
     readonly targets: Readonly<Record<string, CoreSubagentDefinition>>;
@@ -239,7 +275,6 @@ export interface DelegateRegistration {
 }
 
 export interface RouteRegistration {
-  readonly build?: never;
   readonly kind: "route";
   readonly route: Route;
 }
@@ -286,6 +321,64 @@ export const liveRegistrationFields = (
     ...(registration !== undefined && { [TOOL_REGISTRATION]: registration, registration }),
     ...(workflowProgram !== undefined && { workflowProgram }),
   };
+};
+
+export const BUILTIN_DURABLE_CONTINUATION_KIND = "builtin-durable";
+export const DEFAULT_DURABLE_JOURNAL_MAX_BYTES = 16 * 1024 * 1024;
+export const DURABLE_CALL_CANCELLED = "The durable tool call was cancelled before it completed.";
+
+export class DurableJournalLimitError extends Error {
+  readonly bytes: number;
+  readonly limit: number;
+  constructor(bytes: number, limit: number) {
+    super(`Durable tool journal exceeded ${String(limit)} bytes (${String(bytes)} bytes).`);
+    this.name = "DurableJournalLimitError";
+    this.bytes = bytes;
+    this.limit = limit;
+  }
+}
+
+export type ResumableContinuationRecord = JsonObject & {
+  readonly askCount?: number;
+  readonly event?: { readonly [K in keyof StepCoordinates]: StepCoordinates[K] };
+  readonly excludedTools?: readonly string[];
+  readonly input: JsonValue;
+  readonly pending?: JsonObject;
+  readonly reentries?: number;
+  readonly round?: number;
+  readonly started?: boolean;
+  readonly state: JsonValue;
+  readonly toolName: string;
+  readonly turnId?: string;
+};
+
+export interface ResumableStepEnv {
+  readonly callId: string;
+  readonly catalog: StepCatalog | undefined;
+  readonly definition: HarnessToolDefinition | undefined;
+  readonly onSteer: ContinuationSteerPolicy;
+  readonly persist: (
+    w?: ContinuationWait,
+    patch?: Record<string, JsonValue | undefined>,
+  ) => Promise<void>;
+  readonly runtime: StepRuntime;
+  readonly state: ResumableContinuationRecord;
+  readonly store: SessionStore;
+}
+
+export type ResumableWaitResult =
+  | { readonly event: ToolWakeEvent; readonly kind: "event" }
+  | { readonly kind: "parked"; readonly stepResult: StepResult };
+
+export const readResumableContinuationState = (
+  entry: ToolContinuation,
+): ResumableContinuationRecord | undefined => {
+  const s = entry.state;
+  return isObject(s) &&
+    typeof s.toolName === "string" &&
+    (s.turnId === undefined || typeof s.turnId === "string")
+    ? (s as ResumableContinuationRecord)
+    : undefined;
 };
 
 export function* registrations(stack: HarnessStack): IterableIterator<RegisteredToolEntry> {

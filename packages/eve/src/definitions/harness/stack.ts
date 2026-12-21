@@ -23,7 +23,6 @@ import {
   type StepCatalog,
 } from "#shared/step-catalog.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
 import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import type { Announcement } from "#harness/announcements.js";
@@ -270,7 +269,6 @@ type Resolver<T> = (run: InternalLayerRun, below: () => Promise<T>) => Promise<T
 export type HarnessLayer = {
   readonly id?: string;
   readonly label: string;
-  readonly continuationBuilder?: StackContinuationBuilder;
   readonly definition?: HarnessDefinition;
   readonly staticTools?: ReadonlyMap<string, ToolEntry>;
   readonly slotIds?: readonly string[];

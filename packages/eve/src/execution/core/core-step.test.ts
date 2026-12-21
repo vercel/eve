@@ -12,10 +12,7 @@ import {
   stripResponderSteerInput,
 } from "#execution/core/core-step.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
-import {
-  defineResumableTool,
-  withStackResumableContinuation,
-} from "#hosts/fenced/durable-tools.js";
+import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
@@ -288,7 +285,7 @@ describe("runCoreStep", () => {
       },
       { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
-    const continuations = withStackResumableContinuation(undefined, harness, () => clock);
+    const continuations = [createResumableToolDriver({ now: () => clock })];
 
     const started = await runCoreStep({
       continuations,

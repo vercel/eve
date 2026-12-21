@@ -30,11 +30,7 @@ import {
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import { supersede } from "#harness/session-machine/cascade.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
-import {
-  durableContinuationRecoveryHooks,
-  durableContinuationsOf,
-  isDurableChildCall,
-} from "#execution/code-mode/batch.js";
+import { durableContinuationsOf, isDurableChildCall } from "#execution/code-mode/batch.js";
 import { batchApprovalAsks, batchContinuations } from "#harness/session-machine/view.js";
 import { rowOf, type Ref } from "#protocol/session-projection/tree.js";
 import {
@@ -252,11 +248,7 @@ export async function recoverInterruptedStep(input: {
   }
 
   const currentView = view();
-  const recoveryDrivers =
-    durableContinuationsOf(currentView.turn).length > 0
-      ? [...defaultContinuationDrivers(), durableContinuationRecoveryHooks]
-      : defaultContinuationDrivers();
-  const stop = stopInterruptedSteps(currentView, attempt, recoveryDrivers);
+  const stop = stopInterruptedSteps(currentView, attempt, defaultContinuationDrivers());
   const durablePrograms = durableContinuationsOf(stop.turn).map(({ callId }) => callId);
   const legacyPrograms = batchContinuations(stop.turn.batches)
     .filter((entry) => entry.kind === LEGACY_CODE_MODE_CONTINUATION_KIND)

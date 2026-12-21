@@ -1157,6 +1157,7 @@ describe("createCoreSession observers and durable steps", () => {
           model,
           tools: { sleep: durable ? sleep.tool : sleepWithoutBody },
         },
+        ...(!durable && { continuations: [] }),
         now: () => clock,
         sessionId: "nap-session",
         storage,

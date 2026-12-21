@@ -159,7 +159,7 @@ export function createCoreActorRuntime(
   const fenced = createFencedActorRuntime({
     ...options,
     ...core,
-    continuations: [...(options.continuations ?? [])],
+    ...(options.continuations !== undefined && { continuations: options.continuations }),
     externalUsage: effectiveExternalUsage,
     hitl: core.harness.hitl ?? defaultHitlHandlers,
     hostPorts,

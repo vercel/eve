@@ -17,7 +17,7 @@ export {
   type ToolWakeEvent,
 } from "#hosts/fenced/durable-tools.js";
 export { ASK_QUESTION_SPEC, SLEEP_SPEC } from "#tools/core-default-specs.js";
-export { defineBatchResumableTool } from "#execution/code-mode/batch.js";
+export { defineBatchResumableTool } from "#hosts/fenced/durable-tools.js";
 export { defineRouteTool } from "#execution/catalog/route-tool.js";
 export {
   buildDirectoryHarness,

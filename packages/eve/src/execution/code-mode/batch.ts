@@ -1,7 +1,6 @@
 import { asSchema, type ToolCallPart, type ToolResultPart } from "ai";
 
-import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
-import * as cd from "#execution/core/continuation-driver.js";
+import { stepCatalog } from "#definitions/harness/stack.js";
 import * as hitl from "#execution/core/hitl-handlers.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import * as TR from "#execution/core/tool-registration.js";
@@ -23,7 +22,6 @@ import type {
 import { batchContinuations, type Batch, type SessionView } from "#harness/session-machine/view.js";
 import { decideApproval, isRunnableTool } from "#harness/tools.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
-import * as DT from "#hosts/fenced/durable-tools.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
@@ -31,10 +29,9 @@ import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
-import type { ToolDefinition } from "#tools/definition.js";
 import { toModelSchema } from "#tools/schema.js";
 
-export const BUILTIN_DURABLE_CONTINUATION_KIND = DT.BUILTIN_DURABLE_CONTINUATION_KIND;
+export const BUILTIN_DURABLE_CONTINUATION_KIND = TR.BUILTIN_DURABLE_CONTINUATION_KIND;
 
 export class DurableBatchTimeoutError extends Error {
   readonly code = "DURABLE_BATCH_TIMEOUT";
@@ -70,7 +67,7 @@ type RecoveredCall = {
   readonly output?: JsonValue;
   readonly started: boolean;
 };
-type BatchState = DT.ResumableContinuationRecord & {
+type BatchState = TR.ResumableContinuationRecord & {
   readonly admittedAgentCalls?: readonly string[];
   readonly pendingBatch?: PendingBatch;
   readonly pendingBatchOutcomes?: BatchOutcomes;
@@ -89,7 +86,7 @@ export const durableContinuationsOf = (turn: Pick<SessionView["turn"], "batches"
   batchContinuations(turn.batches).filter((e) => e.kind === BUILTIN_DURABLE_CONTINUATION_KIND);
 
 export const readDurableState = (entry: ToolContinuation) =>
-  DT.readResumableContinuationState(entry) as BatchState | undefined;
+  TR.readResumableContinuationState(entry) as BatchState | undefined;
 
 const fail = (
   code: string,
@@ -236,7 +233,7 @@ async function startParent(
 }
 
 async function loadCatalog(
-  env: DT.ResumableStepEnv,
+  env: TR.ResumableStepEnv,
   excluded: ReadonlySet<string>,
 ): Promise<StepCatalog> {
   const base = env.catalog ?? (await stepCatalog(stepSourceOf(env.runtime, env.store)));
@@ -247,7 +244,7 @@ async function loadCatalog(
 
 function collectPendingCalls(
   store: SessionStore,
-  raw: DT.ResumableContinuationRecord,
+  raw: TR.ResumableContinuationRecord,
 ): readonly TR.DurableBatchCallRecord[] {
   const { pendingBatch: pb, pendingBatchOutcomes: po } = raw as BatchState;
   if (po) return po.calls.map((c, i) => ({ ...c, outcome: po.outcomes[i]! }));
@@ -267,12 +264,12 @@ function collectPendingCalls(
               ...(row.output !== undefined && { output: row.output }),
               started: true,
             })
-          : fail("INTERRUPTED", DT.DURABLE_CALL_CANCELLED, "abandoned")),
+          : fail("INTERRUPTED", TR.DURABLE_CALL_CANCELLED, "abandoned")),
     };
   });
 }
 
-function batchContextHelpers(env: DT.ResumableStepEnv): Partial<TR.ResumableToolContext> {
+function batchContextHelpers(env: TR.ResumableStepEnv): Partial<TR.ResumableToolContext> {
   const excluded = new Set(env.state.excludedTools ?? []);
   let cached: StepCatalog | undefined;
   return {
@@ -306,9 +303,9 @@ function batchContextHelpers(env: DT.ResumableStepEnv): Partial<TR.ResumableTool
 }
 
 async function runCallToolsBatch(
-  env: DT.ResumableStepEnv,
+  env: TR.ResumableStepEnv,
   wait: Extract<TR.ToolWait, { readonly callTools: readonly TR.DurableToolRequest[] }>,
-): Promise<DT.ResumableWaitResult> {
+): Promise<TR.ResumableWaitResult> {
   const { callId, definition, runtime, store } = env;
   const state = env.state as BatchState;
   const batchId = `batch:${state.round ?? 0}`;
@@ -557,7 +554,7 @@ async function runCallToolsBatch(
           opts?.maxConcurrency && opts.maxConcurrency > 0
             ? Math.min(32, Math.floor(opts.maxConcurrency))
             : 32,
-        maxResultBytes: DT.DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
+        maxResultBytes: TR.DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
         messages: store.session().history,
         mode: "evaluate",
         programCall: true,
@@ -573,7 +570,7 @@ async function runCallToolsBatch(
     }
   } catch (error) {
     if (error instanceof CE.BatchResultBudgetError)
-      throw new DT.DurableJournalLimitError(error.actualBytes, error.limitBytes);
+      throw new TR.DurableJournalLimitError(error.actualBytes, error.limitBytes);
     if (timedOut && !signal?.aborted) throw new DurableBatchTimeoutError(timeoutMs!);
     throw error;
   } finally {
@@ -665,64 +662,11 @@ async function runCallToolsBatch(
   };
 }
 
-export function withStackResumableBatchContinuation(
-  continuations: readonly cd.ContinuationDriver[] | undefined,
-  harness: HarnessStack,
-  now?: () => number,
-): readonly cd.ContinuationDriver[] | undefined {
-  return DT.withStackResumableContinuation(continuations, harness, now, {
-    extendContext: batchContextHelpers,
-    onWait: async (env, wait) => {
-      if (!("callTools" in wait))
-        throw new Error(`Unsupported wait kind for "${env.state.toolName}".`);
-      return await runCallToolsBatch(env, wait);
-    },
-    pendingCancelCalls: collectPendingCalls,
-  }).map((driver) =>
-    driver.kind !== BUILTIN_DURABLE_CONTINUATION_KIND
-      ? driver
-      : {
-          ...driver,
-          async cancel(rt, store, callId) {
-            await cd.cancelOwnedBatchDescendants(rt, store, callId, DT.DURABLE_CALL_CANCELLED);
-            const cur = cd.findContinuation(store, callId, BUILTIN_DURABLE_CONTINUATION_KIND);
-            const rec = cur && DT.readResumableContinuationState(cur);
-            if (cur && !cur.detached && rec) {
-              const cat = rt.ctx ? await stepCatalog(stepSourceOf(rt, store)) : undefined;
-              await startParent(
-                rt,
-                store,
-                callId,
-                cat?.resolve({ input: rec.input, toolName: rec.toolName })?.definition,
-                rec.input,
-              );
-            }
-            await driver.cancel(rt, store, callId);
-          },
-          inspect(rt, store) {
-            const owned = new Set(
-              store.view().turn.batches.flatMap((b) => (b.owner ? [b.owner] : [])),
-            );
-            const base = DT.inspectHooked(store, BUILTIN_DURABLE_CONTINUATION_KIND);
-            const withChildren =
-              rt.hostPorts?.host?.sessions?.inspectChildWaits?.(rt, store, base) ?? base;
-            return withChildren.map((s) =>
-              owned.has(s.callId)
-                ? { ...s, waiting: { hookTokens: [`batch:${s.callId}`] as const } }
-                : s,
-            );
-          },
-          recoverInterrupted: recoverDurableInterrupted,
-          resumeBatch: resumeDurableBatch,
-        },
-  );
-}
-
-export const defineBatchResumableTool = <
-  TInput = unknown,
-  TState extends JsonValue = JsonValue,
-  TOutput = JsonValue,
->(
-  config: TR.ResumableToolConfig<TInput, TState, TOutput>,
-): ToolDefinition<TInput, TOutput> =>
-  DT.defineResumableTool(config, { batch: true, build: withStackResumableBatchContinuation });
+export const durableBatchHooks = {
+  collectPendingCalls,
+  contextHelpers: batchContextHelpers,
+  recoverInterrupted: recoverDurableInterrupted,
+  resumeBatch: resumeDurableBatch,
+  runCallToolsBatch,
+  startParent,
+};

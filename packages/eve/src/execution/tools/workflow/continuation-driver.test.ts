@@ -8,6 +8,7 @@ import type {
   WorkflowRunStartRequest,
 } from "#context/core-host.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import {
   MAX_WORKING_TASKS,
@@ -679,5 +680,65 @@ describe("workflowToolContinuationDriver", () => {
         value: { count: 42, secret: "RAW_JSON" },
       } satisfies ToolResultPart["output"],
     });
+  });
+
+  it("returns actionable errors when resumable or workflow tools run on a host without their continuation driver", async () => {
+    const scripted = createScriptedModel([
+      {
+        toolCalls: [
+          { id: "c-res", input: {}, name: "durable_job" },
+          { id: "c-wf", input: {}, name: "wf_job" },
+        ],
+      },
+      "Handled missing drivers.",
+    ]);
+    const durableJob = defineResumableTool({
+      description: "Durable job",
+      inputSchema: { type: "object" },
+      resume: () => ({ done: "ok" }),
+      start: () => ({ done: "ok" }),
+    });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "bare-host-test");
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "bare-host-test",
+      turn: { id: "turn_0", sequence: 0 },
+    });
+    const base: HarnessSession = {
+      compaction: {},
+      continuationToken: "http:bare-host-test",
+      history: [],
+      sessionId: "bare-host-test",
+    };
+    enterSessionProjection(ctx, base.state);
+    const runner = createBareStepRunner({
+      agent: { model: { id: scripted.model.modelId } },
+      continuations: [],
+      ctx,
+      handleEvent: async (pub) => void foldPublication(ctx, pub),
+      harness: [defineHarness({ tools: { durable_job: durableJob } })],
+      resolveModel: async () => scripted.model,
+      tools: new Map<string, HarnessToolDefinition>([
+        ["wf_job", makeWorkflowTool("wf_job", "execute")],
+      ]),
+    });
+
+    let res = await contextStorage.run(ctx, () => runner(base, { message: "Run both." }));
+    while (res.outcome.kind === "continue") {
+      res = await contextStorage.run(ctx, () => runner(res.session));
+    }
+
+    expect(res.outcome).toMatchObject({
+      kind: "settled",
+      turn: { output: "Handled missing drivers." },
+    });
+    const secondPrompt = JSON.stringify(scripted.calls[1]!.prompt);
+    expect(secondPrompt).toContain(
+      'Tool \\"durable_job\\" is a resumable tool and requires a host that registers the \\"builtin-durable\\" continuation driver.',
+    );
+    expect(secondPrompt).toContain(
+      'Tool \\"wf_job\\" is a workflow tool and requires a host that registers the \\"workflow-tool\\" continuation driver.',
+    );
   });
 });

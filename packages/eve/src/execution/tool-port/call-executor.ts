@@ -1,3 +1,4 @@
+import { registrationOf } from "#execution/core/tool-registration.js";
 import {
   attachStepToolProvenance,
   StepToolProvenanceKey,
@@ -115,7 +116,8 @@ type CallTarget =
       readonly kind: "continuation";
       readonly continuation: ToolContinuation;
       readonly driver: ContinuationDriver;
-    };
+    }
+  | { readonly kind: "unsupported"; readonly message: string };
 
 function callTarget(
   drivers: readonly ContinuationDriver[] | undefined,
@@ -131,6 +133,19 @@ function callTarget(
       const continuation = driver.start?.(startInput);
       if (continuation !== undefined) return { continuation, driver, kind: "continuation" };
     }
+  }
+  const reg = registrationOf(definition);
+  if (reg?.kind === "durable") {
+    return {
+      kind: "unsupported",
+      message: `Tool "${start.toolName}" is a resumable tool and requires a host that registers the "builtin-durable" continuation driver.`,
+    };
+  }
+  if (typeof definition.workflowId === "string") {
+    return {
+      kind: "unsupported",
+      message: `Tool "${start.toolName}" is a workflow tool and requires a host that registers the "workflow-tool" continuation driver.`,
+    };
   }
   if (isRunnableTool(definition)) return { kind: "inline" };
   return undefined;
@@ -293,6 +308,9 @@ export async function executeToolCall(
       ...startBase,
       ...(resolved.clearedBy !== undefined && { clearedBy: resolved.clearedBy }),
     });
+    if (target?.kind === "unsupported") {
+      return await deniedOutcome(target.message, { failure: target.message });
+    }
     const canStartInline =
       target?.kind === "continuation" &&
       target.driver.startInline !== undefined &&
