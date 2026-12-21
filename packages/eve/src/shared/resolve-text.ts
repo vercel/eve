@@ -14,11 +14,14 @@ export function renderTextInteraction(
 ): string {
   const lines = [request.prompt];
   if (request.options !== undefined && request.options.length > 0) {
+    // Number-named options can't be picked by position, so don't number them.
+    const numbered = !request.options.some(isNumberNamed);
     lines.push(
       "",
       ...request.options.map((option, index) => {
         const description = option.description ? ` - ${option.description}` : "";
-        return `${index + 1}. ${option.label}${description}`;
+        const marker = numbered ? `${index + 1}.` : "-";
+        return `${marker} ${option.label}${description}`;
       }),
     );
   }
@@ -65,10 +68,21 @@ function matchOption(
     return byLabel;
   }
 
-  const numericIndex = Number(normalized);
-  if (Number.isInteger(numericIndex) && numericIndex > 0 && numericIndex <= options.length) {
-    return options[numericIndex - 1];
+  // A typed number is a position only when no option is itself named by a
+  // number; otherwise "3" among labels 1, 2, 5 would silently pick "5".
+  if (!POSITION_PATTERN.test(normalized) || options.some(isNumberNamed)) {
+    return undefined;
+  }
+  const position = Number(normalized);
+  if (position > 0 && position <= options.length) {
+    return options[position - 1];
   }
 
   return undefined;
+}
+
+const POSITION_PATTERN = /^\d+$/;
+
+function isNumberNamed(option: InteractionOption): boolean {
+  return POSITION_PATTERN.test(option.id.trim()) || POSITION_PATTERN.test(option.label.trim());
 }
