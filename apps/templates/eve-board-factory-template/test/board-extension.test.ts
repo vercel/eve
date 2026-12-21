@@ -251,7 +251,7 @@ test("agentBoard writes under no profile, suppresses self-wakes, keeps AGENT_CAN
     } as never,
     async (msg) => void steered.push(msg),
   );
-  // Slack reply after a GitHub-triggered thread queues instead of steering into an untrusted turn.
+  // Even a second Slack reply on a GitHub-originated thread queues instead of steering.
   const ghBoard = {
     me: () => team.me(),
     reply: () => Promise.resolve(),
@@ -261,7 +261,13 @@ test("agentBoard writes under no profile, suppresses self-wakes, keeps AGENT_CAN
         by: { principal: me, profile: "github:user:99" },
         origin: { thread: "github:acme/web:8" },
       },
-      replies: [],
+      replies: [
+        {
+          id: "m-slack-1",
+          by: { principal: me, profile: "slack:user:U12345" },
+          origin: { thread: "slack:C1:1700000000.0001" },
+        },
+      ],
     }),
   };
   await wakeAgent(

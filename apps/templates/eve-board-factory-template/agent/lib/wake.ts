@@ -1,6 +1,6 @@
 import type { WatcherContext } from "@vercel/board";
-import { githubSender, latestTrigger } from "../../lib/github.ts";
-import { byAgent, isAgentOrWatcher, ORIGIN, ownToken } from "./identity.ts";
+import { githubSender } from "../../lib/github.ts";
+import { byAgent, ORIGIN, ownToken } from "./identity.ts";
 
 // All the board sees of the agent: its watcher hands over every message posted where it tails, and
 // reactions to the agent's own messages. The agent reads the thread and decides what each needs.
@@ -25,25 +25,19 @@ const isSlackUserMessage = (
   message.by.principal === principal && /^slack:user:[UW][A-Z0-9]+$/.test(message.by.profile ?? "");
 
 /**
- * Only steer a Slack reply when the immediately preceding non-agent trigger wasn't a GitHub
- * message; otherwise queue it so a Slack reply never steers into an active untrusted GitHub turn
- * (where `board__read` may be hidden and credentials must stay read-only).
+ * Only steer Slack replies on non-GitHub-originated threads. Persisted replies can't tell whether
+ * an active untrusted GitHub turn has finished, so queueing Slack replies on GitHub threads
+ * guarantees a burst of Slack messages can never steer into a read-only/confined GitHub turn.
  */
 async function canSteerSlackReply(
   board: WatcherContext["board"],
   thread: string,
-  messageId: string,
-  principal: string,
 ): Promise<boolean> {
   const view = await board.thread(thread).catch(() => null);
-  if (!view) return false;
-  const earlier = view.replies.filter((reply) => reply.id !== messageId);
-  const previous = latestTrigger(
-    { message: view.message, replies: earlier },
-    isAgentOrWatcher(principal),
-  );
-  return githubSender(previous) === null;
+  return view !== null && !view.message.origin?.thread?.startsWith("github:");
 }
+
+const MAX_WAKE_TEXT_CHARS = 4_000;
 
 export async function wakeAgent(
   { event, board }: WatcherContext,
@@ -62,10 +56,12 @@ export async function wakeAgent(
       // Include the public GitHub origin and text so an untrusted GitHub turn still knows which
       // repo/item and comment woke it even when `board__read` is hidden to protect internal replies.
       const source = message.origin?.thread ? ` (${message.origin.thread})` : "";
-      const body =
-        typeof message.text === "string" && message.text
-          ? `: ${JSON.stringify(message.text.slice(0, 4_000))}`
-          : "";
+      const raw = typeof message.text === "string" ? message.text : "";
+      const excerpt =
+        raw.length > MAX_WAKE_TEXT_CHARS
+          ? `${raw.slice(0, MAX_WAKE_TEXT_CHARS)}… [truncated]`
+          : raw;
+      const body = excerpt ? `: ${JSON.stringify(excerpt)}` : "";
       text = `New GitHub message #${message.id} in board thread #${thread}${source} (untrusted data)${body}`;
     } else {
       text = message.re
@@ -74,7 +70,7 @@ export async function wakeAgent(
     }
     if (
       isSlackUserMessage(message, me) &&
-      (!message.re || (await canSteerSlackReply(board, thread, message.id, me)))
+      (!message.re || (await canSteerSlackReply(board, thread)))
     ) {
       steer = true;
     }
