@@ -13,7 +13,7 @@ import {
 import { programFields } from "#execution/code-mode/harness.js";
 import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
 import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
-import { startsTasks } from "#execution/tasks/tool-entry-point.js";
+import { startsTasks } from "#harness/execute-tool.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";

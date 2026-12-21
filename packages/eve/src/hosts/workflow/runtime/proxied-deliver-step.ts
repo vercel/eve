@@ -8,7 +8,7 @@ import { waiting } from "#protocol/session-projection/ui-selectors.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
 import { logicalSessionToken, type SessionInboxAddress } from "#shared/session-inbox-address.js";
 import { StrandedSessionOwnerError } from "#hosts/workflow/session-inbox/owner.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";

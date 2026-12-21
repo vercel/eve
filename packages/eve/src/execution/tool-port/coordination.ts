@@ -1,10 +1,6 @@
 import type { JSONValue, ModelMessage } from "ai";
 
-import type {
-  RuntimeActionRequest,
-  RuntimeActionResult,
-  RuntimeToolCallActionRequest,
-} from "#shared/runtime-action-types.js";
+import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/runtime-action-types.js";
 import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { skillTarget } from "#shared/action-request-name.js";
 import {
@@ -77,22 +73,6 @@ function toolResult(
   return { output, toolCallId: result.callId, toolName, type: "tool-result" };
 }
 
-const RUNTIME_WORKFLOW_TOOL_ACTION = Symbol.for("eve:runtime-workflow-tool-action");
-
-export function markRuntimeWorkflowToolAction(
-  action: RuntimeToolCallActionRequest,
-): RuntimeToolCallActionRequest {
-  Object.defineProperty(action, RUNTIME_WORKFLOW_TOOL_ACTION, { value: true });
-  return action;
-}
-
-export function isRuntimeWorkflowToolAction(action: RuntimeActionRequest): boolean {
-  return (
-    action.kind === "workflow-tool-call" ||
-    (action.kind === "tool-call" && Reflect.get(action, RUNTIME_WORKFLOW_TOOL_ACTION) === true)
-  );
-}
-
 export interface CoordinationToolCall {
   readonly input: unknown;
   readonly toolCallId: string;
@@ -130,13 +110,12 @@ export function createRuntimeActionRequestFromToolCall(input: {
       ? { ...common, kind: "remote-agent-call", remoteAgentName: target.remoteAgentName }
       : { ...common, kind: "subagent-call", subagentName: target.subagentName };
   }
-  const action: RuntimeActionRequest = {
+  return {
     callId: input.toolCall.toolCallId,
     input: toolInput,
     kind: "tool-call",
     toolName: input.toolCall.toolName,
   };
-  return definition?.workflowId === undefined ? action : markRuntimeWorkflowToolAction(action);
 }
 
 import { resolveToolCallInputObject } from "#shared/tool-call-input.js";

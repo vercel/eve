@@ -15,7 +15,7 @@ import { buildRouteTool } from "./route-tool.js";
 
 import type { ContextReader } from "#context/key.js";
 import { ConnectionRegistryKey, ToolStubsKey } from "#context/keys.js";
-import { isProgramTool } from "#execution/tasks/tool-entry-point.js";
+import { isProgramTool } from "#harness/execute-tool.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { Callable as CoreCallable, StepCatalog } from "#shared/step-catalog.js";
 import type { HarnessSession } from "#harness/types.js";

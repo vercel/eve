@@ -4,7 +4,6 @@ import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool
 import {
   assertUniqueCoordinationCallIds,
   createRuntimeActionRequestFromToolCall,
-  isRuntimeWorkflowToolAction,
   resolveToolCallInputObject,
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
@@ -97,7 +96,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
     expect(JSON.stringify(action)).toBe(
       '{"callId":"call-deploy","input":{"service":"api"},"kind":"tool-call","toolName":"deploy"}',
     );
-    expect(isRuntimeWorkflowToolAction(action)).toBe(true);
   });
 
   it("uses the tool-authored label start callback without exposing it in event data", () => {

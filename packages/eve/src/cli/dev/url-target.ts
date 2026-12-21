@@ -1,5 +1,5 @@
 import { InvalidArgumentError } from "commander";
-import { encodeBasicCredentials } from "#internal/http/basic-auth.js";
+import { encodeBasicCredentials } from "#shared/basic-auth.js";
 
 import { parseDevelopmentServerUrl } from "./url.js";
 

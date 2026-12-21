@@ -9,7 +9,7 @@ import {
   supportsDirectReplyOwner,
   type OwnerRun,
 } from "#hosts/workflow/session-inbox/runnable-owner.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
   getHookByToken,
   getWorld,
