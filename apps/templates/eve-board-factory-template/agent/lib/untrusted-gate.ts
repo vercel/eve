@@ -106,7 +106,9 @@ async function verifiedWriter(
 function isPullRequest(message: Posted, prChannelList: readonly string[]): boolean {
   if (prChannelList.includes(message.channel ?? "")) return true;
   if (message.labels && typeof message.labels.pr === "string") return true;
-  return Boolean(message.origin?.thread && /:pr:\d+$/i.test(message.origin.thread));
+  // @vercel/board/sync-github keys PR threads as `github:<owner>/<repo>:<number>`
+  // and issue threads as `github:<owner>/<repo>:issue:<number>`.
+  return Boolean(message.origin?.thread && /^github:[^:]+:\d+$/i.test(message.origin.thread));
 }
 
 async function note(
@@ -230,7 +232,10 @@ export function gateDeps(board: WatcherContext["board"]): GateDeps {
     readRoot: async (thread) => (await board.thread(thread)).message as Root,
     readToken: mintReadToken,
     checkWritePermission: hasRepoWritePermission,
-    recent: async (channel) => (await board.channel(channel).messages({ limit: 100 })).messages,
+    recent: async (channel) =>
+      (await board.threads({ channel, label: { autofix: "started" }, limit: 100 })).threads.map(
+        (summary) => summary.message,
+      ),
     classify: classifyIssue,
     reply: (thread, text) => board.reply(thread, text),
     label: (thread, set) => board.label(thread, { set }),

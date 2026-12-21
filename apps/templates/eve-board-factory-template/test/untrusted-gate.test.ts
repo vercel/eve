@@ -75,7 +75,8 @@ test("gateMessage drops strangers' replies and routes strangers' PRs read-only",
   // Comment on an existing thread never wakes.
   assert.deepEqual(await gateMessage(strangerIssue({ id: "11", re: "10" }), deps), { wake: false });
 
-  // New PR in prChannels wakes read-only without classifying as a bug.
+  // New PR (in prChannels or in the main channel with Board's `github:<repo>:<N>` PR origin)
+  // wakes read-only without invoking the issue classifier.
   let classified = false;
   const prGate = makeGate({
     classify: async () => {
@@ -83,16 +84,21 @@ test("gateMessage drops strangers' replies and routes strangers' PRs read-only",
       return { verdict: "bug", reason: "", summary: "" };
     },
   });
-  const prDecision = await gateMessage(
+  for (const candidate of [
     strangerIssue({
       channel: "project-factory/web-prs",
-      origin: { thread: "github:acme/web:pr:12" },
+      origin: { thread: "github:acme/web:12" },
     }),
-    prGate.deps,
-  );
-  assert.equal(prDecision.wake, true);
-  assert.equal(prDecision.publicIssue, undefined);
-  assert.match(prDecision.text ?? "", /review-pr skill/);
+    strangerIssue({
+      channel: "project-factory/web",
+      origin: { thread: "github:acme/web:13" },
+    }),
+  ]) {
+    const prDecision = await gateMessage(candidate, prGate.deps);
+    assert.equal(prDecision.wake, true);
+    assert.equal(prDecision.publicIssue, undefined);
+    assert.match(prDecision.text ?? "", /review-pr skill/);
+  }
   assert.equal(classified, false);
 });
 
@@ -154,7 +160,7 @@ test("wakeAgent opens isolated public-issue session and ignores watcher notes", 
     reply: async () => {},
     label: async () => {},
     thread: async () => ({ message: strangerIssue(), replies: [] }),
-    channel: () => ({ messages: async () => ({ messages: [] }) }),
+    threads: async () => ({ threads: [] }),
   };
 
   await wakeAgent(
