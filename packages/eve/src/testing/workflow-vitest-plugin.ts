@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { exactRegex } from "#internal/bundler/filters.js";
@@ -29,7 +29,10 @@ const WORKFLOW_VITEST_ALIASES: ReadonlyArray<readonly [string, string]> = [
     fileURLToPath(new URL("../hosts/workflow/runtime/builtins.ts", import.meta.url)),
   ],
   ["workflow/errors", packageRequire.resolve("@workflow/errors")],
-  ["workflow/internal/private", packageRequire.resolve("@workflow/core/private")],
+  [
+    "workflow/internal/private",
+    join(dirname(packageRequire.resolve("@workflow/core")), "private.js"),
+  ],
 ];
 
 interface Plugin {

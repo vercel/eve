@@ -293,10 +293,7 @@ packageExtensionsChecksum: sha256-fxwBVaoXvohsEoNDrq9IDep7NJqyznzoxS4/6Js8fGY=
 
 patchedDependencies:
   '@ai-sdk/mcp@2.0.114': 18550427469cb100def147fa728f7fb8dd44ea3c549b042de73886f864c64ca9
-  '@modelcontextprotocol/server@2.4.0': f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924
-  '@vercel/oidc@6.0.5': 6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867
-  '@workflow/core@5.13.2': fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0
-  '@workflow/world-local@5.7.3': 211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906
+  '@workflow/core@5.13.2': d9e316eaf59fa93b692b99a63d39c17897403afb4652f73ca4bf9a2a85253df9
 
 importers:
 
@@ -1899,7 +1896,7 @@ importers:
     devDependencies:
       '@agentclientprotocol/sdk':
         specifier: 2.6.0
-        version: 2.6.0(@modelcontextprotocol/server@2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924))(zod@4.6.7)
+        version: 2.6.0(@modelcontextprotocol/server@2.4.0)(zod@4.6.7)
       '@ai-sdk/anthropic':
         specifier: 'catalog:'
         version: 4.0.119(zod@4.6.7)
@@ -1947,7 +1944,7 @@ importers:
         version: 0.5.1(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))
       '@modelcontextprotocol/server':
         specifier: 2.4.0
-        version: 2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924)
+        version: 2.4.0
       '@nuxt/kit':
         specifier: ^4.6.4
         version: 4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.5.1)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.5.1)(rollup@4.68.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))
@@ -2007,7 +2004,7 @@ importers:
         version: 1.2.7
       '@vercel/oidc':
         specifier: 6.0.5
-        version: 6.0.5(patch_hash=6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867)
+        version: 6.0.5
       '@vercel/otel':
         specifier: 'catalog:'
         version: 2.3.0(@opentelemetry/api-logs@0.223.2)(@opentelemetry/api@1.9.1)(@opentelemetry/instrumentation@0.219.0(@opentelemetry/api@1.9.1)(supports-color@10.2.2))(@opentelemetry/resources@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-logs@0.223.2(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-metrics@2.12.1(@opentelemetry/api@1.9.1))(@opentelemetry/sdk-trace-base@2.12.1(@opentelemetry/api@1.9.1))
@@ -2022,7 +2019,7 @@ importers:
         version: 0.1.0
       '@workflow/core':
         specifier: 5.13.2
-        version: 5.13.2(patch_hash=fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)
+        version: 5.13.2(patch_hash=d9e316eaf59fa93b692b99a63d39c17897403afb4652f73ca4bf9a2a85253df9)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)
       '@workflow/errors':
         specifier: 5.3.3
         version: 5.3.3
@@ -2034,7 +2031,7 @@ importers:
         version: 5.5.3
       '@workflow/world-local':
         specifier: 5.7.3
-        version: 5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)
+        version: 5.7.3(@opentelemetry/api@1.9.1)
       '@workflow/world-postgres':
         specifier: 'catalog:'
         version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
@@ -2290,7 +2287,7 @@ importers:
     dependencies:
       '@vercel/oidc':
         specifier: 6.0.5
-        version: 6.0.5(patch_hash=6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867)
+        version: 6.0.5
       '@vercel/sandbox':
         specifier: 3.6.1
         version: 3.6.1
@@ -18262,11 +18259,11 @@ packages:
 
 snapshots:
 
-  '@agentclientprotocol/sdk@2.6.0(@modelcontextprotocol/server@2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924))(zod@4.6.7)':
+  '@agentclientprotocol/sdk@2.6.0(@modelcontextprotocol/server@2.4.0)(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
     optionalDependencies:
-      '@modelcontextprotocol/server': 2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924)
+      '@modelcontextprotocol/server': 2.4.0
 
   '@agentphone/chat-sdk-adapter@0.1.0(ai@7.1.4(zod@4.6.7))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7)':
     dependencies:
@@ -20330,7 +20327,7 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
-  '@modelcontextprotocol/server@2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924)':
+  '@modelcontextprotocol/server@2.4.0':
     dependencies:
       '@modelcontextprotocol/core': 2.4.0
       zod: 4.6.7
@@ -25724,7 +25721,7 @@ snapshots:
 
   '@vercel/blob@3.0.0':
     dependencies:
-      '@vercel/oidc': 6.0.5(patch_hash=6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867)
+      '@vercel/oidc': 6.0.5
       async-retry: 1.3.3
       is-buffer: 2.0.5
       is-node-process: 1.2.0
@@ -25733,7 +25730,7 @@ snapshots:
 
   '@vercel/board@0.87.1(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.0)(@vercel/connect@2.9.2(@ai-sdk/mcp@2.0.114(patch_hash=18550427469cb100def147fa728f7fb8dd44ea3c549b042de73886f864c64ca9)(zod@4.6.7))(@auth/core@0.41.3)(@chat-adapter/slack@4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(ai@7.1.4(zod@4.6.7))(better-auth@1.7.19(4361848e2b8aebf7ee638154ef35f1b5))(eve@packages+eve))(@vercel/queue@0.11.1(@opentelemetry/api@1.9.1))(chat@4.47.0(ai@7.1.4(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
     dependencies:
-      '@vercel/oidc': 6.0.5(patch_hash=6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867)
+      '@vercel/oidc': 6.0.5
       jose: 6.2.17
       zod: 4.6.7
     optionalDependencies:
@@ -25858,7 +25855,7 @@ snapshots:
     dependencies:
       '@ai-sdk/react': 3.0.288(@types/react@19.3.0)(react@19.3.1)(zod@4.6.7)
       '@clack/prompts': 0.11.0
-      '@modelcontextprotocol/server': 2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924)
+      '@modelcontextprotocol/server': 2.4.0
       '@next/env': 16.3.3
       '@orama/tokenizers': 3.1.18
       '@pierre/highlights': 0.5.1
@@ -25879,7 +25876,7 @@ snapshots:
       fumadocs-ui: 16.2.2(@tanstack/react-router@1.170.46(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(lucide-react@1.72.0(@types/react@19.3.0)(react@19.3.1))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)(supports-color@10.2.2)(tailwindcss@4.3.5)
       geist: 1.7.1(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
       glob: 11.1.0
-      mcp-handler: 2.2.0(@modelcontextprotocol/server@2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
+      mcp-handler: 2.2.0(@modelcontextprotocol/server@2.4.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1))
       next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       next-themes: 0.4.6(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
       phase: 0.5.4(@types/react@19.3.0)(react@19.3.1)
@@ -26007,7 +26004,7 @@ snapshots:
       '@vercel/cli-config': 0.5.0
       '@vercel/cli-exec': 1.1.0
 
-  '@vercel/oidc@6.0.5(patch_hash=6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867)':
+  '@vercel/oidc@6.0.5':
     dependencies:
       '@vercel/cli-config': 0.6.1
       '@vercel/cli-exec': 2.0.2
@@ -26343,7 +26340,7 @@ snapshots:
 
   '@vue/shared@3.5.45': {}
 
-  '@workflow/core@5.13.2(patch_hash=fdc50648b4deab31ae956fffe1b31d5bf8da96044b4450dfe0c5528dc8c134e0)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)':
+  '@workflow/core@5.13.2(patch_hash=d9e316eaf59fa93b692b99a63d39c17897403afb4652f73ca4bf9a2a85253df9)(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)(ws@8.23.1)':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@standard-schema/spec': 1.1.0
@@ -26353,7 +26350,7 @@ snapshots:
       '@workflow/serde': 5.0.1
       '@workflow/utils': 5.2.2
       '@workflow/world': 5.5.3
-      '@workflow/world-local': 5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)
+      '@workflow/world-local': 5.7.3(@opentelemetry/api@1.9.1)
       '@workflow/world-vercel': 5.13.2(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)
       acorn: 8.19.0
       devalue: 6.0.4
@@ -26391,7 +26388,7 @@ snapshots:
     dependencies:
       ms: 2.1.3
 
-  '@workflow/world-local@5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)':
+  '@workflow/world-local@5.7.3(@opentelemetry/api@1.9.1)':
     dependencies:
       '@workflow/errors': 5.3.3
       '@workflow/utils': 5.2.2
@@ -26408,7 +26405,7 @@ snapshots:
       '@workflow/errors': 5.3.3
       '@workflow/utils': 5.2.2
       '@workflow/world': 5.5.3
-      '@workflow/world-local': 5.7.3(patch_hash=211d71d10c3004c9f2e49848f44441be8eb1a1f6b98d58af31715510c756c906)(@opentelemetry/api@1.9.1)
+      '@workflow/world-local': 5.7.3(@opentelemetry/api@1.9.1)
       cbor-x: 1.6.9
       dotenv: 17.4.2
       drizzle-orm: 0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2)
@@ -26478,7 +26475,7 @@ snapshots:
   '@workflow/world-vercel@5.13.2(@opentelemetry/api@1.9.1)(@types/ws@8.18.1)':
     dependencies:
       '@vercel/functions': 3.13.0(@types/ws@8.18.1)(ws@8.23.1)
-      '@vercel/oidc': 6.0.5(patch_hash=6c7076ae9a672736d46ad6b8b1011f26149470f213574dce118f8eaab1ed1867)
+      '@vercel/oidc': 6.0.5
       '@vercel/queue': 0.12.1(@opentelemetry/api@1.9.1)
       '@workflow/errors': 5.3.3
       '@workflow/utils': 5.2.2
@@ -27246,7 +27243,7 @@ snapshots:
 
   capable-kit@0.0.1-alpha.8(@electric-sql/pglite@0.5.16)(@upstash/redis@1.41.1)(@vercel/blob@3.0.0)(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(ai@7.1.4(zod@4.6.7))(chokidar@5.0.0)(dotenv@17.4.2)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))(giget@3.3.1)(ioredis@5.11.1(supports-color@10.2.2))(jiti@2.7.0)(lru-cache@11.5.3)(rollup@4.68.2)(swr@2.5.1(@types/react@19.3.0)(react@19.3.1))(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
-      '@modelcontextprotocol/server': 2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924)
+      '@modelcontextprotocol/server': 2.4.0
       '@standard-schema/spec': 1.1.0
       markdansi: 0.3.2
       nitro: 3.0.260610-beta(@electric-sql/pglite@0.5.16)(@upstash/redis@1.41.1)(@vercel/blob@3.0.0)(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(chokidar@5.0.0)(dotenv@17.4.2)(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))(giget@3.3.1)(ioredis@5.11.1(supports-color@10.2.2))(jiti@2.7.0)(lru-cache@11.5.3)(rollup@4.68.2)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -30687,9 +30684,9 @@ snapshots:
       '@types/events': 3.0.3
       events: 3.3.0
 
-  mcp-handler@2.2.0(@modelcontextprotocol/server@2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924))(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)):
+  mcp-handler@2.2.0(@modelcontextprotocol/server@2.4.0)(next@16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)):
     dependencies:
-      '@modelcontextprotocol/server': 2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924)
+      '@modelcontextprotocol/server': 2.4.0
       chalk: 5.6.2
       commander: 11.1.0
     optionalDependencies:
@@ -34031,7 +34028,7 @@ snapshots:
       '@babel/plugin-transform-typescript': 7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)
       '@babel/preset-typescript': 7.29.7(@babel/core@7.29.7(supports-color@10.2.2))(supports-color@10.2.2)
       '@dotenvx/dotenvx': 1.75.1
-      '@modelcontextprotocol/server': 2.4.0(patch_hash=f0bcd8313171e7294d75f7ff0b8086476f7bcea217fab7ac9fe89ac5fbdf8924)
+      '@modelcontextprotocol/server': 2.4.0
       '@shadcn/registry': 0.2.1(supports-color@10.2.2)
       '@types/validate-npm-package-name': 4.0.2
       browserslist: 4.29.5

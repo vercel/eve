@@ -113,10 +113,7 @@ overrides:
 
 patchedDependencies:
   "@ai-sdk/mcp@2.0.114": patches/@ai-sdk__mcp@2.0.114.patch
-  "@modelcontextprotocol/server@2.4.0": patches/@modelcontextprotocol__server@2.4.0.patch
-  "@vercel/oidc@6.0.5": patches/@vercel__oidc@6.0.5.patch
   "@workflow/core@5.13.2": patches/@workflow__core@5.13.2.patch
-  "@workflow/world-local@5.7.3": patches/@workflow__world-local@5.7.3.patch
 
 minimumReleaseAge: 2880 # 2 days
 

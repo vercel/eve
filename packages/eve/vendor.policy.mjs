@@ -95,6 +95,33 @@ export default {
       issue: "https://github.com/vercel/eve/issues/8068",
       sunset: "when @vercel/blob uses globalThis.fetch on Node 24+",
     },
+    {
+      kind: "package-file",
+      importer: "facade",
+      specifiers: ["@vercel/oidc"],
+      package: "@vercel/oidc",
+      file: "dist/get-vercel-oidc-token-with-refresh.js",
+      issue: "https://github.com/vercel/eve/pull/6710",
+      sunset: "when @vercel/oidc lazy-loads token-util on CLI refresh",
+    },
+    {
+      kind: "package-file",
+      importer: "facade",
+      specifiers: ["@workflow/core/private"],
+      package: "@workflow/core",
+      file: "dist/private.js",
+      issue: "https://github.com/vercel/eve/issues/7292",
+      sunset: "when @workflow/core exports ./private in package.json",
+    },
+    {
+      kind: "stamp-package-version",
+      package: "@workflow/world-local",
+      file: "dist/init.js",
+      find: "version: 'bundled'",
+      issue: "https://github.com/vercel/eve/issues/7292",
+      sunset:
+        "when @workflow/world-local embeds its package version instead of falling back to 'bundled'",
+    },
   ],
   assets: [
     {
@@ -262,30 +289,10 @@ export default {
       sunset: "when @ai-sdk/mcp ships protocol discovery fallback, single SSE, and bounded DELETE",
     },
     {
-      package: "@modelcontextprotocol/server@2.4.0",
-      path: "patches/@modelcontextprotocol__server@2.4.0.patch",
-      issue: "https://github.com/vercel/eve/issues/7292",
-      sunset: "when @modelcontextprotocol/server supports fail-fast Ajv configuration",
-    },
-    {
-      package: "@vercel/oidc@6.0.5",
-      path: "patches/@vercel__oidc@6.0.5.patch",
-      issue: "https://github.com/vercel/eve/pull/6710",
-      sunset: "when @vercel/oidc lazy-loads token-util on CLI refresh",
-    },
-    {
       package: "@workflow/core@5.13.2",
       path: "patches/@workflow__core@5.13.2.patch",
       issue: "https://github.com/vercel/eve/issues/7292",
-      sunset:
-        "when @workflow/core exports ./private and accepts loadAsset in createPrebuiltQuickJSBaseline",
-    },
-    {
-      package: "@workflow/world-local@5.7.3",
-      path: "patches/@workflow__world-local@5.7.3.patch",
-      issue: "https://github.com/vercel/eve/issues/7292",
-      sunset:
-        "when @workflow/world-local embeds its package version instead of falling back to 'bundled'",
+      sunset: "when @workflow/core accepts loadAsset in createPrebuiltQuickJSBaseline",
     },
   ],
   licenses: [

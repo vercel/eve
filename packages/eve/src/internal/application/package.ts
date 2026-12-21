@@ -19,12 +19,16 @@ const WORKFLOW_SOURCE_MODULE_ALIASES: Readonly<Record<string, string>> = {
   "workflow/internal/builtins": "src/hosts/workflow/runtime/builtins.ts",
 };
 const WORKFLOW_MODULE_ALIASES: Readonly<
-  Record<string, { readonly facade: string; readonly specifier: string }>
+  Record<
+    string,
+    { readonly facade: string; readonly relativeFile?: string; readonly specifier: string }
+  >
 > = {
   "workflow/errors": { facade: "workflow-errors.js", specifier: "@workflow/errors" },
   "workflow/internal/private": {
     facade: "workflow-core-private.js",
-    specifier: "@workflow/core/private",
+    relativeFile: "private.js",
+    specifier: "@workflow/core",
   },
 };
 export const WORKFLOW_MODULE_SPECIFIERS: readonly string[] = [
@@ -341,6 +345,7 @@ function resolveSourceCheckoutExport(packageRoot: string, specifier: string): st
 export function resolvePackageVendorFilePath(
   facadeFileName: string,
   fallbackSpecifier: string,
+  relativeFile?: string,
 ): string {
   const packageBuildRoot = resolvePackageBuildRoot();
 
@@ -351,7 +356,8 @@ export function resolvePackageVendorFilePath(
     }
   }
 
-  return packageRequire.resolve(fallbackSpecifier);
+  const resolved = packageRequire.resolve(fallbackSpecifier);
+  return relativeFile === undefined ? resolved : join(dirname(resolved), relativeFile);
 }
 
 function normalizeInstalledPackageInfo(value: unknown): InstalledPackageInfo | undefined {
@@ -478,7 +484,7 @@ export function resolveWorkflowModulePath(specifier: string): string {
   const alias = WORKFLOW_MODULE_ALIASES[specifier];
 
   if (alias !== undefined) {
-    return resolvePackageVendorFilePath(alias.facade, alias.specifier);
+    return resolvePackageVendorFilePath(alias.facade, alias.specifier, alias.relativeFile);
   }
 
   return packageRequire.resolve(specifier);

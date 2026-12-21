@@ -1,25 +1,3 @@
-diff --git a/dist/runtime/quickjs-assets.d.ts b/dist/runtime/quickjs-assets.d.ts
-index 9b57755..0167ddf 100644
---- a/dist/runtime/quickjs-assets.d.ts
-+++ b/dist/runtime/quickjs-assets.d.ts
-@@ -1,4 +1,5 @@
- import type { WorkflowAssetLoader } from './quickjs-runtime.js';
-+export { quickjsAssetDigests } from './quickjs-assets.generated.js';
- /** Read and verify the five binaries before compiling or shipping any of them. */
- export declare function readQuickJSAssets(loadAsset?: WorkflowAssetLoader): Promise<Record<string, Uint8Array>>;
- //# sourceMappingURL=quickjs-assets.d.ts.map
-\ No newline at end of file
-diff --git a/dist/runtime/quickjs-assets.js b/dist/runtime/quickjs-assets.js
-index 477bd57..65b6f89 100644
---- a/dist/runtime/quickjs-assets.js
-+++ b/dist/runtime/quickjs-assets.js
-@@ -1,5 +1,6 @@
- import { createHash } from 'node:crypto';
- import { quickjsAssetDigests } from './quickjs-assets.generated.js';
-+export { quickjsAssetDigests };
- // Unbundled core (including the builder) resolves its own dependency.
- // Dev servers can rebundle core into the app, so also follow the package
- // chain from the app for strict pnpm layouts.
 diff --git a/dist/runtime/quickjs-runtime.d.ts b/dist/runtime/quickjs-runtime.d.ts
 index f3df8e5..b79286f 100644
 --- a/dist/runtime/quickjs-runtime.d.ts
@@ -55,18 +33,3 @@ index 6b37b78..fe4a474 100644
      if (entry.state === 'ineligible') {
          return {
              header: { ...header, ineligible: entry.reason },
-diff --git a/package.json b/package.json
-index b4f1d9c..8dc85c7 100644
---- a/package.json
-+++ b/package.json
-@@ -99,6 +99,10 @@
-       "types": "./dist/describe-error.d.ts",
-       "default": "./dist/describe-error.js"
-     },
-+    "./private": {
-+      "types": "./dist/private.d.ts",
-+      "default": "./dist/private.js"
-+    },
-     "./_workflow": "./dist/workflow/index.js"
-   },
-   "dependencies": {

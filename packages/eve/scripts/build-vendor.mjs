@@ -205,23 +205,42 @@ function readPackageLicenseText(pkgRoot) {
   return undefined;
 }
 
+function resolvePolicyPackageFile(pkgName, file, packageRoot) {
+  const entry = resolvePackageEntryFile(pkgName, packageRoot);
+  const info = entry === undefined ? undefined : findOwningPackageInfo(entry);
+  const root = info?.packageRoot ?? join(packageRoot, "node_modules", pkgName);
+  const target = join(root, file);
+  if (!existsSync(target)) {
+    throw new Error(`Vendor policy target "${target}" for "${pkgName}/${file}" does not exist.`);
+  }
+  return target;
+}
+
 function createPolicyReplacePlugin(policy, packageRoot) {
   const rules = policy.replace ?? [];
   const virtualModules = new Map();
+  const stampedRules = new Set();
 
   return {
     name: "eve:vendor-policy-replace",
     resolveId(source, importer) {
       for (let index = 0; index < rules.length; index += 1) {
         const rule = rules[index];
-        if (!rule.specifiers.includes(source)) continue;
-        if (rule.importer !== "*") {
+        if (!Array.isArray(rule.specifiers) || !rule.specifiers.includes(source)) continue;
+        if (rule.importer === "facade") {
+          if (typeof importer !== "string" || !importer.startsWith(VIRTUAL_FACADE_PREFIX)) {
+            continue;
+          }
+        } else if (rule.importer !== "*") {
           if (typeof importer !== "string") continue;
           const normalized = importer.replaceAll("\\", "/");
           if (!normalized.includes(`/${rule.importer}/`)) continue;
         }
         if (rule.kind === "module") {
           return resolve(packageRoot, rule.with);
+        }
+        if (rule.kind === "package-file") {
+          return resolvePolicyPackageFile(rule.package, rule.file, packageRoot);
         }
         const id = `${REPLACE_PREFIX}${index}:${source}`;
         if (!virtualModules.has(id)) {
@@ -247,11 +266,54 @@ function createPolicyReplacePlugin(policy, packageRoot) {
     load(id) {
       return virtualModules.get(id) ?? null;
     },
+    transform(code, id) {
+      const normalized = id.replaceAll("\\", "/");
+      for (let index = 0; index < rules.length; index += 1) {
+        const rule = rules[index];
+        if (rule.kind !== "stamp-package-version") continue;
+        if (!normalized.endsWith(`/${rule.package}/${rule.file}`)) continue;
+        const info = findOwningPackageInfo(id);
+        if (info === undefined) {
+          throw new Error(`Could not resolve owning package.json for "${id}".`);
+        }
+        if (!code.includes(rule.find)) {
+          throw new Error(
+            `Expected "${rule.find}" in "${rule.package}/${rule.file}" for stamp-package-version rule.`,
+          );
+        }
+        stampedRules.add(index);
+        return {
+          code: code.replace(rule.find, `version: ${JSON.stringify(info.version)}`),
+          map: null,
+        };
+      }
+      return null;
+    },
+    buildEnd(error) {
+      if (error !== undefined) return;
+      for (let index = 0; index < rules.length; index += 1) {
+        const rule = rules[index];
+        if (rule.kind === "stamp-package-version" && !stampedRules.has(index)) {
+          throw new Error(
+            `stamp-package-version rule for "${rule.package}/${rule.file}" was not applied.`,
+          );
+        }
+      }
+    },
   };
 }
 
-function createWildcardFacadeSource(specifier, packageRoot, parseAst) {
-  const entryFile = resolvePackageEntryFile(specifier, packageRoot);
+function createWildcardFacadeSource(specifier, packageRoot, parseAst, policy) {
+  const packageFileRule = (policy?.replace ?? []).find(
+    (rule) =>
+      rule.kind === "package-file" &&
+      rule.importer === "facade" &&
+      rule.specifiers.includes(specifier),
+  );
+  const entryFile =
+    packageFileRule !== undefined
+      ? resolvePolicyPackageFile(packageFileRule.package, packageFileRule.file, packageRoot)
+      : resolvePackageEntryFile(specifier, packageRoot);
   const lines = [`export * from ${JSON.stringify(specifier)};`];
   if (moduleHasDefaultExport(entryFile, parseAst)) {
     lines.push(`export { default } from ${JSON.stringify(specifier)};`);
@@ -308,9 +370,9 @@ function createNeutralCrossReferencePlugin(neutralSpecifiers, extraEntries) {
   };
 }
 
-function createFacadeSource(specifier, usage, packageRoot, parseAst) {
+function createFacadeSource(specifier, usage, packageRoot, parseAst, policy) {
   if (usage.wildcard) {
-    return createWildcardFacadeSource(specifier, packageRoot, parseAst);
+    return createWildcardFacadeSource(specifier, packageRoot, parseAst, policy);
   }
   const lines = [];
   const sortedNames = [...usage.named].sort();
@@ -324,7 +386,7 @@ function createFacadeSource(specifier, usage, packageRoot, parseAst) {
     lines.push(`import ${JSON.stringify(specifier)};`);
   }
   if (lines.length === 0) {
-    return createWildcardFacadeSource(specifier, packageRoot, parseAst);
+    return createWildcardFacadeSource(specifier, packageRoot, parseAst, policy);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -566,7 +628,7 @@ async function runStagedVendorBuild({
   for (const [specifier, usage] of allSpecifiers.entries()) {
     const facadeId = specifierToFacadeId(specifier, extraEntries);
     const virtualId = `${VIRTUAL_FACADE_PREFIX}${facadeId}`;
-    const facadeSource = createFacadeSource(specifier, usage, packageRoot, parseAst);
+    const facadeSource = createFacadeSource(specifier, usage, packageRoot, parseAst, policy);
     if (matchesPackageOrSubpath(specifier, neutralPackages)) {
       neutralInputs[facadeId] = virtualId;
       neutralFacades.set(virtualId, facadeSource);
