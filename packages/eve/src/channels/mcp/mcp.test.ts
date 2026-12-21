@@ -1,3 +1,5 @@
+import { context as otelContext, trace as otelTrace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { describe, expect, it, vi } from "vitest";
 
 import { deriveToolSessionId } from "#execution/tool-session/id.js";
@@ -18,6 +20,7 @@ import {
   mcpChannel,
   type McpChannelConfig,
   type McpInstructionsContext,
+  type McpToolsFilter,
 } from "#channels/mcp/index.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
@@ -763,7 +766,7 @@ describe("mcpChannel tools", () => {
   };
 
   function serve(
-    options: { readonly agent?: boolean; readonly tools?: boolean },
+    options: Partial<McpChannelConfig>,
     invokeTool: InvokeToolFn = vi.fn(),
     tools: readonly AgentToolDescription[] = [shadow, lookup, note],
   ) {
@@ -774,10 +777,10 @@ describe("mcpChannel tools", () => {
       describe: async () => ({ name: "compiled-agent", skills: [], tools }),
       invokeTool,
     });
-    return async (method: string, params?: unknown) =>
+    return async (method: string, params?: unknown, headers?: Record<string, string>) =>
       (await jsonRpcResponse(
-        await post.handler(mcpRequest({ id: 1, jsonrpc: "2.0", method, params }), args),
-      )) as { result?: Record<string, any>; error?: { code: number } };
+        await post.handler(mcpRequest({ id: 1, jsonrpc: "2.0", method, params }, headers), args),
+      )) as { result?: Record<string, any>; error?: { code: number; message: string } };
   }
 
   it("lists the agent's tools after agent_*, and only them with agent: false", async () => {
@@ -814,6 +817,431 @@ describe("mcpChannel tools", () => {
     expect(await names(serve({}))).toHaveLength(4);
     expect(() => mcpChannel({ agent: false, auth: none() })).toThrow(
       "mcpChannel publishes nothing with agent, tools, and skills all false. Enable one.",
+    );
+  });
+
+  it.each([null, "lookup", [""], ["lookup", 1], Array(1)].map((include) => ({ include })))(
+    "rejects invalid tools.include at channel construction ($include)",
+    ({ include }) => {
+      expect(() => mcpChannel({ auth: none(), tools: { include: include as never } })).toThrow(
+        "mcpChannel tools.include must be an array of non-empty tool names.",
+      );
+    },
+  );
+
+  it("rejects non-function tools.filter at channel construction", () => {
+    expect(() => mcpChannel({ auth: none(), tools: { filter: "lookup" as never } })).toThrow(
+      new TypeError("mcpChannel tools.filter must be a function."),
+    );
+  });
+
+  it("publishes and invokes only tools in the static allowlist", async () => {
+    const invokeTool = vi.fn<InvokeToolFn>(async () => ({
+      modelOutput: { type: "text", value: "Shipped." },
+      output: { status: "shipped" },
+      outcome: "completed",
+    }));
+    const rpc = serve({ agent: false, tools: { include: ["lookup"] } }, invokeTool);
+    expect(
+      (await rpc("tools/list")).result?.tools.map((tool: { name: string }) => tool.name),
+    ).toEqual(["lookup"]);
+    const blocked = await rpc("tools/call", { arguments: {}, name: "note" });
+    const unknown = await serve({ agent: false, tools: true }, invokeTool, [lookup])("tools/call", {
+      arguments: {},
+      name: "note",
+    });
+    expect(blocked).toEqual(unknown);
+    expect(blocked.error).toEqual({ code: -32602, message: "Tool note not found" });
+    expect(invokeTool).not.toHaveBeenCalled();
+
+    const called = await rpc("tools/call", { arguments: { id: "7" }, name: "lookup" });
+    expect(called.result).toMatchObject({ structuredContent: { status: "shipped" } });
+    expect(invokeTool).toHaveBeenCalledExactlyOnceWith("lookup", { id: "7" }, expect.any(Object));
+  });
+
+  it("returns an empty tools list with an empty allowlist, empty filter result, and still invokes filter on empty candidates", async () => {
+    const rpc = serve({ agent: false, tools: { include: [] } });
+    expect((await rpc("tools/list")).result?.tools).toEqual([]);
+
+    const emptyFilter = vi.fn<McpToolsFilter>(() => []);
+    const withEmptyInclude = serve({ agent: false, tools: { filter: emptyFilter, include: [] } });
+    expect((await withEmptyInclude("tools/list")).result?.tools).toEqual([]);
+    expect(emptyFilter).toHaveBeenCalledExactlyOnceWith({
+      principal,
+      signal: expect.any(AbortSignal),
+      tools: [],
+    });
+
+    for (const returned of [[], new Set<string>()] as const) {
+      const hidden = serve({ agent: false, tools: { filter: () => returned } });
+      expect((await hidden("tools/list")).result?.tools).toEqual([]);
+    }
+  });
+
+  it("does not warn about a reserved tool name when include excludes it, and freezes descriptors passed to filter", async () => {
+    const logs = captureLogRecords();
+    const cancelShadow: AgentToolDescription = {
+      approval: false,
+      description: "Shadows agent_cancel.",
+      inputSchema: { type: "object" },
+      name: "agent_cancel",
+    };
+    const annotatedLookup: AgentToolDescription = {
+      ...lookup,
+      annotations: { readOnlyHint: true },
+    };
+    const filter = vi.fn<McpToolsFilter>(({ tools }) => {
+      expect(Object.isFrozen(tools)).toBe(true);
+      expect(Object.isFrozen(tools[0])).toBe(true);
+      expect(Object.isFrozen(tools[0]!.annotations)).toBe(true);
+      return tools.map((tool) => tool.name);
+    });
+    const rpc = serve({ tools: { filter, include: ["lookup"] } }, vi.fn(), [
+      cancelShadow,
+      annotatedLookup,
+      note,
+    ]);
+    expect(
+      (await rpc("tools/list")).result?.tools.map((tool: { name: string }) => tool.name),
+    ).toEqual(["agent_start", "agent_get", "agent_update", "agent_cancel", "lookup"]);
+    expect(logs.records).not.toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        message: expect.stringContaining('"agent_cancel"'),
+      }),
+    );
+  });
+
+  it("rechecks each caller's filter on list and call and keeps list cache hints private", async () => {
+    const invokeTool = vi.fn<InvokeToolFn>(async () => ({
+      modelOutput: { type: "text", value: "ok" },
+      output: "ok",
+      outcome: "completed",
+    }));
+    const rpc = serve(
+      {
+        agent: false,
+        auth: (request) => ({ ...principal, principalId: request.headers.get("x-caller")! }),
+        tools: {
+          filter: async ({ principal }) =>
+            principal.principalId === "alice" ? new Set(["note"]) : ["lookup"],
+        },
+      },
+      invokeTool,
+    );
+    const list = (caller: string) =>
+      rpc(
+        "tools/list",
+        {
+          _meta: {
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
+            "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+          },
+        },
+        {
+          "mcp-method": "tools/list",
+          "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+          "x-caller": caller,
+        },
+      );
+    for (const [caller, name] of [
+      ["alice", "note"],
+      ["bob", "lookup"],
+    ] as const) {
+      expect((await list(caller)).result).toMatchObject({
+        cacheScope: "private",
+        tools: [{ name }],
+        ttlMs: 5 * 60 * 1000,
+      });
+    }
+    const call = (caller: string) =>
+      rpc("tools/call", { arguments: {}, name: "note" }, { "x-caller": caller });
+    expect((await call("bob")).error).toEqual({ code: -32602, message: "Tool note not found" });
+    expect(invokeTool).not.toHaveBeenCalled();
+    expect((await call("alice")).result).toMatchObject({ content: [{ type: "text", text: "ok" }] });
+    expect(invokeTool).toHaveBeenCalledExactlyOnceWith(
+      "note",
+      {},
+      expect.objectContaining({
+        auth: expect.objectContaining({ principalId: "alice" }),
+      }),
+    );
+  });
+
+  it("passes only eligible allowlisted tools to the filter and keeps built-in tools unchanged", async () => {
+    const filter = vi.fn<McpToolsFilter>(() => ["note", "agent_start", "not-a-tool"]);
+    const rpc = serve({ tools: { include: ["agent_start", "lookup"], filter } });
+    expect(
+      (await rpc("tools/list")).result?.tools.map((tool: { name: string }) => tool.name),
+    ).toEqual(["agent_start", "agent_get", "agent_update", "agent_cancel"]);
+    expect(filter).toHaveBeenCalledExactlyOnceWith({
+      principal,
+      signal: expect.any(AbortSignal),
+      tools: [lookup],
+    });
+  });
+
+  it.each<[string, McpToolsFilter]>([
+    [
+      "throws synchronously",
+      () => {
+        throw new Error("sync private filter failure");
+      },
+    ],
+    [
+      "rejects",
+      async () => {
+        throw new Error("private filter failure");
+      },
+    ],
+    ["returns a non-collection", () => "private filter failure" as never],
+    ["returns a non-string array entry", () => ["lookup", 1] as never],
+    ["returns a non-string set entry", () => new Set(["lookup", 1]) as never],
+  ])("fails closed with the request id and logs when a filter %s", async (_label, filter) => {
+    const logs = captureLogRecords();
+    const invokeTool = vi.fn<InvokeToolFn>();
+    const rpc = serve({ agent: false, tools: { filter } }, invokeTool);
+    for (const response of [
+      await rpc("tools/list"),
+      await rpc("tools/call", { arguments: { id: "7" }, name: "lookup" }),
+    ]) {
+      expect(response).toEqual({
+        error: {
+          code: -32603,
+          message: expect.stringMatching(
+            /^The server could not select tools\. \(errorId: [\w-]+\)$/,
+          ),
+        },
+        id: 1,
+        jsonrpc: "2.0",
+      });
+    }
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "error", message: "MCP tool filter failed" }),
+    );
+    expect(invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("evaluates tools.filter lazily only on tools/list and non-built-in tools/call, within request trace context", async () => {
+    const filter = vi.fn<McpToolsFilter>(async () => {
+      throw new Error("filter unavailable");
+    });
+    const channel = mcpChannel({
+      auth: () => principal,
+      resources: [
+        {
+          name: "Card",
+          read: () => "hello",
+          uri: "ui://app/card",
+        },
+      ],
+      skills: true,
+      tools: { filter },
+    });
+    const [getRoute, postRoute, deleteRoute] = channel.routes;
+    if (
+      !getRoute ||
+      !postRoute ||
+      !deleteRoute ||
+      getRoute.transport === "websocket" ||
+      postRoute.transport === "websocket" ||
+      deleteRoute.transport === "websocket"
+    ) {
+      throw new Error("expected HTTP routes");
+    }
+    const files: SkillFileSource = {
+      listDirectories: async () => [],
+      listFiles: async () => [{ path: "SKILL.md", size: 5 }],
+      readFile: async () => new TextEncoder().encode("Body\n"),
+    };
+    const args = attachSkillFileSource(
+      routeArgs(vi.fn(), {
+        describe: async () => ({
+          name: "compiled-agent",
+          skills: [{ description: "Runs the kennel.", name: "handbook" }],
+          tools: [lookup, note],
+        }),
+        invokeTool: vi.fn(),
+      }),
+      files,
+    );
+
+    expect(
+      (
+        await getRoute.handler(
+          requestWithHost("https://agent.example/mcp", { method: "GET" }),
+          args,
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (
+        await deleteRoute.handler(
+          requestWithHost("https://agent.example/mcp", { method: "DELETE" }),
+          args,
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (
+        await postRoute.handler(
+          mcpRequest(
+            { id: "bad-accept", jsonrpc: "2.0", method: "tools/list" },
+            { accept: "text/plain" },
+          ),
+          args,
+        )
+      ).status,
+    ).toBe(406);
+
+    for (const request of [
+      handshakeRequest("initialize"),
+      handshakeRequest("server/discover"),
+      mcpRequest({ id: "ping-1", jsonrpc: "2.0", method: "ping" }),
+      mcpRequest({ id: "res-1", jsonrpc: "2.0", method: "resources/list" }),
+      mcpRequest({ id: "skill-1", jsonrpc: "2.0", method: "skills/list" }),
+      mcpRequest({
+        id: "builtin-1",
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { arguments: { invocationId: "" }, name: "agent_get" },
+      }),
+    ]) {
+      const response = await postRoute.handler(request, args);
+      expect(response.status).toBe(200);
+      const body = (await jsonRpcResponse(response)) as { error?: unknown; result?: unknown };
+      expect(body.error).toBeUndefined();
+      expect(body.result).toBeDefined();
+    }
+    expect(filter).not.toHaveBeenCalled();
+
+    const modernError = await postRoute.handler(
+      mcpRequest(
+        {
+          id: "list-req-9",
+          jsonrpc: "2.0",
+          method: "tools/list",
+          params: {
+            _meta: {
+              "io.modelcontextprotocol/clientCapabilities": {},
+              "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
+              "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+            },
+          },
+        },
+        { "mcp-method": "tools/list", "mcp-protocol-version": MCP_PROTOCOL_VERSION },
+      ),
+      args,
+    );
+    await expect(jsonRpcResponse(modernError)).resolves.toEqual({
+      error: {
+        code: -32603,
+        message: expect.stringMatching(/^The server could not select tools\. \(errorId: [\w-]+\)$/),
+      },
+      id: "list-req-9",
+      jsonrpc: "2.0",
+    });
+    expect(filter).toHaveBeenCalledTimes(1);
+
+    const mixedBatch = await postRoute.handler(
+      mcpRequest([
+        {
+          id: "batch-builtin",
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: { invocationId: "" }, name: "agent_get" },
+        },
+        { id: "batch-list", jsonrpc: "2.0", method: "tools/list" },
+      ]),
+      args,
+    );
+    expect(mixedBatch.status).toBe(200);
+    const batchEvents = (await mixedBatch.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice("data: ".length)) as Record<string, unknown>);
+    expect(batchEvents).toContainEqual(
+      expect.objectContaining({ id: "batch-builtin", result: expect.any(Object) }),
+    );
+    expect(batchEvents).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ code: -32603 }),
+        id: "batch-list",
+      }),
+    );
+
+    const contextManager = new AsyncLocalStorageContextManager().enable();
+    otelContext.setGlobalContextManager(contextManager);
+    try {
+      let seenTraceId: string | undefined;
+      const tracedRpc = serve({
+        agent: false,
+        tools: {
+          filter: ({ tools }) => {
+            seenTraceId = otelTrace.getSpan(otelContext.active())?.spanContext().traceId;
+            return tools.map((tool) => tool.name);
+          },
+        },
+      });
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+      const listed = await tracedRpc("tools/list", {
+        _meta: { traceparent: `00-${traceId}-00f067aa0ba902b7-01` },
+      });
+      expect(listed.error).toBeUndefined();
+      expect(seenTraceId).toBe(traceId);
+    } finally {
+      contextManager.disable();
+      otelContext.disable();
+    }
+  });
+
+  it("filters as the forwarded user, not the route caller or named initiator", async () => {
+    const alice = { ...principal, principalId: "alice" };
+    const bob = { ...principal, principalId: "bob" };
+    const forwarded = { ...alice, attributes: { "eve:forwarded-by": principal.principalId } };
+    const headers = {
+      "eve-forwarded-principal": Buffer.from(
+        JSON.stringify({ current: alice, initiator: bob }),
+      ).toString("base64url"),
+    };
+    const invokeTool = vi.fn<InvokeToolFn>(async () => ({
+      modelOutput: { type: "text", value: "ok" },
+      output: "ok",
+      outcome: "completed",
+    }));
+    const filter = vi.fn<McpToolsFilter>(({ principal }) =>
+      principal.principalId === "alice" ? ["note"] : [],
+    );
+    const rpc = serve(
+      {
+        agent: false,
+        tools: { filter },
+        trustedForwarders: (caller) => caller.principalId === principal.principalId,
+      },
+      invokeTool,
+    );
+    expect((await rpc("tools/list", undefined, headers)).result?.tools).toMatchObject([
+      { name: "note" },
+    ]);
+    expect(
+      (await rpc("tools/call", { arguments: { id: "7" }, name: "lookup" }, headers)).error,
+    ).toEqual({ code: -32602, message: "Tool lookup not found" });
+    expect(invokeTool).not.toHaveBeenCalled();
+    expect(
+      (await rpc("tools/call", { arguments: {}, name: "note" }, headers)).result,
+    ).toMatchObject({
+      content: [{ type: "text", text: "ok" }],
+    });
+    expect(filter.mock.calls.map(([context]) => context.principal)).toEqual([
+      forwarded,
+      forwarded,
+      forwarded,
+    ]);
+    expect(invokeTool).toHaveBeenCalledExactlyOnceWith(
+      "note",
+      {},
+      expect.objectContaining({ auth: forwarded }),
     );
   });
 

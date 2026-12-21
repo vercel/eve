@@ -8,6 +8,7 @@ import {
   ProtocolErrorCode,
   ResourceNotFoundError,
   type CacheHint,
+  type JSONRPCRequest,
   type McpServerOptions,
   type StandardSchemaWithJSON,
   type ToolAnnotations,
@@ -273,6 +274,7 @@ interface McpStreamableHttpServerOptions {
   readonly version: string;
   readonly instructions?: string | (() => string | undefined | Promise<string | undefined>);
   readonly tools?: readonly McpServerTool[];
+  readonly publishedTools?: () => Promise<readonly McpServerTool[]>;
   readonly features?: readonly McpServerFeature[];
   authenticate(request: Request): Promise<SessionAuthContext | null | Response>;
 }
@@ -298,14 +300,43 @@ export function createMcpStreamableHttpServer(
     const parsedBody = inspected?.kind === "json" ? inspected.value : undefined;
     const handler = createMcpHandler(
       async ({ era }) => {
-        const { instructions } = options;
+        const { instructions, publishedTools } = options;
         const text =
           typeof instructions !== "function"
             ? instructions
             : requestsServerInstructions(parsedBody, era)
               ? await instructions()
               : undefined;
-        return createServer(options, tools, auth, text);
+        let resolvedTools = tools;
+        let publishedToolsError: ProtocolError | undefined;
+        if (
+          publishedTools !== undefined &&
+          requestsPublishedTools(parsedBody, tools, era, request)
+        ) {
+          try {
+            const extra = await publishedTools();
+            const merged = new Map(tools);
+            for (const tool of extra) {
+              if (merged.has(tool.name)) {
+                throw new Error("MCP tool names must be unique.");
+              }
+              merged.set(tool.name, tool);
+            }
+            resolvedTools = merged;
+          } catch (error) {
+            if (error instanceof ProtocolError) {
+              publishedToolsError = error;
+            } else {
+              throw error;
+            }
+          }
+        }
+        return createServer(options, resolvedTools, auth, text, {
+          dynamicToolCall:
+            publishedToolsError !== undefined &&
+            jsonRpcRequestsOf(parsedBody, era).some((message) => isDynamicToolCall(message, tools)),
+          error: publishedToolsError,
+        });
       },
       {
         legacy: "stateless",
@@ -329,6 +360,42 @@ function requestsServerInstructions(body: unknown, era: "legacy" | "modern"): bo
     return Array.isArray(body) ? body.some(isInitializeRequest) : isInitializeRequest(body);
   }
   return isJSONRPCRequest(body) && body.method === "server/discover";
+}
+
+function acceptsLegacyStreamableHttp(request: Request): boolean {
+  const accept = request.headers.get("accept")?.toLowerCase() ?? "";
+  const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+  return (
+    accept.includes("application/json") &&
+    accept.includes("text/event-stream") &&
+    contentType.includes("application/json")
+  );
+}
+
+function jsonRpcRequestsOf(body: unknown, era: "legacy" | "modern"): readonly JSONRPCRequest[] {
+  const messages = era === "legacy" && Array.isArray(body) ? body : [body];
+  return messages.filter(isJSONRPCRequest);
+}
+
+function isDynamicToolCall(
+  message: JSONRPCRequest,
+  staticTools: ReadonlyMap<string, McpServerTool>,
+): boolean {
+  if (message.method !== "tools/call") return false;
+  const name = message.params?.name;
+  return typeof name !== "string" || !staticTools.has(name);
+}
+
+function requestsPublishedTools(
+  body: unknown,
+  staticTools: ReadonlyMap<string, McpServerTool>,
+  era: "legacy" | "modern",
+  request: Request,
+): boolean {
+  if (era === "legacy" && !acceptsLegacyStreamableHttp(request)) return false;
+  return jsonRpcRequestsOf(body, era).some(
+    (message) => message.method === "tools/list" || isDynamicToolCall(message, staticTools),
+  );
 }
 
 async function preflightModernRequest(
@@ -448,14 +515,20 @@ function readJsonRpcRequestId(body: unknown): string | number | null {
 function createServer(
   options: Pick<
     McpStreamableHttpServerOptions,
-    "features" | "instructions" | "name" | "tools" | "version"
+    "features" | "instructions" | "name" | "publishedTools" | "tools" | "version"
   >,
   tools: ReadonlyMap<string, McpServerTool>,
   auth: SessionAuthContext | null,
   instructions: string | undefined,
+  publishedToolsFailure?: {
+    readonly dynamicToolCall: boolean;
+    readonly error: ProtocolError | undefined;
+  },
 ): McpServer {
   const capabilities: Record<string, McpJsonObject> =
-    options.tools === undefined ? {} : { tools: { listChanged: false } };
+    options.tools === undefined && options.publishedTools === undefined
+      ? {}
+      : { tools: { listChanged: false } };
   for (const feature of options.features ?? []) {
     for (const [key, value] of Object.entries(feature.capabilities)) {
       capabilities[key] = { ...capabilities[key], ...(value as McpJsonObject) };
@@ -477,6 +550,17 @@ function createServer(
   const server = new McpServer({ name: options.name, version: options.version }, serverOptions);
 
   for (const tool of tools.values()) tool.register(server, auth);
+  if (publishedToolsFailure?.error !== undefined) {
+    const failure = publishedToolsFailure.error;
+    server.server.setRequestHandler("tools/list", () => {
+      throw failure;
+    });
+    if (publishedToolsFailure.dynamicToolCall) {
+      server.server.setRequestHandler("tools/call", () => {
+        throw failure;
+      });
+    }
+  }
   const resourceProviders: McpResourceProvider[] = [];
   for (const feature of options.features ?? []) {
     feature.register?.(server);

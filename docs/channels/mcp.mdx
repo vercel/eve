@@ -101,7 +101,7 @@ With `none()`, every caller is the same anonymous user, so the random invocation
 | `agent`             | `true`                        | Serves the `agent_*` tools and their instructions. Pass `{ meta }` to attach per-tool MCP `_meta`.                          |
 | `instructions`      | None                          | Custom [server instructions](#set-server-instructions) as text or a resolver.                                               |
 | `instructionsMode`  | `"append"`                    | Use `"replace"` to omit the built-in `agent_*` guidance.                                                                    |
-| `tools`             | `false`                       | Also [publishes the agent's tools](#publish-the-agents-tools). Pass `{ meta }` to attach per-tool MCP `_meta`.              |
+| `tools`             | `false`                       | Publishes the agent's tools. Pass `{ include, filter, meta }` to [configure them](#choose-which-tools-to-publish).          |
 | `skills`            | `false`                       | Also [publishes the agent's skills](#publish-the-agents-skills).                                                            |
 | `resources`         | None                          | Custom MCP resources for `resources/list` and `resources/read`, including `ui://` [MCP Apps](#tool-metadata-and-resources). |
 | `trustedForwarders` | Refuses the header with `403` | Lets a [router name the user](#forwarded-principals) that a published tool runs as.                                         |

@@ -9,6 +9,8 @@
   "McpResource",
   "McpResourceContent",
   "McpResourceReadContext",
+  "McpToolsFilter",
+  "McpToolsFilterContext",
   "McpToolsOptions",
   "mcpChannel"
 ]

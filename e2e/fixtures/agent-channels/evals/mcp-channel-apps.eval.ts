@@ -87,7 +87,7 @@ async function modernRpc(
 
 export default defineEval({
   description:
-    "mcpChannel serves tool metadata, ui:// MCP Apps resources with CSP metadata, and skills together over HTTP.",
+    "mcpChannel serves selected tools with metadata, ui:// MCP Apps resources with CSP metadata, and skills together over HTTP.",
   async test(t) {
     const initialized = await legacyRpc(t.target, "initialize", {
       capabilities: {
@@ -117,6 +117,12 @@ export default defineEval({
       | undefined;
     assert.ok(Array.isArray(toolsList), "tools/list must return a tools array");
     const toolsByName = new Map(toolsList.map((tool) => [tool.name, tool]));
+    assert.equal(toolsByName.has("hand_off"), false);
+    const filtered = await modernRpc(t.target, "tools/call", {
+      arguments: { sessionRef: "review" },
+      name: "hand_off",
+    });
+    assert.deepEqual(filtered.error, { code: -32602, message: "Tool hand_off not found" });
     assert.deepEqual(toolsByName.get("agent_update")?._meta, {
       "anthropic/requiresUserInteraction": true,
     });

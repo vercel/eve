@@ -43,7 +43,7 @@ With `agent: false`, the channel sends only [custom server instructions](#set-se
 
 The `content` of a tool's result is what the model would see: text parts stay `text` blocks, an image part becomes an `image` block, and any other file part becomes an embedded `resource` or a `resource_link`. `toModelOutput` shapes `content` only: an offloaded result stays out of it, but a field it removes is still in `structuredContent`, which carries the tool's full output whenever the tool has an output schema or returns a JSON object.
 
-Each `tools/call` checks the arguments against the tool's input schema. It then runs the tool as the authenticated caller, or a [forwarded user](#forwarded-principals), with no model, turn, or workflow run. Every caller that the channel's `auth` accepts can call these tools, outside the agent's instructions, so review what becomes callable.
+Each `tools/call` checks the arguments against the tool's input schema. It then runs the tool as the authenticated caller, or a [forwarded user](#forwarded-principals), with no model, turn, or workflow run. These calls run outside the agent's instructions, so [limit which tools callers can use](#choose-which-tools-to-publish).
 
 Unless the call joins a [tool session](#tool-sessions), it gets its own session:
 
@@ -60,6 +60,32 @@ A tool that can't finish over MCP returns an error result with `isError: true` a
 | `approval_required`      | The approval policy asks a person. The tool did not run; call it from a conversation instead.    |
 | `authorization_required` | The tool needs a sign-in to a connection first. Sign in from a conversation, then call it again. |
 | `internal`               | The tool failed. The message carries an error id that matches the server logs.                   |
+
+### Choose which tools to publish
+
+Set `tools: { include: ["lookup_status"] }` to publish only named tools. `include` must be an array of non-empty names; names not present on the agent are ignored, and `include: []` publishes no agent tools. The built-in `agent_*` tools, skills, and resources are configured separately.
+
+Use `filter` to narrow the list by caller. For example, with a verified `role` attribute from your route auth policy:
+
+```ts
+mcpChannel({
+  auth: authenticateRequest,
+  agent: false,
+  tools: {
+    include: ["lookup_status", "confirm_status"],
+    filter: ({ principal, tools }) =>
+      tools
+        .filter(({ name }) => name !== "confirm_status" || principal.attributes.role === "reviewer")
+        .map(({ name }) => name),
+  },
+});
+```
+
+`include` and `filter` restrict only direct MCP `tools/list` and `tools/call`. They do not constrain tools the agent runs inside an `agent_start` turn, so set `agent: false` (or enforce the same authorization inside the tool or its approval policy) when hiding privileged tools from a caller.
+
+The filter receives only eligible tools that survived `include` (still called with `tools: []` when none remain), the effective `principal`, and the request's abort `signal`. Return an array or `Set` of tool names, or a promise of either. Names outside the candidates have no effect. Without `include` or `filter`, all eligible agent tools are available to any caller that passes route auth.
+
+Only `tools/list` and `tools/call` for non-built-in tools evaluate the filter, after transport validation and authentication and within the request's trace context. `initialize`, `server/discover`, `ping`, `resources/*`, `skills/*`, and built-in `agent_*` calls do not run it. If the filter throws or returns an invalid result, the channel fails that JSON-RPC request with a sanitized server error. A call to an excluded tool gets the same error as a call to an unknown tool. The `tools/list` cache hint remains private.
 
 ### Trace context
 
@@ -86,7 +112,9 @@ export default mcpChannel({
 
 The predicate receives the verified router and the users it names, as in the [eve channel](/docs/channels/eve)'s `trustedForwarders`. Match the router precisely; see [Accepting forwarded identity](/docs/guides/auth-and-route-protection#accepting-forwarded-identity-from-another-deployment).
 
-A published tool called with an accepted header runs as the forwarded user:
+A published tool called with an accepted header runs as the forwarded user. Send the same forwarded identity on `tools/list` and `tools/call`: `tools.filter` receives that user on both requests, not the router or the initiator.
+
+For published tool calls:
 
 - `ctx.session.auth.current` is that user.
 - `ctx.session.auth.initiator` is the named initiator, or that user.
