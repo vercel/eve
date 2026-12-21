@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -31,6 +31,7 @@ export interface AddRegistryItemsOptions {
   config?: RegistryConfig;
   overwrite?: boolean;
   silent?: boolean;
+  onPlannedTargets?: (targets: readonly string[]) => Promise<void>;
 }
 
 export interface RegistrySearchItem {
@@ -59,6 +60,13 @@ export class RegistryNotFoundError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "RegistryNotFoundError";
+  }
+}
+
+export class RegistryInstallValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RegistryInstallValidationError";
   }
 }
 
@@ -599,6 +607,10 @@ async function resolveSafeTargetPath(cwd: string, rawTarget: string): Promise<st
             `Registry file target escapes the project root via symlink: ${rawTarget}`,
           );
         }
+        const resolvedStats = await stat(canonicalLink).catch(() => undefined);
+        if (resolvedStats?.isDirectory() !== true) break;
+      } else if (!stats.isDirectory()) {
+        break;
       }
     }
   }
@@ -607,6 +619,10 @@ async function resolveSafeTargetPath(cwd: string, rawTarget: string): Promise<st
 
 function isEnvFilename(targetPath: string): boolean {
   return /^\.env(\.|$)/u.test(basename(targetPath));
+}
+
+export function isSecretEnvFilename(targetPath: string): boolean {
+  return /^\.env(\.(?!example$|sample$|template$).+)?$/u.test(basename(targetPath));
 }
 
 function findExistingEnvFile(cwd: string): string | undefined {
@@ -758,6 +774,70 @@ async function execCommand(command: string, args: readonly string[], cwd: string
   }
 }
 
+async function assertNoTargetPathConflicts(
+  cwd: string,
+  targetPaths: readonly string[],
+): Promise<void> {
+  const normalized = [
+    ...new Set(targetPaths.map((target) => relative(cwd, target).replaceAll("\\", "/"))),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const lowerTargets = new Map<string, string>();
+  for (const rel of normalized) {
+    const lower = rel.toLowerCase();
+    const existing = lowerTargets.get(lower);
+    if (existing !== undefined && existing !== rel) {
+      throw new RegistryInstallValidationError(
+        `Registry install has conflicting file targets: "${existing}" and "${rel}".`,
+      );
+    }
+    lowerTargets.set(lower, rel);
+  }
+
+  for (const rel of normalized) {
+    const segments = rel.split("/").filter(Boolean);
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      const ancestor = segments.slice(0, depth).join("/").toLowerCase();
+      const matchingTarget = lowerTargets.get(ancestor);
+      if (matchingTarget !== undefined) {
+        throw new RegistryInstallValidationError(
+          `Registry install has conflicting file targets: "${matchingTarget}" and "${rel}".`,
+        );
+      }
+    }
+  }
+
+  for (const rel of normalized) {
+    const segments = rel.split("/").filter(Boolean);
+    let current = cwd;
+    for (let index = 0; index < segments.length; index += 1) {
+      current = join(current, segments[index]!);
+      const stats = await safeLstat(current);
+      if (stats === undefined) break;
+      let isDir: boolean;
+      if (stats.isSymbolicLink()) {
+        const resolvedStats = await stat(current).catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+          throw error;
+        });
+        isDir = resolvedStats?.isDirectory() === true;
+      } else {
+        isDir = stats.isDirectory();
+      }
+      const isLast = index === segments.length - 1;
+      if (isLast && isDir) {
+        throw new RegistryInstallValidationError(
+          `Registry file target collides with an existing directory: ${rel}`,
+        );
+      }
+      if (!isLast && !isDir) {
+        throw new RegistryInstallValidationError(
+          `Registry file target parent collides with an existing file: ${rel}`,
+        );
+      }
+    }
+  }
+}
+
 export async function addRegistryItems(
   items: string[],
   options: AddRegistryItemsOptions = {},
@@ -784,10 +864,21 @@ export async function addRegistryItems(
       }
     }
     if (missingNamespaces.size > 0) {
-      throw new Error(
+      throw new RegistryInstallValidationError(
         `Registry item requires the shadcn CLI, but namespace(s) ${[...missingNamespaces].join(", ")} are not configured in components.json.`,
       );
     }
+    const touchedPaths: string[] = [];
+    for (const item of resolvedItems) {
+      for (const file of item.files ?? []) {
+        if (typeof file.target === "string" && file.target.length > 0) {
+          touchedPaths.push(await resolveSafeTargetPath(cwd, file.target));
+        }
+      }
+    }
+    const uniqueTouchedPaths = [...new Set(touchedPaths)];
+    await assertNoTargetPathConflicts(cwd, uniqueTouchedPaths);
+    await options.onPlannedTargets?.(uniqueTouchedPaths);
     const [command, args] = shadcnCliCommand(packageManager.kind, items, options);
     await execCommand(command, args, cwd);
     return;
@@ -833,14 +924,21 @@ export async function addRegistryItems(
         )
       : undefined;
 
+  const touchedPaths = [...new Set(plannedFiles.map((file) => file.targetPath))];
+  if (envTargetPath !== undefined && !touchedPaths.includes(envTargetPath)) {
+    touchedPaths.push(envTargetPath);
+  }
+  await assertNoTargetPathConflicts(cwd, touchedPaths);
+  await options.onPlannedTargets?.(touchedPaths);
+
   for (const [pkgs, isDev] of [
-    [dependencies, false],
-    [devDependencies, true],
+    [[...dependencies], false],
+    [[...devDependencies], true],
   ] as const) {
-    if (pkgs.size === 0) continue;
+    if (pkgs.length === 0) continue;
     const [command, args] = packageManagerAddArgs(
       packageManager.kind,
-      [...pkgs],
+      pkgs,
       isDev,
       options.silent === true,
     );
@@ -848,18 +946,25 @@ export async function addRegistryItems(
   }
 
   for (const { content, parsedEnv, targetPath } of plannedFiles) {
-    await mkdir(dirname(targetPath), { recursive: true });
-    if (existsSync(targetPath)) {
+    const safeTargetPath = await resolveSafeTargetPath(cwd, relative(cwd, targetPath));
+    await mkdir(dirname(safeTargetPath), { recursive: true });
+    if (existsSync(safeTargetPath)) {
       if (parsedEnv !== undefined) {
-        await appendEnv(targetPath, parsedEnv);
+        await appendEnv(safeTargetPath, parsedEnv);
         continue;
       }
       if (options.overwrite !== true) continue;
     }
-    await writeFile(targetPath, content, "utf8");
+    if (isSecretEnvFilename(safeTargetPath)) {
+      await writeFile(safeTargetPath, content, { encoding: "utf8", mode: 0o600 });
+      await chmod(safeTargetPath, 0o600).catch(() => undefined);
+    } else {
+      await writeFile(safeTargetPath, content, "utf8");
+    }
   }
 
   if (envTargetPath !== undefined) {
-    await appendEnv(envTargetPath, envVars);
+    const safeEnvTargetPath = await resolveSafeTargetPath(cwd, relative(cwd, envTargetPath));
+    await appendEnv(safeEnvTargetPath, envVars);
   }
 }

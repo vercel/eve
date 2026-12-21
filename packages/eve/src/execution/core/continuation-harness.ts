@@ -6,9 +6,9 @@ import {
   type HarnessNextContext,
 } from "#shared/harness-definition.js";
 
-const MAX_LENGTH_CONTINUATIONS = 3;
+const MAX_LENGTH_CONTINUATIONS = 2;
 const LENGTH_CONTINUATION_PROMPT =
-  "Your previous response reached the output length limit before finishing. Continue directly from where it stopped and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";
+  "Your previous response reached the single-step output length limit before finishing. Continue directly from where it stopped, keep large writes split into smaller incremental steps or modular files, and take the next tool call or complete your reply. Do not repeat completed work and do not mention this notice.";
 
 const lengthContinuationState = /*#__PURE__*/ defineState<
   | { readonly turnId: string | undefined; readonly callCount: number; readonly count: number }

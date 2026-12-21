@@ -23,7 +23,6 @@ export default {
     "@ai-sdk/openai",
     "@ai-sdk/otel",
     "@ai-sdk/provider",
-    "@cfworker/json-schema",
     "@chat-adapter/slack",
     "@chat-adapter/state-memory",
     "@chat-adapter/twilio",

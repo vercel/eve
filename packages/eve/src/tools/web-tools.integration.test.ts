@@ -3,10 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 
 import { defineChannel, isChannel, POST } from "#channels/index.js";
-import {
-  formatSlackInboundMessage,
-  formatSlackThreadContext,
-} from "#channels/slack/model-context.js";
+import { slackModelTurn } from "#channels/slack/model-context.js";
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -195,32 +192,30 @@ describe("dynamic web_search and guarded Exa web_fetch (createAgent)", () => {
             const publicTurn = (await t.target.attach(publicId).nextTurn()).expectOk();
             expect(publicTurn.reply).toBe("TOOLS:");
 
-            const threadContext = formatSlackThreadContext([
-              {
-                botId: "B_ALERT",
-                isMe: false,
-                markdown: "Alert link https://thread-only.example/alert",
-                raw: {},
-                text: "Alert link https://thread-only.example/alert",
-                threadTs: "1.0",
-                ts: "1.1",
-                user: undefined,
-              },
-            ])!;
-            const inbound = formatSlackInboundMessage(
-              {
-                botUserId: "U_BOT",
+            const slackMessage = slackModelTurn({
+              botUserId: "U_BOT",
+              isMentioned: true,
+              message: {
+                author: { userId: "U_ALICE" },
                 channelId: "C1",
-                isMentioned: true,
                 teamId: "T1",
-                threadTs: "1.0",
-                userId: "U_ALICE",
-              },
-              {
                 text: "Read https://docs.vercel.com/a and https://docs.vercel.com/b TRY_ALLOWED_BATCH",
+                threadTs: "1.0",
                 ts: "1.2",
               },
-            );
+              thread: {
+                messages: [
+                  {
+                    botId: "B_ALERT",
+                    isMe: false,
+                    text: "Alert link https://thread-only.example/alert",
+                    threadTs: "1.0",
+                    ts: "1.1",
+                  },
+                ],
+                startsSession: false,
+              },
+            }).message;
 
             const slackId = await post({
               history: [
@@ -230,7 +225,7 @@ describe("dynamic web_search and guarded Exa web_fetch (createAgent)", () => {
                   text: "Imported link https://imported-only.example/old",
                 },
               ],
-              message: `${threadContext}\n\n${inbound}`,
+              message: slackMessage,
               sessionKey: "slack-1",
               surface: "slack",
             });

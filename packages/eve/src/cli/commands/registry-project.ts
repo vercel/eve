@@ -7,7 +7,11 @@ import {
   type ParseError,
   parse as parseJsonc,
 } from "jsonc-parser";
-import type { RegistryConfig, RegistrySource } from "./registry-client.js";
+import {
+  RegistryInstallValidationError,
+  type RegistryConfig,
+  type RegistrySource,
+} from "./registry-client.js";
 import { resolveEveProjectContext } from "#internal/project-context.js";
 import type { Asker } from "#setup/ask.js";
 import {
@@ -188,7 +192,9 @@ export function addWebRegistryTsconfig(
   const errors: ParseError[] = [];
   const parsed = parseJsonc(source, errors, { allowTrailingComma: true });
   if (errors.length > 0 || typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`Could not add Web Chat because ${path} is not a valid JSON object.`);
+    throw new RegistryInstallValidationError(
+      `Could not add Web Chat because ${path} is not a valid JSON object.`,
+    );
   }
 
   const document = parsed as {
@@ -208,7 +214,7 @@ export function addWebRegistryTsconfig(
     configuredAlias !== undefined &&
     (!Array.isArray(configuredAlias) || !configuredAlias.includes("./*"))
   ) {
-    throw new Error(
+    throw new RegistryInstallValidationError(
       `Could not add Web Chat because ${path} already defines @/* without mapping it to ./*.`,
     );
   }
@@ -255,6 +261,14 @@ export function addWebRegistryTsconfig(
   return updated;
 }
 
+export function webRegistrySnapshotTargets(framework: WebChatFramework): readonly string[] {
+  return [
+    join("apps", "web", "tsconfig.json"),
+    join("apps", "web", FRAMEWORK_HOSTED_CONFIGS[framework].file),
+    "components.json",
+  ];
+}
+
 export async function prepareWebRegistryProject(
   appRoot: string,
   framework: WebChatFramework = "next",
@@ -265,7 +279,7 @@ export async function prepareWebRegistryProject(
     source = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw new Error(
+    throw new RegistryInstallValidationError(
       `Could not add Web Chat because ${path} could not be read: ${errorMessage(error)}`,
     );
   }

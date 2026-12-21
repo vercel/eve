@@ -275,10 +275,22 @@ export function nextPrompt(view: SessionView): Interaction | undefined {
 export function delivery(view: SessionView, deliveryId: string): DeliveryObservation | undefined {
   const row = sessionTables(view).deliveries[deliveryId];
   if (row === undefined) return undefined;
-  const { status, turnId, outcome, reason, source, principal, parts, reply, startedAt, endedAt } =
-    row;
+  const {
+    metadata,
+    status,
+    turnId,
+    outcome,
+    reason,
+    source,
+    principal,
+    parts,
+    reply,
+    startedAt,
+    endedAt,
+  } = row;
   return frozen({
     deliveryId,
+    metadata,
     status,
     turnId,
     outcome,
@@ -360,6 +372,7 @@ export function runs(
       if (filter.turnId !== undefined && filter.turnId !== turnId) return [];
       const {
         runId,
+        step,
         status,
         modelId,
         responseModelId,
@@ -374,6 +387,7 @@ export function runs(
         {
           runId,
           turnId,
+          step,
           status,
           modelId,
           responseModelId,

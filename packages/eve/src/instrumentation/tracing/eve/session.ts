@@ -1,6 +1,8 @@
 import type { Context, SpanContext } from "@opentelemetry/api";
 import { enteredView } from "#harness/session-machine/current.js";
 import { contextStorage } from "#context/container.js";
+import { callTurn } from "#protocol/session-projection/selectors.js";
+import type { SessionView } from "#protocol/session-projection/tables.js";
 
 import {
   type InstrumentationSessionStartedEvent,
@@ -188,7 +190,11 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
   async function endTurn(
     sessionId: string,
     turnId: string,
-    ending?: Pick<InstrumentationTurnSettledEvent, "outcome" | "error" | "errorCode">,
+    ending?: Pick<
+      InstrumentationTurnSettledEvent,
+      "outcome" | "error" | "errorCode" | "steps" | "toolCalls"
+    >,
+    fallbackCounts?: { readonly steps?: number; readonly toolCalls?: number },
   ) {
     const turn = await input.stateStore.get("turn", turnKey(sessionId, turnId));
     if (turn === undefined) return;
@@ -196,7 +202,13 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     const operation = await turnFor(sessionId, turnId);
     if (operation !== undefined) {
       const metadata = eveActivationMetadata({ session, turn, sessionId });
-      operation.attributes(metadata.attributes ?? {});
+      const steps = ending?.steps ?? turn.steps ?? fallbackCounts?.steps;
+      const toolCalls = ending?.toolCalls ?? turn.toolCalls ?? fallbackCounts?.toolCalls;
+      operation.attributes({
+        ...metadata.attributes,
+        ...(steps !== undefined && { "eve.turn.steps": steps }),
+        ...(toolCalls !== undefined && { "eve.turn.tool_calls": toolCalls }),
+      });
       operation.links(activationLinks(turn) ?? []);
       if (ending === undefined) await operation.complete({ outcomeUnknown: true });
       else if (ending.outcome === "failed") {
@@ -220,27 +232,61 @@ export function createEveSessionTracing(input: EveSessionTracingInput): EveSessi
     turnFor,
     dropped,
     async turnSettled(event) {
-      const ctx = contextStorage.getStore();
-      const view = ctx === undefined ? undefined : enteredView(ctx);
+      const view = currentEnteredView();
       if (
         view?.session.status === "ended" &&
         view.session.outcome === "failed" &&
         view.session.closedAt === view.turns[event.turnId]?.closedAt
-      )
+      ) {
+        if (event.steps !== undefined || event.toolCalls !== undefined) {
+          const existing = await input.stateStore.get(
+            "turn",
+            turnKey(event.sessionId, event.turnId),
+          );
+          if (existing !== undefined) {
+            await input.stateStore.set("turn", turnKey(event.sessionId, event.turnId), {
+              ...existing,
+              ...(event.steps !== undefined && { steps: event.steps }),
+              ...(event.toolCalls !== undefined && { toolCalls: event.toolCalls }),
+            });
+          }
+        }
         return;
+      }
       await endTurn(event.sessionId, event.turnId, event);
     },
     async sessionEnded(event) {
       if (event.turnId === undefined) return;
+      const counts = turnCountersFromView(currentEnteredView(), event.turnId);
       await endTurn(
         event.sessionId,
         event.turnId,
         event.outcome === "failed"
           ? { outcome: event.outcome, error: event.error, errorCode: event.errorCode }
           : undefined,
+        counts,
       );
     },
   };
+}
+
+function currentEnteredView(): SessionView | undefined {
+  const ctx = contextStorage.getStore();
+  return ctx === undefined ? undefined : enteredView(ctx);
+}
+
+function turnCountersFromView(
+  view: SessionView | undefined,
+  turnId: string,
+): { readonly steps?: number; readonly toolCalls?: number } {
+  if (view === undefined) return {};
+  const steps = Object.values(view.runs).filter(
+    (run) => "turnId" in run.owner && run.owner.turnId === turnId,
+  ).length;
+  const toolCalls = Object.values(view.calls).filter(
+    (row) => callTurn(view, row) === turnId,
+  ).length;
+  return { steps, toolCalls };
 }
 
 function hostContext(

@@ -89,16 +89,30 @@ export async function handleStepResult(
     input.catalog,
   );
 
-  store.setSession({
-    ...store.session(),
-    compaction: withPromptMeasurement(store.session().compaction, {
-      promptMessages,
-      inputTokens: result.usage?.inputTokens,
-      modelId: input.modelId,
-      promptMessageCount: input.durableModelPromptMessageCount,
-      requestEnvelopeTokens: input.requestEnvelopeTokens,
-    }),
-  });
+  const isProviderWebSearch = (toolName: string): boolean => {
+    const definition = input.catalog.get?.(toolName);
+    return definition !== undefined
+      ? definition.behavior?.handling?.kind === "provider-tool"
+      : toolName === "web_search";
+  };
+
+  const hasProviderWebSearch =
+    (result.toolCalls ?? []).some(
+      (call) => call.providerExecuted === true && isProviderWebSearch(call.toolName),
+    ) || [...providerExecutedOutcomes.values()].some(isProviderWebSearch);
+
+  if (!hasProviderWebSearch) {
+    store.setSession({
+      ...store.session(),
+      compaction: withPromptMeasurement(store.session().compaction, {
+        promptMessages,
+        inputTokens: result.usage?.inputTokens,
+        modelId: input.modelId,
+        promptMessageCount: input.durableModelPromptMessageCount,
+        requestEnvelopeTokens: input.requestEnvelopeTokens,
+      }),
+    });
+  }
 
   const {
     approvalRequests = [],

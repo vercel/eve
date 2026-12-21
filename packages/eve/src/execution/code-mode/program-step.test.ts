@@ -635,4 +635,38 @@ describe("code-mode program step (unit over createCoreSession)", () => {
       ],
     });
   });
+
+  it("preserves the thrown error when Promise.all rejects while a sibling bridge call is still in flight", async () => {
+    const session = createProgramSession({
+      js: `
+        return await Promise.all([
+          tools.fast_fail({ id: "bad" }),
+          tools.slow_ok({ id: "slow" }),
+        ]);
+      `,
+      tools: {
+        fast_fail: defineTool({
+          description: "Fails immediately.",
+          execute: async (): Promise<{ ok: boolean }> => {
+            throw new Error("INVALID_ORDER_ID");
+          },
+          inputSchema: z.object({ id: z.string() }),
+        }),
+        slow_ok: defineTool({
+          description: "Resolves after a short delay.",
+          execute: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            return { ok: true };
+          },
+          inputSchema: z.object({ id: z.string() }),
+        }),
+      },
+    });
+
+    const settled = await session.send("Run both calls.");
+    expect(settled.settledTurn?.output).toBe("Done.");
+    const output = JSON.stringify(session.calls.at(-1));
+    expect(output).toContain("INVALID_ORDER_ID");
+    expect(output).not.toContain("returned while a call was still pending");
+  });
 });

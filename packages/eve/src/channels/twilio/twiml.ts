@@ -3,7 +3,6 @@ import {
   escapeXml as escapePrimitiveXml,
   gatherSpeechTwilioResponse as gatherSpeechPrimitiveResponse,
   sayTwilioResponse as sayPrimitiveResponse,
-  twilioResponse,
 } from "@chat-adapter/twilio/voice";
 
 /** Options for rendering a Twilio `<Gather input="speech">` TwiML response. */
@@ -35,8 +34,4 @@ export function gatherSpeechTwilioResponse(options: TwilioGatherTwimlOptions): R
 
 export function sayTwilioResponse(message: string): Response {
   return sayPrimitiveResponse(message);
-}
-
-export function twimlResponse(twiml: string): Response {
-  return twilioResponse(twiml);
 }

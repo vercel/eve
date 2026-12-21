@@ -357,6 +357,10 @@ export interface InstrumentationTurnSettledEvent {
   readonly errorCode?: string;
   readonly idempotencyKey: string;
   readonly sessionId: string;
+  /** Number of model steps executed during this turn, when known. */
+  readonly steps?: number;
+  /** Number of tool calls requested during this turn, when known. */
+  readonly toolCalls?: number;
   readonly turnId: string;
 }
 
@@ -436,6 +440,12 @@ export interface InstrumentationModelCallStartedEvent {
   readonly scope: InstrumentationScope;
 }
 
+/** Content-free summary of a provider-executed tool call (such as native `web_search`). */
+export interface InstrumentationProviderToolCall {
+  readonly callId: string;
+  readonly toolName: string;
+}
+
 export interface InstrumentationModelCallCompletedEvent {
   readonly type: "model.call.settled";
   readonly outcome: "completed";
@@ -446,6 +456,11 @@ export interface InstrumentationModelCallCompletedEvent {
    * and `routing` fields remain.
    */
   readonly providerMetadata?: Readonly<Record<string, unknown>>;
+  /**
+   * Content-free summary of provider-executed tool calls (such as native `web_search`) on this
+   * call. Retained even when output content capture is disabled.
+   */
+  readonly providerToolCalls?: readonly InstrumentationProviderToolCall[];
   /** Content. Absent unless this provider's trace policy records this direction. */
   readonly content?: readonly InstrumentationContentPart[];
   readonly finishReason: string;
@@ -453,6 +468,11 @@ export interface InstrumentationModelCallCompletedEvent {
   readonly responseModelId?: string;
   readonly responseId?: string;
   readonly scope: InstrumentationScope;
+  /**
+   * Milliseconds until the first output chunk (`ai.streamText`) or complete response
+   * (`ai.generateText`), when reported by the AI SDK. Retained when outputs are withheld.
+   */
+  readonly timeToFirstResponseMs?: number;
   readonly usage: InstrumentationUsage;
 }
 

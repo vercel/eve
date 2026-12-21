@@ -21,7 +21,7 @@ import { recoverInterruptedBatch } from "#kernel/interrupted-batch.js";
 import { inWorkPhase, isWorkApproved, reduceWorkPhase } from "#kernel/work-phase.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { Principal, UserPart } from "#protocol/session-events/envelope.js";
+import type { JsonObject, Principal, UserPart } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { ResponseSubmittedData } from "#protocol/session-events/families/response.js";
 import type { FactOf } from "#protocol/session-events/facts.js";
@@ -359,6 +359,7 @@ export function routeAnswer(
   input: {
     readonly deliveries: readonly {
       readonly deliveryId: string;
+      readonly metadata?: JsonObject;
       readonly principal?: Principal;
       readonly source?: DeliverySource;
       readonly consumed?: { readonly turnId: string; readonly parts: readonly UserPart[] };
@@ -381,8 +382,8 @@ export function routeAnswer(
     if (tables.deliveries[delivery.deliveryId] !== undefined || admitted.has(delivery.deliveryId))
       continue;
     admitted.add(delivery.deliveryId);
-    const { deliveryId, principal, source } = delivery;
-    events.push(fact("delivery.admitted", { deliveryId, principal, source }));
+    const { deliveryId, metadata, principal, source } = delivery;
+    events.push(fact("delivery.admitted", defined({ deliveryId, metadata, principal, source })));
     if (delivery.consumed !== undefined) {
       events.push(
         consumed({ deliveryId, parts: delivery.consumed.parts }, delivery.consumed.turnId),

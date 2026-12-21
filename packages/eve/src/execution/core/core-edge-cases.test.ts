@@ -823,12 +823,21 @@ describe("core edge cases: models that fail and controls", () => {
     });
     expect((await session.send("Hello?")).exit?.kind).toBe("ended");
     const events = await readAllEvents(session);
-    expect(turnOutcomes(events)).toEqual(["turn_0:cancelled"]);
+    expect(turnOutcomes(events)).toEqual(["turn_0:failed"]);
+    const turnSettledEvent = ofType(events, "turn.settled")[0];
+    expect(turnSettledEvent?.data).toMatchObject({
+      error: { message: expect.stringContaining("Invalid API key") },
+      outcome: "failed",
+      turnId: "turn_0",
+    });
     expect(ofType(events, "session.ended")[0]?.data).toMatchObject({
       cause: { turnId: "turn_0" },
       error: { message: expect.stringContaining("Invalid API key") },
       outcome: "failed",
     });
+    expect(events.findIndex((e) => e.type === "turn.settled")).toBeLessThan(
+      events.findIndex((e) => e.type === "session.ended"),
+    );
     expect(events.at(-1)?.type).toBe("session.ended");
     expect(failure(viewOfEvents(events).view, "turn_0")?.message).toContain("Invalid API key");
   });

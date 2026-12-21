@@ -85,6 +85,7 @@ if (errors.length > 0) throw new AggregateError(errors, "Failed to build eve.");
 await copyRuntimeAssets();
 await runNode(["./scripts/stamp-version-tokens.mjs"]);
 await runNode(["./scripts/check-bin-runtime-dependencies.mjs"]);
+await runNode(["./scripts/smoke-vendor.mjs"]);
 await runNode(["../../scripts/stage-package.mjs", "."]);
 await runNode(["./scripts/prune-declarations.mjs", ".package"]);
 

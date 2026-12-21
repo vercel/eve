@@ -193,7 +193,7 @@ function snapshotInstrumentationEvent(
   return snapshot;
 }
 
-function snapshotPlainValue(
+export function snapshotPlainValue(
   value: unknown,
   seen: WeakMap<object, unknown>,
   copyFileData = false,

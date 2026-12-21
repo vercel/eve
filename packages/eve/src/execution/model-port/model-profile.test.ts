@@ -13,6 +13,7 @@ function model(provider: string, modelId = "test-model"): LanguageModel {
 }
 
 const direct = {
+  anthropicAdaptiveThinking: false,
   anthropicCache: undefined,
   filesOutsideToolResults: false,
   gateway: false,
@@ -36,6 +37,7 @@ describe("resolveModelProfile", () => {
       createGateway({ apiKey: "test-key" })("anthropic/claude-opus-5"),
       {
         ...direct,
+        anthropicAdaptiveThinking: true,
         gateway: true,
         nativeCompaction: anthropic,
         provider: "anthropic",
@@ -146,6 +148,7 @@ describe("resolveModelProfile", () => {
       "anthropic/claude-opus-5",
       {
         ...direct,
+        anthropicAdaptiveThinking: true,
         anthropicCache: { ttl: "1h" },
         gateway: true,
         nativeCompaction: anthropic,
@@ -159,6 +162,7 @@ describe("resolveModelProfile", () => {
       "anthropic/claude-opus-5",
       {
         ...direct,
+        anthropicAdaptiveThinking: true,
         gateway: true,
         nativeCompaction: anthropic,
         provider: "anthropic",

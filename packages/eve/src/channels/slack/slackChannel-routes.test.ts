@@ -2411,4 +2411,181 @@ describe("slackChannel Slackbot system notices", () => {
       expect.objectContaining({ idempotencyKey: "EvMultiSend:1" }),
     );
   });
+
+  it("logs rejected onEvent waitUntil tasks and drains nested waitUntil calls", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const events: string[] = [];
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onEvent: (ctx) => {
+        ctx.waitUntil(Promise.reject(new Error("detached boom")));
+        ctx.waitUntil(
+          Promise.resolve().then(() => {
+            events.push("outer");
+            ctx.waitUntil(
+              Promise.resolve().then(() => {
+                events.push("nested");
+              }),
+            );
+          }),
+        );
+      },
+    });
+    const body = JSON.stringify({
+      authorizations: [{ user_id: "UBOT" }],
+      event: {
+        channel: "C01",
+        item: { channel: "C01", ts: "1700000000.000700", type: "message" },
+        reaction: "eyes",
+        type: "reaction_added",
+        user: "U01",
+      },
+      event_id: "EvWaitUntil",
+      team_id: "T01",
+      type: "event_callback",
+    });
+
+    const response = await firePost(channel, signed(body), vi.fn());
+    expect(response.status).toBe(200);
+    expect(events).toEqual(["outer", "nested"]);
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining("waitUntil work failed"),
+      expect.objectContaining({ adapterKind: "slack", eventType: "reaction_added" }),
+    );
+    errors.mockRestore();
+  });
+});
+
+describe("slackChannel thread context in the model input", () => {
+  const rootTs = "1700000000.000001";
+  const replyTs = "1700000000.000005";
+  const replyText = "Bob, can you *roll back* `web`?";
+
+  function threadReply(): Request {
+    return signed(
+      JSON.stringify({
+        api_app_id: "A01",
+        authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+        event: {
+          channel: "C01",
+          channel_type: "channel",
+          text: replyText,
+          thread_ts: rootTs,
+          ts: replyTs,
+          type: "message",
+          user: "U_BOB",
+        },
+        event_id: "EvReply",
+        team_id: "T01",
+        type: "event_callback",
+      }),
+    );
+  }
+
+  function serveThread(): void {
+    fetchMock.mockImplementation(async (request: string | URL | Request) => {
+      const url = String(request);
+      if (url.includes("conversations.replies"))
+        return Response.json({
+          messages: [
+            { text: "Is the *api* deploy green?", thread_ts: rootTs, ts: rootTs, user: "U_ALICE" },
+            {
+              app_id: "A01",
+              bot_id: "B_AGENT",
+              text: "Yes, _all_ checks passed.",
+              thread_ts: rootTs,
+              ts: "1700000000.000002",
+              user: "U_BOT",
+            },
+            { text: replyText, thread_ts: rootTs, ts: replyTs, user: "U_BOB" },
+          ],
+          ok: true,
+        });
+      if (url.includes("conversations.info"))
+        return Response.json({ channel: { is_private: false }, ok: true });
+      return Response.json({ ok: true, ts: "1700000001.000001" });
+    });
+  }
+
+  async function delivered(
+    onMessage: SlackChannelConfig["onMessage"],
+    session: "existing" | "new",
+  ): Promise<ObservedChannelDelivery<SlackChannelState>> {
+    serveThread();
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      slackChannel({ credentials: { botToken: "xoxb-test" }, onMessage, threadContext: {} }),
+      threadReply(),
+      send,
+      () => Promise.resolve(session === "existing" ? { id: "s1" } : undefined),
+    );
+    expect(send).toHaveBeenCalledOnce();
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    return input;
+  }
+
+  const threadContextMessage = [
+    "<slack_thread_context>",
+    "<slack_message>",
+    "<sender>",
+    "type: user",
+    "id: U_ALICE",
+    "</sender>",
+    "<thread>",
+    `thread_ts: ${rootTs}`,
+    `message_ts: ${rootTs}`,
+    "</thread>",
+    "<content>",
+    "Is the **api** deploy green?",
+    "</content>",
+    "</slack_message>",
+    "<slack_message>",
+    "<sender>",
+    "type: agent",
+    "id: U_BOT",
+    "</sender>",
+    "<thread>",
+    `thread_ts: ${rootTs}`,
+    "message_ts: 1700000000.000002",
+    "</thread>",
+    "<content>",
+    "Yes, _all_ checks passed.",
+    "</content>",
+    "</slack_message>",
+    "</slack_thread_context>",
+    "",
+    "<slack_message>",
+    "<sender>",
+    "type: user",
+    "id: U_BOB",
+    "</sender>",
+    "<bot>",
+    "id: U_BOT",
+    "mentioned: false",
+    "</bot>",
+    "<thread>",
+    "team_id: T01",
+    "channel_id: C01",
+    `thread_ts: ${rootTs}`,
+    `message_ts: ${replyTs}`,
+    "</thread>",
+    "<content>",
+    "Bob, can you **roll back** `web`?",
+    "</content>",
+    "</slack_message>",
+  ].join("\n");
+
+  it("puts earlier thread messages before a reply to a thread that has a session", async () => {
+    const input = await delivered(() => ({ auth: null }), "existing");
+
+    expect(input).toMatchObject({ message: threadContextMessage });
+    expect(input).not.toHaveProperty("history");
+  });
+
+  it("keeps a hook's history and puts earlier thread messages before the reply", async () => {
+    const history = [{ role: "user" as const, text: "Earlier question" }];
+    const input = await delivered(() => ({ auth: null, history }), "new");
+
+    expect(input).toMatchObject({ history, message: threadContextMessage });
+  });
 });

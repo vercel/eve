@@ -472,7 +472,7 @@ async function runSessionStepBody(
           continue;
         }
         const result = adapter.deliver
-          ? await adapter.deliver(deliveredPayload, adapterCtx)
+          ? await contextStorage.run(ctx, () => adapter.deliver!(deliveredPayload, adapterCtx))
           : defaultDeliverResult(deliveredPayload);
         if (result === undefined || result === null) {
           delivered.push({ input: undefined, payload });

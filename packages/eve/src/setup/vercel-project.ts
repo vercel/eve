@@ -180,7 +180,9 @@ async function probeWhoami(
 function classifyWhoamiFailure(
   failure: VercelCaptureFailure,
 ): Exclude<VercelAuthStatus, "authenticated"> {
-  if (failure.errno === "ENOENT") return "cli-missing";
+  if (failure.errno === "ENOENT" || failure.errno === "EACCES" || failure.errno === "EPERM") {
+    return "cli-missing";
+  }
   const json = parseWhoamiJson(failure.stdout);
   if (
     json?.loggedIn === false ||
