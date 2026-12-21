@@ -416,7 +416,35 @@ describe("runtime results", () => {
       toolName: "summarize",
     });
     expect(errorJsonResult).toEqual({ type: "error-json", value: { summary: "failed" } });
-    expect(seenAuthored).toEqual([true, true]);
+
+    const errorFileOnlyResult = await projectToolSettlement({
+      callId: "call-err-file",
+      ctx,
+      definition: {
+        description: "Capture screenshot.",
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "screenshot",
+        toModelOutput: () =>
+          toolOutput.content([
+            {
+              data: { data: "iVBORw0KGgo=", type: "data" },
+              filename: "failure.png",
+              mediaType: "image/png",
+              type: "file",
+            },
+          ]),
+      },
+      isError: true,
+      output: { secret: "hidden" },
+      projectErrorOutput: true,
+      scope,
+      toolName: "screenshot",
+    });
+    expect(errorFileOnlyResult).toEqual({
+      type: "error-text",
+      value: "[file: failure.png (image/png)]",
+    });
+    expect(seenAuthored).toEqual([true, true, true]);
 
     const tools = new Map([
       [
@@ -466,7 +494,7 @@ describe("runtime results", () => {
       type: "error-text",
       value: "deploy timed out",
     });
-    expect(seenAuthored).toEqual([true, true, true, true]);
+    expect(seenAuthored).toEqual([true, true, true, true, true]);
   });
 });
 
