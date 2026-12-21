@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { parseMessageEvent } from "#channels/slack/inbound.js";
-import {
-  slackModelInput,
-  type SlackModelMessage,
-  type SlackModelThreadMessage,
-} from "#channels/slack/model-context.js";
+import type { SlackAuthor, SlackThreadMessage } from "#channels/slack/index.js";
+import { slackModelInput } from "#channels/slack/model-context.js";
 import type { SlackUserInfo } from "#channels/slack/user-info.js";
 
 const rootTs = "1700000000.000001";
@@ -16,10 +13,12 @@ function threadMessage(input: {
   readonly text: string;
   readonly ts: string;
   readonly user?: string;
-}): SlackModelThreadMessage {
+}): SlackThreadMessage {
   return {
     botId: input.botId,
     isMe: input.isMe ?? false,
+    markdown: input.text,
+    raw: {},
     text: input.text,
     threadTs: rootTs,
     ts: input.ts,
@@ -27,7 +26,10 @@ function threadMessage(input: {
   };
 }
 
-function message(text: string, author: SlackModelMessage["author"] = { userId: "U_CURRENT" }) {
+function message(
+  text: string,
+  author: Pick<SlackAuthor, "userId"> & Partial<SlackAuthor> = { userId: "U_CURRENT" },
+) {
   return { author, channelId: "C01", text, threadTs: "1.0", ts: "1.1" };
 }
 
@@ -41,7 +43,7 @@ function edit(previousText: string | undefined, text: string, guidance?: string)
 }
 
 function threadContext(
-  messages: readonly SlackModelThreadMessage[],
+  messages: readonly SlackThreadMessage[],
   users?: ReadonlyMap<string, SlackUserInfo>,
 ): string {
   return slackModelInput({

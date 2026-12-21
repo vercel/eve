@@ -95,11 +95,7 @@ export { type SlackUserInfo } from "#channels/slack/user-info.js";
 export {
   slackModelInput,
   type SlackModelInput,
-  type SlackModelInputEditOptions,
   type SlackModelInputOptions,
-  type SlackModelMessage,
-  type SlackModelThread,
-  type SlackModelThreadMessage,
 } from "#channels/slack/model-context.js";
 
 export {

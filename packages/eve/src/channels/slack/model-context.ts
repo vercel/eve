@@ -1,5 +1,6 @@
 import { createContextTagNeutralizer } from "#channel/context-block.js";
-import type { SlackMessage } from "#channels/slack/inbound.js";
+import type { SlackThreadMessage } from "#channels/slack/api.js";
+import type { SlackAuthor, SlackMessage, SlackMessageEdit } from "#channels/slack/inbound.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import type { SlackUserInfo } from "#channels/slack/user-info.js";
 import { diffLines } from "#shared/line-diff.js";
@@ -75,92 +76,66 @@ function neutralizeBlockTags(value: string): string {
 }
 
 /**
- * An inbound Slack message as {@link slackModelInput} reads it. A {@link SlackMessage} fits.
+ * Input to {@link slackModelInput}: a new message, or an edit when `edit` is set. The fields are
+ * the parts of eve's Slack types that the model input uses, so a hook's {@link SlackMessage},
+ * {@link SlackMessageEdit}, and the {@link SlackThreadMessage} list from `threadContext` fit as
+ * they are, and so does a literal with only the fields a test needs.
  */
-export interface SlackModelMessage extends Pick<
-  SlackMessage,
-  "channelId" | "text" | "threadTs" | "ts"
-> {
-  readonly teamId?: string | undefined;
-  /** The author. eve gives the model `display_name`, `real_name`, and `email` when they are set. */
-  readonly author?:
-    | {
-        readonly userId: string;
-        readonly displayName?: string | undefined;
-        readonly fullName?: string | undefined;
-        readonly email?: string | undefined;
-      }
-    | undefined;
-}
-
-/**
- * An earlier message in the Slack thread. A `SlackThreadMessage` from
- * `loadThreadContextMessages()` fits.
- */
-export interface SlackModelThreadMessage {
-  /** Message text in Slack mrkdwn. */
-  readonly text: string;
-  readonly ts: string;
-  readonly threadTs: string;
-  /** Slack user id of a person's message. */
-  readonly user?: string | undefined;
-  /** Slack bot id of an app's message. */
-  readonly botId?: string | undefined;
-  /** Whether the agent's own Slack app posted the message. The model reads it as its own reply. */
-  readonly isMe: boolean;
-}
-
-/** Earlier messages in the thread of an inbound message. */
-export interface SlackModelThread {
-  /** Messages before the inbound message, oldest first. */
-  readonly messages: readonly SlackModelThreadMessage[];
-  /** Profile fields of thread message authors, by Slack user id. */
-  readonly users?: ReadonlyMap<string, SlackUserInfo> | undefined;
-  /**
-   * Whether the inbound message starts the thread's session. Without a hook `history`, a new
-   * session starts from the earlier messages as history. A message to an existing session, or
-   * with a hook `history`, carries them in a `<slack_thread_context>` block before its own block.
-   */
-  readonly startsSession: boolean;
-}
-
-/** Input to {@link slackModelInput} for a new message. */
-export interface SlackModelInputOptions {
-  /** The inbound message. */
-  readonly message: SlackModelMessage;
+export type SlackModelInputOptions = {
+  /** The inbound message. For an edit, the message with the edited text. */
+  readonly message: Pick<SlackMessage, "channelId" | "text" | "threadTs" | "ts"> &
+    Partial<Pick<SlackMessage, "teamId">> & {
+      /** The author. eve gives the model `display_name`, `real_name`, and `email` when they are set. */
+      readonly author?:
+        | (Pick<SlackAuthor, "userId"> &
+            Partial<Pick<SlackAuthor, "displayName" | "email" | "fullName">>)
+        | undefined;
+    };
   /** Slack user id of the receiving app. */
   readonly botUserId?: string | undefined;
   /** Whether the message mentions the receiving app. */
   readonly isMentioned: boolean;
   /** The `guidance` from the message hook's result. */
   readonly guidance?: string | undefined;
-  readonly edit?: undefined;
-  /** Earlier thread messages, as the channel's `threadContext` option loads them. */
-  readonly thread?: SlackModelThread | undefined;
-  /**
-   * The `history` from the message hook's result. eve returns it as the history, and the
-   * messages in {@link thread} go into a `<slack_thread_context>` block.
-   */
-  readonly history?: readonly SessionHistoryMessage[] | undefined;
-}
+} & (
+  | {
+      readonly edit?: undefined;
+      /** Earlier thread messages, as the channel's `threadContext` option loads them. */
+      readonly thread?:
+        | {
+            /** Messages before the inbound message, oldest first. */
+            readonly messages: readonly (Pick<
+              SlackThreadMessage,
+              "isMe" | "text" | "threadTs" | "ts"
+            > &
+              Partial<Pick<SlackThreadMessage, "botId" | "user">>)[];
+            /** Profile fields of thread message authors, by Slack user id. */
+            readonly users?: ReadonlyMap<string, SlackUserInfo> | undefined;
+            /**
+             * Whether the inbound message starts the thread's session. Without a hook `history`,
+             * a new session starts from the earlier messages as history. A message to an existing
+             * session, or with a hook `history`, carries them in a `<slack_thread_context>` block
+             * before its own block.
+             */
+            readonly startsSession: boolean;
+          }
+        | undefined;
+      /**
+       * The `history` from the message hook's result. eve returns it as the history, and the
+       * messages in `thread` go into a `<slack_thread_context>` block.
+       */
+      readonly history?: readonly SessionHistoryMessage[] | undefined;
+    }
+  | {
+      /** The edit. eve adds neither thread context nor history to an edit. */
+      readonly edit: Pick<SlackMessageEdit, "editedTs"> &
+        Partial<Pick<SlackMessageEdit, "previousText">>;
+      readonly thread?: undefined;
+      readonly history?: undefined;
+    }
+);
 
-/**
- * Input to {@link slackModelInput} for an edit. `message` holds the edited text. eve adds
- * neither thread context nor history to an edit.
- */
-export interface SlackModelInputEditOptions extends Omit<
-  SlackModelInputOptions,
-  "edit" | "history" | "thread"
-> {
-  readonly edit: {
-    /** Slack ts of the edit. */
-    readonly editedTs: string;
-    /** The text before the edit (mrkdwn). Omit it when Slack didn't include it. */
-    readonly previousText?: string | undefined;
-  };
-  readonly thread?: undefined;
-  readonly history?: undefined;
-}
+type SlackModelThreadMessage = NonNullable<SlackModelInputOptions["thread"]>["messages"][number];
 
 /** What eve's Slack channel gives the model for one inbound message. */
 export interface SlackModelInput {
@@ -178,11 +153,9 @@ export interface SlackModelInput {
  * The result leaves out the message's attached files and the hook's `context`, which the Slack
  * channel sends beside the message.
  */
-export function slackModelInput(
-  input: SlackModelInputOptions | SlackModelInputEditOptions,
-): SlackModelInput {
+export function slackModelInput(input: SlackModelInputOptions): SlackModelInput {
   if (input.edit !== undefined) {
-    return { message: formatSlackModelMessage(inboundEditModelMessage(input)) };
+    return { message: formatSlackModelMessage(inboundEditModelMessage(input, input.edit)) };
   }
 
   const attributed = formatSlackModelMessage(inboundModelMessage(input));
@@ -200,9 +173,7 @@ export function slackModelInput(
   return input.history === undefined ? { message } : { message, history: input.history };
 }
 
-function inboundModelMessage(
-  input: SlackModelInputOptions | SlackModelInputEditOptions,
-): SlackModelMessageInput {
+function inboundModelMessage(input: SlackModelInputOptions): SlackModelMessageInput {
   const { message } = input;
   const { author } = message;
   const senderInfo: SlackUserInfo = {
@@ -225,8 +196,10 @@ function inboundModelMessage(
   };
 }
 
-function inboundEditModelMessage(input: SlackModelInputEditOptions): SlackModelMessageInput {
-  const { edit } = input;
+function inboundEditModelMessage(
+  input: SlackModelInputOptions,
+  edit: NonNullable<SlackModelInputOptions["edit"]>,
+): SlackModelMessageInput {
   const model = inboundModelMessage(input);
   const diff =
     edit.previousText === undefined
