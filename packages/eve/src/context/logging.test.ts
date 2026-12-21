@@ -428,20 +428,14 @@ describe("logError", () => {
     expect(detail).not.toContain("getter failed");
   });
 
-  it("preserves safe machine error codes while redacting error content", () => {
-    const err = Object.assign(new Error("secret-provider-response"), { code: "ETIMEDOUT" });
+  it("redacts error message, detail, and arbitrary error codes when redactErrors is enabled", () => {
+    const err = Object.assign(new Error("secret-provider-response"), { code: "sk_live_secret" });
     const rendered = renderLogFields({ error: formatError(err) }, { redactErrors: true });
-    expect(rendered.error).toMatchObject({
-      code: "ETIMEDOUT",
+    expect(rendered.error).toEqual({
+      errorId: expect.any(String),
       message: "[redacted]",
     });
     expect(JSON.stringify(rendered)).not.toContain("secret-provider-response");
-
-    const unsafeCode = Object.assign(new Error("secret"), { code: "contains spaces / secrets" });
-    const renderedUnsafe = renderLogFields(
-      { error: formatError(unsafeCode) },
-      { redactErrors: true },
-    );
-    expect((renderedUnsafe.error as Record<string, unknown>).code).toBeUndefined();
+    expect(JSON.stringify(rendered)).not.toContain("sk_live_secret");
   });
 });
