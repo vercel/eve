@@ -16,7 +16,7 @@ Never include credentials, raw logs or sensitive environment values.
 check: <command, arguments and evaluator version>
 revision: <base SHA> -> <tested tree ID or immutable candidate SHA>
 inputs: <paths and content hashes, dependency closure, lockfile, config, fixtures>
-environment: <toolchain, runner or GPU type, cache mode, dataset version>
+environment: <toolchain, runtime, cache mode>
 result: <exit status, baseline vs candidate with units, guardrails, job ID and evidence URL>
 ```
 
@@ -28,6 +28,7 @@ result: <exit status, baseline vs candidate with units, guardrails, job ID and e
 - Reuse a passing local check only if all relevant inputs, command and environment are demonstrably
   identical. Otherwise rerun affected checks, or the full check if scope is unknown. Never skip required
   CI, per-commit approvals or integration checks. Distinguish reused evidence from fresh runs in the PR.
-- For remote jobs, save the job ID and return control. Use completion messages when available;
-  otherwise follow check-ins or pr-lifecycle for one bounded schedule. Cancel redundant reminders
-  when the result arrives. Don't keep a model active to poll for GPU status or review comments.
+- For asynchronous checks, save the run or PR reference and return control. Use completion messages
+  when available; otherwise follow check-ins or pr-lifecycle for one bounded schedule. Cancel
+  redundant reminders when the result arrives. Don't keep a model active in a polling loop waiting
+  for CI or review comments.

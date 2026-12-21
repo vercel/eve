@@ -10,9 +10,9 @@ success measure, guardrails and any spending or PR limits. Ask about a missing d
 would change the work. A goal doesn't authorize spending money, changing the benchmark or merging.
 
 Keep one short plan in the goal thread. For each piece, give the outcome, prerequisites, expected
-reads and writes, and the check that would disprove success. Include generated files, shared
-fixtures and named resources such as a GPU slot. Use repo-relative paths; a directory covers its
-children. Start broad when uncertain and narrow after inspection.
+reads and writes, and the check that would disprove success. Include generated files and shared
+fixtures. Use repo-relative paths; a directory covers its children. Start broad when uncertain and
+narrow after inspection.
 
 For example, to shorten CI without dropping tests:
 
