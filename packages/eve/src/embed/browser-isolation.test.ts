@@ -442,4 +442,52 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
 
     expect(seen).toEqual(["alpha", "beta"]);
   });
+
+  it("exits and restores read-only state across async selectTools below() without scope conflicts", async () => {
+    const count = stateMod.defineState("browser-select-tools-count", () => 0);
+    let writeAfterBelowError: unknown;
+    const model = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: streamFromChunks(textChunks("t1", ["ok"])),
+      }),
+    });
+
+    const session = sessionMod.createCoreSession({
+      agent: {
+        harness: harnessMod.defineHarness({
+          instructions: async (_ctx, below) => [...(await below()), "Browser layer."],
+          selectTools: async (_ctx, below) => {
+            await tick();
+            const tools = await below();
+            try {
+              count.update((n) => n + 10);
+            } catch (error) {
+              writeAfterBelowError = error;
+            }
+            return tools;
+          },
+        }),
+        model,
+        tools: {
+          dynamic_probe: {
+            [Symbol.for("eve.dynamic")]: async () => {
+              await tick();
+              count.update((n) => n + 1);
+              return undefined;
+            },
+          } as never,
+        },
+      },
+      sessionId: "iso-select-tools-below",
+      storage: sessionMod.memory(),
+    });
+
+    try {
+      const result = await session.send("hello");
+      expect(result.status).toBe("idle");
+      expect(writeAfterBelowError).toBeInstanceOf(Error);
+    } finally {
+      session.close();
+    }
+  });
 });
