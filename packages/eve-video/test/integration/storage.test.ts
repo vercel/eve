@@ -134,7 +134,7 @@ describe("localDisk filesystem storage adapter", () => {
 describe("vercelBlob storage adapter over local HTTP server", () => {
   let server: Server;
   let baseUrl: string;
-  let prevFetch: typeof globalThis.fetch;
+  let prevFetch: typeof globalThis.fetch | undefined;
   let nextGetStatus: number | undefined;
   const blobs = new Map<string, { data: Buffer; ct: string }>();
   const mpu = new Map<string, { parts: Buffer[]; ct: string }>();
@@ -272,20 +272,25 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
 
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    prevFetch = globalThis.fetch;
+    const originalFetch = globalThis.fetch;
+    prevFetch = originalFetch;
     globalThis.fetch = (input, init) => {
       const rawUrl =
         input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
-      const parsed = new URL(rawUrl);
-      if (parsed.hostname.endsWith(".blob.vercel-storage.com")) {
+      const parsed = URL.parse(rawUrl);
+      if (
+        parsed &&
+        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+        parsed.hostname.endsWith(".blob.vercel-storage.com")
+      ) {
         rerouted.push(parsed.origin);
         const rewritten = `${baseUrl}${parsed.pathname}${parsed.search}`;
-        return prevFetch(
+        return originalFetch(
           input instanceof Request ? new Request(rewritten, input) : rewritten,
           init,
         );
       }
-      return prevFetch(input, init);
+      return originalFetch(input, init);
     };
   });
 
@@ -297,7 +302,7 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
     nextGetStatus = undefined;
   });
   after(async () => {
-    globalThis.fetch = prevFetch;
+    if (prevFetch !== undefined) globalThis.fetch = prevFetch;
     await new Promise<void>((r, j) => server.close((e) => (e ? j(e) : r())));
   });
   const withBlob = (fn: () => Promise<void>) =>

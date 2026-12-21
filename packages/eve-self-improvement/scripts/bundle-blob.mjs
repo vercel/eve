@@ -25,14 +25,11 @@ await build({
       },
     },
   ],
-  banner: {
-    js: 'import { createRequire as __blobCreateRequire } from "node:module"; const require = __blobCreateRequire(import.meta.url);',
-  },
 });
 await rename(`${output}.tmp`, output);
 
-async function packageRoot(name, resolver = require) {
-  let directory = dirname(resolver.resolve(name));
+async function packageRoot(name) {
+  let directory = dirname(require.resolve(name));
   for (;;) {
     try {
       const manifest = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
@@ -45,15 +42,10 @@ async function packageRoot(name, resolver = require) {
     directory = parent;
   }
 }
-const notices = await Promise.all(
-  [["@vercel/blob", "license.md", require]].map(async ([name, file, resolver]) => {
-    const root = await packageRoot(name, resolver);
-    const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-    const text = await readFile(join(root, file), "utf8");
-    return `${name}@${manifest.version} — ${manifest.license}\n${file}\n\n${text}`;
-  }),
-);
+const root = await packageRoot("@vercel/blob");
+const manifest = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+const notice = `${manifest.name}@${manifest.version} — ${manifest.license}\nlicense.md\n\n${await readFile(join(root, "license.md"), "utf8")}`;
 await writeFile(
   "dist/THIRD_PARTY_LICENSES.txt",
-  `Bundled Blob SDK third-party notices\n\n${notices.join("\n\n----------------------------------------\n\n")}\n`,
+  `Bundled Blob SDK third-party notices\n\n${notice}\n`,
 );
