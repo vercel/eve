@@ -51,6 +51,11 @@ export {
   type FencedActorConfig,
   type FencedActorRuntime,
 } from "#hosts/fenced/fenced-actor.js";
+export type {
+  ActiveTurnSnapshot,
+  ActiveTurnTaskSummary,
+  ActiveTurnWaitKind,
+} from "#shared/active-turn.js";
 export type { SessionRecord } from "#hosts/fenced/session-record.js";
 export type { SessionStorage, StoredEntry } from "#hosts/fenced/storage.js";
 export {

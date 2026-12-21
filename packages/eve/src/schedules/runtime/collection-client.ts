@@ -96,6 +96,7 @@ const NO_SCHEDULED_RUNS: Runtime = {
   getEventStream: async () => noScheduledRuns(),
   getLineStream: async () => noScheduledRuns(),
   getStreamTailIndex: async () => noScheduledRuns(),
+  getTurnState: async () => noScheduledRuns(),
   resolveContinuation: async () => noScheduledRuns(),
 };
 

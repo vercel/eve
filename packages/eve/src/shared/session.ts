@@ -7,6 +7,13 @@ import type { Answer, StrictAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext, SessionSendOptions } from "#shared/session-types.js";
+import type {
+  ActiveTurnSnapshot,
+  ActiveTurnTaskSummary,
+  ActiveTurnWaitKind,
+} from "#shared/active-turn.js";
+
+export type { ActiveTurnSnapshot, ActiveTurnTaskSummary, ActiveTurnWaitKind };
 
 /** Settings for opening client stream connections and retrying bounded reads. */
 export interface ReconnectOptions {
@@ -132,6 +139,11 @@ export interface Session extends SessionReader {
    * `SessionNotActiveError` when the session is not active.
    */
   emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">): Promise<void>;
+  /**
+   * Reads a token-free snapshot of the session's active turn state without waking or mutating
+   * the session.
+   */
+  getTurnState(): Promise<ActiveTurnSnapshot>;
   /**
    * Opens the recorded stream. Following it throws `SessionStrandedError`
    * while its owner is stranded; `follow: false` reads recorded history up to

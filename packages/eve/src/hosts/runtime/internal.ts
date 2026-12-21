@@ -106,7 +106,23 @@ export interface RuntimeBackend {
   readRecord(
     sessionId: string,
   ): Promise<
-    Pick<SessionRecord, "sessionId" | "channel" | "linesClosed" | "nextLineSeq"> | undefined
+    | Pick<
+        SessionRecord,
+        | "auth"
+        | "channel"
+        | "deliveredIds"
+        | "hasRunnableWork"
+        | "leaseExpiresAt"
+        | "linesClosed"
+        | "nextLineSeq"
+        | "ownerId"
+        | "pendingInputs"
+        | "sessionId"
+        | "state"
+        | "userState"
+        | "wakeAt"
+      >
+    | undefined
   >;
   seedHistory(
     sessionId: string,

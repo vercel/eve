@@ -27,6 +27,7 @@ import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.
 import type { TurnPrincipalPolicy } from "#kernel/principal.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
+import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import { attachClientContext } from "#shared/client-context.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
@@ -123,6 +124,7 @@ export interface CoreSessionHandle {
     options?: ActorDeliverOptions,
   ): Promise<ActorDeliverResult>;
   end(reason?: string): Promise<ActorDeliverResult>;
+  getTurnState(): Promise<ActiveTurnSnapshot>;
   history(): Promise<readonly HarnessModelMessage[]>;
   interrupt(options?: ActorInterruptOptions): Promise<ActorDeliverResult | undefined>;
   onClose(dispose: () => void | Promise<void>): () => void;
@@ -298,6 +300,7 @@ export function createCoreSession(options: CoreSessionOptions): CoreSessionHandl
       if (result.exit?.kind === "ended" && ownsStorage) storage.close?.();
       return result;
     },
+    getTurnState: () => runtime.getTurnState(sessionId),
     async history() {
       for (let attempt = 0; ; attempt += 1) {
         const record = await runtime.getRecord(sessionId);
