@@ -97,6 +97,7 @@ import { resolvePostDeliverPrincipal, resolvePreDeliverPrincipal } from "#kernel
 import { openRequests } from "#protocol/session-projection/reader.js";
 import type {
   DurableStepResult,
+  SuspendedStatusKeepalive,
   TurnStepInput,
   TurnStepResult,
 } from "#execution/session/turn-step-types.js";
@@ -912,7 +913,7 @@ async function runSessionStepBody(
 function suspendedStatusKeepaliveFor(
   ctx: ContextContainer,
   result: DurableStepResult,
-): { readonly intervalMs: number; readonly maxRefreshes: number } | undefined {
+): SuspendedStatusKeepalive | undefined {
   if (result.action !== "paused" || (result.on !== "tasks" && result.on !== "calls")) {
     return undefined;
   }
@@ -922,7 +923,9 @@ function suspendedStatusKeepaliveFor(
   if (keepalive.shouldRefresh !== undefined && !keepalive.shouldRefresh(adapter?.state ?? {})) {
     return undefined;
   }
+  const firstRefreshMs = keepalive.firstRefreshMs?.(adapter?.state ?? {});
   return {
+    ...(firstRefreshMs !== undefined && { firstRefreshMs }),
     intervalMs: keepalive.intervalMs,
     maxRefreshes: keepalive.maxRefreshes,
   };

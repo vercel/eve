@@ -33,6 +33,7 @@ export interface SlackThreadStatus {
   readonly paused?: true;
   readonly runId?: string | null;
   readonly held?: true;
+  readonly cleared?: true;
 }
 
 export interface StatusSpec {
@@ -76,7 +77,6 @@ interface StatusQueue {
   lastActivityAtMs: number | undefined;
   pending: PendingStatus | undefined;
   renew: ((text: string | null) => SlackStatus | undefined) | undefined;
-  typingCleared: boolean;
 }
 
 const statusQueues = new WeakMap<SlackChannelState, StatusQueue>();
@@ -93,7 +93,6 @@ function statusQueueFor(state: SlackChannelState): StatusQueue {
       lastActivityAtMs: undefined,
       pending: undefined,
       renew: undefined,
-      typingCleared: false,
     };
     statusQueues.set(state, queue);
   }
@@ -203,7 +202,7 @@ function armStatusKeepalive(channel: SlackEventContext): void {
     const defaultText = active.defaultText ?? active.text;
     startPump(channel, queue, {
       next: () => ({
-        ...((active.paused ? undefined : queue.renew?.(defaultText)) ?? {
+        ...(queue.renew?.(defaultText) ?? {
           session,
           text: active.text,
         }),
@@ -410,6 +409,12 @@ export function refreshStatusBehindTurn(
   const pending = queue.pending ?? queue.held?.entry;
   if (pending !== undefined) {
     pending.next = makeRefresh(pending.isRefresh ? undefined : pending);
+    if (queue.held?.entry !== pending) return;
+    const session = pending.next()?.session ?? null;
+    if (sessionTransitionNeeded(channel, session, Date.now()) === null) return;
+    releaseHeldStatus(queue);
+    if (queue.inFlight === undefined) startPump(channel, queue, pending);
+    else queue.pending = pending;
     return;
   }
   if (queue.inFlight !== undefined) {
@@ -621,12 +626,14 @@ async function writeResolvedStatus(
   }
   if (plan.needsTyping && plan.status !== null) {
     const status = plan.status;
-    queue.typingCleared = false;
     queue.lastActivityAtMs = now;
     stopStatusKeepalive(channel.state);
+    const before = channel.state.threadStatus;
     tasks.push(
       channel.thread.startTyping(status).then(() => {
+        const current = channel.state.threadStatus;
         channel.state.threadStatus = {
+          ...(current !== before && current?.cleared && { cleared: true as const }),
           atMs: now,
           ...(rawText !== undefined && rawText !== null && { defaultText: rawText }),
           ...(options?.paused && { paused: true }),
@@ -679,20 +686,36 @@ export async function refreshActiveStatus(
   return hasActiveStatus(channel.state);
 }
 
-export function noteTypingCleared(state: SlackChannelState): void {
-  statusQueueFor(state).typingCleared = true;
+export function markTypingCleared(state: SlackChannelState): void {
+  const current = state.threadStatus;
+  if (current != null && hasActiveStatus(state)) {
+    state.threadStatus = { ...current, cleared: true };
+  }
 }
 
 export function isTypingCleared(state: SlackChannelState): boolean {
-  return statusQueues.get(state)?.typingCleared === true;
+  return state.threadStatus?.cleared === true;
+}
+
+export function overdueStatusMs(state: SlackChannelState): number | undefined {
+  const current = state.threadStatus;
+  if (current?.cleared) return 0;
+  return current?.held ? Math.max(0, current.atMs + STATUS_HOLD_MS - Date.now()) : undefined;
+}
+
+export async function settleStatusWrites(state: SlackChannelState): Promise<boolean> {
+  const queue = statusQueues.get(state);
+  if (queue?.inFlight === undefined) return false;
+  while (queue.inFlight !== undefined) await queue.inFlight;
+  return true;
 }
 
 export async function restoreStatus(
   channel: SlackEventContext,
   hook?: StatusTurn & { readonly resolve: SlackStatusChain },
 ): Promise<void> {
-  statusQueueFor(channel.state).typingCleared = false;
   await statusWritesSettled(channel);
+  releaseHeldStatus(statusQueueFor(channel.state));
   if (hook !== undefined) {
     const defaultText = threadDefaultText(channel);
     const resolved = resolveSlackStatus(
@@ -705,10 +728,8 @@ export async function restoreStatus(
     }
     return;
   }
-  const current = channel.state.threadStatus;
-  if (current && current.text.length > 0) {
-    await writeStatus(channel, current.text, { defaultText: current.defaultText, force: true });
-  }
+  const text = threadDefaultText(channel);
+  if (text !== null) await writeStatus(channel, text, { defaultText: text, force: true });
 }
 
 export async function hideStatus(
@@ -721,7 +742,6 @@ export async function hideStatus(
   if (queue !== undefined) {
     queue.lastActivityAtMs = undefined;
     queue.renew = undefined;
-    queue.typingCleared = false;
     queue.keepaliveSession = resolved?.session === "processing" ? "processing" : null;
   }
   const current = channel.state.threadStatus;
@@ -770,7 +790,6 @@ export async function clearStatus(
   if (queue !== undefined) {
     queue.lastActivityAtMs = undefined;
     queue.renew = undefined;
-    queue.typingCleared = false;
     queue.keepaliveSession = undefined;
   }
   channel.state.threadStatus = null;

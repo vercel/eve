@@ -78,6 +78,7 @@ export interface ChannelStatusKeepalive<
   readonly intervalMs: number;
   readonly maxRefreshes: number;
   readonly shouldRefresh?: (state: StateOf<TCtx>) => boolean;
+  readonly firstRefreshMs?: (state: StateOf<TCtx>) => number | undefined;
   readonly refresh: (
     ctx: TCtx,
     turn?: { readonly turnId: string; readonly view: SessionView },
@@ -93,6 +94,8 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
 
   /** @internal */
   createAdapterContext?(base: ChannelAdapterContext<StateOf<TCtx>>): TCtx;
+
+  settle?(state: StateOf<TCtx>): Promise<boolean>;
 
   close?(state: StateOf<TCtx>): void;
 
@@ -237,6 +240,7 @@ export function createAdapterEventDispatcher(input: {
     },
   ) => Promise<void>;
   readonly onAfterDeliver?: () => void;
+  readonly onSettle?: () => Promise<boolean> | undefined;
   readonly onClose?: () => void;
 }): AdapterEventDispatcher {
   const bg = createBackgroundWork({ adapterKind: input.adapter.kind });
@@ -291,7 +295,10 @@ export function createAdapterEventDispatcher(input: {
       await flushLine();
       input.onAfterDeliver?.();
     },
-    settle: () => bg.settle(),
+    async settle() {
+      const worked = await bg.settle();
+      return (await input.onSettle?.()) === true || worked;
+    },
     close() {
       bg.close();
       input.onClose?.();

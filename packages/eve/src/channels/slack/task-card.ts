@@ -26,6 +26,7 @@ import {
   isTypingCleared,
   refreshStatusBehindTurn,
   restoreStatus,
+  statusWritesSettled,
 } from "#channels/slack/thread-status.js";
 import type {
   SlackChannelInternalEvents,
@@ -381,6 +382,8 @@ export function withTaskCards(
             if (waitState === "interaction") continue;
             if (reply(tables, turnId).length > 0 && waitState !== "work") continue;
             if (typingCleared) {
+              await statusWritesSettled(channel);
+              if (!isTypingCleared(channel.state)) continue;
               await restoreStatus(
                 channel,
                 status === undefined ? undefined : { resolve: status, turnId, view },
