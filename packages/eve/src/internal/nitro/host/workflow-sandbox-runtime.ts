@@ -1,5 +1,4 @@
 import { createRunner, createSignedContinuationCodec, getHostFunctionContext, RunError } from "run";
-import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 
 export const workflowSandboxModule = {
   createRunner,
@@ -7,7 +6,3 @@ export const workflowSandboxModule = {
   getHostFunctionContext,
   RunError,
 };
-
-export function installWorkflowSandboxRuntime(): void {
-  installWorkflowSandboxModule(workflowSandboxModule);
-}

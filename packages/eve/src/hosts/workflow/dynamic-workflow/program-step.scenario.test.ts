@@ -7,9 +7,10 @@ import type {
   WorkflowProgramInput,
 } from "#execution/dynamic-workflow/schema.js";
 import { runJsProgram } from "#hosts/workflow/dynamic-workflow/workflow.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 const continuationSecurity = {
   maxAgeMs: 60_000,
