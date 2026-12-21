@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
+import { createRuntimePluginSource } from "#internal/nitro/host/runtime-plugin.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
@@ -148,7 +149,7 @@ function withSubagent(
 function spec(
   compiled: CompiledAgentFixture,
   mode: HostMode,
-  options: { readonly instrumented?: boolean; readonly usesWorkflowProgram?: boolean } = {},
+  options: { readonly instrumented?: boolean } = {},
 ) {
   const host: PreparedApplicationHost = {
     appRoot: APP_ROOT,
@@ -163,7 +164,6 @@ function spec(
       ...(options.instrumented === true && {
         instrumentationPluginPath: `${APP_ROOT}/.eve/instrumentation.mjs`,
       }),
-      ...(options.usesWorkflowProgram === true && { usesWorkflowProgram: true }),
     },
     scheduleRegistrations: [],
     schedules: [],
@@ -198,29 +198,52 @@ describe("createHostSpec", () => {
   });
 
   it.each([
-    ["an ordinary tool", "ordinary", false, false],
-    ["a workflow tool", "workflow", false, false],
-    ["a generated-program tool", "workflow-program", false, true],
-    ["a dynamic tool that does not import eve/tools/workflow", "dynamic", false, false],
-    ["a dynamic tool that imports eve/tools/workflow", "dynamic", true, true],
+    ["an ordinary tool", "ordinary", false],
+    ["a workflow tool", "workflow", false],
+    ["a generated-program tool", "workflow-program", true],
+    ["a dynamic tool", "dynamic", true],
   ] as const)(
     "installs the workflow sandbox runtime for %s: %s",
-    async (_label, tool, usesWorkflowProgram, expected) => {
-      const { runtime } = spec(await compileAgent({ tool }), PRODUCTION, { usesWorkflowProgram });
+    async (_label, tool, expected) => {
+      const { runtime } = spec(await compileAgent({ tool }), PRODUCTION);
       expect(runtime.workflowSandbox).toBe(expected);
     },
   );
+
+  it("defers the workflow sandbox runtime through installWorkflowSandboxLoader in the generated Nitro plugin", () => {
+    const enabled = createRuntimePluginSource(
+      { workflowSandbox: true },
+      {
+        bootstrapPath: `${APP_ROOT}/.eve/bootstrap.mjs`,
+        workflowWorldPluginPath: `${APP_ROOT}/.eve/workflow-world.mjs`,
+      },
+    );
+    expect(enabled).toContain("installWorkflowSandboxLoader");
+    expect(enabled).toContain("import(");
+    expect(enabled).toContain("workflowSandboxModule");
+    expect(enabled).not.toContain("installWorkflowSandboxRuntime");
+
+    const disabled = createRuntimePluginSource(
+      { workflowSandbox: false },
+      {
+        bootstrapPath: `${APP_ROOT}/.eve/bootstrap.mjs`,
+        workflowWorldPluginPath: `${APP_ROOT}/.eve/workflow-world.mjs`,
+      },
+    );
+    expect(disabled).not.toContain("installWorkflowSandboxLoader");
+    expect(disabled).not.toContain("workflow-sandbox-runtime");
+  });
 
   it("keeps the workflow sandbox runtime disabled when only dynamic schedules are declared", async () => {
     const { runtime } = spec(await compileAgent({ dynamicSchedules: true }), PRODUCTION);
     expect(runtime.workflowSandbox).toBe(false);
   });
 
-  it("installs the workflow sandbox runtime for a subagent's generated-program tool", async () => {
-    const manifest = withSubagent(
-      await compileAgent(),
-      await compileAgent({ tool: "workflow-program" }, "researcher"),
-    );
+  it.each([
+    ["a generated-program tool", "workflow-program"],
+    ["a dynamic tool", "dynamic"],
+  ] as const)("installs the workflow sandbox runtime for a subagent's %s", async (_label, tool) => {
+    const manifest = withSubagent(await compileAgent(), await compileAgent({ tool }, "researcher"));
     expect(spec(manifest, PRODUCTION).runtime.workflowSandbox).toBe(true);
   });
 

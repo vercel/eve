@@ -320,27 +320,11 @@ export const COMPILED_CHANNELS_ENTRY_FILE_NAME = "compiled-artifacts-channels-en
 export interface AuthoredAgentEntryBundle {
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
   readonly code: string;
-  readonly usesWorkflowProgram: boolean;
 }
 
 export interface AuthoredRuntimeEntryChunks {
   readonly authoredWorkflowModules: AuthoredWorkflowModules;
   readonly chunks: Readonly<Record<string, string>>;
-  readonly usesWorkflowProgram: boolean;
-}
-
-const WORKFLOW_TOOL_SPECIFIER = "eve/tools/workflow";
-
-function chunkUsesWorkflowProgram(chunk: {
-  readonly imports: readonly string[];
-  readonly dynamicImports: readonly string[];
-}): boolean {
-  const sourcePath = normalizeEsmImportSpecifier(
-    resolvePackageSourceFilePath("src/public/tools/workflow.ts"),
-  );
-  const matches = (specifier: string) =>
-    specifier === WORKFLOW_TOOL_SPECIFIER || specifier === sourcePath;
-  return chunk.imports.some(matches) || chunk.dynamicImports.some(matches);
 }
 
 interface GenerationEntryBuildInput {
@@ -440,7 +424,6 @@ export async function bundleAuthoredAgentEntryForGeneration(input: {
     return {
       authoredWorkflowModules: workflowSources.modules(),
       code: chunk.code,
-      usesWorkflowProgram: chunkUsesWorkflowProgram(chunk),
     };
   } catch (error) {
     throw createAuthoredModuleBundleError(input.agentEntryPath, error);
@@ -521,19 +504,14 @@ export async function bundleAuthoredRuntimeEntriesForGeneration(input: {
       write: false,
     });
     const chunks: Record<string, string> = {};
-    let usesWorkflowProgram = false;
     for (const item of output.output) {
       if (item.type === "chunk") {
         chunks[item.fileName] = item.code;
-        if (!usesWorkflowProgram && chunkUsesWorkflowProgram(item)) {
-          usesWorkflowProgram = true;
-        }
       }
     }
     return {
       authoredWorkflowModules: workflowSources.modules(),
       chunks,
-      usesWorkflowProgram,
     };
   } catch (error) {
     throw createAuthoredModuleBundleError(input.agentEntryPath, error);
