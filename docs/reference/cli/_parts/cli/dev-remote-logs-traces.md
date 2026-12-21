@@ -83,10 +83,10 @@ Remote commands never start a local application.
 
 ```bash
 eve remote connect --url <url> [--session <id>] [--name <name>] [--input <text>] [-H "Name: value"]
-eve remote connect [prompt] --url <url> --print [-H "Name: value"]
+eve remote connect <prompt> --url <url> --print [-H "Name: value"]
 ```
 
-`-u` is a shorthand for `--url`. Without `--print`, `connect` opens the interactive UI and requires a terminal. Pass `--session <id>` to replay and continue an existing durable session instead of starting a new one (`--session` can't be combined with `--print`), and `--name <name>` to set the title shown in the terminal UI. With `--print` and a positional `[prompt]` argument, it sends one message, writes only the final assistant text to stdout, and exits. It exits nonzero with an error on stderr if the turn fails, is cancelled, or needs input or authorization. It also fails if the stream ends before the turn finishes. The error includes the session ID once the server accepted the message. Each `--print` starts a new conversation and can't answer pending requests; use the `eve/client` API for that or for multi-turn scripts. `--input` pre-fills the interactive UI and can't be combined with `--print`.
+`-u` is a shorthand for `--url`. Without `--print`, `connect` opens the interactive UI and requires a terminal. Pass `--session <id>` to replay and continue an existing durable session instead of starting a new one (`--session` can't be combined with `--print`), and `--name <name>` to set the title shown in the terminal UI. With `--print` and a required positional `<prompt>` argument, it sends one message, writes only the final assistant text to stdout, and exits. It exits nonzero with an error on stderr if the turn fails, is cancelled, or needs input or authorization. It also fails if the stream ends before the turn finishes. The error includes the session ID once the server accepted the message. Each `--print` starts a new conversation and can't answer pending requests; use the `eve/client` API for that or for multi-turn scripts. `--input` pre-fills the interactive UI and can't be combined with `--print`.
 
 Interactive `connect` accepts the same display flags as [`eve dev`](#eve-dev): `--show-tools`, `--show-reasoning`, `--show-subagents`, `--show-connection-auth`, `--assistant-response-stats`, `--context-size`, and `--logs`. The `--show-*` flags control rendering, not model reasoning effort. Set effort with `eve set model --reasoning <effort>` or `eve init --reasoning <effort>`.
 
