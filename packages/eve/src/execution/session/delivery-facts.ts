@@ -16,6 +16,28 @@ export interface DeliveryAdmission {
   readonly inputs: readonly HarnessStepInput[];
 }
 
+export function deliveryMetadataOf(value: unknown): JsonObject | undefined {
+  return isObject(value) ? (value as JsonObject) : undefined;
+}
+
+export function deliverySourceOf(
+  metadata: {
+    readonly channelKind?: string;
+    readonly channelName?: string;
+    readonly hook?: string;
+  },
+  options?: { readonly fallbackChannel?: string; readonly scheduleId?: string },
+): DeliverySource | undefined {
+  const channel = metadata.channelKind ?? options?.fallbackChannel;
+  if (channel === undefined) return undefined;
+  return defined({
+    channel,
+    channelName: metadata.channelName,
+    hook: metadata.hook,
+    scheduleId: options?.scheduleId,
+  });
+}
+
 export function planAdmission(input: {
   readonly delivery: DeliverHookPayload;
   readonly payloads: readonly {
@@ -38,15 +60,11 @@ export function planAdmission(input: {
         "Session delivery has no identity. Assign delivery metadata at dispatch before admission.",
       );
     const deliveryId = metadata.deliveryId;
-    const deliveryMetadata = isObject(payload.metadata)
-      ? (payload.metadata as JsonObject)
-      : undefined;
-    const source: DeliverySource = defined({
-      channel: metadata.channelKind ?? input.channelKind,
-      channelName: metadata.channelName,
-      hook: metadata.hook,
+    const deliveryMetadata = deliveryMetadataOf(payload.metadata);
+    const source = deliverySourceOf(metadata, {
+      fallbackChannel: input.channelKind,
       scheduleId: delivery.schedule?.definition,
-    });
+    })!;
     const status = input.status?.(deliveryId);
     if (stepInput === undefined) {
       if (status !== "settled")

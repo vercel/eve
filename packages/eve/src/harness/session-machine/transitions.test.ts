@@ -1036,12 +1036,26 @@ describe("routing answers", () => {
     const session = waitingTurn();
     const { events } = routeAnswer(viewOf(session), {
       decided: [],
-      deliveries: [{ deliveryId: "d-answer" }],
+      deliveries: [
+        {
+          deliveryId: "d-answer",
+          metadata: { ticket: "ENG-42" },
+          source: { channel: "slack", channelName: "support-slack" },
+        },
+      ],
       forwarded: [
         { deliveryId: "d-answer", interactionId: "approval-1", responseId: "r-1" },
         { deliveryId: "d-answer", interactionId: "gone", responseId: "r-2" },
         { deliveryId: "d-unknown", interactionId: "approval-1", responseId: "r-3" },
       ],
+    });
+    expect(events[0]).toMatchObject({
+      data: {
+        deliveryId: "d-answer",
+        metadata: { ticket: "ENG-42" },
+        source: { channel: "slack", channelName: "support-slack" },
+      },
+      type: "delivery.admitted",
     });
 
     expect(
