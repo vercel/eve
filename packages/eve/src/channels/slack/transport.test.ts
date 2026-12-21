@@ -605,6 +605,76 @@ describe("Slack API timeout and 429 Retry-After handling", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("retries terminal agents.sessions.setStatus writes once on bounded 429s", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("", { headers: { "retry-after": "2" }, status: 429 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    const api = { fetch: fetchMock as never };
+
+    const activePromise = callSlackApi({
+      api,
+      body: { channel_id: "C01", status: "active", thread_ts: "1.0" },
+      botToken: "xoxb-terminal-retry",
+      operation: "agents.sessions.setStatus",
+    });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(activePromise).resolves.toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not sleep for an extended cooldown written while cancelling a short-429 response body", async () => {
+    vi.useFakeTimers();
+    let resolveCancel!: () => void;
+    let resolveSecond!: (response: Response) => void;
+    let notifyCancelStarted!: () => void;
+    const cancelStarted = new Promise<void>((resolve) => {
+      notifyCancelStarted = resolve;
+    });
+    const slowCancelBody = new ReadableStream<Uint8Array>({
+      cancel() {
+        notifyCancelStarted();
+        return new Promise<void>((resolve) => {
+          resolveCancel = resolve;
+        });
+      },
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(slowCancelBody, { headers: { "retry-after": "2" }, status: 429 }),
+      )
+      .mockReturnValueOnce(
+        new Promise<Response>((resolve) => {
+          resolveSecond = resolve;
+        }),
+      );
+    const api = { fetch: fetchMock as never };
+
+    const first = callSlackApi({
+      api,
+      body: { channel: "C01" },
+      botToken: "xoxb-cancel-race",
+      operation: "conversations.info",
+    });
+    const second = callSlackApi({
+      api,
+      body: { channel: "C02" },
+      botToken: "xoxb-cancel-race",
+      operation: "conversations.info",
+    });
+    await cancelStarted;
+
+    resolveSecond(new Response("", { headers: { "retry-after": "30" }, status: 429 }));
+    await expect(second).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+
+    resolveCancel();
+    await expect(first).rejects.toMatchObject({ name: "SlackApiError", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("strips stale content headers when normalizing non-JSON 429 responses and keeps timeouts alive through bodies", async () => {
     vi.useFakeTimers();
     const plain429 = vi.fn().mockResolvedValue(
