@@ -126,14 +126,13 @@ async function jsonRpcResponse(response: Response): Promise<{
   return JSON.parse(data.slice("data: ".length));
 }
 
-describe("mcpChannel toolMeta and resources", () => {
-  it("attaches toolMeta to published tools and agent_* tools and ignores prototype properties", async () => {
-    const toolMeta = Object.assign(
+describe("mcpChannel tool metadata and resources", () => {
+  it("attaches tools.meta and agent.meta as MCP _meta and ignores prototype properties", async () => {
+    const publishedMeta = Object.assign(
       Object.create({
         inherited_tool: { ui: { resourceUri: "ui://app/should-not-inherit" } },
       }),
       {
-        agent_update: { "anthropic/requiresUserInteraction": true },
         approve_job: {
           ui: { resourceUri: "ui://app/approval-card", visibility: ["app"] },
         },
@@ -143,9 +142,15 @@ describe("mcpChannel toolMeta and resources", () => {
       },
     );
     const handler = postHandler({
+      agent: {
+        meta: {
+          agent_update: { "anthropic/requiresUserInteraction": true },
+        },
+      },
       auth: () => principal,
-      toolMeta,
-      tools: true,
+      tools: {
+        meta: publishedMeta,
+      },
     });
     const args = routeArgs({
       describe: async () => ({
@@ -217,8 +222,8 @@ describe("mcpChannel toolMeta and resources", () => {
       auth: () => principal,
       resources: [
         {
-          _meta: cspMeta,
           description: "Inline media player widget.",
+          meta: cspMeta,
           name: "Media Player",
           read,
           uri: "ui://app/media-player",
@@ -226,7 +231,7 @@ describe("mcpChannel toolMeta and resources", () => {
         {
           name: "Approval Card",
           read: () => ({
-            _meta: { ui: { prefersBorder: false } },
+            meta: { ui: { prefersBorder: false } },
             text: "<!doctype html><html><body>Card</body></html>",
           }),
           uri: "ui://app/approval-card",
@@ -350,7 +355,7 @@ describe("mcpChannel toolMeta and resources", () => {
     expect(gated.error).toMatchObject({ code: -32602 });
   });
 
-  it("composes custom resources with skills: true and tools: true", async () => {
+  it("composes custom resources with skills: true and tools options", async () => {
     const files: SkillFileSource = {
       listDirectories: async () => [],
       listFiles: async () => [{ path: "SKILL.md", size: 5 }],
@@ -367,7 +372,7 @@ describe("mcpChannel toolMeta and resources", () => {
         },
       ],
       skills: true,
-      tools: true,
+      tools: {},
     });
     const args = attachSkillFileSource(
       routeArgs({
@@ -470,7 +475,7 @@ describe("mcpChannel toolMeta and resources", () => {
     );
   });
 
-  it("validates resources and toolMeta eagerly when constructing mcpChannel", () => {
+  it("validates resources, tools.meta, and agent.meta eagerly when constructing mcpChannel", () => {
     expect(() =>
       mcpChannel({
         auth: none(),
@@ -506,16 +511,23 @@ describe("mcpChannel toolMeta and resources", () => {
       mcpChannel({
         auth: none(),
         resources: [
-          { _meta: [1, 2] as never, name: "Bad Meta", read: () => "", uri: "ui://app/meta" },
+          { meta: [1, 2] as never, name: "Bad Meta", read: () => "", uri: "ui://app/meta" },
         ],
       }),
-    ).toThrow("_meta must be a JSON-serializable object");
+    ).toThrow("meta must be a JSON-serializable object");
 
     expect(() =>
       mcpChannel({
         auth: none(),
-        toolMeta: { get_job: "bad" as never },
+        tools: { meta: { get_job: "bad" as never } },
       }),
-    ).toThrow('toolMeta["get_job"] must be a JSON-serializable object');
+    ).toThrow('tools.meta["get_job"] must be a JSON-serializable object');
+
+    expect(() =>
+      mcpChannel({
+        agent: { meta: { unknown_tool: { ok: true } } as never },
+        auth: none(),
+      }),
+    ).toThrow('Unknown tool "unknown_tool" in mcpChannel agent.meta');
   });
 });

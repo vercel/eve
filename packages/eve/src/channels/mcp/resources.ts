@@ -8,6 +8,12 @@ import {
 
 import type { SessionAuthContext } from "#channel/types.js";
 import type {
+  McpAgentToolName,
+  McpMeta,
+  McpResource,
+  McpResourceContent,
+} from "#channels/mcp/index.js";
+import type {
   McpListedResource,
   McpReadResourceContent,
   McpServerFeature,
@@ -15,70 +21,18 @@ import type {
 import { createLogger, logError } from "#context/logging.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
-/** JSON-serializable MCP `_meta` object attached to a tool, resource, or resource content item. */
-export type McpMeta = Readonly<Record<string, unknown>>;
-
-/** Context passed to an {@link McpResource} `read` callback during `resources/read`. */
-export interface McpResourceReadContext {
-  /** Authenticated caller for the MCP request. */
-  readonly auth: SessionAuthContext;
-  /** Abort signal cancelled when the client disconnects. */
-  readonly signal: AbortSignal;
-  /** Requested resource URI. */
-  readonly uri: string;
-}
-
-/** Structured body returned by an {@link McpResource} `read` callback. */
-export type McpResourceContent =
-  | {
-      /** UTF-8 text body of the resource. */
-      readonly text: string;
-      /** Override the resource's declared MIME type for this response. */
-      readonly mimeType?: string;
-      /** Override the resource's declared `_meta` on the returned content item. */
-      readonly _meta?: McpMeta;
-    }
-  | {
-      /** Binary body of the resource, encoded as base64 on the wire. */
-      readonly bytes: Uint8Array;
-      /** Override the resource's declared MIME type for this response. */
-      readonly mimeType?: string;
-      /** Override the resource's declared `_meta` on the returned content item. */
-      readonly _meta?: McpMeta;
-    };
-
-/** Static or dynamic MCP resource served by {@link mcpChannel}. */
-export interface McpResource {
-  /** Unique resource URI, such as `ui://app/approval-card`. */
-  readonly uri: string;
-  /** Human-readable name returned in `resources/list`. */
-  readonly name: string;
-  /** Optional description returned in `resources/list`. */
-  readonly description?: string;
-  /** MIME type of the resource. Defaults to `text/html;profile=mcp-app` for `ui://` URIs. */
-  readonly mimeType?: string;
-  /** Optional MCP `_meta` included on `resources/list` and by default on `resources/read` contents. */
-  readonly _meta?: McpMeta;
-  /**
-   * Returns the resource body for `resources/read`, or `undefined` to answer
-   * with resource not found.
-   */
-  read(
-    context: McpResourceReadContext,
-  ):
-    | string
-    | Uint8Array
-    | McpResourceContent
-    | undefined
-    | Promise<string | Uint8Array | McpResourceContent | undefined>;
-}
-
 export const MCP_UI_EXTENSION = "io.modelcontextprotocol/ui";
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app";
 
 const URI_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:[^\s]+$/u;
 const SKILL_URI_PREFIX = "skill://";
 const UI_URI_PREFIX = "ui://";
+const AGENT_TOOL_NAMES: ReadonlySet<string> = new Set<McpAgentToolName>([
+  "agent_start",
+  "agent_get",
+  "agent_update",
+  "agent_cancel",
+]);
 
 const log = createLogger("mcp.resources");
 
@@ -87,27 +41,42 @@ export interface NormalizedMcpResource {
   readonly name: string;
   readonly description?: string;
   readonly mimeType?: string;
-  readonly _meta?: JsonObject;
+  readonly meta?: JsonObject;
   readonly read: McpResource["read"];
 }
 
 export function validateMcpToolMeta(
-  toolMeta: Readonly<Record<string, McpMeta>> | undefined,
+  meta: Readonly<Record<string, McpMeta | undefined>> | undefined,
+  optionName: string,
+  allowedNames?: ReadonlySet<string>,
 ): ReadonlyMap<string, JsonObject> {
   const normalized = new Map<string, JsonObject>();
-  if (toolMeta === undefined) return normalized;
-  if (typeof toolMeta !== "object" || toolMeta === null || Array.isArray(toolMeta)) {
-    throw new TypeError("mcpChannel toolMeta must be a plain object keyed by tool name.");
+  if (meta === undefined) return normalized;
+  if (typeof meta !== "object" || meta === null || Array.isArray(meta)) {
+    throw new TypeError(`mcpChannel ${optionName} must be a plain object keyed by tool name.`);
   }
-  for (const [name, value] of Object.entries(toolMeta)) {
+  for (const [name, value] of Object.entries(meta)) {
     if (value === undefined) continue;
+    if (allowedNames !== undefined && !allowedNames.has(name)) {
+      throw new Error(
+        `Unknown tool "${name}" in mcpChannel ${optionName}. Expected one of: ${[...allowedNames].join(", ")}.`,
+      );
+    }
     try {
       normalized.set(name, parseJsonObject(value));
     } catch {
-      throw new TypeError(`mcpChannel toolMeta["${name}"] must be a JSON-serializable object.`);
+      throw new TypeError(
+        `mcpChannel ${optionName}["${name}"] must be a JSON-serializable object.`,
+      );
     }
   }
   return normalized;
+}
+
+export function validateMcpAgentMeta(
+  meta: Readonly<Partial<Record<McpAgentToolName, McpMeta>>> | undefined,
+): ReadonlyMap<string, JsonObject> {
+  return validateMcpToolMeta(meta, "agent.meta", AGENT_TOOL_NAMES);
 }
 
 export function validateMcpResources(
@@ -152,12 +121,12 @@ export function validateMcpResources(
       throw new TypeError(`mcpChannel resource "${resource.uri}" requires a read function.`);
     }
     let meta: JsonObject | undefined;
-    if (resource._meta !== undefined) {
+    if (resource.meta !== undefined) {
       try {
-        meta = parseJsonObject(resource._meta);
+        meta = parseJsonObject(resource.meta);
       } catch {
         throw new TypeError(
-          `mcpChannel resource "${resource.uri}" _meta must be a JSON-serializable object.`,
+          `mcpChannel resource "${resource.uri}" meta must be a JSON-serializable object.`,
         );
       }
     }
@@ -172,7 +141,7 @@ export function validateMcpResources(
       uri: resource.uri,
     };
     if (resource.description !== undefined) entry.description = resource.description;
-    if (meta !== undefined) entry._meta = meta;
+    if (meta !== undefined) entry.meta = meta;
     if (mimeType !== undefined) entry.mimeType = mimeType;
     seen.add(resource.uri);
     normalized.push(entry);
@@ -245,7 +214,7 @@ function toListedResource(resource: NormalizedMcpResource): McpListedResource {
     uri: resource.uri,
   };
   if (resource.description !== undefined) listed.description = resource.description;
-  if (resource._meta !== undefined) listed._meta = { ...resource._meta };
+  if (resource.meta !== undefined) listed._meta = { ...resource.meta };
   if (resource.mimeType !== undefined) listed.mimeType = resource.mimeType;
   return listed;
 }
@@ -255,16 +224,16 @@ function toReadResourceContent(
   value: string | Uint8Array | McpResourceContent,
 ): McpReadResourceContent {
   if (typeof value === "string") {
-    return buildTextResourceContent(resource.uri, value, resource.mimeType, resource._meta);
+    return buildTextResourceContent(resource.uri, value, resource.mimeType, resource.meta);
   }
   if (value instanceof Uint8Array) {
-    return buildBlobResourceContent(resource.uri, value, resource.mimeType, resource._meta);
+    return buildBlobResourceContent(resource.uri, value, resource.mimeType, resource.meta);
   }
   if (typeof value !== "object" || value === null) {
     throw new TypeError(`Resource "${resource.uri}" returned an invalid content value.`);
   }
   const mimeType = value.mimeType ?? resource.mimeType;
-  const meta = value._meta !== undefined ? parseJsonObject(value._meta) : resource._meta;
+  const meta = value.meta !== undefined ? parseJsonObject(value.meta) : resource.meta;
   if ("text" in value && typeof value.text === "string") {
     return buildTextResourceContent(resource.uri, value.text, mimeType, meta);
   }
