@@ -1,6 +1,6 @@
 {
   "name": "@eve/self-improvement",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Evidence-backed self-improvement for eve agents on Vercel",
   "keywords": [
     "eve",
