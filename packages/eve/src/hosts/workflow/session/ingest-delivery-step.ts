@@ -1,7 +1,7 @@
 import { getAdapterKind } from "#channel/adapter.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
-import type { ContextContainer } from "#context/container.js";
+import { type ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
 import { deserializeContext } from "#runtime/sessions/serialize-context.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
@@ -95,9 +95,11 @@ async function keptByChannel(
   const kept: DeliverPayload[] = [];
   try {
     for (const payload of messages) {
-      const delivered = await adapter.deliver(
-        delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth },
-        adapterCtx,
+      const delivered = await contextStorage.run(ctx, () =>
+        adapter.deliver!(
+          delivery.auth === undefined ? payload : { ...payload, auth: delivery.auth },
+          adapterCtx,
+        ),
       );
       if (delivered?.message !== undefined) kept.push(payload);
     }

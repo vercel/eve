@@ -24,7 +24,7 @@ import { currentView, enteredView } from "#harness/session-machine/current.js";
 import { isTerminalType } from "#protocol/session-events/catalog.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
 import { decidingAnswer, responderOf } from "#protocol/session-projection/ui-selectors.js";
-import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
+import { callRun, callTurn, runTurn } from "#protocol/session-projection/selectors.js";
 import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import type { Cause } from "#protocol/session-events/envelope.js";
@@ -222,6 +222,17 @@ function instrumentationEventsOf(
       ];
     case "turn.settled": {
       const { outcome, turnId } = event.data;
+      const steps =
+        line.view === undefined
+          ? undefined
+          : Object.values(line.view.runs).filter(
+              (run) => "turnId" in run.owner && run.owner.turnId === turnId,
+            ).length;
+      const toolCalls =
+        line.view === undefined
+          ? undefined
+          : Object.values(line.view.calls).filter((row) => callTurn(line.view!, row) === turnId)
+              .length;
       return [
         {
           error:
@@ -232,6 +243,8 @@ function instrumentationEventsOf(
           idempotencyKey: turnIdempotencyKey(sessionId, turnId),
           outcome,
           sessionId,
+          ...(steps !== undefined && { steps }),
+          ...(toolCalls !== undefined && { toolCalls }),
           turnId,
           type: "turn.settled",
         },

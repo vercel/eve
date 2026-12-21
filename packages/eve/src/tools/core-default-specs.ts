@@ -1,8 +1,14 @@
 import type { ResumableToolSpec } from "#execution/core/tool-registration.js";
 import { sleepDurationMs } from "#tools/schema.js";
 
+export type CoreAskQuestionOption = {
+  readonly description: string;
+  readonly id?: string;
+  readonly label: string;
+};
+
 export interface CoreAskQuestionInput {
-  readonly options?: readonly { readonly description: string; readonly label: string }[];
+  readonly options?: readonly CoreAskQuestionOption[];
   readonly question: string;
 }
 
@@ -15,16 +21,17 @@ export type CoreSleepOutput = { waitedSeconds: number } | { interrupted: true };
 
 export const ASK_QUESTION_SPEC: ResumableToolSpec<
   CoreAskQuestionInput,
-  { readonly options?: readonly { readonly description: string; readonly label: string }[] },
+  { readonly options?: readonly CoreAskQuestionOption[] },
   CoreAskQuestionOutput
 > = {
   onCancel: () => ({ interrupted: true }),
   resume: ({ options }, event) => {
     const a = event.kind === "answer" ? event.answer : undefined;
     if (!a || a.unavailable) return { done: { status: "unavailable" } };
+    const chosen = options?.find((o) => (o.id ?? o.label) === a.optionId);
     return {
       done: {
-        answer: a.optionId ?? a.text ?? options?.find((o) => o.label === a.optionId)?.label ?? "",
+        answer: a.text ?? (chosen !== undefined ? (chosen.id ?? chosen.label) : a.optionId) ?? "",
         status: "answered",
       },
     };
@@ -38,7 +45,7 @@ export const ASK_QUESTION_SPEC: ResumableToolSpec<
         ...(options && {
           options: options.map((o) => ({
             description: o.description,
-            id: o.label,
+            id: o.id ?? o.label,
             label: o.label,
           })),
         }),

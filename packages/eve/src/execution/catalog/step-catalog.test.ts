@@ -132,7 +132,7 @@ describe("buildStepCatalog", () => {
       );
     });
 
-    it("describes eve__tool with input optional, preferring connected services only with connections", async () => {
+    it("describes eve__tool with input required, preferring connected services only with connections", async () => {
       const tools = await catalogContext({
         tools: [inlineTool("refund_invoice", { deferred: true })],
       });
@@ -144,7 +144,7 @@ describe("buildStepCatalog", () => {
       expect(shape(tools.catalog, CALL_TOOL_NAME)).toEqual({
         description: CALL_DESCRIPTION,
         fields: ["name", "input"],
-        required: ["name"],
+        required: ["name", "input"],
       });
       expect(names(connected.catalog.advertised)).toEqual([
         SEARCH_TOOL_NAME,
@@ -165,7 +165,7 @@ describe("buildStepCatalog", () => {
       const skillResults =
         "A result with `skill` has the name and description: load it with eve__skill({ name }).";
       const signIn =
-        "A connection that needs sign-in appears as a tool named after the connection: calling it with eve__tool({ name }) asks the user to sign in.";
+        "A connection that needs sign-in appears as a tool named after the connection: calling it with eve__tool({ name, input: {} }) asks the user to sign in.";
 
       const skillsOnly = await searchText({ skills: [{ deferred: true, name: "pdf-forms" }] });
       expect(skillsOnly).toContain(skillResults);
@@ -331,7 +331,7 @@ describe("buildStepCatalog", () => {
       CALL_TOOL_NAME,
     ]);
     expect(names(child.deferred)).toEqual(["researcher"]);
-    expect(await validateTool(child, { name: "archive" })).toEqual({
+    expect(await validateTool(child, { input: {}, name: "archive" })).toEqual({
       issues: [
         { message: 'No tool named "archive". Find tools with eve__search.', path: ["name"] },
       ],
@@ -531,7 +531,7 @@ describe("buildStepCatalog", () => {
         '"release_notes" is a skill; load it with eve__skill({ name: "release_notes" }).',
       ],
     ])("eve__tool rejects %s", async (_case, name, message) => {
-      expect(await validateTool(catalog, { name })).toEqual({
+      expect(await validateTool(catalog, { input: {}, name })).toEqual({
         issues: [{ message, path: ["name"] }],
       });
     });
@@ -550,7 +550,7 @@ describe("buildStepCatalog", () => {
       [
         "a deferred tool's name",
         "refund_payment",
-        '"refund_payment" is a tool, not a skill; call it with eve__tool({ name: "refund_payment" }).',
+        '"refund_payment" is a tool, not a skill; call it with eve__tool({ name: "refund_payment", input: {} }).',
       ],
       [
         "a listed tool's name",
@@ -876,7 +876,7 @@ describe("buildStepCatalog", () => {
       const { catalog } = await linearCatalog(listing);
       const tool = listing === undefined ? "linear__list_issue" : "linear__list_issues";
 
-      expect(await validateTool(catalog, { name: tool })).toEqual({
+      expect(await validateTool(catalog, { input: {}, name: tool })).toEqual({
         issues: [{ message, path: ["input"] }],
       });
     });
@@ -1509,6 +1509,23 @@ describe("buildStepCatalog", () => {
         ).toEqual({ issues: ["Fix login"] });
         expect(linear.calls).toEqual([]);
       });
+    });
+
+    it("keeps input required in eve__tool schema while defaulting omitted input to {} at runtime", async () => {
+      const { catalog } = await catalogContext({
+        tools: [inlineTool("ping", { deferred: true })],
+      });
+      const callTool = catalog.advertised.get(CALL_TOOL_NAME)!;
+      expect(shape(catalog, CALL_TOOL_NAME).required).toEqual(["name", "input"]);
+
+      const schema = callTool.inputSchema as {
+        "~standard": {
+          validate(value: unknown): Promise<{ issues?: readonly unknown[]; value?: unknown }>;
+        };
+      };
+      const validated = await schema["~standard"].validate({ name: "ping" });
+      expect(validated.issues).toBeUndefined();
+      expect(validated.value).toEqual({ input: {}, name: "ping" });
     });
   });
 });

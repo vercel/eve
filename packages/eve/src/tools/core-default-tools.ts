@@ -28,7 +28,11 @@ export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineResumableTool({
   inputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_SCHEMA, (value) => {
     if (!isObject(value) || !Array.isArray(value.options)) return undefined;
     const labels = value.options.map((o) => (isObject(o) ? o.label : undefined));
-    return new Set(labels).size !== labels.length ? "Option labels must be unique." : undefined;
+    if (new Set(labels).size !== labels.length) return "Option labels must be unique.";
+    const ids = value.options.map((o) =>
+      isObject(o) ? (typeof o.id === "string" ? o.id : o.label) : undefined,
+    );
+    return new Set(ids).size !== ids.length ? "Option ids must be unique." : undefined;
   }),
   outputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_OUTPUT_SCHEMA_DATA),
   toModelOutput: toInterruptibleToolModelOutput,

@@ -259,8 +259,9 @@ export function fail(
     ...(runId === undefined
       ? []
       : runSettledFacts({ runId, outcome: "failed", error, usage: failure.usage })),
+    ...turnSettled(view.projection, { error, outcome: "failed" }),
     ...(failure.terminal === undefined
-      ? turnSettled(view.projection, { error, outcome: "failed" })
+      ? []
       : sessionEndedFacts(view.projection, {
           cause: turnId === undefined ? undefined : { turnId },
           error,

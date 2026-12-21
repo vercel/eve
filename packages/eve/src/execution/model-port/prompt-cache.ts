@@ -38,6 +38,7 @@ export interface NativeCompactionProfile {
 export interface ModelProfile {
   readonly gateway: boolean;
   readonly provider: string;
+  readonly anthropicAdaptiveThinking?: boolean;
   readonly anthropicCache: { readonly ttl: AnthropicPromptCacheTtl } | undefined;
   readonly filesOutsideToolResults: boolean;
   readonly googleSearchDropsTools: boolean;
@@ -47,6 +48,9 @@ export interface ModelProfile {
 
 const PRE_GEMINI_3_MODEL =
   /(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;
+
+const ADAPTIVE_CLAUDE_MODEL =
+  /(?:^|\/)claude-[a-z]+-(?:4[.-](?:[6-9]|[1-9]\d)(?!\d)|[5-9](?:[.-]|$)|\d{2,}(?:[.-]|$))/i;
 
 function lowerCaseOrEmpty(value: unknown): string {
   return typeof value === "string" ? value.toLowerCase() : "";
@@ -80,6 +84,7 @@ export function resolveBaseModelProfile(
       provider.includes("anthropic") ||
       (provider.includes("bedrock") && modelId.includes("anthropic"));
   return {
+    anthropicAdaptiveThinking: gateway && anthropic && ADAPTIVE_CLAUDE_MODEL.test(modelId),
     anthropicCache: gateway
       ? anthropic && promptCache?.anthropic?.ttl === "1h"
         ? { ttl: "1h" }

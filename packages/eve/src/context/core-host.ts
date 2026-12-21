@@ -38,6 +38,7 @@ import type { ApprovedCall, ToolContext } from "#tools/definition.js";
 export interface TelemetryHost {
   inspectError?(error: unknown): string;
   recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
+  redactsErrorContent?(): boolean;
   packageUserAgent?(): string;
   redactSpanAttributes?(
     key: string,

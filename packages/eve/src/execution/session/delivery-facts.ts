@@ -7,11 +7,35 @@ import { userPartsOf } from "#execution/attachments/user-parts.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
 import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
 import type { DeliveryRow } from "#protocol/session-projection/tables.js";
+import type { JsonObject } from "#shared/json.js";
+import { isObject } from "#shared/guards.js";
 import { toImportedHistoryMessages } from "#internal/session-history.js";
 
 export interface DeliveryAdmission {
   readonly deliveries: readonly AdmittedDelivery[];
   readonly inputs: readonly HarnessStepInput[];
+}
+
+export function deliveryMetadataOf(value: unknown): JsonObject | undefined {
+  return isObject(value) ? (value as JsonObject) : undefined;
+}
+
+export function deliverySourceOf(
+  metadata: {
+    readonly channelKind?: string;
+    readonly channelName?: string;
+    readonly hook?: string;
+  },
+  options?: { readonly fallbackChannel?: string; readonly scheduleId?: string },
+): DeliverySource | undefined {
+  const channel = metadata.channelKind ?? options?.fallbackChannel;
+  if (channel === undefined) return undefined;
+  return defined({
+    channel,
+    channelName: metadata.channelName,
+    hook: metadata.hook,
+    scheduleId: options?.scheduleId,
+  });
 }
 
 export function planAdmission(input: {
@@ -36,24 +60,30 @@ export function planAdmission(input: {
         "Session delivery has no identity. Assign delivery metadata at dispatch before admission.",
       );
     const deliveryId = metadata.deliveryId;
-    const source: DeliverySource = defined({
-      channel: metadata.channelKind ?? input.channelKind,
-      hook: metadata.hook,
+    const deliveryMetadata = deliveryMetadataOf(payload.metadata);
+    const source = deliverySourceOf(metadata, {
+      fallbackChannel: input.channelKind,
       scheduleId: delivery.schedule?.definition,
-    });
+    })!;
     const status = input.status?.(deliveryId);
     if (stepInput === undefined) {
       if (status !== "settled")
-        deliveries.push({
-          deliveryId,
-          ignored: {},
-          principal,
-          recorded: status !== undefined,
-          source,
-        });
+        deliveries.push(
+          defined({
+            deliveryId,
+            ignored: {},
+            metadata: deliveryMetadata,
+            principal,
+            recorded: status !== undefined,
+            source,
+          }),
+        );
       continue;
     }
-    if (status === undefined) deliveries.push(defined({ deliveryId, principal, reply, source }));
+    if (status === undefined)
+      deliveries.push(
+        defined({ deliveryId, metadata: deliveryMetadata, principal, reply, source }),
+      );
     const consumed: ConsumedDelivery = defined({
       deliveryId,
       history:

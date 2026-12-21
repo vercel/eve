@@ -110,7 +110,11 @@ export async function emitStepActions(
 export function assertUsableResponse(
   stepResult: HarnessStepResult,
   responseMessages: Parameters<typeof extractToolResultCallIds>[0],
-  options: { readonly allowEmptyStop: boolean; readonly hasInlineResults: boolean },
+  options: {
+    readonly allowEmptyStop: boolean;
+    readonly hasInlineResults: boolean;
+    readonly truncatedToolNames?: readonly string[];
+  },
 ): void {
   if (stepResult.finishReason === "content-filter") {
     throw new ContentFilteredModelResponseError(
@@ -137,6 +141,9 @@ export function assertUsableResponse(
     throw new EmptyModelResponseError({
       finishReason: stepResult.finishReason,
       reasoningTail: combined.length === 0 ? undefined : combined.slice(-REASONING_TAIL_CHARS),
+      ...(options.truncatedToolNames?.length && {
+        truncatedToolNames: options.truncatedToolNames,
+      }),
     });
   }
 }

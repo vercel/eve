@@ -2,7 +2,7 @@ import type {
   SpanExporter,
   SpanProcessor,
 } from "#instrumentation/tracing/eve/otel-configuration.js";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   agentRunsIntegration,
@@ -201,5 +201,71 @@ describe("collectOtelPipeline", () => {
     const collected = collectOtelPipeline([otel({ redactSpanAttributes })]);
 
     expect(collected.configuration.redactSpanAttributes).toBe(redactSpanAttributes);
+  });
+});
+
+describe("collectOtelPipeline env OTLP fallback", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("constructs no processor when no exporter, processor, or OTEL_EXPORTER_OTLP_* env is set", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "");
+    expect(collectOtelPipeline([otelIntegration()]).configuration.spanProcessors).toHaveLength(0);
+  });
+
+  it("builds one batching OTLP exporter from OTEL_EXPORTER_OTLP_ENDPOINT when no destination exports traces", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example.com/");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=abc%20123");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json");
+    const collected = collectOtelPipeline([otelIntegration(), otelIntegration()]);
+    expect(collected.configuration.spanProcessors).toHaveLength(1);
+  });
+
+  it("does not add an env exporter when another destination already exports traces", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otel.example.com/v1/traces");
+    const collected = collectOtelPipeline([
+      otelIntegration({ spanProcessors: [processor()] }),
+      otelIntegration({ runtimeContext: () => ({ env: "prod" }) }),
+      otelIntegration(),
+    ]);
+    expect(collected.configuration.spanProcessors).toHaveLength(1);
+  });
+
+  it("does not silently start exporting traces for runtimeContext-only or metrics-only destinations", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://otel.example.com/v1/traces");
+    const reader = { forceFlush: async () => undefined, shutdown: async () => undefined };
+    expect(
+      collectOtelPipeline([otelIntegration({ runtimeContext: () => ({ team: "eng" }) })])
+        .configuration.spanProcessors,
+    ).toHaveLength(0);
+    expect(
+      collectOtelPipeline([otelIntegration({ metricReaders: [reader] })]).configuration
+        .spanProcessors,
+    ).toHaveLength(0);
+  });
+
+  it("still adds the env OTLP exporter when only eve-managed integrations are seeded alongside otelIntegration()", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otel.example.com");
+    const collected = collectOtelPipeline([
+      agentRunsIntegration(),
+      managedOtelIntegration({ spanProcessors: [processor()] }),
+      otelIntegration(),
+    ]);
+    expect(collected.configuration.spanProcessors).toHaveLength(3);
+  });
+
+  it("skips the env OTLP fallback when OTEL_EXPORTER_OTLP_PROTOCOL is grpc or unsupported", () => {
+    vi.stubEnv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317");
+    vi.stubEnv("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const collected = collectOtelPipeline([otelIntegration()]);
+      expect(collected.configuration.spanProcessors).toHaveLength(0);
+      expect(warn).toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

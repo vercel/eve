@@ -241,6 +241,62 @@ describe("SessionInputQueue", () => {
     expect(queue.takeNext()).toMatchObject({ sequences: [thanks] });
   });
 
+  it("keeps queued and steering deliveries separate when auth attributes or subject differ, honoring preserveAuthAttributes", () => {
+    const base = {
+      attributes: { action_token: "tok-1", ref: "a" },
+      authenticator: "slack",
+      issuer: "slack:T1",
+      principalId: "ALICE",
+      principalType: "user" as const,
+      subject: "sub-1",
+    };
+    const diffAttr = { ...base, attributes: { action_token: "tok-1", ref: "b" } };
+    const diffSubject = { ...base, subject: "sub-2" };
+    const omittedToken = { ...base, attributes: { ref: "a" } };
+    const turn = { callerCallId: undefined, principal: principalOf(base) };
+
+    const steerQueue = new SessionInputQueue([]);
+    const s1 = steerQueue.enqueueDelivery({
+      auth: base,
+      kind: "deliver",
+      payloads: [{ message: "first" }],
+    })!.sequence;
+    const s2 = steerQueue.enqueueDelivery({
+      auth: diffAttr,
+      kind: "deliver",
+      payloads: [{ message: "second" }],
+    })!.sequence;
+    const s3 = steerQueue.enqueueDelivery({
+      auth: diffSubject,
+      kind: "deliver",
+      payloads: [{ message: "third" }],
+    })!.sequence;
+    const admitted = new Set([s1, s2, s3]);
+    expect(steerQueue.takeSteering(admitted, turn)?.sequences).toEqual([s1]);
+    expect(steerQueue.takeSteering(admitted, turn)?.sequences).toEqual([s2]);
+    expect(steerQueue.takeSteering(admitted, turn)?.sequences).toEqual([s3]);
+
+    const preservedQueue = new SessionInputQueue([]);
+    const p1 = preservedQueue.enqueueDelivery({
+      auth: base,
+      kind: "deliver",
+      payloads: [{ message: "first" }],
+      preserveAuthAttributes: ["action_token"],
+    })!.sequence;
+    const p2 = preservedQueue.enqueueDelivery({
+      auth: omittedToken,
+      kind: "deliver",
+      payloads: [{ message: "second" }],
+      preserveAuthAttributes: ["action_token"],
+    })!.sequence;
+    const next = preservedQueue.takeNext();
+    expect(next).toMatchObject({
+      delivery: { auth: { attributes: { action_token: "tok-1", ref: "a" } } },
+      kind: "turn",
+      sequences: [p1, p2],
+    });
+  });
+
   describe("deliveries from an outside event source", () => {
     const alice = {
       attributes: {},

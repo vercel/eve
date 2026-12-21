@@ -1,6 +1,7 @@
 import {
   ANONYMOUS_PRINCIPAL,
   principalOf,
+  sameAuthContext,
   type PrincipalAuth,
   type TurnPrincipalPolicy,
 } from "#kernel/principal.js";
@@ -23,6 +24,7 @@ export interface AdmissionDelivery {
   readonly caller?: { readonly callId: string };
   readonly deliveryMetadata?: readonly { readonly channelKind: string }[];
   readonly payloads: readonly { readonly answers?: unknown; readonly message?: unknown }[];
+  readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: TurnPrincipalPolicy;
   readonly reply?: true;
   readonly turnPolicy?: "steer" | "queue";
@@ -108,14 +110,26 @@ export function isSteeringMessage(
   );
 }
 
-export function canCoalesceFollowup(
-  firstPrincipal: string,
-  activeCallId: string | undefined,
-  next: Pick<AdmissionDelivery, "auth" | "caller" | "reply">,
+export function canCoalesceSteering(
+  first: Pick<AdmissionDelivery, "auth">,
+  next: Pick<AdmissionDelivery, "auth" | "preserveAuthAttributes">,
+  turn: Pick<SteeringTurn, "principal">,
 ): boolean {
-  if (firstPrincipal === ANONYMOUS_PRINCIPAL) return false;
+  if (next.auth === undefined) {
+    return first.auth === undefined || principalOf(first.auth) === turn.principal;
+  }
+  if (first.auth === undefined) return false;
+  return sameAuthContext(first.auth, next.auth, next.preserveAuthAttributes);
+}
+
+export function canCoalesceFollowup(
+  firstAuth: PrincipalAuth | null | undefined,
+  activeCallId: string | undefined,
+  next: Pick<AdmissionDelivery, "auth" | "caller" | "preserveAuthAttributes" | "reply">,
+): boolean {
+  if (principalOf(firstAuth) === ANONYMOUS_PRINCIPAL) return false;
   if (next.reply === true) return false;
-  if (principalOf(next.auth) !== firstPrincipal) return false;
+  if (!sameAuthContext(firstAuth, next.auth, next.preserveAuthAttributes)) return false;
   return (
     activeCallId === undefined || next.caller === undefined || next.caller.callId === activeCallId
   );

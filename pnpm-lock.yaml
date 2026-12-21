@@ -1879,7 +1879,7 @@ importers:
         specifier: ^0.47.1
         version: 0.47.1
       '@opentelemetry/api':
-        specifier: ^1.9.0
+        specifier: ^1.3.0
         version: 1.9.1
       braintrust:
         specifier: ^3.0.0
@@ -1891,7 +1891,7 @@ importers:
         specifier: 1.5.1
         version: 1.5.1
       zod:
-        specifier: ^4.6.6
+        specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
       '@agentclientprotocol/sdk':
@@ -1918,9 +1918,6 @@ importers:
       '@ai-sdk/provider-utils':
         specifier: 'catalog:'
         version: 5.0.91(zod@4.6.7)
-      '@cfworker/json-schema':
-        specifier: 4.1.6
-        version: 4.1.6
       '@chat-adapter/slack':
         specifier: 4.47.0
         version: 4.47.0(ai@7.1.4(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7)
@@ -2059,9 +2056,6 @@ importers:
       emulate:
         specifier: 0.13.1
         version: 0.13.1
-      eventsource-parser:
-        specifier: 4.1.3
-        version: 4.1.3
       jose:
         specifier: 6.2.17
         version: 6.2.17
@@ -3034,9 +3028,6 @@ packages:
 
   '@cacheable/utils@2.5.0':
     resolution: {integrity: sha512-buipgOVDkkPXNR5+xBpDw7Zk2n1EvU7qBJCNUcL7rhQ//kfpOXPAvQ511Os0vpLYJ1pZnvudNytkQt2hst3wqA==}
-
-  '@cfworker/json-schema@4.1.6':
-    resolution: {integrity: sha512-YzVGTHXf4bzlyAL5KAvHYCdNbbt6zM5cYkAgxqxQPDQM6aZ4ShIIN5yJ+6q7YeonnevxT8k/LmD2tJi/jOiKkg==}
 
   '@changesets/apply-release-plan@8.1.1':
     resolution: {integrity: sha512-nk2Hbq3M9NeHMdaIRBDvawKrQJzXB9sGyBUE5yWnIKtvdcNCPj75zBekJYr0gTT2ecJH3eFeTrc8eisPImcv0Q==}
@@ -12475,10 +12466,6 @@ packages:
     resolution: {integrity: sha512-EKN1vKAMcZ8MlYMpaNuxN6R9yakzH6uajHcHVTqWJzvu5pWw9DyhbP35HH8MVBQ+dZjAfDxk+A8NiR9KWaXiyQ==}
     engines: {node: '>=18.0.0'}
 
-  eventsource-parser@4.1.3:
-    resolution: {integrity: sha512-jZVIVilXZfAx6H20ZKKEj5dabbpD9ETmMj3uHsjMmgBzBHB6tsHrmdWB4mAiy3amtN6MOoVkfXRQu4wf1n88Rw==}
-    engines: {node: '>=22.12'}
-
   evlog@2.35.1:
     resolution: {integrity: sha512-/iA9tkG1O0O9YOHKHi6K5b7bNC53yrhBDTZ2wqMymHsj3+QhxFOsn5kP12ngPxNwUESSll5lkvU+bYVPaV0tgQ==}
     engines: {node: '>=18.0.0'}
@@ -18790,8 +18777,6 @@ snapshots:
     dependencies:
       hashery: 1.5.1
       keyv: 5.6.0
-
-  '@cfworker/json-schema@4.1.6': {}
 
   '@changesets/apply-release-plan@8.1.1':
     dependencies:
@@ -28857,8 +28842,6 @@ snapshots:
   eventsource-parser@1.1.2: {}
 
   eventsource-parser@3.1.1: {}
-
-  eventsource-parser@4.1.3: {}
 
   evlog@2.35.1(656443ebc9f2f01ad7ccc6ec3a188f4a):
     optionalDependencies:

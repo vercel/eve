@@ -180,6 +180,11 @@ function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier,
     resolveId(source, importer, options) {
       if (importer === undefined) return null;
       if (source.startsWith("#") && typeof importer === "string") {
+        const cleanImporter = importer.split(/[?#]/u, 1)[0];
+        const relFromSrc = relative(SRC_ABS_DIR, cleanImporter).replaceAll("\\", "/");
+        if (relFromSrc.startsWith("self-modification/")) {
+          return { id: source, external: true };
+        }
         const targetSubpath = resolveInternalHashTarget(source);
         if (targetSubpath !== undefined) {
           const id = relativeDistTarget(importer, join(DIST_SRC_ABS_DIR, targetSubpath));

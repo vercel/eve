@@ -2,6 +2,7 @@ import { traceConnectionEventRequest } from "#internal/nitro/routes/channel-requ
 import {
   connectionEventAttributes,
   connectionEventError,
+  connectionEventErrorFields,
   connectionEventTraceContext,
 } from "#instrumentation/tracing/eve/connection-events.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -85,11 +86,12 @@ export async function handleConnectionEventRequest(
     } catch (error) {
       if (isObject(error) && error.code === "invalid_delivery")
         return new Response(null, { status: 401 });
+      const sanitized = connectionEventError(error);
       logError(
         createLogger("connection.events.receiver"),
         "connection event receipt failed",
-        connectionEventError(error),
-        { ...identifiers, stage },
+        sanitized,
+        { ...identifiers, ...connectionEventErrorFields(sanitized), stage },
       );
       return new Response(null, { status: 503, headers: { "Retry-After": "5" } });
     }
