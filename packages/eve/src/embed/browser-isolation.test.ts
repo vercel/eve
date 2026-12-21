@@ -490,4 +490,41 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
       session.close();
     }
   });
+
+  it("keeps request callbacks read-only when below() is started before a synchronous state write", async () => {
+    const count = stateMod.defineState("browser-pending-below-count", () => 0);
+    let writeWhilePendingError: unknown;
+    const model = new MockLanguageModelV3({
+      doStream: async () => ({
+        stream: streamFromChunks(textChunks("t1", ["ok"])),
+      }),
+    });
+
+    const session = sessionMod.createCoreSession({
+      agent: {
+        harness: harnessMod.defineHarness({
+          request: async (_ctx, below) => {
+            const pending = below();
+            try {
+              count.update((n) => n + 1);
+            } catch (error) {
+              writeWhilePendingError = error;
+            }
+            return pending;
+          },
+        }),
+        model,
+      },
+      sessionId: "iso-pending-below-write",
+      storage: sessionMod.memory(),
+    });
+
+    try {
+      const result = await session.send("hello");
+      expect(result.status).toBe("idle");
+      expect(writeWhilePendingError).toBeInstanceOf(Error);
+    } finally {
+      session.close();
+    }
+  });
 });

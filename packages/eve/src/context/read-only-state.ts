@@ -32,8 +32,11 @@ export function runInReadOnlyState<T>(fn: () => T, stage: string | null = "on"):
   return withContextScopeValue(READ_ONLY_STATE, stage, fn);
 }
 
-export function runOutsideReadOnlyState<T>(fn: () => T): T {
-  return runInReadOnlyState(fn, null);
+export function runOutsideReadOnlyState<T>(fn: () => Promise<T> | T): Promise<T> {
+  if (hasNativeAsyncContext) {
+    return runInReadOnlyState(() => Promise.resolve(fn()), null);
+  }
+  return Promise.resolve().then(() => runWithFallbackStage(null, fn));
 }
 
 export function readOnlyStateStage(): string | undefined {
