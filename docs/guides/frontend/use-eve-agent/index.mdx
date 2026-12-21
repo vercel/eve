@@ -26,6 +26,7 @@ React, [Vue](/docs/guides/frontend/use-eve-agent-vue), [Svelte](/docs/guides/fro
 | `clear`, `compact` | Queue a context change and return its delivery                                 |
 | `end`              | Retire the server-side session and return its delivery                         |
 | `newSession`       | Clear local state and the local session cursor                                 |
+| `replaceSession`   | Switch to a saved `SessionSnapshot` in place without remounting                |
 
 About snapshots:
 
@@ -53,7 +54,7 @@ About snapshots:
 | `prepareSend`                                                 | none               | Adjust each turn just before it is sent, for example to add `clientContext`                                                       |
 | `onData`, `onEvent`, `onError`, `onFinish`, `onSessionChange` | none               | See [Lifecycle callbacks](#lifecycle-callbacks). Pass `useEveAgent<MyData>()` to type `onData`                                    |
 
-`agent`, `baseUrl`, `session`, `initialEvents`, `initialSession`, `auth`, `headers`, `credentials`, `optimistic`, `followAgents`, and `resume` are read once, when the hook creates its store. Remount the component, for example with `key={chat.id}`, to change them. React reads `fetch`, `prewarm`, `followWhile`, and the callbacks on every render. Vue, Svelte, and Solid read `fetch` and `prewarm` when the binding is created and `followWhile` from their options object.
+`agent`, `baseUrl`, `session`, `initialEvents`, `initialSession`, `auth`, `headers`, `credentials`, `optimistic`, `followAgents`, and `resume` are read once, when the hook creates its store. Remount the component, for example with `key={chat.id}`, to change connection or store options, or call `replaceSession(snapshot, options?)` to switch to another saved session in place. React reads `fetch`, `prewarm`, `followWhile`, and the callbacks on every render. Vue, Svelte, and Solid read `fetch` and `prewarm` when the binding is created and `followWhile` from their options object.
 
 ## Status
 
