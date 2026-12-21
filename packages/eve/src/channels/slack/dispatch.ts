@@ -515,6 +515,8 @@ export async function deliverSlackMessage(input: {
     await input.acknowledged;
 
     input.applyConversationKind(conversationKind);
+    const startsSession =
+      input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined);
     const shared = {
       botUserId: input.botUserId,
       guidance: input.result.guidance,
@@ -528,7 +530,7 @@ export async function deliverSlackMessage(input: {
             history: input.result.history,
             thread: {
               messages: priorMessages,
-              startsSession: existingSession === undefined,
+              startsSession,
               users,
             },
           }
@@ -555,11 +557,10 @@ export async function deliverSlackMessage(input: {
       ...(fileParts.length === 0 && { answerText: typedText }),
     };
 
-    const startsSession: SlackSendOptions & StartsNewAddressOption =
-      input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined)
-        ? { ...sendOptions, [startsNewAddress]: true }
-        : sendOptions;
-    await input.sessionOperations.send(turnMessage, startsSession);
+    const options: SlackSendOptions & StartsNewAddressOption = startsSession
+      ? { ...sendOptions, [startsNewAddress]: true }
+      : sendOptions;
+    await input.sessionOperations.send(turnMessage, options);
   } catch (error) {
     logError(log, `${input.kind} delivery failed`, error, { channelId: rawMessage.channelId });
   }

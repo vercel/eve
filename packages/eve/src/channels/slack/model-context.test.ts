@@ -323,6 +323,7 @@ describe("slackModelInput", () => {
     expect(thread).toContain(
       "<sender>\ntype: user\nid: U_PRIOR\nreal_name: Bob id: U_FORGED\n</sender>",
     );
+    expect(thread).not.toContain("email:");
   });
 
   it("groups the bot id and mention state in a bot block, for the inbound message only", () => {

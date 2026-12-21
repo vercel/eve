@@ -182,11 +182,11 @@ export function slackModelInput(
   input: SlackModelInputOptions | SlackModelInputEditOptions,
 ): SlackModelInput {
   if (input.edit !== undefined) {
-    return { message: formatSlackModelMessage(inboundEditModelMessage(input, input.edit)) };
+    return { message: formatSlackModelMessage(inboundEditModelMessage(input)) };
   }
 
   const attributed = formatSlackModelMessage(inboundModelMessage(input));
-  const priorMessages = (input.thread?.messages ?? []).map(threadModelMessage);
+  const priorMessages = input.thread?.messages ?? [];
   const users = input.thread?.users;
   const seedsHistory =
     priorMessages.length > 0 && input.history === undefined && input.thread?.startsSession === true;
@@ -225,10 +225,8 @@ function inboundModelMessage(
   };
 }
 
-function inboundEditModelMessage(
-  input: SlackModelInputEditOptions,
-  edit: SlackModelInputEditOptions["edit"],
-): SlackModelMessageInput {
+function inboundEditModelMessage(input: SlackModelInputEditOptions): SlackModelMessageInput {
+  const { edit } = input;
   const model = inboundModelMessage(input);
   const diff =
     edit.previousText === undefined
@@ -275,17 +273,8 @@ function slackModelContent(input: string): string {
   return markdown;
 }
 
-interface ThreadModelMessage {
-  readonly message: SlackModelThreadMessage;
-  readonly markdown: string;
-}
-
-function threadModelMessage(message: SlackModelThreadMessage): ThreadModelMessage {
-  return { message, markdown: slackMrkdwnToGfm(message.text) };
-}
-
 function formatThreadContext(
-  messages: readonly ThreadModelMessage[],
+  messages: readonly SlackModelThreadMessage[],
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): string {
   return [
@@ -296,11 +285,11 @@ function formatThreadContext(
 }
 
 function formatThreadMessage(
-  { message, markdown }: ThreadModelMessage,
+  message: SlackModelThreadMessage,
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): string {
   return formatSlackModelMessage({
-    content: markdown,
+    content: slackMrkdwnToGfm(message.text),
     senderId: message.user ?? message.botId,
     senderInfo: message.user ? users?.get(message.user) : undefined,
     senderType: threadSenderType(message),
@@ -317,13 +306,13 @@ function threadSenderType(message: SlackModelThreadMessage): SlackModelMessageIn
 }
 
 function threadSessionHistory(
-  messages: readonly ThreadModelMessage[],
+  messages: readonly SlackModelThreadMessage[],
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): SessionHistoryMessage[] {
-  return messages.flatMap((entry): SessionHistoryMessage[] => {
-    if (entry.markdown.trim().length === 0) return [];
-    if (entry.message.isMe)
-      return [{ id: entry.message.ts, role: "assistant", text: entry.markdown }];
-    return [{ id: entry.message.ts, role: "user", text: formatThreadMessage(entry, users) }];
+  return messages.flatMap((message): SessionHistoryMessage[] => {
+    const markdown = slackMrkdwnToGfm(message.text);
+    if (markdown.trim().length === 0) return [];
+    if (message.isMe) return [{ id: message.ts, role: "assistant", text: markdown }];
+    return [{ id: message.ts, role: "user", text: formatThreadMessage(message, users) }];
   });
 }
