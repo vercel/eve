@@ -15,17 +15,12 @@ interface Snapshot {
   readonly pending: readonly ReceivedEvent[];
 }
 
-const EVE_GLOBALS_KEY = "__eve_globals__" as const;
-type EveGlobalHost = typeof globalThis & { [EVE_GLOBALS_KEY]?: Map<string, unknown> };
-const globals = ((globalThis as EveGlobalHost)[EVE_GLOBALS_KEY] ??= new Map());
+const globals = ((globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__ ??=
+  new Map());
 const SESSION_VIEW_KEY = "eve.session-view-registry.v1";
 const snapshots =
-  (globals.get(SESSION_VIEW_KEY) as WeakMap<SessionView, Snapshot> | undefined) ??
-  (() => {
-    const next = new WeakMap<SessionView, Snapshot>();
-    globals.set(SESSION_VIEW_KEY, next);
-    return next;
-  })();
+  (globals.get(SESSION_VIEW_KEY) as WeakMap<SessionView, Snapshot> | undefined) ?? new WeakMap();
+globals.set(SESSION_VIEW_KEY, snapshots);
 const immutableRows = new WeakMap<object, object>();
 
 const EMPTY_TABLE: Readonly<Record<string, never>> = Object.freeze({});
