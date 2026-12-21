@@ -54,6 +54,7 @@ import type {
 import type { JsonObject } from "#shared/json.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { definedFields } from "#shared/objects.js";
+import { validateToolChoiceAndTimeout } from "#shared/validate-harness-request.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
 
 import { credentialedModelOf } from "./credentialed-model.js";
@@ -118,6 +119,7 @@ export function streamModelAttempt(
   override: Pick<CallAttemptRequest, "reasoning" | "timeout" | "toolChoice">,
   options: Parameters<typeof streamText<ToolSet>>[0],
 ): ReturnType<typeof streamText<ToolSet>> {
+  validateToolChoiceAndTimeout(override.toolChoice, override.timeout, options.tools, "call");
   const toolChoice = toAiSdkToolChoice(override.toolChoice);
   return streamText({
     ...options,
@@ -361,6 +363,8 @@ export function refreshSwitchedRequest(
     promptCache: current.promptCache,
     providerOptions: mergeProviderOptionsShallow(baseProviderOptions, explicitProviderOptions),
     reasoning: explicit.has("reasoning") ? current.reasoning : defaultReasoning,
+    timeout: current.timeout,
+    toolChoice: current.toolChoice,
     tools: explicit.has("tools") ? current.tools : (defaultTools ?? current.tools),
   });
 }

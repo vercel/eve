@@ -131,14 +131,20 @@ export interface HarnessModelSnapshot {
   readonly promptCache?: HarnessModelPromptCache;
 }
 
-/** Tool selection constraint passed to a model call. */
+/**
+ * Tool selection constraint passed to a model call.
+ * `"required"` requires at least one tool in `request.tools`, and `{ tool }` must name a tool present in `request.tools`.
+ */
 export type HarnessToolChoice = "auto" | "none" | "required" | { readonly tool: string };
 
-/** Stream timeout overrides (in milliseconds) passed to a model call. */
+/**
+ * Stream timeout overrides (in milliseconds) passed to a model call.
+ * Defaults to 600,000 ms (10 minutes); values must be positive finite numbers at most `2_147_483_647` ms.
+ */
 export interface HarnessCallTimeout {
-  /** Maximum time in milliseconds to wait for the first streamed model chunk before timing out. */
+  /** Maximum time in milliseconds to wait for the first streamed model chunk before timing out (max `2_147_483_647`). */
   readonly firstChunkMs?: number;
-  /** Maximum time in milliseconds to wait between consecutive streamed model chunks before timing out. */
+  /** Maximum time in milliseconds to wait between consecutive streamed model chunks before timing out (max `2_147_483_647`). */
   readonly chunkMs?: number;
 }
 

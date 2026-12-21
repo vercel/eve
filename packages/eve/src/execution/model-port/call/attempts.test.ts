@@ -753,24 +753,28 @@ describe("image rejection recovery", () => {
     expect(result.outcome).toEqual({ kind: "continue" });
     expect(seenToolChoices).toEqual([{ toolName: "lookup", type: "tool" }]);
 
+    const { DefinitionFailedError } = await import("#shared/definition-error.js");
+    const { refreshSwitchedRequest, streamModelAttempt } =
+      await import("#execution/model-port/call/attempt-helpers.js");
+
     expect(() =>
       validateHarnessRequest(
         { instructions: [], messages: [], toolChoice: "invalid", tools: {} },
         "test",
       ),
-    ).toThrow(/toolChoice/);
+    ).toThrow(DefinitionFailedError);
     expect(() =>
       validateHarnessRequest(
         { instructions: [], messages: [], toolChoice: "required", tools: {} },
         "test",
       ),
-    ).toThrow(/toolChoice "required" cannot be used when request\.tools is empty/);
+    ).toThrow(DefinitionFailedError);
     expect(() =>
       validateHarnessRequest(
         { instructions: [], messages: [], toolChoice: { tool: "missing" }, tools: {} },
         "test",
       ),
-    ).toThrow(/tool "missing" is not present in request\.tools/);
+    ).toThrow(DefinitionFailedError);
     expect(() =>
       validateHarnessRequest(
         { instructions: [], messages: [], timeout: "invalid", tools: {} },
@@ -801,5 +805,31 @@ describe("image rejection recovery", () => {
         "test",
       ),
     ).toThrow(/timeout\.chunkMs/);
+
+    const switched = refreshSwitchedRequest(
+      {
+        instructions: [],
+        messages: [],
+        timeout: { chunkMs: 4_000, firstChunkMs: 5_000 },
+        toolChoice: "none",
+        tools: {},
+      },
+      new Set(["timeout", "toolChoice"]),
+    );
+    expect(switched.toolChoice).toBe("none");
+    expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000 });
+
+    expect(() =>
+      streamModelAttempt(
+        { timeout: { chunkMs: 2_147_483_648 } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      streamModelAttempt(
+        { toolChoice: { tool: "missing" } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
   });
 });
