@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { parseToolStubs } from "#tool-stubs/rules.js";
 import { StubPlayback } from "#tool-stubs/playback.js";
@@ -52,6 +52,32 @@ describe("supported tool stub constraints", () => {
     expect(matches(schema, value)).toBe(true);
     expect(value).toEqual({ untouched: true });
     expect(schema).toEqual({ properties: { status: { default: "open" } } });
+  });
+
+  it("skips default materialization during matching even for array-item defaults", () => {
+    const schema: JsonObject = {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          payload: { default: { blob: "x".repeat(1024) } },
+        },
+      },
+    };
+    const playback = new StubPlayback(
+      parseToolStubs([
+        { id: "rule", tool: "lookup", match: { value: schema }, outcome: { response: "matched" } },
+      ]),
+    );
+    const cloneSpy = vi.spyOn(globalThis, "structuredClone");
+    try {
+      const value = Array.from({ length: 100 }, () => ({}));
+      const result = playback.call({ callId: "call", tool: "lookup", input: { value } });
+      expect(result.kind).toBe("stub");
+      expect(cloneSpy).not.toHaveBeenCalled();
+    } finally {
+      cloneSpy.mockRestore();
+    }
   });
 });
 

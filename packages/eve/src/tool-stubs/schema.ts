@@ -93,7 +93,7 @@ const constraintValidator = createJsonSchemaValidator(
     ],
   },
   undefined,
-  { failClosed: true },
+  { applyDefaults: false, failClosed: true },
 );
 
 function escapePointerSegment(segment: string): string {
@@ -214,6 +214,7 @@ export function createStubValidator(value: JsonObject | boolean): StubValidator 
     return { validate: () => ({ valid: value }) };
   }
   const validate = createJsonSchemaValidator(structuredClone(value), undefined, {
+    applyDefaults: false,
     failClosed: true,
   });
   return {

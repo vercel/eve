@@ -61,9 +61,10 @@ const isStr = (v: unknown): v is string => typeof v === "string";
 export function createJsonSchemaValidator(
   schema: JsonObject,
   check?: (value: unknown) => string | undefined,
-  options?: { readonly failClosed?: boolean },
+  options?: { readonly applyDefaults?: boolean; readonly failClosed?: boolean },
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
   const failClosed = options?.failClosed === true;
+  const shouldApplyDefaults = options?.applyDefaults !== false;
   let schemaChecked = false;
   let schemaError: string | null = null;
   let warned = false;
@@ -96,9 +97,9 @@ export function createJsonSchemaValidator(
     }
     if (issues.length > 0) return { issues };
 
-    const filled = applyDefaults(schema, schema, value);
-    const message = check?.(filled);
-    return message === undefined ? { value: filled } : { issues: [{ message }] };
+    const output = shouldApplyDefaults ? applyDefaults(schema, schema, value) : value;
+    const message = check?.(output);
+    return message === undefined ? { value: output } : { issues: [{ message }] };
   };
 }
 

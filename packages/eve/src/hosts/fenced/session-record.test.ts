@@ -42,7 +42,7 @@ function makeValidator(defName: keyof typeof storageSchema.$defs) {
       $ref: `#/$defs/${String(defName)}`,
     },
     undefined,
-    { failClosed: true },
+    { applyDefaults: false, failClosed: true },
   );
   return {
     validate(value: unknown) {
