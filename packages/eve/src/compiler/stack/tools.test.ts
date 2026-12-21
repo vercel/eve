@@ -8,8 +8,7 @@ import {
   evaluationError,
   definitionSession,
 } from "./stack.fixtures.js";
-import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
-import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { HistoryStateKey } from "#context/keys.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { captureLogRecords } from "#testing/log-records.js";
@@ -26,7 +25,7 @@ import { bash } from "#tools/provided/bash.js";
 import { WEB_SEARCH_TOOL_DESCRIPTION, webSearch } from "#tools/provided/web-search.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
-import { stepDraft } from "#definitions/harness/stack.js";
+import { resolveStep } from "#definitions/harness/stack.js";
 import { contextStorage } from "#context/container.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { nativeCatalog } from "#testing/catalog-fixtures.js";
@@ -568,17 +567,14 @@ describe("dynamic tools", () => {
     });
 
     const evalsBeforeMetadata = evaluations;
-    forgetSessionLive(ctx.get(SessionIdKey)!);
-    const draft = await contextStorage.run(ctx, () =>
-      stepDraft(
+    const { draft } = await contextStorage.run(ctx, () =>
+      resolveStep(
         {
           config: { harness },
           ctx,
           finalReplyOnly: false,
           session: { history: [], rootSessionId: undefined, state: {} } as never,
         },
-        undefined,
-        undefined,
         { metadataOnly: true },
       ),
     );

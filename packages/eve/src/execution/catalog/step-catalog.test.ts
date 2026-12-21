@@ -25,7 +25,7 @@ import { writeDefinitionsState } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { harnessContext } from "#definitions/harness/context.js";
-import { evaluateStepValues, runCallStage } from "#definitions/harness/stack.js";
+import { resolveStep, runCallStage } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey, SessionKey, ToolStubsKey } from "#context/keys.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
@@ -233,14 +233,14 @@ describe("buildStepCatalog", () => {
         await sessionHarness(ctx),
         toolMap(inlineTool("refund_invoice", { deferred: true })),
       );
-      await evaluateStepValues(
+      await resolveStep(
         {
           config: { harness: activeHarness },
           ctx,
           finalReplyOnly: false,
           session: {},
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
       );
       const advertisedTools = Object.fromEntries([
         ...[...reachingEverything.advertised].map(([name, def]) => [
