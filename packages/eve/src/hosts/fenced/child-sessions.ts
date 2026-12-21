@@ -664,14 +664,34 @@ export function createChildSessionsHost<
     readChildSessionsState(
       store ? store.session().state : (await adapter.parentRecord(pid))?.state,
     );
+  const assertLiveChildInvariant = (
+    name: string,
+    existing: ChildSessionRecord | undefined,
+    next: ChildSessionRecord,
+  ) => {
+    if (!existing || existing.closed) return;
+    if (existing.target !== next.target) {
+      throw new Error(`Child session "${name}" is already open for target "${existing.target}".`);
+    }
+    if (existing.relayApprovals === "human" && next.relayApprovals !== "human") {
+      throw new Error(`Cannot downgrade live child session "${name}" from human approval relay.`);
+    }
+  };
   const writeEntry = async (
     pid: string,
     name: string,
     next: ChildSessionRecord,
     store?: SessionStore,
   ) => {
-    if (!store) return void (await adapter.patchStoredChild?.(pid, name, () => next));
+    if (!store) {
+      return void (await adapter.patchStoredChild?.(pid, name, (existing) => {
+        assertLiveChildInvariant(name, existing, next);
+        return next;
+      }));
+    }
     const cur = store.session();
+    const existing = readChildSessionsState(cur.state)[name];
+    assertLiveChildInvariant(name, existing, next);
     const state = CHILD_SESSIONS_SLOT.write(cur.state, {
       ...readChildSessionsState(cur.state),
       [name]: next,
@@ -1053,6 +1073,7 @@ export function createChildSessionsHost<
         const updated: ChildSessionRecord = {
           ...baseRec,
           ...auth,
+          cancelled: undefined,
           collected: undefined,
           deliveryId,
           error: undefined,
@@ -1181,15 +1202,14 @@ export function createChildSessionsHost<
             (wait.child.length === 1 || (!claimed.has(n) && !claimedWaits.has(`${pid}:${n}`))),
         );
         if (!candidates.length) return await done([]);
+        const isReady = (n: string) =>
+          liveErrors.has(map[n]!.childSessionId) ||
+          map[n]!.error !== undefined ||
+          !running.has(map[n]!.childSessionId);
         targetName =
-          candidates.length === 1
+          candidates.length === 1 && (wait.wakeAt === undefined || isReady(candidates[0]!))
             ? candidates[0]!
-            : candidates.find(
-                (n) =>
-                  liveErrors.has(map[n]!.childSessionId) ||
-                  map[n]!.error !== undefined ||
-                  !running.has(map[n]!.childSessionId),
-              );
+            : candidates.find(isReady);
         if (!targetName) {
           if (wait.wakeAt !== undefined && now() >= wait.wakeAt) return await done([], true);
           let timer: ReturnType<typeof setTimeout> | undefined;

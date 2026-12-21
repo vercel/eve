@@ -45,12 +45,19 @@ export function resolveSessionStepResult(
       if (outcome.hold?.kind === "request") {
         return {
           action: "paused",
-          ...pausedOnInteraction(session, storedProjection(session.state)),
+          ...pausedOnInteraction(session, storedProjection(session.state), outcome.wakeAt),
           ...values,
         };
       }
       const calls = pausedOnCalls(session);
-      if (calls !== undefined) return { action: "paused", ...calls, ...values };
+      if (calls !== undefined) {
+        return {
+          action: "paused",
+          ...calls,
+          ...(outcome.wakeAt !== undefined && { wakeAt: outcome.wakeAt }),
+          ...values,
+        };
+      }
       const continuations = pausedOnContinuations(session, outcome.wakeAt);
       if (continuations !== undefined) return { action: "paused", ...continuations, ...values };
       return pausedOrParked(session, values);

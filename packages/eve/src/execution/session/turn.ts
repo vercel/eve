@@ -314,8 +314,7 @@ export class SessionExecution {
         : undefined;
     const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
     const CONTINUATION_WAKE_ID = "__continuation_wake__";
-    const continuationWakeAt =
-      paused.on === "continuations" || paused.on === "tasks" ? paused.wakeAt : undefined;
+    const continuationWakeAt = paused.wakeAt;
     let continuationTimer: Promise<string> | undefined =
       continuationWakeAt !== undefined
         ? this.input.host.until(continuationWakeAt).then(() => CONTINUATION_WAKE_ID)
@@ -339,7 +338,7 @@ export class SessionExecution {
       }
       if (paused.on === "tasks") {
         const table = sessionTaskTable(this.input.cursor);
-        if (Object.keys(table).length > 0 || continuationTimer === undefined) {
+        if (table.tasks.length > 0 || continuationTimer === undefined) {
           const wake = taskPauseWake(table, interrupted);
           if (wake !== undefined) {
             const input = this.withSteering(turn, {});

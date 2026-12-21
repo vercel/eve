@@ -142,7 +142,11 @@ export const answerOf = (row: ResponseRow) => ({
 export function inspectHooked(store: SessionStore, kind: string): ContinuationSummary[] {
   const tables = tablesOf(store);
   return cd.continuationsOfKind(store, kind).map((summary) => {
-    const ready = summary.waiting?.askIds?.some(
+    const legacyAskIds = summary.waiting?.hookTokens?.filter(
+      (id) => tables.interactions[id] !== undefined,
+    );
+    const askIds = [...(summary.waiting?.askIds ?? []), ...(legacyAskIds ?? [])];
+    const ready = askIds.some(
       (id) => tables.interactions[id]?.status !== "open" || standingAnswer(store, id) !== undefined,
     );
     if (ready !== true) return summary;
@@ -579,146 +583,148 @@ export function createResumableToolDriver(
       if (!cur || !init) return cont();
       let rec = init;
       const detached = cur.detached === true;
-      const { catalog: baseCat, def } = await loadDef(rt, store, rec.toolName, rec.input);
-      const settle = (v: JsonValue, err: boolean, u?: TokenUsage) =>
-        cd.settleProjectedContinuationCall(rt, store, callId, rec.toolName, def, v, err, u);
-      const finish = async (
-        v: JsonValue,
-        err: boolean,
-        raw?: boolean,
-        u?: TokenUsage,
-      ): Promise<StepResult> => {
-        await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
-        if (detached)
-          await cd.completeDetachedContinuation(rt, store, callId, rec.toolName, def, v, err);
-        else if (raw)
-          await cd.settleContinuationCall(
-            rt,
-            store,
-            callId,
-            rec.toolName,
-            { type: "error-text", value: String(v) },
-            u,
-          );
-        else await settle(v, err, u);
-        return cont();
-      };
-      const spec = resumableSpecOf(specs, rec.toolName, def);
-      if (!spec) return await finish(`Unknown durable tool "${rec.toolName}".`, true, true);
-      const catalog = rec.excludedTools?.length
-        ? baseCat?.narrow(new Set(rec.excludedTools))
-        : baseCat;
-      const { waiting: _w, ...unparked } = cur;
-      const persist = async (
-        waiting?: ContinuationWait,
-        patch?: Record<string, JsonValue | undefined>,
-      ) => {
-        if (patch) {
-          const next: Record<string, JsonValue> = { ...rec };
-          for (const [k, v] of Object.entries(patch)) {
-            if (v === undefined) delete next[k];
-            else next[k] = v;
+      return await withDetachedAuthSnapshot(rt.ctx, detached, cur.task?.authSnapshot, async () => {
+        const { catalog: baseCat, def } = await loadDef(rt, store, rec.toolName, rec.input);
+        const settle = (v: JsonValue, err: boolean, u?: TokenUsage) =>
+          cd.settleProjectedContinuationCall(rt, store, callId, rec.toolName, def, v, err, u);
+        const finish = async (
+          v: JsonValue,
+          err: boolean,
+          raw?: boolean,
+          u?: TokenUsage,
+        ): Promise<StepResult> => {
+          await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
+          if (detached)
+            await cd.completeDetachedContinuation(rt, store, callId, rec.toolName, def, v, err);
+          else if (raw)
+            await cd.settleContinuationCall(
+              rt,
+              store,
+              callId,
+              rec.toolName,
+              { type: "error-text", value: String(v) },
+              u,
+            );
+          else await settle(v, err, u);
+          return cont();
+        };
+        const spec = resumableSpecOf(specs, rec.toolName, def);
+        if (!spec) return await finish(`Unknown durable tool "${rec.toolName}".`, true, true);
+        const catalog = rec.excludedTools?.length
+          ? baseCat?.narrow(new Set(rec.excludedTools))
+          : baseCat;
+        const { waiting: _w, ...unparked } = cur;
+        const persist = async (
+          waiting?: ContinuationWait,
+          patch?: Record<string, JsonValue | undefined>,
+        ) => {
+          if (patch) {
+            const next: Record<string, JsonValue> = { ...rec };
+            for (const [k, v] of Object.entries(patch)) {
+              if (v === undefined) delete next[k];
+              else next[k] = v;
+            }
+            rec = next as ResumableContinuationRecord;
           }
-          rec = next as ResumableContinuationRecord;
-        }
-        assertJournalLimit(rec, maxBytes);
-        const nextTask =
-          unparked.task !== undefined
-            ? {
-                ...unparked.task,
-                ...(waitingOnOfContinuationWait(waiting) !== undefined && {
-                  waitingOn: waitingOnOfContinuationWait(waiting),
-                }),
-              }
-            : undefined;
-        await store.apply(
-          saveContinuations(store.view(), [
-            {
-              ...unparked,
-              ...(nextTask !== undefined && { task: nextTask }),
-              state: rec,
-              ...(waiting && { waiting }),
-            },
-          ]),
+          assertJournalLimit(rec, maxBytes);
+          const nextTask =
+            unparked.task !== undefined
+              ? {
+                  ...unparked.task,
+                  ...(waitingOnOfContinuationWait(waiting) !== undefined && {
+                    waitingOn: waitingOnOfContinuationWait(waiting),
+                  }),
+                }
+              : undefined;
+          await store.apply(
+            saveContinuations(store.view(), [
+              {
+                ...unparked,
+                ...(nextTask !== undefined && { task: nextTask }),
+                state: rec,
+                ...(waiting && { waiting }),
+              },
+            ]),
+          );
+          if (waiting === undefined) await checkpointSession(rt, store);
+        };
+        const env: ResumableStepEnv = {
+          callId,
+          catalog,
+          definition: def,
+          onSteer: cur.onSteer ?? "cancel",
+          persist,
+          runtime: rt,
+          get state() {
+            return rec;
+          },
+          store,
+        };
+        const tCtx = ctxOf(
+          callId,
+          rt.ctx,
+          rt.config.abortSignal,
+          catalog?.directory,
+          {
+            ...extendContext?.(env),
+            ...(!detached &&
+              cur.onSteer !== "keep" &&
+              rt.config.steeringSignal && { steeringSignal: rt.config.steeringSignal }),
+          },
+          { runtime: rt, store },
         );
-        if (waiting === undefined) await checkpointSession(rt, store);
-      };
-      const env: ResumableStepEnv = {
-        callId,
-        catalog,
-        definition: def,
-        onSteer: cur.onSteer ?? "cancel",
-        persist,
-        runtime: rt,
-        get state() {
-          return rec;
-        },
-        store,
-      };
-      const tCtx = ctxOf(
-        callId,
-        rt.ctx,
-        rt.config.abortSignal,
-        catalog?.directory,
-        {
-          ...extendContext?.(env),
-          ...(!detached &&
-            cur.onSteer !== "keep" &&
-            rt.config.steeringSignal && { steeringSignal: rt.config.steeringSignal }),
-        },
-        { runtime: rt, store },
-      );
-      const park = (wakeAt?: number): StepResult => {
-        if (detached && !store.view().turn.batches.length) {
-          const held = workingTaskIdsOf(rt, store);
-          if (held.length > 0 && nextTaskHold.read(store.session().state) !== undefined) {
+        const park = (wakeAt?: number): StepResult => {
+          if (detached && !store.view().turn.batches.length) {
+            const held = workingTaskIdsOf(rt, store);
+            if (held.length > 0 && nextTaskHold.read(store.session().state) !== undefined) {
+              return {
+                outcome: {
+                  kind: "waiting",
+                  hold: { kind: "tasks", taskIds: held },
+                  ...(wakeAt !== undefined && { wakeAt }),
+                },
+                session: store.session(),
+              };
+            }
             return {
               outcome: {
-                kind: "waiting",
-                hold: { kind: "tasks", taskIds: held },
-                ...(wakeAt !== undefined && { wakeAt }),
+                kind: activeTurnIdOf(store.view().projection) !== undefined ? "continue" : "idle",
               },
               session: store.session(),
             };
           }
-          return {
-            outcome: {
-              kind: activeTurnIdOf(store.view().projection) !== undefined ? "continue" : "idle",
-            },
-            session: store.session(),
-          };
-        }
-        return parkSession(rt, store, wakeAt);
-      };
-      const abortSig = rt.config.abortSignal;
-      const runTr = (
-        p: Promise<ToolTransition<JsonValue, JsonValue>> | ToolTransition<JsonValue, JsonValue>,
-      ) => raceAbort(Promise.resolve(p), abortSig);
-      const runAsk = async (
-        askId: string,
-        askCount?: number,
-      ): Promise<ToolTransition<JsonValue, JsonValue> | StepResult> => {
-        const ans = standingAnswer(store, askId);
-        if (!ans) {
-          const row = tablesOf(store).interactions[askId];
-          if (row && row.status !== "open")
-            throw new Error("The question was withdrawn before it was answered.");
-          if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
-          return (await persist({ askIds: [askId] }), park());
-        }
-        await settleAsks(store, [ans]);
-        rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
-        return await runTr(spec.resume(rec.state, { answer: answerOf(ans), kind: "answer" }, tCtx));
-      };
-      let doneResult:
-        | {
-            readonly err: boolean;
-            readonly raw?: boolean;
-            readonly u?: TokenUsage;
-            readonly v: JsonValue;
+          return parkSession(rt, store, wakeAt);
+        };
+        const abortSig = rt.config.abortSignal;
+        const runTr = (
+          p: Promise<ToolTransition<JsonValue, JsonValue>> | ToolTransition<JsonValue, JsonValue>,
+        ) => raceAbort(Promise.resolve(p), abortSig);
+        const runAsk = async (
+          askId: string,
+          askCount?: number,
+        ): Promise<ToolTransition<JsonValue, JsonValue> | StepResult> => {
+          const ans = standingAnswer(store, askId);
+          if (!ans) {
+            const row = tablesOf(store).interactions[askId];
+            if (row && row.status !== "open")
+              throw new Error("The question was withdrawn before it was answered.");
+            if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
+            return (await persist({ askIds: [askId] }), park());
           }
-        | undefined;
-      return await withDetachedAuthSnapshot(rt.ctx, detached, cur.task?.authSnapshot, async () => {
+          await settleAsks(store, [ans]);
+          rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
+          return await runTr(
+            spec.resume(rec.state, { answer: answerOf(ans), kind: "answer" }, tCtx),
+          );
+        };
+        let doneResult:
+          | {
+              readonly err: boolean;
+              readonly raw?: boolean;
+              readonly u?: TokenUsage;
+              readonly v: JsonValue;
+            }
+          | undefined;
         try {
           if (!detached) {
             const reentries = (rec.reentries ?? 0) + 1;

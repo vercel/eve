@@ -678,7 +678,7 @@ function attachTelegramDeliver(channel: TelegramChannel): void {
     if (responses.some(isTelegramSyntheticResponse)) {
       const resolved = resolveTelegramAnswers(ctx.state, responses);
       if (resolved.length > 0) {
-        return { answers: resolved, context: payload.context };
+        return { answers: resolved };
       }
       if (payload.message !== undefined) {
         return { message: payload.message, context: payload.context };
