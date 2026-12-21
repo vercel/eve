@@ -491,9 +491,10 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
     }
   });
 
-  it("keeps request callbacks read-only when below() is started before a synchronous state write", async () => {
+  it("keeps request callbacks read-only when below() is pending across synchronous and async writes", async () => {
     const count = stateMod.defineState("browser-pending-below-count", () => 0);
-    let writeWhilePendingError: unknown;
+    let syncWriteError: unknown;
+    let asyncWriteError: unknown;
     const model = new MockLanguageModelV3({
       doStream: async () => ({
         stream: streamFromChunks(textChunks("t1", ["ok"])),
@@ -508,7 +509,13 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
             try {
               count.update((n) => n + 1);
             } catch (error) {
-              writeWhilePendingError = error;
+              syncWriteError = error;
+            }
+            await Promise.resolve();
+            try {
+              count.update((n) => n + 1);
+            } catch (error) {
+              asyncWriteError = error;
             }
             return pending;
           },
@@ -522,7 +529,8 @@ describe("browser fallback async-context isolation (!hasNativeAsyncContext)", ()
     try {
       const result = await session.send("hello");
       expect(result.status).toBe("idle");
-      expect(writeWhilePendingError).toBeInstanceOf(Error);
+      expect(syncWriteError).toBeInstanceOf(Error);
+      expect(asyncWriteError).toBeInstanceOf(Error);
     } finally {
       session.close();
     }

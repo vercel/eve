@@ -720,10 +720,7 @@ export function runRequestStage(
     undefined,
     async ({ fn, label }, _, below) =>
       validateHarnessRequest(
-        await runInReadOnlyState(
-          () => fn((ctx ??= makeCtx()), () => runOutsideReadOnlyState(() => below())),
-          "request",
-        ),
+        await runInReadOnlyState(() => fn((ctx ??= makeCtx()), below), "request"),
         label,
       ),
     bottom,

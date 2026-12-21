@@ -1697,7 +1697,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     expect(observed).toEqual({
       instructions: { below: true, outer: true },
       model: { below: true, outer: true },
-      request: { below: true, outer: true },
+      request: { below: false, outer: true },
       selectTools: { below: true, outer: true },
     });
   });
