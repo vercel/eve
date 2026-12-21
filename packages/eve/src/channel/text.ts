@@ -102,6 +102,14 @@ function stripLeadingNewline(text: string): string {
   return text;
 }
 
+function trimTrailingHorizontalWhitespace(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) {
+    end -= 1;
+  }
+  return end === text.length ? text : text.slice(0, end);
+}
+
 export function splitMessageText(
   content: string,
   maxLength: number,
@@ -147,7 +155,8 @@ export function splitMessageText(
       }
     }
 
-    const body = fenceAfter !== undefined ? candidate.replace(/[ \t]+$/, "") : candidate.trimEnd();
+    const body =
+      fenceAfter !== undefined ? trimTrailingHorizontalWhitespace(candidate) : candidate.trimEnd();
     const closingSuffix =
       fenceAfter !== undefined &&
       reopenPrefix.length + fenceAfter.marker.length + 1 <= maxFenceOverhead &&

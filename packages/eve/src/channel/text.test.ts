@@ -219,4 +219,14 @@ describe("splitMessageText", () => {
       expect(chunk.startsWith("```")).toBe(chunk === chunks[0]);
     }
   });
+
+  it("trims trailing horizontal whitespace inside open fences in linear time on long tab runs", () => {
+    const hostile = `\`\`\`txt\n${"\t".repeat(40_000)}x${"\t".repeat(40_000)}y\n\`\`\``;
+    const chunks = splitGitHubCommentBody(hostile);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(65_536);
+      expect(hasBalancedFences(chunk)).toBe(true);
+    }
+  });
 });
