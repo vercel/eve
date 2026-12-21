@@ -354,12 +354,18 @@ test("syncCredentials caches by triggering message and downgrades immediately wh
   assert.equal(appliedPolicies.length, 4);
   assert.equal(apiHeader(appliedPolicies[3]), "Bearer ghs_write");
 
-  // 5. Board identity read fails -> fails closed and revokes all GitHub credentials.
+  // 5. Board identity read fails -> fails closed and revokes all GitHub credentials,
+  // but recovering on a subsequent non-forced refresh restores write access for the trusted turn.
   currentMe = null;
   await runSync(false, 5_000);
   assert.equal(appliedPolicies.length, 5);
   assert.equal(apiHeader(appliedPolicies[4]), undefined);
   assert.equal(cache.trigger, null);
+
+  currentMe = { principal: "vercel:project:prj_1" };
+  await runSync(false, 5_100);
+  assert.equal(appliedPolicies.length, 6);
+  assert.equal(apiHeader(appliedPolicies[5]), "Bearer ghs_write");
 
   // Also verify resolveGitHubAccess fails closed when deployment identity is missing.
   const failedAccess = await resolveGitHubAccess(
