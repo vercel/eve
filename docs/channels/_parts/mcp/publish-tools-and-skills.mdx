@@ -166,6 +166,26 @@ Production builds embed skill files in the server bundle, so they count toward t
 
 ## Tool metadata and resources
 
+Set `title` and `annotations` in `defineTool()` to include them in `tools/list`. A title must be a non-empty display name; it doesn't replace the tool's filename-derived name. Annotations accept only four optional boolean hints: `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint`. Set the hints explicitly when required by directories such as Claude Connectors or ChatGPT. Clients use the hints as metadata; they don't change how eve runs the tool or checks its approval policy. Unset fields are omitted.
+
+```ts title="agent/tools/list_recipes.ts"
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+
+export default defineTool({
+  title: "List recipes",
+  description: "Lists recipes in the cookbook.",
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  inputSchema: z.object({}),
+  execute: () => ({ recipes: ["Pancakes", "Lemon bars"] }),
+});
+```
+
 Pass an options object to `tools` (or `agent`) with `meta` to attach MCP `_meta` entries to listed tools. Pass `resources` to serve static or dynamic MCP resources through `resources/list` and `resources/read`, including [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) (`ui://`) views:
 
 ```ts title="agent/channels/mcp.ts"
