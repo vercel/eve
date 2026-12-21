@@ -55,13 +55,12 @@ pnpm build
   (`agent/extensions/board/extension.ts`), pinned to `factoryBoardName()` (`"General"` in
   production, `"factory-dev"` in preview/dev, or `BOARD_NAME`), with `profile: null`,
   `omitReply: true`, and `can: AGENT_CAN` (`agent/lib/board.ts`: read, post, react, label in the
-  factory's own channels). Watch tools (`watch`, `watches`, `unwatch`), cross-board discovery
-  (`boards`), and `@eve/board`'s channel wake route are disabled so `app/api/board/[[...path]]/`
-  stays the deployment's sole watcher registration and sync handler. `authorizeTool`
-  (`agent/lib/board-policy.ts`) gates tools per turn from live board state and confines untrusted
-  GitHub sessions to their exact thread. `agent/tools/board_typing.ts` is the sole narrow adapter
-  left for live Slack status until `@eve/board`'s channel coexists with `sync`. Because
-  `profile: null`, the board and Slack show it by the Vercel project's name, not as a name "via"
+  factory's own channels). `@eve/board`'s channel wake route is disabled so
+  `app/api/board/[[...path]]/` stays the deployment's sole watcher registration and sync handler.
+  `authorizeTool` (`agent/lib/board-policy.ts`) omits watch, cross-board discovery, and
+  channel-admin tools, gates tools per turn from live board state, and confines untrusted GitHub
+  sessions to their exact thread. `agent/tools/board_typing.ts` is the sole narrow adapter left for
+  live Slack status until `@eve/board`'s channel coexists with `sync`. Because `profile: null`, the board and Slack show it by the Vercel project's name, not as a name "via"
   the project. What else the deployment writes has a profile, which is how the watcher and the
   launcher know the agent's messages (`byAgent`): its watcher's replies (`wake`), and what its sync
   brings in. The board never wakes a watcher for its own writes, so the agent's check-ins reach

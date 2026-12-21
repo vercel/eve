@@ -1,5 +1,4 @@
 import type {
-  BoardClaimAuthorizeRequest,
   BoardToolAuthorizeRequest,
   BoardToolDecision,
   BoardToolName,
@@ -12,7 +11,7 @@ import {
   type GitHubSender,
   type ThreadMessage,
 } from "../../lib/github.ts";
-import { agentBoard, threadHasInternalMessages } from "./board.ts";
+import { agentBoard, threadHasInternalMessages, threadOf } from "./board.ts";
 import { verifyGitHubWriter } from "./credentials.ts";
 import { isAgentOrWatcher } from "./identity.ts";
 
@@ -57,18 +56,13 @@ export type BoardPolicyDeps = {
   isVerifiedWriter(sender: GitHubSender, root: ThreadMessage): Promise<boolean>;
 };
 
-const attr = (auth: AuthLike, key: string): string => {
-  const value = auth?.attributes?.[key];
-  return typeof value === "string" ? value : "";
-};
-
 const inFlightLookups = new Map<string, Promise<TurnBoardTrust>>();
 
 function defaultDeps(): BoardPolicyDeps {
   const board = agentBoard(factory);
   return {
-    readThread: (thread) => board.thread(thread).catch(() => null),
-    readMe: () => board.me().catch(() => null),
+    readThread: (thread) => board.thread(thread),
+    readMe: () => board.me(),
     isVerifiedWriter: (sender, root) => verifyGitHubWriter(sender, root),
   };
 }
@@ -101,7 +95,7 @@ export async function resolveTurnBoardTrust(
   auth: AuthLike,
   deps?: BoardPolicyDeps,
 ): Promise<TurnBoardTrust> {
-  const thread = attr(auth, "boardThread");
+  const thread = threadOf({ auth: { current: auth, initiator: null } });
   if (!thread) return { kind: "denied" };
 
   const activeDeps = deps ?? defaultDeps();
@@ -139,16 +133,4 @@ export async function authorizeFactoryBoardTool(
     case "trusted":
       return true;
   }
-}
-
-/**
- * Factory `authorizeClaim` callback for `@eve/board`: allows `claim_task` and `schedule` only on
- * trusted turns.
- */
-export async function authorizeFactoryBoardClaim(
-  request: Pick<BoardClaimAuthorizeRequest, "auth">,
-  deps?: BoardPolicyDeps,
-): Promise<boolean> {
-  const trust = await resolveTurnBoardTrust(request.auth, deps);
-  return trust.kind === "trusted";
 }

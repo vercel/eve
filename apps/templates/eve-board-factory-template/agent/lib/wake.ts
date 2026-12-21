@@ -70,7 +70,8 @@ export async function wakeAgent(
     }
     if (
       isSlackUserMessage(message, me) &&
-      (!message.re || (await canSteerSlackReply(board, thread)))
+      Boolean(message.re) &&
+      (await canSteerSlackReply(board, thread))
     ) {
       steer = true;
     }

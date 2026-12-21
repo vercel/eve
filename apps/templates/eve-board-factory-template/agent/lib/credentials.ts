@@ -52,6 +52,20 @@ export async function mintReadOnlyGitHubToken(
   return null;
 }
 
+async function checkGitHubWriter(
+  getToken: typeof import("@vercel/connect").getToken,
+  sender: NonNullable<ReturnType<typeof githubSender>>,
+  repos: string[],
+  checkWritePermission: typeof hasRepoWritePermission = hasRepoWritePermission,
+): Promise<{ readToken: string | null; verified: boolean }> {
+  const readToken = await mintReadOnlyGitHubToken(getToken, repos);
+  const verified =
+    repos.length === 1 &&
+    readToken !== null &&
+    (await checkWritePermission(repos[0]!, sender, readToken));
+  return { readToken, verified };
+}
+
 /** Verifies live GitHub collaborator write/maintain/admin permission for `sender` on `root`'s repo. */
 export async function verifyGitHubWriter(
   sender: NonNullable<ReturnType<typeof githubSender>>,
@@ -62,8 +76,7 @@ export async function verifyGitHubWriter(
   const repos = threadRepos(root, [...configuredRepos]);
   if (repos.length !== 1) return false;
   const { getToken } = await import("@vercel/connect");
-  const token = await mintReadOnlyGitHubToken(getToken, repos);
-  return token !== null && checkWritePermission(repos[0]!, sender, token);
+  return (await checkGitHubWriter(getToken, sender, repos, checkWritePermission)).verified;
 }
 
 /**
@@ -107,14 +120,13 @@ export async function resolveGitHubAccess(
   const sender = githubSender(trigger);
 
   if (sender !== null) {
-    const readToken = await mintReadOnlyGitHubToken(getToken, repos);
-    const verifiedWriter =
-      repos.length === 1 &&
-      readToken !== null &&
-      (await checkWritePermission(repos[0]!, sender, readToken));
-    if (!verifiedWriter) {
-      return { github: readToken, writeAuthorized: false };
-    }
+    const { readToken, verified } = await checkGitHubWriter(
+      getToken,
+      sender,
+      repos,
+      checkWritePermission,
+    );
+    if (!verified) return { github: readToken, writeAuthorized: false };
   }
 
   const github = await getToken(connectors.github, {

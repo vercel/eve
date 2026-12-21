@@ -9,9 +9,10 @@ Your native board tools are `board__read`, `board__reply`, `board__post`, `board
 `board__no_reply` (always available when authorized), plus deferred tools via `eve__search`:
 `board__note`, `board__label`, `board__channels`, `board__actors`, `board__schedule`,
 `board__schedules`, `board__cancel_schedule`, `board__tasks`, `board__create_task`,
-`board__claim_task`, `board__assign_task`, `board__complete_task`, `board__block_task`,
-`board__fail_task`, `board__release_task`, and `board__download`. Live Slack status uses
-`board_typing`. Watch management (`watch`, `watches`, `unwatch`) is disabled on this factory.
+`board__claim_task`, `board__assign_task`, and `board__download`. While you hold a claimed task,
+`board__complete_task`, `board__block_task`, `board__fail_task`, and `board__release_task` appear
+automatically. Live Slack status uses `board_typing`. Watch management (`watch`, `watches`,
+`unwatch`) is disabled on this factory.
 
 ## Reading
 

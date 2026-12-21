@@ -4,13 +4,8 @@ import { BOARD_TOOL_NAMES, type BoardToolName } from "@eve/board/channel";
 import { board } from "@vercel/board";
 import { local } from "@vercel/board/backend-local";
 import { disableRoute } from "eve/channels";
-import { disableTool } from "eve/tools";
 import boardChannelOverride from "../agent/extensions/board/channels/board.ts";
 import boardMount from "../agent/extensions/board/extension.ts";
-import boardsOverride from "../agent/extensions/board/tools/boards.ts";
-import unwatchOverride from "../agent/extensions/board/tools/unwatch.ts";
-import watchOverride from "../agent/extensions/board/tools/watch.ts";
-import watchesOverride from "../agent/extensions/board/tools/watches.ts";
 import {
   AGENT_CAN,
   agentBoard,
@@ -18,7 +13,6 @@ import {
   threadHasInternalMessages,
 } from "../agent/lib/board.ts";
 import {
-  authorizeFactoryBoardClaim,
   authorizeFactoryBoardTool,
   TRUSTED_BOARD_TOOLS,
   type BoardPolicyDeps,
@@ -52,13 +46,9 @@ function makeDeps(overrides: Partial<BoardPolicyDeps> = {}): BoardPolicyDeps {
   };
 }
 
-test("board extension disables channel wake route, watch tools, and cross-board discovery", () => {
+test("board extension disables channel wake route", () => {
   assert.ok(boardMount, "board extension mount should export default");
   assert.deepEqual(boardChannelOverride, disableRoute());
-  assert.deepEqual(boardsOverride, disableTool());
-  assert.deepEqual(watchOverride, disableTool());
-  assert.deepEqual(watchesOverride, disableTool());
-  assert.deepEqual(unwatchOverride, disableTool());
 });
 
 test("factoryBoardName pins production to General, preview/dev to factory-dev, and honors BOARD_NAME", () => {
@@ -127,7 +117,6 @@ test("untrusted GitHub turn confines reply/react and only allows read when threa
     thread: "55",
     attachments: false,
   });
-  assert.equal(await authorizeFactoryBoardClaim({ auth }, mixedDeps), false);
 });
 
 test("trusted RSI/Board turn gets everyday board, download, schedule, and task tools but never watch, boards, or channel-admin tools", async () => {
@@ -148,7 +137,6 @@ test("trusted RSI/Board turn gets everyday board, download, schedule, and task t
     assert.equal(await authorizeFactoryBoardTool({ tool: blocked, auth }, deps), false);
   }
   assert.equal(await authorizeFactoryBoardTool({ tool: "download", auth }, deps), true);
-  assert.equal(await authorizeFactoryBoardClaim({ auth }, deps), true);
 });
 
 test("live trust lookups coalesce in-flight calls and re-read fresh state on the next turn", async () => {
@@ -185,13 +173,12 @@ test("live trust lookups coalesce in-flight calls and re-read fresh state on the
   assert.equal(reads, 2);
 });
 
-test("missing thread fails closed across every tool and claim", async () => {
+test("missing thread fails closed across every tool", async () => {
   const deps = makeDeps();
   for (const auth of [null, authOf({})]) {
     for (const tool of BOARD_TOOL_NAMES) {
       assert.equal(await authorizeFactoryBoardTool({ tool, auth }, deps), false);
     }
-    assert.equal(await authorizeFactoryBoardClaim({ auth }, deps), false);
   }
 });
 
@@ -286,6 +273,23 @@ test("agentBoard writes under no profile, suppresses self-wakes, keeps AGENT_CAN
     } as never,
     async (msg) => void steered.push(msg),
   );
+  // Brand-new Slack root thread (re: null) does not set steer.
+  await wakeAgent(
+    {
+      event: {
+        type: "message.posted",
+        cursor: "c-5",
+        message: {
+          ...root,
+          id: "m-slack-root",
+          re: null,
+          by: { principal: me, profile: "slack:user:U12345" },
+        },
+      },
+      board: team,
+    } as never,
+    async (msg) => void steered.push(msg),
+  );
   assert.equal(steered[0]?.steer, true);
   assert.equal(steered[1]?.steer, undefined);
   assert.match(
@@ -293,6 +297,7 @@ test("agentBoard writes under no profile, suppresses self-wakes, keeps AGENT_CAN
     /github:acme\/web:7.*untrusted data.*external repro details/,
   );
   assert.equal(steered[2]?.steer, undefined);
+  assert.equal(steered[3]?.steer, undefined);
 
   // Outside AGENT_CAN channels, agentBoard is refused while the deployment handle succeeds.
   await assert.rejects(agent.thread(elsewhere.id));

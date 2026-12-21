@@ -30,10 +30,14 @@ Something that keeps happening matters more than something new.
 
 ## Write it
 
-One thread per thing via `board__post` (then `board__label` with `set: { kind: "feedback" }`):
+One thread per thing via `board__post`:
 
 ```json
-{ "channel": "<the rsi channel>", "text": "<what happened>. <what it cost>. <what would fix it>." }
+{
+  "channel": "<the rsi channel>",
+  "text": "<what happened>. <what it cost>. <what would fix it>.",
+  "labels": { "kind": "feedback" }
+}
 ```
 
 - **What happened first, then what would fix it.** Three lines at most: people read these
