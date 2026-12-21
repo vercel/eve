@@ -1,3 +1,23 @@
+## Set server instructions
+
+Use `instructions` to tell MCP clients what the server does or how its tools fit together. The text goes in `initialize` (2025-11-25) and `server/discover` (2026-07-28). eve never copies `agent/instructions.md` into these responses.
+
+```ts title="agent/channels/mcp.ts"
+import { localDev } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: localDev(),
+  agent: false,
+  tools: true,
+  instructions: "Look up the shipment before requesting a delivery update.",
+});
+```
+
+When `agent` is enabled, eve puts the custom text first, followed by a blank line and the built-in `agent_*` guidance. Set `instructionsMode: "replace"` to omit the built-in guidance without disabling the tools, even if there is no custom text.
+
+For caller-specific guidance, pass a function that receives `{ auth, signal }` after HTTP security and authentication, where `auth` is the route-authenticated caller (not a [forwarded principal](#forwarded-principals)). To vary guidance by request headers such as `Accept-Language`, project them into `auth.attributes` inside `auth`. Return a string or `undefined`, synchronously or asynchronously; eve trims whitespace, ignores blank text, and lowers `server/discover`'s `ttlMs` cache hint to `0`. If the resolver throws or returns a non-string, eve logs the error (unless the client disconnected) and answers the handshake without custom text.
+
 ## Publish the agent's tools
 
 Set `tools: true` to also publish every tool the agent can run outside a conversation. Set `agent: false` to stop serving the `agent_*` tools:
@@ -19,7 +39,7 @@ export default mcpChannel({
 - tools from dynamic resolvers or subagents; and
 - while `agent` is on, an agent tool named like an `agent_*` tool. eve logs a warning.
 
-With `agent: false`, the channel sends no `agent_*` instructions.
+With `agent: false`, the channel sends only [custom server instructions](#set-server-instructions), if configured.
 
 The `content` of a tool's result is what the model would see: text parts stay `text` blocks, an image part becomes an `image` block, and any other file part becomes an embedded `resource` or a `resource_link`. `toModelOutput` shapes `content` only: an offloaded result stays out of it, but a field it removes is still in `structuredContent`, which carries the tool's full output whenever the tool has an output schema or returns a JSON object.
 
@@ -72,7 +92,7 @@ A published tool called with an accepted header runs as the forwarded user:
 - `ctx.session.auth.initiator` is the named initiator, or that user.
 - Both carry the router's `principalId` in the `eve:forwarded-by` attribute.
 
-The `agent_*` tools act as the authenticated caller, not the forwarded user.
+The `agent_*` tools and `instructions` resolvers act as the authenticated route caller, not the forwarded user.
 
 | Request                                                | Response                         |
 | ------------------------------------------------------ | -------------------------------- |
