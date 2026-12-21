@@ -125,7 +125,7 @@ async onMessage(ctx, message) {
 }
 ```
 
-It reads at most the first 50 messages and needs the matching history scope. A failed fetch is logged and returns an empty or stale list, so treat an unexpected empty list as "don't route".
+It reads the newest 50 messages (paginating up to 12 pages of 200 messages with a cursor cache) while preserving the human thread starter first, and needs the matching history scope. A failed fetch is logged and returns an empty or stale list, so treat an unexpected empty list as "don't route".
 
 #### Load prior thread messages
 
@@ -143,7 +143,7 @@ export default slackChannel({
 
 `since` sets where each mention's context starts:
 
-- `"thread-root"` (default, same as `threadContext: {}`): every prior message in the thread.
+- `"thread-root"` (default, same as `threadContext: {}`): every loaded prior message in the thread (at most the newest 50 messages).
 - `"last-agent-reply"`: messages after this app's last reply, so repeated mentions add only what's new. Other bots' replies don't move the boundary.
 - A predicate `(message: SlackThreadMessage) => boolean`: messages after the last one it matches.
 
