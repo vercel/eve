@@ -43,7 +43,8 @@ export function publicationRequest(
   root: Message,
   replies: Message[],
 ) {
-  if (entry.repo !== work.repo || root.channel !== entry.channel) return null;
+  if (entry.repo.toLowerCase() !== work.repo.toLowerCase() || root.channel !== entry.channel)
+    return null;
   const issue = issueNumber(entry.repo, root.origin?.thread);
   if (issue && root.by.principal !== principal) return null;
   if (work.source === "report") {
@@ -235,7 +236,8 @@ export async function publish(input: z.infer<typeof proposal>, deps: Publish) {
     open.push(...pulls);
     if (pulls.length < 100) break;
   }
-  const matches = open.filter((pr) => pr.head.ref === branch && pr.head.repo?.full_name === repo);
+  const sameRepo = (name?: string | null) => name?.toLowerCase() === repo.toLowerCase();
+  const matches = open.filter((pr) => pr.head.ref === branch && sameRepo(pr.head.repo?.full_name));
   const existing = matches[0];
   if (existing) {
     if (!deps.updateAllowed || matches.length !== 1 || existing.head.sha !== input.base)
@@ -264,8 +266,8 @@ export async function publish(input: z.infer<typeof proposal>, deps: Publish) {
       pr.user.login !== login ||
       pr.state !== "open" ||
       pr.base.ref !== main ||
-      pr.base.repo.full_name !== repo ||
-      pr.head.repo?.full_name !== repo ||
+      !sameRepo(pr.base.repo.full_name) ||
+      !sameRepo(pr.head.repo?.full_name) ||
       pr.head.ref !== branch ||
       pr.head.sha !== input.base
     )

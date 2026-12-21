@@ -1,7 +1,7 @@
 import { issueRepos } from "../../app/api/board/[[...path]]/channels.ts";
 import { issueWake, type IssueTurn } from "./issue-intake.ts";
 import type { WatcherContext } from "@vercel/board";
-import { byAgent, ORIGIN, ownToken } from "./identity.ts";
+import { byAgent, ORIGIN, ownToken, WATCHER } from "./identity.ts";
 
 // All the board sees of the agent: its watcher hands over every message posted where it tails, and
 // reactions to the agent's own messages. The agent reads the thread and decides what each needs.
@@ -26,7 +26,8 @@ export async function wakeAgent(context: WatcherContext, deliver: Deliver = send
   const entry = issueRepos.find((item) => item.channel === message.channel);
   if (entry) {
     const me = await own(board);
-    if (byAgent(message.by, me)) return;
+    if (byAgent(message.by, me) || (message.by.principal === me && message.by.profile === WATCHER))
+      return;
     const wake = await issueWake(context, entry, me);
     if (wake) await sendToAgent(board, wake, deliver);
     return;

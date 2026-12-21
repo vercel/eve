@@ -68,7 +68,11 @@ const publishChange = defineTool({
           method: body ? "POST" : "GET",
           redirect: "error",
           signal: AbortSignal.timeout(30000),
-          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "user-agent": "eve-board-factory",
+          },
           body: JSON.stringify(body),
         });
         if (!response.ok) throw new Error(`GitHub returned ${response.status} for ${path}`);

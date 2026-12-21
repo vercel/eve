@@ -82,7 +82,7 @@ export function appLogin(connector: string): () => Promise<string | null> {
       const response = await fetch("https://api.github.com/graphql", {
         method: "POST",
         signal: AbortSignal.timeout(10000),
-        headers: { authorization: `Bearer ${token}` },
+        headers: { authorization: `Bearer ${token}`, "user-agent": "eve-board-factory" },
         body: JSON.stringify({ query: "query { viewer { login } }" }),
       });
       const body = (await response.json()) as { data?: { viewer?: { login?: string } } };

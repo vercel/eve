@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { issueRepos, repoChannels } from "../app/api/board/[[...path]]/channels.ts";
 import { acceptsWebhook, importIssue } from "../app/api/board/[[...path]]/github.ts";
 import { issueWake } from "../agent/lib/issue-intake.ts";
-import { send } from "../agent/lib/wake.ts";
+import { send, wakeAgent, type AgentMessage } from "../agent/lib/wake.ts";
 import { resolveGitHubAccess, syncCredentials } from "../agent/lib/credentials.ts";
 
 const entry = { repo: "acme/web", channel: "project-factory/web" };
@@ -190,4 +190,32 @@ test("an issue session stays read-only even if a teammate replies while the sand
   });
   assert.match(JSON.stringify(access), /contents:read/);
   assert.doesNotMatch(JSON.stringify(access), /acme\/other|:write/);
+});
+
+test("wakeAgent skips watcher-authored triage replies in issueRepos channels", async () => {
+  issueRepos.push(entry);
+  try {
+    const delivered: AgentMessage[] = [];
+    await wakeAgent(
+      {
+        board: { me: async () => ({ principal: "factory" }) },
+        event: {
+          type: "message.posted",
+          cursor: "c-wake",
+          message: {
+            id: "11",
+            re: root.id,
+            channel: entry.channel,
+            by: { principal: "factory", profile: "wake" },
+            origin: null,
+            text: "Not a clear bug report. Waiting for team direction.",
+          },
+        },
+      } as never,
+      async (msg) => void delivered.push(msg),
+    );
+    assert.deepEqual(delivered, []);
+  } finally {
+    issueRepos.pop();
+  }
 });
