@@ -3,11 +3,13 @@ import { sessionHarness } from "#definitions/agent.js";
 import {
   DefinitionFailedError,
   resolveStep,
+  stackOf,
   stepCatalog,
   stepModel,
   type HarnessStack,
 } from "#definitions/harness/stack.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { defineMemory } from "#public/memory/index.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -50,17 +52,22 @@ import {
 } from "#compiler/stack/stack.fixtures.js";
 import {
   MEMOS_CAP,
+  dynamicConnectionVersions,
   dynamicLayer,
+  forgetSessionLive,
   memoBytes,
   readDefinitionsState,
   restoreStack as restoreDefinitions,
   runEffects,
   slotsOf,
+  writeDefinitionsState,
 } from "#definitions/cached-slot.js";
 
 const user = (content: string): ModelMessage => ({ content, role: "user" });
 
 function freshProcess(ctx: ContextContainer): ContextContainer {
+  const sid = ctx.get(SessionIdKey);
+  if (sid !== undefined) forgetSessionLive(sid);
   const next = new ContextContainer();
   for (const [key, value] of ctx.entries()) next.set(key, value);
   const agent = ctx.get(SessionAgentKey);
@@ -443,7 +450,7 @@ describe("evaluateValues", () => {
 
       deploy("high", change === "stack shape");
       if (change === "deployment revision") await restore("r2");
-      expect(await held()).toEqual({ reasoning: "high" });
+      expect(await held()).toEqual({ reasoning: undefined });
       await beforeCall(ctx);
       expect(await held()).toEqual({ reasoning: "high" });
     },
@@ -1198,5 +1205,411 @@ describe("live caching and metadataOnly", () => {
     const subagentTable = await contextStorage.run(cold, () => subagentDraft.tools());
     expect(subagentTable.catalog?.get("billing")).toBeUndefined();
     expect(subagentTable.catalog?.get("deploy")).toBeDefined();
+  });
+
+  it("evaluates dynamic connections and tools concurrently while preserving connection-before-tool validation", async () => {
+    const started: string[] = [];
+    const allStarted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let moved = false;
+
+    const enter = async (label: string) => {
+      started.push(label);
+      if (started.length === 4) allStarted.resolve();
+      await release.promise;
+    };
+
+    const { ctx, registry } = definitionSession({
+      connections: [
+        {
+          evaluate: async () => {
+            await enter("conn:first");
+            return {
+              [moved ? "jira" : "linear"]: defineMcpClientConnection({
+                description: "First.",
+                url: "https://first.example",
+              }),
+            };
+          },
+          slug: "first",
+        },
+        {
+          evaluate: async () => {
+            await enter("conn:second");
+            return {
+              github: defineMcpClientConnection({
+                description: "Second.",
+                url: "https://second.example",
+              }),
+            };
+          },
+          slug: "second",
+        },
+      ],
+      tools: [
+        {
+          evaluate: async () => {
+            await enter("tool:alpha");
+            return moved
+              ? { linear__search: countTool("released") }
+              : { shared: countTool("first") };
+          },
+          slug: "alpha",
+        },
+        {
+          evaluate: async () => {
+            await enter("tool:beta");
+            return { shared: countTool("second") };
+          },
+          slug: "beta",
+        },
+      ],
+    });
+
+    const pending = beforeModelCall(ctx);
+    await allStarted.promise;
+    expect(started).toEqual(["conn:first", "conn:second", "tool:alpha", "tool:beta"]);
+    release.resolve();
+    await pending;
+
+    expect(registry.getConnections().map(({ connectionName }) => connectionName)).toEqual([
+      "linear",
+      "github",
+    ]);
+    expect((await dynamicTools(ctx)).map((t) => [t.name, t.description])).toEqual([
+      ["shared", "Count first."],
+    ]);
+
+    moved = true;
+    await beforeModelCall(ctx);
+    expect(registry.getConnections().map(({ connectionName }) => connectionName)).toEqual([
+      "jira",
+      "github",
+    ]);
+    expect((await dynamicTools(ctx)).map((t) => t.name)).toEqual(["linear__search", "shared"]);
+  });
+
+  it("waits for concurrent tool siblings to settle, throws the first failure in definition order, and skips committing later siblings", async () => {
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    const thirdGate = Promise.withResolvers<void>();
+    let thirdSettled = false;
+    const thirdTool = countTool("third");
+
+    const { ctx } = definitionSession({
+      tools: [
+        { evaluate: () => first.promise, slug: "first" },
+        {
+          evaluate: async (dynCtx) => {
+            await dynCtx.memo("second_memo", () => "saved");
+            return await second.promise;
+          },
+          slug: "second",
+        },
+        {
+          evaluate: async () => {
+            await thirdGate.promise;
+            thirdSettled = true;
+            return { third_only: thirdTool };
+          },
+          slug: "third",
+        },
+      ],
+    });
+
+    const pending = beforeModelCall(ctx);
+    let settledEarly = false;
+    void pending.catch(() => {
+      settledEarly = true;
+    });
+    second.reject(new Error("second failed first in time"));
+    first.reject(new Error("first failed in definition order"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settledEarly).toBe(false);
+
+    thirdGate.resolve();
+    await expect(pending).rejects.toThrow("first failed in definition order");
+    expect(thirdSettled).toBe(true);
+    expect(slotsOf(ctx, "tool")).toEqual([]);
+    expect(readDefinitionsState(ctx).memos).toBeUndefined();
+    expect(await dynamicTools(ctx)).toEqual([]);
+  });
+
+  it("overlaps dynamic instructions and memory recalls concurrently within their stages and skips inner dynamic tools when outer harness omits below()", async () => {
+    const started: string[] = [];
+    const instructionsGate = Promise.withResolvers<void>();
+    const memoryGate = Promise.withResolvers<void>();
+    const enter = async (label: string) => {
+      started.push(label);
+      if (label.startsWith("instructions:")) {
+        if (started.filter((s) => s.startsWith("instructions:")).length === 2) {
+          instructionsGate.resolve();
+        }
+        await instructionsGate.promise;
+      } else {
+        if (started.filter((s) => s.startsWith("memory:")).length === 2) {
+          memoryGate.resolve();
+        }
+        await memoryGate.promise;
+      }
+    };
+
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, `session-concurrent-${Math.random()}`);
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: ctx.get(SessionIdKey),
+    } as never);
+    const memorySlot = (slot: string) => ({
+      ...defineMemory({
+        namespace: `test-${slot}`,
+        provider: {
+          recall: {
+            "turn.started": async () => {
+              await enter(`memory:${slot}`);
+              return { messages: [{ content: `Recalled ${slot}.`, id: slot }] };
+            },
+          },
+        },
+        scope: "test",
+      }),
+      exportName: "default",
+      kind: "memory" as const,
+      logicalPath: `memory/${slot}.ts`,
+      slot,
+      sourceId: `memory/${slot}.ts`,
+      sourceKind: "module" as const,
+    });
+    ctx.set(
+      SessionAgentKey,
+      fromCompiledBundle({
+        graph: { nodesByNodeId: new Map() },
+        nodeId: "root",
+        resolvedAgent: {
+          channels: [],
+          definitions: [
+            {
+              evaluate: async () => {
+                await enter("instructions:first");
+                return defineInstructions({ content: "First." });
+              },
+              kind: "instructions",
+              logicalPath: "instructions/first.ts",
+              slug: "first",
+              sourceId: "instructions/first.ts",
+            },
+            {
+              evaluate: async () => {
+                await enter("instructions:second");
+                return defineInstructions({ content: "Second." });
+              },
+              kind: "instructions",
+              logicalPath: "instructions/second.ts",
+              slug: "second",
+              sourceId: "instructions/second.ts",
+            },
+            memorySlot("personal"),
+            memorySlot("team"),
+          ],
+          metadata: { appRoot: "/test" },
+        },
+        subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
+        toolRegistry: { toolsByName: new Map() },
+        turnAgent: { id: "agent" },
+      } as never),
+    );
+    turnRunning(ctx);
+    await runEffects(ctx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
+    await beforeCall(ctx, [user("hi")]);
+
+    expect(started.filter((entry) => entry.startsWith("instructions:"))).toEqual([
+      "instructions:first",
+      "instructions:second",
+    ]);
+    expect(started.filter((entry) => entry.startsWith("memory:")).sort()).toEqual([
+      "memory:personal",
+      "memory:team",
+    ]);
+
+    let innerRan = 0;
+    const overridden = definitionSession({
+      tools: [
+        {
+          evaluate: () => {
+            innerRan += 1;
+            return countTool("inner");
+          },
+          slug: "inner",
+        },
+      ],
+    });
+    const override = stackOf([
+      { harness: defineHarness({ selectTools: () => ({}) }), label: "override" },
+    ]);
+    const harness: HarnessStack = {
+      ...overridden.harness,
+      activeStages: (overridden.harness.activeStages ?? 0) | (override.activeStages ?? 0),
+      layers: [...override.layers, ...overridden.harness.layers],
+    };
+    await contextStorage.run(overridden.ctx, () =>
+      resolveStep(
+        {
+          config: { harness },
+          ctx: overridden.ctx,
+          finalReplyOnly: false,
+          session: { rootSessionId: overridden.ctx.get(SessionIdKey)! },
+        },
+        { evaluate: { conversation: [] } },
+      ),
+    );
+    expect(innerRan).toBe(0);
+  });
+
+  it("keeps unchanged sibling tool and connection versions stable and preserves first-wins connection versions", async () => {
+    let siblingVariant = "v1";
+    const { ctx } = definitionSession({
+      connections: [
+        {
+          evaluate: () => ({
+            linear: defineMcpClientConnection({
+              description: "Linear.",
+              url: "https://linear.example",
+            }),
+            other: defineMcpClientConnection({
+              description: `Other ${siblingVariant}.`,
+              url: `https://other-${siblingVariant}.example`,
+            }),
+          }),
+          slug: "primary",
+        },
+      ],
+      tools: [
+        {
+          evaluate: () => ({
+            a: countTool("stable"),
+            b: countTool(siblingVariant),
+          }),
+          slug: "pair",
+        },
+      ],
+    });
+
+    await beforeModelCall(ctx);
+    const beforeTools = new Map((await dynamicTools(ctx)).map((t) => [t.name, t.version]));
+    const beforeConns = dynamicConnectionVersions(ctx);
+
+    siblingVariant = "v2";
+    await beforeModelCall(ctx);
+    const afterTools = new Map((await dynamicTools(ctx)).map((t) => [t.name, t.version]));
+    const afterConns = dynamicConnectionVersions(ctx);
+
+    expect(afterTools.get("a")).toBe(beforeTools.get("a"));
+    expect(afterTools.get("b")).not.toBe(beforeTools.get("b"));
+    expect(afterConns.get("linear")).toBe(beforeConns.get("linear"));
+    expect(afterConns.get("other")).not.toBe(beforeConns.get("other"));
+    expect(afterConns.get("linear")).not.toBe(afterConns.get("other"));
+
+    const colliding = new ContextContainer();
+    const state = readDefinitionsState(ctx);
+    const primary = state.slots!["connection::primary"]!;
+    writeDefinitionsState(colliding, {
+      ...state,
+      slots: {
+        "connection::primary": primary,
+        "connection::shadow": {
+          ...primary,
+          value: [{ name: "linear", url: "https://shadow.example" }],
+        },
+        "connection::nonarray": { ...primary, value: { name: "ignored" } },
+      },
+    });
+    const collided = dynamicConnectionVersions(colliding);
+    expect(collided.get("linear")).toBe(afterConns.get("linear"));
+    expect(collided.has("ignored")).toBe(false);
+  });
+
+  it("discards saved memos when a successful run uses none, merges memos on ephemeral model switches, and reuses held model and warm live values across steps", async () => {
+    let useMemo = true;
+    let memoLoads = 0;
+    const ctx = session(async (dynCtx) => {
+      if (useMemo) {
+        const v = await dynCtx.memo("config", () => ++memoLoads);
+        return countTool(`m${v}`);
+      }
+      return countTool("none");
+    });
+
+    await beforeCall(ctx, [user("1")]);
+    expect(memoLoads).toBe(1);
+    expect(readDefinitionsState(ctx).memos).toBeDefined();
+
+    useMemo = false;
+    await beforeCall(ctx, [user("2")]);
+    expect(readDefinitionsState(ctx).memos).toBeUndefined();
+
+    useMemo = true;
+    await beforeCall(ctx, [user("3")]);
+    expect(memoLoads).toBe(2);
+
+    const nextStep = new ContextContainer();
+    for (const [k, v] of ctx.entries()) nextStep.set(k, v);
+    nextStep.setVirtualContext(SessionAgentKey, ctx.get(SessionAgentKey)!);
+    nextStep.setVirtualContext(SessionKey, ctx.get(SessionKey)!);
+    enterSessionProjection(nextStep, undefined);
+    expect((await dynamicTools(nextStep)).map((t) => t.name)).toEqual(["count"]);
+
+    let modelCalls = 0;
+    let ephemeralLoads = 0;
+    const modelCtx = session(async (dynCtx) => {
+      const m = dynCtx.model.id;
+      const tag = await dynCtx.memo(`m:${m}`, () => `${m}:${++ephemeralLoads}`);
+      return countTool(tag);
+    });
+    turnRunning(modelCtx);
+    const policy = defineHarness({
+      model: async (_ctx, below) => {
+        modelCalls += 1;
+        const base = await below();
+        return typeof base === "string" ? { model: base, reasoning: "low" } : base;
+      },
+    });
+    const { harness } = createCoreAgent({ harness: policy, model: "openai/gpt-5.4" });
+    const step = {
+      config: { harness },
+      ctx: modelCtx,
+      finalReplyOnly: false,
+      session: { history: [], rootSessionId: modelCtx.require(SessionIdKey) },
+    };
+    await contextStorage.run(modelCtx, () =>
+      resolveStep(step, { evaluate: { conversation: [user("a")] } }),
+    );
+    expect(modelCalls).toBe(1);
+    expect((await stepModel(step))?.reference.reasoning).toBe("low");
+    expect(modelCalls).toBe(1);
+
+    const agentHarness = await modelCtx.get(SessionAgentKey)!.harness();
+    const overrideStep = {
+      config: { harness: agentHarness },
+      ctx: modelCtx,
+      finalReplyOnly: false,
+      session: { history: [], rootSessionId: modelCtx.require(SessionIdKey) },
+    };
+    await contextStorage.run(modelCtx, async () => {
+      await resolveStep(overrideStep, {
+        evaluate: { conversation: [user("a")] },
+        keepModel: true,
+        model: { id: "openai/gpt-5.4" },
+      });
+      const first = await resolveStep(overrideStep, {
+        model: { id: "anthropic/claude-sonnet-4.5" },
+      });
+      await first.draft.tools();
+      const second = await resolveStep(overrideStep, {
+        model: { id: "anthropic/claude-sonnet-4.5" },
+      });
+      await second.draft.tools();
+    });
+    expect(ephemeralLoads).toBe(2);
   });
 });

@@ -16,8 +16,13 @@ import { sessionFrameOf } from "#definitions/frame.js";
 import {
   chooseModel,
   DefinitionFailedError,
+  deleteLiveSessionKeys,
   effectiveModelId,
+  forgetHarnessLive,
   harnessStepDraft,
+  invalidateHarnessCaches,
+  liveSessionKeyOf,
+  touchLiveSession,
   type HarnessLayer,
   type HarnessStack,
   type InternalLayerRun,
@@ -43,6 +48,7 @@ import { withUsageInEffect } from "#harness/usage-sink.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { eveGlobal } from "#shared/eve-global.js";
 import { isNonEmptyString } from "#shared/guards.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
 
@@ -110,16 +116,33 @@ export const writeDefinitionsState = (ctx: AlsContext, state: DefinitionsState):
 export const readDynamicMemos = (ctx: Reader, scope: string) =>
   readDefinitionsState(ctx).memos?.[scope];
 
-const containerLive = new WeakMap<
-  object,
-  Map<string, { readonly digest: string; readonly live: unknown }>
->();
-const stepEvalCache = new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>();
+const liveSessions = /*#__PURE__*/ eveGlobal(
+  "eve.cached-slot.live-sessions",
+  () => new Map<string, Map<string, { readonly digest: string; readonly live: unknown }>>(),
+);
+const stepPrepareCache = /*#__PURE__*/ eveGlobal(
+  "eve.cached-slot.step-prepare-memo",
+  () => new WeakMap<StepWhere, Map<string, Promise<PreparedDynamic<unknown>>>>(),
+);
+const stepEvalCache = /*#__PURE__*/ eveGlobal(
+  "eve.cached-slot.step-slot-memo",
+  () => new WeakMap<StepWhere, Map<string, Promise<Kept | undefined>>>(),
+);
 
 const liveOf = (ctx: Reader, id: string, rec: DynamicRecord) => {
-  const e = containerLive.get(ctx)?.get(id);
-  return e?.digest === rec.digest ? e.live : undefined;
+  const sid = ctx.get(K.SessionIdKey);
+  if (!isNonEmptyString(sid)) return undefined;
+  const key = liveSessionKeyOf(ctx, sid);
+  const entries = liveSessions.get(key);
+  const e = entries?.get(id);
+  if (entries === undefined || e === undefined || e.digest !== rec.digest) return undefined;
+  touchLiveSession(liveSessions, key, entries);
+  return e.live;
 };
+export function forgetSessionLive(sessionId: string): void {
+  deleteLiveSessionKeys(liveSessions, sessionId);
+  forgetHarnessLive(sessionId);
+}
 export const sessionIdOf = (ctx: Reader): string => {
   const sid = ctx.get(K.SessionIdKey);
   if (!isNonEmptyString(sid)) throw new Error("Session ID is unavailable in context.");
@@ -132,24 +155,22 @@ export const dynamicEntriesOf = (ctx: Reader, kind: string) =>
 export const slotsOf = dynamicEntriesOf;
 
 export const entryVersions = (ctx: Reader, id: string) => {
-  const since = readDefinitionsState(ctx).slots?.[id]?.since ?? 0;
-  const memos = readDynamicMemos(ctx, id);
-  return (value: JsonValue): string =>
-    memos && Object.keys(memos).length > 0
-      ? `${since}:${digestOf([value, memos])}`
-      : `${since}:${digestOf(value)}`;
+  const memos = digestOf(readDefinitionsState(ctx).memos?.[id] ?? {});
+  return (offered: JsonValue): string => digestOf({ memos, offered });
 };
+
+const connectionEntries = (slot: DynamicRecord) =>
+  (Array.isArray(slot.value) ? slot.value : []) as readonly (JsonValue & {
+    readonly name?: unknown;
+  })[];
 
 export function dynamicConnectionVersions(ctx: Reader): ReadonlyMap<string, string> {
   const out = new Map<string, string>();
   for (const { id, slot } of dynamicEntriesOf(ctx, "connection")) {
-    const memos = readDynamicMemos(ctx, id);
-    const v = memos
-      ? `${slot.since}:${slot.digest}:${digestOf(memos)}`
-      : `${slot.since}:${slot.digest}`;
-    for (const e of Array.isArray(slot.value) ? slot.value : [slot.value]) {
-      const name = typeof e === "object" && e !== null ? Reflect.get(e, "name") : undefined;
-      if (typeof name === "string") out.set(name, v);
+    const versionOf = entryVersions(ctx, id);
+    for (const target of connectionEntries(slot)) {
+      if (typeof target?.name === "string" && !out.has(target.name))
+        out.set(target.name, versionOf(target));
     }
   }
   return out;
@@ -199,41 +220,101 @@ export const committed = <T extends WrittenEvent["event"]["type"]>(
     } => e.event.type === type,
   );
 
-export async function evaluateDynamic<TRaw>(
+type PreparedDynamic<TRaw> =
+  | { readonly kind: "skip" }
+  | { readonly kept: Kept; readonly kind: "reuse" }
+  | {
+      readonly ephemeral?: true;
+      readonly kind: "evaluated";
+      readonly memos: Readonly<Record<string, JsonValue>>;
+      readonly mode: "evaluate" | "read";
+      readonly modelId?: string;
+      readonly prev?: DynamicRecord;
+      readonly prevLive?: unknown;
+      readonly raw: TRaw;
+    }
+  | {
+      readonly error: unknown;
+      readonly kind: "failed";
+      readonly memos: Readonly<Record<string, JsonValue>>;
+      readonly mode: "evaluate" | "read";
+      readonly prev?: DynamicRecord;
+    };
+
+function mergeMemos(
+  ctx: ContextContainer,
+  scope: string,
+  used: Readonly<Record<string, JsonValue>>,
+): void {
+  if (Object.keys(used).length === 0) return;
+  const cur = readDefinitionsState(ctx);
+  const merged: Record<string, JsonValue> = { ...cur.memos?.[scope], ...used };
+  if (memoBytes(merged) <= MEMOS_CAP)
+    writeDefinitionsState(ctx, { ...cur, memos: { ...cur.memos, [scope]: merged } });
+}
+
+function failDynamic(
+  spec: DynamicLayerSpec,
+  mode: "evaluate" | "read",
+  prev: DynamicRecord | undefined,
+  error: unknown,
+): Kept | undefined {
+  if (mode === "evaluate") {
+    log.error(`Dynamic definition "${spec.label}" failed; the turn fails.`, {
+      error: toErrorMessage(error),
+    });
+    throw new DefinitionFailedError(spec.label, error);
+  }
+  log.warn(`Dynamic definition "${spec.label}" didn't evaluate for this step.`, {
+    error: toErrorMessage(error),
+  });
+  return prev ? { digest: prev.digest, value: prev.value } : undefined;
+}
+
+const evalCacheKey = (run: InternalLayerRun, id: string) =>
+  `${run.mode}:${run.model?.id ?? ""}:${id}`;
+
+function prepareDynamic<TRaw>(
   run: InternalLayerRun,
   spec: DynamicLayerSpec,
   evaluate: (ctx: InternalContext) => TRaw | Promise<TRaw>,
-  options?: {
-    readonly choosesModel?: boolean;
-    readonly finalize?: (raw: TRaw, ctx: ContextContainer) => Kept | null | Promise<Kept | null>;
-  },
-): Promise<Kept | undefined> {
-  const ctx = run.container as ContextContainer;
-  const prev = readDefinitionsState(ctx).slots?.[spec.id];
-  const live = prev ? liveOf(ctx, spec.id, prev) : undefined;
-  const modelMismatch =
-    run.mode === "read" &&
-    run.model !== undefined &&
-    run.model.id !== effectiveModelId(ctx) &&
-    prev?.modelId !== undefined &&
-    prev.modelId !== run.model.id;
-  const needsLive = prev?.live === true && live === undefined && run.where.metadataOnly !== true;
-  if (
-    run.mode === "read" &&
-    prev !== undefined &&
-    (!needsLive || run.where.metadataOnly) &&
-    !modelMismatch
-  )
-    return live !== undefined
-      ? { digest: prev.digest, live, value: prev.value }
-      : { digest: prev.digest, value: prev.value };
-  if (run.mode === "read" && prev === undefined && !modelMismatch) return undefined;
+  options?: { readonly choosesModel?: boolean },
+): Promise<PreparedDynamic<TRaw>> {
   const cache =
-    stepEvalCache.get(run.where) ??
-    (stepEvalCache.set(run.where, new Map()), stepEvalCache.get(run.where)!);
-  const existing = cache.get(spec.id);
-  if (existing) return existing;
-  const promise = (async (): Promise<Kept | undefined> => {
+    stepPrepareCache.get(run.where) ??
+    (stepPrepareCache.set(run.where, new Map()), stepPrepareCache.get(run.where)!);
+  const key = evalCacheKey(run, spec.id);
+  const existing = cache.get(key);
+  if (existing) return existing as Promise<PreparedDynamic<TRaw>>;
+  const promise = (async (): Promise<PreparedDynamic<TRaw>> => {
+    if (run.container.get(K.SessionIdKey) === undefined) return { kind: "skip" };
+    const ctx = run.container as ContextContainer;
+    const prev = readDefinitionsState(ctx).slots?.[spec.id];
+    const prevLive = prev ? liveOf(ctx, spec.id, prev) : undefined;
+    const modelMismatch =
+      run.mode === "read" &&
+      run.model !== undefined &&
+      run.model.id !== effectiveModelId(ctx) &&
+      prev?.modelId !== undefined &&
+      prev.modelId !== run.model.id;
+    const needsLive =
+      prev?.live === true && prevLive === undefined && run.where.metadataOnly !== true;
+    if (
+      run.mode === "read" &&
+      prev !== undefined &&
+      (!needsLive || run.where.metadataOnly) &&
+      !modelMismatch
+    ) {
+      return {
+        kept:
+          prevLive !== undefined
+            ? { digest: prev.digest, live: prevLive, value: prev.value }
+            : { digest: prev.digest, value: prev.value },
+        kind: "reuse",
+      };
+    }
+    if (run.mode === "read" && prev === undefined && !modelMismatch) return { kind: "skip" };
+    const effectiveMode = modelMismatch ? "evaluate" : run.mode;
     const abortSignal = run.where.signal ?? neverAborted;
     const choosesModel = options?.choosesModel === true;
     const activeModelId = run.model?.id ?? effectiveModelId(ctx);
@@ -286,78 +367,126 @@ export async function evaluateDynamic<TRaw>(
     ) as InternalContext;
     try {
       const raw = await evaluate(evalCtx);
-      const kept = options?.finalize
-        ? await options.finalize(raw, ctx)
-        : (raw as Kept | null | undefined);
-      const value = parseJsonValue(kept?.value ?? null);
-      const digest = kept?.digest ?? digestOf(value);
-      const unchanged = prev?.digest === digest;
-      const hasLive = kept?.live !== undefined;
-      const hadLive = hasLive && prev !== undefined && live !== undefined;
-      const cur = readDefinitionsState(ctx);
-      const since = unchanged ? prev!.since : (cur.latest["*"] ?? (prev?.since ?? 0) + 1);
-      if (!modelMismatch) {
-        const rec: DynamicRecord = {
-          digest,
-          ...(hasLive && { live: true as const }),
-          ...(readModelId && { modelId: readModelId }),
-          since,
-          value,
-        };
-        const usedMemos = memos.used();
-        const hadDiscarded = discarded.includes(spec.id);
-        const hasMemos = Object.keys(usedMemos).length > 0;
-        const memosChanged =
-          hasMemos && digestOf(usedMemos) !== digestOf(cur.memos?.[spec.id] ?? {});
-        if (
-          !unchanged ||
-          memosChanged ||
-          hadDiscarded ||
-          prev?.live !== rec.live ||
-          prev?.modelId !== rec.modelId
-        ) {
-          const restDiscarded = hadDiscarded
-            ? discarded.filter((id) => id !== spec.id)
-            : cur.discarded;
-          const { discarded: _d, ...base } = cur;
-          writeDefinitionsState(ctx, {
-            ...base,
-            slots: { ...cur.slots, [spec.id]: rec },
-            ...(hasMemos && { memos: { ...cur.memos, [spec.id]: usedMemos } }),
-            ...(restDiscarded && restDiscarded.length > 0 && { discarded: restDiscarded }),
-          });
-        }
-        if (hasLive) {
-          const map =
-            containerLive.get(ctx) ?? (containerLive.set(ctx, new Map()), containerLive.get(ctx)!);
-          map.set(spec.id, { digest, live: kept!.live });
-        } else containerLive.get(ctx)?.delete(spec.id);
-        if (spec.install && (!unchanged || (hasLive && !hadLive))) await spec.install(ctx);
-      }
-      return hasLive ? { digest, live: kept!.live, value } : { digest, value };
+      return {
+        ...(modelMismatch && { ephemeral: true as const }),
+        kind: "evaluated",
+        memos: memos.used(),
+        mode: effectiveMode,
+        ...(readModelId !== undefined && { modelId: readModelId }),
+        prev,
+        prevLive,
+        raw,
+      };
     } catch (error) {
-      const used = memos.used();
-      if (Object.keys(used).length > 0) {
-        const cur = readDefinitionsState(ctx);
-        const merged: Record<string, JsonValue> = { ...cur.memos?.[spec.id], ...used };
-        if (memoBytes(merged) <= MEMOS_CAP)
-          writeDefinitionsState(ctx, { ...cur, memos: { ...cur.memos, [spec.id]: merged } });
-      }
-      if (run.mode === "evaluate") {
-        log.error(`Dynamic definition "${spec.label}" failed; the turn fails.`, {
-          error: toErrorMessage(error),
-        });
-        throw new DefinitionFailedError(spec.label, error);
-      }
-      log.warn(`Dynamic definition "${spec.label}" didn't evaluate for this step.`, {
-        error: toErrorMessage(error),
-      });
-      return prev ? { digest: prev.digest, value: prev.value } : undefined;
+      return { error, kind: "failed", memos: memos.used(), mode: run.mode, prev };
     } finally {
       memos.close();
     }
   })();
-  cache.set(spec.id, promise);
+  cache.set(key, promise);
+  return promise;
+}
+
+export function evaluateDynamic<TRaw>(
+  run: InternalLayerRun,
+  spec: DynamicLayerSpec,
+  evaluate: (ctx: InternalContext) => TRaw | Promise<TRaw>,
+  options?: {
+    readonly choosesModel?: boolean;
+    readonly finalize?: (raw: TRaw, ctx: ContextContainer) => Kept | null | Promise<Kept | null>;
+  },
+): Promise<Kept | undefined> {
+  const cache =
+    stepEvalCache.get(run.where) ??
+    (stepEvalCache.set(run.where, new Map()), stepEvalCache.get(run.where)!);
+  const key = evalCacheKey(run, spec.id);
+  const existing = cache.get(key);
+  if (existing) return existing;
+  const promise = (async (): Promise<Kept | undefined> => {
+    const prepared = await prepareDynamic(run, spec, evaluate, options);
+    if (prepared.kind === "skip") return undefined;
+    if (prepared.kind === "reuse") return prepared.kept;
+    const ctx = run.container as ContextContainer;
+    if (prepared.kind === "failed") {
+      mergeMemos(ctx, spec.id, prepared.memos);
+      return failDynamic(spec, prepared.mode, prepared.prev, prepared.error);
+    }
+    let kept: Kept | null | undefined;
+    try {
+      kept = options?.finalize
+        ? await options.finalize(prepared.raw, ctx)
+        : (prepared.raw as Kept | null | undefined);
+    } catch (error) {
+      mergeMemos(ctx, spec.id, prepared.memos);
+      return failDynamic(spec, prepared.mode, prepared.prev, error);
+    }
+    const value = parseJsonValue(kept?.value ?? null);
+    const digest = kept?.digest ?? digestOf(value);
+    const hasLive = kept?.live !== undefined;
+    if (prepared.ephemeral === true) {
+      mergeMemos(ctx, spec.id, prepared.memos);
+      return hasLive ? { digest, live: kept!.live, value } : { digest, value };
+    }
+    const prev = prepared.prev;
+    const unchanged = prev?.digest === digest;
+    const hadLive = hasLive && prev !== undefined && prepared.prevLive !== undefined;
+    const cur = readDefinitionsState(ctx);
+    const discarded = cur.discarded ?? [];
+    const since = unchanged ? prev!.since : (cur.latest["*"] ?? (prev?.since ?? 0) + 1);
+    const rec: DynamicRecord = {
+      digest,
+      ...(hasLive && { live: true as const }),
+      ...(prepared.modelId !== undefined && { modelId: prepared.modelId }),
+      since,
+      value,
+    };
+    const usedMemos = prepared.memos;
+    const hadDiscarded = discarded.includes(spec.id);
+    const hasMemos = Object.keys(usedMemos).length > 0;
+    const prevMemos = cur.memos?.[spec.id];
+    const memosChanged = hasMemos
+      ? prevMemos === undefined || digestOf(usedMemos) !== digestOf(prevMemos)
+      : prevMemos !== undefined;
+    if (
+      !unchanged ||
+      memosChanged ||
+      hadDiscarded ||
+      prev?.live !== rec.live ||
+      prev?.modelId !== rec.modelId
+    ) {
+      const restDiscarded = hadDiscarded ? discarded.filter((id) => id !== spec.id) : cur.discarded;
+      const { discarded: _d, memos: _m, ...base } = cur;
+      let nextMemos = cur.memos;
+      if (memosChanged) {
+        const copy = { ...cur.memos };
+        if (hasMemos) copy[spec.id] = usedMemos;
+        else delete copy[spec.id];
+        nextMemos = Object.keys(copy).length > 0 ? copy : undefined;
+      }
+      writeDefinitionsState(ctx, {
+        ...base,
+        slots: { ...cur.slots, [spec.id]: rec },
+        ...(nextMemos !== undefined && { memos: nextMemos }),
+        ...(restDiscarded && restDiscarded.length > 0 && { discarded: restDiscarded }),
+      });
+    }
+    const sid = ctx.get(K.SessionIdKey);
+    if (isNonEmptyString(sid)) {
+      const liveKey = liveSessionKeyOf(ctx, sid);
+      if (hasLive) {
+        const map = liveSessions.get(liveKey) ?? new Map();
+        touchLiveSession(liveSessions, liveKey, map);
+        map.set(spec.id, { digest, live: kept!.live });
+      } else {
+        const map = liveSessions.get(liveKey);
+        map?.delete(spec.id);
+        if (map?.size === 0) liveSessions.delete(liveKey);
+      }
+    }
+    if (spec.install && (!unchanged || (hasLive && !hadLive))) await spec.install(ctx);
+    return hasLive ? { digest, live: kept!.live, value } : { digest, value };
+  })();
+  cache.set(key, promise);
   return promise;
 }
 
@@ -385,12 +514,14 @@ export function dynamicLayer<TRaw = Kept | null>(
     readonly tools?: (l: ToolTable, k: Kept | undefined, r: InternalLayerRun) => ToolTable;
   },
 ): HarnessLayer {
+  const prepare = (run: InternalLayerRun) => prepareDynamic(run, spec, evaluate, contribute);
   const load = (run: InternalLayerRun) => evaluateDynamic(run, spec, evaluate, contribute);
   return {
     id: spec.id,
     ...(spec.install && { install: spec.install }),
     label: spec.label,
     ...(contribute.announcements && {
+      prepareAnnouncements: prepare,
       resolveAnnouncements: async (r, b) => contribute.announcements!(await b(), await load(r), r),
     }),
     ...(contribute.model && {
@@ -398,9 +529,11 @@ export function dynamicLayer<TRaw = Kept | null>(
         r.where.model?.purpose === "compaction" ? b() : contribute.model!(b, await load(r), r),
     }),
     ...(contribute.system && {
+      prepareSystem: prepare,
       resolveSystem: async (r, b) => contribute.system!(await b(), await load(r), r),
     }),
     ...(contribute.tools && {
+      prepareTools: prepare,
       resolveTools: async (r, b) => contribute.tools!(await b(), await load(r), r),
     }),
   };
@@ -522,7 +655,9 @@ export async function restoreStack(
     if (changed) ctx.set(K.HistoryStateKey, { ...history, announcements, messages });
   }
   let cur = readDefinitionsState(ctx);
-  if (input.revision !== undefined && input.revision !== cur.revision) {
+  const invalidated = invalidateHarnessCaches(ctx, stack, input.revision ?? cur.revision);
+  const movedRevision = input.revision !== undefined && input.revision !== cur.revision;
+  if (movedRevision) {
     const { memos: prevMemos, ...rest } = cur;
     const moved = cur.revision !== undefined && prevMemos && Object.keys(prevMemos).length > 0;
     if (cur.revision !== undefined)
@@ -534,6 +669,13 @@ export async function restoreStack(
     };
     writeDefinitionsState(ctx, cur);
   }
+  const env = (
+    globalThis as { readonly process?: { readonly env?: Record<string, string | undefined> } }
+  ).process?.env;
+  const cold = env?.NODE_ENV !== "production" && env?.EVE_DEFINITIONS_COLD === "1";
+  const sessionId = ctx.get(K.SessionIdKey);
+  if ((invalidated || movedRevision || cold) && isNonEmptyString(sessionId))
+    forgetSessionLive(sessionId);
   const activeIds = new Set(stack.layers.flatMap((l) => (l.id ? [l.id] : [])));
   if (cur.slots) {
     const slots = Object.fromEntries(Object.entries(cur.slots).filter(([id]) => activeIds.has(id)));

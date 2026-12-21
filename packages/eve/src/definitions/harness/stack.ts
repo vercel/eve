@@ -11,6 +11,7 @@ import * as HC from "#definitions/harness/context.js";
 import {
   chooseModel,
   currentModel,
+  invalidateHarnessCaches,
   modelSnapshotOf,
   type ModelChoice,
   type ResolveHarnessModel,
@@ -61,11 +62,16 @@ export {
   chooseModel,
   ChosenModelKey,
   currentModel,
+  deleteLiveSessionKeys,
   DynamicModelSelectionError,
   effectiveModelId,
+  forgetHarnessLive,
   givenModel,
+  invalidateHarnessCaches,
   isDynamicModelSelectionError,
+  liveSessionKeyOf,
   modelSnapshotOf,
+  touchLiveSession,
   type ModelChoice,
   type ResolvedModelChoice,
   type ResolveHarnessModel,
@@ -211,6 +217,9 @@ export type HarnessLayer = {
   readonly id?: string;
   readonly install?: (ctx: ContextContainer) => Promise<void> | void;
   readonly label: string;
+  readonly prepareAnnouncements?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareSystem?: (run: InternalLayerRun) => Promise<unknown>;
+  readonly prepareTools?: (run: InternalLayerRun) => Promise<unknown>;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveMessages?: Resolver<readonly AnchoredEntry[]>;
@@ -592,6 +601,7 @@ export function harnessStepDraft(
   input: RunInput & { readonly model?: HD.HarnessModelSnapshot },
 ): HarnessStepDraft {
   const isCtx = input.container instanceof ContextContainer;
+  if (isCtx) invalidateHarnessCaches(input.container, stack);
   const withCtx = <T>(fn: () => T): T =>
     isCtx ? contextStorage.run(input.container as ContextContainer, fn) : fn();
   const resolvedModel = input.model ?? modelSnapshotOf(currentModel(input.container));
@@ -603,14 +613,43 @@ export function harnessStepDraft(
     once(() =>
       withCtx(async () => {
         const resolved = await makeRun();
-        const fns = stack.layers.flatMap((l) => {
-          const fn = layerStageResolver<T>(l, stage);
-          return fn ? [fn] : [];
+        const prepareKey = stage === "TurnContext" ? undefined : (`prepare${stage}` as const);
+        const stageLayers = stack.layers.flatMap((layer) => {
+          const fn = layerStageResolver<T>(layer, stage);
+          return fn === undefined
+            ? []
+            : [{ fn, layer, prepare: prepareKey === undefined ? undefined : layer[prepareKey] }];
         });
-        return runOnion(
-          fns,
+        let batchedUntil = 0;
+        return runOnion<(typeof stageLayers)[number], undefined, T>(
+          stageLayers,
           undefined,
-          (fn, _, below) => fn(resolved, () => below()),
+          async ({ fn, prepare }, _, below, index) => {
+            if (!hasNativeAsyncContext || prepare === undefined || index < batchedUntil) {
+              return await fn(resolved, () => below());
+            }
+            let end = index;
+            while (end < stageLayers.length && stageLayers[end]!.layer.definition === undefined) {
+              end += 1;
+            }
+            batchedUntil = end;
+            const pending: Promise<unknown>[] = [];
+            for (let j = end - 1; j >= index; j -= 1) {
+              const sibling = stageLayers[j]!.prepare;
+              if (sibling !== undefined) {
+                pending.push(
+                  Promise.resolve()
+                    .then(() => sibling(resolved))
+                    .catch(() => {}),
+                );
+              }
+            }
+            try {
+              return await fn(resolved, () => below());
+            } finally {
+              await Promise.all(pending);
+            }
+          },
           () => empty,
         );
       }),

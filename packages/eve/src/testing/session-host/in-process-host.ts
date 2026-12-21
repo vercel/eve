@@ -1,5 +1,6 @@
 import type { Runtime } from "#channel/types.js";
 import { dehydrateStepArguments, hydrateStepArguments } from "@workflow/core/serialization";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import type { DeliveryScheduler } from "#hosts/local/actor.js";
@@ -119,10 +120,12 @@ function createStepAttempts(faults?: StepFaults): StepAttempts {
               cause: error,
             });
           }
+          forgetSessionLive(step.sessionId);
           await faults.retrying?.({ ...attempted, attempt: attempt + 1 });
           continue;
         }
         if (faults.loseCompletion?.(attempted) !== true) return result;
+        forgetSessionLive(step.sessionId);
       }
     },
     writable: (step, stream) =>
