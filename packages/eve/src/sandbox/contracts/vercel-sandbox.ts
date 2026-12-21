@@ -51,6 +51,8 @@ export type VercelSandboxCreateOptions = SandboxNetworkOptions & {
   readonly resources?: { vcpus: number };
   readonly env?: Record<string, string>;
   readonly tags?: Record<string, string>;
+  /** Secure Compute network ID to attach the sandbox to for static egress IPs and VPC peering. */
+  readonly networkId?: string;
   readonly region?: string;
   readonly failoverRegions?: string[];
   readonly snapshotExpiration?: number;

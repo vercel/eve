@@ -561,6 +561,71 @@ describe("createVercelSandbox", () => {
     );
   });
 
+  it("forwards networkId to Sandbox.create for fresh and snapshot-based sessions", async () => {
+    const freshSandbox = createMockSandbox({ name: "fresh-session" });
+    const freshModule = {
+      Sandbox: {
+        create: createSandboxesInOrder(freshSandbox),
+        get: vi.fn().mockResolvedValue(null),
+      },
+    };
+    const freshProvider = vercelHarness(
+      {
+        loadSandboxModule: async () => freshModule as never,
+      },
+      { networkId: "icfg_fresh" },
+    );
+
+    const freshHandle = await freshProvider.openSession({
+      appRoot: "/tmp/test-app-root",
+      sandboxName: "fresh-session-key",
+    });
+    expect(freshModule.Sandbox.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        networkId: "icfg_fresh",
+        persistent: true,
+      }),
+    );
+    await sandboxConnectionDisposal(freshHandle.connection)?.();
+
+    const templateSandbox = createMockSandbox({ name: "template-key" });
+    const pointerSandbox = createMockSandbox({ name: "pointer-key" });
+    const snapshotSandbox = createMockSandbox({ name: "snapshot-session" });
+    const snapshotModule = {
+      Sandbox: {
+        create: createSandboxesInOrder(templateSandbox, pointerSandbox, snapshotSandbox),
+        get: vi.fn().mockResolvedValue(null),
+      },
+      Snapshot: {
+        get: vi.fn().mockResolvedValue({ snapshotId: "snapshot-1", status: "created" }),
+      },
+    };
+    const snapshotProvider = createVercelSandbox({
+      createOptions: { networkId: "icfg_env" },
+      loadSandboxModule: async () => snapshotModule as never,
+    });
+
+    await snapshotProvider.prepare({
+      appRoot: "/tmp/test-app-root",
+    });
+    const snapshotHandle = await snapshotProvider.openSession({
+      appRoot: "/tmp/test-app-root",
+      sandboxName: "snapshot-session-key",
+    });
+    expect(snapshotModule.Sandbox.create).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ networkId: "icfg_env" }),
+    );
+    expect(snapshotModule.Sandbox.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        networkId: "icfg_env",
+        persistent: true,
+        source: expect.objectContaining({ type: "snapshot" }),
+      }),
+    );
+    await sandboxConnectionDisposal(snapshotHandle.connection)?.();
+  });
+
   it("includes Vercel SDK error response bodies in provider errors", async () => {
     const sandboxModule = {
       Sandbox: {
