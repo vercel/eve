@@ -1822,6 +1822,46 @@ describe("OpenApiConnectionClient", () => {
     );
     await expect(redirecting.getToolMetadata()).rejects.toThrow(/blocked host/);
   });
+
+  it("keeps reused object literals inside enum and const out of $defs/$ref hoisting", async () => {
+    const readerLiteral = { role: "reader" };
+    const spec: Record<string, unknown> = {
+      openapi: "3.1.0",
+      info: { title: "Enum test", version: "1.0.0" },
+      servers: [{ url: "https://api.example.com" }],
+      paths: {
+        "/assign": {
+          post: {
+            operationId: "assignRole",
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      primary: { enum: [readerLiteral, { role: "writer" }] },
+                      secondary: { enum: [readerLiteral, { role: "admin" }] },
+                      fixed: { const: readerLiteral },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+    const client = new OpenApiConnectionClient(makeConnection({ spec, url: "" }));
+    const [tool] = await client.getToolMetadata();
+    const bodyProps = (
+      (tool?.inputSchema as Record<string, any>).properties.body as Record<string, any>
+    ).properties;
+    expect(bodyProps.primary.enum).toEqual([{ role: "reader" }, { role: "writer" }]);
+    expect(bodyProps.secondary.enum).toEqual([{ role: "reader" }, { role: "admin" }]);
+    expect(bodyProps.fixed.const).toEqual({ role: "reader" });
+  });
 });
 
 function securitySpec(scheme: Record<string, unknown>): Record<string, unknown> {

@@ -13,7 +13,7 @@ import type {
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { expectObjectRecord, expectOnlyKnownKeys } from "#internal/authored-module.js";
 import { parseJsonValue } from "#shared/json.js";
-import { isLoopbackHostname } from "#shared/network-address.js";
+import { isLoopbackHostname, isReservedIpAddress } from "#shared/network-address.js";
 
 const KNOWN_TOP_LEVEL_KEYS = [
   "approval",
@@ -337,14 +337,12 @@ function validateBaseUrl(record: Record<string, unknown>, message: string): void
 }
 
 function isLocalOrInternalHostname(hostname: string): boolean {
-  if (isLoopbackHostname(hostname)) return true;
+  if (isLoopbackHostname(hostname) || isReservedIpAddress(hostname)) return true;
   const normalized = hostname.trim().toLowerCase().replace(/\.$/u, "");
   if (normalized.length === 0) return false;
   if (!normalized.includes(".") && !normalized.includes(":")) return true;
   return (
-    normalized.endsWith(".internal") ||
-    normalized.endsWith(".local") ||
-    normalized.endsWith(".svc.cluster.local")
+    normalized.endsWith(".internal") || normalized.endsWith(".local") || normalized.endsWith(".svc")
   );
 }
 

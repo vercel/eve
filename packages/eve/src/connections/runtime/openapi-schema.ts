@@ -77,6 +77,7 @@ export function deref(document: Record<string, unknown>, node: Record<string, un
 }
 
 const SCHEMA_MAP_KEYWORDS = new Set(["properties", "patternProperties", "$defs", "definitions"]);
+const LITERAL_DATA_KEYWORDS = new Set(["const", "default", "enum", "example", "examples"]);
 const BASE_URI_KEYWORDS = new Set(["$id", "$anchor", "$dynamicAnchor", "$schema"]);
 const DEFAULT_MAX_SCHEMA_DEPTH = 256;
 const DEFAULT_SCHEMA_NODE_BUDGET = 100_000;
@@ -119,6 +120,41 @@ export function createSchemaConverter(
       }
     }
     return key;
+  };
+
+  const copyLiteral = (node: unknown, depth: number): unknown => {
+    if (depth > maxDepth) {
+      throw new Error(`OpenAPI schema exceeds maximum nesting depth of ${maxDepth}.`);
+    }
+    visited += 1;
+    if (visited > nodeBudget) {
+      throw new Error(`OpenAPI schema exceeds maximum node budget of ${nodeBudget}.`);
+    }
+    if (isArray(node)) {
+      if (seen.has(node)) {
+        throw new Error("OpenAPI schema contains a cyclic reference.");
+      }
+      seen.add(node);
+      try {
+        return node.map((item) => copyLiteral(item, depth + 1));
+      } finally {
+        seen.delete(node);
+      }
+    }
+    if (!isObject(node)) {
+      return node;
+    }
+    if (seen.has(node)) {
+      throw new Error("OpenAPI schema contains a cyclic reference.");
+    }
+    seen.add(node);
+    try {
+      return Object.fromEntries(
+        Object.entries(node).map(([k, v]) => [k, copyLiteral(v, depth + 1)]),
+      );
+    } finally {
+      seen.delete(node);
+    }
   };
 
   const walk = (node: unknown, depth: number): unknown => {
@@ -165,8 +201,8 @@ export function createSchemaConverter(
     try {
       const result: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(node)) {
-        if (key === "default" || key === "example") {
-          result[key] = value;
+        if (LITERAL_DATA_KEYWORDS.has(key)) {
+          result[key] = copyLiteral(value, depth + 1);
         } else if (SCHEMA_MAP_KEYWORDS.has(key) && isObject(value)) {
           if (seen.has(value)) {
             throw new Error("OpenAPI schema contains a cyclic reference.");
