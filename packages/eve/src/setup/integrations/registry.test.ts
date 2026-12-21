@@ -29,6 +29,9 @@ describe("setup integrations", () => {
     });
     await expect(setupIntegration("slack").run(contexts)).resolves.toEqual({ kind: "cancelled" });
   });
+  it("registers Resend", () => {
+    expect(setupIntegration("resend")).toMatchObject({ kind: "resend", label: "Resend" });
+  });
   it("registers GitHub", () => {
     expect(setupIntegration("github")).toMatchObject({ kind: "github", label: "GitHub" });
     expect(setupIntegration("file-memory")).toMatchObject({

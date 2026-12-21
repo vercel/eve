@@ -41,6 +41,7 @@ const registrySlugsByCatalogSlug: Readonly<Record<string, string>> = {
   linq: "linq",
   photon: "photon-imessage",
   "linear-agent": "linear",
+  "resend-channel": "resend",
 };
 
 const setupKindsByCatalogSlug: Readonly<Record<string, string>> = {
@@ -53,6 +54,7 @@ const setupKindsByCatalogSlug: Readonly<Record<string, string>> = {
   photon: "photon",
   teams: "teams",
   telegram: "telegram",
+  "resend-channel": "resend",
 };
 
 const adapterDependenciesByCatalogSlug: Readonly<Record<string, string>> = {
