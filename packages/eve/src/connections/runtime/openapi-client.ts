@@ -202,13 +202,17 @@ export class OpenApiConnectionClient implements ConnectionClient {
         `OpenAPI connection "${this.#connection.connectionName}" has no base URL: set "baseUrl" or ensure the document declares an absolute "servers" entry or Swagger "host".`,
       );
     }
+    const spec = this.#connection.spec;
+    const specIsInline = typeof spec !== "string";
+    const specUrl = specIsInline ? null : URL.parse(spec);
+    const baseParsed = URL.parse(baseUrl);
+    const sameOriginAsSpec =
+      specUrl !== null && baseParsed !== null && baseParsed.origin === specUrl.origin;
     const allowLoopback =
-      hasExplicit ||
-      typeof this.#connection.spec !== "string" ||
-      isLoopbackUrl(this.#connection.spec);
+      hasExplicit || specIsInline || (specUrl !== null && isLoopbackHostname(specUrl.hostname));
     assertSecureUrl(baseUrl, this.#connection.connectionName, "base", {
       allowLoopback,
-      allowPrivateHosts: hasExplicit,
+      allowPrivateHosts: hasExplicit || sameOriginAsSpec,
     });
     return baseUrl;
   }
@@ -240,8 +244,10 @@ export class OpenApiConnectionClient implements ConnectionClient {
       allowLoopbackRedirects,
     );
     if (response.redirected) {
+      const redirectedUrl = URL.parse(response.url);
       assertSecureUrl(response.url, this.#connection.connectionName, "spec", {
         allowLoopback: allowLoopbackRedirects,
+        allowPrivateHosts: redirectedUrl !== null && redirectedUrl.origin === initialUrl.origin,
       });
     }
     if (!response.ok) {
@@ -581,7 +587,10 @@ async function fetchSpecDocument(
         `OpenAPI connection "${connectionName}" spec redirect from "${formatSanitizedUrl(current.href)}" returned an invalid Location header.`,
       );
     }
-    assertSecureUrl(next.href, connectionName, "spec", { allowLoopback });
+    assertSecureUrl(next.href, connectionName, "spec", {
+      allowLoopback,
+      allowPrivateHosts: next.origin === initialUrl.origin,
+    });
     if (redirects >= MAX_REDIRECTS) {
       throw new Error(
         `OpenAPI connection "${connectionName}" stopped after ${MAX_REDIRECTS} redirects while fetching its spec from "${formatSanitizedUrl(initialUrl.href)}".`,
@@ -670,11 +679,6 @@ function formatSanitizedUrl(rawUrl: string): string {
     return "<invalid URL>";
   }
   return `${parsed.origin}${parsed.pathname}`;
-}
-
-function isLoopbackUrl(rawUrl: string): boolean {
-  const parsed = URL.parse(rawUrl);
-  return parsed !== null && isLoopbackHostname(parsed.hostname);
 }
 
 function assertSecureUrl(

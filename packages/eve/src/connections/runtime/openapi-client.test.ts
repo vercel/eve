@@ -1774,24 +1774,41 @@ describe("OpenApiConnectionClient", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("allows explicit developer-authored private-network baseUrl and spec URLs while still blocking redirects to reserved hosts", async () => {
-    const fetchMock = vi.fn(
-      async () =>
-        new Response(JSON.stringify(SPEC), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-    );
+  it("allows explicit developer-authored private-network baseUrl, inline specs, relative servers, and same-origin redirects while blocking cross-origin redirects to reserved hosts", async () => {
+    const relativeSpec: Record<string, unknown> = {
+      ...SPEC,
+      servers: [{ url: "/api" }],
+    };
+    const fetchMock = vi.fn(async (url: unknown) => {
+      if (String(url) === "https://10.1.2.3/openapi") {
+        return new Response(null, {
+          status: 301,
+          headers: { location: "/openapi.json" },
+        });
+      }
+      return new Response(JSON.stringify(relativeSpec), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new OpenApiConnectionClient(
       makeConnection({
-        spec: "https://10.1.2.3/openapi.json",
-        url: "https://10.1.2.3/api",
+        spec: "https://10.1.2.3/openapi",
+        url: "",
       }),
     );
     const metadata = await client.getToolMetadata();
     expect(metadata.length).toBeGreaterThan(0);
+
+    const inlinePrivateClient = new OpenApiConnectionClient(
+      makeConnection({
+        spec: SPEC,
+        url: "https://10.1.2.3/api",
+      }),
+    );
+    expect((await inlinePrivateClient.getToolMetadata()).length).toBeGreaterThan(0);
 
     fetchMock.mockImplementationOnce(
       async () =>
