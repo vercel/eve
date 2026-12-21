@@ -43,6 +43,8 @@ export interface WebSearchSelection {
 
 export const WEB_SEARCH_TOOL_KIND = "eve:web-search-tool";
 
+export const WEB_SEARCH_TOOL_BRAND: symbol = Symbol.for("eve:web-search-tool-brand");
+
 /**
  * Provider-managed web search configuration.
  *
@@ -65,6 +67,10 @@ export const WEB_SEARCH_TOOL_DESCRIPTION =
 
 export function isWebSearchToolDefinition(value: unknown): value is WebSearchToolDefinition {
   return isObject(value) && value.kind === WEB_SEARCH_TOOL_KIND;
+}
+
+export function isBrandedWebSearchTool(value: unknown): value is WebSearchToolDefinition {
+  return isWebSearchToolDefinition(value) && Reflect.get(value, WEB_SEARCH_TOOL_BRAND) === true;
 }
 
 export function assertWebSearchToolName(name: string): void {

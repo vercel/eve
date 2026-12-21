@@ -1,6 +1,7 @@
 import {
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
+  WEB_SEARCH_TOOL_BRAND,
   WEB_SEARCH_TOOL_DESCRIPTION,
   WEB_SEARCH_TOOL_KIND,
   type WebSearchExaCategory,
@@ -17,7 +18,7 @@ import {
   type WebSearchProviderOptions,
   type WebSearchToolDefinition,
 } from "#shared/web-search.js";
-import { validateWebSearchProviderOptions } from "#shared/web-search-exa.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import { frameworkTool } from "./framework-tool.js";
 
 export {
@@ -100,23 +101,20 @@ export type WebSearchToolInput =
  * ```
  */
 export function webSearch(input: WebSearchToolInput): WebSearchToolDefinition {
-  const providerOptions =
-    input.providerOptions !== undefined
-      ? validateWebSearchProviderOptions(
-          input.providerOptions,
-          {
-            ...(input.fallback !== undefined && { fallback: input.fallback }),
-            provider: input.provider,
-          },
-          "Invalid webSearch():",
-        )
-      : undefined;
-  return frameworkTool({
+  const selection = validateWebSearchSelectionWithOptions(
+    { ...input, kind: WEB_SEARCH_TOOL_KIND },
+    "Invalid webSearch():",
+  );
+  const definition: WebSearchToolDefinition = frameworkTool({
     kind: WEB_SEARCH_TOOL_KIND,
-    provider: input.provider,
-    ...(input.fallback !== undefined && { fallback: input.fallback }),
-    ...(providerOptions !== undefined && { providerOptions }),
+    provider: selection.provider,
+    ...(selection.fallback !== undefined && { fallback: selection.fallback }),
+    ...(selection.providerOptions !== undefined && {
+      providerOptions: selection.providerOptions,
+    }),
   });
+  Object.defineProperty(definition, WEB_SEARCH_TOOL_BRAND, { value: true });
+  return definition;
 }
 
 export const defaultWebSearch = webSearch({ provider: "parallel" });

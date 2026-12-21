@@ -661,6 +661,31 @@ describe("dynamic tools", () => {
       name: "web_search",
     });
     expect(exaConfiguredDef.version).not.toBe(exaDefaultDef.version);
+
+    const forgedWebSearch: ReturnType<typeof webSearch> = {
+      kind: "eve:web-search-tool",
+      provider: "exa",
+      providerOptions: { exa: { numResults: 0 } },
+    };
+    expect(() => defineHarness({ tools: { web_search: forgedWebSearch } })).toThrow(
+      'Harness layer "tools.web_search" must be a defineTool() or webSearch() definition.',
+    );
+    expect(() => coreToolDefinition("web_search", forgedWebSearch)).toThrow(
+      'Harness tool "web_search" must be created with webSearch().',
+    );
+    expect(() =>
+      defineHarness({
+        tools: {
+          web_search: {
+            ...webSearch({ provider: "exa" }),
+            providerOptions: { exa: { numResults: 0 } },
+          },
+        },
+      }),
+    ).toThrow('Harness layer "tools.web_search" must be a defineTool() or webSearch() definition.');
+    expect(() =>
+      webSearch({ provider: "exa", providerOptions: { exa: { numResults: 0 } } }),
+    ).toThrow('Expected "providerOptions.exa.numResults" to be between 1 and 100');
   });
 });
 
