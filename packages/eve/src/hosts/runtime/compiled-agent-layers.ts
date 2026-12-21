@@ -1,7 +1,10 @@
 import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
 import { agentPlanOf } from "#compiler/stack/compiled-agent.js";
 import { staticToolsLayerFor } from "#compiler/stack/tools.js";
+import type { Runtime } from "#channel/types.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
+import { SessionCallbackKey, ToolChannelKey } from "#context/keys.js";
+import { channelOf } from "#definitions/frame.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import {
   bindCoreAgentStepLifecycle,
@@ -9,16 +12,22 @@ import {
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
 import { createNodeHarnessTools } from "#execution/node-step.js";
+import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import type { KernelConfig } from "#harness/types.js";
 import { resolveRuntimeModelReference } from "#runtime/agent/resolve-model.js";
 import { createAgentNodeBundle, type AgentGraph } from "#runtime/graph.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import type { SessionAgent } from "#runtime/sessions/session-agent.js";
 import { definedFields } from "#shared/objects.js";
 
 import type { RuntimeStepLifecycle } from "./step-lifecycle.js";
 
 export interface ToCompiledCoreAgentOptions {
+  readonly createChannelRuntime?: () => Runtime;
   readonly nodeId?: string;
   readonly resolveModel?: KernelConfig["resolveModel"];
+  readonly sessionAgent?: () => SessionAgent;
+  readonly workflowRuns?: boolean;
 }
 
 async function lowerCompiledNode(
@@ -32,8 +41,9 @@ async function lowerCompiledNode(
   const config = bundle.resolvedAgent.config;
   const label = config?.name ?? bundle.turnAgent.id;
 
+  const useWorkflowRuns = options.workflowRuns === true;
   const enabledDynamic = bundle.subagentRegistry.dynamicResolvers.filter((r) => r.tool !== false);
-  if (enabledDynamic.length) {
+  if (!useWorkflowRuns && enabledDynamic.length) {
     const names = enabledDynamic.map((r) => `"${r.name}"`).join(", ");
     throw new Error(
       `Compiled agent "${label}" uses dynamic subagents (${names}), which is not supported by createRuntime().`,
@@ -42,38 +52,42 @@ async function lowerCompiledNode(
 
   const subagentToolNames = new Set(bundle.subagentRegistry.preparedTools.map((t) => t.name));
   const subagentEntries: (readonly [string, CoreSubagentDefinition])[] = [];
-  for (const [subName, { definition: def }] of bundle.subagentRegistry.subagentsByName) {
-    if (def.tool === false || !subagentToolNames.has(subName)) continue;
-    if (def.kind === "remote") {
-      throw new Error(
-        `Compiled agent "${label}" uses remote subagent "${subName}", which is not supported by createRuntime().`,
-      );
+  if (!useWorkflowRuns) {
+    for (const [subName, { definition: def }] of bundle.subagentRegistry.subagentsByName) {
+      if (def.tool === false || !subagentToolNames.has(subName)) continue;
+      if (def.kind === "remote") {
+        throw new Error(
+          `Compiled agent "${label}" uses remote subagent "${subName}", which is not supported by createRuntime().`,
+        );
+      }
+      subagentEntries.push([
+        subName,
+        (await lowerCompiledNode(
+          graph,
+          lifecycle,
+          { ...options, nodeId: def.nodeId },
+          def.description,
+          def.tool === "deferred",
+        )) as CoreSubagentDefinition,
+      ]);
     }
-    subagentEntries.push([
-      subName,
-      (await lowerCompiledNode(
-        graph,
-        lifecycle,
-        { ...options, nodeId: def.nodeId },
-        def.description,
-        def.tool === "deferred",
-      )) as CoreSubagentDefinition,
-    ]);
   }
 
   const node = bundle.node ?? bundle.graph.root;
-  const staticTools = new Map(
-    [...createNodeHarnessTools({ node })].filter(([name, def]) => {
-      if (subagentToolNames.has(name)) return false;
-      const h = def.behavior?.handling;
-      return !(h?.kind === "dispatch" && h.target.kind === "self-agent-call");
-    }),
-  );
+  const staticTools = useWorkflowRuns
+    ? createNodeHarnessTools({ node })
+    : new Map(
+        [...createNodeHarnessTools({ node })].filter(([name, def]) => {
+          if (subagentToolNames.has(name)) return false;
+          const h = def.behavior?.handling;
+          return !(h?.kind === "dispatch" && h.target.kind === "self-agent-call");
+        }),
+      );
   const basePlan = await agentPlanOf(bundle);
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
     {
       ...basePlan,
-      subagents: [],
+      subagents: useWorkflowRuns ? basePlan.subagents : [],
       tools: {
         ...basePlan.tools,
         staticLayer: staticTools.size
@@ -81,7 +95,7 @@ async function lowerCompiledNode(
           : undefined,
       },
     },
-    subagentEntries.length > 0 ? { skipTaskTools: true } : undefined,
+    !useWorkflowRuns && subagentEntries.length > 0 ? { skipTaskTools: true } : undefined,
   );
 
   const resolvedNodeId = bundle.nodeId ?? ROOT_RUNTIME_AGENT_NODE_ID;
@@ -164,6 +178,42 @@ async function lowerCompiledNode(
     subagents: subagentEntries.length ? Object.fromEntries(subagentEntries) : undefined,
   });
 
+  const wrappedStepLifecycle =
+    options.sessionAgent !== undefined || options.createChannelRuntime !== undefined
+      ? {
+          ...stepLifecycle,
+          openStep: async (
+            stepArgs: Parameters<NonNullable<NonNullable<typeof stepLifecycle>["openStep"]>>[0],
+          ) => {
+            if (options.sessionAgent !== undefined) {
+              stepArgs.ctx.setVirtualContext(SessionAgentKey, options.sessionAgent());
+            }
+            if (
+              options.createChannelRuntime !== undefined &&
+              options.sessionAgent !== undefined &&
+              stepArgs.ctx.get(ToolChannelKey) === undefined
+            ) {
+              const createRuntime = options.createChannelRuntime;
+              const loadAgent = options.sessionAgent;
+              stepArgs.ctx.setVirtualContext(ToolChannelKey, {
+                channel: channelOf(stepArgs.ctx),
+                to: createToolChannelTo({
+                  createRuntime,
+                  delegated:
+                    resolvedNodeId !== ROOT_RUNTIME_AGENT_NODE_ID ||
+                    stepArgs.ctx.get(SessionCallbackKey) !== undefined ||
+                    channelOf(stepArgs.ctx)?.kind === "subagent",
+                  loadAgent,
+                }),
+              });
+            }
+            return stepLifecycle?.openStep !== undefined
+              ? await stepLifecycle.openStep(stepArgs)
+              : { session: stepArgs.session };
+          },
+        }
+      : stepLifecycle;
+
   return bindCoreAgentStepLifecycle(
     description === undefined
       ? coreInput
@@ -172,7 +222,7 @@ async function lowerCompiledNode(
           ...(deferred === true && { deferred: true }),
           description,
         } as CoreSubagentDefinition),
-    stepLifecycle,
+    wrappedStepLifecycle,
   );
 }
 

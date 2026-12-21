@@ -47,15 +47,19 @@ export function createActorPublisher({
     if (entry.progress) await progress?.emit(entry.publication);
     return observe(entry);
   };
-  const openSoon = () => {
-    if (opening !== undefined || !hasFacts) return;
+  const openSoon = (delay = 0, force = false) => {
+    if (!hasFacts) return;
     const open = runningStepCheckpoint();
     if (open === undefined) return;
+    if (opening !== undefined) {
+      if (delay > 0) return;
+      clearTimeout(opening);
+    }
     opening = setTimeout(() => {
       opening = undefined;
-      if (!buffered.at(-1)?.progress) return;
+      if (!hasFacts || (!force && delay === 0 && !buffered.at(-1)?.progress)) return;
       open().catch((error) => log.warn("an opening checkpoint failed", { error, sessionId }));
-    }, 0);
+    }, delay);
   };
 
   return {
@@ -67,6 +71,13 @@ export function createActorPublisher({
       if (!("type" in publication)) {
         hasFacts = true;
         buffered.push({ publication, messages, at: now(), progress: false });
+        if (
+          publication.some(
+            (fact) => fact.type === "call.settled" || fact.type === "interaction.settled",
+          )
+        )
+          openSoon(0, true);
+        else if (publication.some((fact) => fact.type === "model.started")) openSoon(25, true);
         return;
       }
       const entry = { publication, messages, progress: true } as const;

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createStoredLineStore } from "#testing/stored-line-store.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { createStorageStrategy } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";

@@ -1,9 +1,14 @@
 import { pickTurnDeliveryFields } from "#shared/delivery.js";
+import { toImportedHistoryMessages } from "#execution/session/delivery-facts.js";
 import { readHitlState } from "#harness/hitl/index.js";
+import { applyTransition, unchangedBy } from "#harness/session-machine/commit.js";
+import { settleControl } from "#harness/session-machine/deliveries.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { activeTurnOf } from "#hosts/fenced/session-record.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
+import { attachClientContext } from "#shared/client-context.js";
 import { attachInputText } from "#shared/input-text.js";
 import type { ChildSessionReader, SessionStreamOptions } from "#shared/session.js";
 import { sha256HexAsync } from "#shared/sha256.js";
@@ -43,7 +48,9 @@ export function agentIdentity(agent: RuntimeAgentInput | undefined): {
 export function createInflightTracker(extraWaitUntil?: (promise: Promise<unknown>) => void) {
   const inflight = new Set<Promise<unknown>>();
   return {
-    allSettled: () => Promise.allSettled(inflight),
+    async allSettled() {
+      while (inflight.size > 0) await Promise.allSettled(inflight);
+    },
     track<T>(promise: Promise<T>, waitUntil?: (p: Promise<unknown>) => void): Promise<T> {
       inflight.add(promise);
       const settled = promise.finally(() => inflight.delete(promise));
@@ -199,7 +206,16 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
           {
             answers: mappedAnswers,
             auth: input.auth ?? null,
-            deliveries: [{ deliveryId, parts: [] }],
+            deliveries: [
+              {
+                deliveryId,
+                parts: [],
+                ...(input.deliveryPrincipal !== undefined && {
+                  principal: input.deliveryPrincipal,
+                }),
+                ...(input.deliverySource !== undefined && { source: input.deliverySource }),
+              },
+            ],
             ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
             ...(input.preserveAuthAttributes !== undefined && {
               preserveAuthAttributes: input.preserveAuthAttributes,
@@ -232,31 +248,58 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       startIndex,
     });
   }
-  const stepPayload = attachInputText(
-    {
-      ...(input.auth !== undefined && { auth: input.auth }),
-      ...(input.context !== undefined && input.context.length > 0 && { context: input.context }),
-      deliveries: [
-        {
-          deliveryId,
-          parts: input.message !== undefined ? userPartsOf(input.message) : [],
-        },
-      ],
-      ...(input.history !== undefined && input.history.length > 0 && { history: input.history }),
-      ...(input.message !== undefined && { message: input.message }),
-      ...pickTurnDeliveryFields(input),
-      ...(input.preserveAuthAttributes !== undefined && {
-        preserveAuthAttributes: input.preserveAuthAttributes,
-      }),
-      ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
-      ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
-    },
-    input.inputText,
+  const isWakeOnly =
+    input.continuationWakes !== undefined &&
+    input.continuationWakes.length > 0 &&
+    input.message === undefined &&
+    input.context === undefined &&
+    input.answers === undefined;
+  const stepPayload = attachClientContext(
+    attachInputText(
+      {
+        ...(input.auth !== undefined && { auth: input.auth }),
+        ...(input.context !== undefined && input.context.length > 0 && { context: input.context }),
+        ...(input.continuationWakes !== undefined &&
+          input.continuationWakes.length > 0 && { continuationWakes: input.continuationWakes }),
+        deliveries: isWakeOnly
+          ? []
+          : [
+              {
+                deliveryId,
+                ...(input.history?.length && {
+                  history: toImportedHistoryMessages(input.history),
+                }),
+                parts:
+                  input.message !== undefined && input.reply !== true
+                    ? userPartsOf(input.message)
+                    : [],
+                ...(input.deliveryPrincipal !== undefined && {
+                  principal: input.deliveryPrincipal,
+                }),
+                ...(input.reply === true && { reply: true }),
+                ...(input.deliverySource !== undefined && { source: input.deliverySource }),
+              },
+            ],
+        ...(input.history !== undefined && input.history.length > 0 && { history: input.history }),
+        ...(input.message !== undefined && { message: input.message }),
+        ...pickTurnDeliveryFields(input),
+        ...(input.preserveAuthAttributes !== undefined && {
+          preserveAuthAttributes: input.preserveAuthAttributes,
+        }),
+        ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
+        ...(input.reply === true && { reply: true }),
+        ...(input.typedAnswers !== undefined && { typedAnswers: input.typedAnswers }),
+        ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
+      },
+      input.inputText,
+    ),
+    input.clientContext,
   );
   const drivePromise = track(
     rt
       .deliver(sessionId, stepPayload, {
         ...(input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
+        ...(input.detached === true && { detached: true }),
         onAccepted(info) {
           acceptedNextLineSeq = info?.nextLineSeq;
           resolveAccepted();
@@ -321,7 +364,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
     signal: AbortSignal | undefined,
     waitUntil: ((p: Promise<unknown>) => void) | undefined,
     sessionEnded: boolean,
-    exec: (rt: TRuntime) => Promise<void>,
+    exec: (rt: TRuntime, deliveryId: string) => Promise<void>,
   ) => {
     assertNotAborted(signal);
     const deliveryId = `d_${crypto.randomUUID()}`;
@@ -331,7 +374,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
     assertNotAborted(signal);
     const run = track(
       (async () => {
-        await exec(rt);
+        await exec(rt, deliveryId);
         return { sessionEnded };
       })(),
       waitUntil,
@@ -342,7 +385,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
   return {
     agent: readerOf,
     cancel: (opts) =>
-      runControl(opts?.signal, opts?.waitUntil, false, async (rt) => {
+      runControl(opts?.signal, opts?.waitUntil, false, async (rt, deliveryId) => {
         let matched = false;
         await rt.cancel(sessionId, {
           onMatch: () => {
@@ -351,18 +394,48 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
           ...(opts?.turnId !== undefined && { turnId: opts.turnId }),
         });
         if (matched) await afterCancel?.(rt, sessionId);
+        const rec = matched ? undefined : await rt.getRecord(sessionId);
+        if (
+          rt.runControl !== undefined &&
+          (matched || (rec?.ownerId === undefined && activeTurnOf(rec?.state) === undefined))
+        ) {
+          await rt.runControl(sessionId, {
+            kind: "commit",
+            apply: ({ publish, session, view }) =>
+              applyTransition(
+                session,
+                unchangedBy(
+                  settleControl({
+                    control: { deliveryId },
+                    outcome: matched ? "applied" : "ignored",
+                    source: "cancel",
+                  }),
+                  view().turn,
+                ),
+                publish,
+              ),
+          });
+        }
       }),
     clear: (opts) =>
-      runControl(opts?.signal, opts?.waitUntil, false, (rt) => rt.clear(sessionId).then(() => {})),
+      runControl(opts?.signal, opts?.waitUntil, false, async (rt, deliveryId) => {
+        await (rt.runControl
+          ? rt.runControl(sessionId, { deliveryId, kind: "clear" })
+          : rt.clear(sessionId));
+      }),
     compact: (opts) =>
-      runControl(opts?.signal, opts?.waitUntil, false, (rt) =>
-        rt.compact(sessionId).then(() => {}),
-      ),
+      runControl(opts?.signal, opts?.waitUntil, false, async (rt, deliveryId) => {
+        await (rt.runControl
+          ? rt.runControl(sessionId, { deliveryId, kind: "compact" })
+          : rt.compact(sessionId));
+      }),
     end: (opts) =>
-      runControl(opts?.signal, opts?.waitUntil, true, async (rt) => {
+      runControl(opts?.signal, opts?.waitUntil, true, async (rt, deliveryId) => {
         try {
           await beforeEnd?.(rt, sessionId);
-          await rt.end(sessionId);
+          await (rt.runControl
+            ? rt.runControl(sessionId, { deliveryId, kind: "end" })
+            : rt.end(sessionId));
         } finally {
           afterEnd?.(sessionId);
         }

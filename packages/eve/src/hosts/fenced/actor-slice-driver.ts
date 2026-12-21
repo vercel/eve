@@ -57,6 +57,8 @@ export function createActorSliceDriver(
               turnSteps: drive.record.turnSteps,
             });
           },
+          checkpointOnTurnStart:
+            drive.record.channel !== undefined || drive.taken?.channelMeta !== undefined,
           continuations: config.continuations,
           control: plan.control,
           ...(config.defaultSettings !== undefined && {
@@ -135,6 +137,7 @@ export function createActorSliceDriver(
       ) {
         local.cancelling = NO_CANCEL;
       }
+      local.drivingTurn = afterTurnId !== undefined;
       const turn = finishSliceOutcome(
         drive,
         afterTurnId,

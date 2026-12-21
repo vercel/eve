@@ -10,7 +10,10 @@ import type {
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
 import type { AgentGraph } from "#runtime/graph-types.js";
-import type { StoredLine } from "#protocol/session-events/envelope.js";
+import type { Principal, StoredLine } from "#protocol/session-events/envelope.js";
+import type { DeliverySource } from "#protocol/session-events/families/delivery.js";
+import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import type { Delivery } from "#shared/delivery.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import type { JsonObject } from "#shared/json.js";
@@ -35,8 +38,13 @@ export interface RuntimeStepDeliveryInput {
   readonly answers?: Parameters<RuntimeSessionHandle["respond"]>[0];
   readonly auth?: SessionAuthContext | null;
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly clientContext?: readonly string[];
   readonly context?: readonly string[];
+  readonly continuationWakes?: readonly ContinuationWakePayload[];
   readonly deliveryId?: string;
+  readonly deliveryPrincipal?: Principal;
+  readonly deliverySource?: DeliverySource;
+  readonly detached?: boolean;
   readonly history?: readonly SessionHistoryMessage[];
   readonly inputText?: string;
   readonly message?: MessageContent;
@@ -44,8 +52,10 @@ export interface RuntimeStepDeliveryInput {
   readonly outputSchema?: JsonObject;
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;
+  readonly reply?: boolean;
   readonly signal?: AbortSignal;
   readonly turnPolicy?: TurnMode;
+  readonly typedAnswers?: boolean;
   readonly uploadPolicy?: UploadPolicy;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
@@ -54,10 +64,14 @@ export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent"
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
 
 export interface LoadedAgentInternals {
+  readonly createChannelRuntime?: () => import("#channel/types.js").Runtime;
   readonly graph: AgentGraph;
   readonly id: string;
   readonly name?: string;
+  readonly nodeId?: string;
   readonly resolveModel: KernelConfig["resolveModel"];
+  readonly sessionAgent?: () => import("#runtime/sessions/session-agent.js").SessionAgent;
+  readonly workflowRuns?: boolean;
 }
 
 export interface StrategyInit {
@@ -66,6 +80,7 @@ export interface StrategyInit {
   readonly capabilities: SessionCapabilities;
   readonly channelHost?: ActorChannelHost;
   readonly channels?: RuntimeChannelRegistry;
+  readonly continuations?: readonly ContinuationDriver[];
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
   readonly resolveModel?: AgentOptions["resolveModel"];
@@ -102,19 +117,54 @@ export interface RuntimeBackend {
     callback: AuthorizationCallbackInput,
     options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
   ): Promise<void>;
+  emitData?(sessionId: string, bytes: Uint8Array): Promise<boolean>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
+  runControl?(
+    sessionId: string,
+    control:
+      | import("#execution/core/core-step.js").CoreControl
+      | {
+          readonly deliveryId?: string;
+          readonly kind: "cancel";
+          readonly principal?: Principal;
+          readonly turnId?: string | null;
+        },
+  ): Promise<void>;
+  patchSerializedContext?(
+    sessionId: string,
+    patch: Readonly<Record<string, unknown>>,
+  ): Promise<void>;
   readRecord(
     sessionId: string,
   ): Promise<
-    Pick<SessionRecord, "sessionId" | "channel" | "linesClosed" | "nextLineSeq"> | undefined
+    | Pick<
+        SessionRecord,
+        | "auth"
+        | "channel"
+        | "deliveredIds"
+        | "linesClosed"
+        | "nextLineSeq"
+        | "ownerId"
+        | "pendingInputs"
+        | "sessionId"
+        | "state"
+        | "userState"
+      >
+    | undefined
   >;
   seedHistory(
     sessionId: string,
     history: readonly SessionHistoryMessage[],
     channel?: ChannelBindingRecord,
+    serializedContext?: Readonly<Record<string, unknown>>,
   ): Promise<boolean>;
   hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
+  invalidateAgents?(): void;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
+  setContinuationAliasListener?(
+    listener: (sessionId: string, tokens: readonly string[]) => void,
+  ): void;
+  whenIdle?(): Promise<void>;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
   prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;
   readStream?(

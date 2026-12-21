@@ -12,7 +12,7 @@ import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { calls, deliveries } from "#protocol/session-projection/public-view.js";
 import { defineMemory } from "#public/memory/index.js";

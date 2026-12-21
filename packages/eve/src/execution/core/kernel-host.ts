@@ -282,6 +282,9 @@ async function driveKernel(
       ...(turnMetadata !== undefined && { metadata: turnMetadata }),
     });
     if (failed !== undefined) return failed;
+    if (runtime.config.onTurnStart !== undefined) {
+      await runtime.config.onTurnStart(store.session());
+    }
   } else {
     if (deliveries !== undefined) await store.apply(join(store.view(), { deliveries }));
     if (activeTurnIdOf(store.view().projection) === undefined) {

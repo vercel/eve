@@ -1,6 +1,10 @@
+import { activeAlsContext } from "#context/container.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreActorRuntime, type CoreActorRuntime } from "#embed/core-actor.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
+import { LiveStepScopeKey } from "#execution/core/step-session.js";
+import { applyTransition, unchangedBy } from "#harness/session-machine/commit.js";
+import { settleControl } from "#harness/session-machine/deliveries.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
   createActorLineStore,
@@ -11,13 +15,17 @@ import {
 } from "#hosts/fenced/session-lines.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import {
+  activeTurnOf,
   casSessionRecord,
   createInitialSessionRecord,
   parseSessionRecord,
   saveHistoryChunks,
   scanAlarmIndex,
   sessionStorageKey,
+  splitSessionContext,
+  type SessionRecord,
 } from "#hosts/fenced/session-record.js";
+import { bytesToBase64 } from "#shared/bytes.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
 import { createChunkedKvBlobStore, type PlatformBlobStore } from "#hosts/storage/blobs.js";
@@ -122,6 +130,7 @@ async function buildActorRuntime(
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
+    ...(init.continuations !== undefined && { continuations: init.continuations }),
     createAgent: createCoreAgent,
     handoverReserveMs: options.handoverReserveMs,
     hostPorts: init.hostPorts,
@@ -156,20 +165,66 @@ export function createStorageStrategy(
       const pubsub = options.createPubSub?.();
       const lines = createActorLineStore(storage);
       const subscribeSession = pubsub?.subscribe.bind(pubsub);
-      const actorLines: ActorLineStore =
-        pubsub === undefined
-          ? lines
-          : {
-              ...lines,
-              async drain(record, progress) {
-                try {
-                  await lines.drain(record, progress);
-                } finally {
-                  if (record.pendingLines?.length || record.linesClosed)
-                    inflight.track(pubsub.publish(record.sessionId));
+      const pendingOutOfBandData = new Map<string, Uint8Array[]>();
+      const writeOutOfBandData = async (sessionId: string, bytes: Uint8Array): Promise<boolean> => {
+        const als = activeAlsContext();
+        if (als?.get(LiveStepScopeKey)?.store.view().projection.view.session.status === "ended") {
+          return false;
+        }
+        type OutOfBandOutcome =
+          | { readonly kind: "closed" }
+          | { readonly kind: "defer" }
+          | { readonly kind: "written"; readonly record: SessionRecord };
+        const outcome = await casSessionRecord<OutOfBandOutcome>(storage, sessionId, (rec) => {
+          if (!rec || (rec.nextLineSeq ?? 0) === 0) {
+            return { kind: "done", result: { kind: "defer" } };
+          }
+          if (rec.linesClosed === true) {
+            return { kind: "done", result: { kind: "closed" } };
+          }
+          const seq = rec.nextLineSeq!;
+          const nextRec = {
+            ...rec,
+            nextLineSeq: seq + 1,
+            pendingLines: [...(rec.pendingLines ?? []), { encoded: bytesToBase64(bytes), seq }],
+          };
+          return {
+            kind: "write",
+            record: nextRec,
+            result: { kind: "written", record: nextRec },
+          };
+        });
+        if (outcome.kind === "closed") return false;
+        if (outcome.kind === "defer") {
+          const bucket = pendingOutOfBandData.get(sessionId) ?? [];
+          bucket.push(bytes);
+          pendingOutOfBandData.set(sessionId, bucket);
+          return true;
+        }
+        await actorLines.drain(outcome.record);
+        return true;
+      };
+      const actorLines: ActorLineStore = {
+        ...lines,
+        async drain(record, progress) {
+          try {
+            await lines.drain(record, progress);
+          } finally {
+            if (pubsub !== undefined && (record.pendingLines?.length || record.linesClosed)) {
+              inflight.track(pubsub.publish(record.sessionId));
+            }
+            const queued = pendingOutOfBandData.get(record.sessionId);
+            if (queued !== undefined && (record.nextLineSeq ?? 0) > 0) {
+              pendingOutOfBandData.delete(record.sessionId);
+              if (record.linesClosed !== true) {
+                for (const item of queued) {
+                  await writeOutOfBandData(record.sessionId, item).catch(() => undefined);
                 }
-              },
-            };
+              }
+            }
+          }
+        },
+      };
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
       const cache = createAgentRuntimeCache(init, rootOf, (resolved) =>
@@ -251,14 +306,105 @@ export function createStorageStrategy(
             streamEvents: streamEventsFor,
             track: inflight.track,
           }),
+        emitData: writeOutOfBandData,
+        invalidateAgents: () => cache.clear(),
+        async patchSerializedContext(sessionId, patch) {
+          const slice = splitSessionContext(patch);
+          await casSessionRecord(storage, sessionId, (existing) => {
+            if (existing === undefined) return { kind: "done", result: undefined };
+            return {
+              kind: "write",
+              record: {
+                ...existing,
+                ...(slice.auth !== undefined && { auth: slice.auth }),
+                ...(slice.harnessState !== undefined && {
+                  harnessState: { ...existing.harnessState, ...slice.harnessState },
+                }),
+                ...(slice.reactions !== undefined && {
+                  reactions: { ...existing.reactions, ...slice.reactions },
+                }),
+                ...(slice.userState !== undefined && {
+                  userState: { ...existing.userState, ...slice.userState },
+                }),
+              },
+              result: undefined,
+            };
+          });
+        },
         readRecord,
-        async seedHistory(sessionId, history, channel) {
+        async runControl(sessionId, control) {
+          const rt = await cache.runtimeFor(sessionId);
+          if (typeof control === "object" && control.kind === "cancel") {
+            let matched = false;
+            await rt.cancel(sessionId, {
+              onMatch: () => {
+                matched = true;
+              },
+              ...(control.turnId !== undefined && { turnId: control.turnId }),
+            });
+            if (matched) await rt.stopTasks(sessionId);
+            if (control.deliveryId !== undefined && rt.runControl !== undefined) {
+              const rec = matched ? undefined : await rt.getRecord(sessionId);
+              if (matched || activeTurnOf(rec?.state) === undefined) {
+                await rt.runControl(sessionId, {
+                  kind: "commit",
+                  apply: ({ publish, session, view }) =>
+                    applyTransition(
+                      session,
+                      unchangedBy(
+                        settleControl({
+                          control: {
+                            deliveryId: control.deliveryId!,
+                            ...(control.principal !== undefined && {
+                              principal: control.principal,
+                            }),
+                          },
+                          outcome: matched ? "applied" : "ignored",
+                          source: "cancel",
+                        }),
+                        view().turn,
+                      ),
+                      publish,
+                    ),
+                });
+              }
+            }
+            return;
+          }
+          if (typeof control === "object" && control.kind === "end") {
+            await rt.stopTasks(sessionId);
+            try {
+              await (rt.runControl
+                ? rt.runControl(sessionId, control)
+                : rt.end(sessionId, control.reason));
+            } finally {
+              cache.forget(sessionId);
+            }
+            return;
+          }
+          if (rt.runControl !== undefined) {
+            await rt.runControl(sessionId, control);
+          } else if (
+            control === "clear" ||
+            (typeof control === "object" && control.kind === "clear")
+          ) {
+            await rt.clear(sessionId);
+          } else if (
+            control === "compact" ||
+            (typeof control === "object" && control.kind === "compact")
+          ) {
+            await rt.compact(sessionId);
+          }
+        },
+        async seedHistory(sessionId, history, channel, serializedContext) {
           if ((await storage.get(sessionStorageKey(sessionId))) !== undefined) {
             return false;
           }
           const imported = history.length > 0 ? createImportedHistoryMessages(history) : [];
           const historyChunkIds =
             imported.length > 0 ? await saveHistoryChunks(storage, sessionId, imported, []) : [];
+          const contextSlice =
+            serializedContext !== undefined ? splitSessionContext(serializedContext) : {};
           return await casSessionRecord(storage, sessionId, (existing) =>
             existing !== undefined
               ? { kind: "done", result: false }
@@ -266,6 +412,7 @@ export function createStorageStrategy(
                   kind: "write",
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
+                    ...contextSlice,
                     ...(channel !== undefined && { channel }),
                     historyChunkIds,
                   },
@@ -300,6 +447,7 @@ export function createStorageStrategy(
         streamLines: (sessionId, streamOptions) =>
           streamStoredLines(lines, sessionId, streamOptions, subscribeSession),
         wakeDueSessions,
+        whenIdle: () => inflight.allSettled(),
       };
     },
     kind,

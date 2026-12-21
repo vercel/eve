@@ -3,9 +3,9 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createEmbeddedSession as createSession } from "#hosts/runtime/fenced-channel-runtime.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";

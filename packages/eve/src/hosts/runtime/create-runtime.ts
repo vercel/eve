@@ -15,8 +15,10 @@ import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from 
 
 export type RuntimeInitExtras = Pick<
   StrategyInit,
-  "channelHost" | "channels" | "hostPorts" | "toCoreAgent"
->;
+  "channelHost" | "channels" | "continuations" | "hostPorts" | "toCoreAgent"
+> & {
+  readonly now?: () => number;
+};
 
 export function createRuntimeWithInit(
   input: RuntimeAgentInput | AgentResolver,
@@ -48,8 +50,9 @@ export function createRuntimeWithInit(
     capabilities: options.capabilities ?? { requestInput: true },
     ...(extras.channelHost !== undefined && { channelHost: extras.channelHost }),
     ...(extras.channels !== undefined && { channels: extras.channels }),
+    ...(extras.continuations !== undefined && { continuations: extras.continuations }),
     hostPorts,
-    now: () => Date.now(),
+    now: extras.now ?? (() => Date.now()),
     ...(options.resolveModel !== undefined && { resolveModel: options.resolveModel }),
     ...(extras.toCoreAgent !== undefined && { toCoreAgent: extras.toCoreAgent }),
   });

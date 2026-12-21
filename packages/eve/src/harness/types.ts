@@ -101,6 +101,8 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
   readonly delegatedUsage?: Readonly<Record<string, TokenUsage>>;
   readonly deliveries?: readonly ConsumedDelivery[];
+  readonly reply?: boolean;
+  readonly typedAnswers?: boolean;
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: TurnPrincipalPolicy;
   readonly turnPolicy?: "steer" | "queue";
@@ -282,6 +284,7 @@ export interface KernelConfig {
   readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
+  readonly onTurnStart?: (session: HarnessSession) => Promise<void> | void;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
   readonly signInCompletions?: SignInCompletions;
   readonly typedAnswers?: boolean;

@@ -4,7 +4,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createEmbeddedSession as createSession } from "#hosts/runtime/fenced-channel-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { startTuiRunner, waitForScreenCondition } from "#testing/process-cli/tui-runner-harness.js";

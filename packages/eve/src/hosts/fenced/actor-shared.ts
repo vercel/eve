@@ -3,7 +3,7 @@ import type { CoreControl, CoreSnapshot, CoreStop } from "#execution/core/core-s
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
-import type { PrincipalAuth } from "#kernel/principal.js";
+import { continueTurnAuth, principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
@@ -84,6 +84,7 @@ export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeli
   activeTurnId?: string;
   claims: number;
   driving: number;
+  drivingTurn?: boolean;
   fence?: number;
   cancelling: CancelIntent;
   slice?: AbortController;
@@ -155,10 +156,26 @@ function continuationToStepInput(
     `continue_${crypto.randomUUID()}`;
   const auth: SessionAuthContext | null =
     continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
+  const principal = continuation.auth
+    ? { id: continuation.auth.principalId, type: continuation.auth.principalType ?? "user" }
+    : undefined;
+  const meta = continuation.deliveryMetadata;
+  const deliveries = meta?.length
+    ? meta.map((e, i) => ({
+        deliveryId: e.deliveryId ?? `${deliveryId}:${String(i)}`,
+        parts: textPartsOf(continuation.payloads[e.payloadIndex ?? i]?.message),
+        ...(principal && { principal }),
+        source: {
+          channel: e.channelKind ?? "http",
+          channelName: e.channelName ?? e.channelKind ?? "http",
+          ...(e.hook !== undefined && { hook: e.hook }),
+        },
+      }))
+    : [{ deliveryId, parts: textPartsOf(message), ...(principal && { principal }) }];
   return definedFields({
     auth,
     context: contexts.length ? contexts : undefined,
-    deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveries,
     deliveryId,
     message,
     principalPolicy: continuation.principalPolicy,
@@ -171,7 +188,7 @@ export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: Chan
   const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
   const base = toPendingDelivery(input);
   const addressed: PendingDelivery = {
-    ...(base.deliveries !== undefined && base.deliveries.length > 0
+    ...(base.deliveries !== undefined
       ? base
       : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }),
     ...(channelMeta !== undefined && { channelMeta }),
@@ -324,6 +341,63 @@ export function observeMailboxForSlice(
   }
 }
 
+const batchable = (e: PendingDelivery): boolean =>
+  e.turnPolicy === "queue" &&
+  e.message !== undefined &&
+  e.answers === undefined &&
+  e.continuationWakes === undefined &&
+  e.outputSchema === undefined &&
+  e.history === undefined &&
+  e.auth != null;
+
+function takeQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery | undefined {
+  const first = pending[0];
+  if (first === undefined || !batchable(first)) return first;
+  let auth = first.auth!;
+  const principal = principalOf(auth);
+  const upload = JSON.stringify(first.uploadPolicy);
+  const batch: PendingDelivery[] = [first];
+  for (const next of pending.slice(1)) {
+    if (
+      !batchable(next) ||
+      principalOf(next.auth!) !== principal ||
+      JSON.stringify(next.uploadPolicy) !== upload
+    ) {
+      break;
+    }
+    batch.push(next);
+    auth = continueTurnAuth(auth, next.auth!, undefined, next.preserveAuthAttributes)!;
+  }
+  if (batch.length === 1) return first;
+  const deliveries = batch.flatMap(
+    (e) => e.deliveries ?? (e.deliveryId ? [{ deliveryId: e.deliveryId, parts: [] }] : []),
+  );
+  const clientContext = batch.flatMap((e) => e.clientContext ?? []);
+  const context = batch.flatMap((e) => e.context ?? []);
+  const message: MessageContent = batch.every((e) => typeof e.message === "string")
+    ? batch.map((e) => e.message as string).join("\n\n")
+    : batch.flatMap((e) =>
+        typeof e.message === "string" ? [{ text: e.message, type: "text" as const }] : e.message!,
+      );
+  return {
+    ...first,
+    auth,
+    ...(clientContext.length > 0 && { clientContext }),
+    ...(context.length > 0 && { context }),
+    ...(deliveries.length > 0 && { deliveries }),
+    message,
+  };
+}
+
+function takenDeliveryIdsOf(taken: PendingDelivery | undefined): ReadonlySet<string> {
+  if (taken === undefined) return new Set();
+  const primary = deliveryIdOf(taken);
+  return new Set([
+    ...(primary !== undefined ? [primary] : []),
+    ...(taken.deliveries?.map((d) => d.deliveryId) ?? []),
+  ]);
+}
+
 export function planActorSlice<TResult extends ActorDeliverResult>(
   state: ActorDriveState<SessionRecord, TResult, any>,
   session: HarnessSession,
@@ -338,13 +412,18 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
-    (hookEnd !== undefined ? { kind: "end", reason: `hook:${hookEnd.hook}` } : undefined);
+    (hookEnd !== undefined ? { hook: hookEnd.hook, kind: "end" } : undefined);
   const turnId = activeTurnOf(session.state);
   local.activeTurnId = turnId;
   const counted = record.turnSteps;
   const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
   if (
-    (control !== undefined && control !== "compact") ||
+    (control !== undefined &&
+      control !== "compact" &&
+      !(
+        typeof control === "object" &&
+        (control.kind === "compact" || control.kind === "commit")
+      )) ||
     (local.cancelling.kind === "turn" && local.cancelling.turnId !== turnId)
   ) {
     local.cancelling = NO_CANCEL;
@@ -374,7 +453,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     if (stop === undefined) {
       taken =
         turnId === undefined
-          ? record.pendingInputs[0]
+          ? takeQueuedBatch(record.pendingInputs)
           : record.pendingInputs.find((entry) =>
               canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
             );
@@ -389,7 +468,7 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     local.activeTurnAuth = record.auth.current;
   }
   const takenId = deliveryIdOf(state.taken);
-  if (takenId !== undefined) state.takenIds.add(takenId);
+  for (const id of takenDeliveryIdsOf(state.taken)) state.takenIds.add(id);
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
   return { control, steps, stop, takenId, turnId };
 }
@@ -419,10 +498,12 @@ export function withoutTakenDelivery(
   pending: readonly PendingDelivery[],
   taken: PendingDelivery | undefined,
 ): readonly PendingDelivery[] {
-  if (taken === undefined) return pending;
-  const id = deliveryIdOf(taken);
-  const index = id === undefined ? 0 : pending.findIndex((entry) => deliveryIdOf(entry) === id);
-  return index < 0 ? pending : [...pending.slice(0, index), ...pending.slice(index + 1)];
+  const ids = takenDeliveryIdsOf(taken);
+  if (ids.size === 0) return pending;
+  return pending.filter((entry) => {
+    const id = deliveryIdOf(entry);
+    return id === undefined || !ids.has(id);
+  });
 }
 
 interface ActorCommit {
@@ -484,12 +565,12 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const context = splitSessionContext(snapshot.serializedContext);
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
-  const id = deliveryIdOf(taken);
+  const takenIds = takenDeliveryIdsOf(taken);
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
   const deliveredIds =
-    id === undefined
+    takenIds.size === 0
       ? latest.deliveredIds
-      : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
+      : [...(latest.deliveredIds ?? []), ...takenIds].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
   const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {
@@ -701,6 +782,26 @@ export function createActorControls<
   acquireForCancel: (sessionId: string, turnId?: string) => Promise<TClaim | undefined>,
   drive: (sessionId: string, claim: TClaim, local: TLocal) => Promise<ActorDeliverResult>,
 ) {
+  const redrive = (sessionId: string, local: TLocal): void => {
+    local.driving += 1;
+    const finish = (settleControl: (control: ActorControlRequest<ActorDeliverResult>) => void) => {
+      local.cancelling = NO_CANCEL;
+      for (const pending of local.controls.splice(0)) settleControl(pending);
+      local.driving -= 1;
+      forget(sessionId, local);
+    };
+    void acquireForControl(sessionId).then(
+      (next) => {
+        if (next.acquired) {
+          local.driving -= 1;
+          return drive(sessionId, next, local).catch(() => undefined);
+        }
+        const res = reportUnacquiredClaim(next, now());
+        finish((pending) => pending.resolve(res));
+      },
+      (err: unknown) => finish((pending) => pending.reject(err)),
+    );
+  };
   return {
     cancel: (
       sessionId: string,
@@ -710,6 +811,7 @@ export function createActorControls<
         const turnId = options?.turnId;
         if (turnId === null || turnId === "") return undefined;
         if (local.driving > 0) {
+          if (local.activeTurnId === undefined && local.drivingTurn !== true) return undefined;
           if (turnId !== undefined && local.activeTurnId !== turnId) return undefined;
           local.cancelling = cancelIntentOf(turnId ?? true);
           local.slice?.abort();
@@ -727,50 +829,25 @@ export function createActorControls<
         options?.onMatch?.();
         return await drive(sessionId, claim, local);
       }),
-    redrive(sessionId: string, local: TLocal): void {
-      local.driving += 1;
-      const finish = (
-        settleControl: (control: ActorControlRequest<ActorDeliverResult>) => void,
-      ) => {
-        local.cancelling = NO_CANCEL;
-        for (const pending of local.controls.splice(0)) settleControl(pending);
-        local.driving -= 1;
-        forget(sessionId, local);
-      };
-      void acquireForControl(sessionId).then(
-        (next) => {
-          if (next.acquired) {
-            local.driving -= 1;
-            return drive(sessionId, next, local).catch(() => undefined);
-          }
-          const res = reportUnacquiredClaim(next, now());
-          finish((pending) => pending.resolve(res));
-        },
-        (err: unknown) => finish((pending) => pending.reject(err)),
-      );
-    },
+    redrive,
     runControl: (
       sessionId: string,
       control: CoreControl,
       options?: { readonly abortSignal?: AbortSignal },
     ): Promise<ActorDeliverResult> =>
       claimed(sessionId, async (local) => {
-        const enqueue = (): Promise<ActorDeliverResult> =>
-          new Promise<ActorDeliverResult>((resolve, reject) => {
-            local.controls.push({ control, reject, resolve, signal: options?.abortSignal });
-          });
+        const pending = new Promise<ActorDeliverResult>((resolve, reject) => {
+          local.controls.push({ control, reject, resolve, signal: options?.abortSignal });
+        });
         if (local.driving > 0) {
-          const pending = enqueue();
-          if (control !== "compact") {
+          const kind = typeof control === "string" ? control : control.kind;
+          if (kind !== "compact" && kind !== "commit") {
             local.cancelling = CANCEL_ANY;
             local.slice?.abort();
           }
           return await pending;
         }
-        const claim = await acquireForControl(sessionId);
-        if (!claim.acquired) return reportUnacquiredClaim(claim, now());
-        const pending = enqueue();
-        drive(sessionId, claim, local).catch(() => undefined);
+        redrive(sessionId, local);
         return await pending;
       }),
   };

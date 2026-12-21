@@ -10,10 +10,10 @@ import type { Runtime } from "#channel/types.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { sqlite } from "#embed/core-sqlite.js";
-import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createStoredLineStore } from "#testing/stored-line-store.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
-import { createSession } from "#hosts/local/dev-session.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createEmbeddedSession as createSession } from "#hosts/runtime/fenced-channel-runtime.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
@@ -31,7 +31,6 @@ import {
   toolCallStreamResult,
   type ScriptedUsage,
 } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -458,7 +457,7 @@ export async function runOnLocalHost(
   const storage = memory();
   const runtime = createLocalRuntime(
     { agent },
-    options.stepHost === "workflow" ? { stepHost: workflowStepHost(), storage } : { storage },
+    options.stepHost === "workflow" ? { storage } : { storage },
   );
   const session = await createSession(agent, { runtime });
   let endedExplicitly = false;

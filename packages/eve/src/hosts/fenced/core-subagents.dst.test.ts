@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreSession, type CoreSessionHandle } from "#embed/core-session.js";
-import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
+import { createStoredLineStore } from "#testing/stored-line-store.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";

@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  createStoredLineStore,
   drainPendingLines,
   storedLineCount,
   streamStoredEvents,
 } from "#hosts/fenced/session-lines.js";
+import { createStoredLineStore } from "#testing/stored-line-store.js";
 import { createInitialSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { encodeLineBytes } from "#protocol/session-events/envelope.js";

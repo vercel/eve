@@ -1,11 +1,5 @@
 import { readFileData } from "#attachments/data.js";
-import { deserializeUrlFilePart, isSerializedUrlFilePart } from "#attachments/url-refs.js";
-import {
-  defaultDeliverResult,
-  seedChannelState,
-  type ChannelAdapter,
-  type ChannelAdapterContext,
-} from "#channel/adapter.js";
+import { seedChannelState, type ChannelAdapter } from "#channel/adapter.js";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { applyChannelCors, buildChannelCorsHeaders } from "#channel/cors.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
@@ -20,23 +14,21 @@ import {
   uploadPolicyRejectionNote,
   type UploadPolicy,
 } from "#channel/upload-policy.js";
-import { ContextContainer, contextStorage } from "#context/container.js";
 import { createLogger, logError } from "#context/logging.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
+import type { ChannelBindingRecord } from "#hosts/fenced/session-record.js";
 import { verifyMediaType } from "#shared/attachments/media-metadata.js";
-import { deepEqual } from "#shared/deep-equal.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 import { sha256HexAsync } from "#shared/sha256.js";
-import { snapshotValue } from "#shared/value-delta.js";
 import {
   assertChannelMetaBounds,
-  buildChannelAdapterCtx,
   createEmbeddedChannelRuntime,
+  diffChannelStatePatch,
+  prepareAdapterDelivery,
   toReadable,
 } from "./channel-dispatch.js";
 import type { FetchHandler, FetchHandlerContext } from "./fetch-handler.js";
@@ -168,20 +160,6 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-function diffStatePatch(
-  before: Record<string, unknown> | undefined,
-  after: Record<string, unknown> | undefined,
-  base?: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-  const out: Record<string, unknown> = { __proto__: null, ...base };
-  if (after !== undefined) {
-    for (const [k, v] of Object.entries(after)) {
-      if (before === undefined || !deepEqual(before[k], v)) out[k] = v;
-    }
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
-}
-
 function sanitizePartByUploadPolicy(part: MessagePart, policy: UploadPolicy): MessagePart {
   if (part.type !== "file") return part;
   if (isUploadsDisabled(policy)) return uploadPolicyRejectionNote(part, "disabled")!;
@@ -210,57 +188,6 @@ function sanitizeHistoryByUploadPolicy(
     if (entry.role !== "user" || entry.parts === undefined) return entry;
     return { ...entry, parts: entry.parts.map((part) => sanitizePartByUploadPolicy(part, policy)) };
   });
-}
-
-async function resolveAdapterMessageFiles(
-  message: MessageContent | undefined,
-  adapter: ChannelAdapter,
-  adapterCtx: ChannelAdapterContext,
-  container: ContextContainer,
-): Promise<MessageContent | undefined> {
-  if (
-    message === undefined ||
-    typeof message === "string" ||
-    adapter.fetchFile === undefined ||
-    (adapter.uploadPolicy !== undefined && isUploadsDisabled(adapter.uploadPolicy))
-  ) {
-    return message;
-  }
-  const fetchFile = adapter.fetchFile;
-  const resolved: Exclude<MessageContent, string>[number][] = [];
-  let changed = false;
-  for (const part of message) {
-    if (part.type !== "file") {
-      resolved.push(part);
-      continue;
-    }
-    const href =
-      part.data instanceof URL
-        ? part.data.href
-        : isSerializedUrlFilePart(part.data)
-          ? deserializeUrlFilePart(part.data).href
-          : typeof part.data === "string" && /^https?:\/\//i.test(part.data)
-            ? part.data
-            : undefined;
-    const fetched =
-      href === undefined
-        ? null
-        : await contextStorage.run(container, () => fetchFile(href, adapterCtx));
-    if (fetched === null) {
-      resolved.push(part);
-      continue;
-    }
-    changed = true;
-    const rawBytes = Buffer.isBuffer(fetched) ? fetched : fetched.bytes;
-    const extra = Buffer.isBuffer(fetched) ? undefined : fetched;
-    resolved.push({
-      ...part,
-      data: new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength),
-      ...(extra?.filename !== undefined && { filename: extra.filename }),
-      ...(extra?.mediaType !== undefined && { mediaType: extra.mediaType }),
-    });
-  }
-  return changed ? resolved : message;
 }
 
 /** Creates a Fetch handler for a channel registered by name in the second argument to `createAgent()`. */
@@ -366,103 +293,57 @@ export function createChannelHandler(
       },
     ): Promise<{ readonly delivery: Delivery; readonly ignored: boolean }> => {
       const effectiveDeliveryId = opts.deliveryId ?? `d_${crypto.randomUUID()}`;
-      const adapterPatch =
+      const baseStatePatch =
         adapter === compiled.adapter
           ? undefined
-          : diffStatePatch(asRecord(compiled.adapter.state), asRecord(adapter.state));
-      const mergedPatch = diffStatePatch(undefined, asRecord(payload.state), adapterPatch);
-
-      let stepInput;
-      let deliverStatePatch = mergedPatch;
-      let adapterCtxPair: ReturnType<typeof buildChannelAdapterCtx> | undefined;
-
-      if (adapter.deliver !== undefined || adapter.fetchFile !== undefined) {
-        const existingBinding = (await lookup(sessionId))?.channel;
-        if (existingBinding !== undefined && existingBinding.channelKey !== channelName) {
-          throw new Error("Channel binding mismatch.");
-        }
-        const deliverState = seedChannelState(
-          adapter.state,
-          existingBinding?.state === undefined
-            ? mergedPatch
-            : mergedPatch === undefined
-              ? existingBinding.state
-              : { ...existingBinding.state, ...mergedPatch },
-        );
-        const before = snapshotValue(deliverState);
-        adapterCtxPair = buildChannelAdapterCtx({
-          adapter,
-          auth: opts.auth === undefined ? (existingBinding?.auth ?? null) : opts.auth,
-          continuationToken: opts.continuationToken ?? existingBinding?.continuationToken,
-          sessionId,
-          state: deliverState,
-          waitUntil,
-        });
-        stepInput = await contextStorage.run(adapterCtxPair.container, () =>
-          adapter.deliver !== undefined
-            ? adapter.deliver(payload, adapterCtxPair!.ctx)
-            : defaultDeliverResult(payload),
-        );
-        if (stepInput !== undefined) {
-          deliverStatePatch = diffStatePatch(before, adapterCtxPair.ctx.state, mergedPatch);
-        }
-      } else {
-        stepInput = defaultDeliverResult(payload);
+          : diffChannelStatePatch(asRecord(compiled.adapter.state), asRecord(adapter.state));
+      const existingBinding =
+        adapter.deliver !== undefined || adapter.fetchFile !== undefined
+          ? (await lookup(sessionId))?.channel
+          : undefined;
+      if (existingBinding !== undefined && existingBinding.channelKey !== channelName) {
+        throw new Error("Channel binding mismatch.");
       }
-
+      const { channelMeta, stepInput } = await prepareAdapterDelivery({
+        adapter,
+        auth: opts.auth,
+        baseStatePatch,
+        channelKey: channelName,
+        continuationToken: opts.continuationToken,
+        existingBinding,
+        payload,
+        sessionId,
+        waitUntil,
+      });
       if (stepInput === undefined) {
         return { delivery: createIgnoredDelivery(sessionId, effectiveDeliveryId), ignored: true };
       }
+      assertChannelMetaBounds(channelMeta!, "delivery metadata");
 
-      const channelMeta: ChannelDeliveryMeta = {
-        channelKey: channelName,
-        ...(opts.continuationToken !== undefined && { continuationToken: opts.continuationToken }),
-        ...(deliverStatePatch !== undefined && {
-          statePatch: JSON.parse(JSON.stringify(deliverStatePatch)) as JsonObject,
-        }),
-      };
-      assertChannelMetaBounds(channelMeta, "delivery metadata");
-
-      const fetchedMessage =
-        adapterCtxPair !== undefined
-          ? await resolveAdapterMessageFiles(
-              stepInput.message,
-              adapter,
-              adapterCtxPair.ctx,
-              adapterCtxPair.container,
-            )
-          : stepInput.message;
-      const sanitizedMessage = sanitizeMessageByUploadPolicy(fetchedMessage, adapter.uploadPolicy);
-      const delivery =
-        stepInput.answers !== undefined && stepInput.answers.length > 0
-          ? await backend.deliverStepInput(sessionId, {
-              answers: stepInput.answers,
-              auth: opts.auth,
-              channelMeta,
-              deliveryId: effectiveDeliveryId,
-              outputSchema: stepInput.outputSchema,
-              preserveAuthAttributes: adapter.preserveAuthAttributes,
-              waitUntil,
-            })
-          : await backend.deliverStepInput(sessionId, {
-              auth: opts.auth,
-              channelMeta,
-              context: stepInput.context,
-              deliveryId: effectiveDeliveryId,
-              history: sanitizeHistoryByUploadPolicy(
-                [...(payload.history ?? []), ...(stepInput.history ?? [])],
-                adapter.uploadPolicy,
-              ),
-              inputText: readInputText(stepInput) ?? readInputText(payload),
-              message: sanitizedMessage,
-              ...(stepInput.metadata !== undefined && { metadata: stepInput.metadata }),
-              outputSchema: stepInput.outputSchema,
-              preserveAuthAttributes: adapter.preserveAuthAttributes,
-              principalPolicy: opts.principalPolicy,
-              turnPolicy: opts.turnPolicy,
-              uploadPolicy: adapter.uploadPolicy,
-              waitUntil,
-            });
+      const sanitizedMessage = sanitizeMessageByUploadPolicy(
+        stepInput.message,
+        adapter.uploadPolicy,
+      );
+      const delivery = await backend.deliverStepInput(sessionId, {
+        ...(stepInput.answers?.length && { answers: stepInput.answers }),
+        auth: opts.auth,
+        channelMeta,
+        context: stepInput.context,
+        deliveryId: effectiveDeliveryId,
+        history: sanitizeHistoryByUploadPolicy(
+          [...(payload.history ?? []), ...(stepInput.history ?? [])],
+          adapter.uploadPolicy,
+        ),
+        inputText: readInputText(stepInput) ?? readInputText(payload),
+        message: sanitizedMessage,
+        ...(stepInput.metadata !== undefined && { metadata: stepInput.metadata }),
+        outputSchema: stepInput.outputSchema,
+        preserveAuthAttributes: adapter.preserveAuthAttributes,
+        principalPolicy: opts.principalPolicy,
+        turnPolicy: opts.turnPolicy,
+        uploadPolicy: adapter.uploadPolicy,
+        waitUntil,
+      });
       return { delivery, ignored: false };
     };
 

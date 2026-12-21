@@ -4,8 +4,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { ResponseSegment } from "#client/session-utils.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -40,7 +39,7 @@ describe("pending session history", () => {
       name: "pending-history",
       sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    const runtime = createLocalRuntime({ agent });
     try {
       const handle = await runtime.createSession({
         adapter: { kind: "channel:drop", state: {} },

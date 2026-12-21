@@ -8,7 +8,7 @@ import { H3, getRouterParams, toNodeHandler, type H3Event } from "nitro/h3";
 
 import type { WebSocketRouteHooks } from "#channel/routes.js";
 import type { Runtime } from "#channel/types.js";
-import type { LocalRuntime } from "#hosts/local/runtime.js";
+import type { FencedChannelRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#models/auth/development-broker-protocol.js";
 import {
@@ -124,7 +124,7 @@ export async function startInProcessHttpServer(
 
   let release: (() => void) | undefined;
   let runtime: Runtime | undefined = options.runtime;
-  let ownedRuntime: LocalRuntime | undefined;
+  let ownedRuntime: FencedChannelRuntime | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
   let subscriptions: { close(): void } | undefined;
@@ -169,34 +169,18 @@ export async function startInProcessHttpServer(
     const urlHost = host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
     const url = `http://${urlHost}:${address.port}`;
 
-    const liveAgent = new Proxy(agent, {
-      get(_target, prop, receiver) {
-        const current = getAgent();
-        const value = Reflect.get(current, prop, receiver);
-        return typeof value === "function" ? value.bind(current) : value;
-      },
-      getOwnPropertyDescriptor(_target, prop) {
-        return Reflect.getOwnPropertyDescriptor(getAgent(), prop);
-      },
-      has(_target, prop) {
-        return Reflect.has(getAgent(), prop);
-      },
-      ownKeys() {
-        return Reflect.ownKeys(getAgent());
-      },
-    });
     release = agent.reference.kind === "runtime" ? holdSessionAgent(agent) : () => {};
     if (runtime === undefined) {
       const [
         { registerInProcessRuntime, registerInProcessSubscriptions },
-        { createLocalRuntime },
+        { createFencedChannelRuntime },
         { createInProcessSubscriptionOwners },
       ] = await Promise.all([
         import("#execution/hosts.js"),
-        import("#hosts/local/runtime.js"),
-        import("#hosts/local/subscriptions.js"),
+        import("#hosts/runtime/fenced-channel-runtime.js"),
+        import("#hosts/runtime/in-process-subscriptions.js"),
       ]);
-      ownedRuntime = createLocalRuntime({ agent: liveAgent }, { callbackBaseUrl: url });
+      ownedRuntime = createFencedChannelRuntime({ agent: getAgent }, { callbackBaseUrl: url });
       runtime = ownedRuntime;
       unregisterRuntime = registerInProcessRuntime(ownedRuntime);
       const subs = createInProcessSubscriptionOwners();

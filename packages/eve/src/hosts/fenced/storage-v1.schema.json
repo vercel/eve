@@ -108,6 +108,7 @@
         "outputSchema": { "type": "object" },
         "answers": { "type": "array" },
         "authorizationCallbacks": { "type": "array" },
+        "continuationWakes": { "type": "array" },
         "runtimeActionResults": { "type": "array" },
         "delegatedUsage": { "type": "object" },
         "deliveries": { "type": "array" },
@@ -126,7 +127,9 @@
           "items": { "type": "string", "minLength": 1 }
         },
         "principalPolicy": { "enum": ["match", "retain"] },
+        "reply": { "type": "boolean" },
         "turnPolicy": { "enum": ["steer", "queue"] },
+        "typedAnswers": { "type": "boolean" },
         "metadata": { "type": "object" },
         "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" },
         "channelMeta": { "$ref": "#/$defs/ChannelDeliveryMetaV1" }

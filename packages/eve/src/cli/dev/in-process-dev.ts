@@ -15,10 +15,12 @@ import type { InProcessHttpServerHandle } from "#cli/dev/in-process-http.js";
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
 import type { SessionAuthContext } from "#context/keys.js";
-import type { EmbeddedSession } from "#hosts/local/dev-session.js";
+import type {
+  EmbeddedSession,
+  FencedChannelRuntime,
+} from "#hosts/runtime/fenced-channel-runtime.js";
 import type { WatchAgentReloadEvent, WatchedAgent } from "#embed/watch-agent.js";
-import type { LocalRuntime } from "#hosts/local/runtime.js";
-import type { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
+import type { createInProcessSubscriptionOwners } from "#hosts/runtime/in-process-subscriptions.js";
 import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -221,11 +223,11 @@ export async function startInProcessDev(
     readAgentInfo,
     watched,
     async createSession(): Promise<SessionHandle> {
-      const [{ createSession }] = await Promise.all([
-        import("#hosts/local/dev-session.js"),
+      const [{ createEmbeddedSession }] = await Promise.all([
+        import("#hosts/runtime/fenced-channel-runtime.js"),
         ensureInstrumentation(),
       ]);
-      const session = await createSession(watched.agent, { identity: LOCAL_DEV_IDENTITY });
+      const session = await createEmbeddedSession(watched.agent, { identity: LOCAL_DEV_IDENTITY });
       sessions.add(session);
       return session;
     },
@@ -250,9 +252,9 @@ export function createInProcessDevelopmentServer(
   let bootDevPromise: Promise<void> | undefined;
   let readyPromise: Promise<void> | undefined;
   let bootHttpPromise: Promise<InProcessHttpServerHandle> | undefined;
-  let sharedRuntime: LocalRuntime | undefined;
-  let bootRuntimePromise: Promise<LocalRuntime> | undefined;
-  let ensureRuntimeFn: (() => Promise<LocalRuntime>) | undefined;
+  let sharedRuntime: FencedChannelRuntime | undefined;
+  let bootRuntimePromise: Promise<FencedChannelRuntime> | undefined;
+  let ensureRuntimeFn: (() => Promise<FencedChannelRuntime>) | undefined;
   let releaseAgent: (() => void) | undefined;
   let unregisterRuntime: (() => void) | undefined;
   let unregisterSubscriptions: (() => void) | undefined;
@@ -450,70 +452,45 @@ export function createInProcessDevelopmentServer(
           assertOpen();
 
           const currentRevision = async () => `${await dev.watched.agent.revision()}:${generation}`;
-          const liveAgent = new Proxy(dev.watched.agent, {
-            get(_target, prop, receiver) {
-              const current = dev.watched.agent;
-              const value = Reflect.get(current, prop, receiver);
-              return typeof value === "function" ? value.bind(current) : value;
-            },
-            getOwnPropertyDescriptor(_target, prop) {
-              return Reflect.getOwnPropertyDescriptor(dev.watched.agent, prop);
-            },
-            has(_target, prop) {
-              return Reflect.has(dev.watched.agent, prop);
-            },
-            ownKeys() {
-              return Reflect.ownKeys(dev.watched.agent);
-            },
-          });
           releaseAgent =
             dev.watched.agent.reference.kind === "runtime"
               ? holdSessionAgent(dev.watched.agent)
               : () => {};
 
-          const ensureRuntime = (): Promise<LocalRuntime> => {
-            if (closed) {
-              return Promise.reject(new Error("In-process development server is closed."));
-            }
-            bootRuntimePromise ??= (async () => {
-              const [{ createLocalRuntime }] = await Promise.all([
-                import("#hosts/local/runtime.js"),
-                dev.ensureInstrumentation(),
-              ]);
-              assertOpen();
-              const created = createLocalRuntime(
-                { agent: liveAgent },
-                { callbackBaseUrl: boundUrl },
-              );
-              sharedRuntime = created;
-              return created;
-            })().catch((error) => {
-              bootRuntimePromise = undefined;
-              throw error;
-            });
-            return bootRuntimePromise;
-          };
+          const ensureRuntime = (): Promise<FencedChannelRuntime> =>
+            closed
+              ? Promise.reject(new Error("In-process development server is closed."))
+              : (bootRuntimePromise ??= Promise.all([
+                  import("#hosts/runtime/fenced-channel-runtime.js"),
+                  dev.ensureInstrumentation(),
+                ])
+                  .then(([{ createFencedChannelRuntime }]) => {
+                    assertOpen();
+                    return (sharedRuntime = createFencedChannelRuntime(
+                      { agent: () => dev.watched.agent },
+                      { callbackBaseUrl: boundUrl },
+                    ));
+                  })
+                  .catch((error) => {
+                    bootRuntimePromise = undefined;
+                    throw error;
+                  }));
           ensureRuntimeFn = ensureRuntime;
 
-          const ensureSubscriptions = () => {
-            if (closed) {
-              return Promise.reject(new Error("In-process development server is closed."));
-            }
-            bootSubscriptionsPromise ??= import("#hosts/local/subscriptions.js")
-              .then(({ createInProcessSubscriptionOwners }) => {
-                assertOpen();
-                const created = createInProcessSubscriptionOwners();
-                subscriptions = created;
-                return created;
-              })
-              .catch((error) => {
-                bootSubscriptionsPromise = undefined;
-                throw error;
-              });
-            return bootSubscriptionsPromise;
-          };
+          const ensureSubscriptions = () =>
+            closed
+              ? Promise.reject(new Error("In-process development server is closed."))
+              : (bootSubscriptionsPromise ??= import("#hosts/runtime/in-process-subscriptions.js")
+                  .then(({ createInProcessSubscriptionOwners }) => {
+                    assertOpen();
+                    return (subscriptions = createInProcessSubscriptionOwners());
+                  })
+                  .catch((error) => {
+                    bootSubscriptionsPromise = undefined;
+                    throw error;
+                  }));
 
-          const activeRuntime = (): Promise<LocalRuntime> =>
+          const activeRuntime = (): Promise<FencedChannelRuntime> =>
             sharedRuntime !== undefined ? Promise.resolve(sharedRuntime) : ensureRuntime();
           const lazyRuntime: Runtime = {
             createSession: async (input) => await (await ensureRuntime()).createSession(input),
@@ -778,11 +755,11 @@ export function createInProcessDevelopmentServer(
       if (closed || devHandle === undefined || ensureRuntimeFn === undefined) {
         throw new Error("In-process development server is not running.");
       }
-      const [{ createSession }, runtime] = await Promise.all([
-        import("#hosts/local/dev-session.js"),
+      const [{ createEmbeddedSession }, runtime] = await Promise.all([
+        import("#hosts/runtime/fenced-channel-runtime.js"),
         ensureRuntimeFn(),
       ]);
-      return await createSession(devHandle.watched.agent, {
+      return await createEmbeddedSession(devHandle.watched.agent, {
         identity: LOCAL_DEV_IDENTITY,
         runtime,
       });

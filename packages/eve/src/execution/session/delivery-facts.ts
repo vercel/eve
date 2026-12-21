@@ -11,6 +11,8 @@ import type { JsonObject } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
 import { toImportedHistoryMessages } from "#internal/session-history.js";
 
+export { toImportedHistoryMessages };
+
 export interface DeliveryAdmission {
   readonly deliveries: readonly AdmittedDelivery[];
   readonly inputs: readonly HarnessStepInput[];
