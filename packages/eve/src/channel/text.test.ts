@@ -254,4 +254,24 @@ describe("splitMessageText", () => {
     expect(chunks.length).toBe(Math.ceil(huge.length / 2_000));
     expect(chunks[0]!.length).toBe(2_000);
   });
+
+  it("preserves regional-indicator flag pairing parity across long flag runs", () => {
+    const flags = `xy${"🇺🇸".repeat(1_000)}`;
+    const chunks = splitDiscordMessageContent(flags);
+    expect(chunks[0]!.endsWith("🇺🇸")).toBe(true);
+    expect(chunks[1]!.startsWith("🇺🇸")).toBe(true);
+    expect(chunks.join("")).toBe(flags);
+
+    const truncated = truncate(`xy${"🇺🇸".repeat(200)}`, 403, "");
+    expect(truncated.endsWith("🇺🇸")).toBe(true);
+    expect(truncated.length).toBe(402);
+  });
+
+  it("does not treat tab-indented lines as Markdown code fences", () => {
+    const body = `\t\`\`\`js\n${"\tconst x = 1;\n".repeat(6_000)}`;
+    const chunks = splitGitHubCommentBody(body);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    expect(chunks[0]!.endsWith("\n```")).toBe(false);
+    expect(chunks[1]!.startsWith("```js\n")).toBe(false);
+  });
 });

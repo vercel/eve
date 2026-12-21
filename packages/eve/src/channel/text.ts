@@ -3,6 +3,13 @@ import { graphemeBoundaryAtOrAfter, previousGraphemeBoundary } from "#shared/tex
 const SEGMENT_WINDOW_LOOKBEHIND = 256;
 const SEGMENT_WINDOW_LOOKAHEAD = 64;
 
+function isRegionalIndicatorAt(text: string, index: number): boolean {
+  if (index < 0 || index + 1 >= text.length) return false;
+  if (text.charCodeAt(index) !== 0xd83c) return false;
+  const low = text.charCodeAt(index + 1);
+  return low >= 0xdde6 && low <= 0xddff;
+}
+
 function graphemeBoundaryAtOrBefore(text: string, offset: number): number {
   const clamped = Math.max(0, Math.min(offset, text.length));
   if (clamped === 0 || clamped === text.length) return clamped;
@@ -10,7 +17,20 @@ function graphemeBoundaryAtOrBefore(text: string, offset: number): number {
   const next = text.charCodeAt(clamped);
   if (prev < 0x80 && next < 0x80 && !(prev === 0x0d && next === 0x0a)) return clamped;
 
-  const windowStart = Math.max(0, clamped - SEGMENT_WINDOW_LOOKBEHIND);
+  let windowStart = Math.max(0, clamped - SEGMENT_WINDOW_LOOKBEHIND);
+  if (
+    windowStart > 0 &&
+    text.charCodeAt(windowStart) >= 0xdc00 &&
+    text.charCodeAt(windowStart) <= 0xdfff
+  ) {
+    windowStart -= 1;
+  }
+  while (
+    windowStart > 0 &&
+    (isRegionalIndicatorAt(text, windowStart) || isRegionalIndicatorAt(text, windowStart - 2))
+  ) {
+    windowStart = Math.max(0, windowStart - 2);
+  }
   const windowEnd = Math.min(text.length, clamped + SEGMENT_WINDOW_LOOKAHEAD);
   const windowText = text.slice(windowStart, windowEnd);
   const localOffset = clamped - windowStart;
@@ -61,7 +81,7 @@ function parseFenceLine(
 ): { readonly info: string; readonly marker: string } | undefined {
   if (line.includes("\r") || line.includes("\n")) return undefined;
   let index = 0;
-  while (index < line.length && index < 3 && (line[index] === " " || line[index] === "\t")) {
+  while (index < line.length && index < 3 && line[index] === " ") {
     index += 1;
   }
   const fenceChar = line[index];
