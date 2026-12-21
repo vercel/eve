@@ -5,20 +5,16 @@ import type {
   BoardToolName,
 } from "@eve/board/channel";
 import type { SessionAuthContext } from "eve/context";
-import { factory, repoChannels } from "../../app/api/board/[[...path]]/factory.ts";
+import { factory } from "../../app/api/board/[[...path]]/factory.ts";
 import {
-  githubScope,
   githubSender,
-  hasRepoWritePermission,
   latestTrigger,
-  MINIMAL_READ_GITHUB_PERMISSIONS,
-  READ_ONLY_GITHUB_PERMISSIONS,
-  threadRepos,
   type GitHubSender,
   type ThreadMessage,
 } from "../../lib/github.ts";
 import { agentBoard, threadHasInternalMessages } from "./board.ts";
-import { byAgent, WATCHER } from "./identity.ts";
+import { verifyGitHubWriter } from "./credentials.ts";
+import { isAgentOrWatcher } from "./identity.ts";
 
 /** Everyday `@eve/board` tools available on trusted internal turns (never watch, board-discovery, or channel-admin tools). */
 export const TRUSTED_BOARD_TOOLS: ReadonlySet<BoardToolName> = new Set([
@@ -66,38 +62,14 @@ const attr = (auth: AuthLike, key: string): string => {
   return typeof value === "string" ? value : "";
 };
 
-const isAgentOrWatcher =
-  (principal: string) => (message: { by: { principal: string; profile: string | null } }) =>
-    byAgent(message.by, principal) ||
-    (message.by.principal === principal && message.by.profile === WATCHER);
-
 const inFlightLookups = new Map<string, Promise<TurnBoardTrust>>();
-
-async function defaultVerifiedWriter(sender: GitHubSender, root: ThreadMessage): Promise<boolean> {
-  const repos = threadRepos(root, Object.keys(repoChannels));
-  if (repos.length !== 1) return false;
-  const [{ getToken }, { connectors }] = await Promise.all([
-    import("@vercel/connect"),
-    import("../../app/api/board/[[...path]]/factory.ts"),
-  ]);
-  for (const permissions of [READ_ONLY_GITHUB_PERMISSIONS, MINIMAL_READ_GITHUB_PERMISSIONS]) {
-    const scope = githubScope(repos, permissions);
-    if (!scope) return false;
-    const token = await getToken(connectors.github, {
-      subject: { type: "app" },
-      authorizationDetails: scope,
-    }).catch(() => null);
-    if (token) return hasRepoWritePermission(repos[0]!, sender, token);
-  }
-  return false;
-}
 
 function defaultDeps(): BoardPolicyDeps {
   const board = agentBoard(factory);
   return {
     readThread: (thread) => board.thread(thread).catch(() => null),
     readMe: () => board.me().catch(() => null),
-    isVerifiedWriter: defaultVerifiedWriter,
+    isVerifiedWriter: (sender, root) => verifyGitHubWriter(sender, root),
   };
 }
 

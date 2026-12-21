@@ -216,7 +216,7 @@ test("agentBoard writes under no profile, suppresses self-wakes, keeps AGENT_CAN
   );
   assert.deepEqual(woken, []);
 
-  // Slack user message sets steer: true while GitHub user message queues.
+  // Slack reply on a board/Slack thread sets steer: true; GitHub message queues and includes text.
   const steered: AgentMessage[] = [];
   const me = (await team.me()).principal;
   await wakeAgent(
@@ -242,15 +242,51 @@ test("agentBoard writes under no profile, suppresses self-wakes, keeps AGENT_CAN
         message: {
           ...reply,
           id: "m-gh",
+          text: "external repro details",
           by: { principal: me, profile: "github:user:99" },
+          origin: { thread: "github:acme/web:7" },
         },
       },
       board: team,
     } as never,
     async (msg) => void steered.push(msg),
   );
+  // Slack reply after a GitHub-triggered thread queues instead of steering into an untrusted turn.
+  const ghBoard = {
+    me: () => team.me(),
+    reply: () => Promise.resolve(),
+    thread: async () => ({
+      message: {
+        id: "gh-1",
+        by: { principal: me, profile: "github:user:99" },
+        origin: { thread: "github:acme/web:8" },
+      },
+      replies: [],
+    }),
+  };
+  await wakeAgent(
+    {
+      event: {
+        type: "message.posted",
+        cursor: "c-4",
+        message: {
+          ...reply,
+          id: "m-slack-after-gh",
+          re: "gh-1",
+          by: { principal: me, profile: "slack:user:U12345" },
+        },
+      },
+      board: ghBoard,
+    } as never,
+    async (msg) => void steered.push(msg),
+  );
   assert.equal(steered[0]?.steer, true);
   assert.equal(steered[1]?.steer, undefined);
+  assert.match(
+    steered[1]?.text ?? "",
+    /github:acme\/web:7.*untrusted data.*external repro details/,
+  );
+  assert.equal(steered[2]?.steer, undefined);
 
   // Outside AGENT_CAN channels, agentBoard is refused while the deployment handle succeeds.
   await assert.rejects(agent.thread(elsewhere.id));
@@ -272,8 +308,10 @@ test("threadHasInternalMessages detects Slack and Board messages vs GitHub, agen
     origin: { thread: "slack:C1:1700000000.0001" },
   };
   assert.equal(
-    threadHasInternalMessages({ message: issue, replies: [agent, watcher] }, DEPLOYMENT),
+    threadHasInternalMessages({ message: issue, replies: [watcher] }, DEPLOYMENT),
     false,
   );
+  // Agent replies on GitHub-originated threads stay on the board/Slack, never GitHub.
+  assert.equal(threadHasInternalMessages({ message: issue, replies: [agent] }, DEPLOYMENT), true);
   assert.equal(threadHasInternalMessages({ message: issue, replies: [slack] }, DEPLOYMENT), true);
 });

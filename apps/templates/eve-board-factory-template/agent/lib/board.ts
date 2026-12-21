@@ -40,20 +40,25 @@ export const agentBoard = (board: Board): Board => board.as(null, { can: AGENT_C
 export const factoryBoardName = (env: Record<string, string | undefined> = process.env): string =>
   boardNamed(env) ?? "General";
 
-type Readable = ThreadMessage & { by: { principal: string; profile: string | null } };
+type Readable = ThreadMessage & {
+  by: { principal: string; profile: string | null };
+  noSync?: boolean;
+};
 
 /**
- * Whether a thread holds anything the team wrote on the board or in Slack: a message that isn't the
- * agent's, its watcher's, or synced from GitHub. An untrusted turn reads no such thread.
+ * Whether a thread holds anything internal (written on the board or in Slack, a board-only note,
+ * or an agent reply on a GitHub thread—since board replies never sync to GitHub). An untrusted
+ * GitHub turn reads no such thread.
  */
 export function threadHasInternalMessages(
   view: { message: Readable; replies: readonly Readable[] },
   principal: string,
 ): boolean {
-  return [view.message, ...view.replies].some(
-    (message) =>
-      !byAgent(message.by, principal) &&
-      !(message.by.principal === principal && message.by.profile === WATCHER) &&
-      githubSender(message) === null,
-  );
+  const fromGitHub = Boolean(view.message.origin?.thread?.startsWith("github:"));
+  return [view.message, ...view.replies].some((message) => {
+    if (message.noSync) return true;
+    if (byAgent(message.by, principal)) return fromGitHub;
+    if (message.by.principal === principal && message.by.profile === WATCHER) return false;
+    return githubSender(message) === null;
+  });
 }

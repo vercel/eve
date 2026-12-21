@@ -52,7 +52,7 @@ it in time: often while it's likely to happen, rarely after that, and never with
 | A person who's in the thread right now              | `every: "5m", times: 3`, and behind it `in: "1h", every: "4h", times: 3` |
 | A person, whenever they get to it                   | `in: "1h"`, and behind it `in: "1d", every: "1d", times: 3`              |
 | An answer the work can't go on without              | `in: "1d"`, once                                                         |
-| A time you know: a retry on the 18th, a trial's end | `at: "<ISO 8601 timestamp>"`, once                                       |
+| A time you know: a retry on the 18th, a trial's end | `at: "<ISO 8601 UTC timestamp, e.g. 2026-06-01T14:00:00Z>"`, once        |
 
 These are where to start: go by how long this kind of thing takes here. A PR you opened has its
 own, in the pr-lifecycle skill.
@@ -83,7 +83,7 @@ on it.
 So before you answer an app's message, look for the thread waiting on what it names (the ID, the
 email, the PR). Look in the channels that thread would be in, one at a time
 (`board__channels` lists them), with `board__read({ channel: "<channel>", text: "<what it names>" })`:
-it searches every message of the channel, and pages back with `before` when there are more.
+it searches one channel's latest page of threads, and pages back with `before` when there are more.
 
 When a thread was waiting on it, the news belongs there:
 
@@ -101,7 +101,7 @@ A report or a sweep someone wants every morning, or every Monday:
 {
   "channel": "<channel>",
   "text": "<what to do, as a title>",
-  "at": "<first ISO 8601 time with offset>",
+  "at": "<first ISO 8601 UTC timestamp, e.g. 2026-06-01T14:00:00Z>",
   "every": "1d",
   "sync": true
 }

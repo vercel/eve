@@ -18,7 +18,7 @@ import {
   repoChannels,
   serviceChannels,
 } from "../../app/api/board/[[...path]]/factory.ts";
-import { byAgent, NAME, WATCHER } from "./identity.ts";
+import { isAgentOrWatcher, NAME } from "./identity.ts";
 import { policy } from "./policy.ts";
 import { threadServices } from "./services.ts";
 import { agentBoard } from "./board.ts";
@@ -33,14 +33,9 @@ type SandboxLike = {
   run(input: { command: string }): PromiseLike<{ exitCode: number; stderr: string }>;
 };
 
-export type CredentialCache = { until: number; trigger: string | null };
+export type CredentialCache = { until: number; trigger: string | null; writeAuthorized?: boolean };
 
-const isAgentOrWatcher =
-  (principal: string) => (message: { by: { principal: string; profile: string | null } }) =>
-    byAgent(message.by, principal) ||
-    (message.by.principal === principal && message.by.profile === WATCHER);
-
-async function mintReadOnlyGitHubToken(
+export async function mintReadOnlyGitHubToken(
   getToken: typeof import("@vercel/connect").getToken,
   repos: string[],
 ): Promise<string | null> {
@@ -55,6 +50,20 @@ async function mintReadOnlyGitHubToken(
     if (token) return token;
   }
   return null;
+}
+
+/** Verifies live GitHub collaborator write/maintain/admin permission for `sender` on `root`'s repo. */
+export async function verifyGitHubWriter(
+  sender: NonNullable<ReturnType<typeof githubSender>>,
+  root: Parameters<typeof threadRepos>[0],
+  configuredRepos: readonly string[] = Object.keys(repoChannels),
+  checkWritePermission: typeof hasRepoWritePermission = hasRepoWritePermission,
+): Promise<boolean> {
+  const repos = threadRepos(root, [...configuredRepos]);
+  if (repos.length !== 1) return false;
+  const { getToken } = await import("@vercel/connect");
+  const token = await mintReadOnlyGitHubToken(getToken, repos);
+  return token !== null && checkWritePermission(repos[0]!, sender, token);
 }
 
 /**
@@ -73,6 +82,7 @@ export async function resolveGitHubAccess(
   principal: string | null,
   configuredRepos: readonly string[] = Object.keys(repoChannels),
   checkWritePermission: typeof hasRepoWritePermission = hasRepoWritePermission,
+  allowWrite = true,
 ): Promise<{ github: string | null; writeAuthorized: boolean }> {
   if (!view || principal === null) {
     console.warn(
@@ -87,6 +97,10 @@ export async function resolveGitHubAccess(
       `[factory] no repo to scope a GitHub token to for thread ${thread} (repoChannels in factory.ts), so the agent can't reach GitHub this turn`,
     );
     return { github: null, writeAuthorized: false };
+  }
+
+  if (!allowWrite) {
+    return { github: await mintReadOnlyGitHubToken(getToken, repos), writeAuthorized: false };
   }
 
   const trigger = latestTrigger(view, isAgentOrWatcher(principal));
@@ -170,6 +184,8 @@ export async function syncCredentials(deps: {
     return;
   }
   const sandbox = await getSandbox();
+  // Never escalate an untrusted turn to write credentials mid-turn on delivery.consumed (force: false).
+  const allowWrite = force || cached.writeAuthorized === true;
   const { github, writeAuthorized } = await resolveGitHubAccess(
     getToken,
     thread,
@@ -177,6 +193,7 @@ export async function syncCredentials(deps: {
     principal,
     configuredRepos,
     checkWritePermission,
+    allowWrite,
   );
   // Other services' keys: only in the channels channels.ts gives them, and only for authorized turns.
   const services = writeAuthorized ? threadServices(view?.message.channel, configuredServices) : [];
@@ -189,6 +206,7 @@ export async function syncCredentials(deps: {
   cache.set({
     until: trigger === null ? 0 : github ? now + GITHUB_MS : Infinity,
     trigger,
+    writeAuthorized,
   });
 }
 

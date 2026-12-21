@@ -327,11 +327,38 @@ test("syncCredentials caches by triggering message and downgrades immediately wh
   assert.equal(appliedPolicies.length, 2);
   assert.equal(tokenCalls, callsAfterDowngrade);
 
+  // 4b. A Slack/board message arriving mid-turn (force: false) must NEVER escalate an untrusted
+  // turn from read-only to write; only the next turn's turn.started (force: true) can grant write.
+  currentView = {
+    message: writerMsg,
+    replies: [
+      strangerMsg,
+      {
+        id: "msg_3",
+        revision: 1,
+        by: {
+          actor: "vercel:project:prj_1+slack:user:U1",
+          principal: "vercel:project:prj_1",
+          profile: "slack:user:U1",
+        },
+        author: { id: "slack:user:U1", name: "Ada", platform: "slack" },
+        origin: { thread: "slack:C1:1700000000.0001" },
+        channel: "project-factory/web",
+      },
+    ],
+  };
+  await runSync(false, 4_500);
+  assert.equal(appliedPolicies.length, 3);
+  assert.equal(apiHeader(appliedPolicies[2]), "Bearer ghs_read_only");
+  await runSync(true, 4_600);
+  assert.equal(appliedPolicies.length, 4);
+  assert.equal(apiHeader(appliedPolicies[3]), "Bearer ghs_write");
+
   // 5. Board identity read fails -> fails closed and revokes all GitHub credentials.
   currentMe = null;
   await runSync(false, 5_000);
-  assert.equal(appliedPolicies.length, 3);
-  assert.equal(apiHeader(appliedPolicies[2]), undefined);
+  assert.equal(appliedPolicies.length, 5);
+  assert.equal(apiHeader(appliedPolicies[4]), undefined);
   assert.equal(cache.trigger, null);
 
   // Also verify resolveGitHubAccess fails closed when deployment identity is missing.

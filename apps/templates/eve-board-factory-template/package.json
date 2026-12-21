@@ -16,7 +16,7 @@
     "@agent-browser/eve": "0.43.0",
     "@chat-adapter/github": "^4.45.0",
     "@chat-adapter/slack": "^4.45.0",
-    "@eve/board": "^0.7.0",
+    "@eve/board": "0.7.0",
     "@vercel/board": "0.87.1",
     "@vercel/connect": "^2.9.4",
     "@vercel/oidc": "^4.0.9",
