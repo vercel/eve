@@ -115,10 +115,7 @@ export function toAiSdkToolChoice(
 }
 
 export function streamModelAttempt(
-  override: Pick<
-    CallAttemptRequest,
-    "chunkTimeoutMs" | "firstChunkTimeoutMs" | "reasoning" | "toolChoice"
-  >,
+  override: Pick<CallAttemptRequest, "reasoning" | "timeout" | "toolChoice">,
   options: Parameters<typeof streamText<ToolSet>>[0],
 ): ReturnType<typeof streamText<ToolSet>> {
   const toolChoice = toAiSdkToolChoice(override.toolChoice);
@@ -128,8 +125,8 @@ export function streamModelAttempt(
     maxRetries: 0,
     reasoning: override.reasoning ?? options.reasoning,
     timeout: {
-      chunkMs: override.chunkTimeoutMs ?? MODEL_OUTPUT_TIMEOUT_MS,
-      firstChunkMs: override.firstChunkTimeoutMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+      chunkMs: override.timeout?.chunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
+      firstChunkMs: override.timeout?.firstChunkMs ?? MODEL_OUTPUT_TIMEOUT_MS,
     },
   });
 }

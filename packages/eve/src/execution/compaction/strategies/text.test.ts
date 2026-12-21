@@ -365,19 +365,14 @@ describe("textCompaction({ placement })", () => {
     expect(() => textCompaction({ placement: "middle" as never })).toThrow("placement");
   });
 
-  it("forwards providerOptions, reasoning, and maxOutputTokens and enforces validateSummary", async () => {
+  it("forwards providerOptions, reasoning, and maxOutputTokens", async () => {
     const { ctx, requests } = context("manual");
     const longHistory = [user("First."), answer(filler), user("Latest.")];
-    const validated: string[] = [];
 
     const compacted = await runText({
       maxOutputTokens: 2048,
       providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
       reasoning: "low",
-      validateSummary: (text) => {
-        validated.push(text);
-        return true;
-      },
     })(withHistory(ctx, longHistory));
 
     expect(compacted).toBeDefined();
@@ -386,12 +381,5 @@ describe("textCompaction({ placement })", () => {
       providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
       reasoning: "low",
     });
-    expect(validated).toEqual(["SUMMARY"]);
-
-    await expect(
-      runText({
-        validateSummary: () => false,
-      })(withHistory(context("manual").ctx, longHistory)),
-    ).rejects.toThrow("validateSummary");
   });
 });

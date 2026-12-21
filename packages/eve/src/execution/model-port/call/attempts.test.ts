@@ -725,8 +725,7 @@ describe("image rejection recovery", () => {
             const base = await below();
             return {
               ...base,
-              chunkTimeoutMs: 5_000,
-              firstChunkTimeoutMs: 10_000,
+              timeout: { chunkMs: 5_000, firstChunkMs: 10_000 },
               toolChoice: requestCtx.step === 0 ? { tool: "lookup" } : "auto",
             };
           },
@@ -774,27 +773,33 @@ describe("image rejection recovery", () => {
     ).toThrow(/tool "missing" is not present in request\.tools/);
     expect(() =>
       validateHarnessRequest(
-        { firstChunkTimeoutMs: 0, instructions: [], messages: [], tools: {} },
+        { instructions: [], messages: [], timeout: "invalid", tools: {} },
         "test",
       ),
-    ).toThrow(/firstChunkTimeoutMs/);
+    ).toThrow(/timeout/);
     expect(() =>
       validateHarnessRequest(
-        { firstChunkTimeoutMs: 2_147_483_648, instructions: [], messages: [], tools: {} },
+        { instructions: [], messages: [], timeout: { firstChunkMs: 0 }, tools: {} },
         "test",
       ),
-    ).toThrow(/firstChunkTimeoutMs/);
+    ).toThrow(/timeout\.firstChunkMs/);
     expect(() =>
       validateHarnessRequest(
-        { chunkTimeoutMs: -1, instructions: [], messages: [], tools: {} },
+        { instructions: [], messages: [], timeout: { firstChunkMs: 2_147_483_648 }, tools: {} },
         "test",
       ),
-    ).toThrow(/chunkTimeoutMs/);
+    ).toThrow(/timeout\.firstChunkMs/);
     expect(() =>
       validateHarnessRequest(
-        { chunkTimeoutMs: 2_147_483_648, instructions: [], messages: [], tools: {} },
+        { instructions: [], messages: [], timeout: { chunkMs: -1 }, tools: {} },
         "test",
       ),
-    ).toThrow(/chunkTimeoutMs/);
+    ).toThrow(/timeout\.chunkMs/);
+    expect(() =>
+      validateHarnessRequest(
+        { instructions: [], messages: [], timeout: { chunkMs: 2_147_483_648 }, tools: {} },
+        "test",
+      ),
+    ).toThrow(/timeout\.chunkMs/);
   });
 });

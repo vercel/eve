@@ -10,6 +10,7 @@
   "HarnessAnnouncementInput",
   "HarnessCallContext",
   "HarnessCallOverrides",
+  "HarnessCallTimeout",
   "HarnessCompactContext",
   "HarnessCompactionCallContext",
   "HarnessCompactionCallRequest",

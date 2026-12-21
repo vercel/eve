@@ -56,11 +56,6 @@ interface ToolDefinitionBase {
    */
   readonly deferred?: boolean;
   readonly description: string;
-  /**
-   * Controls how assistant text streamed immediately before calling this tool is classified.
-   * Set `"reply"` when the preceding text should be presented as a reply instead of narration.
-   */
-  readonly textBefore?: "reply";
 }
 
 /** Activity text for a tool's calls, shown by channels while a call runs and after it completes. */

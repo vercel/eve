@@ -675,8 +675,7 @@ export async function runModelStep(
       requestHeaders,
       toolMessages,
       effectiveToolChoice,
-      effectiveFirstChunkTimeoutMs,
-      effectiveChunkTimeoutMs,
+      effectiveTimeout,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -735,9 +734,8 @@ export async function runModelStep(
       () =>
         streamModelAttempt(
           definedFields({
-            chunkTimeoutMs: effectiveChunkTimeoutMs,
-            firstChunkTimeoutMs: effectiveFirstChunkTimeoutMs,
             reasoning: effectiveReasoning,
+            timeout: effectiveTimeout,
             toolChoice: effectiveToolChoice,
           }),
           definedFields<Parameters<typeof streamModelAttempt>[1]>({

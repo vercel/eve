@@ -26,6 +26,7 @@ import type {
 } from "#shared/agent-definition.js";
 import {
   EMPTY_TOOL_DIRECTORY,
+  type HarnessCallTimeout,
   type HarnessRequest,
   type HarnessTool,
   type HarnessToolChoice,
@@ -60,8 +61,6 @@ import {
 } from "./usage.js";
 
 export interface DirectModelRequest {
-  readonly chunkTimeoutMs?: number;
-  readonly firstChunkTimeoutMs?: number;
   readonly instructions?: readonly InstructionBlock[];
   readonly maxOutputTokens?: number | null;
   readonly messages: readonly ModelMessage[];
@@ -69,6 +68,7 @@ export interface DirectModelRequest {
   readonly providerOptions?: Readonly<Record<string, JsonObject>>;
   readonly publicTools?: Readonly<Record<string, HarnessTool>>;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly timeout?: HarnessCallTimeout;
   readonly toolChoice?: HarnessToolChoice;
   readonly tools?: ToolSet;
 }
@@ -266,9 +266,8 @@ export async function createDirectModelCaller(
         });
         const stream = streamModelAttempt(
           definedFields({
-            chunkTimeoutMs: shaped.chunkTimeoutMs,
-            firstChunkTimeoutMs: shaped.firstChunkTimeoutMs,
             reasoning,
+            timeout: shaped.timeout,
             toolChoice: shaped.toolChoice,
           }),
           definedFields({
@@ -332,13 +331,12 @@ export async function createDirectModelCaller(
         model: snapshotOf(baseTarget),
         purpose: "compaction",
         request: definedFields<HarnessRequest>({
-          chunkTimeoutMs: prompt.chunkTimeoutMs,
-          firstChunkTimeoutMs: prompt.firstChunkTimeoutMs,
           instructions: initialInstructions,
           maxOutputTokens: initialMaxOutputTokens,
           messages: initialMessages,
           providerOptions,
           reasoning: initialReasoning,
+          timeout: prompt.timeout,
           toolChoice: prompt.toolChoice,
           tools: initialTools,
         }),

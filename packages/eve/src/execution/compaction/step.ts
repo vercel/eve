@@ -416,8 +416,6 @@ export async function decideHistory(
     try {
       called = await run(
         definedFields({
-          chunkTimeoutMs: request.chunkTimeoutMs,
-          firstChunkTimeoutMs: request.firstChunkTimeoutMs,
           instructions,
           maxOutputTokens: request.maxOutputTokens,
           messages: toAiSdkMessages(request.messages),
@@ -425,6 +423,7 @@ export async function decideHistory(
           providerOptions: request.providerOptions,
           publicTools: turnTools?.publicTools,
           reasoning: request.reasoning,
+          timeout: request.timeout,
           toolChoice: request.toolChoice,
           tools: turnTools?.tools,
         }),

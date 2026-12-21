@@ -116,7 +116,6 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
       "inputSchema",
       "approval",
       "outputSchema",
-      "textBefore",
       "toModelOutput",
       ...(workflow === undefined ? [] : [workflow.entryPoint]),
     ],
@@ -136,9 +135,6 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     workflow !== undefined || record.execute !== undefined || workflowProgram?.tools === true;
   if (!hasExecute && behavior?.handling?.kind !== "dispatch") {
     expectFunction(record.execute, message);
-  }
-  if (record.textBefore !== undefined && record.textBefore !== "reply") {
-    throw new Error(`${message} "textBefore" must be "reply".`);
   }
   const definition: MutableNormalizedAuthoredTool = {
     availableInSubagents:
@@ -161,7 +157,6 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
       normalizedInputSource,
       workflow?.entryPoint === "serve" || behavior?.handling?.kind === "dispatch",
     ),
-    ...(record.textBefore === "reply" && { textBefore: "reply" as const }),
   };
   if (behavior !== undefined) {
     definition.behavior = behavior;

@@ -284,10 +284,7 @@ export async function emitStreamContent(
   const streamingActionInputs = new Map<string, { toolName: string; announced: boolean }>();
 
   const textPhaseBefore = (toolName: string): "narration" | "reply" =>
-    options?.finalReplyOnly !== true &&
-    (toolName === TASK_WAIT_TOOL_NAME || options?.tools.get(toolName)?.textBefore === "reply")
-      ? "reply"
-      : "narration";
+    toolName === TASK_WAIT_TOOL_NAME && options?.finalReplyOnly !== true ? "reply" : "narration";
 
   const pushDelta = async (kind: "reasoning" | "text", delta: string) => {
     const buf = parts[kind];

@@ -360,7 +360,6 @@ export function resolveToolValue(
     ...(def.modelInputSchema !== undefined && { modelInputSchema: def.modelInputSchema }),
     name: toolName,
     owner,
-    ...(def.textBefore !== undefined && { textBefore: def.textBefore }),
     ...sourceRefOf(source),
   };
   if (!def.hasExecute) {

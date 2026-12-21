@@ -48,6 +48,7 @@ export {
   type HarnessAnnouncementInput,
   type HarnessCallContext,
   type HarnessCallOverrides,
+  type HarnessCallTimeout,
   type HarnessCompactContext,
   type HarnessCompactionCallContext,
   type HarnessCompactionCallRequest,

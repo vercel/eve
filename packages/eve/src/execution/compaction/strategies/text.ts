@@ -63,8 +63,6 @@ export interface TextCompactionOptions {
   readonly reasoning?: AgentReasoningDefinition;
   /** Maximum output tokens for the compaction summary model call. */
   readonly maxOutputTokens?: number | null;
-  /** Optional validator invoked on the generated summary text; return `false` or throw to reject it. */
-  readonly validateSummary?: (text: string) => boolean | void | Promise<boolean | void>;
 }
 
 export function textCompactionStrategy(
@@ -128,12 +126,6 @@ export function textCompactionStrategy(
         });
         if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
-        if (options.validateSummary !== undefined) {
-          const valid = await options.validateSummary(text);
-          if (valid === false) {
-            throw new Error("The compaction summary was rejected by validateSummary.");
-          }
-        }
         return text;
       },
       forced,

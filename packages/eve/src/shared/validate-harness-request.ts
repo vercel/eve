@@ -182,16 +182,19 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
     }
   }
   const MAX_TIMEOUT_MS = 2_147_483_647;
-  for (const field of ["firstChunkTimeoutMs", "chunkTimeoutMs"] as const) {
-    const timeout = value[field];
-    if (
-      timeout !== undefined &&
-      (typeof timeout !== "number" ||
-        !Number.isFinite(timeout) ||
-        timeout <= 0 ||
-        timeout > MAX_TIMEOUT_MS)
-    ) {
-      mustBe(label, field, `a positive finite number at most ${MAX_TIMEOUT_MS}`);
+  const timeout = value.timeout;
+  if (timeout !== undefined) {
+    if (!isObject(timeout)) {
+      mustBe(label, "timeout", "an object with optional firstChunkMs and chunkMs");
+    }
+    for (const field of ["firstChunkMs", "chunkMs"] as const) {
+      const ms = timeout[field];
+      if (
+        ms !== undefined &&
+        (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0 || ms > MAX_TIMEOUT_MS)
+      ) {
+        mustBe(label, `timeout.${field}`, `a positive finite number at most ${MAX_TIMEOUT_MS}`);
+      }
     }
   }
   const validated: unknown =
