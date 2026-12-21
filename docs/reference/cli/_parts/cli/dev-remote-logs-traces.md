@@ -6,21 +6,21 @@ eve dev [options]
 
 Starts a local development server and terminal UI. To connect the UI to an existing agent, use `eve remote connect --url <url>`.
 
-| Flag                                | Type   | Default            | Description                                               |
-| ----------------------------------- | ------ | ------------------ | --------------------------------------------------------- |
-| `--host <host>`                     | string | `127.0.0.1`        | Host interface to bind                                    |
-| `--port <port>`                     | number | `$PORT`, then 2000 | Port to listen on                                         |
-| `--no-ui`                           | flag   | UI on              | Start the server without an interactive UI                |
-| `--no-default-extensions`           | flag   | extensions on      | Do not mount bundled development extensions               |
-| `--name <name>`                     | string | app folder name    | Title shown in the terminal UI                            |
-| `--input <text>`                    | string | none               | Pre-fill the prompt input                                 |
-| `--show-tools <mode>`               | enum   | `auto-collapsed`   | Tool-call rendering                                       |
-| `--show-reasoning <mode>`           | enum   | `auto-collapsed`   | Reasoning rendering                                       |
-| `--show-subagents <mode>`           | enum   | `collapsed`        | Subagent task rendering: `full`, `collapsed`, or `hidden` |
-| `--show-connection-auth <mode>`     | enum   | `full`             | Connection-authorization rendering                        |
-| `--assistant-response-stats <mode>` | enum   | `tokensPerSecond`  | Assistant header statistic                                |
-| `--context-size <tokens>`           | number | none               | Model context window size                                 |
-| `--logs <mode>`                     | enum   | `error`            | Display `none`, `error`, `warn`, `debug`, or `all` logs   |
+| Flag                                | Type   | Default            | Description                                                               |
+| ----------------------------------- | ------ | ------------------ | ------------------------------------------------------------------------- |
+| `--host <host>`                     | string | `127.0.0.1`        | Host interface to bind                                                    |
+| `--port <port>`                     | number | `$PORT`, then 2000 | Port to listen on                                                         |
+| `--no-ui`                           | flag   | UI on              | Start the server without an interactive UI                                |
+| `--no-default-extensions`           | flag   | extensions on      | Do not mount bundled development extensions                               |
+| `--name <name>`                     | string | app folder name    | Title shown in the terminal UI                                            |
+| `--input <text>`                    | string | none               | Pre-fill the prompt input                                                 |
+| `--show-tools <mode>`               | enum   | `auto-collapsed`   | Tool-call rendering                                                       |
+| `--show-reasoning <mode>`           | enum   | `auto-collapsed`   | Reasoning rendering; only `full` displays reasoning (other modes hide it) |
+| `--show-subagents <mode>`           | enum   | `collapsed`        | Subagent task rendering: `full`, `collapsed`, or `hidden`                 |
+| `--show-connection-auth <mode>`     | enum   | `full`             | Connection-authorization rendering                                        |
+| `--assistant-response-stats <mode>` | enum   | `tokensPerSecond`  | Assistant header statistic                                                |
+| `--context-size <tokens>`           | number | none               | Model context window size                                                 |
+| `--logs <mode>`                     | enum   | `error`            | Display `none`, `error`, `warn`, `debug`, or `all` logs                   |
 
 `localDev()` refuses callers connecting from another machine, including through the dev proxy of an eve framework integration. When `--host` binds another interface, such as `0.0.0.0`, those callers need another authenticator in the channel's `auth` list. A same-machine tunnel or reverse proxy, such as ngrok, cloudflared, or a local nginx, connects locally. eve authenticates every caller it forwards as `local-dev`, so put an authenticator in front of any dev server you expose that way.
 
@@ -59,7 +59,13 @@ Sessions live in memory for the lifetime of the `eve dev` process and end when t
 
 Local dev records traces under `.eve/traces/`, bounded by age, size, and a keep-newest floor. Configure the store with `EVE_TRACES*` in `.env.local`, or disable it with `agent/instrumentation/local.ts`; see [`eve traces`](#retention).
 
-`eve acp` reserves stdin and stdout for newline-delimited JSON-RPC and sends diagnostics to stderr. Without a URL, it runs an isolated local development server. With a URL, it bridges ACP to that server's existing eve HTTP API. See [Agent Client Protocol (ACP)](/docs/protocols/acp) for client configuration and supported features.
+## `eve acp`
+
+```bash
+eve acp [--url <url>] [--scope <team>] [-H "Name: value"]
+```
+
+`eve acp` reserves stdin and stdout for newline-delimited JSON-RPC and sends diagnostics to stderr. Without a URL, it runs an isolated local development server. With `-u, --url <url>`, it bridges ACP to that server's existing eve HTTP API. Pass `--scope <team>` (or set `EVE_VERCEL_SCOPE`) to specify the Vercel team that owns the URL target, and repeat `-H, --header <header>` for custom request headers. See [Agent Client Protocol (ACP)](/docs/protocols/acp) for client configuration and supported features.
 
 ## `eve remote`
 
@@ -67,7 +73,7 @@ Use `eve remote` only with an explicit existing agent URL:
 
 ```bash
 eve remote connect --url https://agent.example.com
-eve remote connect --url https://agent.example.com --print "Summarize station telemetry"
+eve remote connect "Summarize station telemetry" --url https://agent.example.com --print
 eve remote info --url https://agent.example.com
 ```
 
@@ -76,11 +82,11 @@ Remote commands never start a local application.
 ### `eve remote connect`
 
 ```bash
-eve remote connect --url <url> [--session <id>] [--input <text>] [-H "Name: value"]
-eve remote connect --url <url> --print <prompt> [-H "Name: value"]
+eve remote connect --url <url> [--session <id>] [--name <name>] [--input <text>] [-H "Name: value"]
+eve remote connect [prompt] --url <url> --print [-H "Name: value"]
 ```
 
-Without `--print`, `connect` opens the interactive UI and requires a terminal. Pass `--session <id>` to replay and continue an existing durable session instead of starting a new one (`--session` can't be combined with `--print`). With `--print <prompt>`, it sends one message, writes only the final assistant text to stdout, and exits. It exits nonzero with an error on stderr if the turn fails, is cancelled, or needs input or authorization. It also fails if the stream ends before the turn finishes. The error includes the session ID once the server accepted the message. Each `--print` starts a new conversation and can't answer pending requests; use the `eve/client` API for that or for multi-turn scripts. `--input` pre-fills the interactive UI and can't be combined with `--print`.
+`-u` is a shorthand for `--url`. Without `--print`, `connect` opens the interactive UI and requires a terminal. Pass `--session <id>` to replay and continue an existing durable session instead of starting a new one (`--session` can't be combined with `--print`), and `--name <name>` to set the title shown in the terminal UI. With `--print` and a positional `[prompt]` argument, it sends one message, writes only the final assistant text to stdout, and exits. It exits nonzero with an error on stderr if the turn fails, is cancelled, or needs input or authorization. It also fails if the stream ends before the turn finishes. The error includes the session ID once the server accepted the message. Each `--print` starts a new conversation and can't answer pending requests; use the `eve/client` API for that or for multi-turn scripts. `--input` pre-fills the interactive UI and can't be combined with `--print`.
 
 Interactive `connect` accepts the same display flags as [`eve dev`](#eve-dev): `--show-tools`, `--show-reasoning`, `--show-subagents`, `--show-connection-auth`, `--assistant-response-stats`, `--context-size`, and `--logs`. The `--show-*` flags control rendering, not model reasoning effort. Set effort with `eve set model --reasoning <effort>` or `eve init --reasoning <effort>`.
 
