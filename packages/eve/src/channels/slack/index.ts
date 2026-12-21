@@ -93,9 +93,9 @@ export { defaultSlackAuth } from "#channels/slack/defaults.js";
 export { type SlackUserInfo } from "#channels/slack/user-info.js";
 
 export {
-  slackModelInput,
-  type SlackModelInput,
-  type SlackModelInputOptions,
+  slackModelTurn,
+  type SlackModelTurn,
+  type SlackModelTurnOptions,
 } from "#channels/slack/model-context.js";
 
 export {

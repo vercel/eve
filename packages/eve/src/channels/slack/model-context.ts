@@ -76,12 +76,12 @@ function neutralizeBlockTags(value: string): string {
 }
 
 /**
- * Input to {@link slackModelInput}: a new message, or an edit when `edit` is set. The fields are
+ * Input to {@link slackModelTurn}: a new message, or an edit when `edit` is set. The fields are
  * the parts of eve's Slack types that the model input uses, so a hook's {@link SlackMessage},
  * {@link SlackMessageEdit}, and the {@link SlackThreadMessage} list from `threadContext` fit as
  * they are, and so does a literal with only the fields a test needs.
  */
-export type SlackModelInputOptions = {
+export type SlackModelTurnOptions = {
   /** The inbound message. For an edit, the message with the edited text. */
   readonly message: Pick<SlackMessage, "channelId" | "text" | "threadTs" | "ts"> &
     Partial<Pick<SlackMessage, "teamId">> & {
@@ -135,10 +135,10 @@ export type SlackModelInputOptions = {
     }
 );
 
-type SlackModelThreadMessage = NonNullable<SlackModelInputOptions["thread"]>["messages"][number];
+type SlackModelThreadMessage = NonNullable<SlackModelTurnOptions["thread"]>["messages"][number];
 
 /** What eve's Slack channel gives the model for one inbound message. */
-export interface SlackModelInput {
+export interface SlackModelTurn {
   /** The turn's message text, ending with the `<slack_message>` or `<slack_message_edit>` block. */
   readonly message: string;
   /** History the new session starts from. */
@@ -153,7 +153,7 @@ export interface SlackModelInput {
  * The result leaves out the message's attached files and the hook's `context`, which the Slack
  * channel sends beside the message.
  */
-export function slackModelInput(input: SlackModelInputOptions): SlackModelInput {
+export function slackModelTurn(input: SlackModelTurnOptions): SlackModelTurn {
   if (input.edit !== undefined) {
     return { message: formatSlackModelMessage(inboundEditModelMessage(input, input.edit)) };
   }
@@ -173,7 +173,7 @@ export function slackModelInput(input: SlackModelInputOptions): SlackModelInput 
   return input.history === undefined ? { message } : { message, history: input.history };
 }
 
-function inboundModelMessage(input: SlackModelInputOptions): SlackModelMessageInput {
+function inboundModelMessage(input: SlackModelTurnOptions): SlackModelMessageInput {
   const { message } = input;
   const { author } = message;
   const senderInfo: SlackUserInfo = {
@@ -197,8 +197,8 @@ function inboundModelMessage(input: SlackModelInputOptions): SlackModelMessageIn
 }
 
 function inboundEditModelMessage(
-  input: SlackModelInputOptions,
-  edit: NonNullable<SlackModelInputOptions["edit"]>,
+  input: SlackModelTurnOptions,
+  edit: NonNullable<SlackModelTurnOptions["edit"]>,
 ): SlackModelMessageInput {
   const model = inboundModelMessage(input);
   const diff =

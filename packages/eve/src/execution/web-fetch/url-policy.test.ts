@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { slackModelInput } from "#channels/slack/model-context.js";
+import { slackModelTurn } from "#channels/slack/model-context.js";
 import {
   createWebFetchPolicyEvaluator,
   seenUrls,
@@ -176,7 +176,7 @@ describe("seenUrls policy", () => {
   });
 
   it("excludes <slack_thread_context> by default while admitting direct <slack_message> URLs", async () => {
-    const slackMessage = slackModelInput({
+    const slackMessage = slackModelTurn({
       botUserId: "U_BOT",
       isMentioned: true,
       message: {

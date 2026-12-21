@@ -85,8 +85,8 @@
   "SlackMessage",
   "SlackMessageEdit",
   "SlackModalView",
-  "SlackModelInput",
-  "SlackModelInputOptions",
+  "SlackModelTurn",
+  "SlackModelTurnOptions",
   "SlackOpenCodeChannelOptions",
   "SlackOpenedCodeChannel",
   "SlackPostInput",
@@ -149,5 +149,5 @@
   "slackChannel",
   "slackCodeChannelContinuationToken",
   "slackContinuationToken",
-  "slackModelInput"
+  "slackModelTurn"
 ]

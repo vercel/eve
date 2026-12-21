@@ -30,7 +30,7 @@ import type {
   SlackMessage,
   SlackMessageEdit,
 } from "#channels/slack/inbound.js";
-import { slackModelInput } from "#channels/slack/model-context.js";
+import { slackModelTurn } from "#channels/slack/model-context.js";
 import type {
   SlackConversationKind,
   SlackConversationKindReader,
@@ -526,7 +526,7 @@ export async function deliverSlackMessage(input: {
       isMentioned: input.isMentioned,
       message,
     };
-    const modelInput = slackModelInput(
+    const modelTurn = slackModelTurn(
       edit === undefined
         ? {
             ...shared,
@@ -539,8 +539,8 @@ export async function deliverSlackMessage(input: {
           }
         : { ...shared, edit },
     );
-    const { history } = modelInput;
-    const turnMessage = buildSlackTurnMessage(modelInput.message, fileParts);
+    const { history } = modelTurn;
+    const turnMessage = buildSlackTurnMessage(modelTurn.message, fileParts);
 
     const channelContext = input.result.context ?? [];
     const title = conversationKind.isPrivate

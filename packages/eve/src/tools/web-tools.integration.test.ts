@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 
 import { defineChannel, isChannel, POST } from "#channels/index.js";
-import { slackModelInput } from "#channels/slack/model-context.js";
+import { slackModelTurn } from "#channels/slack/model-context.js";
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -192,7 +192,7 @@ describe("dynamic web_search and guarded Exa web_fetch (createAgent)", () => {
             const publicTurn = (await t.target.attach(publicId).nextTurn()).expectOk();
             expect(publicTurn.reply).toBe("TOOLS:");
 
-            const slackMessage = slackModelInput({
+            const slackMessage = slackModelTurn({
               botUserId: "U_BOT",
               isMentioned: true,
               message: {

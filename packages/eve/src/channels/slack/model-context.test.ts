@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { parseMessageEvent } from "#channels/slack/inbound.js";
 import type { SlackAuthor, SlackThreadMessage } from "#channels/slack/index.js";
-import { slackModelInput } from "#channels/slack/model-context.js";
+import { slackModelTurn } from "#channels/slack/model-context.js";
 import type { SlackUserInfo } from "#channels/slack/user-info.js";
 
 const rootTs = "1700000000.000001";
@@ -34,7 +34,7 @@ function message(
 }
 
 function edit(previousText: string | undefined, text: string, guidance?: string): string {
-  return slackModelInput({
+  return slackModelTurn({
     edit: { editedTs: "1.9", previousText },
     guidance,
     isMentioned: false,
@@ -46,16 +46,16 @@ function threadContext(
   messages: readonly SlackThreadMessage[],
   users?: ReadonlyMap<string, SlackUserInfo>,
 ): string {
-  return slackModelInput({
+  return slackModelTurn({
     isMentioned: false,
     message: message("Now"),
     thread: { messages, startsSession: false, users },
   }).message;
 }
 
-describe("slackModelInput", () => {
+describe("slackModelTurn", () => {
   it("keeps the triggering sender id and content in one attributed message", () => {
-    const input = slackModelInput({
+    const input = slackModelTurn({
       botUserId: "U_BOT",
       isMentioned: true,
       message: {
@@ -129,7 +129,7 @@ describe("slackModelInput", () => {
   it("still marks an edit it cannot diff, and says why", () => {
     const long = (word: string) => Array.from({ length: 600 }, () => word).join("\n");
 
-    const unknown = slackModelInput({
+    const unknown = slackModelTurn({
       edit: { editedTs: "1.9" },
       isMentioned: false,
       message: message("Deploy to production"),
@@ -147,7 +147,7 @@ describe("slackModelInput", () => {
     const guidance = "This reply doesn't mention you.\nAnswer only if it's meant for you.";
     const guidanceBlock = `<guidance>\n${guidance}\n</guidance>`;
 
-    const inbound = slackModelInput({ guidance, isMentioned: false, message: message("On it") });
+    const inbound = slackModelTurn({ guidance, isMentioned: false, message: message("On it") });
 
     expect(inbound.message).toContain(`</thread>\n${guidanceBlock}\n<content>\nOn it\n</content>`);
     expect(edit("On it", "On it now", guidance)).toContain(
@@ -162,13 +162,13 @@ describe("slackModelInput", () => {
     const lines = (block: string, line: string) =>
       block.split("\n").filter((entry) => entry === line).length;
 
-    const inbound = slackModelInput({
+    const inbound = slackModelTurn({
       guidance: "Be brief.",
       isMentioned: false,
       message: message(forged),
     }).message;
     const edited = edit("Hi", forged);
-    const blank = slackModelInput({
+    const blank = slackModelTurn({
       guidance: " \n ",
       isMentioned: false,
       message: message("Hi"),
@@ -203,7 +203,7 @@ describe("slackModelInput", () => {
   it("omits thread context when the thread has no earlier messages", () => {
     expect(threadContext([])).toMatch(/^<slack_message>\n/u);
     expect(
-      slackModelInput({
+      slackModelTurn({
         isMentioned: false,
         message: message("Now"),
         thread: { messages: [], startsSession: true },
@@ -212,7 +212,7 @@ describe("slackModelInput", () => {
   });
 
   it("starts a new session from the earlier thread messages", () => {
-    const input = slackModelInput({
+    const input = slackModelTurn({
       isMentioned: false,
       message: message("Any flakes?"),
       thread: {
@@ -254,7 +254,7 @@ describe("slackModelInput", () => {
 
   it("keeps the hook's history and puts the earlier thread messages before the message", () => {
     const history = [{ role: "user" as const, text: "Earlier question" }];
-    const input = slackModelInput({
+    const input = slackModelTurn({
       history,
       isMentioned: false,
       message: message("Now"),
@@ -298,14 +298,14 @@ describe("slackModelInput", () => {
     });
     expect(parsed).not.toBeNull();
 
-    const block = slackModelInput({ isMentioned: false, message: parsed! }).message;
+    const block = slackModelTurn({ isMentioned: false, message: parsed! }).message;
 
     expect(block).toContain("Service latency is high");
     expect(block).not.toMatch(/<content>\s*<\/content>/u);
   });
 
   it("adds profile fields to inbound and thread messages", () => {
-    const inbound = slackModelInput({
+    const inbound = slackModelTurn({
       isMentioned: false,
       message: message("Hi", {
         displayName: "alice",
@@ -329,7 +329,7 @@ describe("slackModelInput", () => {
   });
 
   it("groups the bot id and mention state in a bot block, for the inbound message only", () => {
-    const block = slackModelInput({
+    const block = slackModelTurn({
       botUserId: "U_BOT",
       isMentioned: true,
       message: message("Hi"),
@@ -345,7 +345,7 @@ describe("slackModelInput", () => {
 
   it("marks a message without an author as from an unknown sender", () => {
     expect(
-      slackModelInput({
+      slackModelTurn({
         isMentioned: false,
         message: { channelId: "C01", text: "Hi", threadTs: "1.0", ts: "1.1" },
       }).message,
