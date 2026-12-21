@@ -349,6 +349,9 @@ describe("closing what a turn leaves open", () => {
     const seed = storedProjection(session.state).view;
     for (const events of [
       committed(viewOf(session), (view) => fail(view, { code: "BOOM", message: "It broke." })),
+      committed(viewOf(session), (view) =>
+        fail(view, { code: "BOOM", message: "It broke.", terminal: true }),
+      ),
       committed(viewOf(session), (view) => cancel(view)),
       cascade(seed, sessionEndedFacts(storedProjection(session.state), { outcome: "completed" })),
     ]) {
@@ -357,6 +360,30 @@ describe("closing what a turn leaves open", () => {
         checker.check({ at: "2026-10-09T00:00:00.000Z", facts: events }, seed!.position),
       ).toEqual([]);
     }
+  });
+
+  it("settles the turn and its open deliveries as failed when a terminal failure ends the session", () => {
+    const withDelivery = withPublished(busyTurn(), [
+      { data: { deliveryId: "d-1" }, type: "delivery.admitted" },
+      {
+        data: { deliveryId: "d-1", parts: [], turnId },
+        scope: { turnId },
+        type: "delivery.consumed",
+      },
+    ]);
+    const events = committed(viewOf(withDelivery), (view) =>
+      fail(view, { code: "BOOM", message: "It broke.", terminal: true }),
+    );
+    expect(settledBy(events)).toMatchObject({
+      "delivery.settled:d-1": "failed",
+      "turn.settled:turn_0": "failed",
+    });
+    expect(events.find((e) => e.type === "delivery.settled")).toMatchObject({
+      data: { deliveryId: "d-1", outcome: "failed", reason: "session-ended" },
+    });
+    expect(events.find((e) => e.type === "session.ended")).toMatchObject({
+      data: { outcome: "failed" },
+    });
   });
 });
 

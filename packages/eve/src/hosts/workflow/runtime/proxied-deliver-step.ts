@@ -12,6 +12,7 @@ import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-d
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
+import { contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
@@ -540,14 +541,16 @@ async function deliverChannelAnswers(
         continue;
       }
       const adapterCtx = buildAdapterContext({ ...adapter, state: structuredClone(state) }, ctx);
-      const result = await adapter.deliver(
-        {
-          ...payload,
-          ...(input.delivery.auth !== undefined && { auth: input.delivery.auth }),
-          answers: [response],
-          message: undefined,
-        },
-        adapterCtx,
+      const result = await contextStorage.run(ctx, () =>
+        adapter.deliver!(
+          {
+            ...payload,
+            ...(input.delivery.auth !== undefined && { auth: input.delivery.auth }),
+            answers: [response],
+            message: undefined,
+          },
+          adapterCtx,
+        ),
       );
       const routed = result?.answers?.filter(routable) ?? [];
       if (routed.length === 0) {
