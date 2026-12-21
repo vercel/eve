@@ -97,11 +97,23 @@ export function applySecurity(
     return;
   }
   if (placement.kind === "basic") {
+    deleteHeaderCaseInsensitive(headers, "authorization");
     headers.Authorization = `Basic ${token}`;
     return;
   }
-  delete headers.Authorization;
+  deleteHeaderCaseInsensitive(headers, "authorization");
   if (placement.in === "header") {
+    if (!RFC7230_TOKEN_PATTERN.test(placement.name)) {
+      throw new Error(
+        `OpenAPI connection "${connection.connectionName}" security header name "${placement.name}" is not a valid HTTP header token.`,
+      );
+    }
+    if (HEADER_VALUE_FORBIDDEN_PATTERN.test(token)) {
+      throw new Error(
+        `OpenAPI connection "${connection.connectionName}" security header value contains invalid control characters.`,
+      );
+    }
+    deleteHeaderCaseInsensitive(headers, placement.name);
     headers[placement.name] = token;
   } else if (placement.in === "query") {
     query.set(placement.name, token);
@@ -110,11 +122,27 @@ export function applySecurity(
   }
 }
 
-function extractBearerToken(headers: Record<string, string>): string | undefined {
-  const value = headers.Authorization ?? headers.authorization;
-  if (typeof value !== "string") {
-    return undefined;
+const RFC7230_TOKEN_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const HEADER_VALUE_FORBIDDEN_PATTERN = /[\r\n\0]/;
+
+function deleteHeaderCaseInsensitive(headers: Record<string, string>, name: string): void {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) {
+      delete headers[key];
+    }
   }
-  const match = /^Bearer\s+(.+)$/i.exec(value);
-  return match?.[1];
+}
+
+function extractBearerToken(headers: Record<string, string>): string | undefined {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== "authorization" || typeof value !== "string") {
+      continue;
+    }
+    const match = /^Bearer\s+(.+)$/i.exec(value);
+    if (match?.[1] !== undefined) {
+      return match[1];
+    }
+  }
+  return undefined;
 }

@@ -38,6 +38,7 @@ export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> 
   readonly approval?: { readonly responder: SessionAuthContext };
   readonly ctx?: AlsContext;
   readonly excludedTools?: readonly string[];
+  readonly onProgress?: (partial: unknown) => void;
   readonly toolDirectory?: ToolDirectory;
 };
 
