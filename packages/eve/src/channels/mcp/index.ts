@@ -1,3 +1,4 @@
+import { createLogger, logError } from "#context/logging.js";
 import { readOAuthResourceOptions } from "#channel/auth/definitions.js";
 import { interactionJsonSchema } from "#protocol/interaction-json.js";
 import { sessionAuthFromResult } from "#channel/auth/result.js";
@@ -64,6 +65,9 @@ import {
   readRouteSessionCreator,
   readSkillFileSource,
 } from "#channel/route-context.js";
+
+const log = createLogger("mcp.instructions");
+
 /** JSON-serializable MCP `_meta` object attached to a tool, resource, or resource content item. */
 export type McpMeta = Readonly<Record<string, unknown>>;
 
@@ -88,6 +92,19 @@ export interface McpToolsOptions {
    */
   readonly meta?: Readonly<Record<string, McpMeta>>;
 }
+
+/** Context passed to an {@link McpInstructionsResolver} for an MCP handshake. */
+export interface McpInstructionsContext {
+  /** Authenticated route caller for the MCP request. */
+  readonly auth: SessionAuthContext;
+  /** Abort signal cancelled when the client disconnects. */
+  readonly signal: AbortSignal;
+}
+
+/** Returns custom MCP server instructions for the authenticated caller, or `undefined` to omit them. */
+export type McpInstructionsResolver = (
+  context: McpInstructionsContext,
+) => string | undefined | Promise<string | undefined>;
 
 /** Context passed to an {@link McpResource} `read` callback during `resources/read`. */
 export interface McpResourceReadContext {
@@ -162,6 +179,21 @@ export interface McpChannelConfig {
    */
   readonly agent?: boolean | McpAgentOptions;
   /**
+   * Custom client guidance sent in `initialize` (2025-11-25) and
+   * `server/discover` (2026-07-28). Strings are trimmed and blank text is
+   * omitted. A resolver runs after auth on these requests; if it throws,
+   * eve logs the error and omits the custom text. Never reads the agent's
+   * model instructions automatically.
+   */
+  readonly instructions?: string | McpInstructionsResolver;
+  /**
+   * `"append"` keeps the built-in `agent_*` guidance after any custom text.
+   * `"replace"` omits the built-in guidance even if there is no custom text.
+   * Has no effect with `agent: false` and does not change which tools are served.
+   * @default "append"
+   */
+  readonly instructionsMode?: "append" | "replace";
+  /**
    * Also publish the agent's invocable tools, each `tools/call` running the
    * tool as the route-authenticated caller. Pass an options object to attach
    * per-tool MCP `_meta` (implies enabled). While `agent` is on, an agent
@@ -227,6 +259,7 @@ export function mcpChannel(input: McpChannelConfig): McpChannel {
     throw new Error("mcpChannel requires auth. Use none() for explicit public access.");
   }
   const agentOption = input.agent ?? true;
+  const instructions = configureInstructions(input, agentOption !== false);
   const toolsOption = input.tools ?? false;
   const publish: McpPublishOptions = {
     agent: agentOption !== false,
@@ -234,6 +267,7 @@ export function mcpChannel(input: McpChannelConfig): McpChannel {
       typeof agentOption === "object" && agentOption !== null
         ? validateMcpAgentMeta(agentOption.meta)
         : new Map(),
+    instructions,
     resources: validateMcpResources(input.resources),
     skills: input.skills ?? false,
     toolMeta:
@@ -390,6 +424,7 @@ async function authenticateMcpRequest(
 interface McpPublishOptions {
   readonly agent: boolean;
   readonly agentMeta: ReadonlyMap<string, JsonObject>;
+  readonly instructions?: McpChannelConfig["instructions"];
   readonly resources: readonly NormalizedMcpResource[];
   readonly skills: boolean;
   readonly toolMeta: ReadonlyMap<string, JsonObject>;
@@ -463,10 +498,14 @@ async function handleMcpRequest(
     }
     features.push(createMcpSkillsFeature({ files, skills: described.skills }));
   }
+  const instructions = publish.instructions;
   return await createMcpStreamableHttpServer({
     authenticate: async () => auth,
     features,
-    instructions: publish.agent ? MCP_SERVER_INSTRUCTIONS : undefined,
+    instructions:
+      typeof instructions === "function"
+        ? () => instructions({ auth, signal: request.signal })
+        : instructions,
     name: agentInfo.agent.name,
     tools: publish.agent || publish.tools ? [...agentTools, ...publishedTools] : undefined,
     version: resolveInstalledPackageInfo().version,
@@ -483,6 +522,38 @@ const MCP_SERVER_INSTRUCTIONS = [
   "agent_start is not idempotent and a lost response leaves no invocationId, so ask the user before starting again.",
   "Work continues after your connection drops; agent_cancel stops it, then poll until any terminal status.",
 ].join(" ");
+
+function configureInstructions(
+  { instructions, instructionsMode }: McpChannelConfig,
+  agent: boolean,
+): McpChannelConfig["instructions"] {
+  if (
+    instructionsMode !== undefined &&
+    instructionsMode !== "append" &&
+    instructionsMode !== "replace"
+  ) {
+    throw new TypeError('mcpChannel instructionsMode must be "append" or "replace".');
+  }
+  const builtIn = agent && instructionsMode !== "replace" ? MCP_SERVER_INSTRUCTIONS : undefined;
+  const compose = (custom: string | undefined) => {
+    const text = custom?.trim();
+    return text ? (builtIn ? `${text}\n\n${builtIn}` : text) : builtIn;
+  };
+  if (typeof instructions === "function") {
+    return async (context) => {
+      try {
+        return compose(await instructions(context));
+      } catch (error) {
+        logError(log, "MCP instructions resolver failed", error);
+        return builtIn;
+      }
+    };
+  }
+  if (instructions !== undefined && typeof instructions !== "string") {
+    throw new TypeError("mcpChannel instructions must be a string or a function.");
+  }
+  return compose(instructions);
+}
 
 function createInvocationTools(
   execution: AgentInvocationExecution,

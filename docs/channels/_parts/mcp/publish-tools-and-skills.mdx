@@ -19,7 +19,7 @@ export default mcpChannel({
 - tools from dynamic resolvers or subagents; and
 - while `agent` is on, an agent tool named like an `agent_*` tool. eve logs a warning.
 
-With `agent: false`, the channel sends no `agent_*` instructions.
+With `agent: false`, the channel sends only [custom server instructions](#set-server-instructions), if configured.
 
 The `content` of a tool's result is what the model would see: text parts stay `text` blocks, an image part becomes an `image` block, and any other file part becomes an embedded `resource` or a `resource_link`. `toModelOutput` shapes `content` only: an offloaded result stays out of it, but a field it removes is still in `structuredContent`, which carries the tool's full output whenever the tool has an output schema or returns a JSON object.
 
@@ -40,6 +40,26 @@ A tool that can't finish over MCP returns an error result with `isError: true` a
 | `approval_required`      | The approval policy asks a person. The tool did not run; call it from a conversation instead.    |
 | `authorization_required` | The tool needs a sign-in to a connection first. Sign in from a conversation, then call it again. |
 | `internal`               | The tool failed. The message carries an error id that matches the server logs.                   |
+
+### Set server instructions
+
+Use `instructions` to tell MCP clients what the server does or how its tools fit together. The text goes in `initialize` (2025-11-25) and `server/discover` (2026-07-28). eve never copies `agent/instructions.md` into these responses.
+
+```ts title="agent/channels/mcp.ts"
+import { localDev } from "eve/channels/auth";
+import { mcpChannel } from "eve/channels/mcp";
+
+export default mcpChannel({
+  auth: localDev(),
+  agent: false,
+  tools: true,
+  instructions: "Look up the shipment before requesting a delivery update.",
+});
+```
+
+When `agent` is enabled, eve puts the custom text first, followed by a blank line and the built-in `agent_*` guidance. Set `instructionsMode: "replace"` to omit the built-in guidance without disabling the tools, even if there is no custom text.
+
+For caller-specific guidance, pass a function that receives `{ auth, signal }` after the request passes HTTP security and authentication. Return a string or `undefined`, synchronously or asynchronously. eve trims whitespace and ignores blank text. If the resolver throws, eve logs the error and still answers the handshake without custom text.
 
 ### Trace context
 

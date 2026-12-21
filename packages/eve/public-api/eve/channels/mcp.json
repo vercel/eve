@@ -3,6 +3,8 @@
   "McpAgentToolName",
   "McpChannel",
   "McpChannelConfig",
+  "McpInstructionsContext",
+  "McpInstructionsResolver",
   "McpMeta",
   "McpResource",
   "McpResourceContent",

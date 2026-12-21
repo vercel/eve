@@ -1,6 +1,8 @@
 import { context as otelContext } from "@opentelemetry/api";
 import {
   createMcpHandler,
+  isInitializeRequest,
+  isJSONRPCRequest,
   McpServer,
   ProtocolError,
   ProtocolErrorCode,
@@ -269,7 +271,7 @@ function formatInputError(name: string, issues: readonly StandardSchemaIssue[]):
 interface McpStreamableHttpServerOptions {
   readonly name: string;
   readonly version: string;
-  readonly instructions?: string;
+  readonly instructions?: string | (() => string | undefined | Promise<string | undefined>);
   readonly tools?: readonly McpServerTool[];
   readonly features?: readonly McpServerFeature[];
   authenticate(request: Request): Promise<SessionAuthContext | null | Response>;
@@ -287,17 +289,30 @@ export function createMcpStreamableHttpServer(
     const auth = await options.authenticate(request);
     if (auth instanceof Response) return auth;
 
-    const handler = createMcpHandler(() => createServer(options, tools, auth), {
-      legacy: "stateless",
-      maxRequestBodySize: MCP_REQUEST_BODY_MAX_BYTES,
-    });
-    if (request.method.toUpperCase() !== "POST") return await handler.fetch(request);
-
-    const inspected = await readJsonBody(request, MCP_REQUEST_BODY_MAX_BYTES);
-    if (inspected.kind === "too-large") return requestBodyTooLargeResponse();
-    if (inspected.kind === "invalid-json") return invalidJsonResponse();
-    if (inspected.kind === "empty") return await handler.fetch(request);
-    const parsedBody = inspected.value;
+    const inspected =
+      request.method.toUpperCase() === "POST"
+        ? await readJsonBody(request, MCP_REQUEST_BODY_MAX_BYTES)
+        : undefined;
+    if (inspected?.kind === "too-large") return requestBodyTooLargeResponse();
+    if (inspected?.kind === "invalid-json") return invalidJsonResponse();
+    const parsedBody = inspected?.kind === "json" ? inspected.value : undefined;
+    const handler = createMcpHandler(
+      async ({ era }) => {
+        const { instructions } = options;
+        const text =
+          typeof instructions !== "function"
+            ? instructions
+            : requestsServerInstructions(parsedBody, era)
+              ? await instructions()
+              : undefined;
+        return createServer(options, tools, auth, text);
+      },
+      {
+        legacy: "stateless",
+        maxRequestBodySize: MCP_REQUEST_BODY_MAX_BYTES,
+      },
+    );
+    if (inspected?.kind !== "json") return await handler.fetch(request);
 
     const preflightFailure = await preflightModernRequest(request, parsedBody);
     if (preflightFailure !== undefined) return preflightFailure;
@@ -307,6 +322,13 @@ export function createMcpStreamableHttpServer(
       () => handler.fetch(request, { parsedBody }),
     );
   };
+}
+
+function requestsServerInstructions(body: unknown, era: "legacy" | "modern"): boolean {
+  if (era === "legacy") {
+    return Array.isArray(body) ? body.some(isInitializeRequest) : isInitializeRequest(body);
+  }
+  return isJSONRPCRequest(body) && body.method === "server/discover";
 }
 
 async function preflightModernRequest(
@@ -430,6 +452,7 @@ function createServer(
   >,
   tools: ReadonlyMap<string, McpServerTool>,
   auth: SessionAuthContext | null,
+  instructions: string | undefined,
 ): McpServer {
   const capabilities: Record<string, McpJsonObject> =
     options.tools === undefined ? {} : { tools: { listChanged: false } };
@@ -440,12 +463,17 @@ function createServer(
   }
   const serverOptions: { -readonly [K in keyof McpServerOptions]: McpServerOptions[K] } = {
     cacheHints: Object.fromEntries(
-      CACHE_HINTED_METHODS.map((method) => [method, MCP_LIST_CACHE_HINT]),
+      CACHE_HINTED_METHODS.map((method) => [
+        method,
+        method === "server/discover" && typeof options.instructions === "function"
+          ? { ...MCP_LIST_CACHE_HINT, ttlMs: 0 }
+          : MCP_LIST_CACHE_HINT,
+      ]),
     ),
     capabilities,
     maxToolInputElements: 10_000,
   };
-  if (options.instructions !== undefined) serverOptions.instructions = options.instructions;
+  if (instructions !== undefined) serverOptions.instructions = instructions;
   const server = new McpServer({ name: options.name, version: options.version }, serverOptions);
 
   for (const tool of tools.values()) tool.register(server, auth);
