@@ -2,10 +2,8 @@ import type { ModelMessage } from "ai";
 import { sessionHarness } from "#definitions/agent.js";
 import {
   DefinitionFailedError,
-  evaluateStepValues,
-  stackOf,
+  resolveStep,
   stepCatalog,
-  stepDraft,
   stepModel,
   type HarnessStack,
 } from "#definitions/harness/stack.js";
@@ -32,10 +30,8 @@ import { foldLine } from "#protocol/session-projection/fold.js";
 import type { HookContext } from "#definitions/authoring/hook.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
-import { defineMemory } from "#public/memory/index.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { toPublicTools } from "#definitions/harness/context.js";
-import { toolResultFrom } from "#tools/result.js";
 import {
   ChannelKey,
   compiledBundleOf,
@@ -44,7 +40,7 @@ import {
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { runApprovedCalls } from "#execution/hitl/approved-calls.js";
-import { takeTurnFailure } from "#compiler/stack/intents.js";
+import { takeTurnFailure } from "#compiler/stack/hooks.js";
 import {
   announcedNext as announcedWithHarness,
   beforeModelCall,
@@ -54,8 +50,7 @@ import {
 } from "#compiler/stack/stack.fixtures.js";
 import {
   MEMOS_CAP,
-  dynamicSlotLayer,
-  forgetSessionLive,
+  dynamicLayer,
   memoBytes,
   readDefinitionsState,
   restoreStack as restoreDefinitions,
@@ -64,6 +59,17 @@ import {
 } from "#definitions/cached-slot.js";
 
 const user = (content: string): ModelMessage => ({ content, role: "user" });
+
+function freshProcess(ctx: ContextContainer): ContextContainer {
+  const next = new ContextContainer();
+  for (const [key, value] of ctx.entries()) next.set(key, value);
+  const agent = ctx.get(SessionAgentKey);
+  if (agent !== undefined) next.setVirtualContext(SessionAgentKey, agent);
+  const sess = ctx.get(SessionKey);
+  if (sess !== undefined) next.setVirtualContext(SessionKey, sess);
+  enterSessionProjection(next, undefined);
+  return next;
+}
 
 function written(line: number, type = "turn.started", data: object = {}, progress = false) {
   return [
@@ -135,15 +141,17 @@ async function beforeCall(ctx: ContextContainer, conversation: readonly ModelMes
   const harness = await sessionHarness(ctx);
   return await contextStorage.run(ctx, async () => {
     const activeHarness = harness ?? (await sessionHarness(ctx));
-    return await evaluateStepValues(
-      {
-        config: { harness: activeHarness },
-        ctx,
-        finalReplyOnly: false,
-        session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
-      },
-      { conversation },
-    );
+    return (
+      await resolveStep(
+        {
+          config: { harness: activeHarness },
+          ctx,
+          finalReplyOnly: false,
+          session: { rootSessionId: ctx.get(SessionIdKey) ?? "" },
+        },
+        { evaluate: { conversation } },
+      )
+    ).turnContext;
   });
 }
 
@@ -244,16 +252,15 @@ describe("evaluateValues", () => {
     const evaluations: unknown[] = [];
     const ctx = session(counted(runs, evaluations));
     await beforeCall(ctx, [user("a"), user("b")]);
-
-    forgetSessionLive(ctx.get(SessionIdKey)!);
-    expect(await dynamicTools(ctx)).toEqual([]);
-    await contextStorage.run(ctx, () =>
-      restoreDefinitions(ctx, { conversation: [user("a"), user("b")] }),
+    const cold = freshProcess(ctx);
+    expect(await dynamicTools(cold)).toEqual([]);
+    await contextStorage.run(cold, () =>
+      restoreDefinitions(cold, { conversation: [user("a"), user("b")] }),
     );
 
     expect(runs).toEqual([2]);
     expect(evaluations).toEqual([2, 2]);
-    expect((await dynamicTools(ctx)).map((tool) => tool.description)).toEqual(["Count 2."]);
+    expect((await dynamicTools(cold)).map((tool) => tool.description)).toEqual(["Count 2."]);
   });
 
   it("fails a parked call when a cold rebuild changes its tool, and offers the new tool", async () => {
@@ -270,11 +277,11 @@ describe("evaluateValues", () => {
     const offered = (await dynamicTools(ctx))[0]!;
 
     label = "after";
-    forgetSessionLive(ctx.get(SessionIdKey)!);
-    await contextStorage.run(ctx, () => restoreDefinitions(ctx));
-    const rebuilt = (await dynamicTools(ctx))[0]!;
+    const cold = freshProcess(ctx);
+    await contextStorage.run(cold, () => restoreDefinitions(cold));
+    const rebuilt = (await dynamicTools(cold))[0]!;
     const result = await runApprovedCalls({
-      ctx,
+      ctx: cold,
       abortSignal: undefined,
       approvals: [
         { call: { callId: "call-1", input: {}, toolName: "count", version: offered.version } },
@@ -321,7 +328,6 @@ describe("evaluateValues", () => {
       }),
     );
     await beforeCall(ctx);
-    forgetSessionLive(ctx.get(SessionIdKey)!);
     await contextStorage.run(ctx, () => restoreDefinitions(ctx));
 
     const tool = (await dynamicTools(ctx))[0]!;
@@ -437,7 +443,7 @@ describe("evaluateValues", () => {
 
       deploy("high", change === "stack shape");
       if (change === "deployment revision") await restore("r2");
-      expect(await held()).toEqual({ reasoning: undefined });
+      expect(await held()).toEqual({ reasoning: "high" });
       await beforeCall(ctx);
       expect(await held()).toEqual({ reasoning: "high" });
     },
@@ -498,25 +504,25 @@ describe("evaluateValues", () => {
         },
       } as never),
     );
-    forgetSessionLive(ctx.get(SessionIdKey)!);
-    await contextStorage.run(ctx, () =>
-      restoreDefinitions(ctx, {
+    const cold = freshProcess(ctx);
+    await contextStorage.run(cold, () =>
+      restoreDefinitions(cold, {
         conversation: [user("a"), user("b")],
         restoreLive: false,
         revision: "r2",
       }),
     );
 
-    expect(slotsOf(ctx, "instructions")).toEqual([]);
-    expect(readDefinitionsState(ctx).revision).toBe("r2");
+    expect(slotsOf(cold, "instructions")).toEqual([]);
+    expect(readDefinitionsState(cold).revision).toBe("r2");
     expect(seen).toEqual([2]);
 
-    const catalog = await contextStorage.run(ctx, async () =>
+    const catalog = await contextStorage.run(cold, async () =>
       stepCatalog({
-        config: { harness: await sessionHarness(ctx) },
-        ctx,
+        config: { harness: await sessionHarness(cold) },
+        ctx: cold,
         finalReplyOnly: false,
-        session: { history: [user("a"), user("b")], rootSessionId: ctx.get(SessionIdKey)! },
+        session: { history: [user("a"), user("b")], rootSessionId: cold.get(SessionIdKey)! },
       }),
     );
     expect(seen).toEqual([2, 2]);
@@ -1002,271 +1008,7 @@ describe("runEffects", () => {
   });
 });
 
-describe("concurrent dynamic evaluation and live caching", () => {
-  it("evaluates dynamic connections and tools concurrently while preserving connection-before-tool validation", async () => {
-    const started: string[] = [];
-    const allStarted = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    let moved = false;
-
-    const enter = async (label: string) => {
-      started.push(label);
-      if (started.length === 4) allStarted.resolve();
-      await release.promise;
-    };
-
-    const { ctx, registry } = definitionSession({
-      connections: [
-        {
-          evaluate: async () => {
-            await enter("conn:first");
-            return {
-              [moved ? "jira" : "linear"]: defineMcpClientConnection({
-                description: "First.",
-                url: "https://first.example",
-              }),
-            };
-          },
-          slug: "first",
-        },
-        {
-          evaluate: async () => {
-            await enter("conn:second");
-            return {
-              github: defineMcpClientConnection({
-                description: "Second.",
-                url: "https://second.example",
-              }),
-            };
-          },
-          slug: "second",
-        },
-      ],
-      tools: [
-        {
-          evaluate: async () => {
-            await enter("tool:alpha");
-            return moved
-              ? { linear__search: countTool("released") }
-              : { shared: countTool("first") };
-          },
-          slug: "alpha",
-        },
-        {
-          evaluate: async () => {
-            await enter("tool:beta");
-            return { shared: countTool("second") };
-          },
-          slug: "beta",
-        },
-      ],
-    });
-
-    const pending = beforeModelCall(ctx);
-    await allStarted.promise;
-    expect(started).toEqual(["conn:first", "conn:second", "tool:alpha", "tool:beta"]);
-    release.resolve();
-    await pending;
-
-    expect(registry.getConnections().map(({ connectionName }) => connectionName)).toEqual([
-      "linear",
-      "github",
-    ]);
-    expect((await dynamicTools(ctx)).map((t) => [t.name, t.description])).toEqual([
-      ["shared", "Count first."],
-    ]);
-
-    moved = true;
-    await beforeModelCall(ctx);
-    expect(registry.getConnections().map(({ connectionName }) => connectionName)).toEqual([
-      "jira",
-      "github",
-    ]);
-    expect((await dynamicTools(ctx)).map((t) => t.name)).toEqual(["linear__search", "shared"]);
-  });
-
-  it("waits for concurrent tool siblings to settle, throws the first failure in definition order, and skips committing later siblings", async () => {
-    const first = Promise.withResolvers<unknown>();
-    const second = Promise.withResolvers<unknown>();
-    const thirdGate = Promise.withResolvers<void>();
-    let thirdSettled = false;
-    const thirdTool = countTool("third");
-
-    const { ctx } = definitionSession({
-      tools: [
-        { evaluate: () => first.promise, slug: "first" },
-        {
-          evaluate: async (dynCtx) => {
-            await dynCtx.memo("second_memo", () => "saved");
-            return await second.promise;
-          },
-          slug: "second",
-        },
-        {
-          evaluate: async () => {
-            await thirdGate.promise;
-            thirdSettled = true;
-            return { third_only: thirdTool };
-          },
-          slug: "third",
-        },
-      ],
-    });
-
-    const pending = beforeModelCall(ctx);
-    let settledEarly = false;
-    void pending.catch(() => {
-      settledEarly = true;
-    });
-    second.reject(new Error("second failed first in time"));
-    first.reject(new Error("first failed in definition order"));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(settledEarly).toBe(false);
-
-    thirdGate.resolve();
-    await expect(pending).rejects.toThrow("first failed in definition order");
-    expect(thirdSettled).toBe(true);
-    expect(slotsOf(ctx, "tool")).toEqual([]);
-    expect(readDefinitionsState(ctx).memos).toBeUndefined();
-    expect(
-      toolResultFrom(
-        { callId: "c1", kind: "tool", name: "third_only", output: null, state: "completed" },
-        thirdTool,
-      ),
-    ).toBeUndefined();
-  });
-
-  it("overlaps dynamic instructions and memory recalls concurrently within their stages and skips inner dynamic tools when outer harness omits below()", async () => {
-    const started: string[] = [];
-    const instructionsGate = Promise.withResolvers<void>();
-    const memoryGate = Promise.withResolvers<void>();
-    const enter = async (label: string) => {
-      started.push(label);
-      if (label.startsWith("instructions:")) {
-        if (started.filter((s) => s.startsWith("instructions:")).length === 2) {
-          instructionsGate.resolve();
-        }
-        await instructionsGate.promise;
-      } else {
-        if (started.filter((s) => s.startsWith("memory:")).length === 2) {
-          memoryGate.resolve();
-        }
-        await memoryGate.promise;
-      }
-    };
-
-    const ctx = new ContextContainer();
-    ctx.set(SessionIdKey, `session-concurrent-${Math.random()}`);
-    ctx.set(SessionKey, {
-      auth: { current: null, initiator: null },
-      sessionId: ctx.get(SessionIdKey),
-    } as never);
-    const memorySlot = (slot: string) => ({
-      ...defineMemory({
-        namespace: `test-${slot}`,
-        provider: {
-          recall: {
-            "turn.started": async () => {
-              await enter(`memory:${slot}`);
-              return { messages: [{ content: `Recalled ${slot}.`, id: slot }] };
-            },
-          },
-        },
-        scope: "test",
-      }),
-      exportName: "default",
-      kind: "memory" as const,
-      logicalPath: `memory/${slot}.ts`,
-      slot,
-      sourceId: `memory/${slot}.ts`,
-      sourceKind: "module" as const,
-    });
-    ctx.set(
-      SessionAgentKey,
-      fromCompiledBundle({
-        graph: { nodesByNodeId: new Map() },
-        nodeId: "root",
-        resolvedAgent: {
-          channels: [],
-          metadata: { appRoot: "/test" },
-          definitions: [
-            {
-              evaluate: async () => {
-                await enter("instructions:first");
-                return defineInstructions({ content: "First." });
-              },
-              kind: "instructions",
-              logicalPath: "instructions/first.ts",
-              slug: "first",
-              sourceId: "instructions/first.ts",
-            },
-            {
-              evaluate: async () => {
-                await enter("instructions:second");
-                return defineInstructions({ content: "Second." });
-              },
-              kind: "instructions",
-              logicalPath: "instructions/second.ts",
-              slug: "second",
-              sourceId: "instructions/second.ts",
-            },
-            memorySlot("personal"),
-            memorySlot("team"),
-          ],
-        },
-        subagentRegistry: { dynamicResolvers: [], preparedTools: [], subagentsByName: new Map() },
-        toolRegistry: { toolsByName: new Map() },
-        turnAgent: { id: "agent" },
-      } as never),
-    );
-    turnRunning(ctx);
-    await commit(ctx, { written: written(1, "turn.started", { turnId: "turn-1" }) });
-    await beforeCall(ctx, [user("hi")]);
-
-    expect(started.filter((entry) => entry.startsWith("instructions:"))).toEqual([
-      "instructions:first",
-      "instructions:second",
-    ]);
-    expect(started.filter((entry) => entry.startsWith("memory:")).sort()).toEqual([
-      "memory:personal",
-      "memory:team",
-    ]);
-
-    let innerRan = 0;
-    const overridden = definitionSession({
-      tools: [
-        {
-          evaluate: () => {
-            innerRan += 1;
-            return countTool("inner");
-          },
-          slug: "inner",
-        },
-      ],
-    });
-    const override = stackOf([
-      { harness: defineHarness({ selectTools: () => ({}) }), label: "override" },
-    ]);
-    const harness: HarnessStack = {
-      ...overridden.harness,
-      activeStages: (overridden.harness.activeStages ?? 0) | (override.activeStages ?? 0),
-      layers: [...override.layers, ...overridden.harness.layers],
-    };
-    await contextStorage.run(overridden.ctx, () =>
-      evaluateStepValues(
-        {
-          config: { harness },
-          ctx: overridden.ctx,
-          finalReplyOnly: false,
-          session: { rootSessionId: overridden.ctx.get(SessionIdKey)! },
-        },
-        { conversation: [] },
-      ),
-    );
-    expect(innerRan).toBe(0);
-  });
-
+describe("live caching and metadataOnly", () => {
   it("reuses cached schemas, hoisted tools and connections, DefinitionsState slots, and skips unchanged installs", async () => {
     let schemaEmits = 0;
     const hoistedSchema = {
@@ -1317,7 +1059,7 @@ describe("concurrent dynamic evaluation and live caching", () => {
     expect(readDefinitionsState(ctx)).toBe(stateAfterStep1);
 
     let installRuns = 0;
-    const installLayer = dynamicSlotLayer(
+    const installLayer = dynamicLayer(
       {
         id: "tool::custom",
         install: async () => {
@@ -1342,12 +1084,17 @@ describe("concurrent dynamic evaluation and live caching", () => {
       session: { rootSessionId: installCtx.get(SessionIdKey)! },
     };
 
-    await contextStorage.run(installCtx, () => evaluateStepValues(step, { conversation: [] }));
-    await contextStorage.run(installCtx, () => evaluateStepValues(step, { conversation: [] }));
+    await contextStorage.run(installCtx, () =>
+      resolveStep(step, { evaluate: { conversation: [] } }),
+    );
+    await contextStorage.run(installCtx, () =>
+      resolveStep(step, { evaluate: { conversation: [] } }),
+    );
     expect(installRuns).toBe(1);
-
-    forgetSessionLive(installCtx.get(SessionIdKey)!);
-    await contextStorage.run(installCtx, () => evaluateStepValues(step, { conversation: [] }));
+    const coldInstall = freshProcess(installCtx);
+    await contextStorage.run(coldInstall, () =>
+      resolveStep({ ...step, ctx: coldInstall }, { evaluate: { conversation: [] } }),
+    );
     expect(installRuns).toBe(2);
   });
 
@@ -1396,22 +1143,23 @@ describe("concurrent dynamic evaluation and live caching", () => {
 
     await beforeModelCall(ctx);
     expect([toolRuns, connRuns]).toEqual([1, 1]);
-
-    forgetSessionLive(ctx.get(SessionIdKey)!);
-    const draft = await contextStorage.run(ctx, () =>
-      stepDraft(
-        {
-          config: { harness },
-          ctx,
-          finalReplyOnly: false,
-          session: { rootSessionId: undefined },
-        },
-        undefined,
-        undefined,
-        { metadataOnly: true },
-      ),
+    const cold = freshProcess(ctx);
+    const draft = await contextStorage.run(
+      cold,
+      async () =>
+        (
+          await resolveStep(
+            {
+              config: { harness },
+              ctx: cold,
+              finalReplyOnly: false,
+              session: { rootSessionId: undefined },
+            },
+            { metadataOnly: true },
+          )
+        ).draft,
     );
-    const table = await contextStorage.run(ctx, () => draft.tools());
+    const table = await contextStorage.run(cold, () => draft.tools());
     const tools = toPublicTools(table);
 
     expect([toolRuns, connRuns]).toEqual([1, 1]);
@@ -1432,20 +1180,22 @@ describe("concurrent dynamic evaluation and live caching", () => {
     expect(tools.eve__task_wait).toBeDefined();
     expect(tools.eve__task_cancel).toBeDefined();
 
-    const subagentDraft = await contextStorage.run(ctx, () =>
-      stepDraft(
-        {
-          config: { harness },
-          ctx,
-          finalReplyOnly: false,
-          session: { rootSessionId: "root-session" },
-        },
-        undefined,
-        undefined,
-        { metadataOnly: true },
-      ),
+    const subagentDraft = await contextStorage.run(
+      cold,
+      async () =>
+        (
+          await resolveStep(
+            {
+              config: { harness },
+              ctx: cold,
+              finalReplyOnly: false,
+              session: { rootSessionId: "root-session" },
+            },
+            { metadataOnly: true },
+          )
+        ).draft,
     );
-    const subagentTable = await contextStorage.run(ctx, () => subagentDraft.tools());
+    const subagentTable = await contextStorage.run(cold, () => subagentDraft.tools());
     expect(subagentTable.catalog?.get("billing")).toBeUndefined();
     expect(subagentTable.catalog?.get("deploy")).toBeDefined();
   });

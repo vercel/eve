@@ -126,7 +126,6 @@ import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import {
-  forgetSessionLive,
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
 } from "#definitions/cached-slot.js";
@@ -270,13 +269,9 @@ async function runSessionStep(
 ): Promise<DurableStepResult> {
   const pendingAttributes: PendingStepAttributes = {};
   const pendingFlush: PendingInstrumentationFlush = {};
-  let keepLive = false;
   try {
-    const result = await runSessionStepBody(input, pendingAttributes, pendingFlush, host);
-    keepLive = result.action === "continue" || result.action === "paused";
-    return result;
+    return await runSessionStepBody(input, pendingAttributes, pendingFlush, host);
   } finally {
-    if (!keepLive) forgetSessionLive(input.sessionState.sessionId);
     const usageWrite = writePendingUsage(pendingAttributes, host);
     const instrumentationFlush = ensureInstrumentationFlush(pendingFlush);
     try {
