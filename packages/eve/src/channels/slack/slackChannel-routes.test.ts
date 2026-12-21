@@ -1085,7 +1085,7 @@ describe("slackChannel thread history", () => {
     expect(String(d3)).toContain("<slack_thread_context>");
     expect(String(d3)).toContain("unmentioned note");
     expect(String(d3)).not.toContain("start");
-    expect(Reflect.get(sessionState, "pendingThreadContext")).toBeUndefined();
+    expect(Reflect.get(sessionState, "pendingThreadContext")).toBeNull();
 
     threadReplies = [m1, m2, m3, m4];
     const in4 = await postEvent({ ...m4, channel: "C01", type: "message" }, "EvM4", { id: "s1" });

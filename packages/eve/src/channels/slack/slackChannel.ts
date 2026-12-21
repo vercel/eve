@@ -329,7 +329,13 @@ function applySlackThreadContext<T extends ChannelDelivery<SlackChannelState>>(
     | (Partial<SlackChannelState> & SlackThreadContextDeliveryState)
     | undefined;
   const pending = stamped?.pendingThreadContext ?? internalState.pendingThreadContext;
-  if (internalState.pendingThreadContext !== undefined) delete internalState.pendingThreadContext;
+  if (
+    (stamped?.pendingThreadContext !== undefined && stamped.pendingThreadContext !== null) ||
+    (internalState.pendingThreadContext !== undefined &&
+      internalState.pendingThreadContext !== null)
+  ) {
+    internalState.pendingThreadContext = null;
+  }
   if (payload.message === undefined) return payload;
   const lastDeliveredTs = internalState.lastDeliveredMessageTs ?? null;
   const unseen =
