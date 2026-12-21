@@ -33,7 +33,6 @@ export const MCP_LIST_CACHE_HINT = {
 
 const CACHE_HINTED_METHODS = [
   "resources/list",
-  "resources/read",
   "resources/templates/list",
   "server/discover",
   "tools/list",
@@ -145,6 +144,7 @@ export type McpReadResourceContent =
     };
 
 export interface McpResourceProvider {
+  readonly readCacheHint?: CacheHint;
   list(context: McpResourceRequestContext): Promise<readonly McpListedResource[]>;
   read(
     uri: string,
@@ -484,7 +484,7 @@ function registerResourceHandlers(
     }
     for (const provider of providers) {
       const content = await provider.read(uri, { auth, signal: context.mcpReq.signal });
-      if (content !== undefined) return { contents: [content] };
+      if (content !== undefined) return { contents: [content], ...provider.readCacheHint };
     }
     throw new ResourceNotFoundError(uri);
   });

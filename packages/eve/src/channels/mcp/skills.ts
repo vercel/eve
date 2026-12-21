@@ -176,6 +176,7 @@ function createSkillResourceProvider(
   catalog: SkillCatalog,
 ): McpResourceProvider {
   return {
+    readCacheHint: MCP_LIST_CACHE_HINT,
     async list() {
       return (await catalog.served()).map((snapshot) => ({
         uri: snapshot.entry.uri,

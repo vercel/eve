@@ -137,7 +137,7 @@ export function validateMcpResources(
       -readonly [K in keyof NormalizedMcpResource]: NormalizedMcpResource[K];
     } = {
       name: resource.name,
-      read: resource.read,
+      read: resource.read.bind(resource),
       uri: resource.uri,
     };
     if (resource.description !== undefined) entry.description = resource.description;

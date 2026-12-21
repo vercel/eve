@@ -208,6 +208,23 @@ describe("mcpChannel tool metadata and resources", () => {
     }
   });
 
+  it("reads class-backed resources with their original receiver", async () => {
+    class Card {
+      readonly name = "Card";
+      readonly uri = "ui://app/card";
+      readonly html = "<p>Approve</p>";
+
+      read() {
+        return this.html;
+      }
+    }
+    const card = new Card();
+    const handler = postHandler({ agent: false, auth: () => principal, resources: [card] });
+    const response = await handler(modernRequest("resources/read", { uri: card.uri }), routeArgs());
+    const body = await jsonRpcResponse(response);
+    expect(body.result?.contents).toMatchObject([{ uri: card.uri, text: card.html }]);
+  });
+
   it("advertises resources and io.modelcontextprotocol/ui for ui:// resources across both handshakes", async () => {
     const read = vi.fn(({ auth, signal, uri }) => {
       expect(auth).toEqual(principal);
@@ -412,6 +429,7 @@ describe("mcpChannel tool metadata and resources", () => {
     const uiRead = await jsonRpcResponse(
       await handler(modernRequest("resources/read", { uri: "ui://app/status" }), args),
     );
+    expect(uiRead.result).toMatchObject({ cacheScope: "private", ttlMs: 0 });
     expect(uiRead.result?.contents[0]).toMatchObject({
       mimeType: MCP_APP_MIME_TYPE,
       text: "<!doctype html><p>ok</p>",
@@ -421,6 +439,7 @@ describe("mcpChannel tool metadata and resources", () => {
     const skillRead = await jsonRpcResponse(
       await handler(modernRequest("resources/read", { uri: "skill://handbook/SKILL.md" }), args),
     );
+    expect(skillRead.result).toMatchObject({ cacheScope: "private", ttlMs: 5 * 60 * 1000 });
     expect(skillRead.result?.contents[0]).toMatchObject({
       mimeType: "text/markdown",
       uri: "skill://handbook/SKILL.md",
