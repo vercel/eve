@@ -16,7 +16,7 @@ import {
   type SessionCheckpoint,
 } from "#execution/session/checkpoint.js";
 import { createLogger } from "#context/logging.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import { cancelRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { isRunInactive } from "#shared/run-errors.js";
 import {

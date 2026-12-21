@@ -286,7 +286,6 @@ export type HarnessLayer = {
   readonly resolveHarnessModel?: ResolveHarnessModel;
   readonly resolveTools?: Resolver<ToolTable>;
   readonly resolveSystem?: Resolver<readonly Section[]>;
-  readonly resolveTurnContext?: Resolver<readonly EveModelMessage[]>;
   readonly resolveAnnouncements?: Resolver<Readonly<Record<string, Announcement>>>;
   readonly resolveEffects?: (
     ctx: ContextContainer,
@@ -516,14 +515,6 @@ function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefin
   };
 }
 
-export function resolveLayerTools(
-  layer: HarnessLayer,
-  run: InternalLayerRun,
-  below: () => Promise<ToolTable>,
-): Promise<ToolTable> | ToolTable {
-  return (layer.resolveTools ?? publicToolsResolver(layer))?.(run, below) ?? below();
-}
-
 function publicSystemResolver(layer: HarnessLayer): Resolver<readonly Section[]> | undefined {
   const instructions = layer.definition?.instructions;
   if (instructions === undefined) return undefined;
@@ -566,6 +557,13 @@ function layerStageResolver<T>(
   layer: HarnessLayer,
   stage: "Tools" | "System" | "TurnContext" | "Announcements",
 ): Resolver<T> | undefined {
+  if (stage === "TurnContext") {
+    const turnContext: Resolver<any> | undefined =
+      typeof layer.definition?.turnContext === "function"
+        ? (run, below) => layerTurnContext(layer.label, run, layer.definition!.turnContext!, below)
+        : undefined;
+    return turnContext;
+  }
   const direct = layer[`resolve${stage}`] as Resolver<T> | undefined;
   if (direct !== undefined) return direct;
   const fallback: Resolver<any> | undefined =
@@ -573,10 +571,7 @@ function layerStageResolver<T>(
       ? publicToolsResolver(layer)
       : stage === "System"
         ? publicSystemResolver(layer)
-        : stage === "TurnContext" && typeof layer.definition?.turnContext === "function"
-          ? (run, below) =>
-              layerTurnContext(layer.label, run, layer.definition!.turnContext!, below)
-          : undefined;
+        : undefined;
   return fallback;
 }
 
