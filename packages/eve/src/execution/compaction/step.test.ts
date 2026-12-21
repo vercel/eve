@@ -36,7 +36,7 @@ import type {
   HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
 import { filterEventsByType } from "#testing/events.js";
-import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
@@ -873,7 +873,7 @@ describe("announcements after a compaction during a turn", () => {
   ]);
   const catalogLayers = [
     ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }]).layers,
-    catalogFloorLayer,
+    catalogFloorLayerFor(),
   ];
   const catalog = expect.stringContaining("eve__search");
 

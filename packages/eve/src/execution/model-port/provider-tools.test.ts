@@ -6,7 +6,7 @@ import { google } from "@ai-sdk/google";
 import { openai } from "@ai-sdk/openai";
 import { MockLanguageModelV4 } from "ai/test";
 
-import { resolveModelProfile } from "#execution/model-port/model-profile.js";
+import { resolveModelProfile } from "#testing/model-profile.js";
 import {
   resolveFrameworkToolFromUpstreamType,
   type WebSearchSelection,

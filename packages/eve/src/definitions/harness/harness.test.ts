@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { memory } from "#embed/core-session.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";
-import { filterConversationHistory } from "#shared/eve-message.js";
+import { isInjectedMessage } from "#shared/eve-message.js";
 import {
   defineHarness,
   isModelCallError,
@@ -144,7 +144,7 @@ describe("defineHarness stages end-to-end", () => {
           preLayers: [
             ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }])
               .layers,
-            catalogFloorLayer,
+            catalogFloorLayerFor(),
           ],
           tools: {
             blocked_tool: simpleTool("Should be removed.", () => "no"),
@@ -290,7 +290,7 @@ describe("defineHarness stages end-to-end", () => {
           preLayers: [
             ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }])
               .layers,
-            catalogFloorLayer,
+            catalogFloorLayerFor(),
           ],
         },
       },
@@ -637,12 +637,11 @@ describe("defineHarness stages end-to-end", () => {
       role: "user",
     });
     expect(historyAfterTurn1[1]?.origin).toBeUndefined();
-    expect(filterConversationHistory(historyAfterTurn1).map((m) => m.role)).toEqual([
-      "user",
-      "assistant",
-      "tool",
-      "assistant",
-    ]);
+    expect(
+      historyAfterTurn1
+        .filter((m) => !isInjectedMessage(m) && (m.role !== "user" || m.kind === "user"))
+        .map((m) => m.role),
+    ).toEqual(["user", "assistant", "tool", "assistant"]);
 
     await session.send("second turn");
     expect(turnContextRuns).toBe(2);

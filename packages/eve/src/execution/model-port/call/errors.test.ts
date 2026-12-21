@@ -10,8 +10,6 @@ import {
   extractModelCallErrorDetails as rawExtractModelCallErrorDetails,
   extractRetryAfterMs,
   extractUnsupportedProviderToolTypes,
-  extractUpstreamRejectionMessage as rawExtractUpstreamRejectionMessage,
-  isImageRejectionError,
   isNoOutputGeneratedError,
   ModelStreamStalledError,
   normalizeModelStreamError,
@@ -28,8 +26,11 @@ const describeModelCallError = (error: unknown) =>
   rawDescribeModelCallError(error, eveModelErrorsPort);
 const extractModelCallErrorDetails = (error: unknown) =>
   rawExtractModelCallErrorDetails(error, eveModelErrorsPort);
-const extractUpstreamRejectionMessage = (error: unknown) =>
-  rawExtractUpstreamRejectionMessage(error, eveModelErrorsPort);
+const extractUpstreamRejectionMessage = (error: unknown) => describeModelCallError(error).rejection;
+const isImageRejectionError = (error: unknown) => {
+  const reason = toModelCallError(error).reason;
+  return reason.kind === "request_rejected" && reason.imageRejected === true;
+};
 const toModelCallError = (error: unknown) => rawToModelCallError(error, eveModelErrorsPort);
 const modelCallErrorInfo = (error: unknown) => rawModelCallErrorInfo(error, eveModelErrorsPort);
 

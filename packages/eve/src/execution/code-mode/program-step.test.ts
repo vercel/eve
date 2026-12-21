@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { buildDirectoryHarness, catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { createSkillsHarness, createSkillsSearchSource } from "#execution/skills/harness.js";
@@ -48,7 +48,7 @@ function createProgramSession(input: {
       harness:
         input.useCatalog === true ? defineHarness([buildDirectoryHarness(), codeMode]) : codeMode,
       name: "program-step-unit",
-      ...(input.useCatalog === true && { postLayers: [catalogFloorLayer] }),
+      ...(input.useCatalog === true && { postLayers: [catalogFloorLayerFor()] }),
       ...(input.subagents !== undefined && { subagents: input.subagents }),
       ...(input.tools !== undefined && { tools: input.tools }),
     },
@@ -606,7 +606,7 @@ describe("code-mode program step (unit over createCoreSession)", () => {
       agent: {
         harness: defineHarness([directory, skillsHarness, codeMode]),
         name: "program-open-search-skills",
-        postLayers: [catalogFloorLayer],
+        postLayers: [catalogFloorLayerFor()],
       },
       steps: [
         {

@@ -1,7 +1,7 @@
 // @linux-only: harness request filtering with the workflow program runtime
 import { describe, expect, it } from "vitest";
 
-import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { codeModeTool } from "#execution/code-mode/harness.js";
@@ -47,7 +47,7 @@ describe("defineHarness stages with workflow programs", () => {
         modelContextWindowTokens: 200_000,
         preLayers: [
           ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }]).layers,
-          catalogFloorLayer,
+          catalogFloorLayerFor(),
         ],
         tools: {
           run_program: codeModeTool(),

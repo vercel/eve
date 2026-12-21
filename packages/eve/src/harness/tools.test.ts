@@ -20,7 +20,7 @@ import {
 import type { JsonObject } from "#shared/json.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { resolveModelProfile } from "#execution/model-port/model-profile.js";
+import { resolveModelProfile } from "#testing/model-profile.js";
 import {
   decideApproval,
   buildToolSet,

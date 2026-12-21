@@ -142,15 +142,6 @@ export function describeModelCallError(error: unknown, modelErrors?: ModelErrors
   };
 }
 
-export function extractUpstreamRejectionMessage(
-  error: unknown,
-  modelErrors?: ModelErrorsPort,
-): UpstreamRejectionSummary | null {
-  const signals = extractErrorSignals(error);
-  const gw = gwOf(signals, null, modelErrors);
-  return gw ? (gw.rejection ?? null) : coreRejection(signals);
-}
-
 export function extractUnsupportedProviderToolTypes(error: unknown): readonly string[] {
   const found = new Set<string>();
   const scan = (v: unknown): void => {
@@ -467,14 +458,6 @@ export function isContextOverflowError(error: unknown): boolean {
   if (isModelCallError(error)) return error.reason.kind === "context_overflow";
   const s = extractErrorSignals(error);
   return summarizeKnownErrorSignals(s)?.id === "model-context-overflow" || isOverflow(s);
-}
-
-export function isImageRejectionError(error: unknown): boolean {
-  if (isModelCallError(error)) {
-    return error.reason.kind === "request_rejected" && error.reason.imageRejected === true;
-  }
-  const s = extractErrorSignals(error);
-  return summarizeKnownErrorSignals(s)?.id === "model-image-rejected" || isImageRejection(s);
 }
 
 export function toModelCallError(error: unknown, modelErrors?: ModelErrorsPort): ModelCallError {

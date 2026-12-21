@@ -1,4 +1,4 @@
-import type { LanguageModel, ModelMessage } from "ai";
+import type { ModelMessage } from "ai";
 
 import {
   anthropicNativeCompaction,
@@ -14,23 +14,14 @@ import {
 } from "#execution/compaction/openai.js";
 import {
   modelIdentity,
-  resolveBaseModelProfile,
   type ModelProfile,
   type NativeCompactionProfile,
 } from "#execution/model-port/prompt-cache.js";
-import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 
 export { modelIdentity, type ModelProfile, type NativeCompactionProfile };
 
 type ProviderOptions = Record<string, JsonObject> | undefined;
-
-export function resolveModelProfile(
-  model: LanguageModel,
-  promptCache?: AgentPromptCacheDefinition,
-): ModelProfile {
-  return resolveBaseModelProfile(model, promptCache, nativeCompactionFor(modelIdentity(model)));
-}
 
 function foreignCompaction(profile: ModelProfile): {
   readonly strip: <Message extends ModelMessage>(messages: readonly Message[]) => Message[];
