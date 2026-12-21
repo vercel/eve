@@ -17,6 +17,7 @@ import {
   type SessionStoreInit,
 } from "#client/session-store.js";
 import { Client } from "#client/client.js";
+import { createHandleSessionTransport } from "#client/session-store-transport.js";
 import { SessionFailedError, TurnFailedError } from "#client/recorded-failure-error.js";
 import { EveError } from "#shared/eve-error.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
@@ -2047,6 +2048,330 @@ describe("SessionStore with a follow predicate", () => {
     expect(current.snapshot.session?.sessionId).toBe("session_1");
     expect(current.snapshot.messages.at(-1)?.parts).toMatchObject([
       { type: "text", text: "Original answer." },
+    ]);
+  });
+
+  it("clears unconfirmed optimistic submissions and pending answers when observe() releases during an in-flight send", async () => {
+    const postDeferred = Promise.withResolvers<Response>();
+    let postSignal: AbortSignal | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        postSignal = init?.signal ?? undefined;
+        return await new Promise<Response>((resolve, reject) => {
+          postSignal?.addEventListener("abort", () =>
+            reject(new DOMException("Aborted", "AbortError")),
+          );
+          void postDeferred.promise.then(resolve, reject);
+        });
+      }
+      return new Response(new ReadableStream(), {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const current = store({ baseUrl: "https://eve.test", followWhile: () => false });
+    const release = current.observe();
+
+    const pendingSend = current.send({ message: "Hello while detaching" });
+    await vi.waitFor(() => expect(postSignal).toBeDefined());
+    expect(current.snapshot.messages.some((message) => message.role === "user")).toBe(true);
+
+    release();
+    await expect(pendingSend).rejects.toThrow();
+
+    expect(postSignal?.aborted).toBe(true);
+    expect(current.snapshot.messages).toEqual([]);
+    expect(current.snapshot.status).toBe("idle");
+  });
+
+  it("lets in-flight control POSTs reach the server when detached while rejecting stale local bookkeeping", async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const postDeferred = Promise.withResolvers<Response>();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url =
+        typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
+      if ((init?.method ?? "GET") === "POST" && url.includes("/end")) {
+        signals.push(init?.signal);
+        return await postDeferred.promise;
+      }
+      return new Response(new ReadableStream(), {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const current = store({
+      session: client.sessions.attach("session_ctrl"),
+      followWhile: () => false,
+    });
+    const release = current.observe();
+
+    const endPromise = current.end();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    release();
+    expect(signals[0]?.aborted ?? false).toBe(false);
+
+    postDeferred.resolve(
+      Response.json({ deliveryId: "d_end", ok: true, sessionId: "session_ctrl" }, { status: 202 }),
+    );
+    await expect(endPromise).rejects.toThrow();
+    expect(current.snapshot.status).toBe("idle");
+  });
+
+  it("advances snapshot.session.streamIndex over root stream $eve position markers", async () => {
+    const encoder = new TextEncoder();
+    const lines = [
+      ...linesOf(
+        [{ type: "delivery.admitted", data: { deliveryId: "d_pos" } }],
+        "2026-10-10T00:00:00.000Z",
+      ).map((line) => JSON.stringify(line)),
+      JSON.stringify({ $eve: "position", next: 5 }),
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`${lines.join("\n")}\n`));
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "4",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const current = store({
+      session: client.sessions.attach("session_pos"),
+      followWhile: () => false,
+    });
+    const release = current.observe();
+
+    await current.resume();
+    expect(current.snapshot.session?.streamIndex).toBe(5);
+    release();
+  });
+
+  it("re-renders touched turns when progress events reference scope.runId or previews.calls", async () => {
+    const { Conversation } = await import("#client/conversation.js");
+    const conversation = new Conversation();
+    const baseMeta = (line: number) => ({
+      endOfLine: true,
+      position: { index: 0, line },
+      timestamp: "2026-10-10T00:00:00.000Z",
+    });
+
+    conversation.observe({
+      type: "turn.started",
+      data: { cause: { deliveryId: "d_1" }, follows: null, turnId: "t_1" },
+      meta: baseMeta(0),
+      scope: { turnId: "t_1" },
+    } as never);
+    conversation.observe({
+      type: "model.requested",
+      data: { owner: { turnId: "t_1" }, runId: "r_1" },
+      meta: baseMeta(1),
+      scope: { runId: "r_1", turnId: "t_1" },
+    } as never);
+    conversation.observe({
+      type: "turn.settled",
+      data: { outcome: "completed", turnId: "t_1" },
+      meta: baseMeta(2),
+      scope: { turnId: "t_1" },
+    } as never);
+
+    const beforeMessages = conversation.state.messages;
+    conversation.observe({
+      type: "tool.call.delta",
+      data: { callId: "c_1", delta: '{"q":"hi"}', name: "search" },
+      meta: baseMeta(3),
+      scope: { runId: "r_1" },
+    } as never);
+    const afterDelta = conversation.state.messages;
+    expect(afterDelta).not.toBe(beforeMessages);
+
+    conversation.observe({
+      type: "tool.call.delta",
+      data: { callId: "c_1", delta: "!", name: "search" },
+      meta: baseMeta(4),
+    } as never);
+    expect(conversation.state.messages).not.toBe(afterDelta);
+  });
+
+  it("reports live stream failures via onError even after hydrating a historical failed turn", async () => {
+    const failedTurnEvents = eventsOfLine(
+      {
+        at: "",
+        facts: [
+          {
+            type: "turn.started",
+            data: { cause: { deliveryId: "d_0" }, follows: null, turnId: "turn_0" },
+          },
+          {
+            type: "turn.settled",
+            data: {
+              error: { code: "MODEL_FAILED", message: "Historical failure" },
+              outcome: "failed",
+              turnId: "turn_0",
+            },
+          },
+        ],
+      },
+      0,
+      "",
+    );
+    const onError = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("stream boom"));
+
+    const current = store({
+      initialEvents: failedTurnEvents,
+      initialSession: { sessionId: "session_1", streamIndex: 1 },
+    });
+    current.setCallbacks({ onError });
+    expect(current.snapshot.error?.message).toBe("Historical failure");
+    expect(onError).not.toHaveBeenCalled();
+
+    const release = current.observe();
+    await expect(current.resume()).rejects.toThrow("stream boom");
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls[0]?.[0]?.message).toBe("stream boom");
+    release();
+  });
+
+  it("forwards redirect and operationId from SessionStoreInit", async () => {
+    const calls: Array<{ readonly body?: string; readonly redirect?: RequestInit["redirect"] }> =
+      [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        calls.push({ body: init?.body as string | undefined, redirect: init?.redirect });
+        return Response.json(
+          { deliveryId: "d_1", ok: true, sessionId: "session_op" },
+          { status: 202 },
+        );
+      }
+      return new Response(JSON.stringify({ $eve: "stream.ended" }) + "\n", {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const prewarmStore = store({ operationId: "op-prewarm", redirect: "manual" });
+    await prewarmStore.prewarm();
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ operationId: "op-prewarm" });
+    expect(calls[0]!.redirect).toBe("manual");
+
+    calls.length = 0;
+    const sendStore = store({ operationId: "op-send", redirect: "follow" });
+    await sendStore.send({ message: "hi" });
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ message: "hi", operationId: "op-send" });
+    expect(calls[0]!.redirect).toBe("follow");
+
+    sendStore.newSession();
+    await sendStore.send({ message: "second session" });
+    expect(JSON.parse(calls[1]!.body!)).toEqual({ message: "second session" });
+  });
+
+  it("forwards metadata through createHandleSessionTransport.sendTurn", async () => {
+    const sent: Array<{ readonly message: unknown; readonly options: unknown }> = [];
+    const transport = createHandleSessionTransport({
+      id: "handle-session",
+      cancel: async () => ({
+        deliveryId: "c",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      clear: async () => ({
+        deliveryId: "cl",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      compact: async () => ({
+        deliveryId: "co",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      end: async () => ({
+        deliveryId: "e",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      respond: async () => ({
+        deliveryId: "r",
+        result: async () => ({}) as never,
+        sessionId: "handle-session",
+        stream: async function* () {},
+      }),
+      send: async (message, options) => {
+        sent.push({ message, options });
+        return {
+          deliveryId: "d_1",
+          result: async () => ({}) as never,
+          sessionId: "handle-session",
+          stream: async function* () {},
+        };
+      },
+      stream: async function* () {},
+    });
+
+    await transport.sendTurn({ message: "hello", metadata: { source: "ui" } });
+    expect(sent).toEqual([
+      {
+        message: "hello",
+        options: { metadata: { source: "ui" }, outputSchema: undefined, turnPolicy: undefined },
+      },
+    ]);
+  });
+
+  it("re-attaches idle operationId before posting the message if an earlier idle prewarm lost its response", async () => {
+    const posts: Array<{ readonly body: Record<string, unknown>; readonly url: string }> = [];
+    let attempt = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url =
+        typeof request === "string" ? request : request instanceof URL ? request.href : request.url;
+      if ((init?.method ?? "GET") === "POST") {
+        attempt += 1;
+        const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+        posts.push({ body, url });
+        if (attempt === 1) throw new TypeError("network drop after server created idle session");
+        if (url.endsWith("/eve/v1/session")) {
+          return Response.json({ ok: true, sessionId: "session_idle_op" }, { status: 201 });
+        }
+        return Response.json(
+          { deliveryId: "d_after_idle", ok: true, sessionId: "session_idle_op" },
+          { status: 202 },
+        );
+      }
+      return new Response(new ReadableStream(), {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    const current = store({ operationId: "op-idle-retry" });
+    await expect(current.prewarm()).rejects.toThrow("network drop");
+    await current.send({ message: "hello" });
+
+    expect(posts).toEqual([
+      { body: { operationId: "op-idle-retry" }, url: "https://eve.test/eve/v1/session" },
+      { body: { operationId: "op-idle-retry" }, url: "https://eve.test/eve/v1/session" },
+      { body: { message: "hello" }, url: "https://eve.test/eve/v1/session/session_idle_op" },
     ]);
   });
 });

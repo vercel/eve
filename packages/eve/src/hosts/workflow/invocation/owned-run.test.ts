@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { WorkflowWorldError } from "#compiled/@workflow/errors/index.js";
+import { WorkflowWorldError } from "@workflow/errors";
 import {
   INVOCATION_OWNER_ATTRIBUTE,
   INVOCATION_TOKEN_ATTRIBUTE,

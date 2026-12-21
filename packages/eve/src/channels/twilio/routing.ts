@@ -1,3 +1,4 @@
+import { publicRoutePath } from "#channel/public-route-path.js";
 import { createLogger } from "#context/logging.js";
 import type { TwilioChannelConfig } from "#channels/twilio/twilioChannel.js";
 import { verifyTwilioRequest } from "#channels/twilio/verify.js";
@@ -48,14 +49,17 @@ export async function buildTwilioActionUrl(
     typeof config.publicBaseUrl === "function"
       ? await config.publicBaseUrl(request)
       : config.publicBaseUrl;
-  if (base) return new URL(route, ensureTrailingSlash(base)).toString();
+  if (base) {
+    const url = new URL(base);
+    url.pathname = publicRoutePath(route, url.pathname === "/" ? undefined : url.pathname);
+    url.search = "";
+    url.hash = "";
+    return url.toString();
+  }
 
   const url = new URL(request.url);
-  url.pathname = route;
+  url.pathname = publicRoutePath(route);
   url.search = "";
+  url.hash = "";
   return url.toString();
-}
-
-function ensureTrailingSlash(value: string): string {
-  return value.endsWith("/") ? value : `${value}/`;
 }

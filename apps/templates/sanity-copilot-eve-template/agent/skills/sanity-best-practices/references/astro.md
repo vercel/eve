@@ -82,8 +82,11 @@ import { defineQuery } from "groq";
 const POSTS_QUERY = defineQuery(`*[_type == "post"]{title, slug}`);
 const posts = await sanityClient.fetch(POSTS_QUERY);
 ---
+
 <ul>
-  {posts.map(post => <li>{post.title}</li>)}
+  {posts.map((post) => (
+    <li>{post.title}</li>
+  ))}
 </ul>
 ```
 
@@ -113,7 +116,9 @@ import { defineQuery } from "groq";
 import { PortableText } from "astro-portabletext";
 
 // Module-scope queries are fine for module-scope code…
-const POST_QUERY = defineQuery(`*[_type == "post" && slug.current == $slug][0]{ title, body }`);
+const POST_QUERY = defineQuery(
+  `*[_type == "post" && slug.current == $slug][0]{ title, body }`
+);
 
 // …but anything used inside getStaticPaths must live inside it.
 export async function getStaticPaths() {
@@ -126,6 +131,7 @@ export async function getStaticPaths() {
 const { slug } = Astro.params;
 const post = await sanityClient.fetch(POST_QUERY, { slug });
 ---
+
 <article>
   <h1>{post?.title}</h1>
   {post?.body && <PortableText value={post.body} />}
@@ -141,6 +147,7 @@ Use `astro-portabletext` for rendering rich text.
 import { PortableText } from "astro-portabletext";
 const { body } = Astro.props;
 ---
+
 <div class="prose">
   <PortableText value={body} />
 </div>

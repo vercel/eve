@@ -3,9 +3,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import test, { after } from "node:test";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { collectComments } from "./comment-policy.mjs";
-import { createSourceFileCache, createTsProgram, ts } from "./guard-ast.mjs";
+import { createSourceFileCache, createTsProgram, declarationsOf } from "./guard-ast.mjs";
 import { checkRule93PackagingAndCiIntegrity } from "./guard-invariants.mjs";
 import {
   checkAdapterBoundary,
@@ -32,12 +34,18 @@ import {
   checkRule90,
   checkRule94,
   checkRule95,
+  checkRule96WorkflowQuarantine,
+  checkRule97NoFunctionToStringCacheKey,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
+  WORKFLOW_QUARANTINE_FILES,
 } from "./guard-syntax-rules.mjs";
 
+const api = new API();
+after(() => api.close());
+
 const makeFile = (posix, content) =>
-  createSourceFileCache().createFile(posix, `/repo/${posix}`, content);
+  createSourceFileCache(api).createFile(posix, `/repo/${posix}`, content);
 
 test("rule 13 detects parenthesized, unparenthesized, and multiline spread ternaries without false positives", () => {
   const state = { baseline: {}, current: new Map() };
@@ -377,7 +385,7 @@ if (cond) /a[/*]b/.test(url); // after-regex`,
   }
 });
 
-test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs (combined vs standalone parity)", () => {
+test("createTsProgram isolates NodeNext and Bundler programs in one API session (combined vs standalone parity)", () => {
   const dir = mkdtempSync(join(tmpdir(), "eve-guard-ast-parity-"));
   try {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", type: "module" }));
@@ -390,27 +398,31 @@ test("createSourceFileCache isolates NodeNext and Bundler CompilerHost programs 
     );
 
     const resolveSharedGlobal = (program) => {
-      const checker = program.getTypeChecker();
+      const { checker } = program.getProject();
       const entrySf = program.getSourceFile(entryPath);
       const moduleSym = checker.getSymbolAtLocation(entrySf);
       const apiSym = checker.getExportsOfModule(moduleSym).find((s) => s.name === "PublicApi");
-      const apiDecl = apiSym.declarations[0];
+      const [apiDecl] = declarationsOf(apiSym);
       const prop = apiDecl.members[0];
       const typeNode = prop.type;
       const refSym = checker.getSymbolAtLocation(typeNode.typeName);
       return {
-        resolvedToGlobal:
-          refSym?.declarations?.some((d) => d.getSourceFile().fileName === globalPath) ?? false,
+        resolvedToGlobal: declarationsOf(refSym).some(
+          (d) => d.getSourceFile().fileName === globalPath,
+        ),
         isExternalModule: ts.isExternalModule(program.getSourceFile(globalPath)),
       };
     };
 
-    const standalone = createTsProgram([entryPath], { bundler: true });
-    const standaloneResult = resolveSharedGlobal(standalone);
+    const standaloneResult = (() => {
+      using standaloneApi = new API();
+      using standalone = createTsProgram(standaloneApi, [entryPath], { bundler: true });
+      return resolveSharedGlobal(standalone);
+    })();
 
-    const sharedCache = createSourceFileCache();
-    createTsProgram([entryPath, globalPath], { sourceFileCache: sharedCache, bundler: false });
-    const combined = createTsProgram([entryPath], { sourceFileCache: sharedCache, bundler: true });
+    using nodeNext = createTsProgram(api, [entryPath, globalPath]);
+    using combined = createTsProgram(api, [entryPath], { bundler: true });
+    assert.equal(nodeNext.getSourceFile(globalPath)?.fileName, globalPath);
     const combinedResult = resolveSharedGlobal(combined);
 
     assert.equal(standaloneResult.resolvedToGlobal, true);
@@ -480,41 +492,37 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
 
 test("rule 80 contains Workflow SDK imports and directives, leaving only exact entry points", () => {
   const cases = [
-    ["execution/tool.ts", 'import("#compiled/@workflow/core/index.js");', true],
+    ["execution/tool.ts", 'import("@workflow/core");', true],
     ["execution/tool.ts", 'type World = import("@workflow/world").World;', true],
     ["execution/tool.ts", 'export * from "workflow/runtime";', true],
-    ["execution/tool.ts", 'import "#compiled/workflow-runtime.js";', true],
+    ["execution/tool.ts", 'import "@workflow/core/runtime";', true],
     ["execution/tool.ts", 'export async function work() { "use workflow"; }', true],
     ["execution/tool.ts", 'export async function step() { "use step"; }', true],
     ["execution/tool.ts", 'const snippet = `"use step";`;', false],
     ["execution/tool.test.ts", 'import("#hosts/workflow/tools/run.js");', false],
     ["hosts/local/new.ts", 'import("#hosts/workflow/tools/run.js");', true],
-    ["execution/tasks/session.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
+    ["execution/session/task-steps.ts", 'import("../../hosts/workflow/tasks/steps.js");', false],
     [
-      "execution/tasks/session.ts",
+      "execution/session/task-steps.ts",
       'import "#hosts/workflow/tasks/steps.js"; import("../../hosts/workflow/tasks/steps.js");',
       true,
     ],
-    ["execution/tasks/session.ts", "export {};", true],
+    ["execution/session/task-steps.ts", "export {};", true],
     ["backcompat/v26/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
     ["testing/example.ts", 'import "#hosts/workflow/runtime/start.js";', false],
     ["hosts/workflow/runtime/start.ts", 'export * from "workflow/runtime";', false],
     [
-      "framework/host-inventory.ts",
-      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/flow-route.js");',
+      "hosts/runtime/workflow-tool-stubs.ts",
+      'import("#hosts/workflow/tool-stub-submission.js"); import("#hosts/workflow/world.js");',
       false,
     ],
     [
-      "framework/host-inventory.ts",
-      'import("#hosts/workflow/flow-route.js"); import("#hosts/workflow/runtime/workflow-runtime.js");',
+      "hosts/runtime/workflow-tool-stubs.ts",
+      'import("#hosts/workflow/tool-stub-submission.js"); import("#hosts/workflow/world.js"); import("#hosts/workflow/runtime/workflow-runtime.js");',
       true,
     ],
     ["internal/nitro/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
-    [
-      "internal/workflow-build/workflow-core-shim.ts",
-      'import("#compiled/@workflow/errors/index.js");',
-      false,
-    ],
+    ["internal/workflow-build/workflow-core-shim.ts", 'import("@workflow/errors");', false],
     [
       "internal/workflow-build/workflow-core-shim.ts",
       'import("#hosts/workflow/runtime/workflow-runtime.js");',
@@ -661,7 +669,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["context/example.ts", 'import type { T } from "#internal/session-history.js";', undefined],
     ["context/example.ts", 'import { x } from "#shared/json.js";', undefined],
     ["context/example.ts", 'import { x } from "#runtime/sessions/session-agent.js";', 86],
-    ["context/example.ts", 'import { z } from "#compiled/zod/index.js";', undefined],
+    ["context/example.ts", 'import { z } from "zod";', undefined],
     ["context/example.ts", 'import { generateText } from "ai";', undefined],
     // Rule 87: extended leaf domains (acp, source-change, setup, memory, framework)
     ["runtime/example.ts", 'import "#acp/server.js";', 87],
@@ -713,7 +721,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["client/example.ts", 'import { x } from "#client/types.js";', undefined],
     ["client/example.ts", 'import { x } from "#protocol/events.js";', undefined],
     ["client/example.ts", 'import { x } from "#shared/json.js";', undefined],
-    ["client/example.ts", 'import { x } from "#compiled/zod/index.js";', undefined],
+    ["client/example.ts", 'import { x } from "zod";', undefined],
     ["client/example.ts", 'import { x } from "#backcompat/events.js";', undefined],
     ["client/example.ts", 'import { useState } from "react";', undefined],
   ];
@@ -806,20 +814,18 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
         "jobs:",
         "  a:",
         "    steps:",
-        "      - name: Restore compiled",
+        "      - name: Restore synced extensions",
         "        uses: actions/cache/restore@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
         "            packages/eve/src/extensions/code/extension",
-        "          key: eve-${{ hashFiles('packages/eve-code/extension/**') }}",
-        "      - name: Save compiled",
+        "          key: eve-extensions-${{ hashFiles('packages/eve-code/extension/**') }}",
+        "      - name: Save synced extensions",
         "        uses: actions/cache/save@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
         "            packages/eve/src/extensions/code/extension",
-        "          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}",
+        "          key: ${{ steps.extensions-cache.outputs.cache-primary-key }}",
         "",
       ].join("\n"),
     );
@@ -833,28 +839,29 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
         "jobs:",
         "  a:",
         "    steps:",
-        "      - name: Restore compiled",
+        "      - name: Restore synced extensions",
         "        uses: actions/cache/restore@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
         "            packages/eve/src/extensions/code/extension",
-        "          key: eve-${{ hashFiles('packages/eve-code/extension/**') }}",
+        "          key: eve-extensions-${{ hashFiles('packages/eve-code/extension/**') }}",
         "  b:",
         "    steps:",
-        "      - name: Restore compiled B",
+        "      - name: Restore synced extensions B",
         "        uses: actions/cache/restore@v4",
         "        with:",
         "          path: |",
-        "            packages/eve/.generated/compiled",
-        "          key: eve-${{ hashFiles('pnpm-lock.yaml') }}",
+        "            packages/eve/src/extensions/other/extension",
+        "          key: eve-extensions-${{ hashFiles('pnpm-lock.yaml') }}",
         "",
       ].join("\n"),
     );
     const partialViolations = await checkRule93PackagingAndCiIntegrity(new Set(), dir);
     assert.equal(partialViolations.length, 2);
     assert.ok(
-      partialViolations.every((v) => v.rule === 93 && v.message.includes("Restore compiled B")),
+      partialViolations.every(
+        (v) => v.rule === 93 && v.message.includes("Restore synced extensions B"),
+      ),
     );
 
     // Break every invariant and verify all are caught under rule 93
@@ -875,7 +882,7 @@ test("rule 93 validates public exports, build excludes, and CI extension cache p
 
     const violations = await checkRule93PackagingAndCiIntegrity(new Set(), dir);
     assert.ok(violations.every((v) => v.rule === 93));
-    assert.equal(violations.length, 10);
+    assert.equal(violations.length, 11);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1003,4 +1010,95 @@ test("rule 95 never reads fixture strings, source files, or non-test scaffolding
     violations,
   );
   assert.deepEqual(violations, []);
+});
+
+test("rule 96 blocks #hosts/workflow/* and #hosts/world/* outside the quarantine allowlist", () => {
+  const violations = [];
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/channels/mcp/index.ts",
+      `import { getWorld } from "#hosts/workflow/world.js";
+       const world = await import("#hosts/world/world-port.js");`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/tools/provided/sleep.ts",
+      `import { executeSleepTool } from "#hosts/workflow/tools/provided/sleep-workflow.js";`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/hosts/runtime/workflow-host.ts",
+      `import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+       import("#hosts/world/world-runtime.js");`,
+    ),
+    violations,
+  );
+  assert.deepEqual(
+    violations.map((violation) => [violation.rule, violation.file]),
+    [
+      [96, "packages/eve/src/channels/mcp/index.ts"],
+      [96, "packages/eve/src/channels/mcp/index.ts"],
+      [96, "packages/eve/src/tools/provided/sleep.ts"],
+      [96, "packages/eve/src/hosts/runtime/workflow-host.ts"],
+      [96, "packages/eve/src/hosts/runtime/workflow-host.ts"],
+    ],
+  );
+});
+
+test("rule 96 permits allowlisted quarantine files and dynamic-only imports in the workflow-host bridge", () => {
+  const violations = [];
+  const repoRoot = resolve(fileURLToPath(import.meta.url), "../..");
+  const eveSrc = join(repoRoot, "packages/eve/src");
+  for (const file of WORKFLOW_QUARANTINE_FILES) {
+    assert.ok(existsSync(join(eveSrc, file)), `missing WORKFLOW_QUARANTINE_FILES entry: ${file}`);
+  }
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/hosts/runtime/workflow-host.ts",
+      `export const load = () => import("#hosts/workflow/runtime.js");`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/internal/nitro/routes/runtime-stack.ts",
+      `import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";`,
+    ),
+    violations,
+  );
+  checkRule96WorkflowQuarantine(
+    makeFile(
+      "packages/eve/src/channels/mcp/mcp.test.ts",
+      `import { getWorld } from "#hosts/workflow/world.js";`,
+    ),
+    violations,
+  );
+  assert.deepEqual(violations, []);
+});
+
+test("rule 97 bans prepare.toString() cache keys in sandbox and hosts", () => {
+  const violations = [];
+  checkRule97NoFunctionToStringCacheKey(
+    makeFile(
+      "packages/eve/src/hosts/runtime/inline-sandbox.ts",
+      `export const key = (p: { prepare?: () => void }) => p.prepare?.toString() ?? "";`,
+    ),
+    violations,
+  );
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].rule, 97);
+
+  const clean = [];
+  checkRule97NoFunctionToStringCacheKey(
+    makeFile(
+      "packages/eve/src/hosts/runtime/inline-sandbox.ts",
+      `export const key = (rev: string) => \`inline:\${rev}\`;`,
+    ),
+    clean,
+  );
+  assert.deepEqual(clean, []);
 });

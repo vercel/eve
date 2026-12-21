@@ -7,9 +7,9 @@ import {
 } from "#sandbox/runtime/bindings/vercel-credentials.js";
 
 const oidc = vi.hoisted(() => ({
-  getVercelOidcToken: vi.fn<typeof import("#compiled/@vercel/oidc/index.js").getVercelOidcToken>(),
+  getVercelOidcToken: vi.fn<typeof import("@vercel/oidc").getVercelOidcToken>(),
 }));
-vi.mock("#compiled/@vercel/oidc/index.js", () => oidc);
+vi.mock("@vercel/oidc", () => oidc);
 
 function oidcToken(claims: { readonly exp: number }): string {
   const payload = { ...claims, owner_id: "team_claims", project_id: "prj_claims" };
@@ -99,14 +99,22 @@ describe("getVercelSandboxCredentials", () => {
   ])(
     "resolves credentials with $secondsLeft seconds left on the ambient OIDC token",
     async ({ secondsLeft, useAccessToken }) => {
-      const actual = await vi.importActual<typeof import("#compiled/@vercel/oidc/index.js")>(
-        "#compiled/@vercel/oidc/index.js",
-      );
+      const actual = await vi.importActual<typeof import("@vercel/oidc")>("@vercel/oidc");
       oidc.getVercelOidcToken.mockImplementation(actual.getVercelOidcToken);
       vi.useFakeTimers();
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-      vi.spyOn(fs, "existsSync").mockReturnValue(false);
-      vi.spyOn(fs, "readFileSync").mockReturnValue("{}");
+      const realExistsSync = fs.existsSync.bind(fs);
+      const realReadFileSync = fs.readFileSync.bind(fs);
+      vi.spyOn(fs, "existsSync").mockImplementation((path) =>
+        String(path).includes("node_modules") ? realExistsSync(path) : false,
+      );
+      vi.spyOn(fs, "readFileSync").mockImplementation(((
+        path: fs.PathOrFileDescriptor,
+        options?: unknown,
+      ) =>
+        String(path).includes("node_modules")
+          ? realReadFileSync(path, options as never)
+          : "{}") as typeof fs.readFileSync);
       const ambient = oidcToken({ exp: nowSeconds() + secondsLeft });
       vi.stubEnv("VERCEL_OIDC_TOKEN", ambient);
       vi.stubEnv("VERCEL_TOKEN", "token_env");

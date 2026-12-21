@@ -117,7 +117,7 @@ export function AgentProvider(props: { readonly children: JSX.Element }) {
 export const useAgent = () => useContext(AgentContext);
 ```
 
-The binding reads its options once. To switch conversations, remount the component that calls it: wrap that component in `<Show when={chatId()} keyed>` so a new id renders a fresh instance. This takes the place of React's `key` prop:
+The binding reads its options once. To switch to a saved snapshot in place, call `replaceSession(snapshot, options?)`. To change connection options or mount a fresh binding for each conversation, wrap the component in `<Show when={chatId()} keyed>` so a new id renders a fresh instance. This takes the place of React's `key` prop:
 
 ```tsx
 <Show when={chatId()} keyed>

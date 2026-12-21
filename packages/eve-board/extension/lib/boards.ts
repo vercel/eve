@@ -1,4 +1,4 @@
-import type { BoardAuthorize, BoardClaimAuthorize } from "./authorize.ts";
+import type { BoardAuthorize, BoardChannelsAuthorize, BoardClaimAuthorize } from "./authorize.ts";
 import {
   BOARD_ID_PATTERN,
   getCached,
@@ -38,23 +38,25 @@ export interface ResolvedBoardConfig {
   readonly ensure?: boolean;
   readonly team?: string;
   readonly url?: string;
-  readonly profile?: string;
+  readonly profile?: string | null;
   readonly can?: BoardCan;
   readonly outgoing?: BoardOutgoing;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
+  readonly authorizeChannels?: BoardChannelsAuthorize;
   readonly routeBase: string;
   readonly registrationRouteBase: string;
 }
 
 export interface ResolvedBoardFallback {
   readonly team?: string;
-  readonly profile?: string;
+  readonly profile?: string | null;
   readonly can?: BoardCan;
   readonly watchChannel: string;
   readonly authorize?: BoardAuthorize;
   readonly authorizeClaim?: BoardClaimAuthorize;
+  readonly authorizeChannels?: BoardChannelsAuthorize;
 }
 
 export interface ResolvedBoardSet {
@@ -325,6 +327,7 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     return singleBoardSet(routeBase, {
       authorize: settings.authorize,
       authorizeClaim: settings.authorizeClaim,
+      authorizeChannels: settings.authorizeChannels,
       can: settings.can,
       ...(settings.id !== undefined && { id: settings.id }),
       ...(settings.name !== undefined && { name: settings.name }),
@@ -352,12 +355,13 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
     byKey.set(key, {
       authorize: entry.authorize ?? settings.authorize,
       authorizeClaim: entry.authorizeClaim ?? settings.authorizeClaim,
+      authorizeChannels: entry.authorizeChannels ?? settings.authorizeChannels,
       can: entry.can ?? settings.can,
       ...(keyDerivedName && { ensure: false }),
       ...(entry.id !== undefined && { id: entry.id }),
       key,
       ...(effectiveName !== undefined && { name: effectiveName }),
-      profile: entry.profile ?? settings.profile,
+      profile: entry.profile !== undefined ? entry.profile : settings.profile,
       registrationRouteBase: `${routeBase}/${key}`,
       routeBase,
       shorthand: false,
@@ -371,8 +375,9 @@ export function resolveBoards(settings: BoardSettings): ResolvedBoardSet {
   const defaults: ResolvedBoardFallback = {
     authorize: wildcardObj?.authorize ?? settings.authorize,
     authorizeClaim: wildcardObj?.authorizeClaim ?? settings.authorizeClaim,
+    authorizeChannels: wildcardObj?.authorizeChannels ?? settings.authorizeChannels,
     can: wildcardObj?.can ?? settings.can,
-    profile: wildcardObj?.profile ?? settings.profile,
+    profile: wildcardObj?.profile !== undefined ? wildcardObj.profile : settings.profile,
     team: wildcardObj?.team ?? settings.team,
     watchChannel: wildcardObj?.watchChannel ?? settings.watchChannel ?? DEFAULT_WATCH_CHANNEL,
   };
@@ -642,11 +647,12 @@ export function tenantBoardConfig(
   const id = configured?.id ?? tenant.board;
   return {
     authorize: own?.authorize ?? settings.authorize,
+    authorizeChannels: own?.authorizeChannels ?? settings.authorizeChannels,
     authorizeClaim: own?.authorizeClaim ?? settings.authorizeClaim,
     can: own?.can ?? settings.can,
     id,
     key: configured?.key ?? tenant.board,
-    profile: own?.profile ?? settings.profile,
+    profile: own?.profile !== undefined ? own.profile : settings.profile,
     registrationRouteBase: `${routeBase}/${tenant.team}/${id}`,
     routeBase,
     shorthand: false,

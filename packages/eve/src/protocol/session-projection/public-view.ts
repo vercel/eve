@@ -121,8 +121,16 @@ export function session(view: SessionView): SessionObservation {
 export function turn(view: SessionView, turnId: string): TurnObservation | undefined {
   const row = sessionTables(view).turns[turnId];
   if (row === undefined) return undefined;
-  const { status, outcome, error, startedAt, endedAt } = row;
-  return frozen({ turnId, status, outcome, error, startedAt, endedAt });
+  const { status, outcome, error, metadata, startedAt, endedAt } = row;
+  return frozen({
+    turnId,
+    status,
+    outcome,
+    error,
+    ...(metadata !== undefined && { metadata }),
+    startedAt,
+    endedAt,
+  });
 }
 
 /** Retained turns, in the order they started. */
@@ -267,10 +275,22 @@ export function nextPrompt(view: SessionView): Interaction | undefined {
 export function delivery(view: SessionView, deliveryId: string): DeliveryObservation | undefined {
   const row = sessionTables(view).deliveries[deliveryId];
   if (row === undefined) return undefined;
-  const { status, turnId, outcome, reason, source, principal, parts, reply, startedAt, endedAt } =
-    row;
+  const {
+    metadata,
+    status,
+    turnId,
+    outcome,
+    reason,
+    source,
+    principal,
+    parts,
+    reply,
+    startedAt,
+    endedAt,
+  } = row;
   return frozen({
     deliveryId,
+    metadata,
     status,
     turnId,
     outcome,
@@ -352,6 +372,7 @@ export function runs(
       if (filter.turnId !== undefined && filter.turnId !== turnId) return [];
       const {
         runId,
+        step,
         status,
         modelId,
         responseModelId,
@@ -366,6 +387,7 @@ export function runs(
         {
           runId,
           turnId,
+          step,
           status,
           modelId,
           responseModelId,

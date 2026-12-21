@@ -3,18 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
+import { createParser, isTypeOnlyImportClause } from "./guard-ast.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const SRC = path.join(ROOT, "packages/eve/src");
 const ENTRY = path.join(SRC, "embed/core-entry.ts");
 
-const BUNDLED_VALIDATOR = "#compiled/@cfworker/json-schema/index.js";
-const VALIDATOR_PATH = path.join(
-  ROOT,
-  "packages/eve/.generated/compiled",
-  BUNDLED_VALIDATOR.slice("#compiled/".length),
-);
-const ALLOWED_COMPILED = new Set(["#compiled/@ai-sdk/provider/index.js", BUNDLED_VALIDATOR]);
+const ALLOWED_COMPILED = new Set();
 
 const NODE_RUNTIME = "shared/node-runtime.ts";
 const NODE_GLOBALS = new Set([
@@ -46,7 +43,6 @@ const ALLOWED_CORE_PREFIXES = [
   "definitions/memo-version.ts",
   "definitions/messages.ts",
   "definitions/turn.ts",
-  "execution/code-mode/agent-call-reference.ts",
   "execution/compaction/",
   "execution/core/",
   "execution/hitl/approved-calls.ts",
@@ -54,18 +50,13 @@ const ALLOWED_CORE_PREFIXES = [
   "execution/invocation/metadata.ts",
   "execution/model-port/",
   "execution/step/",
-  "execution/tasks/render.ts",
-  "execution/tasks/table-core.ts",
-  "execution/tasks/tool-entry-point.ts",
   "execution/tool-port/",
   "internal/runtime-model.ts",
-  "internal/user-agent.ts",
   "models/definition.ts",
   "tools/json-schema-refs.ts",
   "tools/json-schema-validator.ts",
   "tools/model-output.ts",
   "tools/schema.ts",
-  "tools/task-handoff.ts",
 ];
 
 const ALLOWED_CORE_TYPE_FILES = new Set([
@@ -75,17 +66,12 @@ const ALLOWED_CORE_TYPE_FILES = new Set([
   "tools/definition.ts",
 ]);
 
-const rootRequire = createRequire(import.meta.url);
-const ts = createRequire(rootRequire.resolve("@microsoft/api-extractor/package.json"))(
-  "typescript",
-);
 const require = createRequire(path.join(ROOT, "packages/eve/package.json"));
 const { rolldown } = require("rolldown");
 
 const externalsBySpec = new Map();
 
 function isExternalSpecifier(id) {
-  if (id === BUNDLED_VALIDATOR) return false;
   return (
     id === "ai" ||
     id.startsWith("ai/") ||
@@ -107,9 +93,6 @@ function recordExternal(spec, importer) {
 }
 
 async function buildBundle() {
-  if (!fs.existsSync(VALIDATOR_PATH)) {
-    throw new Error("Run `pnpm build:compiled` before checking the core bundle.");
-  }
   const bundle = await rolldown({
     external: (id, importer) => {
       if (!isExternalSpecifier(id)) return false;
@@ -122,7 +105,6 @@ async function buildBundle() {
       {
         name: "eve-hash-alias",
         resolveId(source) {
-          if (source === BUNDLED_VALIDATOR) return VALIDATOR_PATH;
           if (source.startsWith("#") && !source.startsWith("#compiled/")) {
             const candidate = path.join(SRC, source.slice(1).replace(/\.js$/, ".ts"));
             if (fs.existsSync(candidate)) return candidate;
@@ -191,29 +173,62 @@ const optionalBuiltinsFound = new Set();
 const SRC_PREFIX = `${SRC}${path.sep}`;
 
 const EXCLUDED_CORE_FILES = new Set([
-  "approval/agent.ts",
+  "execution/compaction/anthropic.ts",
+  "execution/compaction/native-record.ts",
+  "execution/compaction/openai.ts",
+  "execution/compaction/strategies/default.ts",
+  "execution/compaction/strategies/native.ts",
   "execution/compaction/strategies/reference.ts",
+  "execution/core/background-tasks.ts",
+  "execution/core/running-work.ts",
+  "execution/core/workflow-tool-runs.ts",
   "execution/model-port/builtin-provider-tools.ts",
   "execution/model-port/call/credential.ts",
+  "execution/model-port/call/gateway-errors.ts",
+  "execution/model-port/model-profile.ts",
   "execution/model-port/provider-tool-schemas.ts",
   "execution/model-port/provider-tools.ts",
   "execution/model-port/semantic-errors/rules/gateway.ts",
+  "execution/model-port/semantic-errors/rules/model-provider.ts",
   "execution/model-port/semantic-errors/rules/sandbox.ts",
+  "execution/model-port/semantic-errors/rules/system.ts",
   "execution/model-port/semantic-errors/rules/workflow.ts",
   "harness/session-machine/host-transitions.ts",
+  "harness/workflow-stream-error.ts",
   "kernel/interrupted-batch.ts",
   "kernel/relay.ts",
+  "protocol/cancel-turn-schema.ts",
   "protocol/session-events/checker.ts",
+  "protocol/session-events/common.ts",
   "protocol/session-events/families/call.ts",
+  "protocol/session-events/families/call-schemas.ts",
+  "protocol/session-events/families/child-schemas.ts",
+  "protocol/session-events/families/content-schemas.ts",
+  "protocol/session-events/families/context-schemas.ts",
+  "protocol/session-events/families/data-schemas.ts",
+  "protocol/session-events/families/delivery-schemas.ts",
+  "protocol/session-events/families/interaction-schemas.ts",
+  "protocol/session-events/families/model-schemas.ts",
+  "protocol/session-events/families/response-schemas.ts",
+  "protocol/session-events/families/session-schemas.ts",
+  "protocol/session-events/families/task-schemas.ts",
+  "protocol/session-events/families/turn-schemas.ts",
+  "protocol/session-events/families/usage-schemas.ts",
+  "protocol/session-events/schemas.ts",
   "protocol/session-projection/fold-events.ts",
   "protocol/session-projection/ui-selectors.ts",
   "shared/action-types.ts",
+  "shared/attachments/sandbox-refs.ts",
   "shared/authorization-callback-url.ts",
   "shared/bundle-format.ts",
   "shared/json-bounds.ts",
   "shared/json-schemas.ts",
   "shared/portable-app-root.ts",
+  "shared/postgres-chart.ts",
+  "shared/sandbox-prepared-artifacts-schemas.ts",
   "shared/ulid.ts",
+  "shared/workflow-lock.ts",
+  "shared/workflow-vm.ts",
   "shared/workflow-function-id.ts",
 ]);
 
@@ -256,10 +271,10 @@ function resolveInternalSpecifier(fromRel, spec) {
 
 function isNodeGlobalReference(node) {
   const parent = node.parent;
-  if (!ts.isIdentifier(node) && !ts.isStringLiteralLike(node)) return false;
+  if (!ts.isIdentifier(node) && !ts.isStringLiteralLikeNode(node)) return false;
   if (!NODE_GLOBALS.has(node.text) || parent === undefined) return false;
   if (
-    ts.isStringLiteralLike(node) ||
+    ts.isStringLiteralLikeNode(node) ||
     (ts.isPropertyAccessExpression(parent) && parent.name === node)
   ) {
     if (!ts.isElementAccessExpression(parent) && !ts.isPropertyAccessExpression(parent)) {
@@ -271,7 +286,7 @@ function isNodeGlobalReference(node) {
       ts.isAsExpression(target) ||
       ts.isSatisfiesExpression(target) ||
       ts.isNonNullExpression(target) ||
-      ts.isTypeAssertionExpression(target)
+      ts.isTypeAssertion(target)
     ) {
       target = target.expression;
     }
@@ -280,24 +295,24 @@ function isNodeGlobalReference(node) {
   if (ts.isQualifiedName(parent)) return parent.right !== node;
   return !(
     (ts.isMethodDeclaration(parent) ||
-      ts.isMethodSignature(parent) ||
+      ts.isMethodSignatureDeclaration(parent) ||
       ts.isPropertyAssignment(parent) ||
       ts.isPropertyDeclaration(parent) ||
-      ts.isPropertySignature(parent)) &&
+      ts.isPropertySignatureDeclaration(parent)) &&
     parent.name === node
   );
 }
 
 function isValueImportDeclaration(node) {
-  return !node.importClause?.isTypeOnly;
+  return !isTypeOnlyImportClause(node.importClause);
 }
 
 function isValueExportDeclaration(node) {
   return !node.isTypeOnly;
 }
 
-function collectBannedTypeEdges(fromRel, text, checkNodeGlobals) {
-  const sourceFile = ts.createSourceFile(fromRel, text, ts.ScriptTarget.Latest, true);
+function collectBannedTypeEdges(parse, fromRel, text, checkNodeGlobals) {
+  const sourceFile = parse(fromRel, text);
   const bannedTargets = new Set();
   const coreTargets = new Set();
   const recordSpecifier = (spec, isValue) => {
@@ -352,7 +367,7 @@ function collectBannedTypeEdges(fromRel, text, checkNodeGlobals) {
         `Core module "${fromRel}" references the Node global "${node.text}"; use Web APIs or ${NODE_RUNTIME}`,
       );
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(sourceFile);
   return {
@@ -367,13 +382,6 @@ const bannedTypeEdges = [];
 for (const chunk of unmin.chunks) {
   for (const modId of chunk.moduleIds) {
     if (modId.startsWith("\0")) continue;
-    if (modId === VALIDATOR_PATH) {
-      checkSpecifier(BUNDLED_VALIDATOR, chunk.fileName);
-      for (const match of fs.readFileSync(modId, "utf8").matchAll(RUNTIME_LOAD_PATTERN)) {
-        checkSpecifier(match[1], BUNDLED_VALIDATOR);
-      }
-      continue;
-    }
     if (!modId.startsWith(SRC_PREFIX)) {
       violations.push(`Core closure bundled module outside packages/eve/src: "${modId}"`);
       continue;
@@ -411,13 +419,17 @@ const formatProvenance = (node, target) => {
   for (let cur = node; cur !== null; cur = typeParent.get(cur) ?? null) chain.push(cur);
   return chain.reverse().join(" -> ");
 };
-for (const rel of typeParent.keys()) {
-  const isBundled = bundledFiles.has(rel);
-  const text = isBundled ? bundledTexts.get(rel) : fs.readFileSync(path.join(SRC, rel), "utf8");
-  const { bannedTargets, coreTargets } = collectBannedTypeEdges(rel, text, isBundled);
-  for (const target of bannedTargets) bannedTypeEdges.push(formatProvenance(rel, target));
-  for (const next of coreTargets) {
-    if (!typeParent.has(next)) typeParent.set(next, rel);
+{
+  using api = new API();
+  const parse = createParser(api);
+  for (const rel of typeParent.keys()) {
+    const isBundled = bundledFiles.has(rel);
+    const text = isBundled ? bundledTexts.get(rel) : fs.readFileSync(path.join(SRC, rel), "utf8");
+    const { bannedTargets, coreTargets } = collectBannedTypeEdges(parse, rel, text, isBundled);
+    for (const target of bannedTargets) bannedTypeEdges.push(formatProvenance(rel, target));
+    for (const next of coreTargets) {
+      if (!typeParent.has(next)) typeParent.set(next, rel);
+    }
   }
 }
 
@@ -465,15 +477,96 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-const MAX_MIN_BYTES = 485 * 1024;
+// Coarse dependency-leak alarm (not a tight byte ratchet; bare-core 35 KB is the tight kernel ratchet).
+const MAX_MIN_BYTES = 500 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
     `Core minified bundle (${(min.bytes / 1024).toFixed(1)} KB) exceeds budget (${(MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,
   );
 }
 
+const BARE_CORE_ENTRY = "\0bare-core-entry";
+const BARE_CORE_TARGET = path.join(SRC, "embed/bare-core-agent.ts");
+const BARE_CORE_MAX_MIN_BYTES = 36 * 1024;
+const BARE_CORE_BANNED = [
+  "default-harness",
+  "compaction-harness",
+  "continuation-harness",
+  "default-policies",
+  "default-tools",
+  "durable-tools",
+  "cache-aware-waits",
+  "validate-harness-request",
+];
+
+async function buildBareCoreBundle() {
+  const bundle = await rolldown({
+    external: (id) =>
+      id === "ai" ||
+      id.startsWith("ai/") ||
+      id === "zod" ||
+      id.startsWith("node:") ||
+      id.startsWith("#compiled/") ||
+      (!id.startsWith("#") && !id.startsWith(".") && !path.isAbsolute(id)),
+    input: BARE_CORE_ENTRY,
+    platform: "browser",
+    plugins: [
+      {
+        name: "eve-bare-core-entry",
+        resolveId(source) {
+          if (source === BARE_CORE_ENTRY) return BARE_CORE_ENTRY;
+          if (source.startsWith("#") && !source.startsWith("#compiled/")) {
+            const candidate = path.join(SRC, source.slice(1).replace(/\.js$/, ".ts"));
+            if (fs.existsSync(candidate)) return candidate;
+          }
+          return null;
+        },
+        load(id) {
+          if (id === BARE_CORE_ENTRY) {
+            return `export { createBareCoreAgent } from ${JSON.stringify(BARE_CORE_TARGET)};`;
+          }
+          return null;
+        },
+      },
+    ],
+  });
+  const unminResult = await bundle.generate({ format: "esm", minify: false });
+  const minResult = await bundle.generate({ format: "esm", minify: true });
+  await bundle.close();
+  return { minResult, unminResult };
+}
+
+const bareBundle = await buildBareCoreBundle();
+const bareUnmin = measureChunks(bareBundle.unminResult.output);
+const bareMin = measureChunks(bareBundle.minResult.output);
+const bareFiles = new Set();
+for (const chunk of bareUnmin.chunks) {
+  for (const modId of chunk.moduleIds) {
+    if (modId.startsWith("\0")) continue;
+    const rel = modId.startsWith(SRC_PREFIX)
+      ? path.relative(SRC, modId).replaceAll("\\", "/")
+      : modId;
+    bareFiles.add(rel);
+    for (const banned of BARE_CORE_BANNED) {
+      if (rel.includes(banned)) {
+        violations.push(
+          `Bare core bundle (createBareCoreAgent) pulled in banned module "${rel}" (matched "${banned}")`,
+        );
+      }
+    }
+  }
+}
+if (bareMin.bytes > BARE_CORE_MAX_MIN_BYTES) {
+  violations.push(
+    `Bare core minified bundle (${(bareMin.bytes / 1024).toFixed(1)} KB) exceeds budget (${(BARE_CORE_MAX_MIN_BYTES / 1024).toFixed(1)} KB)`,
+  );
+}
+
 console.log(
   `[eve:guard:eve-core] files=${bundledFiles.size} loc=${totalLoc} bundleLines=${unmin.lines} chunks=${min.chunks.length} unmin=${(unmin.bytes / 1024).toFixed(1)}KB min=${(min.bytes / 1024).toFixed(1)}KB gzip=${(min.gzipBytes / 1024).toFixed(1)}KB bannedTypeEdges=${bannedTypeEdges.length}/${MAX_BANNED_TYPE_EDGES} unbundledPrefixFiles=${unbundledPrefixFiles.length}/${MAX_UNBUNDLED_PREFIX_FILES}`,
+);
+console.log(
+  `[eve:guard:eve-core] bare-core files=${bareFiles.size} unmin=${(bareUnmin.bytes / 1024).toFixed(1)}KB min=${(bareMin.bytes / 1024).toFixed(1)}KB gzip=${(bareMin.gzipBytes / 1024).toFixed(1)}KB`,
 );
 console.log(
   `[eve:guard:eve-core] compiled=[${[...compiledFound].sort().join(", ")}] node=[${[...builtinsFound].sort().join(", ")}] optionalNode=[${[...optionalBuiltinsFound].sort().join(", ")}] pkgs=[${[...pkgsFound].sort().join(", ")}]`,

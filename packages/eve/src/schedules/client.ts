@@ -1,7 +1,9 @@
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { type AlsContext, loadContext } from "#context/container.js";
 import { normalizeScheduleCollectionDefinition } from "#internal/authored-definition/schedule-collection.js";
+import { declared } from "#runtime/types.js";
+import { compiledBundleOf } from "#runtime/sessions/session-agent-key.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import {
   AuthKey,
@@ -47,7 +49,14 @@ export async function bindScheduleCollection<TPayload, TPrepared = TPayload>(
   collection: DefinedDynamicSchedules<TPayload, StandardSchemaV1<unknown, TPayload>, TPrepared>,
   ctx: AlsContext = loadContext(),
 ): Promise<ScheduleCollectionClient<TPayload, TPrepared>> {
-  const identity = readScheduleCollectionSource(collection);
+  const resolvedAgent = compiledBundleOf(ctx)?.resolvedAgent;
+  const owner =
+    resolvedAgent &&
+    declared(resolvedAgent, "schedules").find((entry) => entry.definition === collection);
+  const identity = readScheduleCollectionSource(
+    collection,
+    owner?.application ?? resolvedAgent?.config?.name,
+  );
   if (identity === undefined)
     throw new Error(
       "schedules(): argument must be a defineDynamicSchedules() definition exported from a module in agent/schedules/.",

@@ -1,5 +1,6 @@
 import type { ChannelContext } from "#shared/channel-context.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
+import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
@@ -8,7 +9,7 @@ import {
   slackContinuationToken,
 } from "#channels/slack/api.js";
 import {
-  defaultEvents,
+  createDefaultSlackEvents,
   defaultInteractionEvents,
   defaultReceived,
 } from "#channels/slack/defaults.js";
@@ -17,9 +18,24 @@ import {
   resolveSlackTransportOptions,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
-import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
+import {
+  composeInteractionCards,
+  composeSlackRenderers,
+  composeSlackStatus,
+} from "#channels/slack/renderers.js";
 import { renderDefaultSlackTaskCard, withTaskCards } from "#channels/slack/task-card.js";
-import { stopStatusKeepalive } from "#channels/slack/thread-status.js";
+import {
+  wrapSlackThreadContext,
+  type SlackThreadContextDeliveryState,
+} from "#channels/slack/model-context.js";
+import { compareSlackTs } from "#channels/slack/thread.js";
+import {
+  hasActiveStatus,
+  refreshActiveStatus,
+  STATUS_KEEPALIVE_INTERVAL_MS,
+  STATUS_SUSPENDED_MAX_REFRESHES,
+  stopStatusKeepalive,
+} from "#channels/slack/thread-status.js";
 import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
 import { createSlackUserResolver } from "#channels/slack/user-info.js";
 import { receiveOnSlack } from "#channels/slack/dispatch.js";
@@ -43,6 +59,7 @@ import type {
   SlackChannelContext,
   SlackChannelCredentials,
   SlackChannelState,
+  SlackEventContext,
   SlackReceiveTarget,
   SlackInstrumentationMetadata,
 } from "#channels/slack/types.js";
@@ -78,6 +95,9 @@ function rebuildSlackContext(
     onPosted() {
       state.postedInThread = true;
     },
+    onSessionStatus(status) {
+      state.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
+    },
   });
   return { thread, slack, state };
 }
@@ -103,11 +123,15 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     maxBytes: maxBytesOf(uploadPolicy),
   });
   const onAnswers = config.onAnswers ?? defaultOnAnswers;
-  const interactionCard = composeInteractionCards(config.renderers ?? []);
-  const rendering = composeSlackRenderers(config.renderers ?? [], {
+  const renderers = config.renderers ?? [];
+  const interactionCard = composeInteractionCards(renderers);
+  const status = renderers.some((renderer) => renderer.status !== undefined)
+    ? composeSlackStatus(renderers)
+    : undefined;
+  const rendering = composeSlackRenderers(renderers, {
     events: {
-      ...defaultEvents,
-      ...defaultInteractionEvents(config.approvalChannel, interactionCard),
+      ...createDefaultSlackEvents(status),
+      ...defaultInteractionEvents(config.approvalChannel, interactionCard, status),
     },
     received: defaultReceived,
     taskCard: renderDefaultSlackTaskCard,
@@ -147,6 +171,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       },
     },
     rendering.taskCard,
+    status,
   );
 
   const handledEvents = new Set<string>();
@@ -203,7 +228,8 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       followReplyThread(channel.state, payload);
       followTriggeringMessage(channel.state, payload);
       followQuietTurn(channel.state, payload);
-      return withUndeliveredReplyNote(channel.state, payload, "Slack");
+      const withThreadContext = applySlackThreadContext(channel.state, payload);
+      return withUndeliveredReplyNote(channel.state, withThreadContext, "Slack");
     },
 
     routes: [
@@ -271,6 +297,12 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     channel.adapter.close = (state) => {
       stopStatusKeepalive(state as SlackChannelState, { close: true });
     };
+    channel.adapter.statusKeepalive = {
+      intervalMs: STATUS_KEEPALIVE_INTERVAL_MS,
+      maxRefreshes: STATUS_SUSPENDED_MAX_REFRESHES,
+      refresh: (ctx) => refreshActiveStatus(ctx as SlackEventContext),
+      shouldRefresh: (state) => hasActiveStatus(state as SlackChannelState),
+    };
   }
   return channel;
 }
@@ -299,6 +331,55 @@ function followTriggeringMessage(
   if (payload.message === undefined) return;
   const stamped = (payload.state as Partial<SlackChannelState> | undefined)?.triggeringMessageTs;
   if (typeof stamped === "string") state.triggeringMessageTs = stamped;
+}
+
+function applySlackThreadContext<T extends ChannelDelivery<SlackChannelState>>(
+  state: SlackChannelState,
+  payload: T,
+): T {
+  const internalState = state as SlackChannelState & SlackThreadContextDeliveryState;
+  const stamped = payload.state as
+    | (Partial<SlackChannelState> & SlackThreadContextDeliveryState)
+    | undefined;
+  const pending = stamped?.pendingThreadContext ?? internalState.pendingThreadContext;
+  if (
+    (stamped?.pendingThreadContext !== undefined && stamped.pendingThreadContext !== null) ||
+    (internalState.pendingThreadContext !== undefined &&
+      internalState.pendingThreadContext !== null)
+  ) {
+    internalState.pendingThreadContext = null;
+  }
+  if (payload.message === undefined) return payload;
+  const lastDeliveredTs = internalState.lastDeliveredMessageTs ?? null;
+  const unseen =
+    pending?.filter(
+      (entry) => lastDeliveredTs === null || compareSlackTs(entry.ts, lastDeliveredTs) > 0,
+    ) ?? [];
+  const block = wrapSlackThreadContext(unseen.map((entry) => entry.text));
+  const messageTs = stamped?.triggeringMessageTs ?? state.triggeringMessageTs;
+  let newestTs = lastDeliveredTs;
+  for (const entry of unseen) {
+    if (newestTs === null || compareSlackTs(entry.ts, newestTs) > 0) newestTs = entry.ts;
+  }
+  if (
+    typeof messageTs === "string" &&
+    (newestTs === null || compareSlackTs(messageTs, newestTs) > 0)
+  ) {
+    newestTs = messageTs;
+  }
+  if (newestTs !== lastDeliveredTs) internalState.lastDeliveredMessageTs = newestTs;
+  if (block === undefined) return payload;
+  return { ...payload, message: prependSlackThreadContext(payload.message, block) };
+}
+
+function prependSlackThreadContext(message: MessageContent, block: string): MessageContent {
+  if (typeof message === "string") return `${block}\n\n${message}`;
+  if (message.length === 0) return block;
+  const [first, ...rest] = message;
+  if (first?.type === "text") {
+    return [{ ...first, text: `${block}\n\n${first.text}` }, ...rest];
+  }
+  return [{ text: block, type: "text" }, ...message];
 }
 
 function recordSlackPrincipal(

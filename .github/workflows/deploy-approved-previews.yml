@@ -1,0 +1,130 @@
+name: Deploy approved previews
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  route:
+    if: >-
+      github.repository == 'vercel/eve' &&
+      (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/check-bot-pr.yml
+    with:
+      workflow-file: preview-deployments.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+
+  preview:
+    needs: route
+    permissions:
+      pull-requests: read
+      id-token: write
+    if: needs.route.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: eve-ci
+      deployment: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: eve-pkg
+            project: prj_AWjWl06QkO58XYxHYHuPVVSxKZ8i
+          - name: eve-docs
+            project: prj_hMvpkZeLMTA04fjgLeilcBBzOtqa
+    steps:
+      # Never check out PR code in the job holding the deployment token.
+      - name: Deploy ${{ matrix.name }} at the reviewed head
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PROJECT: ${{ matrix.project }}
+          NAME: ${{ matrix.name }}
+        with:
+          script: |
+            const { pull_request: pr, repository } = context.payload;
+            const isCurrent = async () => {
+              const { data: current } = await github.rest.pulls.get({ ...context.repo, pull_number: pr.number });
+              return current.state === 'open' && current.head.sha === pr.head.sha &&
+                current.base.ref === pr.base.ref && current.head.ref === pr.head.ref;
+            };
+            if (!await isCurrent()) return core.notice('PR closed, retargeted or superseded');
+            const { PROJECT: project, NAME: name } = process.env;
+            const team = 'team_nLlpyC6REAqxydlFKbrMDlud';
+            let token, renewAt = 0;
+            const api = async (path, body) => {
+              // A build can outlast the default 10-minute Vercel token.
+              if (Date.now() >= renewAt) {
+                const exchange = await fetch('https://api.vercel.com/login/oauth/token', {
+                  method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+                  body: new URLSearchParams({
+                    grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+                    client_id: 'cl_HYyOPBNtFMfHhaUn9L4QPfTZz6TP47bp',
+                    team_id_or_slug: team,
+                    policy_id: 'pol_e4cc7137-cb9c-4151-a471-ed389f467d49',
+                    subject_token_type: 'urn:ietf:params:oauth:token-type:id_token',
+                    requested_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+                    subject_token: await core.getIDToken('https://github.com/vercel'),
+                  }),
+                });
+                if (!exchange.ok) throw new Error(`Vercel OIDC exchange: HTTP ${exchange.status}`);
+                const { access_token, expires_in } = await exchange.json();
+                if (!access_token || !Number.isFinite(expires_in)) throw new Error('Invalid Vercel OIDC response');
+                core.setSecret(access_token);
+                token = access_token;
+                renewAt = Date.now() + (expires_in - 60) * 1000;
+              }
+              const response = await fetch(`https://api.vercel.com${path}?teamId=${team}`, {
+                method: body ? 'POST' : 'GET',
+                headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                body: JSON.stringify(body),
+                redirect: 'error',
+                signal: AbortSignal.timeout(30000),
+              });
+              if (!response.ok) {
+                const { error } = await response.json().catch(() => ({}));
+                throw new Error(`Vercel ${path}: HTTP ${response.status} (${error?.code ?? 'unknown'})`);
+              }
+              return response.json();
+            };
+            const { id } = await api('/v13/deployments', {
+              project, name,
+              gitSource: { type: 'github', repoId: repository.id, ref: pr.head.ref, sha: pr.head.sha },
+              meta: { githubPrId: String(pr.number) },
+            });
+            if (!id) throw new Error('Missing deployment ID');
+            core.info(`https://vercel.com/vercel/${name}/${id}`);
+            for (;;) {
+              const deployment = await api(`/v13/deployments/${encodeURIComponent(id)}`);
+              if (deployment.readyState === 'READY') {
+                if (deployment.target != null || deployment.projectId !== project ||
+                    deployment.meta?.githubCommitSha !== pr.head.sha || deployment.meta?.githubCommitRef !== pr.head.ref) {
+                  throw new Error('Incorrect deployment target or Git metadata');
+                }
+                if (name === 'eve-pkg') {
+                  const artifact = await fetch(`https://pkg.eve.dev/${pr.head.sha}/eve.tgz`, {
+                    method: 'HEAD', signal: AbortSignal.timeout(30000),
+                  });
+                  if (artifact.status === 404 && !await isCurrent()) {
+                    return core.notice('PR closed, retargeted or superseded during the build');
+                  }
+                  if (!artifact.ok) throw new Error(`Missing PR tarball: HTTP ${artifact.status}`);
+                }
+                core.info(`Ready: https://${deployment.url}`);
+                return;
+              }
+              if (name === 'eve-docs' && deployment.readyState === 'CANCELED' &&
+                  ['IGNORE_STEP', 'EARLY_IGNORE_STEP'].includes(deployment.readyStateReason)) {
+                return core.notice('Docs preview skipped by the ignored build step');
+              }
+              if (['ERROR', 'CANCELED'].includes(deployment.readyState)) {
+                throw new Error(`Deployment ${id}: ${deployment.readyState} (${deployment.errorCode})`);
+              }
+              await new Promise(resolve => setTimeout(resolve, 10000));
+            }

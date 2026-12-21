@@ -1,4 +1,4 @@
-import { resolvedCoreHost } from "#context/core-host.js";
+import { hostOf, type SandboxLifecyclePort } from "#context/core-host.js";
 import type { SessionContext } from "#context/session-context.js";
 import type {
   RuntimeSandboxSession,
@@ -13,6 +13,7 @@ import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildCallbackContext(
   ctx: Pick<AlsContext, "get" | "require"> = loadContext(),
+  sandbox?: SandboxLifecyclePort,
 ): SessionContext {
   const session = ctx.require(SessionKey);
   const conversation = ctx.get(ConversationContextKey);
@@ -28,11 +29,36 @@ export function buildCallbackContext(
     },
     ...(conversation !== undefined && { conversation }),
 
-    getSandbox: sandboxOf(ctx),
+    getSandbox: sandboxOf(ctx, sandbox),
   };
 }
 
-export function sandboxOf(ctx: Pick<ContextReader, "get">): SessionContext["getSandbox"] {
+function wrapSandboxFallback(
+  sandbox: SandboxSession,
+  deleteSandbox: RuntimeSandboxSession["delete"],
+  stop: () => Promise<void>,
+): RuntimeSandboxSession {
+  return new Proxy(sandbox, {
+    get(target, prop) {
+      if (prop === "delete") return deleteSandbox;
+      if (prop === "stop") return stop;
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== "function") return value;
+      const desc = Reflect.getOwnPropertyDescriptor(target, prop);
+      return desc !== undefined && !desc.configurable && !desc.writable
+        ? value
+        : value.bind(target);
+    },
+    has(target, prop) {
+      return prop === "delete" || prop === "stop" || prop in target;
+    },
+  }) as RuntimeSandboxSession;
+}
+
+export function sandboxOf(
+  ctx: Pick<ContextReader, "get">,
+  sandboxPort?: SandboxLifecyclePort,
+): SessionContext["getSandbox"] {
   return ((environment?: SandboxEnvironmentIdentity): Promise<RuntimeSandboxSession> => {
     const access = ctx.get(SandboxKey);
     if (access === undefined) {
@@ -48,46 +74,17 @@ export function sandboxOf(ctx: Pick<ContextReader, "get">): SessionContext["getS
       if (sandbox === null) {
         throw new Error("The sandbox is not available in the current authored runtime context.");
       }
-      return withRuntimeSandboxLifecycle(
-        sandbox,
-        async (options) => {
-          if (access.delete === undefined) {
-            throw new Error("The active sandbox runtime does not support deletion.");
-          }
-          await access.delete(options);
-        },
-        async () => await access.stop(),
-      );
+      const deleteSandbox: RuntimeSandboxSession["delete"] = async (options) => {
+        if (access.delete === undefined) {
+          throw new Error("The active sandbox runtime does not support deletion.");
+        }
+        await access.delete(options);
+      };
+      const stop = async () => await access.stop();
+      const wrap = (sandboxPort ?? hostOf(ctx).host?.sandbox)?.wrapSandboxLifecycle;
+      return wrap !== undefined
+        ? wrap(sandbox, deleteSandbox, stop)
+        : wrapSandboxFallback(sandbox, deleteSandbox, stop);
     });
   }) as SessionContext["getSandbox"];
-}
-
-export function withRuntimeSandboxLifecycle<Session extends SandboxSession>(
-  sandbox: Session,
-  deleteSandbox: RuntimeSandboxSession["delete"],
-  stop: () => Promise<void>,
-): Session & Pick<RuntimeSandboxSession, "delete" | "stop"> {
-  const wrapped = new Proxy(Object.create(null) as object, {
-    get(_proxyTarget, property) {
-      if (property === "delete") return deleteSandbox;
-      if (property === "stop") return stop;
-      const value = Reflect.get(sandbox, property, sandbox);
-      return typeof value === "function" ? value.bind(sandbox) : value;
-    },
-    getOwnPropertyDescriptor(_proxyTarget, property) {
-      if (property === "delete" || property === "stop") {
-        return { configurable: true, enumerable: true, writable: false };
-      }
-      const descriptor = Reflect.getOwnPropertyDescriptor(sandbox, property);
-      return descriptor === undefined ? undefined : { ...descriptor, configurable: true };
-    },
-    has(_proxyTarget, property) {
-      return property === "delete" || property === "stop" || Reflect.has(sandbox, property);
-    },
-    ownKeys() {
-      return [...new Set([...Reflect.ownKeys(sandbox), "delete", "stop"])];
-    },
-  }) as Session & Pick<RuntimeSandboxSession, "delete" | "stop">;
-  const forward = resolvedCoreHost().attachments.forwardSessionFastPaths;
-  return forward === undefined ? wrapped : forward(sandbox, wrapped);
 }

@@ -1,7 +1,9 @@
+export { defineBoardAddChannelUsersTool, defineBoardCreateChannelTool } from "./tools/channels.ts";
 export {
   defineBoardActorsTool,
   defineBoardBoardsTool,
   defineBoardChannelsTool,
+  defineBoardDownloadTool,
   defineBoardLabelTool,
   defineBoardNoteTool,
   defineBoardPostTool,
@@ -14,6 +16,7 @@ export {
   defineBoardSchedulesTool,
   defineBoardScheduleTool,
 } from "./tools/schedules.ts";
+export { gateBoardTool } from "./tools/gate.ts";
 export { holdsSessionTask, holdsTask } from "./tools/settlement.ts";
 export {
   defineBoardAssignTaskTool,

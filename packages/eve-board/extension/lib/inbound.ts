@@ -192,7 +192,7 @@ export async function fetchBoardAttachment(
   };
 }
 
-async function readLimited(response: Response, maxBytes: number): Promise<Buffer> {
+export async function readLimited(response: Response, maxBytes: number): Promise<Buffer> {
   if (!response.ok) throw new Error(`The board answered ${response.status} for an attachment.`);
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {

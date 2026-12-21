@@ -5,7 +5,7 @@ import {
 import { runPreparedSession } from "#execution/session/program.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { workflowSessionHost } from "#hosts/workflow/session/workflow-host.js";
-import { getWorkflowMetadata, getWritable } from "#compiled/@workflow/core/index.js";
+import { getWorkflowMetadata, getWritable } from "@workflow/core";
 import {
   bootInitialOwner,
   stampSessionIdentity,

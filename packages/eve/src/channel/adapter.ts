@@ -1,3 +1,4 @@
+import type { JsonObject } from "#shared/json.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -12,6 +13,7 @@ import type { DeliverPayload } from "#channel/types.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
 import { createBackgroundWork } from "#channel/background-work.js";
+import { markTurnFailureFollowedBySessionEnd } from "#channel/reply.js";
 import type {
   FetchFileContext,
   FetchFileResult,
@@ -70,6 +72,15 @@ export type ChannelInstrumentationMetadataProjector = (
   state: Record<string, unknown> | undefined,
 ) => ChannelInstrumentationMetadata;
 
+export interface ChannelStatusKeepalive<
+  TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext,
+> {
+  readonly intervalMs: number;
+  readonly maxRefreshes: number;
+  readonly shouldRefresh?: (state: StateOf<TCtx>) => boolean;
+  readonly refresh: (ctx: TCtx) => Promise<boolean> | boolean;
+}
+
 export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext> = {
   readonly kind: string;
 
@@ -81,6 +92,8 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
   createAdapterContext?(base: ChannelAdapterContext<StateOf<TCtx>>): TCtx;
 
   close?(state: StateOf<TCtx>): void;
+
+  statusKeepalive?: ChannelStatusKeepalive<TCtx>;
 
   readonly fetchFile?: FetchFileFunction;
 
@@ -96,7 +109,9 @@ export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdap
 } & ChannelEventHandlers<TCtx>;
 
 export function defaultDeliverResult(
-  payload: Pick<ChannelDelivery, "message" | "answers" | "context" | "outputSchema">,
+  payload: Pick<ChannelDelivery, "message" | "answers" | "context" | "outputSchema"> & {
+    readonly metadata?: JsonObject;
+  },
 ): StepInput | undefined {
   if (payload.message !== undefined) {
     return attachClientContext(
@@ -105,6 +120,7 @@ export function defaultDeliverResult(
           answers: payload.answers,
           message: payload.message,
           context: payload.context,
+          ...(payload.metadata !== undefined && { metadata: payload.metadata }),
           outputSchema: payload.outputSchema,
         },
         readInputText(payload),
@@ -239,6 +255,16 @@ export function createAdapterEventDispatcher(input: {
           },
         );
       };
+      const failedSessionLines = new Set<number>();
+      for (const item of items) {
+        if (
+          !item.progress &&
+          item.event.type === "session.ended" &&
+          item.event.data.outcome === "failed"
+        ) {
+          failedSessionLines.add(item.position.line);
+        }
+      }
       for (const { event, position, progress, view } of items) {
         if (line !== undefined && line.position.line !== position.line) await flushLine();
         if (input.beforeEvent !== undefined && (await input.beforeEvent(event))) continue;
@@ -248,6 +274,9 @@ export function createAdapterEventDispatcher(input: {
             line.facts.push(event);
             line.view = view;
           }
+        }
+        if (event.type === "turn.settled" && failedSessionLines.has(position.line)) {
+          markTurnFailureFollowedBySessionEnd(event.data);
         }
         await input.invoke(event, {
           position,

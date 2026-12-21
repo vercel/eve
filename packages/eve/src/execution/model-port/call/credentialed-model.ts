@@ -1,5 +1,5 @@
 import type { CredentialedModel, ModelCredentialsPort } from "#context/core-host.js";
-import { stopForSignIn } from "#execution/hitl/intake.js";
+import { HitlHandlersRequiredError, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import {
   failModelSelection,
   failTurn,
@@ -8,7 +8,7 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
 
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
@@ -27,7 +27,10 @@ export async function resolveModel(
   runtime: StepRuntime,
   store: SessionStore,
 ): Promise<
-  | (CredentialedModel & { readonly reference: RuntimeModelReference })
+  | (CredentialedModel & {
+      readonly reference: RuntimeModelReference;
+      readonly sourceModel?: RuntimeModel;
+    })
   | { readonly failed: StepResult }
 > {
   let resolved: Awaited<ReturnType<typeof resolveEffectiveRuntimeModel>>;
@@ -36,10 +39,14 @@ export async function resolveModel(
   } catch (error) {
     return { failed: await failModelSelection(runtime, store, error) };
   }
-  const creds = runtime.hostPorts.modelCredentials;
+  const creds = runtime.hostPorts.auth?.modelCredentials;
   try {
     const loaded = await credentialedModelOf(resolved.model, creds);
-    return { ...loaded, reference: resolved.choice.reference };
+    return {
+      ...loaded,
+      reference: resolved.choice.reference,
+      ...(resolved.choice.model !== undefined && { sourceModel: resolved.choice.model }),
+    };
   } catch (error) {
     const credentialError = credentialErrorIn(error);
     if (credentialError === undefined) throw error;
@@ -73,5 +80,9 @@ export async function handleModelCredentialError(
     return await fail(cause);
   }
   await beforePark?.();
-  return await stopForSignIn(runtime, store, signIn);
+  const hitl = resolveHitlHandlers(runtime.config);
+  if (hitl === undefined) {
+    throw new HitlHandlersRequiredError("model authorization sign-in");
+  }
+  return await hitl.stopForSignIn(runtime, store, signIn);
 }

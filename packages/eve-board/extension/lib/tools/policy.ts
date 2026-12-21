@@ -4,6 +4,8 @@ import type { ToolContext } from "eve/tools";
 import type {
   BoardAuthorizeAction,
   BoardAuthorizeRequest,
+  BoardChannelsAuthorizeAction,
+  BoardChannelsAuthorizeRequest,
   BoardClaimAuthorizeRequest,
 } from "../authorize.ts";
 import { matchesBoard, type ResolvedBoardConfig } from "../boards.ts";
@@ -18,6 +20,11 @@ export type BoardAuthorizationPolicy =
       readonly kind: "watch";
       readonly action: BoardAuthorizeAction;
       readonly details?: Pick<BoardAuthorizeRequest, "channel" | "claimChannel" | "watchId">;
+    }
+  | {
+      readonly kind: "channels";
+      readonly action: BoardChannelsAuthorizeAction;
+      readonly details?: Pick<BoardChannelsAuthorizeRequest, "channel" | "patterns">;
     }
   | {
       readonly kind: "claim";
@@ -37,15 +44,39 @@ export async function authorizationDenial(
   const denied =
     policy.kind === "watch"
       ? "You are not authorized to manage board watches on this agent."
-      : policy.kind === "schedule"
-        ? "You are not authorized to schedule board check-ins on this agent."
-        : "You are not authorized to claim board tasks on this agent.";
+      : policy.kind === "channels"
+        ? "You are not authorized to create board channels or change who can access them on this agent."
+        : policy.kind === "schedule"
+          ? "You are not authorized to schedule board check-ins on this agent."
+          : "You are not authorized to claim board tasks on this agent.";
   const baseRequest = {
     auth: caller,
     board: board.key,
     ...(board.name !== undefined && { boardName: board.name }),
     ...(board.team !== undefined && { team: board.team }),
   };
+  if (policy.kind === "channels") {
+    if (board.authorizeChannels === undefined) {
+      return "Creating board channels and changing who can access them uses this deployment's own board authority, so it needs an `authorizeChannels` callback that checks the requester. Configure `authorizeChannels` on the board extension to allow it.";
+    }
+    try {
+      const allowed =
+        (await board.authorizeChannels({
+          ...baseRequest,
+          action: policy.action,
+          ...policy.details,
+        })) === true;
+      return allowed ? undefined : denied;
+    } catch (error) {
+      log.error("board channel authorization callback failed", {
+        action: policy.action,
+        board: board.key,
+        error,
+        errorId: crypto.randomUUID(),
+      });
+      return denied;
+    }
+  }
   if (policy.kind === "watch" && board.authorize !== undefined) {
     try {
       const allowed =
@@ -136,4 +167,17 @@ export async function authorizingWatch(
   const denial = await authorizationDenial(resolved, ctx, { action, details, kind: "watch" });
   if (denial !== undefined) throw new Error(denial);
   return { config: resolved, ...boardClients(resolved) };
+}
+
+export async function authorizingChannels(
+  settings: Settings,
+  board: string | undefined,
+  action: BoardChannelsAuthorizeAction,
+  ctx: ToolContext,
+  details?: Pick<BoardChannelsAuthorizeRequest, "channel" | "patterns">,
+) {
+  const resolved = await targetBoard(settings, board, ctx, { needsMetadata: true });
+  const denial = await authorizationDenial(resolved, ctx, { action, details, kind: "channels" });
+  if (denial !== undefined) throw new Error(denial);
+  return boardClients(resolved).model;
 }

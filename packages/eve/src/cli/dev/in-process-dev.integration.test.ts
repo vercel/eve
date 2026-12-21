@@ -14,9 +14,13 @@ import {
   type AgentTUIAgentHeader,
   type AgentTUIRenderer,
 } from "#cli/dev/tui/runner.js";
-import { installedInProcessRuntime, installedSubscriptionOwners } from "#execution/hosts.js";
+import {
+  installedDurableHost,
+  installedInProcessRuntime,
+  installedSubscriptionOwners,
+} from "#execution/hosts.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { resetTestRealm } from "#testing/reset-test-realm.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -230,7 +234,7 @@ export default defineTool({
 });
 `;
     const toolOutputs: string[] = [];
-    const { toolCallStreamResult } = await import("#testing/approval-resume.js");
+    const { toolCallStreamResult } = await import("#testing/scripted-model.js");
     const hasToolResultAfterLastUser = (prompt: LanguageModelV4CallOptions["prompt"]): boolean => {
       let lastUser = -1;
       let lastTool = -1;
@@ -551,5 +555,90 @@ export default defineTool({
     }
     expect(installedInProcessRuntime()).toBeUndefined();
     expect(installedSubscriptionOwners()).toBeUndefined();
+  }, 60_000);
+
+  it("keeps the in-process runtime available to session.ended handlers while closing parked sessions", async () => {
+    const RESULTS_GLOBAL = "__eveInProcessDevTeardownResults";
+    const results = {
+      errors: [] as unknown[],
+      observed: new Map<string, string[]>(),
+    };
+    (globalThis as Record<string, unknown>)[RESULTS_GLOBAL] = results;
+    onTestCleanup(() => {
+      delete (globalThis as Record<string, unknown>)[RESULTS_GLOBAL];
+    });
+
+    const app = await createAppRoot("eve-in-process-dev-teardown-", {
+      files: {
+        "agent/agent.ts": AGENT_TS,
+        "agent/instructions.md": "Teardown test instructions.\n",
+        "agent/channels/teardown.ts": `import { defineChannel, POST } from "eve/channels";
+import { sessions } from "eve/server";
+
+export default defineChannel({
+  events: {
+    "session.ended": async (_event, ctx) => {
+      const target = (globalThis as Record<string, unknown>).${RESULTS_GLOBAL} as {
+        errors: unknown[];
+        observed: Map<string, string[]>;
+      };
+      try {
+        const types: string[] = [];
+        for await (const item of sessions.attach(ctx.session.id).stream({ follow: false })) {
+          types.push(item.type);
+        }
+        target.observed.set(ctx.session.id, types);
+      } catch (error) {
+        target.errors.push(error);
+      }
+    },
+  },
+  routes: [
+    POST("/teardown/start", async (request, { from }) => {
+      const { key } = (await request.json()) as { key: string };
+      const delivery = await from(key).send("Hello", { auth: null });
+      await delivery.result();
+      return Response.json({ sessionId: delivery.sessionId });
+    }),
+  ],
+});
+`,
+      },
+    });
+
+    (globalThis as Record<string, unknown>)[MODEL_GLOBAL] = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("ok"),
+        modelId: "in-process-dev-teardown",
+        provider: "eve-test",
+      }),
+    );
+
+    const server = createDevServer(app.appRoot, { port: 0 });
+    const started = await server.start();
+    const first = (await (
+      await fetch(`${started.url}/teardown/start`, {
+        body: JSON.stringify({ key: "one" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    ).json()) as { sessionId: string };
+    const second = (await (
+      await fetch(`${started.url}/teardown/start`, {
+        body: JSON.stringify({ key: "two" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      })
+    ).json()) as { sessionId: string };
+
+    await server.close();
+
+    expect(results.errors).toEqual([]);
+    expect(results.observed.get(first.sessionId)).toContain("session.started");
+    expect(results.observed.get(first.sessionId)).toContain("session.ended");
+    expect(results.observed.get(second.sessionId)).toContain("session.started");
+    expect(results.observed.get(second.sessionId)).toContain("session.ended");
+    expect(installedDurableHost()).toBeUndefined();
+    expect(installedInProcessRuntime()).toBeUndefined();
   }, 60_000);
 });

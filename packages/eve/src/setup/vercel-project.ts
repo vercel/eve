@@ -1,8 +1,8 @@
 import { createPromptCommandOutput, whimsyFor } from "#setup/cli/index.js";
 import { HumanActionRequiredError } from "#setup/human-action.js";
 import { captureVercel, runVercel, type VercelCaptureFailure } from "#setup/primitives/index.js";
-import pc from "#compiled/picocolors/index.js";
-import { z } from "#compiled/zod/index.js";
+import pc from "picocolors";
+import { z } from "zod";
 
 import {
   assertNoLegacyProjectLinkDirectory,
@@ -180,7 +180,9 @@ async function probeWhoami(
 function classifyWhoamiFailure(
   failure: VercelCaptureFailure,
 ): Exclude<VercelAuthStatus, "authenticated"> {
-  if (failure.errno === "ENOENT") return "cli-missing";
+  if (failure.errno === "ENOENT" || failure.errno === "EACCES" || failure.errno === "EPERM") {
+    return "cli-missing";
+  }
   const json = parseWhoamiJson(failure.stdout);
   if (
     json?.loggedIn === false ||

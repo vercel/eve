@@ -230,9 +230,11 @@ function interrupt(child: ChildProcess | undefined, signal: NodeJS.Signals) {
       process.kill(-child.pid, signal);
     }
   } catch (error) {
-    if (
-      !(error instanceof Error && "code" in error && error.code === "ESRCH")
-    ) {
+    if (!(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ESRCH"
+    )) {
       throw error;
     }
   }

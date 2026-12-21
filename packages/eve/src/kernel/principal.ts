@@ -6,6 +6,7 @@ export interface PrincipalAuth {
   readonly issuer?: string;
   readonly principalId: string;
   readonly principalType: string;
+  readonly subject?: string;
 }
 
 export type TurnPrincipalPolicy = "match" | "retain";
@@ -20,6 +21,39 @@ export function principalOf(auth: PrincipalAuth | null | undefined): string {
     auth.principalType,
     auth.principalId,
   ]);
+}
+
+function attributeValueEquals(
+  a: string | readonly string[] | undefined,
+  b: string | readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((item, index) => item === b[index]);
+}
+
+function preservableKeys(
+  auth: PrincipalAuth,
+  preserveAttributes: readonly string[] | undefined,
+): readonly string[] {
+  if (!preserveAttributes?.length || principalOf(auth) === ANONYMOUS_PRINCIPAL) return [];
+  return preserveAttributes.filter((key) => key !== "__proto__" && key !== "eve:forwarded-by");
+}
+
+export function sameAuthContext(
+  a: PrincipalAuth | null | undefined,
+  b: PrincipalAuth | null | undefined,
+  preserveAttributes?: readonly string[],
+): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  if (principalOf(a) !== principalOf(b)) return false;
+  if ((a.subject ?? undefined) !== (b.subject ?? undefined)) return false;
+  const ignored = preservableKeys(b, preserveAttributes);
+  return Object.keys({ ...a.attributes, ...b.attributes }).every(
+    (key) =>
+      ignored.includes(key) || attributeValueEquals(a.attributes?.[key], b.attributes?.[key]),
+  );
 }
 
 export function continueTurnAuth<
@@ -42,13 +76,11 @@ export function continueTurnAuth<
     );
   }
   const prev = turnAuth?.attributes;
-  if (!prev || !auth || incoming === ANONYMOUS_PRINCIPAL || !preserveAttributes?.length) {
-    return auth;
-  }
+  if (!prev || !auth) return auth;
   const next = auth.attributes;
   let preserved: Record<string, string | readonly string[]> | undefined;
-  for (const key of preserveAttributes) {
-    if (key === "__proto__" || key === "eve:forwarded-by" || !Object.hasOwn(prev, key)) continue;
+  for (const key of preservableKeys(auth, preserveAttributes)) {
+    if (!Object.hasOwn(prev, key)) continue;
     const value = prev[key];
     if (value === undefined || (next && Object.hasOwn(next, key))) continue;
     (preserved ??= { ...next })[key] = value;

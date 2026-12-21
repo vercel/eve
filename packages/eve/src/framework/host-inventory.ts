@@ -6,8 +6,8 @@ import {
   EVE_DEV_RUNTIME_ARTIFACTS_SUSPEND_ROUTE_PATH,
   EVE_DEV_SESSION_ROUTE_PATH,
   EVE_ROUTE_PREFIX,
+  EVE_WORKFLOW_FLOW_ROUTE_PATH,
 } from "#protocol/routes.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 
 type HostHttpMethod = "ALL" | "GET" | "POST";
 

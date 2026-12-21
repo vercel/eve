@@ -85,6 +85,8 @@
   "SlackMessage",
   "SlackMessageEdit",
   "SlackModalView",
+  "SlackModelTurn",
+  "SlackModelTurnOptions",
   "SlackOpenCodeChannelOptions",
   "SlackOpenedCodeChannel",
   "SlackPostInput",
@@ -97,12 +99,16 @@
   "SlackRespondOptions",
   "SlackSendOptions",
   "SlackSessionOperations",
+  "SlackSessionStatus",
   "SlackSessionTarget",
   "SlackShortcut",
   "SlackShortcutContext",
   "SlackShortcutMessage",
   "SlackSlashCommand",
   "SlackSlashCommandContext",
+  "SlackStatus",
+  "SlackStatusContext",
+  "SlackStatusPhase",
   "SlackStopContext",
   "SlackStopEvent",
   "SlackStopResult",
@@ -142,5 +148,6 @@
   "resolveSlackBotToken",
   "slackChannel",
   "slackCodeChannelContinuationToken",
-  "slackContinuationToken"
+  "slackContinuationToken",
+  "slackModelTurn"
 ]

@@ -1,7 +1,6 @@
 import type { PrincipalPolicy, SessionAuthContext, TurnMode } from "#channel/types.js";
 import type { HostPorts } from "#context/core-host.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
-import type { DefinedAgent } from "#definitions/authoring/agent.js";
 import type { AuthorizationCallbackInput, KernelConfig } from "#harness/types.js";
 import type { ActorChannelHost } from "#hosts/fenced/actor-channel.js";
 import type {
@@ -10,7 +9,7 @@ import type {
   SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { AgentGraph } from "#runtime/graph-types.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { Delivery } from "#shared/delivery.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -20,13 +19,14 @@ import type { SessionCapabilities } from "#shared/session-types.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { RuntimeBlobBackend } from "./attachments.js";
+import type { RuntimeAgentDefinition } from "./blueprint.js";
 import type { RuntimeChannelRegistry } from "./channel-dispatch.js";
 import type {
+  AgentOptions,
+  AgentResolver,
   EveRuntime,
   LoadedAgent,
-  ResolveAgentContext,
   RuntimeAgentInput,
-  RuntimeOptions,
   RuntimeSessionHandle,
   SessionStrategy,
 } from "./types.js";
@@ -40,6 +40,7 @@ export interface RuntimeStepDeliveryInput {
   readonly history?: readonly SessionHistoryMessage[];
   readonly inputText?: string;
   readonly message?: MessageContent;
+  readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;
@@ -53,25 +54,25 @@ export const LOADED_AGENT: unique symbol = Symbol.for("eve.runtime.loaded-agent"
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
 
 export interface LoadedAgentInternals {
+  readonly graph: AgentGraph;
   readonly id: string;
   readonly name?: string;
-  readonly sessionAgent: SessionAgent;
   readonly resolveModel: KernelConfig["resolveModel"];
 }
 
 export interface StrategyInit {
   readonly agent?: RuntimeAgentInput;
-  readonly resolveAgent?: (
-    sessionId: string,
-    context: ResolveAgentContext,
-  ) => Promise<RuntimeAgentInput> | RuntimeAgentInput;
+  readonly resolveAgent?: AgentResolver;
   readonly capabilities: SessionCapabilities;
   readonly channelHost?: ActorChannelHost;
   readonly channels?: RuntimeChannelRegistry;
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
-  readonly resolveModel?: RuntimeOptions["resolveModel"];
-  readonly toCoreAgent?: (agent: DefinedAgent<any>, name?: string) => CoreAgentInput;
+  readonly resolveModel?: AgentOptions["resolveModel"];
+  readonly toCoreAgent?: (
+    agent: RuntimeAgentInput,
+    name?: string,
+  ) => CoreAgentInput | Promise<CoreAgentInput>;
 }
 
 export interface RuntimeLineStreamOptions {
@@ -80,14 +81,10 @@ export interface RuntimeLineStreamOptions {
   readonly signal?: AbortSignal;
 }
 
-export interface RuntimeSessionOpenOptions {
-  readonly agentKey?: string;
-}
-
 export interface RuntimeBackend {
   readonly blobs?: RuntimeBlobBackend;
   readonly channels?: RuntimeChannelRegistry;
-  session(sessionId: string, options?: RuntimeSessionOpenOptions): RuntimeSessionHandle;
+  session(sessionId: string): RuntimeSessionHandle;
   wakeDueSessions(): Promise<readonly string[]>;
   close(): Promise<void>;
   streamLines(
@@ -153,9 +150,17 @@ export function registerLoadedAgent(internals: LoadedAgentInternals): LoadedAgen
   return handle;
 }
 
-export function getLoadedAgentInternals(value: unknown): LoadedAgentInternals | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  return loadedAgents.get(value as LoadedAgent);
+export function unwrapAgent(
+  value: RuntimeAgentInput,
+): RuntimeAgentDefinition | LoadedAgentInternals {
+  if (typeof value === "object" && value !== null) {
+    if ("model" in value) return value;
+    const loaded = loadedAgents.get(value);
+    if (loaded !== undefined) return loaded;
+  }
+  throw new Error(
+    'Expected an inline agent configuration with a "model" field or a loaded agent from loadAgent(dir).',
+  );
 }
 
 export function registerSessionStrategy(impl: InternalSessionStrategy): SessionStrategy {
@@ -171,7 +176,7 @@ export function getSessionStrategyInternals(strategy: SessionStrategy): Internal
   const impl = strategies.get(strategy);
   if (impl === undefined) {
     throw new Error(
-      "Invalid sessions strategy passed to createRuntime(). Pass memory(), indexedDb(), sqlite(), postgres(), supabase(), upstash(), or vercel().",
+      "Invalid storage strategy passed to createAgent(). Pass memory(), indexedDb(), kv(), or vercel().",
     );
   }
   return impl;
@@ -184,7 +189,7 @@ export function registerRuntimeBackend(runtime: EveRuntime, backend: RuntimeBack
 export function getRuntimeBackend(runtime: EveRuntime): RuntimeBackend {
   const backend = runtimeBackends.get(runtime);
   if (backend === undefined) {
-    throw new Error("Expected a runtime instance created by createRuntime().");
+    throw new Error("Expected an agent instance created by createAgent().");
   }
   return backend;
 }

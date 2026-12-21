@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   openWorkflowToolRunOwnerInbox: vi.fn(),
 }));
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "run-1" }),
   sleep: mocks.sleep,
 }));

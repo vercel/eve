@@ -2,7 +2,7 @@ import { normalizeModelPath } from "#execution/tools/file-state.js";
 import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import { resolveAbsoluteFilePath } from "#sandbox/runtime/require-sandbox.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
-import { shellQuote } from "#sandbox/runtime/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { MAX_OUTPUT_BYTES } from "#sandbox/runtime/truncate-output.js";
 
 const DEFAULT_GLOB_LIMIT = 100;

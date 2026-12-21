@@ -195,6 +195,7 @@ export function createChannelOperations<TState = undefined>(input: {
                 context: options.context,
                 history: options.history,
                 message,
+                ...(options.metadata !== undefined && { metadata: options.metadata }),
                 outputSchema: options.outputSchema,
                 state: (options as { readonly state?: TState }).state,
               },

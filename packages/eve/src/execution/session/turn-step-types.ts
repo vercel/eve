@@ -42,9 +42,17 @@ export interface DurableStepResultFields {
   readonly history: HarnessModelMessage[];
 }
 
+export interface SuspendedStatusKeepalive {
+  readonly intervalMs: number;
+  readonly maxRefreshes: number;
+}
+
 export type DurableStepResult = (
   | { readonly action: "continue" }
-  | ({ readonly action: "paused" } & TurnPause)
+  | ({
+      readonly action: "paused";
+      readonly statusKeepalive?: SuspendedStatusKeepalive;
+    } & TurnPause)
   | { readonly action: "parked"; readonly settled?: SettledTurn }
   | {
       readonly action: "done";

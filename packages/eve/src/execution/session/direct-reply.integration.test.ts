@@ -10,8 +10,8 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { textStreamResult } from "#testing/scripted-model.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { delivery } from "#protocol/session-projection/public-view.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
@@ -117,7 +117,7 @@ describe("Session.reply()", () => {
     });
     await test.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const inProcess = createTestInProcessRuntime({ compiledArtifactsSource });
+      const inProcess = createLocalRuntime({ compiledArtifactsSource });
       try {
         const run = await takeover(inProcess, "alice-reply-in-process", prompts);
 
@@ -162,7 +162,7 @@ describe("Session.reply()", () => {
       },
     });
     await test.run(async () => {
-      const inProcess = createTestInProcessRuntime({
+      const inProcess = createLocalRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       try {
@@ -211,7 +211,7 @@ describe("Session.reply()", () => {
         },
       });
       await test.run(async () => {
-        const inProcess = createTestInProcessRuntime({
+        const inProcess = createLocalRuntime({
           compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
         });
         try {
@@ -248,7 +248,7 @@ describe("Session.reply()", () => {
   it("rejects empty text and sessions that aren't active", async () => {
     const test = await createTestRuntime({ agent: { name: "direct-reply-inactive" } });
     await test.run(async () => {
-      const inProcess = createTestInProcessRuntime({
+      const inProcess = createLocalRuntime({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       try {

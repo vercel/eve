@@ -6,7 +6,9 @@ import {
   signInsAnswered,
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
-import "#runtime/register-eve-host.js";
+import { mergeCoreHost } from "#context/core-host.js";
+import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
+import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
@@ -138,6 +140,7 @@ import {
 } from "#execution/durable-session-store.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { clearSession, createKernel } from "#execution/core/kernel-host.js";
+import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
@@ -467,7 +470,7 @@ async function runSessionStepBody(
           continue;
         }
         const result = adapter.deliver
-          ? await adapter.deliver(deliveredPayload, adapterCtx)
+          ? await contextStorage.run(ctx, () => adapter.deliver!(deliveredPayload, adapterCtx))
           : defaultDeliverResult(deliveredPayload);
         if (result === undefined || result === null) {
           delivered.push({ input: undefined, payload });
@@ -759,6 +762,10 @@ async function runSessionStepBody(
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,
         harness,
+        hitl: defaultHitlHandlers,
+        hostPorts: mergeCoreHost(createEveCoreHost(), {
+          host: { backgroundTasks: defaultBackgroundTasksPort },
+        }),
         instrumentation: instrumentation?.prepareExecution(),
         resolveModel,
         runtimeIdentity,
@@ -888,13 +895,37 @@ async function runSessionStepBody(
     const nextSerializedContext = serializeContext(ctx);
     stepResult = { ...stepResult, session: aliased };
 
-    const durableResult = resolveSessionStepResult(stepResult, nextSerializedContext);
+    const resolvedResult = resolveSessionStepResult(stepResult, nextSerializedContext);
+    const statusKeepalive = suspendedStatusKeepaliveFor(ctx, resolvedResult);
+    const durableResult =
+      resolvedResult.action === "paused" && statusKeepalive !== undefined
+        ? { ...resolvedResult, statusKeepalive }
+        : resolvedResult;
     if (durableResult.action === "done") await publisher.writer.close();
     return compacted ? { ...durableResult, compacted: true } : durableResult;
   } finally {
     void ensureInstrumentationFlush(pendingFlush);
     await publisher.release();
   }
+}
+
+function suspendedStatusKeepaliveFor(
+  ctx: ContextContainer,
+  result: DurableStepResult,
+): { readonly intervalMs: number; readonly maxRefreshes: number } | undefined {
+  if (result.action !== "paused" || (result.on !== "tasks" && result.on !== "calls")) {
+    return undefined;
+  }
+  const adapter = ctx.get(ChannelKey);
+  const keepalive = adapter?.statusKeepalive;
+  if (keepalive === undefined) return undefined;
+  if (keepalive.shouldRefresh !== undefined && !keepalive.shouldRefresh(adapter?.state ?? {})) {
+    return undefined;
+  }
+  return {
+    intervalMs: keepalive.intervalMs,
+    maxRefreshes: keepalive.maxRefreshes,
+  };
 }
 
 function signInCompletionsOf(matches: readonly MatchedAuthorizationCallback[]): SignInCompletions {

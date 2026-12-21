@@ -79,4 +79,4 @@ A provider `content-filter` response fails the run and turn with `MODEL_CALL_FAI
 
 OpenAI's `cyber_policy`, `bio_policy`, and `invalid_prompt` refusals, and Azure OpenAI's `content_filter` prompt refusal, also fail only their turn, with `MODEL_CALL_FAILED`, and the session can receive another message.
 
-A provider's rejection of a request longer than the model's context window also fails only its turn, with `MODEL_CALL_FAILED` and a `hint`. [Compaction](/docs/concepts/default-harness#compaction) explains how eve keeps requests under the window.
+When a provider rejects a request as longer than the model's context window before output has been emitted, the default harness reactively compacts history and retries once. If output was already emitted, compaction cannot shrink history, or the retry still overflows, only that turn fails—with `MODEL_CALL_FAILED` (and a `hint`) or a compaction failure such as `COMPACTION_FAILED`—and the session can receive another message. [Compaction](/docs/concepts/default-harness#compaction) explains how eve keeps requests under the window.

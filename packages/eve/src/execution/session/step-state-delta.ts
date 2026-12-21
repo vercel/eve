@@ -26,10 +26,6 @@ type StepValues = Partial<SessionStateValues> & {
   readonly sessionWritable?: WritableStream<Uint8Array>;
 };
 
-function storedByReference(): boolean {
-  return process.env.WORKFLOW_VM !== "quickjs";
-}
-
 function deepFreeze<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
   if (!Array.isArray(value) && !isPlainObject(value)) return value;
@@ -85,13 +81,10 @@ export async function withSessionStateDelta(
     history,
   };
   const stateDelta: { -readonly [K in keyof SessionStateDelta]: SessionStateDelta[K] } = {};
-  const byReference = storedByReference();
   for (const key of SESSION_VALUE_KEYS) {
     const delta = next[key] === undefined ? undefined : diffValue(base[key], next[key]);
     if (delta === undefined) continue;
-    stateDelta[key] = byReference
-      ? { kind: "value", value: nextVersion(input[key], delta) }
-      : delta;
+    stateDelta[key] = { kind: "value", value: nextVersion(input[key], delta) };
   }
   return { ...result, stateDelta };
 }

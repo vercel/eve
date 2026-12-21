@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { checkSessionUsageLimit, DEFAULT_SESSION_USAGE_LIMIT } from "#harness/hitl/budget.js";
+import {
+  checkSessionUsageLimit,
+  DEFAULT_SESSION_USAGE_LIMIT,
+  normalizeSessionUsageLimit,
+} from "#harness/hitl/budget.js";
 import { NO_USAGE } from "#harness/session-usage.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { SessionUsageLimit } from "#shared/agent-definition.js";
@@ -99,5 +103,81 @@ describe("session usage policy", () => {
         usage: { ...NO_USAGE, inputTokens: 100_000_000 },
       }).kind,
     ).toBe("within");
+  });
+
+  it("normalizes bare predicates and config objects with an ask default", () => {
+    const predicate: SessionUsageLimit = ({ window }) => window.inputTokens >= 100;
+    expect(normalizeSessionUsageLimit(predicate)).toEqual({
+      limit: predicate,
+      onExceed: "ask",
+    });
+    expect(normalizeSessionUsageLimit({ limit: predicate })).toEqual({
+      limit: predicate,
+      onExceed: "ask",
+    });
+    expect(normalizeSessionUsageLimit({ limit: predicate, onExceed: "ask" })).toEqual({
+      limit: predicate,
+      onExceed: "ask",
+    });
+    expect(normalizeSessionUsageLimit({ limit: predicate, onExceed: "fail" })).toEqual({
+      limit: predicate,
+      onExceed: "fail",
+    });
+  });
+
+  it("parks when using config form with omitted or ask onExceed", () => {
+    const usage = { ...NO_USAGE, inputTokens: 50 };
+    const predicate: SessionUsageLimit = ({ total }) => total.inputTokens >= 10;
+    for (const limit of [{ limit: predicate }, { limit: predicate, onExceed: "ask" as const }]) {
+      const result = checkSessionUsageLimit({
+        canAsk: true,
+        limit,
+        session,
+        turnSequence: 2,
+        usage,
+      });
+      expect(result.kind).toBe("ask");
+      if (result.kind === "ask") expect(result.ask.interactionId).toBe("alice:2:limit:usage:0");
+    }
+  });
+
+  it("fails immediately without asking when onExceed is fail, even when canAsk is true", () => {
+    const usage = { ...NO_USAGE, inputTokens: 50 };
+    const result = checkSessionUsageLimit({
+      canAsk: true,
+      limit: { limit: ({ total }) => total.inputTokens >= 10, onExceed: "fail" },
+      session,
+      turnSequence: 0,
+      usage,
+    });
+    expect(result).toEqual({
+      code: "SESSION_USAGE_LIMIT_REACHED",
+      details: { total: usage, window: usage },
+      kind: "fail",
+      message: "The session reached its usage limit.",
+    });
+  });
+
+  it("still stays within budget for an empty window and fails closed on unreadable spend when onExceed is fail", () => {
+    const predicate = vi.fn<SessionUsageLimit>(() => true);
+    expect(
+      checkSessionUsageLimit({
+        canAsk: true,
+        limit: { limit: predicate, onExceed: "fail" },
+        session,
+        turnSequence: 0,
+        usage: NO_USAGE,
+      }).kind,
+    ).toBe("within");
+    expect(predicate).not.toHaveBeenCalled();
+
+    const unreadable = checkSessionUsageLimit({
+      canAsk: true,
+      limit: { limit: () => false, onExceed: "fail" },
+      session,
+      turnSequence: 0,
+      usage: { ...NO_USAGE, inputTokens: Number.NaN },
+    });
+    expect(unreadable.kind).toBe("fail");
   });
 });

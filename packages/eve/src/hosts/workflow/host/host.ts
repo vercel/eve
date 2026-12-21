@@ -1,5 +1,5 @@
-import { getStepMetadata, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
-import { RunExpiredError } from "#compiled/@workflow/errors/index.js";
+import { getStepMetadata, getWorkflowMetadata } from "@workflow/core";
+import { RunExpiredError } from "@workflow/errors";
 import type { DeliverHookPayload } from "#channel/types.js";
 import { resolveSessionStreamVersion } from "#execution/eve-workflow-attributes.js";
 import { installDurableHost, type DurableHost } from "#execution/hosts.js";

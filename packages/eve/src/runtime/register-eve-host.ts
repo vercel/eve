@@ -4,66 +4,85 @@ import {
   stageHistoryAttachments,
   stageToolResultMedia,
 } from "#execution/attachments/staging.js";
-import { registerCoreHost } from "#context/core-host.js";
-import { settleEndingSignIns, stepSignInWaiter } from "#execution/hitl/sign-in-callbacks.js";
-import { credentialedModel } from "#execution/model-port/call/credential.js";
+import { CORE_HOST_REALM, registerCoreHost, type CoreHost } from "#context/core-host.js";
+import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
+import { eveGatewayModelPort } from "#internal/gateway-model.js";
 import {
-  credentialFailureMessage,
-  prepareModelSignIn,
-} from "#execution/model-port/call/credential-failure.js";
+  nativeCompactionFor,
+  prepareNativeCompactionRequest,
+  unreadableCompactionWarning,
+} from "#execution/model-port/model-profile.js";
 import {
   resolveWebSearchBackend,
   resolveWebSearchProviderTool,
 } from "#execution/model-port/provider-tools.js";
 import { registerSemanticErrorRules } from "#execution/model-port/semantic-errors/index.js";
 import { GATEWAY_RULES } from "#execution/model-port/semantic-errors/rules/gateway.js";
+import { MODEL_PROVIDER_RULES } from "#execution/model-port/semantic-errors/rules/model-provider.js";
 import { SANDBOX_RULES } from "#execution/model-port/semantic-errors/rules/sandbox.js";
+import { SYSTEM_RULES } from "#execution/model-port/semantic-errors/rules/system.js";
 import { WORKFLOW_RULES } from "#execution/model-port/semantic-errors/rules/workflow.js";
 import { bindSandboxAbortSignal } from "#sandbox/runtime/abort-bound-session.js";
+import {
+  isSandboxFrameworkTool,
+  withRuntimeSandboxLifecycle,
+} from "#sandbox/runtime/lifecycle-proxy.js";
 import { forwardSessionFastPaths } from "#sandbox/runtime/internal-shell.js";
-import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
-import { handleAuthorizationError } from "#connections/runtime/scoped-authorization.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
+import { createEveAuthPorts } from "#runtime/auth-ports.js";
 import { eveGlobal } from "#shared/eve-global.js";
+import { normalizeProviderToolHistory } from "#shared/provider-tool-history.js";
+import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
-import { withPromptCacheAnnouncement } from "#runtime/agent/cache-aware-waits.js";
 
-const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
 const registration = eveGlobal(`eve.core-host-registered${CORE_HOST_REALM}`, () => ({
   done: false,
 }));
 let localRegistered = false;
 
-export function ensureEveCoreHostRegistered(): void {
-  if (!localRegistered) {
-    localRegistered = true;
-    registerSemanticErrorRules([...GATEWAY_RULES, ...WORKFLOW_RULES, ...SANDBOX_RULES]);
-    registerStreamContractChecker();
-  }
-  if (registration.done) return;
-  registration.done = true;
-  registerCoreHost({
-    attachments: {
-      bindSandboxAbortSignal,
-      forwardSessionFastPaths,
-      hydrateSandboxAttachments,
-      stageAttachmentsToSandbox,
-      stageHistoryAttachments,
-      stageToolResultMedia,
+export function createEveCoreHost(): CoreHost {
+  return {
+    ...createEveAuthPorts(),
+    host: {
+      attachments: {
+        hydrateSandboxAttachments,
+        stageAttachmentsToSandbox,
+        stageHistoryAttachments,
+        stageToolResultMedia,
+      },
+      inspectTaskPromotion: (value) => {
+        if (!isTaskPromotion(value)) return undefined;
+        const onCancel = readTaskPromotionCancel(value);
+        return {
+          handoff: value.handoff,
+          ...(onCancel !== undefined && { onCancel }),
+          ...(value.preview !== undefined && { preview: value.preview }),
+          workflowId: value.workflowId,
+        };
+      },
+      sandbox: {
+        bindSandboxAbortSignal,
+        forwardSessionFastPaths,
+        isSandboxFrameworkTool,
+        wrapSandboxLifecycle: withRuntimeSandboxLifecycle,
+      },
     },
-    authorization: {
-      settleEndingSignIns,
-      buildApprovalResponseAuth,
-      handleAuthorizationError,
-      stepSignInWaiter,
+    provider: {
+      gateway: eveGatewayModelPort,
+      modelErrors: eveModelErrorsPort,
+      nativeCompaction: {
+        nativeFor: nativeCompactionFor,
+        prepareNative: prepareNativeCompactionRequest,
+        warnUnreadable: unreadableCompactionWarning,
+      },
+      normalizeProviderToolHistory,
+      webSearchProvider: {
+        resolveWebSearchBackend,
+        resolveWebSearchProviderTool: (backend, selection) =>
+          resolveWebSearchProviderTool(backend as never, selection),
+      },
     },
-    modelCredentials: {
-      credentialedModel: (resolved) => credentialedModel(resolved as never),
-      credentialFailureMessage,
-      prepareModelSignIn,
-    },
-    onAttempt: withPromptCacheAnnouncement,
     telemetry: {
       ...eveLoggingTelemetrySink,
       packageUserAgent: () => {
@@ -71,11 +90,24 @@ export function ensureEveCoreHostRegistered(): void {
         return `${name}/${version}`;
       },
     },
-    webSearchProvider: {
-      resolveWebSearchBackend,
-      resolveWebSearchProviderTool: (backend) => resolveWebSearchProviderTool(backend as never),
-    },
-  });
+  };
+}
+
+export function ensureEveCoreHostRegistered(): void {
+  if (!localRegistered) {
+    localRegistered = true;
+    registerSemanticErrorRules([
+      ...GATEWAY_RULES,
+      ...WORKFLOW_RULES,
+      ...SANDBOX_RULES,
+      ...MODEL_PROVIDER_RULES,
+      ...SYSTEM_RULES,
+    ]);
+    registerStreamContractChecker();
+  }
+  if (registration.done) return;
+  registration.done = true;
+  registerCoreHost(createEveCoreHost());
 }
 
 ensureEveCoreHostRegistered();

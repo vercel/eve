@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 
 import { pathExists } from "#sandbox/runtime/bindings/local-provider-utils.js";
 import { adaptMultiplexedCommandToSandboxProcess } from "#sandbox/runtime/multiplexed-command.js";
-import { shellQuote } from "#sandbox/runtime/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { importOptionalEnginePackage } from "#internal/application/optional-package-import.js";
 import { loadOptionalEnginePackage } from "#internal/application/optional-package-install.js";
 import type {

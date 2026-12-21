@@ -7,7 +7,7 @@ import { isHttpRouteDefinition } from "#channel/routes.js";
 import type { Delivery } from "#shared/delivery.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
@@ -91,7 +91,7 @@ describe("Linq webhook retries", () => {
 
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-        const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
+        const runtime = createLocalRuntime({ compiledArtifactsSource });
         try {
           const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
           const adapter = graph.root.channels.find((channel) => channel.name === "linq")?.adapter;

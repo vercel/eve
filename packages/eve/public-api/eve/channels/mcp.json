@@ -1,1 +1,12 @@
-["McpChannel", "McpChannelConfig", "mcpChannel"]
+[
+  "McpAgentOptions",
+  "McpAgentToolName",
+  "McpChannel",
+  "McpChannelConfig",
+  "McpMeta",
+  "McpResource",
+  "McpResourceContent",
+  "McpResourceReadContext",
+  "McpToolsOptions",
+  "mcpChannel"
+]

@@ -42,6 +42,8 @@ import { defineDynamic, defineTool } from "eve/tools";
 import { z } from "zod";
 import { listTables, runReadOnly } from "../lib/warehouse";
 
+const queryInput = z.object({ sql: z.string() });
+
 export default defineDynamic(async (ctx) => {
   const tables = await ctx.memo(ctx.session.id, listTables);
   return Object.fromEntries(
@@ -49,7 +51,7 @@ export default defineDynamic(async (ctx) => {
       table.name,
       defineTool({
         description: `Query ${table.name}. Columns: ${table.columns.join(", ")}`,
-        inputSchema: z.object({ sql: z.string() }),
+        inputSchema: queryInput,
         execute: ({ sql }) => runReadOnly(table.name, sql),
       }),
     ]),
@@ -57,16 +59,17 @@ export default defineDynamic(async (ctx) => {
 });
 ```
 
-After a cold start, eve runs the function again. The memo returns the saved tables without querying the database, and ordinary code rebuilds the tools and their callbacks.
+After a cold start, eve runs the function again. The memo returns the saved tables without querying the database, and ordinary code rebuilds the tools and their callbacks. Define fixed schemas, `defineTool()` values, and connections at module scope instead of inside the dynamic function so eve reuses them across model calls.
 
 ### Choose a lifetime
 
-| Key                    | Observation runs                            |
-| ---------------------- | ------------------------------------------- |
-| No memo                | Every run of the function                   |
-| `ctx.turn?.id ?? null` | Once per turn                               |
-| `ctx.session.id`       | Once per session, until a deployment change |
-| A caller or tenant ID  | When that key changes                       |
+| Key                                | Observation runs                                          |
+| ---------------------------------- | --------------------------------------------------------- |
+| No memo                            | Every run of the function                                 |
+| `ctx.turn?.id ?? null`             | Once per turn (stays fixed across mid-turn steering)      |
+| `[ctx.turn?.id ?? null, callerId]` | Once per turn per caller (reruns if another user steers)  |
+| A caller or tenant ID              | Once per caller or tenant across turns until a deployment |
+| `ctx.session.id`                   | Once per session, until a deployment change               |
 
 The key sets a lifetime, not a dependency list. A change in context that the callback reads doesn't clear a saved result.
 

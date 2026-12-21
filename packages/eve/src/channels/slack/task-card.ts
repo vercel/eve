@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
 
+import { startsReplyTurn } from "#channel/reply-turn.js";
 import { taskCards, type TaskCard } from "#channel/task-card.js";
-import { openInteractions } from "#protocol/session-projection/selectors.js";
+import { truncate as truncateText } from "#channel/text.js";
+import { contentPhase } from "#protocol/session-events/catalog.js";
+import { callTurn, openInteractions } from "#protocol/session-projection/selectors.js";
 import {
   callLabel,
   callOutputSource,
   callState,
+  reply,
+  waiting,
 } from "#protocol/session-projection/ui-selectors.js";
 import type { CallRow, InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
@@ -15,9 +20,9 @@ import { createLogger, logError } from "#context/logging.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";
 import { truncateMessageText } from "#channels/slack/limits.js";
-import type { SlackCardMessage } from "#channels/slack/renderers.js";
+import type { SlackCardMessage, SlackStatusChain } from "#channels/slack/renderers.js";
 import { checkThreadRootGone } from "#channels/slack/reply-delivery.js";
-import { restoreStatus } from "#channels/slack/thread-status.js";
+import { refreshStatusBehindTurn, restoreStatus } from "#channels/slack/thread-status.js";
 import type {
   SlackChannelInternalEvents,
   SlackChannelState,
@@ -242,7 +247,9 @@ function blockerLine(card: RenderCard, asked: InteractionRow): string {
       ? (request.signIn?.displayName ?? request.signIn?.name ?? request.prompt)
       : request.prompt;
   const label = text === undefined ? "" : normalizePresentationText(text);
-  return label === "" ? waitingOn : `${waitingOn}: ${label.slice(0, MAX_BLOCKER_LABEL_LENGTH)}`;
+  return label === ""
+    ? waitingOn
+    : `${waitingOn}: ${truncateText(label, MAX_BLOCKER_LABEL_LENGTH, "")}`;
 }
 
 function waitingText(kind: InteractionRow["request"]["kind"] | undefined): string {
@@ -281,9 +288,11 @@ function richText(line: string): BlockKitBlock {
 
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  const cut = text.slice(0, max - 1);
+  const cut = truncateText(text, max, "");
   const space = cut.lastIndexOf(" ");
-  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  const bounded =
+    space > max / 2 ? cut.slice(0, space) : truncateText(text, Math.max(0, max - 1), "");
+  return `${bounded.trimEnd()}…`;
 }
 
 function slackTaskId(id: string): string {
@@ -305,6 +314,7 @@ export interface SlackTaskCardState {
 export function withTaskCards(
   events: SlackChannelInternalEvents,
   taskCard: (card: TaskCard) => SlackCardMessage | null,
+  status?: SlackStatusChain,
 ): SlackChannelInternalEvents {
   const committed = events.committed;
   return {
@@ -314,13 +324,60 @@ export function withTaskCards(
         await committed?.(line, ctx);
       } finally {
         const { channel, view } = ctx;
+        const tables = sessionTables(view);
         const scheduled = ctx.session.schedule !== undefined;
-        const turnIds = new Set([
-          ...line.facts.flatMap((fact) => fact.scope?.turnId ?? []),
-          ...Object.keys(channel.state.taskCards ?? {}),
-        ]);
+        const factTurnIds = new Set(
+          line.facts.flatMap((fact) => {
+            if (fact.scope?.turnId !== undefined) return [fact.scope.turnId];
+            if (fact.type === "turn.started") return [fact.data.turnId];
+            const startedCallId =
+              fact.type === "task.started"
+                ? fact.data.startedBy.callId
+                : fact.type === "task.ended"
+                  ? tables.tasks[fact.data.taskId]?.startedBy.callId
+                  : undefined;
+            const startedCall =
+              startedCallId === undefined ? undefined : tables.calls[startedCallId];
+            const ownerTurn = startedCall === undefined ? undefined : callTurn(tables, startedCall);
+            return ownerTurn === undefined ? [] : [ownerTurn];
+          }),
+        );
+        const turnIds = new Set([...factTurnIds, ...Object.keys(channel.state.taskCards ?? {})]);
         for (const turnId of turnIds)
-          await writeTaskCards(channel, sessionTables(view), turnId, taskCard, scheduled);
+          await writeTaskCards(channel, tables, turnId, taskCard, scheduled, status);
+        const hasWorkFact = line.facts.some(
+          (fact) =>
+            fact.type === "call.requested" ||
+            fact.type === "call.started" ||
+            fact.type === "call.settled" ||
+            fact.type === "task.started" ||
+            fact.type === "task.ended",
+        );
+        const suppressedTurnIds = new Set<string>();
+        for (const fact of line.facts) {
+          if (fact.type === "turn.settled" || fact.type === "turn.paused") {
+            suppressedTurnIds.add(fact.data.turnId);
+          } else if (fact.type === "turn.started" && startsReplyTurn(fact, view)) {
+            suppressedTurnIds.add(fact.data.turnId);
+          } else if (
+            fact.type === "content.completed" &&
+            fact.data.kind === "text" &&
+            contentPhase(fact.data.phase) === "reply" &&
+            fact.scope?.turnId !== undefined
+          ) {
+            suppressedTurnIds.add(fact.scope.turnId);
+          }
+        }
+        if (status !== undefined && hasWorkFact) {
+          for (const turnId of factTurnIds) {
+            if (suppressedTurnIds.has(turnId)) continue;
+            if (tables.turns[turnId]?.status !== "running") continue;
+            const waitState = waiting(tables, turnId)?.on;
+            if (waitState === "interaction") continue;
+            if (reply(tables, turnId).length > 0 && waitState !== "work") continue;
+            refreshStatusBehindTurn(ctx, status, turnId);
+          }
+        }
       }
     },
   };
@@ -332,6 +389,7 @@ async function writeTaskCards(
   turnId: string,
   taskCard: (card: TaskCard) => SlackCardMessage | null,
   scheduled: boolean,
+  status?: SlackStatusChain,
 ): Promise<void> {
   if (view.turns[turnId] === undefined) return;
   const audience = normalizeChannelAudience(channel.state.audience);
@@ -342,7 +400,7 @@ async function writeTaskCards(
     if (card.since > (channel.state.taskCards?.[turnId]?.since ?? 0)) {
       rememberCard(channel.state, turnId, { since: card.since });
     }
-    await writeChangedCard(channel, turnId, card, taskCard, scheduled);
+    await writeChangedCard(channel, turnId, card, taskCard, scheduled, status);
   }
   if (cards.at(-1)?.state === "finished") forgetTurn(channel.state, turnId);
 }
@@ -353,6 +411,7 @@ async function writeChangedCard(
   view: TaskCard,
   taskCard: (card: TaskCard) => SlackCardMessage | null,
   scheduled: boolean,
+  status?: SlackStatusChain,
 ): Promise<void> {
   const { channelId, codeChannel } = channel.state;
   const threadTs = (codeChannel ? channel.state.replyThreadTs : channel.state.threadTs) ?? "";
@@ -365,7 +424,18 @@ async function writeChangedCard(
   const ts = await writeCardWithRetry(channel, { card, channelId, threadTs, ts: current.ts });
   if (ts === undefined) return;
   rememberCard(channel.state, turnId, { ...current, fingerprint, ts });
-  if (ts !== current.ts && view.state === "working") await restoreStatus(channel);
+  const tables = sessionTables(view.view);
+  if (
+    ts !== current.ts &&
+    view.state === "working" &&
+    tables.turns[turnId]?.status === "running" &&
+    waiting(tables, turnId)?.on !== "interaction"
+  ) {
+    await restoreStatus(
+      channel,
+      status === undefined ? undefined : { resolve: status, turnId, view: view.view },
+    );
+  }
 }
 
 function rememberCard(state: SlackChannelState, turnId: string, card: SlackTaskCardState): void {

@@ -28,6 +28,7 @@ import { createHostSpec } from "#internal/nitro/host/host-spec.js";
 import {
   isForwardedVercelServiceRoute,
   normalizeVercelServiceOutput,
+  pruneNonFlowQuickJSAssets,
   stageVercelSandboxTemplates,
 } from "#internal/nitro/host/vercel-output.js";
 import { emitVercelAgentSummary } from "#internal/nitro/host/build-vercel-agent-summary.js";
@@ -351,6 +352,11 @@ async function buildApplicationInWorkspace(
     if (servicePrefix !== undefined) {
       await measureBuildPhase(profiler, "vercel.functions.normalize", () =>
         normalizeVercelServiceOutput(workspace.publication.output.stagedDir, spec.routes),
+      );
+    }
+    if (isVercelBuild) {
+      await measureBuildPhase(profiler, "vercel.quickjs-assets.prune", () =>
+        pruneNonFlowQuickJSAssets(workspace.publication.output.stagedDir, spec.routes),
       );
     }
     if (isVercelBuild && compiledArtifactsSource !== undefined) {

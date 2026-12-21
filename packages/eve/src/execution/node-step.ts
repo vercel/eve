@@ -1,3 +1,4 @@
+import { programFields } from "#execution/code-mode/harness.js";
 import {
   isFrameworkTool,
   isInteractionOnly,
@@ -163,7 +164,7 @@ function createRegisteredHarnessToolDefinition(input: {
     outputSchema: def.outputSchema,
     rootOnly: input.rootOnly,
     toModelOutput: def.toModelOutput,
-    ...(def.workflowProgram !== undefined && { workflowProgram: def.workflowProgram }),
+    ...programFields(def.workflowProgram),
   };
   return definition;
 }

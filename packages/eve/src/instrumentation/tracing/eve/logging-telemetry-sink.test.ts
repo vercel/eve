@@ -7,6 +7,8 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { withCoreHost } from "#context/core-host.js";
+import { setActiveSpanAttributeRedactor } from "#instrumentation/tracing/eve/content-span-processor.js";
 import { eveLoggingTelemetrySink } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 
 describe("eveLoggingTelemetrySink", () => {
@@ -86,5 +88,64 @@ describe("eveLoggingTelemetrySink", () => {
     expect(attrs["sym"]).toBe("Symbol(marker)");
     expect(attrs["fn"]).toBe("[Function sampleHandler]");
     expect(typeof attrs["circular"]).toBe("string");
+  });
+
+  it("applies CoreHost.telemetry.redactSpanAttributes to span event fields and fails closed on throw", () => {
+    const span = provider.getTracer("logging-sink-test").startSpan("sensitive-span");
+
+    withCoreHost(
+      {
+        telemetry: {
+          ...eveLoggingTelemetrySink,
+          redactSpanAttributes: (key, value, { spanName }) => {
+            if (spanName === "sensitive-span" && key === "secret") return undefined;
+            if (key === "email") return "[redacted]";
+            if (key === "broken") throw new Error("boom");
+            return value;
+          },
+        },
+      },
+      () => {
+        apiContext.with(apiTrace.setSpan(apiContext.active(), span), () => {
+          eveLoggingTelemetrySink.recordErrorOnActiveSpan("redacted event", {
+            broken: "do-not-leak",
+            email: "ada@example.com",
+            ok: true,
+            secret: "sk-secret",
+          });
+        });
+      },
+    );
+    span.end();
+
+    const [finished] = exporter.getFinishedSpans();
+    const [event] = finished?.events ?? [];
+    expect(event?.attributes).toEqual({
+      email: "[redacted]",
+      ok: true,
+    });
+  });
+
+  it("applies the active OTel redactSpanAttributes callback when CoreHost omits one", () => {
+    const span = provider.getTracer("logging-sink-test").startSpan("authored-redactor");
+    setActiveSpanAttributeRedactor((key, value) => (key === "email" ? "[redacted]" : value));
+    try {
+      apiContext.with(apiTrace.setSpan(apiContext.active(), span), () => {
+        eveLoggingTelemetrySink.recordErrorOnActiveSpan("redacted event", {
+          email: "ada@example.com",
+          ok: true,
+        });
+      });
+    } finally {
+      setActiveSpanAttributeRedactor(undefined);
+    }
+    span.end();
+
+    const [finished] = exporter.getFinishedSpans();
+    const [event] = finished?.events ?? [];
+    expect(event?.attributes).toEqual({
+      email: "[redacted]",
+      ok: true,
+    });
   });
 });

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { chatSdkInstrumentation } from "#channels/chat-sdk/audience.js";
 import type { ChatSdkChannelState } from "#channels/chat-sdk/chatSdkChannel.js";
-import type { SerializedThread } from "#compiled/chat/index.js";
+import type { SerializedThread } from "chat";
 
 function space(
   thread: Pick<SerializedThread, "adapterName" | "channelId" | "isDM"> | null,

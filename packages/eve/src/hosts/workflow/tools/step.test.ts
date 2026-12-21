@@ -8,8 +8,8 @@ import type { WorkflowStepInvocation } from "#hosts/workflow/tools/step-context.
 import { workflowToolStep } from "#hosts/workflow/tools/step.js";
 import type { ToolContext } from "#tools/definition.js";
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   createHook: (options?: { readonly token?: string }) => ({
     dispose: () => {},
     token: options?.token ?? "unnamed",

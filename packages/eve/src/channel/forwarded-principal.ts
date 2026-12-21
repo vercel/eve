@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import { createLogger, logError } from "#context/logging.js";

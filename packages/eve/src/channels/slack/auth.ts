@@ -20,11 +20,16 @@ export function slackUserIdFromAuthContext(auth: SessionAuthContext | null): str
   return typeof userId === "string" && userId.length > 0 ? userId : undefined;
 }
 
+const SLACK_USER_PRINCIPAL_RE = /^slack:(?:[TE][A-Z0-9]+:)?([UW][A-Z0-9]+)$/u;
+
 export function slackUserIdForPrincipal(
   state: Pick<SlackChannelState, "slackUsersByPrincipal">,
   principalId: string | undefined,
 ): string | undefined {
-  return principalId === undefined ? undefined : state.slackUsersByPrincipal?.[principalId];
+  if (principalId === undefined) return undefined;
+  const mapped = state.slackUsersByPrincipal?.[principalId];
+  if (mapped !== undefined) return mapped;
+  return SLACK_USER_PRINCIPAL_RE.exec(principalId)?.[1];
 }
 
 export function buildSlackAuthContext(input: SlackAuthContextInput): SessionAuthContext {

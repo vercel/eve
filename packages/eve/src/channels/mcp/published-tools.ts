@@ -1,4 +1,5 @@
-import { fromJsonSchema } from "#compiled/@modelcontextprotocol/server/index.js";
+import { fromJsonSchema } from "@modelcontextprotocol/server";
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
 
 import type { AgentToolDescription } from "#channel/agent-description.js";
 import type { InvokeToolFn, InvokeToolResult } from "#channel/invoke-tool.js";
@@ -13,7 +14,7 @@ import {
   type McpToolCallContext,
 } from "#channels/mcp/streamable-http-server.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
-import { isJsonObjectValue, type JsonValue } from "#shared/json.js";
+import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
 
 export const MCP_TOOL_SESSIONS_EXTENSION = "dev.eve/tool-sessions";
@@ -21,11 +22,17 @@ export const MCP_TOOL_SESSION_META_KEY = "dev.eve/tool-session";
 
 const log = createLogger("mcp.tools");
 const warnedReserved = new Set<string>();
+const MCP_JSON_SCHEMA_VALIDATOR = new CfWorkerJsonSchemaValidator();
+
+export function fromMcpJsonSchema(schema: Parameters<typeof fromJsonSchema>[0]) {
+  return fromJsonSchema(schema, MCP_JSON_SCHEMA_VALIDATOR);
+}
 
 export function createPublishedTools(input: {
   readonly invokeTool: InvokeToolFn;
   readonly principals: McpRequestPrincipals;
   readonly reserved: ReadonlySet<string>;
+  readonly toolMeta?: ReadonlyMap<string, JsonObject>;
   readonly tools: readonly AgentToolDescription[];
 }): McpServerTool[] {
   return input.tools
@@ -39,14 +46,16 @@ export function createPublishedTools(input: {
       }
       return false;
     })
-    .map((tool) =>
-      defineMcpTool({
+    .map((tool) => {
+      const meta = input.toolMeta?.get(tool.name);
+      return defineMcpTool({
         definition: {
           description: tool.description,
-          inputSchema: fromJsonSchema(tool.inputSchema),
+          inputSchema: fromMcpJsonSchema(tool.inputSchema),
+          meta,
           name: tool.name,
           outputSchema:
-            tool.outputSchema === undefined ? undefined : fromJsonSchema(tool.outputSchema),
+            tool.outputSchema === undefined ? undefined : fromMcpJsonSchema(tool.outputSchema),
         },
         async call(value, context) {
           const { current, forwarder, initiator } = input.principals;
@@ -60,8 +69,8 @@ export function createPublishedTools(input: {
           });
           return toCallToolResult(tool.name, result, tool.outputSchema !== undefined);
         },
-      }),
-    );
+      });
+    });
 }
 
 function toolSessionKey(context: McpToolCallContext): string | undefined {

@@ -1,3 +1,4 @@
+import { programFields } from "#execution/code-mode/harness.js";
 import { TASK_TOOL_DESCRIPTION } from "#execution/tasks/render.js";
 import { withTaskIdInput } from "#execution/tasks/task-id-input.js";
 import { entryPointOf } from "#execution/tasks/tool-entry-point.js";
@@ -57,8 +58,7 @@ export function createPreparedWorkflowToolHarnessDefinition(
       name: tool.name,
       outputSchema: toOutputSchema(tool.outputSchema),
       rootOnly: tool.rootOnly,
-      ...(tool.kind === "authored-tool" &&
-        tool.workflowProgram !== undefined && { workflowProgram: tool.workflowProgram }),
+      ...(tool.kind === "authored-tool" && programFields(tool.workflowProgram)),
     },
     workflowId,
   });

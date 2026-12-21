@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
-import { type ParseError, parse as parseJsonc } from "#compiled/jsonc-parser/index.js";
+import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 
 export async function resolveTsConfigDependencyPaths(appRoot: string): Promise<string[]> {
   const rootConfigPaths = await resolveRootTsConfigPaths(appRoot);

@@ -3,7 +3,7 @@
   "type": "module",
   "dependencies": {
     "@vercel/connect": "^2.9.3",
-    "eve": "1.18.0"
+    "eve": "1.21.0"
   },
   "engines": {
     "node": "26.x"

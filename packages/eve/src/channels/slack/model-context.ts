@@ -1,6 +1,6 @@
 import { createContextTagNeutralizer } from "#channel/context-block.js";
 import type { SlackThreadMessage } from "#channels/slack/api.js";
-import type { SlackInboundContext } from "#channels/slack/inbound.js";
+import type { SlackAuthor, SlackMessage, SlackMessageEdit } from "#channels/slack/inbound.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import type { SlackUserInfo } from "#channels/slack/user-info.js";
 import { diffLines } from "#shared/line-diff.js";
@@ -75,32 +75,142 @@ function neutralizeBlockTags(value: string): string {
   return slackTag.block(value);
 }
 
-export function formatSlackInboundMessage(
-  context: SlackInboundContext,
-  message: InboundMessageInput,
-): string {
-  return formatSlackModelMessage(inboundModelMessage(context, message));
+/**
+ * Input to {@link slackModelTurn}: a new message, or an edit when `edit` is set. The fields are
+ * the parts of eve's Slack types that the model input uses, so a hook's {@link SlackMessage},
+ * {@link SlackMessageEdit}, and the {@link SlackThreadMessage} list from `threadContext` fit as
+ * they are, and so does a literal with only the fields a test needs.
+ */
+export type SlackModelTurnOptions = {
+  /** The inbound message. For an edit, the message with the edited text. */
+  readonly message: Pick<SlackMessage, "channelId" | "text" | "threadTs" | "ts"> &
+    Partial<Pick<SlackMessage, "teamId">> & {
+      /** The author. eve gives the model `display_name`, `real_name`, and `email` when they are set. */
+      readonly author?:
+        | (Pick<SlackAuthor, "userId"> &
+            Partial<Pick<SlackAuthor, "displayName" | "email" | "fullName">>)
+        | undefined;
+    };
+  /** Slack user id of the receiving app. */
+  readonly botUserId?: string | undefined;
+  /** Whether the message mentions the receiving app. */
+  readonly isMentioned: boolean;
+  /** The `guidance` from the message hook's result. */
+  readonly guidance?: string | undefined;
+} & (
+  | {
+      readonly edit?: undefined;
+      /** Earlier thread messages, as the channel's `threadContext` option loads them. */
+      readonly thread?:
+        | {
+            /** Messages before the inbound message, oldest first. */
+            readonly messages: readonly (Pick<
+              SlackThreadMessage,
+              "isMe" | "text" | "threadTs" | "ts"
+            > &
+              Partial<Pick<SlackThreadMessage, "botId" | "user">>)[];
+            /** Profile fields of thread message authors, by Slack user id. */
+            readonly users?: ReadonlyMap<string, SlackUserInfo> | undefined;
+            /**
+             * Whether the inbound message starts the thread's session. Without a hook `history`,
+             * a new session starts from the earlier messages as history. A message to an existing
+             * session, or with a hook `history`, carries them in a `<slack_thread_context>` block
+             * before its own block.
+             */
+            readonly startsSession: boolean;
+          }
+        | undefined;
+      /**
+       * The `history` from the message hook's result. eve returns it as the history, and the
+       * messages in `thread` go into a `<slack_thread_context>` block.
+       */
+      readonly history?: readonly SessionHistoryMessage[] | undefined;
+    }
+  | {
+      /** The edit. eve adds neither thread context nor history to an edit. */
+      readonly edit: Pick<SlackMessageEdit, "editedTs"> &
+        Partial<Pick<SlackMessageEdit, "previousText">>;
+      readonly thread?: undefined;
+      readonly history?: undefined;
+    }
+);
+
+type SlackModelThreadMessage = NonNullable<SlackModelTurnOptions["thread"]>["messages"][number];
+
+/** What eve's Slack channel gives the model for one inbound message. */
+export interface SlackModelTurn {
+  /** The turn's message text, ending with the `<slack_message>` or `<slack_message_edit>` block. */
+  readonly message: string;
+  /** History the new session starts from. */
+  readonly history?: readonly SessionHistoryMessage[];
 }
 
-export function formatSlackInboundMessageEdit(
-  context: SlackInboundContext,
-  edit: InboundMessageInput & {
-    readonly previousText: string | undefined;
-    readonly editedTs: string;
-  },
-): string {
-  const content = slackModelContent(edit.text);
+/**
+ * Builds the model input eve's Slack channel sends for one inbound message, without calling
+ * Slack. The Slack channel builds every inbound message with this function, so a test or eval
+ * can send an agent the same input over another channel.
+ *
+ * The result leaves out the message's attached files and the hook's `context`, which the Slack
+ * channel sends beside the message.
+ */
+export function slackModelTurn(input: SlackModelTurnOptions): SlackModelTurn {
+  if (input.edit !== undefined) {
+    return { message: formatSlackModelMessage(inboundEditModelMessage(input, input.edit)) };
+  }
+
+  const attributed = formatSlackModelMessage(inboundModelMessage(input));
+  const priorMessages = input.thread?.messages ?? [];
+  const users = input.thread?.users;
+  const seedsHistory =
+    priorMessages.length > 0 && input.history === undefined && input.thread?.startsSession === true;
+  if (seedsHistory) {
+    return { message: attributed, history: threadSessionHistory(priorMessages, users) };
+  }
+  const message =
+    priorMessages.length === 0
+      ? attributed
+      : `${formatThreadContext(priorMessages, users)}\n\n${attributed}`;
+  return input.history === undefined ? { message } : { message, history: input.history };
+}
+
+function inboundModelMessage(input: SlackModelTurnOptions): SlackModelMessageInput {
+  const { message } = input;
+  const { author } = message;
+  const senderInfo: SlackUserInfo = {
+    ...(author?.displayName && { displayName: author.displayName }),
+    ...(author?.fullName && { realName: author.fullName }),
+    ...(author?.email && { email: author.email }),
+  };
+  return {
+    botUserId: input.botUserId,
+    channelId: message.channelId,
+    content: slackModelContent(message.text),
+    guidance: input.guidance,
+    isMentioned: input.isMentioned,
+    senderId: author?.userId || undefined,
+    senderInfo,
+    senderType: author?.userId ? "user" : "unknown",
+    teamId: message.teamId,
+    threadTs: message.threadTs,
+    ts: message.ts,
+  };
+}
+
+function inboundEditModelMessage(
+  input: SlackModelTurnOptions,
+  edit: NonNullable<SlackModelTurnOptions["edit"]>,
+): SlackModelMessageInput {
+  const model = inboundModelMessage(input);
   const diff =
     edit.previousText === undefined
       ? undefined
-      : changedLines(slackModelContent(edit.previousText), content);
+      : changedLines(slackModelContent(edit.previousText), model.content);
   const reason =
     edit.previousText === undefined
       ? "unavailable, Slack did not include the text before the edit"
       : "omitted, the message is too long to compare";
-  return formatSlackModelMessage({
-    ...inboundModelMessage(context, edit),
-    content,
+  return {
+    ...model,
     editLines: [
       "<edit>",
       `edited_ts: ${edit.editedTs}`,
@@ -108,36 +218,6 @@ export function formatSlackInboundMessageEdit(
       "</edit>",
       ...(diff === undefined ? [] : ["<diff>", neutralizeBlockTags(diff), "</diff>"]),
     ],
-  });
-}
-
-interface InboundMessageInput {
-  readonly text: string;
-  readonly ts: string;
-  readonly guidance?: string;
-}
-
-function inboundModelMessage(
-  context: SlackInboundContext,
-  message: InboundMessageInput,
-): SlackModelMessageInput {
-  const senderInfo: SlackUserInfo = {
-    ...(context.displayName && { displayName: context.displayName }),
-    ...(context.fullName && { realName: context.fullName }),
-    ...(context.email && { email: context.email }),
-  };
-  return {
-    botUserId: context.botUserId,
-    channelId: context.channelId,
-    content: slackModelContent(message.text),
-    guidance: message.guidance,
-    isMentioned: context.isMentioned,
-    senderId: context.userId || undefined,
-    senderInfo,
-    senderType: context.userId ? "user" : "unknown",
-    teamId: context.teamId,
-    threadTs: context.threadTs,
-    ts: message.ts,
   };
 }
 
@@ -166,52 +246,60 @@ function slackModelContent(input: string): string {
   return markdown;
 }
 
-export function formatSlackThreadContext(
-  messages: readonly SlackThreadMessage[],
-  users?: ReadonlyMap<string, SlackUserInfo>,
-): string | undefined {
-  if (messages.length === 0) return undefined;
-
-  return [
-    "<slack_thread_context>",
-    ...messages.map((message) => formatSlackThreadMessage(message, users)),
-    "</slack_thread_context>",
-  ].join("\n");
+export interface SlackPendingThreadContextMessage {
+  readonly text: string;
+  readonly ts: string;
 }
 
-function formatSlackThreadMessage(
-  message: SlackThreadMessage,
+export interface SlackThreadContextDeliveryState {
+  lastDeliveredMessageTs?: string | null;
+  pendingThreadContext?: readonly SlackPendingThreadContextMessage[] | null;
+}
+
+export function wrapSlackThreadContext(formattedMessages: readonly string[]): string | undefined {
+  if (formattedMessages.length === 0) return undefined;
+
+  return ["<slack_thread_context>", ...formattedMessages, "</slack_thread_context>"].join("\n");
+}
+
+function formatThreadContext(
+  messages: readonly SlackModelThreadMessage[],
+  users: ReadonlyMap<string, SlackUserInfo> | undefined,
+): string {
+  return wrapSlackThreadContext(
+    messages.map((message) => formatSlackThreadMessage(message, users)),
+  )!;
+}
+
+export function formatSlackThreadMessage(
+  message: SlackModelThreadMessage,
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): string {
   return formatSlackModelMessage({
-    content: message.markdown,
+    content: slackMrkdwnToGfm(message.text),
     senderId: message.user ?? message.botId,
     senderInfo: message.user ? users?.get(message.user) : undefined,
-    senderType: slackThreadSenderType(message),
+    senderType: threadSenderType(message),
     threadTs: message.threadTs,
     ts: message.ts,
   });
 }
 
-function slackThreadSenderType(message: SlackThreadMessage): SlackModelMessageInput["senderType"] {
+function threadSenderType(message: SlackModelThreadMessage): SlackModelMessageInput["senderType"] {
   if (message.isMe) return "agent";
   if (message.botId) return "bot";
   if (message.user) return "user";
   return "unknown";
 }
 
-export function slackThreadSessionHistory(
-  messages: readonly SlackThreadMessage[],
-  users?: ReadonlyMap<string, SlackUserInfo>,
-): SessionHistoryMessage[] {
-  return messages.flatMap((message) => slackThreadHistoryMessage(message, users) ?? []);
-}
-
-function slackThreadHistoryMessage(
-  message: SlackThreadMessage,
+function threadSessionHistory(
+  messages: readonly SlackModelThreadMessage[],
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
-): SessionHistoryMessage | undefined {
-  if (message.markdown.trim().length === 0) return undefined;
-  if (message.isMe) return { id: message.ts, role: "assistant", text: message.markdown };
-  return { id: message.ts, role: "user", text: formatSlackThreadMessage(message, users) };
+): SessionHistoryMessage[] {
+  return messages.flatMap((message): SessionHistoryMessage[] => {
+    const markdown = slackMrkdwnToGfm(message.text);
+    if (markdown.trim().length === 0) return [];
+    if (message.isMe) return [{ id: message.ts, role: "assistant", text: markdown }];
+    return [{ id: message.ts, role: "user", text: formatSlackThreadMessage(message, users) }];
+  });
 }

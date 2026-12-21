@@ -1,14 +1,7 @@
-import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
-
-import { resolvedCoreHost } from "#context/core-host.js";
+import { coreHost, resolvedCoreHost } from "#context/core-host.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import { readEnv } from "#shared/node-runtime.js";
-
-const MAX_INSPECT_STRING_LENGTH = 8 * 1024;
-const MAX_INSPECT_ARRAY_LENGTH = 100;
-const MAX_DETAIL_BYTES = 16 * 1024;
-const INSPECT_DEPTH = 10;
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -30,19 +23,13 @@ export interface Logger {
 
 export function createLogger(namespace: string): Logger {
   return {
-    debug(message, fields) {
-      write("debug", namespace, message, fields);
+    debug: (m, f) => write("debug", namespace, m, f),
+    error: (m, f) => {
+      write("error", namespace, m, f);
+      recordOnActiveSpan(m, f);
     },
-    info(message, fields) {
-      write("info", namespace, message, fields);
-    },
-    warn(message, fields) {
-      write("warn", namespace, message, fields);
-    },
-    error(message, fields) {
-      write("error", namespace, message, fields);
-      recordOnActiveSpan(message, fields);
-    },
+    info: (m, f) => write("info", namespace, m, f),
+    warn: (m, f) => write("warn", namespace, m, f),
   };
 }
 
@@ -62,36 +49,30 @@ export function createErrorId(): string {
 }
 
 export function formatError(error: unknown, errorId?: string): JsonObject {
-  const details: Record<string, JsonValue> = {
+  const name = extractErrorName(error);
+  return {
+    detail: inspectError(error),
     errorId: errorId ?? createErrorId(),
     message: extractErrorMessage(error),
+    ...(name !== undefined && { name }),
   };
-
-  const name = extractErrorName(error);
-  if (name !== undefined) {
-    details.name = name;
-  }
-
-  details.detail = inspectError(error);
-
-  return details;
 }
 
 function extractErrorName(error: unknown): string | undefined {
-  if (error instanceof Error) {
-    return error.name !== "Error" ? error.name : undefined;
-  }
-  if (isObject(error) && isNonEmptyString(error.name) && error.name !== "Error") {
-    return error.name;
-  }
-  return undefined;
+  const name = error instanceof Error ? error.name : isObject(error) ? error.name : undefined;
+  return isNonEmptyString(name) && name !== "Error" ? name : undefined;
 }
 
 function extractErrorMessage(error: unknown): string {
-  if (isObject(error) && !(error instanceof Error) && typeof error.message === "string") {
-    return error.message;
+  if (error == null) return "unknown error";
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.toString();
+  if (isObject(error) && typeof error.message === "string") return error.message;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
   }
-  return getErrorMessage(error);
 }
 
 export function formatErrorHint(event: {
@@ -100,38 +81,16 @@ export function formatErrorHint(event: {
 }): string {
   const rawName = isObject(event.details) ? event.details.name : undefined;
   const name = isNonEmptyString(rawName) ? rawName : undefined;
-  const message = typeof event.message === "string" ? event.message.trim() : "";
-
-  if (name && message.length > 0) {
-    return ` (${name}: ${truncateForDisplay(message)})`;
-  }
-  if (name) {
-    return ` (${name})`;
-  }
-  if (message.length > 0) {
-    return ` (${truncateForDisplay(message)})`;
-  }
-  return "";
-}
-
-function truncateForDisplay(value: string, maxChars = 160): string {
-  if (value.length <= maxChars) {
-    return value;
-  }
-  return `${value.slice(0, maxChars - 1).trimEnd()}…`;
+  const msg = typeof event.message === "string" ? event.message.trim() : "";
+  const shown = msg.length > 160 ? `${msg.slice(0, 159).trimEnd()}…` : msg;
+  return name && shown ? ` (${name}: ${shown})` : name || shown ? ` (${name || shown})` : "";
 }
 
 function resolveThreshold(): number {
   const configured = readEnv("EVE_LOG_LEVEL")?.toLowerCase();
-  if (
-    configured === "debug" ||
-    configured === "info" ||
-    configured === "warn" ||
-    configured === "error"
-  ) {
-    return LEVEL_SEVERITY[configured];
-  }
-  return LEVEL_SEVERITY.info;
+  return configured !== undefined && Object.hasOwn(LEVEL_SEVERITY, configured)
+    ? LEVEL_SEVERITY[configured as LogLevel]
+    : LEVEL_SEVERITY.info;
 }
 
 export function isLogLevelEnabled(level: LogLevel): boolean {
@@ -153,41 +112,67 @@ export function setLogRecordSubscriber(
   logRecordSubscriber = subscriber;
 }
 
+function isFormattedErrorObject(value: unknown): value is {
+  readonly errorId: string;
+  readonly message: string;
+  readonly name?: string;
+} {
+  return isObject(value) && typeof value.errorId === "string" && typeof value.message === "string";
+}
+
+function redactErrorObject(value: {
+  readonly errorId: string;
+  readonly name?: unknown;
+}): JsonObject {
+  return {
+    errorId: value.errorId,
+    message: "[redacted]",
+    ...(isNonEmptyString(value.name) && { name: value.name }),
+  };
+}
+
 function write(level: LogLevel, namespace: string, message: string, fields?: LogFields): void {
-  if (LEVEL_SEVERITY[level] < resolveThreshold()) {
-    return;
-  }
-  const subscriber = logRecordSubscriber;
-  if (subscriber !== undefined) {
+  if (LEVEL_SEVERITY[level] < resolveThreshold()) return;
+  const redactErrors = resolvedCoreHost().telemetry.redactsErrorContent?.() === true;
+  const rendered = fields === undefined ? undefined : renderLogFields(fields, { redactErrors });
+  if (logRecordSubscriber !== undefined) {
     try {
-      subscriber(
-        fields === undefined
-          ? { level, namespace, message }
-          : { level, namespace, message, fields: renderLogFields(fields) },
-      );
+      logRecordSubscriber({
+        level,
+        message,
+        namespace,
+        ...(rendered !== undefined && { fields: rendered }),
+      });
       return;
     } catch {}
   }
   const sink = level === "error" ? console.error : level === "warn" ? console.warn : console.log;
   const line = `[eve:${namespace}] ${message}`;
-  if (fields === undefined) {
-    sink(line);
-    return;
-  }
-  sink(line, renderLogFields(fields));
+  if (rendered === undefined) sink(line);
+  else sink(line, rendered);
 }
 
-export function renderLogFields(fields: LogFields): JsonObject {
+export function renderLogFields(
+  fields: LogFields,
+  options?: { readonly redactErrors?: boolean },
+): JsonObject {
+  const redactErrors = options?.redactErrors === true;
   const out: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(fields)) {
-    if (value === undefined) {
-      continue;
-    }
+    if (value === undefined) continue;
     if (value instanceof Error) {
-      out[key] = formatError(value);
-      continue;
+      const formatted = formatError(value);
+      out[key] = redactErrors
+        ? redactErrorObject({
+            errorId: String(formatted.errorId),
+            name: formatted.name,
+          })
+        : formatted;
+    } else if (redactErrors && isFormattedErrorObject(value)) {
+      out[key] = redactErrorObject(value);
+    } else {
+      out[key] = value as JsonValue;
     }
-    out[key] = value as JsonValue;
   }
   return out;
 }
@@ -197,77 +182,10 @@ function recordOnActiveSpan(message: string, fields?: LogFields): void {
 }
 
 export function inspectError(error: unknown): string {
-  return truncate(formatDetail(error, 0, []), MAX_DETAIL_BYTES);
-}
-
-type DetailEntry =
-  | readonly [string, { readonly raw: string }]
-  | readonly [string, { readonly value: unknown }];
-
-function descriptorEntry(value: object, key: string, label = key): DetailEntry | undefined {
-  const desc = Object.getOwnPropertyDescriptor(value, key);
-  if (desc === undefined) return undefined;
-  if (desc.get !== undefined) {
-    return [label, { raw: desc.set !== undefined ? "[Getter/Setter]" : "[Getter]" }];
-  }
-  if (desc.set !== undefined) return [label, { raw: "[Setter]" }];
-  return [label, { value: desc.value }];
-}
-
-function errorHeadline(error: Error): string {
-  try {
-    return String(error.stack ?? `${error.name}: ${error.message}`);
-  } catch {
-    return "[Error]";
-  }
-}
-
-function formatDetail(value: unknown, depth: number, ancestors: readonly object[]): string {
-  if (typeof value === "string") {
-    const clipped =
-      value.length > MAX_INSPECT_STRING_LENGTH
-        ? `${value.slice(0, MAX_INSPECT_STRING_LENGTH)}…`
-        : value;
-    return depth === 0 ? clipped : JSON.stringify(clipped);
-  }
-  if (typeof value === "bigint") return `${value}n`;
-  if (typeof value === "function") return `[Function ${value.name || "(anonymous)"}]`;
-  if (typeof value !== "object" || value === null) return String(value);
-  if (ancestors.includes(value)) return "[Circular]";
-  if (depth > INSPECT_DEPTH) return Array.isArray(value) ? "[Array]" : "[Object]";
-  const isArray = Array.isArray(value);
-  const entries: DetailEntry[] = isArray
-    ? value
-        .slice(0, MAX_INSPECT_ARRAY_LENGTH)
-        .map((item: unknown) => ["", { value: item }] as const)
-    : Object.keys(value).flatMap((key) => {
-        const entry = descriptorEntry(value, key);
-        return entry === undefined ? [] : [entry];
-      });
-  if (value instanceof AggregateError) {
-    const entry = descriptorEntry(value, "errors", "[errors]");
-    if (entry !== undefined) entries.unshift(entry);
-  }
-  if (value instanceof Error && "cause" in value) {
-    const entry = descriptorEntry(value, "cause", "[cause]");
-    if (entry !== undefined) entries.push(entry);
-  }
-  const indent = "  ".repeat(depth + 1);
-  const nested = [...ancestors, value];
-  const body = entries.map(([key, item]) => {
-    const rendered = "raw" in item ? item.raw : formatDetail(item.value, depth + 1, nested);
-    return `${indent}${key && `${key}: `}${rendered}`;
-  });
-  if (isArray && value.length > MAX_INSPECT_ARRAY_LENGTH) {
-    body.push(`${indent}... ${value.length - MAX_INSPECT_ARRAY_LENGTH} more`);
-  }
-  const head = value instanceof Error ? errorHeadline(value) : "";
-  const [open, close] = isArray ? ["[", "]"] : ["{", "}"];
-  if (body.length === 0) return head || `${open}${close}`;
-  return `${head && `${head} `}${open}\n${body.join(",\n")}\n${"  ".repeat(depth)}${close}`;
-}
-
-function truncate(value: string, maxBytes: number): string {
-  const { read } = new TextEncoder().encodeInto(value, new Uint8Array(maxBytes));
-  return read === value.length ? value : `${value.slice(0, read)}<…truncated>`;
+  return (
+    coreHost().telemetry?.inspectError?.(error) ??
+    (error instanceof Error
+      ? String(error.stack ?? `${error.name}: ${error.message}`)
+      : String(error))
+  );
 }
