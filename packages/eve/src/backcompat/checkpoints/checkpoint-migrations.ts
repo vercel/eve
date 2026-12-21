@@ -9,8 +9,9 @@ import {
 } from "#backcompat/v26/pre-v27-checkpoint.js";
 import { CheckpointRefusal, refuse } from "#backcompat/checkpoints/checkpoint-refusal.js";
 import { REACTIONS_STATE_KEY } from "#definitions/continuation.js";
-import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
+import { renderTaskResults } from "#execution/tasks/render.js";
 import {
+  isValidAuthSnapshot,
   TASK_CANCEL_REASON,
   type WorkflowToolHeldCommand,
 } from "#execution/tools/workflow/continuation-state.js";
@@ -73,9 +74,20 @@ function activeTurnIdFromProjection(projection: unknown): string | undefined {
   return undefined;
 }
 
-function migrateLegacyHeldCommands(rawHeld: unknown): WorkflowToolHeldCommand[] {
-  if (!Array.isArray(rawHeld)) return [];
+const LEGACY_COMPLETED_TASK_RESULT_NOTICE =
+  "This background task completed before a runtime upgrade and its raw output was omitted during migration. Re-run the task if its result is still needed.";
+const LEGACY_FAILED_TASK_RESULT_NOTICE =
+  "This background task failed before a runtime upgrade and its raw error details were omitted during migration. Re-run the task if still needed.";
+const LEGACY_HELD_CALL_DROPPED_NOTICE =
+  "A queued call for this background task was cancelled during a runtime upgrade because its original authorization context was unavailable. Re-run the task if still needed.";
+
+function migrateLegacyHeldCommands(rawHeld: unknown): {
+  readonly commands: WorkflowToolHeldCommand[];
+  readonly droppedCallIds: readonly string[];
+} {
+  if (!Array.isArray(rawHeld)) return { commands: [], droppedCallIds: [] };
   const commands: WorkflowToolHeldCommand[] = [];
+  const droppedCallIds: string[] = [];
   for (const item of rawHeld) {
     if (!isObject(item) || typeof item.kind !== "string") continue;
     if (item.kind === "cancel") {
@@ -88,7 +100,13 @@ function migrateLegacyHeldCommands(rawHeld: unknown): WorkflowToolHeldCommand[] 
     if (item.kind === "call" && isObject(item.call) && typeof item.call.callId === "string") {
       const call = item.call;
       const callId = item.call.callId;
+      if (!isValidAuthSnapshot(call.auth) || !isObject(call.agentContext)) {
+        droppedCallIds.push(callId);
+        continue;
+      }
       commands.push({
+        agentContext: structuredClone(call.agentContext) as JsonObject,
+        auth: structuredClone(call.auth),
         callId,
         ...(call.executeInput !== undefined && { executeInput: call.executeInput as JsonValue }),
         input: isObject(call.input) ? (call.input as JsonObject) : {},
@@ -99,7 +117,7 @@ function migrateLegacyHeldCommands(rawHeld: unknown): WorkflowToolHeldCommand[] 
       });
     }
   }
-  return commands;
+  return { commands, droppedCallIds };
 }
 
 function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecord {
@@ -141,14 +159,14 @@ function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecor
           if (!isObject(result)) continue;
           if (result.status === "completed") {
             pendingResults.push({
-              body: renderModelOutputText(result.output ?? null),
+              body: LEGACY_COMPLETED_TASK_RESULT_NOTICE,
               status: "completed",
               taskId: task.id,
               tool: task.name,
             });
-          } else if (result.status === "failed" && typeof result.error === "string") {
+          } else if (result.status === "failed") {
             pendingResults.push({
-              body: result.error,
+              body: LEGACY_FAILED_TASK_RESULT_NOTICE,
               status: "failed",
               taskId: task.id,
               tool: task.name,
@@ -164,13 +182,25 @@ function withoutLegacyRunningWork(checkpoint: CheckpointRecord): CheckpointRecor
       ) {
         continue;
       }
+      const { commands: heldCommands, droppedCallIds } = migrateLegacyHeldCommands(task.held);
+      const droppedSet = new Set(droppedCallIds);
+      for (const _droppedId of droppedCallIds) {
+        pendingResults.push({
+          body: LEGACY_HELD_CALL_DROPPED_NOTICE,
+          status: "failed",
+          taskId: task.id,
+          tool: task.name,
+        });
+      }
       const calls = Array.isArray(task.calls)
         ? task.calls.filter(
             (call): call is { callId: string; turnId: string } =>
-              isObject(call) && typeof call.callId === "string" && typeof call.turnId === "string",
+              isObject(call) &&
+              typeof call.callId === "string" &&
+              typeof call.turnId === "string" &&
+              !droppedSet.has(call.callId),
           )
         : [];
-      const heldCommands = migrateLegacyHeldCommands(task.held);
       const cancelled = task.cancelled === true;
       const resumable = task.resumable === true;
       const taskKind = task.kind === "agent" ? "agent" : "tool";

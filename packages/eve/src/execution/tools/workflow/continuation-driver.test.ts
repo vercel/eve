@@ -7,7 +7,13 @@ import type {
   WorkflowRunsPort,
   WorkflowRunStartRequest,
 } from "#context/core-host.js";
-import { SessionIdKey, SessionKey } from "#context/keys.js";
+import {
+  AuthKey,
+  InitiatorAuthKey,
+  SessionIdKey,
+  SessionKey,
+  SteeredByKey,
+} from "#context/keys.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import {
@@ -740,5 +746,90 @@ describe("workflowToolContinuationDriver", () => {
     expect(secondPrompt).toContain(
       'Tool \\"wf_job\\" is a workflow tool and requires a host that registers the \\"workflow-tool\\" continuation driver.',
     );
+  });
+
+  it("preserves original steeredBy auth on held serve calls even after a caller message clears SteeredByKey", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+    const mock = createMockWorkflowRunsPort();
+    const { base, ctx, drain } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("worker", "serve")],
+      turns: [
+        { toolCall: { id: "start-1", input: { job: "alpha" }, name: "worker" } },
+        "Started worker.",
+        () => {
+          const entry = mock.started[0]!.entry;
+          const taskId = entry.entryPoint === "execute" ? "" : entry.taskId;
+          return { toolCall: { id: "bob-reuse", input: { job: "beta", taskId }, name: "worker" } };
+        },
+        "Queued bob's follow-up.",
+        "Handled alice's message.",
+      ],
+    });
+
+    ctx.set(AuthKey, alice);
+    ctx.set(InitiatorAuthKey, alice);
+    const startedStep = await drain(base, { message: "Start alpha." });
+    const [detached0] = readWorkflowToolContinuations(startedStep.session.state).detached;
+    expect(detached0?.state.started).toBe(false);
+
+    ctx.set(AuthKey, bob);
+    ctx.set(InitiatorAuthKey, alice);
+    ctx.set(SteeredByKey, [bob]);
+    const steeredStep = await drain(startedStep.session, { message: "Bob: queue beta." });
+    const [detached1] = readWorkflowToolContinuations(steeredStep.session.state).detached;
+    expect(detached1?.state.heldCommands).toEqual([
+      expect.objectContaining({
+        auth: { current: bob, initiator: alice, steeredBy: [bob] },
+        callId: "bob-reuse",
+        input: { job: "beta" },
+        kind: "call",
+      }),
+    ]);
+
+    ctx.set(AuthKey, alice);
+    ctx.set(InitiatorAuthKey, alice);
+    ctx.delete(SteeredByKey);
+    const aliceStep = await drain(steeredStep.session, { message: "Alice: continue." });
+
+    await drain(
+      aliceStep.session,
+      wakeInput(detached1!.state.hookToken, {
+        from: {
+          callId: "start-1",
+          input: {},
+          runId: detached1!.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          taskId: detached1!.state.taskId,
+          toolName: "worker",
+          turnId: "turn_0",
+        },
+        kind: "started",
+      }),
+    );
+
+    expect(mock.sent).toEqual([
+      {
+        address: { hookToken: detached1!.state.hookToken, runId: detached1!.state.runId },
+        command: expect.objectContaining({
+          auth: { current: bob, initiator: alice, steeredBy: [bob] },
+          callId: "bob-reuse",
+          input: { job: "beta" },
+          kind: "call",
+        }),
+      },
+    ]);
   });
 });

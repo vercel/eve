@@ -5,15 +5,21 @@ import type {
   WorkflowRunStartRequest,
 } from "#context/core-host.js";
 import { AuthKey, InitiatorAuthKey, ParentSessionKey, SteeredByKey } from "#context/keys.js";
-import { captureAgentSessionContextFromContainer } from "#execution/agent-sessions/context.js";
+import type { SessionAuth } from "#context/session-context.js";
+import {
+  captureAgentSessionContextFromContainer,
+  type AgentSessionContext,
+} from "#execution/agent-sessions/context.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { deliverWorkflowRunInterrupt, stopRuns } from "#execution/stop-runs.js";
+import { isValidAuthSnapshot } from "#execution/tools/workflow/continuation-state.js";
 import type {
   WorkflowToolRunControlMessage,
   WorkflowToolRunOwner,
 } from "#execution/tools/workflow/messages.js";
 import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import type { HarnessSessionBase } from "#harness/types.js";
+import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { isRunTargetGone } from "#shared/run-errors.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
@@ -25,6 +31,18 @@ function sessionAuthOf(ctx: ContextContainer) {
     initiator: ctx.get(InitiatorAuthKey) ?? null,
     ...(steeredBy.length > 0 && { steeredBy }),
   };
+}
+
+function readSavedSessionAuth(value: unknown): SessionAuth | undefined {
+  if (!isValidAuthSnapshot(value)) return undefined;
+  const raw: object = value;
+  return raw as SessionAuth;
+}
+
+function readSavedAgentContext(value: unknown): AgentSessionContext | undefined {
+  if (!isObject(value)) return undefined;
+  const raw: object = value;
+  return raw as AgentSessionContext;
 }
 
 function isGoneTarget(error: unknown): boolean {
@@ -81,20 +99,25 @@ export function createSessionWorkflowRunsPort(input: {
     async send(address: WorkflowRunAddress, command: JsonObject): Promise<boolean> {
       let wire: WorkflowToolRunControlMessage;
       if (command.kind === "call" && typeof command.callId === "string") {
-        const session = input.session();
+        const auth = readSavedSessionAuth(command.auth);
+        if (auth === undefined) {
+          throw new Error(
+            `Workflow call command "${command.callId}" is missing its captured authorization snapshot.`,
+          );
+        }
+        const agentContext = readSavedAgentContext(command.agentContext);
+        if (agentContext === undefined) {
+          throw new Error(
+            `Workflow call command "${command.callId}" is missing its captured agent session context.`,
+          );
+        }
         const sequence = typeof command.sequence === "number" ? command.sequence : 0;
         const stepIndex = typeof command.stepIndex === "number" ? command.stepIndex : 0;
         const turnId = typeof command.turnId === "string" ? command.turnId : "";
         wire = {
           call: {
-            agentContext: captureAgentSessionContextFromContainer({
-              callId: command.callId,
-              ctx,
-              sequence,
-              session,
-              turnId,
-            }),
-            auth: sessionAuthOf(ctx),
+            agentContext,
+            auth,
             callId: command.callId,
             ...(command.executeInput !== undefined && { executeInput: command.executeInput }),
             input: (command.input ?? {}) as JsonObject,

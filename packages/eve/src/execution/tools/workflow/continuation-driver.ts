@@ -1,10 +1,11 @@
 import type { ToolResultPart } from "ai";
 
-import type { AlsContext } from "#context/container.js";
+import { ContextContainer, type AlsContext } from "#context/container.js";
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TaskOutputObserverKey } from "#context/keys.js";
 import { createLogger, logError } from "#context/logging.js";
 import { hasStage, stepCatalog } from "#definitions/harness/stack.js";
+import { captureAgentSessionContextFromContainer } from "#execution/agent-sessions/context.js";
 import {
   programAgentCallWorkflowReference,
   type ProgramAgentCallInput,
@@ -48,6 +49,7 @@ import {
   executeRunHookToken,
   generateTaskId,
   isAgentModelsWorkflowId,
+  isValidAuthSnapshot,
   MAX_WORKING_TASKS,
   packJsonRecord,
   parseWorkflowToolWake,
@@ -99,6 +101,8 @@ import { nextTaskHold } from "#kernel/session-state.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { TOO_MANY_TASKS_CODE, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
+import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { toError } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -119,10 +123,44 @@ function authSnapshotOf(als: AlsContext | undefined): DetachedTaskAuthSnapshot |
   const steeredBy = als.get(SteeredByKey) as readonly JsonValue[] | undefined;
   if (current === null && initiator === null && !steeredBy?.length) return undefined;
   return {
+    current: structuredClone(current),
+    initiator: structuredClone(initiator),
+    ...(steeredBy?.length && { steeredBy: structuredClone([...steeredBy]) }),
+  };
+}
+
+function captureCallAuth(als: AlsContext | undefined): DetachedTaskAuthSnapshot {
+  const current = structuredClone((als?.get(AuthKey) ?? null) as JsonValue);
+  const initiator = structuredClone((als?.get(InitiatorAuthKey) ?? null) as JsonValue);
+  const steeredBy = als?.get(SteeredByKey) as readonly JsonValue[] | undefined;
+  return {
     current,
     initiator,
-    ...(steeredBy?.length && { steeredBy: [...steeredBy] }),
+    ...(steeredBy && steeredBy.length > 0 && { steeredBy: structuredClone([...steeredBy]) }),
   };
+}
+
+function captureCallAgentContext(
+  als: AlsContext | undefined,
+  store: SessionStore,
+  state: Pick<WorkflowToolStartingState, "callId" | "sequence" | "turnId">,
+): JsonObject | undefined {
+  if (
+    !(als instanceof ContextContainer) ||
+    als.get(SessionAgentKey) === undefined ||
+    als.get(ChannelKey) === undefined
+  ) {
+    return undefined;
+  }
+  return packJsonRecord(
+    captureAgentSessionContextFromContainer({
+      callId: state.callId,
+      ctx: als,
+      sequence: state.sequence,
+      session: store.session(),
+      turnId: state.turnId,
+    }),
+  );
 }
 
 function runRequestIds(session: Pick<HarnessSession, "state">, runId: string): string[] {
@@ -315,6 +353,7 @@ async function sendHeldCommands(
 ): Promise<void> {
   if (!port || !commands?.length) return;
   for (const command of commands) {
+    if (command.kind === "call" && !isValidAuthSnapshot(command.auth)) continue;
     await port.send(address, packJsonRecord(command));
   }
 }
@@ -750,7 +789,10 @@ async function launchStartingBatch(
         turnId: state.turnId,
       }),
     );
+    const agentContext = captureCallAgentContext(runtime.ctx, store, state);
     const command: WorkflowToolHeldCommand = {
+      ...(agentContext !== undefined && { agentContext }),
+      auth: captureCallAuth(runtime.ctx),
       callId: state.callId,
       ...(state.executeInput !== undefined && { executeInput: state.executeInput }),
       input: state.input,

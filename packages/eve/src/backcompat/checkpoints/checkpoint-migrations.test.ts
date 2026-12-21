@@ -794,7 +794,7 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
     expect(sessionState["eve.harness.requestEnvelopeTokens"]).toBe(512);
   });
 
-  it("preserves undelivered v20 task.results for finished and live serve tasks across active and idle turns", () => {
+  it("omits raw v20 task.results output and error details during migration across active and idle turns", () => {
     const legacyWork = {
       calls: [],
       tasks: [
@@ -803,7 +803,9 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
           id: "finished-1",
           kind: "tool",
           name: "audit",
-          results: [{ output: { ok: true }, status: "completed" }],
+          results: [
+            { output: { ok: true, secretToken: "sk-live-secret-123" }, status: "completed" },
+          ],
           resumable: false,
         },
         {
@@ -811,7 +813,7 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
           id: "serve-1",
           kind: "tool",
           name: "worker",
-          results: [{ error: "partial failure", status: "failed" }],
+          results: [{ error: "DB_PASSWORD=top-secret-db-pass", status: "failed" }],
           resumable: true,
           run: { hookToken: "eve:task:s:serve-1", runId: "wrun_serve_1", started: true },
         },
@@ -834,11 +836,13 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
       queued?: { message?: string };
     };
     expect(idleTurn.queued?.message).toContain(
-      '<task_result id="finished-1" tool="audit" status="completed">{"ok":true}</task_result>',
+      '<task_result id="finished-1" tool="audit" status="completed">',
     );
     expect(idleTurn.queued?.message).toContain(
-      '<task_result id="serve-1" tool="worker" status="failed">partial failure</task_result>',
+      '<task_result id="serve-1" tool="worker" status="failed">',
     );
+    expect(idleTurn.queued?.message).not.toContain("sk-live-secret-123");
+    expect(idleTurn.queued?.message).not.toContain("top-secret-db-pass");
     expect(idleTurn.detached).toHaveLength(1);
 
     const activeUpgraded = migrateSessionCheckpoint({
@@ -860,11 +864,28 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
       metadata: { "eve.turn": "turn_0" },
       role: "user",
     });
-    expect(JSON.stringify(appended)).toContain("finished-1");
-    expect(JSON.stringify(appended)).toContain("partial failure");
+    const serialized = JSON.stringify(appended);
+    expect(serialized).toContain("finished-1");
+    expect(serialized).toContain("serve-1");
+    expect(serialized).not.toContain("sk-live-secret-123");
+    expect(serialized).not.toContain("top-secret-db-pass");
   });
 
-  it("migrates buffered v20 serve held call and cancel commands into state.heldCommands", () => {
+  it("preserves saved auth and agentContext on v20 held serve calls and fails closed when auth is missing", () => {
+    const bob = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "bob",
+      principalType: "user",
+    };
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      principalId: "alice",
+      principalType: "user",
+    };
+    const savedAuth = { current: bob, initiator: alice, steeredBy: [bob] };
+    const savedAgentContext = { agents: {}, dynamicSelections: {}, parent: { callId: "call-2" } };
     const upgraded = migrateSessionCheckpoint({
       ...eve083Checkpoint({
         "eve.work": {
@@ -874,15 +895,28 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
               calls: [
                 { callId: "call-1", turnId: "turn_0" },
                 { callId: "call-2", turnId: "turn_0" },
+                { callId: "call-no-auth", turnId: "turn_0" },
               ],
               held: [
                 {
                   call: {
+                    agentContext: savedAgentContext,
+                    auth: savedAuth,
                     callId: "call-2",
                     executeInput: { message: "follow up", target: "worker" },
                     input: { job: "beta" },
                     sequence: 0,
                     stepIndex: 1,
+                    turnId: "turn_0",
+                  },
+                  kind: "call",
+                },
+                {
+                  call: {
+                    callId: "call-no-auth",
+                    input: { job: "unverified" },
+                    sequence: 0,
+                    stepIndex: 2,
                     turnId: "turn_0",
                   },
                   kind: "call",
@@ -910,10 +944,17 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
       }
     ).snapshot.session.state["eve.harness.turnState"] as {
       detached?: readonly { state?: Record<string, unknown> }[];
+      queued?: { message?: string };
     };
     expect(turnState.detached?.[0]?.state).toMatchObject({
+      activeCalls: [
+        { callId: "call-1", turnId: "turn_0" },
+        { callId: "call-2", turnId: "turn_0" },
+      ],
       heldCommands: [
         {
+          agentContext: savedAgentContext,
+          auth: savedAuth,
           callId: "call-2",
           executeInput: { message: "follow up", target: "worker" },
           input: { job: "beta" },
@@ -926,6 +967,10 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
       ],
       started: false,
     });
+    expect(turnState.queued?.message).toContain(
+      '<task_result id="worker-abc" tool="worker" status="failed">',
+    );
+    expect(turnState.queued?.message).toContain("authorization context was unavailable");
   });
 });
 
