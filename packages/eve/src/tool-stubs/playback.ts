@@ -45,39 +45,44 @@ export class StubPlayback {
         error: `Persistent tool "${call.tool}" requires an unconditional stub.`,
       });
     }
+    const input = isObject(call.input) ? call.input : undefined;
     for (const candidate of candidates) {
+      if (
+        candidate.constraints.length > 0 &&
+        (input === undefined ||
+          candidate.constraints.some(({ property }) => !Object.hasOwn(input, property)))
+      ) {
+        continue;
+      }
       let matched = true;
+      let limitError: string | undefined;
       for (const { property, validator } of candidate.constraints) {
-        if (!isObject(call.input) || !Object.hasOwn(call.input, property)) {
-          matched = false;
-          break;
-        }
         try {
-          if (!validator.validate(call.input[property]).valid) {
+          if (!validator.validate(input![property]).valid) {
             matched = false;
             break;
           }
         } catch (error) {
           if (error instanceof JsonSchemaValidationLimitError) {
-            return this.record(call, {
-              kind: "error",
-              error: `Tool stub "${candidate.id}" matcher "${property}" could not evaluate input for tool "${call.tool}": ${error.message}`,
-            });
+            limitError ??= `Tool stub "${candidate.id}" matcher "${property}" could not evaluate input for tool "${call.tool}": ${error.message}`;
+            continue;
           }
           throw error;
         }
       }
-      if (matched) {
-        const outcomes = candidate.outcomes ?? [candidate.outcome!];
-        const position = Math.min(this.positions.get(candidate.id) ?? 0, outcomes.length - 1);
-        this.positions.set(candidate.id, position + 1);
-        return this.record(call, {
-          kind: "stub",
-          ruleId: candidate.id,
-          position,
-          outcome: outcomes[position]!,
-        });
+      if (!matched) continue;
+      if (limitError !== undefined) {
+        return this.record(call, { kind: "error", error: limitError });
       }
+      const outcomes = candidate.outcomes ?? [candidate.outcome!];
+      const position = Math.min(this.positions.get(candidate.id) ?? 0, outcomes.length - 1);
+      this.positions.set(candidate.id, position + 1);
+      return this.record(call, {
+        kind: "stub",
+        ruleId: candidate.id,
+        position,
+        outcome: outcomes[position]!,
+      });
     }
     return this.record(call, { kind: "real" });
   }

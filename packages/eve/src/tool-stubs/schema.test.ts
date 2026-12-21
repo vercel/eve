@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { readInProcessStubFailure } from "#tool-stubs/in-process-state.js";
 import { parseToolStubs } from "#tool-stubs/rules.js";
 import { StubPlayback } from "#tool-stubs/playback.js";
 
@@ -132,8 +134,14 @@ describe("supported tool stub constraints", () => {
         {
           id: "scoped",
           tool: "lookup",
-          match: { mode: { const: "batch" }, value: arraySchema },
+          match: { value: arraySchema, mode: { const: "batch" } },
           outcome: { response: "matched" },
+        },
+        {
+          id: "fallback",
+          tool: "lookup",
+          match: {},
+          outcome: { response: "fallback" },
         },
       ]),
     );
@@ -141,16 +149,50 @@ describe("supported tool stub constraints", () => {
       scopedPlayback.call({
         callId: "other-mode",
         tool: "lookup",
-        input: { mode: "single", value: overBudget },
-      }).kind,
-    ).toBe("real");
+        input: { value: overBudget, mode: "single" },
+      }),
+    ).toMatchObject({ kind: "stub", ruleId: "fallback" });
+    expect(
+      scopedPlayback.call({
+        callId: "missing-mode",
+        tool: "lookup",
+        input: { value: overBudget },
+      }),
+    ).toMatchObject({ kind: "stub", ruleId: "fallback" });
     expect(
       scopedPlayback.call({
         callId: "matching-mode",
         tool: "lookup",
-        input: { mode: "batch", value: overBudget },
+        input: { value: overBudget, mode: "batch" },
       }).kind,
     ).toBe("error");
+  });
+
+  it("persists matcher exhaustion errors as session failures in the in-process stub host", async () => {
+    const toolStubs = createInProcessToolStubs();
+    const scope = {
+      rules: parseToolStubs([
+        {
+          id: "large-array",
+          tool: "lookup",
+          match: { value: { type: "array", items: { type: "integer" } } },
+          outcome: { response: "matched" },
+        },
+      ]),
+      token: "tok-limit-test",
+    };
+    const sessionId = "session-limit-test";
+    const overBudget = Array.from({ length: 100_000 }, () => 1);
+    await toolStubs.serve(scope, sessionId, async () => {
+      const result = await toolStubs.call(scope, {
+        callId: "over",
+        tool: "lookup",
+        input: { value: overBudget },
+      });
+      expect(result.kind).toBe("error");
+    });
+    expect(readInProcessStubFailure(sessionId)).toContain("large-array");
+    expect(readInProcessStubFailure(sessionId)).toContain("complexity budget");
   });
 });
 
