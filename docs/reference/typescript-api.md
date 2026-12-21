@@ -171,7 +171,7 @@ try {
 }
 ```
 
-Use `agent.session(sessionId).send(message)` for conversations (`stream()` / `result()` on the delivery), or pass `(sessionId) => definition` to select an agent per session. Sessions default to in-memory; pass `{ storage: memory() | vercel() | kv() | indexedDb() }` from `eve/experimental/agent/storage` (import `createAgent` from `eve/experimental/agent/browser` in browsers; keep credentials server-side). Expose HTTP transport routes with `createFetchHandler(agent, options?)`, mount channel routes with `channels: { chat: channel }` and `createChannelHandler(agent, "chat")`, and handle durable queue wake webhooks with `createQueueHandler(agent)`.
+Use `agent.session(sessionId).send(message)` for conversations (`stream()` / `result()` on the delivery), or pass `(sessionId) => definition` to select an agent per session. Sessions default to in-memory; pass `{ storage: memory() | vercel() | kv() | indexedDb() }` from `eve/experimental/agent/storage` (import `createAgent` from `eve/experimental/agent/browser` in browsers; keep credentials server-side). Expose HTTP transport routes with `createFetchHandler(agent, { authorize, canAccessSession })` (or `{ public: true }`; fail-closed by default), mount channel routes with `channels: { chat: channel }` and `createChannelHandler(agent, "chat")`, and handle durable queue wake webhooks with `createQueueHandler(agent)`.
 
 ## Stability policy
 
