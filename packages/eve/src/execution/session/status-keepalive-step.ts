@@ -6,6 +6,8 @@ import { hydrateDurableSession } from "#execution/session.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { activeTurn } from "#protocol/session-projection/selectors.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 
@@ -27,6 +29,12 @@ export async function refreshChannelStatus(
   return await withSessionStateDelta(input, runRefreshChannelStatus);
 }
 
+function suspendedTurnOf(state: Parameters<typeof storedProjection>[0]) {
+  const { view } = storedProjection(state);
+  const turn = activeTurn(view);
+  return turn === undefined ? undefined : { turnId: turn.turnId, view };
+}
+
 async function runRefreshChannelStatus(
   input: RefreshChannelStatusInput,
 ): Promise<RefreshChannelStatusResult> {
@@ -43,7 +51,7 @@ async function runRefreshChannelStatus(
       hydrateDurableSession(durable),
       async (session) => {
         const adapterCtx = buildAdapterContext(adapter, ctx);
-        const refreshed = await keepalive.refresh(adapterCtx);
+        const refreshed = await keepalive.refresh(adapterCtx, suspendedTurnOf(durable.state));
         setChannelContext(ctx, { ...adapter, state: { ...adapterCtx.state } });
         return { result: refreshed, session };
       },

@@ -31,6 +31,7 @@ import {
 import { compareSlackTs } from "#channels/slack/thread.js";
 import {
   hasActiveStatus,
+  noteTypingCleared,
   refreshActiveStatus,
   STATUS_KEEPALIVE_INTERVAL_MS,
   STATUS_SUSPENDED_MAX_REFRESHES,
@@ -49,7 +50,7 @@ import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
-import { sessionTables } from "#protocol/session-projection/session-view.js";
+import { sessionTables, snapshotOf } from "#protocol/session-projection/session-view.js";
 import { isCompiledChannel, setChannelBuildMetadata } from "#channel/compiled-channel.js";
 import type {
   SlackAnswerContext,
@@ -94,6 +95,7 @@ function rebuildSlackContext(
     threadRootGone: () => checkThreadRootGone({ slack, state }),
     onPosted() {
       state.postedInThread = true;
+      noteTypingCleared(state);
     },
     onSessionStatus(status) {
       state.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
@@ -300,7 +302,12 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
     channel.adapter.statusKeepalive = {
       intervalMs: STATUS_KEEPALIVE_INTERVAL_MS,
       maxRefreshes: STATUS_SUSPENDED_MAX_REFRESHES,
-      refresh: (ctx) => refreshActiveStatus(ctx as SlackEventContext),
+      refresh: (ctx, turn) =>
+        refreshActiveStatus(
+          ctx as SlackEventContext,
+          status,
+          turn && { turnId: turn.turnId, view: snapshotOf(turn.view) },
+        ),
       shouldRefresh: (state) => hasActiveStatus(state as SlackChannelState),
     };
   }

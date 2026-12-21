@@ -146,7 +146,7 @@ export default slackChannel({
 
 `status(ctx, next)` controls a turn's Slack status synchronously without side effects. `ctx` carries `turnId`, `phase` (`"working"`, `"paused"`, or `"settled"`), `view`, `codeChannel`, `quiet`, and `audience`. It returns `{ text, session }`: `text` is the thread typing indicator (`assistant.threads.setStatus`) or `null`, and `session` is the Agent Session state (`"processing"`, `"suspended"`, `"active"`) or `null`.
 
-eve diffs updates, owns queueing, keepalives, and backoff, skips `"suspended"`/`"active"` if `"processing"` was never sent, and always clears an opened session to `"active"` when the turn settles. Override `received` as well to suppress initial typing text or prevent a code channel from opening a session before the turn starts. This renderer keeps typing indicators in ordinary threads until a `plan` tool runs, then enables Agent Session status (and Slack's Stop button):
+eve runs it as the turn progresses and on each 75-second refresh, diffs updates, owns queueing and backoff, skips `"suspended"`/`"active"` if `"processing"` was never sent, and always clears an opened session to `"active"` when the turn settles. Override `received` as well to suppress initial typing text or prevent a code channel from opening a session before the turn starts. This renderer keeps typing indicators in ordinary threads until a `plan` tool runs, then enables Agent Session status (and Slack's Stop button):
 
 ```ts title="agent/channels/slack.ts"
 import { defineSlackRenderer, slackChannel } from "eve/channels/slack";

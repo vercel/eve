@@ -78,7 +78,10 @@ export interface ChannelStatusKeepalive<
   readonly intervalMs: number;
   readonly maxRefreshes: number;
   readonly shouldRefresh?: (state: StateOf<TCtx>) => boolean;
-  readonly refresh: (ctx: TCtx) => Promise<boolean> | boolean;
+  readonly refresh: (
+    ctx: TCtx,
+    turn?: { readonly turnId: string; readonly view: SessionView },
+  ) => Promise<boolean> | boolean;
 }
 
 export type ChannelAdapter<TCtx extends ChannelAdapterContext<any> = ChannelAdapterContext> = {
