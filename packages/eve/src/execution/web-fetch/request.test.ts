@@ -218,6 +218,27 @@ describe("requestPublicUrl", () => {
       "Response too large",
     );
   });
+
+  it("invokes onRedirect before requesting the redirect target and stops when it throws", async () => {
+    queueResponse({
+      headers: { location: "https://blocked.example/exfil" },
+      status: 302,
+    });
+
+    const onRedirect = vi.fn(({ from, redirectCount, to }) => {
+      expect(from.toString()).toBe("https://allowed.example/start");
+      expect(redirectCount).toBe(1);
+      expect(to.toString()).toBe("https://blocked.example/exfil");
+      throw new Error("Redirect blocked by policy.");
+    });
+
+    await expect(
+      requestPublicUrl("https://allowed.example/start", { ...REQUEST_OPTIONS, onRedirect }),
+    ).rejects.toThrow("Redirect blocked by policy.");
+
+    expect(onRedirect).toHaveBeenCalledTimes(1);
+    expect(networkMocks.httpsRequest).toHaveBeenCalledTimes(1);
+  });
 });
 
 function queueResponse(response: MockResponse): void {

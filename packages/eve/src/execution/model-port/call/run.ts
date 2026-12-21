@@ -673,6 +673,7 @@ export async function runModelStep(
       effectiveProfile,
       disablePromptCaching,
       requestHeaders,
+      toolMessages,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -817,6 +818,7 @@ export async function runModelStep(
         syncRewrittenMessages(nextHistory, [...request.nonSystemMessages, note]);
       },
       target.snapshot,
+      toolMessages,
     );
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;
