@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createAgent } from "#embed/create-agent.js";
 import { readInProcessRun } from "#execution/hosts.js";
 import { SESSION_ADDRESS_ATTRIBUTE } from "#execution/session-members.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createFencedChannelRuntime as createLocalRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { resetTestRealm } from "#testing/reset-test-realm.js";
 

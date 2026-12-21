@@ -7,7 +7,7 @@ import { isHttpRouteDefinition } from "#channel/routes.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import type { ConversationContext } from "#context/conversation-context.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createFencedChannelRuntime as createLocalRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineTool } from "#public/tools/index.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";

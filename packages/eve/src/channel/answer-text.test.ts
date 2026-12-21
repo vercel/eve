@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createChannelOperations } from "#channel/channel-operations.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createFencedChannelRuntime as createLocalRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { createScriptedModel } from "#testing/scripted-model.js";

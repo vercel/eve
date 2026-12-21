@@ -9,7 +9,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { createEmbeddedSession as createSession } from "#hosts/runtime/fenced-channel-runtime.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createCompiledTestRuntime as createLocalRuntime } from "#testing/session-host/compiled-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { traceTestPhases } from "#testing/test-phase-trace.js";

@@ -14,7 +14,7 @@ import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-
 import { dispatchWorkflowSessionCommand } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createCompiledTestRuntime as createLocalRuntime } from "#testing/session-host/compiled-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { getRun, setWorld } from "#hosts/workflow/runtime/runtime.js";
@@ -78,6 +78,7 @@ async function withCustomDataSession(
   const test = await createTestRuntime({
     agent: {
       definition: defineAgent({
+        experimental: { workflow: { retention: "default" } },
         model: defineDynamic(() => ({ model: options.model, modelContextWindowTokens: 200_000 })),
       }),
       name: options.name,

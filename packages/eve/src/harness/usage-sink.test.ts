@@ -14,7 +14,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import { recordUsage } from "#harness/usage-sink.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createFencedChannelRuntime as createLocalRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";

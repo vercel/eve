@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { ResponseSegment } from "#client/session-utils.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createFencedChannelRuntime as createLocalRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";

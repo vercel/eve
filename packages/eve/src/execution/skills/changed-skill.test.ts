@@ -6,7 +6,7 @@ import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createCompiledTestRuntime as createLocalRuntime } from "#testing/session-host/compiled-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineSkill } from "#public/skills/index.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";

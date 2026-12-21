@@ -8,7 +8,7 @@ import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-san
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createCompiledTestRuntime as createLocalRuntime } from "#testing/session-host/compiled-session.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";

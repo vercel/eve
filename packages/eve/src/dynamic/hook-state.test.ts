@@ -9,7 +9,7 @@ import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createFencedChannelRuntime as createLocalRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import {
   finalizeInstrumentationProviders,
   registerInstrumentationProvider,

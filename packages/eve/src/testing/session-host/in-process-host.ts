@@ -1,7 +1,10 @@
 import type { Runtime } from "#channel/types.js";
 import { sessionLineStore } from "#execution/hosts.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
-import { createFencedTestRuntime, type FencedTestRuntime } from "#testing/fenced-test-runtime.js";
+import {
+  createCompiledTestRuntime,
+  type CompiledTestRuntime,
+} from "#testing/session-host/compiled-session.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { StoredWait } from "#testing/local-world-database.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
@@ -29,7 +32,7 @@ export interface InProcessEntryRun {
   cancel(): Promise<void>;
   flushDeliveries(): Promise<void>;
   waitForTurnStepIdle(): Promise<void>;
-  readonly runtime: FencedTestRuntime;
+  readonly runtime: CompiledTestRuntime;
 }
 
 export async function startInProcessEntry(
@@ -40,7 +43,7 @@ export async function startInProcessEntry(
     readonly workflows?: readonly WorkflowBody[];
   } = {},
 ): Promise<InProcessEntryRun> {
-  const runtime = createFencedTestRuntime(
+  const runtime = createCompiledTestRuntime(
     { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
     { callbackBaseUrl: options.callbackBaseUrl ?? IN_PROCESS_CALLBACK_BASE_URL },
   );
@@ -134,7 +137,7 @@ export const inProcessHost: SessionHostKind = {
 };
 
 async function makeInProcessHost(_setup: HostSetup = {}): Promise<HostUnderTest> {
-  const runtime = createFencedTestRuntime(
+  const runtime = createCompiledTestRuntime(
     { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
     { callbackBaseUrl: IN_PROCESS_CALLBACK_BASE_URL },
   );

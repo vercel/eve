@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import { BUNDLE_FORMAT_VERSION, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import { compilePortableBundle } from "#internal/portable/portable.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createCompiledTestRuntime as createLocalRuntime } from "#testing/session-host/compiled-session.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { markMockModel } from "#internal/mock-model-identity.js";

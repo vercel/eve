@@ -1,5 +1,5 @@
 import type { Runtime } from "#channel/types.js";
-import { createFencedTestRuntime } from "#testing/fenced-test-runtime.js";
+import { createCompiledTestRuntime } from "#testing/session-host/compiled-session.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
 
@@ -18,12 +18,14 @@ const IN_PROCESS_CALLBACK_BASE_URL = "http://conformance.in-process";
 export function inProcessConformanceHost(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): ConformanceHost {
-  const runtime = createFencedTestRuntime(
+  const runtime = createCompiledTestRuntime(
     { compiledArtifactsSource },
     { callbackBaseUrl: IN_PROCESS_CALLBACK_BASE_URL },
   );
   return {
-    addressClaimed: async (continuationToken) => runtime.holds(continuationToken),
+    addressClaimed: async (continuationToken) =>
+      runtime.holds(continuationToken) ||
+      (await runtime.resolveContinuation(continuationToken)) !== undefined,
     cancelRunOutsideEve: async () => {
       throw new Error("An in-process session has no run to cancel outside eve.");
     },

@@ -1,7 +1,7 @@
 // @linux-only: provider tool stubs; compiled from memory
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgent } from "#embed/create-agent.js";
-import { createFencedTestRuntime as createLocalRuntime } from "#testing/fenced-test-runtime.js";
+import { createFencedChannelRuntime as createLocalRuntime } from "#hosts/runtime/fenced-channel-runtime.js";
 import { mockModel, type MockModelTool } from "#evals/mock-model.js";
 import { always } from "#public/tools/approval/index.js";
 import { agent } from "#tools/framework/agent-entry.js";
