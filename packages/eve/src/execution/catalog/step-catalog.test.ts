@@ -1504,5 +1504,22 @@ describe("buildStepCatalog", () => {
         expect(linear.calls).toEqual([]);
       });
     });
+
+    it("keeps input required in eve__tool schema while defaulting omitted input to {} at runtime", async () => {
+      const { catalog } = await catalogContext({
+        tools: [inlineTool("ping", { deferred: true })],
+      });
+      const callTool = catalog.advertised.get(CALL_TOOL_NAME)!;
+      expect(shape(catalog, CALL_TOOL_NAME).required).toEqual(["name", "input"]);
+
+      const schema = callTool.inputSchema as {
+        "~standard": {
+          validate(value: unknown): Promise<{ issues?: readonly unknown[]; value?: unknown }>;
+        };
+      };
+      const validated = await schema["~standard"].validate({ name: "ping" });
+      expect(validated.issues).toBeUndefined();
+      expect(validated.value).toEqual({ input: {}, name: "ping" });
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { classifyAgentRootEntry, getDirectoryEntryType } from "#discover/filesystem.js";
@@ -68,11 +68,34 @@ async function isAgentRoot(directory: string, strict = false): Promise<boolean> 
   });
 }
 
+async function hasEvePackageDependency(projectPath: string): Promise<boolean> {
+  const raw = await readFile(resolve(projectPath, "package.json"), "utf8").catch(() => undefined);
+  if (raw === undefined) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return false;
+    const pkg = parsed as Record<string, unknown>;
+    return ["dependencies", "devDependencies", "peerDependencies"].some((field) => {
+      const deps = pkg[field];
+      return typeof deps === "object" && deps !== null && "eve" in deps;
+    });
+  } catch {
+    return false;
+  }
+}
+
 async function isExistingEveProject(
   projectPath: string,
   entries: readonly string[],
 ): Promise<boolean> {
   if (await isAgentRoot(projectPath, true)) return true;
+  if (
+    entries.includes("package.json") &&
+    (await hasEvePackageDependency(projectPath)) &&
+    (await isAgentRoot(projectPath))
+  ) {
+    return true;
+  }
   if (
     (entries.includes("package.json") || entries.includes("vercel.json")) &&
     entries.includes("agent") &&

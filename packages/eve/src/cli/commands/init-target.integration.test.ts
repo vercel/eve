@@ -125,6 +125,17 @@ describe("resolveInitTarget", () => {
     await expect(resolveTarget(projectPath, ".")).rejects.toThrow("An eve project already exists");
   });
 
+  it("still detects a flat-layout eve project with package.json eve dependency and tools/ but no prompt files", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-flat-tools-");
+    await writeFile(
+      join(projectPath, "package.json"),
+      JSON.stringify({ dependencies: { eve: "^0.1.0" }, name: "flat-agent" }),
+    );
+    await mkdir(join(projectPath, "tools"));
+
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("An eve project already exists");
+  });
+
   it("lists arbitrary content with a runnable init hint and caps long entry lists", async () => {
     const projectPath = await createScratchDirectory("eve-init-target-content-");
     await writeFile(join(projectPath, "README.md"), "# Existing\n");

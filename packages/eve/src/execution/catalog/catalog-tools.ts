@@ -64,6 +64,8 @@ export function dynamicCallRoute(
       required: ["name", "input"],
       additionalProperties: false,
     },
+    normalizeInput: (value) =>
+      isObject(value) && !("input" in value) ? { ...value, input: {} } : value,
     prewarmTargetField: "name",
     target: (input, { callable }) => {
       const name = targetName(input);
