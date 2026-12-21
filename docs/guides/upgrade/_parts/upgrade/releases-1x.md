@@ -4,6 +4,10 @@ Read the notes for every release newer than yours. The [eve changelog](https://g
 
 On the Postgres world, run `@workflow/world-postgres`'s `bootstrap` before you deploy 1.2, 1.5, or 1.12, and before 1.8 if the database was created before 5.0.
 
+### 1.22
+
+- **Breaking (experimental):** `experimental.compaction` and the `eve/experimental/compaction` subpath are retired, and `extends: false` is replaced by `HarnessMount` (`Harness | { replace: Harness } | false`) on `defineAgent({ experimental: { harness } })`. Migrate compaction strategies such as `textCompaction()` to `eve/experimental/harness` mounted under `experimental.harness`; see [Harness](/docs/experimental/harness) ([#8027](https://github.com/vercel/eve/pull/8027), [#8056](https://github.com/vercel/eve/pull/8056)).
+
 ### 1.21
 
 - Agents with no configured model (including newly scaffolded projects) now default to `google/gemini-helium` with `reasoning: "medium"`; explicit `model` and `reasoning` settings are unchanged ([#8065](https://github.com/vercel/eve/pull/8065)).
@@ -79,7 +83,7 @@ No migration steps.
 ### 1.7
 
 - Remove `modelContextWindowTokens` overrides you set for Vertex AI or Bedrock models on AI Gateway: eve reads the context window from Gateway metadata ([#7120](https://github.com/vercel/eve/pull/7120)).
-- To keep text summaries on OpenAI Responses models, which now compact on OpenAI, set `compaction.model` or mount `textCompaction()` (or `createCompactionHarness({ model, instructions })`) from `eve/experimental/harness` on `experimental.harness` (the earlier `experimental.compaction` option was retired; see [Harness](/docs/experimental/harness)) ([#6811](https://github.com/vercel/eve/pull/6811)).
+- To keep text summaries on OpenAI Responses models, which now compact on OpenAI, set `compaction.model` or set `experimental.compaction` to `textCompaction()` (in 1.22, `experimental.compaction` moved to `experimental.harness` from `eve/experimental/harness`) ([#6811](https://github.com/vercel/eve/pull/6811)).
 - Extension mounts that import an undeclared package subpath now fail with `discover/extension-mount-subpath-unsupported` instead of mounting the package root ([#7111](https://github.com/vercel/eve/pull/7111)).
 - `httpBasic()` rejects requests when its username or password is unset ([#7018](https://github.com/vercel/eve/pull/7018)).
 

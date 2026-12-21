@@ -119,15 +119,15 @@ export default defineAgent({
 
 Use the exported factories to customize one policy while keeping or selectively replacing the rest of the stack:
 
-| Export                                            | Options and behavior                                                                                                                                                                                                                  |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `createCompactionHarness(options?)`               | Default native-then-text compaction. Accepts `{ model?, instructions?, threshold? }`. Setting `model` or `instructions` uses text summaries directly.                                                                                 |
-| `textCompaction(options?)`                        | Text-summary checkpoint compaction. Accepts `{ model?, instructions?, threshold?, placement?: "top" \| "bottom" }`. `"bottom"` places the checkpoint after kept messages and before the live user turn.                               |
-| `nativeCompaction(options?)`                      | Provider-native compaction only (OpenAI Responses models; throws on models without native compaction). Accepts `{ threshold? }`.                                                                                                      |
-| `referenceCompaction(options?)`                   | Text-summary compaction that writes compacted transcripts to the sandbox (default `/tmp/.eve/compaction`) and lists their paths in the summary. Accepts `TextCompactionOptions` plus `{ directory?, ensureSandbox? }`.                |
-| `createMaxStepsHarness(limit, options?)`          | Per-turn step limit where `limit` is a positive number or `(ctx) => number`. `options.onExceed` is `"fail"` (default, code `TURN_STEP_LIMIT`), `"cancel"`, or `"wrapUp"` (hides tools on the final step and asks for a final answer). |
-| `createPromptCacheHarness(options?)`              | Sets `promptCache: { mode: "auto" }` (`shapePromptCache`, default `true`) and announces Anthropic cache wait budgets (`experimentalCacheAwareWaitsOnly`, default `false`).                                                            |
-| `createStructuredOutputHarness(schema, options?)` | Adds a dedicated reply tool (`toolName`, default `"structured_reply"`) and retries up to `maxRetries` (default `2`) before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.                                                                |
+| Export                                            | Options and behavior                                                                                                                                                                                                                                                              |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createCompactionHarness(options?)`               | Default native-then-text compaction. Accepts `{ model?, instructions?, threshold? }`. Setting `model` or `instructions` uses text summaries directly.                                                                                                                             |
+| `textCompaction(options?)`                        | Text-summary checkpoint compaction. Accepts `{ model?, instructions?, threshold?, placement?: "top" \| "bottom" }`. `"bottom"` places the checkpoint after kept messages and before the live user turn.                                                                           |
+| `nativeCompaction(options?)`                      | Provider-native compaction only (OpenAI Responses models; throws on models without native compaction). Accepts `{ threshold? }`.                                                                                                                                                  |
+| `referenceCompaction(options?)`                   | Text-summary compaction that writes compacted transcripts to the sandbox (default `/tmp/.eve/compaction`) and lists their paths in the summary. Accepts `TextCompactionOptions` plus `{ directory?, ensureSandbox? }`.                                                            |
+| `createMaxStepsHarness(limit, options?)`          | Per-turn step limit where `limit` is a positive number or `(ctx) => number`. `options.onExceed` is `"fail"` (default, code `TURN_STEP_LIMIT`), `"cancel"`, or `"wrapUp"` (hides tools on the final step and asks for a final answer).                                             |
+| `createPromptCacheHarness(options?)`              | Sets `promptCache: { mode: "auto" }` (`shapePromptCache`, default `true`) and announces Anthropic cache wait budgets; set `experimentalCacheAwareWaitsOnly: true` to announce only when `modelOptions.experimentalCacheAwareWaits` is enabled (default `false`, always announce). |
+| `createStructuredOutputHarness(schema, options?)` | Adds a dedicated reply tool (`toolName`, default `"structured_reply"`) and retries up to `maxRetries` (default `2`) before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.                                                                                                            |
 
 ### Replacing the default stack
 
@@ -164,11 +164,11 @@ export default defineAgent({
 
 ### Handling compaction overflow and model errors
 
-In a custom `call` or `compact` stage, check `CompactionOverflowError` when history still exceeds the model's context window after compaction, and use `isModelCallError()` to inspect structured provider failure reasons (`error.reason.kind`):
+In a custom `compact` stage, `ctx.call()` (or `below()`) throws `CompactionOverflowError` when the compaction request overflows the model's context window, so a strategy can shrink the transcript and retry. In a `call` stage, use `isModelCallError()` to inspect structured provider failure reasons (`error.reason.kind`):
 
 ```ts title="agent/agent.ts"
 import { defineAgent } from "eve";
-import { CompactionOverflowError, defineHarness, isModelCallError } from "eve/experimental/harness";
+import { defineHarness, isModelCallError } from "eve/experimental/harness";
 
 const fallbackHarness = defineHarness({
   call: async (ctx, below) => {
@@ -178,8 +178,8 @@ const fallbackHarness = defineHarness({
       if (
         ctx.purpose === "turn" &&
         !ctx.hasEmittedOutput &&
-        (error instanceof CompactionOverflowError ||
-          (isModelCallError(error) && error.reason.kind === "context_overflow"))
+        isModelCallError(error) &&
+        error.reason.kind === "context_overflow"
       ) {
         return await below({ model: "google/gemini-helium" });
       }
