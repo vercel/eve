@@ -166,9 +166,10 @@ export class EvalSessionManager {
   /** @internal */
   async cleanup(
     signal: AbortSignal,
-    options?: { readonly reason?: string },
+    options?: { readonly reason?: string; readonly scope?: "all" | "created" },
   ): Promise<readonly PromiseSettledResult<void>[]> {
-    return await cleanupEvalSessions(this.#createdSessions, signal, options?.reason);
+    const targets = options?.scope === "all" ? this.#sessions : this.#createdSessions;
+    return await cleanupEvalSessions(targets, signal, options?.reason);
   }
 
   #register(

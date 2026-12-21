@@ -90,7 +90,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
   if (timedOut) {
     const cleanupResults = await manager.cleanup(
       AbortSignal.timeout(EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS),
-      { reason: "Eval timed out" },
+      { reason: "Eval timed out", scope: "all" },
     );
     const cleanupErrors = cleanupResults.flatMap((result) =>
       result.status === "rejected" ? [toErrorMessage(result.reason)] : [],
@@ -111,7 +111,7 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
   if (!timedOut) {
     const cleanupResults = await manager.cleanup(
       AbortSignal.timeout(EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS),
-      { reason: "Eval finished" },
+      { reason: "Eval finished", scope: "created" },
     );
     const cleanupErrors = cleanupResults.flatMap((entry) =>
       entry.status === "rejected" ? [toErrorMessage(entry.reason)] : [],

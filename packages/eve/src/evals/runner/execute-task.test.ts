@@ -232,5 +232,28 @@ describe("executeTask session cleanup", () => {
     });
     expect(failed.error).toBe("assertion boom");
     expect(ended).toEqual([{ id: "created-1", reason: "Eval finished" }]);
+
+    ended.length = 0;
+    const timedOut = await executeTask({
+      client,
+      evaluation: {
+        id: "timeout-cleans-attached",
+        test: async (t: {
+          session(): Promise<unknown>;
+          target: { attach(id: string): unknown };
+        }) => {
+          await t.session();
+          t.target.attach("external-1");
+          await new Promise(() => {});
+        },
+      } as never,
+      target,
+      timeoutMs: 25,
+    });
+    expect(timedOut.error).toBeDefined();
+    expect(ended).toEqual([
+      { id: "created-1", reason: "Eval timed out" },
+      { id: "external-1", reason: "Eval timed out" },
+    ]);
   });
 });

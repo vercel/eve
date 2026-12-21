@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import {
   ASK_QUESTION_INPUT_SCHEMA,
   ASK_QUESTION_TOOL_DESCRIPTION,
@@ -76,6 +77,39 @@ describe("askQuestion", () => {
         question: "Blue or blue?",
       }),
     ).toBe(false);
+  });
+
+  it("keeps portable DEFAULT_ASK_QUESTION schema validation in sync with optional option ids", () => {
+    const schema = DEFAULT_ASK_QUESTION.inputSchema as {
+      "~standard": { validate(value: unknown): { issues?: readonly unknown[] } };
+    };
+    expect(
+      schema["~standard"].validate({
+        options: [
+          { description: "Warm and bold.", id: "red", label: "Red (Recommended)" },
+          { description: "Calm and cool.", id: "blue", label: "Blue" },
+        ],
+        question: colorQuestion.question,
+      }).issues,
+    ).toBeUndefined();
+    expect(
+      schema["~standard"].validate({
+        options: [
+          { description: "Warm and bold.", id: "dup", label: "Red (Recommended)" },
+          { description: "Calm and cool.", id: "dup", label: "Blue" },
+        ],
+        question: colorQuestion.question,
+      }).issues,
+    ).toBeDefined();
+    expect(
+      schema["~standard"].validate({
+        options: [
+          { description: "Warm and bold.", id: "Blue", label: "Red (Recommended)" },
+          { description: "Calm and cool.", label: "Blue" },
+        ],
+        question: colorQuestion.question,
+      }).issues,
+    ).toBeDefined();
   });
 });
 
