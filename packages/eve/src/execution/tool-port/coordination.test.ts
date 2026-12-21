@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { ContextContainer } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
+import { stackOf } from "#definitions/harness/stack.js";
 import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import {
   assertUniqueCoordinationCallIds,
@@ -7,6 +10,9 @@ import {
   resolveToolCallInputObject,
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
+import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
+import { emptySessionView } from "#protocol/session-projection/fold.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import {
   createCoordinationRequestFromToolCall,
   forgetFinishedRuns,
@@ -351,6 +357,105 @@ describe("runtime results", () => {
 
     expect(JSON.stringify(settled?.part.output)).toContain("deployed to https://api.example");
     expect(JSON.stringify(settled?.part.output)).not.toContain('"deployed":true');
+  });
+
+  it("preserves authored error projections and harness toolResult semantics through projectToolSettlement", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session");
+    const seenAuthored: boolean[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            seenAuthored.push(toolCtx.authoredProjection);
+            return below();
+          },
+        }),
+        label: "test",
+      },
+    ]);
+    const scope = {
+      attachments: NOOP_ATTACHMENTS,
+      ctx,
+      history: [],
+      stack,
+      view: emptySessionView(),
+    };
+
+    const errorTextResult = await projectToolSettlement({
+      callId: "call-err-text",
+      ctx,
+      definition: {
+        description: "Run command.",
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "run_cmd",
+        toModelOutput: (output) =>
+          toolOutput.errorText(`exit ${(output as { exitCode: number }).exitCode}`),
+      },
+      isError: true,
+      output: { exitCode: 124, secret: "hidden" },
+      projectErrorOutput: true,
+      scope,
+      toolName: "run_cmd",
+    });
+    expect(errorTextResult).toEqual({ type: "error-text", value: "exit 124" });
+
+    const errorJsonResult = await projectToolSettlement({
+      callId: "call-err-json",
+      ctx,
+      definition: {
+        description: "Summarize error.",
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "summarize",
+        toModelOutput: (output) => toolOutput.json({ summary: (output as { msg: string }).msg }),
+      },
+      isError: true,
+      output: { msg: "failed", raw: "ignored" },
+      projectErrorOutput: true,
+      scope,
+      toolName: "summarize",
+    });
+    expect(errorJsonResult).toEqual({ type: "error-json", value: { summary: "failed" } });
+    expect(seenAuthored).toEqual([true, true]);
+
+    const tools = new Map([
+      [
+        "deploy",
+        {
+          description: "Deploy.",
+          inputSchema: jsonSchema({ type: "object" }),
+          name: "deploy",
+          toModelOutput: (output: unknown) =>
+            toolOutput.text(`deployed ${(output as { url: string }).url}`),
+        },
+      ],
+    ]);
+    const [rawCall, projectedCall] = await runtimeResultCalls(
+      [
+        {
+          callId: "call-raw",
+          kind: "tool-result",
+          output: { url: "https://raw.example" },
+          toolName: "deploy",
+        },
+        {
+          callId: "call-projected",
+          kind: "tool-result",
+          output: { url: "https://proj.example" },
+          toolName: "deploy",
+        },
+      ],
+      tools,
+      ctx,
+      new Set(["call-raw"]),
+      scope,
+    );
+    expect(rawCall?.part.output).toEqual({ type: "json", value: { url: "https://raw.example" } });
+    expect(projectedCall?.part.output).toEqual({
+      type: "text",
+      value: "deployed https://proj.example",
+    });
+    expect(seenAuthored).toEqual([true, true, true]);
   });
 });
 

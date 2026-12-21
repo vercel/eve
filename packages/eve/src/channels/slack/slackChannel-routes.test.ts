@@ -1000,6 +1000,138 @@ describe("slackChannel thread history", () => {
     expect(input[startsNewAddress]).toBeUndefined();
   });
 
+  it("deduplicates threadContext since last-agent-reply across rapid and out-of-order deliveries inside deliver()", async () => {
+    const threadTs = "1700000000.000001";
+    const m2Ts = "1700000000.000002";
+    const m3Ts = "1700000000.000003";
+    const m4Ts = "1700000000.000004";
+    const m5Ts = "1700000000.000005";
+    const m6Ts = "1700000000.000006";
+    let threadReplies: Array<Record<string, unknown>> = [];
+    fetchMock.mockImplementation(async (request: string | URL | Request) => {
+      const url = String(request);
+      if (url.includes("conversations.replies")) {
+        return Response.json({ messages: threadReplies, ok: true });
+      }
+      if (url.includes("conversations.info")) {
+        return Response.json({ channel: { is_private: false }, ok: true });
+      }
+      return Response.json({ ok: true, ts: "1700000099.000001" });
+    });
+
+    const channel = slackChannel({
+      credentials: { botToken: "xoxb-test" },
+      onAppMention: () => ({ auth: null }),
+      onMessage: () => ({ auth: null }),
+      threadContext: { since: "last-agent-reply" },
+    });
+    if (!isCompiledChannel(channel)) throw new Error("Expected compiled channel.");
+    const sessionState = structuredClone(channel.adapter.state ?? {});
+    const deliverIntoSession = async (input: ObservedChannelDelivery<SlackChannelState>) => {
+      const result = await channel.adapter.deliver!(
+        {
+          auth: null,
+          message: "message" in input ? input.message : undefined,
+          state: input.state,
+        },
+        {
+          ctx: undefined as never,
+          session: { auth: { current: null, initiator: null, steeredBy: [] } } as never,
+          state: sessionState,
+        },
+      );
+      return result?.message;
+    };
+    const postEvent = async (
+      event: Record<string, unknown>,
+      eventId: string,
+      existingSession: { id: string } | undefined,
+    ) => {
+      const send = vi.fn().mockResolvedValue({ id: "s1" });
+      await firePost(
+        channel,
+        signed(
+          JSON.stringify({
+            api_app_id: "A01",
+            authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+            event,
+            event_id: eventId,
+            team_id: "T01",
+            type: "event_callback",
+          }),
+        ),
+        send,
+        async () => existingSession,
+      );
+      const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+      return input;
+    };
+
+    const m1 = { text: "<@U_BOT> start", thread_ts: threadTs, ts: threadTs, user: "U_ALICE" };
+    const m2 = { text: "unmentioned note", thread_ts: threadTs, ts: m2Ts, user: "U_BOB" };
+    const m3 = { text: "first follow-up", thread_ts: threadTs, ts: m3Ts, user: "U_ALICE" };
+    const m4 = { text: "second follow-up", thread_ts: threadTs, ts: m4Ts, user: "U_ALICE" };
+    const m5 = { text: "concurrent five", thread_ts: threadTs, ts: m5Ts, user: "U_ALICE" };
+    const m6 = { text: "concurrent six", thread_ts: threadTs, ts: m6Ts, user: "U_ALICE" };
+
+    threadReplies = [m1];
+    const in1 = await postEvent({ ...m1, channel: "C01", type: "app_mention" }, "EvM1", undefined);
+    const d1 = await deliverIntoSession(in1);
+    expect(String(d1)).not.toContain("<slack_thread_context>");
+
+    threadReplies = [m1, m2, m3];
+    const in3 = await postEvent({ ...m3, channel: "C01", type: "message" }, "EvM3", { id: "s1" });
+    const d3 = await deliverIntoSession(in3);
+    expect(String(d3)).toContain("<slack_thread_context>");
+    expect(String(d3)).toContain("unmentioned note");
+    expect(String(d3)).not.toContain("start");
+    expect(Reflect.get(sessionState, "pendingThreadContext")).toBeUndefined();
+
+    threadReplies = [m1, m2, m3, m4];
+    const in4 = await postEvent({ ...m4, channel: "C01", type: "message" }, "EvM4", { id: "s1" });
+    const d4 = await deliverIntoSession(in4);
+    expect(String(d4)).not.toContain("<slack_thread_context>");
+    expect(String(d4)).toContain("second follow-up");
+
+    threadReplies = [m1, m2, m3, m4, m5];
+    const in5 = await postEvent({ ...m5, channel: "C01", type: "message" }, "EvM5", { id: "s1" });
+    threadReplies = [m1, m2, m3, m4, m5, m6];
+    const in6 = await postEvent({ ...m6, channel: "C01", type: "message" }, "EvM6", { id: "s1" });
+    const d6 = await deliverIntoSession(in6);
+    expect(String(d6)).toContain("<slack_thread_context>");
+    expect(String(d6)).toContain("concurrent five");
+    expect(String(d6)).not.toContain("second follow-up");
+    const d5 = await deliverIntoSession(in5);
+    expect(String(d5)).not.toContain("<slack_thread_context>");
+    expect(String(d5)).toContain("concurrent five");
+
+    const multipart = await channel.adapter.deliver!(
+      {
+        auth: null,
+        message: [
+          { text: "check file", type: "text" },
+          { data: "abc", mediaType: "image/png", type: "file" },
+        ],
+        state: {
+          pendingThreadContext: [{ text: "new unseen message", ts: "1700000000.000007" }],
+          triggeringMessageTs: "1700000000.000008",
+        } as never,
+      },
+      {
+        ctx: undefined as never,
+        session: { auth: { current: null, initiator: null, steeredBy: [] } } as never,
+        state: sessionState,
+      },
+    );
+    expect(multipart?.message).toEqual([
+      {
+        text: "<slack_thread_context>\nnew unseen message\n</slack_thread_context>\n\ncheck file",
+        type: "text",
+      },
+      { data: "abc", mediaType: "image/png", type: "file" },
+    ]);
+  });
+
   it("passes every send option from a generic event's send", async () => {
     const channel = slackChannel({
       credentials: { botToken: "xoxb-test" },

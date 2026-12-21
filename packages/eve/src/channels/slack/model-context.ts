@@ -166,20 +166,32 @@ function slackModelContent(input: string): string {
   return markdown;
 }
 
+export interface SlackPendingThreadContextMessage {
+  readonly text: string;
+  readonly ts: string;
+}
+
+export interface SlackThreadContextDeliveryState {
+  lastDeliveredMessageTs?: string | null;
+  pendingThreadContext?: readonly SlackPendingThreadContextMessage[] | null;
+}
+
+export function wrapSlackThreadContext(formattedMessages: readonly string[]): string | undefined {
+  if (formattedMessages.length === 0) return undefined;
+
+  return ["<slack_thread_context>", ...formattedMessages, "</slack_thread_context>"].join("\n");
+}
+
 export function formatSlackThreadContext(
   messages: readonly SlackThreadMessage[],
   users?: ReadonlyMap<string, SlackUserInfo>,
 ): string | undefined {
-  if (messages.length === 0) return undefined;
-
-  return [
-    "<slack_thread_context>",
-    ...messages.map((message) => formatSlackThreadMessage(message, users)),
-    "</slack_thread_context>",
-  ].join("\n");
+  return wrapSlackThreadContext(
+    messages.map((message) => formatSlackThreadMessage(message, users)),
+  );
 }
 
-function formatSlackThreadMessage(
+export function formatSlackThreadMessage(
   message: SlackThreadMessage,
   users: ReadonlyMap<string, SlackUserInfo> | undefined,
 ): string {

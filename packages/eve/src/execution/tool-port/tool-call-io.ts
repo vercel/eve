@@ -1,4 +1,4 @@
-import type { Schema } from "ai";
+import type { Schema, ToolResultPart } from "ai";
 
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ContextAccessor } from "#context/key.js";
@@ -6,7 +6,7 @@ import {
   authorizationPendingModelText,
   isAuthorizationPendingModelOutput,
 } from "#harness/authorization.js";
-import { resolveToolCallInputObject } from "#execution/tool-port/coordination.js";
+import { resolveToolCallInputObject } from "#shared/tool-call-input.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   normalizeToolModelOutput,
@@ -81,6 +81,24 @@ function isIssue(value: unknown): value is StandardSchemaV1.Issue {
 
 export const authoredToolOutputs = /*#__PURE__*/ new WeakSet<object>();
 export const skipProjectionOutputs = /*#__PURE__*/ new WeakSet<object>();
+
+export function asErrorModelOutput(projected: ToolModelOutputValue): ToolResultPart["output"] {
+  if (projected.type === "error-text") return projected;
+  const result: ToolResultPart["output"] =
+    projected.type === "text"
+      ? { type: "error-text", value: projected.value }
+      : projected.type === "json"
+        ? { type: "error-json", value: projected.value }
+        : {
+            type: "error-text",
+            value: projected.value
+              .flatMap((part) => (part.type === "text" ? [part.text] : []))
+              .join("\n"),
+          };
+  if (authoredToolOutputs.has(projected)) authoredToolOutputs.add(result);
+  if (skipProjectionOutputs.has(projected)) skipProjectionOutputs.add(result);
+  return result;
+}
 
 export async function toolCallModelOutput(
   ctx: Pick<ContextAccessor, "get" | "set">,

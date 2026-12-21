@@ -35,7 +35,10 @@ import {
   formatSlackInboundMessage,
   formatSlackInboundMessageEdit,
   formatSlackThreadContext,
+  formatSlackThreadMessage,
   slackThreadSessionHistory,
+  type SlackPendingThreadContextMessage,
+  type SlackThreadContextDeliveryState,
 } from "#channels/slack/model-context.js";
 import type {
   SlackConversationKind,
@@ -306,6 +309,10 @@ export async function dispatchSlackMessage(input: {
     resolvesTypedInput: input.resolvesTypedInput,
     result,
     sessionOperations,
+    setPendingThreadContext: (entries) => {
+      (channelState as SlackChannelState & SlackThreadContextDeliveryState).pendingThreadContext =
+        entries;
+    },
     thread,
     threadContext: input.threadContext,
     uploadPolicy: input.uploadPolicy,
@@ -466,6 +473,7 @@ export async function deliverSlackMessage(input: {
   readonly edit: SlackMessageEdit | undefined;
   readonly resolvesTypedInput: boolean;
   readonly result: Exclude<SlackInboundResult, null>;
+  readonly setPendingThreadContext?: (entries: readonly SlackPendingThreadContextMessage[]) => void;
   readonly thread: SlackThread;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly uploadPolicy: UploadPolicy;
@@ -528,7 +536,23 @@ export async function deliverSlackMessage(input: {
       priorMessages.length > 0 &&
       input.result.history === undefined &&
       existingSession === undefined;
-    const threadContext = seedsHistory ? undefined : formatSlackThreadContext(priorMessages, users);
+    const deferThreadContext =
+      !seedsHistory &&
+      priorMessages.length > 0 &&
+      input.threadContext?.since === "last-agent-reply" &&
+      input.setPendingThreadContext !== undefined;
+    if (deferThreadContext) {
+      input.setPendingThreadContext!(
+        priorMessages.map((prior) => ({
+          text: formatSlackThreadMessage(prior, users),
+          ts: prior.ts,
+        })),
+      );
+    }
+    const threadContext =
+      seedsHistory || deferThreadContext
+        ? undefined
+        : formatSlackThreadContext(priorMessages, users);
     const history =
       input.result.history ??
       (seedsHistory ? slackThreadSessionHistory(priorMessages, users) : undefined);

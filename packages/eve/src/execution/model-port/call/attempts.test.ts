@@ -459,6 +459,68 @@ describe("model attempts", () => {
       { outcome: "abandoned", runId: "run_0", type: "model.settled" },
     ]);
   });
+
+  it("interrupts step 1 mid-reasoning on steering even after step 0 streamed pre-tool narration", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const step0 = await createBareStepRunner({
+      agent: { model: { id: "m" } },
+      handleEvent: async () => {},
+      resolveModel: async () =>
+        new MockLanguageModelV4({
+          doStream: async () =>
+            streamChunks([
+              { type: "stream-start", warnings: [] },
+              { id: "t0", type: "text-start" },
+              { delta: "Let me look that up.", id: "t0", type: "text-delta" },
+              { id: "t0", type: "text-end" },
+              { input: "{}", toolCallId: "call_0", toolName: "lookup", type: "tool-call" },
+              { finishReason: { raw: undefined, unified: "tool-calls" }, type: "finish", usage },
+            ]),
+        }),
+      tools: lookupTools(),
+    })(sessionOf("per-step-steering"), { message: "Alice asks for the weekly summary." });
+    expect(step0.outcome).toEqual({ kind: "continue" });
+
+    const steering = new AbortController();
+    const step1Events: SessionEvent[] = [];
+    const step1 = await createBareStepRunner({
+      agent: { model: { id: "m" } },
+      handleEvent: eachEvent(async (event) => {
+        step1Events.push(event);
+        if (event.type === "content.delta" && event.data.kind === "reasoning") steering.abort();
+      }),
+      resolveModel: async () =>
+        new MockLanguageModelV4({
+          doStream: async () =>
+            streamChunks([
+              { type: "stream-start", warnings: [] },
+              { id: "r1", type: "reasoning-start" },
+              { delta: "Thinking about step 1", id: "r1", type: "reasoning-delta" },
+              { id: "r1", type: "reasoning-end" },
+              { id: "t1", type: "text-start" },
+              { delta: "Should not stream.", id: "t1", type: "text-delta" },
+              { id: "t1", type: "text-end" },
+              { finishReason: { raw: undefined, unified: "stop" }, type: "finish", usage },
+            ]),
+        }),
+      steeringSignal: steering.signal,
+      tools: lookupTools(),
+    })(step0.session);
+
+    expect(steering.signal.aborted).toBe(true);
+    expect(step1.outcome).toEqual({ kind: "continue", checkpoint: true });
+    expect(step1Events.some((e) => e.type === "content.delta" && e.data.kind === "text")).toBe(
+      false,
+    );
+    expect(flatFacts(step1Events.filter((event) => event.type.startsWith("model.")))).toMatchObject(
+      [
+        { runId: "run_1", type: "model.requested" },
+        { attempt: 0, runId: "run_1", type: "model.started" },
+        { finishReason: "other", outcome: "completed", runId: "run_1", type: "model.settled" },
+      ],
+    );
+  });
 });
 
 describe("run attributes", () => {
