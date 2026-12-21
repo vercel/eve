@@ -1,83 +1,105 @@
 ---
-issue: https://github.com/vercel/eve/pull/8081
-status: draft
-last_updated: "2026-12-19"
+issue: https://github.com/vercel/eve/pull/8086
+status: in-progress
+last_updated: "2026-12-21"
 ---
 
 # Resumable tools: one state-machine primitive for eve
 
-## 1. Why we need a better tool primitive
+## 1. Problem and two orthogonal axes
 
-Today eve has three different ways a tool can run:
+Before this architecture, eve maintained three separate execution mechanisms for tools:
 
 - **Ordinary tools** (`defineTool`): run inline in one invocation and return a result.
 - **Workflow tools** (`defineWorkflowTool`): linear functions compiled with `"use workflow"` that suspend on timers, hooks, or human questions via replay.
-- **Internal durable tools** (`defineDurableTool`): an internal wrapper that fakes replay on top of eve's continuation state machine.
+- **Internal durable tools** (`defineDurableTool`): an internal wrapper that faked replay on top of eve's continuation state machine.
 
-This puts us in an awkward local minimum. Built-ins like `ask_question` and `sleep` have to be defined twice (once for Workflow World, once for core). `bash` background promotion relies on hidden symbols, return-value interceptors, and a hardcoded Workflow poller. And the internal durable-tool helper pays every complexity tax of replay—determinism rules, positional indices, fingerprint checks, deployment pinning—without even getting linear `"use workflow"` syntax.
+This split created an awkward local minimum. Built-ins like `ask_question` and `sleep` had to be defined twice (once for Workflow World, once for core). `bash` background promotion relied on private symbols, return-value interceptors, and a hardcoded Workflow poller. And the internal durable-tool wrapper paid every complexity tax of replay—determinism rules, positional indices, fingerprint checks, deployment pinning—without even gaining linear `"use workflow"` syntax.
 
-Replay exists mainly so human authors don't have to model state explicitly. In practice, LLMs write explicit state machines effortlessly, and avoiding replay eliminates deployment pinning, nondeterminism bugs, and a lot of infra complexity.
+Tool discussions often conflate two independent axes:
 
-### Two orthogonal axes
+- **Turn semantics (what the model sees):** does a call block the active turn until it settles (`execute`), or return an immediate receipt so the model can keep talking and receive the result later without steering interruption (`task`)?
+- **Compute lifecycle (what the host does):** does the call complete in one invocation, or can it spin compute down to zero while waiting on a timer, a human answer, an external hook, child tools, or a child session?
 
-Discussions about tools often collapse two separate concepts into one:
-
-- **Turn semantics (what the model sees):** does a call block the turn until it settles (execute), or return an immediate receipt so the model can keep talking and receive the result later without steering interruption (task)?
-- **Compute lifecycle (what the host does):** does the call run in a single invocation, or can it spin down compute to zero while waiting on a timer, a human answer, an external hook, child tools, or a child session?
-
-Both axes matter independently. `ask_question` and `sleep` block the turn, yet they still need to spin down compute for hours or days. `bash` starts foreground and detaches into a background task only if it runs long. Neither fits cleanly into "just background tasks" or "just replay".
+Both axes vary independently. `ask_question` and `sleep` block the turn yet must spin compute down for hours or days. `bash` starts foreground and detaches into a background task only if it runs long (or is steered). Neither fits cleanly into "just background tasks" or "just replay".
 
 ---
 
 ## 2. The primitive: explicit resumable tools
 
-Instead of replaying a function from line 1 on every wake-up, a resumable tool is an explicit state machine over JSON state. Each transition runs once and either finishes, parks compute on a typed wait, or detaches into a background task.
+Instead of replaying a function from line 1 on every wake-up, a resumable tool is an explicit state machine over JSON state. Each transition executes once and returns one of three outcomes: finish (`done`), park compute on a typed wait (`wait`), or settle the foreground call with a receipt and continue durably in the background (`detach`).
+
+`defineResumableTool()` starts as an **internal primitive (`eve/internal`)** so the transition, checkpointing, and steering contracts can prove out across built-ins and hosts without premature public semver lock-in. Ordinary `defineTool({ execute })` stays unchanged as the public authoring API and behaves as zero-cost sugar over a 1-step `{ done }` transition.
 
 ```ts
 type ToolWait =
   | { readonly wakeAt: number }
-  | { readonly ask: ToolQuestion }
-  | { readonly hook: string }
-  | { readonly callTools: readonly ToolCallRequest[] }
+  | { readonly ask: ToolQuestion; readonly wakeHook?: string }
+  | { readonly asks: readonly ToolQuestion[]; readonly wakeHook?: string }
+  | {
+      readonly hook: string;
+      readonly hooks?: readonly string[];
+      readonly interactionIds?: readonly string[];
+    }
+  | {
+      readonly callTools: readonly DurableToolRequest[];
+      readonly options?: DurableToolCallBatchOptions;
+    }
   | { readonly child: readonly string[]; readonly wakeAt?: number };
 
 type ToolTransition<TState extends JsonValue, TOutput> =
-  | { readonly done: TOutput }
+  | { readonly done: TOutput; readonly isError?: boolean; readonly usage?: TokenUsage }
   | { readonly wait: ToolWait; readonly state: TState }
   | {
       readonly detach: {
         readonly receipt: string;
-        readonly wait?: ToolWait;
         readonly state: TState;
+        readonly wait?: ToolWait;
       };
     };
 
-interface ResumableTool<TInput, TState extends JsonValue, TOutput> {
-  readonly onSteer?: "cancel" | "keep";
-  start(input: TInput, ctx: ToolContext): Promise<ToolTransition<TState, TOutput>>;
+interface ResumableToolSpec<TInput, TState extends JsonValue, TOutput> {
+  start(input: TInput, ctx: ResumableToolContext): Promise<ToolTransition<TState, TOutput>>;
   resume(
     state: TState,
     event: ToolWakeEvent,
-    ctx: ToolContext,
+    ctx: ResumableToolContext,
   ): Promise<ToolTransition<TState, TOutput>>;
-  onCancel?(state: TState, ctx: ToolContext): Promise<TOutput | void> | TOutput | void;
+  onCancel?(state: TState, ctx: ResumableToolContext): Promise<JsonValue | void> | JsonValue | void;
 }
 ```
 
-There is no separate `mode: "execute" | "task"` option—all four tool shapes come from those three return variants:
+`ResumableToolContext` passes two distinct signals:
 
-- **Inline tool (`defineTool({ execute })`):** returns `{ done }` on the first step (zero continuation persisted).
+- `ctx.signal`: hard cancellation (session cancelled, turn aborted, or task cancelled).
+- `ctx.steeringSignal`: soft signal fired when a steering message arrives while the tool is running, enabling cooperative yield or `{ detach }` without killing in-flight work.
+
+All four tool lifecycles emerge from the three transition variants without a separate `mode` enum:
+
+- **Inline tool (`defineTool({ execute })`):** returns `{ done }` immediately (zero continuation persisted).
 - **Foreground checkpointed tool (`ask_question`, `sleep`):** returns `{ wait, state }`.
-- **Always-background task:** `start` immediately returns `{ detach: { receipt, state } }` (omitting `wait` so the first background `resume` runs right away without blocking the turn).
-- **Dynamic promotion (`bash`):** returns `{ done }` on the fast path, or `{ detach }` on the slow path.
+- **Always-background task (subagents, background workers):** `start` returns `{ detach: { receipt, state } }` immediately.
+- **Dynamic promotion (`bash`, Code Mode on steer):** returns `{ done }` on the fast path, or `{ detach }` when a yield timer or steering signal fires.
 
-Because detachment is decided at runtime, static `startsTasks` / `promotesToTask` metadata disappears too: `eve__task_wait` and `eve__task_cancel` simply activate as soon as a tool detaches (and stay sticky for cache stability).
+### Data flow and "one fact, one home"
 
-### Ordinary `defineTool` is just sugar
+```text
+Model tool call
+  │
+  ▼
+batch.work[callId]  (foreground Batch: owns active foreground calls)
+  ├── { done }   ──▶ CallReceipt settles immediately (zero continuation stored)
+  ├── { wait }   ──▶ ToolContinuation parks in batch.work; kernel wakes on timer / ask / hook / child / callTools
+  └── { detach } ──▶ Foreground batch.work settles ONCE with immutable receipt
+                     │
+                     ▼
+                     turn.detached  (background continuations, onSteer: "keep")
+                       • detachedHoldTaskIdsOf holds turn open in decideAfterModel
+                       • exposed to eve__task_wait / eve__task_cancel (detached-task-control)
+                       • cancelled cleanly on session.cancel() / session.clear()
+```
 
-An ordinary `defineTool({ execute })` is a 1-step resumable tool whose `start` always returns `{ done: await execute(input, ctx) }`.
-
-The fast path stays zero-cost: whenever `start` returns `{ done }` directly, no continuation record is written to storage. Checkpointing and wake scheduling only engage the moment a transition returns `{ wait }` or `{ detach }`.
+Reconciling with `research/non-destructive-steering.md` (#8123): both designs enforce the same one-fact-one-home boundary—foreground calls settle once with a receipt, and background runs live in a single background owner integrated with turn-end holding and task controls. On `#8086`, detached resumable tools live in `turn.detached` rather than spawning a second `promoteToTask` Workflow run, eliminating the old `TaskPromotion` shim and hardcoded poller.
 
 ---
 
@@ -85,177 +107,81 @@ The fast path stays zero-cost: whenever `start` returns `{ done }` directly, no 
 
 ### Built-ins written once
 
-`ask_question` and `sleep` stop having separate core and Workflow definitions. Each becomes ~10 lines that run identically everywhere:
+`ask_question`, `sleep`, and `bash` each have one canonical `defineResumableTool` definition shared across `FencedActor`, `WorldActor`, browser, and Workflow World:
 
-```ts
-export const askQuestion = defineTool({
-  description: "...",
-  inputSchema: ASK_QUESTION_SCHEMA,
-  async start(input) {
-    return { wait: { ask: buildQuestion(input) }, state: null };
-  },
-  async resume(_state, event) {
-    return { done: formatAnswer(event.answer) };
-  },
-});
+- `ask_question`: `start` returns `{ wait: { ask }, state: null }`; `resume` returns `{ done: formatAnswer(event.answer) }`.
+- `sleep`: `start` returns `{ wait: { wakeAt }, state: { startedAt } }`; `resume` returns `{ done: { sleptMs } }`.
+- `bash`: `start` runs the command in the sandbox up to its yield window; if complete it returns `{ done }`, otherwise it returns `{ detach: { receipt, state: { pid, directory, deadlineMs }, wait: { wakeAt } } }`. `resume` polls completion and re-parks; `onCancel` kills the pid.
 
-export const sleep = defineTool({
-  description: "...",
-  inputSchema: SLEEP_SCHEMA,
-  async start(input, ctx) {
-    const wakeAt = ctx.now() + input.seconds * 1000;
-    return { wait: { wakeAt }, state: { startedAt: ctx.now() } };
-  },
-  async resume(state, _event, ctx) {
-    return { done: { sleptMs: ctx.now() - state.startedAt } };
-  },
-});
-```
+### Code Mode's two-tier checkpointing
 
-### Dynamic `bash` promotion (and any user tool)
+Code Mode (`workflow({ mode: "execute", tools: true })`) runs on `defineBatchResumableTool` (`execution/code-mode/harness.ts` + `execution/code-mode/batch.ts`) with two tiers:
 
-`bash` runs the command for up to its yield window. If it finishes in time, `start` returns `{ done }`. If it is still running, `start` returns `{ detach }` with `{ pid, outputDirectory }` as state; `resume` checks completion and re-parks until done; `onCancel` kills the pid.
+1. **Inline fast-path:** `start` runs the model's JS inside `runProgramSandbox()` with `tools`, `search`, and `ctx.agent` wired to `__bridge`. Pure JS and open inline calls (within `PROGRAM_MAX_INLINE_CALLS`) execute via `ctx.runOpenTool()` without leaving the VM or writing continuation state.
+2. **Durable checkpoint boundary:** When the script invokes a gated/approval tool, another resumable tool (`bash`, `ask_question`, subagent), `ctx.agent()`, or exceeds inline call budget, the sandbox pauses at `__bridge` and persists `CodeModeState`—the original `code`, a signed serialized VM `continuation` (`signingKey`), `pending` bridge calls, `counts` (preserving `maxSubagents` / call caps across pauses), `remainingTimeoutMs`, and `unfinished` call notes—returning `{ wait: { callTools, options }, state }`.
 
-```ts
-export const bash = defineTool({
-  description: "Run a shell command in the workspace.",
-  inputSchema: BASH_INPUT_SCHEMA,
-  async start(input, ctx) {
-    const res = await runInSandbox(await ctx.getSandbox(), input);
-    if (res.status === "completed") return { done: res };
-    return {
-      detach: {
-        receipt: `Still running (pid ${res.pid}); continuing in background.`,
-        wait: { wakeAt: ctx.now() + 2_000 },
-        state: { pid: res.pid, outputDirectory: res.outputDirectory },
-      },
-    };
-  },
-  async resume(state, _event, ctx) {
-    const res = await pollSandboxCommand(await ctx.getSandbox(), state);
-    if (res.status === "completed") return { done: res };
-    return { wait: { wakeAt: ctx.now() + 5_000 }, state };
-  },
-  async onCancel(state, ctx) {
-    await killSandboxCommand(await ctx.getSandbox(), state.pid);
-  },
-});
-```
+`defineBatchResumableTool` executes `wait.callTools` as real first-class child calls under deterministic IDs (`durableChildCallId`), so every inner call inherits normal approval prompts, `scheduleToolCalls`, telemetry, and abort handling. `PendingBatch.settled` and `batch.work` form a crash-safe replay ledger: on restart after partial completion, `resumeDurableBatch()` reconstructs `BatchOutcomes` from the journal without re-running already-settled calls and resumes the VM from `state.continuation`.
 
-That deletes the private promotion symbol, return-value interceptors, projection-skip WeakSet, and hardcoded Workflow poller—and lets any user tool (`deploy_preview`, `run_sql`, `ci_build`) dynamically promote to a background task on every runtime.
+Because Code Mode already checkpoints into `CodeModeState`, non-destructive steering does **not** require a separate background VM runner: detaching on steer only requires running detached `wait.callTools` in an isolated detached batch slot (so background child calls do not collide with the parent turn's new foreground `Batch`) and checking `ctx.steeringSignal` between inline bridge calls.
 
-### Code mode
+### Subagents on `ctx.sessions`
 
-QuickJS is the only thing in eve that actually needs replay (because JS call frames are not serializable). Instead of forcing a replay engine onto every tool in core, code mode becomes a single resumable tool that stores its own batch log in state and replays QuickJS internally.
-
-### Subagents and background steering
-
-A background subagent is just a child session. Pairing resumable tools with a narrow runtime-owned `ctx.sessions` port (`open`, `send`, `cancel`, `close`, `status`) removes host-layer subagent forks: stock eve's `<subagent>` tools and `fx`'s persistent named subagents both become plain `defineHarness` layers while auth inheritance, spend roll-up, cascading cleanup, and monotonic approval relay (`relayApprovals: "human" | "parent"`) stay enforced by the runtime floor.
-
-<details>
-<summary><strong>Example: persistent named subagents in pure <code>defineHarness</code></strong></summary>
-
-```ts
-const namedSubagentsHarness = defineHarness({
-  tools: {
-    subagent_message: defineTool({
-      description: "Start a named subagent or steer one that is already running.",
-      inputSchema: MESSAGE_SCHEMA,
-      async execute({ name, message }, ctx) {
-        await ctx.sessions.open(name, {
-          agent: workerAgent,
-          relayApprovals: "parent",
-          onSettle: "deliver",
-        });
-        await ctx.sessions.send(name, message);
-        return { sent: true, name };
-      },
-    }),
-
-    subagent_wait: defineTool({
-      description: "Wait for any running subagent to finish or request approval.",
-      inputSchema: WAIT_SCHEMA,
-      async start({ names, timeoutSeconds }, ctx) {
-        const ready = await ctx.sessions.ready(names);
-        if (ready.length > 0) return { done: ready };
-        return {
-          wait: {
-            child: names,
-            wakeAt: timeoutSeconds ? ctx.now() + timeoutSeconds * 1_000 : undefined,
-          },
-          state: { names },
-        };
-      },
-      async resume(_state, event) {
-        return { done: event.childEvents };
-      },
-    }),
-
-    subagent_stop: defineTool({
-      description: "Cancel a subagent's active turn without closing it.",
-      inputSchema: STOP_SCHEMA,
-      async execute({ name }, ctx) {
-        await ctx.sessions.cancel(name);
-        return { stopped: true, name };
-      },
-    }),
-  },
-});
-```
-
-</details>
-
-<details>
-<summary><strong>How steering interacts with resumable tools</strong></summary>
-
-There is only one session-steering mechanism in eve—the normal `session.send()` path:
-
-- **Foreground resumable tools (`{ wait }`):** declare `onSteer: "cancel" | "keep"` (default `"cancel"`). On `"cancel"`, a steering message withdraws the active wait, runs `onCancel(state)` if defined, settles the call as interrupted, and feeds the message into the next model step. On `"keep"`, the current wait finishes first.
-- **Detached background tasks (`{ detach }`):** immune to session steering. The user can keep steering the main session while detached jobs keep running; only explicit cancellation (`eve__task_cancel` → `onCancel`) or closing the session stops them.
-- **Steering a background subagent:** `ctx.sessions.send(name, message)` is just normal `session.send()` on that child session, applying the exact same rules above to the child (starting a turn if idle, or steering its active turn without disturbing its detached tasks). `ctx.sessions` is a normal runtime port—no more privileged than `ctx.getSandbox()` or `ctx.getToken()`.
-- **Stateful non-LLM background tools (replacing `serve`):** passive jobs like detached `bash` are only waited on or cancelled. Stateful workers (a REPL or persistent browser) can accept follow-up calls addressed to their `taskId`, waking `resume(state, { kind: "call", input })` to update state or reply.
-
-</details>
+A background subagent is a child session. Pairing resumable tools with a runtime-owned `ctx.sessions` port (`open`, `send`, `cancel`, `close`, `status`, `ready`, `approve`, `deny`) and `{ wait: { child } }` lets stock subagents (`subagentsHarness`) and custom persistent named subagents run as pure `defineHarness` layers, while the runtime floor enforces auth inheritance, parent `sessionUsage` roll-up, monotonic responder approval/sign-in relay, and cascading cancellation.
 
 ---
 
-## 4. How hosts run it (and what happens to `defineWorkflowTool`)
+## 4. Non-destructive steering: mechanism vs. policy
+
+Foreground steering currently forces a binary choice between blocking (`onSteer: "keep"`) and aborting running work (`onSteer: "cancel"`). Resumable tools separate **mechanism** from **policy**:
+
+- **Capability (on the tool):** Tools declare whether background detachment makes sense (`detaches: true` for `bash`, Code Mode, and workflow `execute` runs; `false` for `ask_question` and `sleep`, which exist solely to pause the turn). When triggered, `ctx.steeringSignal` causes `bash` to yield into `{ detach }`, Code Mode to detach its `CodeModeState` into a detached batch slot, and workflow `execute` runs to hand off `{ runId, hookToken }` without interrupting the run.
+- **Policy (in the harness, not scattered across tools):** Operational defaults stay `"keep"` / `"cancel"` in `defaultCoreHarness`. Opt-in non-destructive steering (`"keep" | "cancel" | "background"`, with fallback when unpromotable or at the working-task cap) belongs in a named harness policy helper backed by an internal stage (matching `admitLengthCalls` and `scheduleToolCalls` in `shared/harness-definition.ts`) rather than expanding the public `defineHarness` stage list prematurely.
+- **Invariants on promotion and streaming:**
+  - **Pre-steer authority preservation:** A foreground call dispatched by the original caller _before_ a cross-user steering message arrived retains its dispatch-time authority snapshot when detached; every new model step and tool call emitted after steering reads live `session.auth.steeredBy`.
+  - **Per-step `GenerationSteering`:** Decouple `outputStarted` from turn-wide `assistantOutputStarted` so step-0 pre-tool narration does not disable mid-stream steering on steps 1..N.
+
+Layer 3 concerns—read-only `ActiveTurnSnapshot` on `Session` / channel operations, Slack `threadContext` deduplication, and untainted cross-user triage—live at the channel and admission boundary and are detailed in [`research/non-destructive-steering.md`](./non-destructive-steering.md).
+
+---
+
+## 5. Host execution and `defineWorkflowTool` convergence
 
 ```text
-One tool definition (defineTool / resumable state machine)
+One resumable tool definition (defineResumableTool / defineTool sugar)
   │
-  ├── FencedActor / WorldActor / browser / Node
-  │     Runs start/resume natively via eve's continuation table + queue timers & hooks
+  ├── FencedActor / WorldActor / browser / Node  (hosts/local deleted in #8087)
+  │     Runs start/resume natively via continuation table + queue timers & hooks
   │     (zero replay, zero compiler, zero deployment pinning)
   │
-  └── Legacy Workflow World (until Phase 2 convergence)
-        Runs via one tiny pre-built generic workflow:
+  └── Workflow World
+        Runs via one generic "use workflow" runner:
           start -> while ("wait") { sleep | ask | hook } -> resume -> done
 ```
 
-`defineWorkflowTool` becomes a narrow opt-in adapter rather than a core pillar. Existing `"use workflow"` tools keep working for backward compatibility and for authors who specifically want linear workflow syntax. From core's side, a Workflow tool is itself just a 1-transition resumable driver: `start` launches the Workflow run and returns `{ wait: { hook: runId }, state: { runId } }`, and `resume` settles when the run finishes or relays an ask.
+`defineWorkflowTool` remains a **public authoring API** for developers who want `"use workflow"` / `"use step"` linear async TypeScript durability. However, keeping a second kernel invocation engine (`CallOutcome.workflow`, `BlockingWorkflowToolRun` in `eve.work.calls`, separate tool-output projection, and separate `hosts/workflow/tools/` HITL plumbing) forces every cross-cutting feature—steering, `toModelOutput`, interaction expiry—to be built twice.
+
+Convergence keeps the public authoring API intact while retiring the second engine:
+
+1. **One `projectToolSettlement()` helper** shared across inline, resumable, and workflow tools (eliminating three-way projection drift).
+2. **A narrow `workflowRuns` host port** (`start`, `cancel`, `detach`) on `StepRuntime` implemented solely by the Workflow host, keeping `@eve/core` `@workflow/*`-free.
+3. **A real `workflowToolContinuationDriver`** (promoting the 14-line stub in `execution/tools/workflow/continuation-driver.ts`) storing `{ runId, hookToken }` in standard `batch.work` / `turn.detached`, retiring `CallOutcome.workflow` and `eve.work.calls`, and unifying `ctx.ask()` onto `durable-tools.ts`'s interaction transitions.
 
 ---
 
-## 5. Boundaries and invariants
+## 6. Boundaries, invariants, and phased rollout
 
-- **Zero fast-path tax:** tools that return `{ done }` from `start` persist no continuation state and pay no extra storage round-trip.
-- **No replay or deployment pinning in core:** each transition executes once from explicit JSON state; new deploys resume cleanly as long as state stays backward-compatible.
-- **Single-transition compute still obeys host limits:** checkpointing solves waiting and multi-step orchestration across cold starts; long CPU work still runs in a sandbox or external worker.
-- **Safety stays below tools and harnesses:** tool approvals, responder authorization, output caps, and parent-child spend/auth inheritance remain enforced by the runtime floor across every transition.
+### Invariants
 
----
+- **Zero fast-path tax:** Tools returning `{ done }` from `start` write no continuation state and pay no extra storage round-trip.
+- **No replay or deployment pinning in core:** Every transition runs once from explicit JSON state; new deploys resume cleanly as long as state stays backward-compatible.
+- **One fact, one home:** Foreground calls live solely in `batch.work` and settle once; detached background continuations live solely in `turn.detached`.
+- **Safety stays below tools and harnesses:** Approval policies, responder authorization, output bounds, `steeredBy` holds, and parent-child spend/auth inheritance remain enforced by the runtime floor across every transition and detachment.
 
-## 6. Estimated code reduction
+### Rollout phases
 
-Based on current production line counts in `packages/eve/src/`:
-
-| Area                                                                                                   |          Today |          After |    Net deleted |
-| ------------------------------------------------------------------------------------------------------ | -------------: | -------------: | -------------: |
-| Fake-replay durable layer (`durable-tools.ts`, `execution/durable/*`)                                  |     ~1,940 LoC |       ~400 LoC | **~1,540 LoC** |
-| `bash` promotion plumbing & Workflow task poller (`task-handoff.ts`, `workflow/tasks/*`, interceptors) |       ~750 LoC |       ~100 LoC |   **~650 LoC** |
-| Duplicate built-in definitions (`ask_question`, `sleep`, workflow wrappers)                            |       ~350 LoC |       ~100 LoC |   **~250 LoC** |
-| Parallel core + Workflow subagent stacks (`core-subagents.ts` + `workflow/subagents/*`)                |     ~2,370 LoC |       ~850 LoC | **~1,520 LoC** |
-| **Immediate total (keeping `defineWorkflowTool` intact)**                                              | **~5,410 LoC** | **~1,450 LoC** | **~3,960 LoC** |
-
-Longer term, once Workflow World converges onto the same actor runtime and `defineWorkflowTool` shrinks to a thin opt-in adapter over the 3,100-line `execution/tools/workflow/` + `hosts/workflow/tools/` subsystem, another **~2,000–2,800 LoC** comes off on top of that (roughly **~6,000+ net production LoC** deleted in total).
+| Phase                                 | Scope                                                                                                                                                                                                                                       | Status                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
+| **Phase 1: Resumable core**           | Internal `defineResumableTool`, `{ detach }`, `ctx.steeringSignal`, built-in `ask_question`/`sleep`/`bash`, Code Mode checkpointing, `ctx.sessions` subagents, single Workflow runner (`#8086`, net **−936 prod LoC**).                     | Implemented (`#8086`) |
+| **Phase 2: Host consolidation**       | Delete parallel `hosts/local/` actor engine so `eve dev`/`eval`/`acp`/in-process HTTP run directly on `FencedActor` (`#8087`, net **−805 prod LoC**).                                                                                       | Implemented (`#8087`) |
+| **Phase 3: Driver unification**       | Single `projectToolSettlement()`, real `workflowToolContinuationDriver` over narrow `workflowRuns` host port, retire `CallOutcome.workflow` / `eve.work.calls`, unify workflow `ctx.ask()` HITL.                                            | Planned               |
+| **Phase 4: Non-destructive steering** | `"background"` steer transition, `bash`/Code Mode (detached batch slot)/workflow detach-on-steer, dispatch-time `steeredBy` preservation, per-step `GenerationSteering`, harness `steeringPolicy()`, and Layer 3 visibility/triage (#8123). | Planned               |
