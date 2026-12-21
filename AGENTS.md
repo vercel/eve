@@ -241,7 +241,9 @@ packages), regenerating `pnpm-lock.yaml` in the same PR. See
   wave/phase labels, or unexported symbol names. Keep bugfix changeset
   summaries high-level and user-facing: describe the user-visible outcome
   concisely rather than listing internal helpers, file names, or
-  implementation details. PRs with changesets
+  implementation details. When a PR includes multiple independent user-facing
+  changes, add one short `.changeset/*.md` file per independent change so each
+  gets its own top-level bullet in `CHANGELOG.md`. PRs with changesets
   must prefix the PR title (and squash-merge subject) with `feat:`, `perf:`,
   `fix:`, `docs(feature):`, `docs(bugfix):`, or an internal type (`chore:`,
   `refactor:`, `test:`, `ci:`, `build:`, `internal:`). Validate with

@@ -280,7 +280,10 @@ Start the changeset summary with one complete sentence written for an external
 reader who has no internal repo or milestone context—avoid internal jargon,
 wave or phase names, and unexported symbol names. For bugfixes, keep the
 summary high-level and user-facing: state the user-visible fix concisely rather
-than enumerating internal helper names, symbols, or implementation details:
+than enumerating internal helper names, symbols, or implementation details. When
+a PR includes multiple independent user-facing changes, add one short
+`.changeset/*.md` file per independent change so each renders as its own
+top-level bullet in `CHANGELOG.md`:
 
 ```md
 ---
