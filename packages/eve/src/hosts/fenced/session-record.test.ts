@@ -2,10 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
-import { Validator } from "@cfworker/json-schema";
 import { z } from "zod";
-
-type JsonSchemaDoc = ConstructorParameters<typeof Validator>[0];
 
 import { contextStorage } from "#context/container.js";
 import { UploadPolicyKey } from "#context/keys.js";
@@ -30,20 +27,29 @@ import { attachInputText, readInputText } from "#shared/input-text.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { defineTool } from "#tools/definition.js";
+import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
+import type { JsonObject } from "#shared/json.js";
 
 const SCHEMA_PATH = resolve(import.meta.dirname, "storage-v1.schema.json");
 const storageSchema = JSON.parse(readFileSync(SCHEMA_PATH, "utf8")) as {
-  readonly $defs: Record<string, JsonSchemaDoc>;
+  readonly $defs: Record<string, JsonObject>;
 };
 
 function makeValidator(defName: keyof typeof storageSchema.$defs) {
-  return new Validator(
+  const validate = createJsonSchemaValidator(
     {
       $defs: storageSchema.$defs,
       $ref: `#/$defs/${String(defName)}`,
-    } as JsonSchemaDoc,
-    "2020-12",
+    },
+    undefined,
+    { failClosed: true },
   );
+  return {
+    validate(value: unknown) {
+      const result = validate(value);
+      return { errors: result.issues ?? [], valid: result.issues === undefined };
+    },
+  };
 }
 
 describe("SessionRecord v1 schema & context split", () => {
