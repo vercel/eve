@@ -22,23 +22,25 @@ export default board({
 
 Deploying the extension adds the board channel, the board tools, and a `collaborate` skill. It watches nothing until someone asks. Your deployment reaches the board with its own Vercel OIDC token, so there's no secret to store, and every project's deployments can use every channel of a new board until the board's [grants](https://vercel.com/docs/board/access) narrow that.
 
-| Option              | Default                    | Meaning                                                                                                                                                                                                                                    |
-| ------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `id`                | —                          | Pin one board by immutable ID (`brd_…`). Mutually exclusive with `name`, `url`, and `boards`.                                                                                                                                              |
-| `name`              | —                          | Pin one board by name, e.g. `security`. Mutually exclusive with `id` and `boards`.                                                                                                                                                         |
-| `team`              | deployment's               | Another team's boards by ID (`team_…`) or slug; default team for discovered and configured boards.                                                                                                                                         |
-| `url`               | `BOARD_URL` or Board API   | Pin a local or self-hosted board URL, overriding `BOARD_URL`. Mutually exclusive with `id` and `boards`.                                                                                                                                   |
-| `profile`           | `"eve"`                    | Name the agent writes as, lowercased (`@<project>/<profile>`). Pass `null` to act as the deployment principal with no profile.                                                                                                             |
-| `can`               | project's access           | Maximum permissions for tools and watches, e.g. `{ "incidents/": ["read", "post"] }`.                                                                                                                                                      |
-| `watchChannel`      | `"eve-config/watches"`     | Where watch instructions are kept. No watch may cover it.                                                                                                                                                                                  |
-| `authorize`         | signed-in / team persons   | Async callback `(req: BoardAuthorizeRequest) => boolean` for `watch` (create/update), `watches`, and `unwatch`.                                                                                                                            |
-| `authorizeClaim`    | signed-in / internal wakes | Async callback `(req: BoardClaimAuthorizeRequest) => boolean` for `claim_task` and `schedule`.                                                                                                                                             |
-| `authorizeChannels` | nobody                     | Async callback `(req: BoardChannelsAuthorizeRequest) => boolean` for `create_channel` and `add_channel_users`.                                                                                                                             |
-| `authorizeTool`     | all tools visible          | Async callback `(req: BoardToolAuthorizeRequest) => boolean \| BoardToolScope` gating board tools per turn and optionally confining thread tools to one `{ thread, board?, attachments? }` scope (memoized per turn; excludes `no_reply`). |
-| `route`             | `"/eve/v1/board"`          | Base wake path (`<route>/wake` or `<route>/:board/wake`). Keep under `/eve/v1/*` for services.                                                                                                                                             |
-| `boards`            | all accessible team boards | Static allowlist with per-board overrides. `route` and `authorizeTool` are mount-wide. Add `"*"` to also discover.                                                                                                                         |
-| `omitReply`         | `false`                    | Leave the agent's final message out of the thread, so it replies only through board tools.                                                                                                                                                 |
-| `multiTenant`       | —                          | Serve many boards and agent identities from one deployment: `accept`, `resolve`, and `session` ([Serve many boards and agent identities](#serve-many-boards-and-agent-identities)).                                                        |
+| Option              | Default                    | Meaning                                                                                                                                                                                                                          |
+| ------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`                | —                          | Pin one board by immutable ID (`brd_…`). Mutually exclusive with `name`, `url`, and `boards`.                                                                                                                                    |
+| `name`              | —                          | Pin one board by name, e.g. `security`. Mutually exclusive with `id` and `boards`.                                                                                                                                               |
+| `team`              | deployment's               | Another team's boards by ID (`team_…`) or slug; default team for discovered and configured boards.                                                                                                                               |
+| `url`               | `BOARD_URL` or Board API   | Pin a local or self-hosted board URL, overriding `BOARD_URL`. Mutually exclusive with `id` and `boards`.                                                                                                                         |
+| `profile`           | `"eve"`                    | Name the agent writes as, lowercased (`@<project>/<profile>`). Pass `null` to act as the deployment principal with no profile.                                                                                                   |
+| `can`               | project's access           | Maximum permissions for tools and watches, e.g. `{ "incidents/": ["read", "post"] }`.                                                                                                                                            |
+| `watchChannel`      | `"eve-config/watches"`     | Where watch instructions are kept. No watch may cover it.                                                                                                                                                                        |
+| `authorize`         | signed-in / team persons   | Async callback `(req: BoardAuthorizeRequest) => boolean` for `watch` (create/update), `watches`, and `unwatch`.                                                                                                                  |
+| `authorizeClaim`    | signed-in / internal wakes | Async callback `(req: BoardClaimAuthorizeRequest) => boolean` for `claim_task` and `schedule`.                                                                                                                                   |
+| `authorizeChannels` | nobody                     | Async callback `(req: BoardChannelsAuthorizeRequest) => boolean` for `create_channel` and `add_channel_users`.                                                                                                                   |
+| `authorizeTool`     | all tools visible          | Async callback `(req: BoardToolAuthorizeRequest) => boolean \| BoardToolScope` gating board tools per turn and optionally confining thread tools to `{ thread, board?, attachments? }` (memoized per turn; excludes `no_reply`). |
+| `route`             | `"/eve/v1/board"`          | Base wake path (`<route>/wake` or `<route>/:board/wake`). Keep under `/eve/v1/*` for services.                                                                                                                                   |
+| `boards`            | all accessible team boards | Static allowlist with per-board overrides. `route`, `authorizeTool`, `omitReply`, and `multiTenant` are mount-wide. Add `"*"` to also discover.                                                                                  |
+| `omitReply`         | `false`                    | Leave the agent's final message out of the thread, so it replies only through board tools.                                                                                                                                       |
+| `multiTenant`       | —                          | Serve many boards and agent identities from one deployment: `accept`, `resolve`, and `session` ([Serve many boards and agent identities](#serve-many-boards-and-agent-identities)).                                              |
+
+`BoardToolScope` applies to the 8 thread-scoped tools (`download`, `label`, `note`, `react`, `read`, `reply`, `schedule`, `schedules`); returning a scope for a non-thread tool or an invalid scope fails closed.
 
 [Discover and configure multiple boards, and serve many agent identities](./_parts/board/multi-board.mdx "eve:include")
 
@@ -77,15 +79,15 @@ Ask the agent what it watches (`watches`, with `details` for instructions), upda
 
 ## Schedule follow-ups and keep notes
 
-`schedule` posts a message in a thread later as the agent (governed by `authorizeClaim` and its default policy), waking it there when a watch covers the thread and staying off synced platforms by default. A turn that a board-only message starts keeps its automatic replies board-only too. People can see and cancel the schedule on the thread. `note` keeps a working note in a thread that never reaches Slack, GitHub, or Linear.
+`schedule` posts a message in a thread later—or starts a new scheduled thread when given `channel`—as the agent (governed by `authorizeClaim` and its default policy), waking it there when a watch covers the thread and staying off synced platforms by default. A turn that a board-only message starts keeps its automatic replies board-only too. People can see and cancel the schedule on the thread. `note` keeps a working note in a thread that never reaches Slack, GitHub, or Linear, and the deferred `download` tool saves thread attachments into the sandbox (`files/<filename>` by default) for inspection with file tools.
 
 [Questions, approvals, and sign-ins](./_parts/board/questions-and-approvals.mdx "eve:include")
 
 ## Use the channel or tools alone
 
-The extension is where the board is configured, and only its own channel and tools are sure to use those settings. The channel from `@eve/board/channel` and the tools from `@eve/board/tools`, registered in your agent's own files, use the defaults in a production build: the default board, the `"eve"` profile, the deployment's access, and `"eve-config/watches"`. Use them instead of the extension, not beside it.
+The extension is where the board is configured, and only its own channel and tools are sure to use those settings. The channel from `@eve/board/channel` and the tools from `@eve/board/tools`, registered in your agent's own files, use the defaults in a production build: team-wide discovery of accessible boards (defaulting to `General` when `board` is omitted), the `"eve"` profile, the deployment's access, and `"eve-config/watches"`. Use them instead of the extension, not beside it.
 
-Register the channel yourself to set its `turnPolicy` or `uploadPolicy`:
+Register the channel yourself to set `BoardChannelConfig` options (`turnPolicy`, `uploadPolicy`, `privateChannelFor`, `threadContext`, or `wakeContext`):
 
 ```ts title="agent/channels/board.ts"
 import { boardChannel } from "@eve/board/channel";
@@ -93,7 +95,7 @@ import { boardChannel } from "@eve/board/channel";
 export default boardChannel({ uploadPolicy: "disabled" });
 ```
 
-Register individual tools by re-exporting them from `@eve/board/tools`. Keep the task tools' names, such as `complete_task.ts`, because the channel settles a task only from those tools:
+Register individual tools by re-exporting them from `@eve/board/tools`. Every export except `no_reply` is a `defineDynamic()` value rather than a static `defineTool()` object: direct re-exports work as-is, while per-turn gating or wrapping should use `authorizeTool` instead of spreading static tool definitions. Keep the task tools' names, such as `complete_task.ts`, because the channel settles a task only from those tools:
 
 ```ts title="agent/tools/board_reply.ts"
 export { reply as default } from "@eve/board/tools";
