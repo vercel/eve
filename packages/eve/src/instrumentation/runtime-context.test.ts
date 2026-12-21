@@ -288,9 +288,9 @@ describe("buildTelemetryRuntimeContext", () => {
       expect(build({ providerResolvers: [] })).toBeUndefined();
     });
 
-    it("projects URL, Uint8Array, and ArrayBuffer parts in modelInput lazily without logging warnings", () => {
+    it("clones URL, Uint8Array, and ArrayBuffer parts in modelInput lazily without logging warnings", () => {
       const logs = captureLogRecords();
-      let seenModelInput: unknown;
+      let seenModelInput: InstrumentationModelStartedInput["modelInput"] | undefined;
       const bytes = new Uint8Array([1, 2, 3, 4]);
       const buf = new Uint8Array([5, 6]).buffer;
       const url = new URL("https://example.com/a.png");
@@ -328,37 +328,22 @@ describe("buildTelemetryRuntimeContext", () => {
         ],
       });
 
+      bytes[0] = 99;
       expect(logs.records).toEqual([]);
-      expect(seenModelInput).toEqual({
-        instructions: "Check files",
-        messages: [
-          {
-            content: [
-              { data: Buffer.from(bytes).toString("base64"), mediaType: "image/png", type: "file" },
-              {
-                data: Buffer.from(buf).toString("base64"),
-                mediaType: "application/octet-stream",
-                type: "file",
-              },
-            ],
-            role: "user",
-          },
-          {
-            content: [
-              {
-                output: {
-                  data: { type: "url", url: "https://example.com/a.png" },
-                  type: "file",
-                },
-                toolCallId: "c1",
-                toolName: "show_image",
-                type: "tool-result",
-              },
-            ],
-            role: "tool",
-          },
-        ],
-      });
+      expect(seenModelInput?.instructions).toBe("Check files");
+      const userParts = (seenModelInput?.messages[0] as { content: Array<{ data: unknown }> })
+        .content;
+      expect(userParts[0]?.data).toBeInstanceOf(Uint8Array);
+      expect(Array.from(userParts[0]?.data as Uint8Array)).toEqual([1, 2, 3, 4]);
+      expect(userParts[1]?.data).toBeInstanceOf(ArrayBuffer);
+      expect(Array.from(new Uint8Array(userParts[1]?.data as ArrayBuffer))).toEqual([5, 6]);
+      const toolOutputUrl = (
+        seenModelInput?.messages[1] as {
+          content: Array<{ output: { data: { url: unknown } } }>;
+        }
+      ).content[0]?.output.data.url;
+      expect(toolOutputUrl).toBeInstanceOf(URL);
+      expect((toolOutputUrl as URL).href).toBe("https://example.com/a.png");
 
       const cyclic: Record<string, unknown> = {};
       cyclic.self = cyclic;
