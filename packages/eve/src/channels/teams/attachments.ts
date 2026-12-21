@@ -28,24 +28,24 @@ const BOT_CONNECTOR_HOSTS = new Set([
   "smba.infra.dod.teams.microsoft.us",
 ]);
 const SHAREPOINT_HOST_SUFFIXES = [".sharepoint.com", ".sharepoint.us"];
-const FILE_TYPE_MEDIA_TYPES: Readonly<Record<string, string>> = {
-  csv: "text/csv",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  gif: "image/gif",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  json: "application/json",
-  md: "text/markdown",
-  pdf: "application/pdf",
-  png: "image/png",
-  ppt: "application/vnd.ms-powerpoint",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  txt: "text/plain",
-  webp: "image/webp",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-};
+const FILE_TYPE_MEDIA_TYPES: ReadonlyMap<string, string> = new Map([
+  ["csv", "text/csv"],
+  ["doc", "application/msword"],
+  ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["gif", "image/gif"],
+  ["jpeg", "image/jpeg"],
+  ["jpg", "image/jpeg"],
+  ["json", "application/json"],
+  ["md", "text/markdown"],
+  ["pdf", "application/pdf"],
+  ["png", "image/png"],
+  ["ppt", "application/vnd.ms-powerpoint"],
+  ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ["txt", "text/plain"],
+  ["webp", "image/webp"],
+  ["xls", "application/vnd.ms-excel"],
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+]);
 const GENERIC_MEDIA_TYPES = new Set(["application/octet-stream", "image/*"]);
 const MAX_FILE_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -226,7 +226,7 @@ function mediaTypeFromFilename(name: string | undefined): string | undefined {
   if (name === undefined) return undefined;
   const dot = name.lastIndexOf(".");
   if (dot <= 0 || dot === name.length - 1) return undefined;
-  return FILE_TYPE_MEDIA_TYPES[name.slice(dot + 1).toLowerCase()];
+  return FILE_TYPE_MEDIA_TYPES.get(name.slice(dot + 1).toLowerCase());
 }
 
 function inferMediaType(attachment: TeamsAttachment): string {
@@ -236,7 +236,7 @@ function inferMediaType(attachment: TeamsAttachment): string {
         ? attachment.content.fileType
         : undefined;
     const mediaType =
-      fileType === undefined ? undefined : FILE_TYPE_MEDIA_TYPES[fileType.toLowerCase()];
+      fileType === undefined ? undefined : FILE_TYPE_MEDIA_TYPES.get(fileType.toLowerCase());
     return mediaType ?? mediaTypeFromFilename(attachment.name) ?? "application/octet-stream";
   }
   const normalized = attachment.contentType.split(";")[0]?.trim().toLowerCase() ?? "";

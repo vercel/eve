@@ -329,4 +329,36 @@ describe("collectTeamsFileParts", () => {
     expect(onlyDisallowed).toEqual([]);
     expect(buildTeamsTurnMessage("Keep this message", onlyDisallowed)).toBe("Keep this message");
   });
+
+  it("ignores prototype-named filename extensions and fileTypes when inferring MIME types", () => {
+    const parts = collectTeamsFileParts(
+      [
+        {
+          contentType: "application/octet-stream",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/p1/views/original",
+          name: "readme.constructor",
+        },
+        {
+          contentType: "application/octet-stream",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/p2/views/original",
+          name: "readme.__proto__",
+        },
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/file.toString",
+            fileType: "constructor",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "file.toString",
+        },
+      ],
+      normalizeTeamsFilesPolicy(undefined),
+    );
+
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      { filename: "readme.constructor", mediaType: "application/octet-stream" },
+      { filename: "readme.__proto__", mediaType: "application/octet-stream" },
+      { filename: "file.toString", mediaType: "application/octet-stream" },
+    ]);
+  });
 });
