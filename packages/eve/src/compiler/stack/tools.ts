@@ -22,17 +22,18 @@ import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js"
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
-import { parseJsonValue, type JsonObject } from "#shared/json.js";
+import { parseJsonObject, parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
-  validateWebSearchSelection,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
+  type WebSearchProviderOptions,
 } from "#shared/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
   serializeInputSchema,
   serializeOutputSchema,
@@ -159,6 +160,7 @@ export function toolsLayer(
                     readonly name: string;
                     readonly promotesToTask?: boolean;
                     readonly provider?: WebSearchProvider;
+                    readonly providerOptions?: WebSearchProviderOptions;
                   };
                   return [
                     info.name,
@@ -170,6 +172,9 @@ export function toolsLayer(
                               {
                                 ...(info.fallback !== undefined && { fallback: info.fallback }),
                                 provider: info.provider,
+                                ...(info.providerOptions !== undefined && {
+                                  providerOptions: info.providerOptions,
+                                }),
                               },
                               { version: versionOf(decl) },
                             )
@@ -401,7 +406,7 @@ function liveTool(
   authored: DynamicToolEntry,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(authored)) {
-    const selection = validateWebSearchSelection(
+    const selection = validateWebSearchSelectionWithOptions(
       authored,
       `The defineDynamic() in "${source.logicalPath}" returned an invalid webSearch() tool "${name}":`,
     );
@@ -493,6 +498,9 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
     result.provider = tool.behavior.handling.provider;
     if (tool.behavior.handling.fallback !== undefined) {
       result.fallback = tool.behavior.handling.fallback;
+    }
+    if (tool.behavior.handling.providerOptions !== undefined) {
+      result.providerOptions = parseJsonObject(tool.behavior.handling.providerOptions);
     }
   }
   return result;

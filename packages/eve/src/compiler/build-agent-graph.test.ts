@@ -446,7 +446,12 @@ describe("buildAgentGraph source graph", () => {
     { provider: "parallel" },
     { provider: "browserbase" },
     { provider: "tako" },
+    {
+      provider: "exa",
+      providerOptions: { exa: { contents: { highlights: { maxCharacters: 200 } }, numResults: 5 } },
+    },
     { fallback: "exa", provider: "native" },
+    { fallback: "exa", provider: "native", providerOptions: { exa: { type: "fast" } } },
   ])(
     "preserves the %o search selection through serialization and runtime preparation",
     async (selection) => {
