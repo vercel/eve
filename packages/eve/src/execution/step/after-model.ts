@@ -88,10 +88,17 @@ export async function handleStepResult(
     input.catalog,
   );
 
+  const isProviderWebSearch = (toolName: string): boolean => {
+    const definition = input.catalog.get?.(toolName);
+    return definition !== undefined
+      ? definition.behavior?.handling?.kind === "provider-tool"
+      : toolName === "web_search";
+  };
+
   const hasProviderWebSearch =
     (result.toolCalls ?? []).some(
-      (call) => call.providerExecuted === true && call.toolName === "web_search",
-    ) || [...providerExecutedOutcomes.values()].includes("web_search");
+      (call) => call.providerExecuted === true && isProviderWebSearch(call.toolName),
+    ) || [...providerExecutedOutcomes.values()].some(isProviderWebSearch);
 
   if (!hasProviderWebSearch) {
     store.setSession({

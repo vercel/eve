@@ -424,4 +424,94 @@ describe("handleStepResult missing outputSchema retries", () => {
     );
     expect(current.compaction.lastKnownInputTokens).toBe(100);
   });
+
+  it("skips prompt measurement when a renamed provider-executed webSearch() tool ran", async () => {
+    const host = resolveCoreHost({ host: { attachments: NOOP_ATTACHMENTS } });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "session-measurement-renamed");
+    let current: HarnessSession = openTurnSession("turn_0");
+    enterSessionProjection(ctx, current.state);
+    const core = createCoreAgent({ model: "openai/gpt-5" });
+    const runtime: StepRuntime = {
+      config: {
+        ctx,
+        harness: core.harness,
+        resolveModel: async () => {
+          throw new Error("unused");
+        },
+      },
+      consumeDeferCallerSteeredClear: () => false,
+      ctx,
+      emit: async () => {},
+      endsTurn: false,
+      finalReplyOnly: false,
+      hasDelegatedCaller: false,
+      hostPorts: host,
+      instrumentation: undefined,
+      isFrameworkTool: () => false,
+      setFrameworkTools: () => {},
+    };
+    const store: SessionStore = {
+      apply: async (change) => {
+        if ("events" in change) {
+          current = withPublished(saveTransition(current, change), change.events);
+        } else {
+          current = withPublished(current, eventsOf(change));
+        }
+        enterSessionProjection(ctx, current.state);
+      },
+      position: () => turnPosition(store.view().projection),
+      publish: async (publication) => {
+        current = withPublished(current, eventsOf(publication));
+      },
+      session: () => current,
+      setSession: (next) => {
+        current = next;
+      },
+      view: () => sessionView(storedProjection(current.state), current.state),
+    };
+    await withCoreHost(host, () =>
+      handleStepResult(runtime, store, {
+        catalog: {
+          entries: new Map(),
+          get: (name: string) =>
+            name === "search"
+              ? {
+                  behavior: {
+                    availability: [],
+                    handling: { kind: "provider-tool", provider: "native" },
+                  },
+                  name: "search",
+                }
+              : undefined,
+          tools: {},
+        },
+        durableModelPromptMessageCount: 1,
+        endsTurnTools: new Map(),
+        modelId: "m",
+        profile: { provider: "openai" },
+        promptMessages: [{ content: "hi", kind: "user", role: "user" }],
+        result: {
+          content: [],
+          finishReason: "stop",
+          response: {
+            messages: [{ content: [{ text: "done", type: "text" }], role: "assistant" }],
+          },
+          text: "done",
+          toolCalls: [
+            {
+              input: { query: "eve" },
+              providerExecuted: true,
+              toolCallId: "ws-renamed",
+              toolName: "search",
+              type: "tool-call",
+            },
+          ],
+          toolResults: [],
+          usage: { inputTokens: 80000, outputTokens: 20, totalTokens: 80020 },
+        },
+      } as never),
+    );
+    expect(current.compaction.lastKnownInputTokens).toBeUndefined();
+  });
 });
