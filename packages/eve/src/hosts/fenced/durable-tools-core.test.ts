@@ -674,4 +674,72 @@ describe("resumable tools on createCoreSession (unit)", () => {
     const recovered = await session.wake();
     expect(recovered?.settledTurn?.output).toBe("Recovered.");
   });
+
+  it("matches an exact option on a co-open question when an approval is also open in the same batch", async () => {
+    let deployed = 0;
+    const session = coreTestSession({
+      agent: {
+        name: "parallel-ask-and-approval",
+        tools: {
+          ask_day: defineResumableTool({
+            description: "Ask which day works.",
+            inputSchema: z.object({}),
+            onSteer: "cancel",
+            resume: (_state, event) =>
+              event.kind === "answer"
+                ? { done: { answer: event.answer.optionId ?? event.answer.text ?? "" } }
+                : { done: { answer: "unavailable" } },
+            start: () => ({
+              state: null,
+              wait: {
+                ask: {
+                  allowFreeform: true,
+                  options: [
+                    { description: "Choose Saturday.", id: "Saturday", label: "Saturday" },
+                    { description: "Choose Sunday.", id: "Sunday", label: "Sunday" },
+                  ],
+                  prompt: "Which day works?",
+                },
+              },
+            }),
+          }),
+          deploy_release: defineTool({
+            approval: always(),
+            description: "Deploy release.",
+            execute: async () => {
+              deployed += 1;
+              return { deployed: true };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      steps: [
+        {
+          toolCalls: [
+            { id: "c-ask", input: {}, name: "ask_day" },
+            { id: "c-deploy", input: {}, name: "deploy_release" },
+          ],
+        },
+        (options) =>
+          `ask=${JSON.stringify(toolResultValue(options, "c-ask"))};deploy=${JSON.stringify(toolResultValue(options, "c-deploy"))}`,
+      ],
+    });
+
+    const first = await session.send("Ask and deploy.");
+    expect(first.status).toBe("parked");
+    expect(await session.pending()).toHaveLength(2);
+
+    const afterSaturday = await session.send("Saturday");
+    expect(afterSaturday.status).toBe("parked");
+    expect(deployed).toBe(0);
+    expect((await session.pending()).map((p) => p.request.kind)).toEqual(["approval"]);
+
+    const afterApprove = await session.send("approve");
+    expect(afterApprove.status).toBe("idle");
+    expect(deployed).toBe(1);
+    expect(afterApprove.settledTurn?.output).toBe(
+      'ask={"answer":"Saturday"};deploy={"deployed":true}',
+    );
+  });
 });
