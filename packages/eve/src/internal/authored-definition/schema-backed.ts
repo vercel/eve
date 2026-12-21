@@ -11,11 +11,8 @@ import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { getStandardSchemaProperties, readJsonSchemaEmitter } from "#shared/schema-emission.js";
 import { isDisabledToolSentinel } from "#tools/definition.js";
-import {
-  isWebSearchToolDefinition,
-  validateWebSearchSelection,
-  type WebSearchSelection,
-} from "#shared/web-search.js";
+import { isWebSearchToolDefinition, type WebSearchSelection } from "#shared/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
   expectBoolean,
   expectFunction,
@@ -76,7 +73,10 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     return { kind: "disabled" };
   }
   if (isWebSearchToolDefinition(value)) {
-    return { kind: "web-search-tool", selection: validateWebSearchSelection(value, message) };
+    return {
+      kind: "web-search-tool",
+      selection: validateWebSearchSelectionWithOptions(value, message),
+    };
   }
 
   const record = expectObjectRecord(value, message);

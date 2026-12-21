@@ -131,6 +131,115 @@ describe("normalizeToolDefinition", () => {
     ).toEqual({ kind: "web-search-tool", selection: { fallback: "exa", provider: "native" } });
   });
 
+  it("normalizes Exa search options on provider and fallback, omitting an empty exa object", () => {
+    const exa = {
+      category: "news" as const,
+      contents: {
+        extras: { imageLinks: 2, links: 3 },
+        highlights: { maxCharacters: 200, query: "earnings" },
+        livecrawlTimeout: 5_000,
+        maxAgeHours: 24,
+        subpages: 2,
+        subpageTarget: ["about", "pricing"],
+        text: {
+          excludeSections: ["footer"] as const,
+          includeHtmlTags: false,
+          includeSections: ["body"] as const,
+          maxCharacters: 4_000,
+          verbosity: "compact" as const,
+        },
+      },
+      endPublishedDate: "2026-12-31",
+      excludeDomains: ["reddit.com"],
+      includeDomains: ["reuters.com"],
+      numResults: 5,
+      startPublishedDate: "2026-01-01",
+      type: "fast" as const,
+      userLocation: "US",
+    };
+
+    expect(normalizeToolDefinition(webSearch({ exa, provider: "exa" }), FAILURE_MESSAGE)).toEqual({
+      kind: "web-search-tool",
+      selection: { exa, provider: "exa" },
+    });
+
+    expect(
+      normalizeToolDefinition(
+        webSearch({ exa: { numResults: 3 }, fallback: "exa", provider: "native" }),
+        FAILURE_MESSAGE,
+      ),
+    ).toEqual({
+      kind: "web-search-tool",
+      selection: { exa: { numResults: 3 }, fallback: "exa", provider: "native" },
+    });
+
+    expect(
+      normalizeToolDefinition(webSearch({ exa: {}, provider: "exa" }), FAILURE_MESSAGE),
+    ).toEqual({ kind: "web-search-tool", selection: { provider: "exa" } });
+  });
+
+  it.each([
+    [
+      "exa options with a non-Exa provider",
+      { exa: { numResults: 5 }, kind: "eve:web-search-tool", provider: "parallel" },
+      '"exa" applies only when "provider" or "fallback" is "exa"',
+    ],
+    [
+      "exa options with native and non-Exa fallback",
+      {
+        exa: { numResults: 5 },
+        fallback: "parallel",
+        kind: "eve:web-search-tool",
+        provider: "native",
+      },
+      '"exa" applies only when "provider" or "fallback" is "exa"',
+    ],
+    [
+      "unknown key in exa options",
+      { exa: { extra: true }, kind: "eve:web-search-tool", provider: "exa" },
+      'Unknown key "exa.extra"',
+    ],
+    [
+      "out-of-range numResults",
+      { exa: { numResults: 0 }, kind: "eve:web-search-tool", provider: "exa" },
+      'Expected "exa.numResults" to be between 1 and 100',
+    ],
+    [
+      "non-ISO userLocation",
+      { exa: { userLocation: "USA" }, kind: "eve:web-search-tool", provider: "exa" },
+      'Expected "exa.userLocation" to be a 2-letter ISO country code',
+    ],
+    [
+      "invalid highlights maxCharacters",
+      {
+        exa: { contents: { highlights: { maxCharacters: 0 } } },
+        kind: "eve:web-search-tool",
+        provider: "exa",
+      },
+      'Expected "exa.contents.highlights.maxCharacters" to be at least 1',
+    ],
+    [
+      "invalid text section",
+      {
+        exa: { contents: { text: { includeSections: ["unknown"] } } },
+        kind: "eve:web-search-tool",
+        provider: "exa",
+      },
+      'Expected "exa.contents.text.includeSections" to be one of:',
+    ],
+    [
+      "unknown nested contents key",
+      {
+        exa: { contents: { summary: true } },
+        kind: "eve:web-search-tool",
+        provider: "exa",
+      },
+      'Unknown key "exa.contents.summary"',
+    ],
+  ])("rejects %s", (_label, value, expectedError) => {
+    expect(() => normalizeToolDefinition(value, FAILURE_MESSAGE)).toThrow(expectedError);
+  });
+
   it("rejects a fallback that can't serve every Gateway model", () => {
     expect(() =>
       normalizeToolDefinition(

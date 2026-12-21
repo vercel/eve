@@ -1,4 +1,13 @@
 export {
+  type WebSearchExaCategory,
+  type WebSearchExaContentsOptions,
+  type WebSearchExaExtrasOptions,
+  type WebSearchExaHighlightsOptions,
+  type WebSearchExaOptions,
+  type WebSearchExaTextOptions,
+  type WebSearchExaTextSection,
+  type WebSearchExaTextVerbosity,
+  type WebSearchExaType,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
   type WebSearchToolDefinition,

@@ -246,12 +246,15 @@ import { webSearch } from "eve/tools/web_search";
 export default webSearch({ provider: "parallel" });
 ```
 
-Choose another AI Gateway search provider:
+Choose Exa (optionally pass `exa` to override the default `numResults: 10` and `1000`-character highlights, including with `fallback: "exa"`):
 
 ```ts title="agent/tools/web_search.ts"
 import { webSearch } from "eve/tools/web_search";
 
-export default webSearch({ provider: "exa" });
+export default webSearch({
+  provider: "exa",
+  exa: { numResults: 5, contents: { highlights: { maxCharacters: 200 } } },
+});
 ```
 
 Select Browserbase Search in the same slot:

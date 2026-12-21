@@ -109,7 +109,7 @@ describe("resolveWebSearchBackend", () => {
     },
   );
 
-  it("uses gateway exaSearch for the Exa backend", async () => {
+  it("uses gateway exaSearch with defaults when no Exa options are set", async () => {
     const tool = await resolveWebSearchProviderTool("exa");
 
     expect(gatewayExaSearch).toHaveBeenCalledWith({
@@ -118,6 +118,64 @@ describe("resolveWebSearchBackend", () => {
     });
     expect(tool).toMatchObject({ providerTool: "gateway.exaSearch" });
     expect(getOutputJsonSchema(tool)).toEqual(WEB_SEARCH_EXA_OUTPUT_SCHEMA);
+  });
+
+  it("forwards Exa options to gateway exaSearch while preserving unset defaults", async () => {
+    await resolveWebSearchProviderTool("exa", {
+      exa: { contents: { highlights: { maxCharacters: 200 } } },
+      provider: "exa",
+    });
+
+    expect(gatewayExaSearch).toHaveBeenLastCalledWith({
+      contents: { highlights: { maxCharacters: 200 } },
+      numResults: 10,
+    });
+
+    await resolveWebSearchProviderTool("exa", {
+      exa: {
+        category: "news",
+        contents: {
+          extras: { imageLinks: 2, links: 3 },
+          livecrawlTimeout: 5_000,
+          maxAgeHours: 24,
+          subpages: 1,
+          subpageTarget: ["docs"],
+          text: { includeSections: ["body"], maxCharacters: 4_000, verbosity: "compact" },
+        },
+        includeDomains: ["reuters.com"],
+        numResults: 5,
+        type: "fast",
+        userLocation: "US",
+      },
+      provider: "exa",
+    });
+
+    expect(gatewayExaSearch).toHaveBeenLastCalledWith({
+      category: "news",
+      contents: {
+        extras: { imageLinks: 2, links: 3 },
+        livecrawlTimeout: 5_000,
+        maxAgeHours: 24,
+        subpages: 1,
+        subpageTarget: ["docs"],
+        text: { includeSections: ["body"], maxCharacters: 4_000, verbosity: "compact" },
+      },
+      includeDomains: ["reuters.com"],
+      numResults: 5,
+      type: "fast",
+      userLocation: "US",
+    });
+
+    await resolveWebSearchProviderTool("exa", {
+      exa: { numResults: 3 },
+      fallback: "exa",
+      provider: "native",
+    });
+
+    expect(gatewayExaSearch).toHaveBeenLastCalledWith({
+      contents: { highlights: { maxCharacters: 1_000 } },
+      numResults: 3,
+    });
   });
 
   it("uses gateway parallelSearch for the Parallel backend", async () => {

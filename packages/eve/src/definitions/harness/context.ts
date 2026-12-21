@@ -432,9 +432,8 @@ export function webSearchHarnessToolDefinition(
     behavior: {
       availability: [],
       handling: {
-        ...(selection.fallback !== undefined && { fallback: selection.fallback }),
         kind: "provider-tool",
-        provider: selection.provider,
+        ...selection,
       },
     },
     description: WEB_SEARCH_TOOL_DESCRIPTION,
@@ -459,10 +458,7 @@ export function coreToolDefinition(
     return webSearchHarnessToolDefinition(name, selection, {
       version: declarationVersionFor({
         description: WEB_SEARCH_TOOL_DESCRIPTION,
-        inputSchema: {
-          fallback: selection.fallback ?? null,
-          provider: selection.provider,
-        },
+        inputSchema: JSON.parse(JSON.stringify({ fallback: null, ...selection })) as JsonValue,
         name,
       }),
     });

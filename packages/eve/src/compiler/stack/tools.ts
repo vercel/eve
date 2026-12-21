@@ -22,17 +22,18 @@ import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js"
 import type { ResolvedDynamicDefinition } from "#runtime/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
-import { parseJsonValue, type JsonObject } from "#shared/json.js";
+import { parseJsonObject, parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
 import { isFrameworkTool, isPromotesToTask } from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
-  validateWebSearchSelection,
+  type WebSearchExaOptions,
   type WebSearchFallbackProvider,
   type WebSearchProvider,
 } from "#shared/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
   serializeInputSchema,
   serializeOutputSchema,
@@ -155,6 +156,7 @@ export function toolsLayer(
                     readonly deferred?: boolean;
                     readonly description?: string;
                     readonly endsTurn?: boolean;
+                    readonly exa?: WebSearchExaOptions;
                     readonly fallback?: WebSearchFallbackProvider;
                     readonly name: string;
                     readonly promotesToTask?: boolean;
@@ -168,6 +170,7 @@ export function toolsLayer(
                           ? webSearchHarnessToolDefinition(
                               info.name,
                               {
+                                ...(info.exa !== undefined && { exa: info.exa }),
                                 ...(info.fallback !== undefined && { fallback: info.fallback }),
                                 provider: info.provider,
                               },
@@ -401,7 +404,7 @@ function liveTool(
   authored: DynamicToolEntry,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(authored)) {
-    const selection = validateWebSearchSelection(
+    const selection = validateWebSearchSelectionWithOptions(
       authored,
       `The defineDynamic() in "${source.logicalPath}" returned an invalid webSearch() tool "${name}":`,
     );
@@ -493,6 +496,9 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
     result.provider = tool.behavior.handling.provider;
     if (tool.behavior.handling.fallback !== undefined) {
       result.fallback = tool.behavior.handling.fallback;
+    }
+    if (tool.behavior.handling.exa !== undefined) {
+      result.exa = parseJsonObject(tool.behavior.handling.exa);
     }
   }
   return result;
