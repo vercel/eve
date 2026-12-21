@@ -276,7 +276,9 @@ prerelease's changesets into the stable version's notes.
 
 ### Changeset summaries
 
-Start the changeset summary with one complete sentence:
+Start the changeset summary with one complete sentence. For bugfixes, keep the
+summary high-level and user-facing—state the user-visible fix concisely rather
+than enumerating internal helper names, symbols, or implementation details:
 
 ```md
 ---
