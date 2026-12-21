@@ -1144,6 +1144,33 @@ describe("mcpChannel tools", () => {
     });
     expect(filter).toHaveBeenCalledTimes(1);
 
+    const mixedBatch = await postRoute.handler(
+      mcpRequest([
+        {
+          id: "batch-builtin",
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: { invocationId: "" }, name: "agent_get" },
+        },
+        { id: "batch-list", jsonrpc: "2.0", method: "tools/list" },
+      ]),
+      args,
+    );
+    expect(mixedBatch.status).toBe(200);
+    const batchEvents = (await mixedBatch.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice("data: ".length)) as Record<string, unknown>);
+    expect(batchEvents).toContainEqual(
+      expect.objectContaining({ id: "batch-builtin", result: expect.any(Object) }),
+    );
+    expect(batchEvents).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ code: -32603 }),
+        id: "batch-list",
+      }),
+    );
+
     const contextManager = new AsyncLocalStorageContextManager().enable();
     otelContext.setGlobalContextManager(contextManager);
     try {
