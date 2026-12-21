@@ -7,6 +7,23 @@ export interface StubValidator {
   validate(value: unknown): { readonly valid: boolean };
 }
 
+const MAX_CONSTRAINT_DEPTH = 64;
+const MAX_CONSTRAINT_NODES = 20_000;
+const UNRECOGNIZED_KEY_PREFIX = "Unrecognized key: ";
+
+const SINGLE_SUBSCHEMA_KEYS = [
+  "items",
+  "contains",
+  "propertyNames",
+  "additionalProperties",
+  "not",
+  "if",
+  "then",
+  "else",
+] as const;
+
+const LIST_SUBSCHEMA_KEYS = ["prefixItems", "allOf", "anyOf", "oneOf"] as const;
+
 const schema: JsonObject = { $ref: "#" };
 const schemaList: JsonObject = { type: "array", minItems: 1, items: schema };
 const propertyName: JsonObject = {
@@ -94,16 +111,23 @@ function issuePathSegments(issue: StandardSchemaV1.Issue): string[] {
   );
 }
 
-const UNRECOGNIZED_KEY_RE = /^Unrecognized key: ("(?:[^"\\]|\\.)*")$/;
+function parseUnrecognizedKey(message: string): string | undefined {
+  if (!message.startsWith(UNRECOGNIZED_KEY_PREFIX)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(message.slice(UNRECOGNIZED_KEY_PREFIX.length));
+    return typeof parsed === "string" ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function formatConstraintIssue(issue: StandardSchemaV1.Issue): {
   readonly detail: string;
   readonly location: string;
 } {
   const segments = issuePathSegments(issue);
-  const match = UNRECOGNIZED_KEY_RE.exec(issue.message);
-  if (match !== null) {
-    const key = JSON.parse(match[1]!) as string;
+  const key = parseUnrecognizedKey(issue.message);
+  if (key !== undefined) {
     return {
       detail: "Unsupported JSON Schema keyword.",
       location: formatPointer([...segments, key]),
@@ -113,48 +137,57 @@ function formatConstraintIssue(issue: StandardSchemaV1.Issue): {
 }
 
 function findInvalidRegexPattern(
-  node: unknown,
-  path: readonly string[],
+  root: unknown,
 ): { readonly location: string; readonly message: string } | undefined {
-  if (!isObject(node)) return undefined;
-  if (typeof node.pattern === "string") {
-    try {
-      new RegExp(node.pattern, "u");
-    } catch (error) {
-      return {
-        location: formatPointer([...path, "pattern"]),
-        message: `Invalid regex pattern: ${error instanceof Error ? error.message : String(error)}`,
-      };
+  const seen = new Set<object>();
+  let visited = 0;
+  const stack: Array<{
+    readonly depth: number;
+    readonly node: unknown;
+    readonly path: readonly string[];
+  }> = [{ depth: 0, node: root, path: [] }];
+
+  while (stack.length > 0) {
+    const { depth, node, path } = stack.pop()!;
+    if (!isObject(node) || seen.has(node)) continue;
+    if (depth > MAX_CONSTRAINT_DEPTH) {
+      return { location: formatPointer(path), message: "Matcher exceeds maximum nesting depth." };
     }
-  }
-  for (const key of [
-    "items",
-    "contains",
-    "propertyNames",
-    "additionalProperties",
-    "not",
-    "if",
-    "then",
-    "else",
-  ]) {
-    if (key in node) {
-      const hit = findInvalidRegexPattern(node[key], [...path, key]);
-      if (hit !== undefined) return hit;
+    visited += 1;
+    if (visited > MAX_CONSTRAINT_NODES) {
+      return { location: formatPointer(path), message: "Matcher exceeds maximum size limit." };
     }
-  }
-  for (const key of ["prefixItems", "allOf", "anyOf", "oneOf"]) {
-    const list = node[key];
-    if (Array.isArray(list)) {
-      for (let i = 0; i < list.length; i += 1) {
-        const hit = findInvalidRegexPattern(list[i], [...path, key, String(i)]);
-        if (hit !== undefined) return hit;
+    seen.add(node);
+
+    if (Object.hasOwn(node, "pattern") && typeof node.pattern === "string") {
+      try {
+        new RegExp(node.pattern, "u");
+      } catch {
+        return {
+          location: formatPointer([...path, "pattern"]),
+          message: "Invalid regex pattern.",
+        };
       }
     }
-  }
-  if (isObject(node.properties)) {
-    for (const [propKey, sub] of Object.entries(node.properties)) {
-      const hit = findInvalidRegexPattern(sub, [...path, "properties", propKey]);
-      if (hit !== undefined) return hit;
+
+    if (Object.hasOwn(node, "properties") && isObject(node.properties)) {
+      for (const [propKey, sub] of Object.entries(node.properties)) {
+        stack.push({ depth: depth + 1, node: sub, path: [...path, "properties", propKey] });
+      }
+    }
+    for (const key of LIST_SUBSCHEMA_KEYS) {
+      if (!Object.hasOwn(node, key)) continue;
+      const list = node[key];
+      if (Array.isArray(list)) {
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          stack.push({ depth: depth + 1, node: list[i], path: [...path, key, String(i)] });
+        }
+      }
+    }
+    for (const key of SINGLE_SUBSCHEMA_KEYS) {
+      if (Object.hasOwn(node, key)) {
+        stack.push({ depth: depth + 1, node: node[key], path: [...path, key] });
+      }
     }
   }
   return undefined;
@@ -168,7 +201,7 @@ export function validateStubConstraint(value: unknown, ruleId: string, property:
       `Invalid matcher "${property}" in tool stub "${ruleId}" at ${location}: ${detail}`,
     );
   }
-  const regexIssue = findInvalidRegexPattern(value, []);
+  const regexIssue = findInvalidRegexPattern(value);
   if (regexIssue !== undefined) {
     throw new Error(
       `Invalid matcher "${property}" in tool stub "${ruleId}" at ${regexIssue.location}: ${regexIssue.message}`,
