@@ -236,9 +236,11 @@ packages), regenerating `pnpm-lock.yaml` in the same PR. See
   for unpublished or inaccessible internal surfaces (such as in-memory or
   embedded runtime code not exported in `package.json`), or for docs-only,
   test-only, internal-tooling, and fixture PRs.
-- Start the changeset body with one release-note sentence. Keep bugfix
-  changeset summaries high-level and user-facing—describe the user-visible
-  outcome concisely rather than listing internal helpers, file names, or
+- Start the changeset body with one release-note sentence written for an
+  external reader with no repo or milestone context—never use internal jargon,
+  wave/phase labels, or unexported symbol names. Keep bugfix changeset
+  summaries high-level and user-facing: describe the user-visible outcome
+  concisely rather than listing internal helpers, file names, or
   implementation details. PRs with changesets
   must prefix the PR title (and squash-merge subject) with `feat:`, `perf:`,
   `fix:`, `docs(feature):`, `docs(bugfix):`, or an internal type (`chore:`,
