@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { createWorld as createLocalWorld } from "#compiled/@workflow/world-local/index.js";
+import { createWorld as createLocalWorld } from "@workflow/world-local";
 import { WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER } from "#internal/workflow-build/builder-support.js";
 import {
   createApplicationBuildWorkspace,

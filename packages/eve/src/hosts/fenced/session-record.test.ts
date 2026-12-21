@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
-import { Validator } from "#compiled/@cfworker/json-schema/index.js";
-import { z } from "#compiled/zod/index.js";
+import { Validator } from "@cfworker/json-schema";
+import { z } from "zod";
 
 type JsonSchemaDoc = ConstructorParameters<typeof Validator>[0];
 

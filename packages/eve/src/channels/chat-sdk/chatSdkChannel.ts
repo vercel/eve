@@ -34,8 +34,8 @@ import type {
   SerializedThread,
   Thread,
   WebhookOptions,
-} from "#compiled/chat/index.js";
-import { Chat, Message, ThreadImpl } from "#compiled/chat/index.js";
+} from "chat";
+import { Chat, Message, ThreadImpl } from "chat";
 import { chatSdkSignIns } from "#channels/chat-sdk/authorization.js";
 import { requestSettlementOf } from "#channel/interaction-prompts.js";
 import { settleSignIn, showSignIn } from "#channel/sign-in.js";

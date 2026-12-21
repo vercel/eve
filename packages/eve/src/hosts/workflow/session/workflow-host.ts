@@ -1,4 +1,4 @@
-import { sleep } from "#compiled/@workflow/core/index.js";
+import { sleep } from "@workflow/core";
 import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import type { SessionInboxHandle } from "#execution/session-inbox/inbox.js";

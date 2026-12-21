@@ -2,5 +2,6 @@
   "ExtensionHandle",
   "MountedExtension",
   "NoConfigExtensionHandle",
+  "StandardSchemaV1",
   "defineExtension"
 ]

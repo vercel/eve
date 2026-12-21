@@ -1,6 +1,6 @@
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { MessageContent } from "#shared/message-content.js";
-import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1 } from "#shared/standard-schema.js";
 
 import type { CancelTurnResult } from "#protocol/cancel-turn.js";
 import type { ClearStatus, CompactStatus } from "#protocol/session-control.js";

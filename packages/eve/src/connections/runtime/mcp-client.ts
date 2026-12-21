@@ -1,5 +1,5 @@
 import { ConnectionEventActions } from "#runtime/subscriptions/actions.js";
-import type { ListToolsResult, MCPClient } from "#compiled/@ai-sdk/mcp/index.js";
+import type { ListToolsResult, MCPClient } from "@ai-sdk/mcp";
 import type { ToolSet } from "ai";
 
 import {
@@ -182,7 +182,7 @@ export class McpConnectionClient implements ConnectionClient {
       getProtocolVersion: () => this.#client?.initializeResult?.protocolVersion,
     });
 
-    const { createMCPClient } = await import("#compiled/@ai-sdk/mcp/index.js");
+    const { createMCPClient } = await import("@ai-sdk/mcp");
     try {
       const client = await createMCPClient({
         protocolVersionDiscovery: this.#connection.protocolVersionDiscovery,

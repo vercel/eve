@@ -3,7 +3,7 @@ import type { LanguageModel } from "ai";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { hydrateStepReturnValue } from "#compiled/@workflow/core/serialization.js";
+import { hydrateStepReturnValue } from "@workflow/core/serialization";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import type { SessionAuthContext, SessionParent } from "#channel/types.js";
 import { defineAgent } from "#definitions/authoring/agent.js";

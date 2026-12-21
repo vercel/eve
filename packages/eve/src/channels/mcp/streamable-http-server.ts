@@ -1,19 +1,22 @@
-import { context as otelContext } from "#compiled/@opentelemetry/api/index.js";
+import { context as otelContext } from "@opentelemetry/api";
 import {
   createMcpHandler,
   McpServer,
   type CacheHint,
-  type McpJsonObject,
   type McpServerOptions,
-  type McpToolAnnotations,
-  type StandardSchemaIssue,
   type StandardSchemaWithJSON,
-} from "#compiled/@modelcontextprotocol/server/index.js";
+  type ToolAnnotations,
+} from "@modelcontextprotocol/server";
 
 import type { SessionAuthContext } from "#channel/types.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { readJsonBody } from "#internal/http/json-body.js";
 import { createLogger, logError } from "#context/logging.js";
 import { withMcpRequestTraceContext } from "#channels/mcp/request-trace-context.js";
+
+type McpJsonObject = Readonly<Record<string, unknown>>;
+type McpToolAnnotations = ToolAnnotations;
+type StandardSchemaIssue = StandardSchemaV1.Issue;
 
 const log = createLogger("mcp.server");
 
@@ -131,9 +134,10 @@ export function defineMcpTool<
     name: input.definition.name,
     register(server, auth) {
       const config: {
-        -readonly [K in keyof Parameters<typeof server.registerTool>[1]]: Parameters<
-          typeof server.registerTool
-        >[1][K];
+        annotations?: McpToolAnnotations;
+        description?: string;
+        inputSchema: StandardSchemaWithJSON;
+        outputSchema?: StandardSchemaWithJSON;
       } = {
         inputSchema: advertiseOnly(input.definition.inputSchema),
       };
@@ -146,6 +150,7 @@ export function defineMcpTool<
       if (input.definition.outputSchema !== undefined) {
         config.outputSchema = input.definition.outputSchema;
       }
+      type RegisteredToolResult = Awaited<ReturnType<Parameters<typeof server.registerTool>[2]>>;
       server.registerTool(input.definition.name, config, async (value, context) => {
         const checked = await input.definition.inputSchema["~standard"].validate(value);
         if (checked.issues !== undefined) {
@@ -153,14 +158,14 @@ export function defineMcpTool<
             code: "invalid_input",
             message: formatInputError(input.definition.name, checked.issues),
             retryable: false,
-          });
+          }) as RegisteredToolResult;
         }
-        return await callTool(input.call, checked.value as InferSchemaOutput<TInputSchema>, {
+        return (await callTool(input.call, checked.value as InferSchemaOutput<TInputSchema>, {
           auth,
           clientCapabilities: declaredClientCapabilities(context.mcpReq.envelope),
           meta: context.mcpReq._meta,
           signal: context.mcpReq.signal,
-        });
+        })) as RegisteredToolResult;
       });
     },
   };

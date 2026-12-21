@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { readVercelCliToken } from "#models/auth/vercel-cli.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 

@@ -8,9 +8,9 @@ import {
   type TextMapGetter,
   type Span,
   type SpanContext,
-} from "#compiled/@opentelemetry/api/index.js";
+} from "@opentelemetry/api";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
-import { withErrorContent } from "#compiled/@vercel/agent-runs/otel.js";
+import { withErrorContent } from "@vercel/agent-runs/otel";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 
 export interface ChannelRequestTrace {

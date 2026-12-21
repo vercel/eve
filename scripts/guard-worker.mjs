@@ -6,7 +6,7 @@ import { checkPublicExports } from "./public-exports.mjs";
 using api = new API();
 const issues =
   workerData.task === "public-exports"
-    ? await checkPublicExports({ api, skipVendorCompiled: true })
+    ? await checkPublicExports({ api, skipSyncExtensions: true })
     : await checkComments({ api, skipSyncExtensions: true });
 
 parentPort?.postMessage(issues);

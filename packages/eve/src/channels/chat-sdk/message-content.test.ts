@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Message, parseMarkdown } from "#compiled/chat/index.js";
+import { Message, parseMarkdown } from "chat";
 import { messageContentOf } from "#channels/chat-sdk/message-content.js";
 
 describe("messageContentOf", () => {

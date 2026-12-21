@@ -1,7 +1,7 @@
 import type {
   SlackViewClosedPayload,
   SlackViewSubmissionPayload,
-} from "#compiled/@chat-adapter/slack/webhook.js";
+} from "@chat-adapter/slack/webhook";
 
 import { createLogger, logError } from "#context/logging.js";
 import { buildSlackWorkspaceHandle } from "#channels/slack/api.js";

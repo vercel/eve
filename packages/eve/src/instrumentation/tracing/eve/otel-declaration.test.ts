@@ -1,4 +1,7 @@
-import type { SpanExporter, SpanProcessor } from "#compiled/@vercel/otel/index.js";
+import type {
+  SpanExporter,
+  SpanProcessor,
+} from "#instrumentation/tracing/eve/otel-configuration.js";
 import { describe, expect, it } from "vitest";
 
 import {

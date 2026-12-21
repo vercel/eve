@@ -1,4 +1,4 @@
-import { createHook } from "#compiled/@workflow/core/index.js";
+import { createHook } from "@workflow/core";
 import { claimHookOwnership, disposeHook } from "#hosts/workflow/runtime/hook-ownership.js";
 import { StubPlayback } from "#tool-stubs/playback.js";
 import {

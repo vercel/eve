@@ -1,10 +1,10 @@
-import { BlobPreconditionFailedError, get, put } from "#compiled/@vercel/blob/index.js";
+import { BlobPreconditionFailedError, get, put } from "@vercel/blob";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { MemoryDocumentConflictError } from "#memory/file/backend.js";
 import { vercelBlob } from "#memory/file/backends/vercel-blob.js";
 
-vi.mock("#compiled/@vercel/blob/index.js", () => ({
+vi.mock("@vercel/blob", () => ({
   BlobPreconditionFailedError: class BlobPreconditionFailedError extends Error {},
   get: vi.fn(),
   put: vi.fn(),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { contextStorage } from "#context/container.js";
 import { stackOf } from "#definitions/harness/stack.js";
@@ -554,7 +554,7 @@ describe("runCoreStep", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "check child lifecycle"},
+          input: { prompt: "check child lifecycle" },
           name: "worker",
         },
       },

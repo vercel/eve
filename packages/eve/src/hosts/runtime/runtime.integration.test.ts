@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { MockLanguageModelV3 } from "ai/test";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { contextStorage } from "#context/container.js";
 import { installedInProcessRuntime } from "#execution/hosts.js";

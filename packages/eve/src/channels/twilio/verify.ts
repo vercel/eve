@@ -1,11 +1,11 @@
 import { createHmac } from "node:crypto";
 
-import { resolveTwilioCredential, TwilioApiError } from "#compiled/@chat-adapter/twilio/api.js";
+import { resolveTwilioCredential, TwilioApiError } from "@chat-adapter/twilio/api";
 import {
   twilioSignatureBase,
   verifyTwilioRequest as verifyPrimitive,
   TwilioWebhookVerificationError,
-} from "#compiled/@chat-adapter/twilio/webhook.js";
+} from "@chat-adapter/twilio/webhook";
 
 /** Twilio auth token, materialized directly or from an async secret provider. */
 export type TwilioAuthToken = string | (() => string | Promise<string>);

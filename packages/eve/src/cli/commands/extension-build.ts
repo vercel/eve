@@ -1,4 +1,4 @@
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { createLogger } from "#context/logging.js";

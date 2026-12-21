@@ -2,10 +2,7 @@ import type { JsonValue, Principal } from "#protocol/session-events/envelope.js"
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { ToolExecutionOptions } from "ai";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 
 import type { Approval } from "#approval/definition.js";
 import type { CrossChannelToFn } from "#shared/channel-context.js";

@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import {
   resolveApprovalPolicy,
   type Approval,

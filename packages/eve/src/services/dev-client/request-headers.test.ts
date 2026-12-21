@@ -1,4 +1,4 @@
-import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { createFakeVercelOidcToken } from "#testing/auth-oidc/vercel-oidc-token.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,8 @@ import {
   resolveLinkedDevelopmentOidcToken,
 } from "./request-headers.js";
 
-vi.mock("#compiled/@vercel/oidc/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@vercel/oidc/index.js")>()),
+vi.mock("@vercel/oidc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@vercel/oidc")>()),
   getVercelOidcToken: vi.fn(),
 }));
 

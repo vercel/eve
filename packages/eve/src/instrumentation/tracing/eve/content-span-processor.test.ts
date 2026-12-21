@@ -6,7 +6,7 @@ import {
   type SpanProcessor as OpenTelemetrySpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 
-import type { SpanProcessor } from "#compiled/@vercel/otel/index.js";
+import type { SpanProcessor } from "#instrumentation/tracing/eve/otel-configuration.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
 import {

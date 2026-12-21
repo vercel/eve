@@ -1,4 +1,4 @@
-import type { RunLimits } from "#compiled/run/index.js";
+import type { RunLimits } from "run";
 import {
   PROGRAM_CPU_TIMEOUT_MS,
   PROGRAM_MAX_CALLS,

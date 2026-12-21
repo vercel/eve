@@ -1,6 +1,6 @@
 // @linux-only: in-process loopback remote-agent delegation, principal forwarding, HITL/auth relay, and model-selecting agent tool evals
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { AuthFn } from "#channels/auth.js";
 import type { SessionAuthContext } from "#channel/types.js";

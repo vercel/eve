@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { conversationOf } from "#client/conversation.js";
 import { hookLayer } from "#compiler/stack/hooks.js";

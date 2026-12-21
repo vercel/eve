@@ -17,7 +17,7 @@ import { defineHook } from "#definitions/authoring/hook.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
 import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
 afterEach(() => {

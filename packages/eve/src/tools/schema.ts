@@ -1,9 +1,6 @@
 import type { FlexibleSchema, JSONSchema7, Schema } from "ai";
 
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";

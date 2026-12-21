@@ -1,6 +1,6 @@
 import { BlockList, isIP } from "node:net";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 export const httpServerUrlSchema = z.url({ protocol: /^https?$/ });
 

@@ -16,8 +16,8 @@ import {
   ProtocolError,
   ProtocolErrorCode,
   ResourceNotFoundError,
-} from "#compiled/@modelcontextprotocol/server/index.js";
-import { z } from "#compiled/zod/index.js";
+} from "@modelcontextprotocol/server";
+import { z } from "zod";
 import { parseFrontmatter } from "#internal/helpers/frontmatter.js";
 import { createLogger } from "#context/logging.js";
 import {

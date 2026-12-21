@@ -1,4 +1,4 @@
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { resolveApprovalPolicy, type Approval, type ApprovalPolicy } from "#approval/definition.js";
 import { withAgentApproval, withAgentApprovalOnEntries } from "#approval/agent.js";
 import { normalizeApprovalStatus } from "#approval/status.js";

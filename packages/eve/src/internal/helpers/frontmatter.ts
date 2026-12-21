@@ -1,4 +1,4 @@
-import { CORE_SCHEMA, loadAll, mergeTag } from "#compiled/js-yaml/index.js";
+import { CORE_SCHEMA, loadAll, mergeTag } from "js-yaml";
 
 const schema = CORE_SCHEMA.withTags(mergeTag);
 

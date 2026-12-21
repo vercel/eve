@@ -8,11 +8,11 @@ import {
   stringifyEsmImportSpecifier,
   stringifyNitroDataImportSpecifier,
 } from "#internal/application/import-specifier.js";
-import { modelMetadataSchema } from "#internal/model-catalog.js";
+import { modelMetadataSchema } from "#internal/model-catalog-schemas.js";
 import {
   resolveInstalledPackageInfo,
-  resolvePackageCompiledFilePath,
   resolvePackageSourceFilePath,
+  resolvePackageVendorFilePath,
 } from "#internal/application/package.js";
 import type {
   AgentWorkflowVmDefinition,
@@ -20,7 +20,7 @@ import type {
 } from "#shared/agent-definition.js";
 import { resolveEffectiveWorkflowVm } from "#shared/workflow-vm.js";
 import { WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
-import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
+import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts-schemas.js";
 import {
   COMPILED_AGENT_ENTRY_FILE_NAME,
   COMPILED_CHANNELS_ENTRY_FILE_NAME,
@@ -217,8 +217,9 @@ function resolveWorkflowWorldWiring(packageName: string): WorkflowWorldWiring {
     const queueAuthImportSpecifier = stringifyEsmImportSpecifier(
       resolvePackageSourceFilePath("src/hosts/workflow/runtime/local-world-queue-auth.ts"),
     );
-    const moduleImportSpecifier = resolvePackageCompiledFilePath(
-      `src/compiled/${packageName}/index.js`,
+    const moduleImportSpecifier = resolvePackageVendorFilePath(
+      "workflow-world-local.js",
+      "@workflow/world-local",
     );
     const importLines = `
 import { applyLocalWorkflowWorldDeliveryTimeoutDefaults } from ${deliveryTimeoutsImportSpecifier};
@@ -239,8 +240,9 @@ const workflowWorld = await workflowWorldModule.createWorld({
   }
 
   if (packageName === "@workflow/world-vercel") {
-    const moduleImportSpecifier = resolvePackageCompiledFilePath(
-      `src/compiled/${packageName}/index.js`,
+    const moduleImportSpecifier = resolvePackageVendorFilePath(
+      "workflow-world-vercel.js",
+      "@workflow/world-vercel",
     );
     const { name, version } = resolveInstalledPackageInfo();
     const createWorldSource = `
@@ -255,7 +257,7 @@ const workflowWorld = await workflowWorldModule.createWorld({
   }
 
   const workflowRuntimeImportSpecifier = stringifyEsmImportSpecifier(
-    resolvePackageCompiledFilePath("src/compiled/@workflow/core/runtime.js"),
+    resolvePackageVendorFilePath("workflow-core-runtime.js", "@workflow/core/runtime"),
   );
   return {
     moduleImportSpecifier: packageName,

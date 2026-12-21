@@ -40,8 +40,8 @@ jobs:
           filters: |
             eve...
 
-      - name: Build compiled vendor artifacts
-        run: pnpm build:compiled
+      - name: Sync built-in extensions
+        run: pnpm sync:extensions
 
       - name: Run DST suites
         env:

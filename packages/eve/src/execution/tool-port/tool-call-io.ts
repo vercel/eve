@@ -1,6 +1,6 @@
 import type { Schema } from "ai";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
   authorizationPendingModelText,

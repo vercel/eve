@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { equals, includes, matches, satisfies, similarity } from "#evals/expect/index.js";
 
 describe("expect builders", () => {

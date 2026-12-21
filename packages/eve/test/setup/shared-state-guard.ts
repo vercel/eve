@@ -7,6 +7,11 @@ const GUARDED_RESOURCES = ["FSEventWrap", "TCPServerWrap"] as const;
 const IGNORED_GLOBAL_NAMES = new Set([
   "AI_SDK_LOG_WARNINGS",
   "AI_SDK_TELEMETRY_INTEGRATIONS",
+  "__clearDevState",
+  "__filePathToConsumerGroup",
+  "__filePathToUrlPath",
+  "__matchesFunctionsPattern",
+  "__stripSrcPrefix",
   "__zod_globalConfig",
   "__zod_globalRegistry",
 ]);

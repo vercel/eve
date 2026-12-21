@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { Client, SessionStore } from "#client/index.js";
 import { createQueueRoute, createRouteHandler } from "#framework/adapters/next/runtime.js";

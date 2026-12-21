@@ -1,6 +1,6 @@
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
-import type { Attachment, Message } from "#compiled/chat/index.js";
+import type { Attachment, Message } from "chat";
 import { encodeChatSdkFileRef } from "#attachments/chat-sdk-file-ref.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 

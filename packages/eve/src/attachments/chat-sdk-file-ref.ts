@@ -1,4 +1,4 @@
-import type { Attachment } from "#compiled/chat/index.js";
+import type { Attachment } from "chat";
 
 export const CHAT_SDK_FILE_PROTOCOL = "chat-sdk-file:";
 

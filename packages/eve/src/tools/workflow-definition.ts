@@ -1,8 +1,5 @@
 import type { MessageContent } from "#shared/message-content.js";
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { Approval } from "#approval/definition.js";
 import type { DeliveryResult, SendTurnOptions } from "#client/types.js";
 import type {

@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
 
 const mocks = vi.hoisted(() => ({ getRun: vi.fn(), resumeHook: vi.fn() }));

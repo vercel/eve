@@ -1,6 +1,3 @@
-import { z } from "#compiled/zod/index.js";
-
-import { conforming, envelopeOf, id, jsonValue, valueReference } from "../common.js";
 import type { Envelope, JsonValue, ValueReference } from "../envelope.js";
 
 /** Wire parts use `kind`: `type` names the event. Authoring and UI parts use `type`. */
@@ -43,31 +40,3 @@ export type ContentCompleted = Envelope<"content.completed", ContentCompletedDat
 export type ContentFact = ContentCompleted;
 /** Any progress record in the `content` family. */
 export type ContentProgress = ContentDelta;
-
-export const contentSchemas = {
-  "content.completed": envelopeOf(
-    "content.completed",
-    conforming<ContentCompletedData>()(
-      z.object({
-        fallbackText: z.string().optional(),
-        interrupted: z.literal(true).optional(),
-        kind: z.string(),
-        mediaType: z.string().optional(),
-        partId: id,
-        phase: z.string(),
-        runId: id.optional(),
-        value: jsonValue.optional(),
-        valueRef: valueReference.optional(),
-      }),
-    ),
-  ),
-};
-
-export const contentProgressSchemas = {
-  "content.delta": envelopeOf(
-    "content.delta",
-    conforming<ContentDeltaData>()(
-      z.object({ delta: z.string(), kind: z.string().optional(), partId: id }),
-    ),
-  ),
-};

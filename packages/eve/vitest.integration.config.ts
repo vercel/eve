@@ -125,10 +125,6 @@ export default defineConfig({
     alias: [
       ...workspaceChannelPackages,
       {
-        find: /^#compiled\/(.+)\.js$/,
-        replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
-      },
-      {
         find: /^#(.+)\.js$/,
         replacement: new URL("./src/$1.ts", import.meta.url).pathname,
       },

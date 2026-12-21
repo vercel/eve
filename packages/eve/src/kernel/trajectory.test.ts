@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession, memory, type CoreSessionHandle } from "#embed/core-session.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";

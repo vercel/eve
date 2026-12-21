@@ -1,4 +1,4 @@
-import { context as otelContext, trace } from "#compiled/@opentelemetry/api/index.js";
+import { context as otelContext, trace } from "@opentelemetry/api";
 
 import { requireClearance } from "#harness/clearance.js";
 import { decideApproval, type GateDecision } from "#harness/tools.js";

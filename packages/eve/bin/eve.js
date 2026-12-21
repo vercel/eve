@@ -1,7 +1,17 @@
 #!/usr/bin/env node
 
 import { spawn } from "node:child_process";
-import { access, readdir, realpath, stat } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import * as nodeModule from "node:module";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,26 +24,77 @@ const require = nodeModule.createRequire(import.meta.url);
 const packageJson = require("../package.json");
 const packageNodeEngine = packageJson.engines?.node;
 const bootstrapPackageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-let semverPromise;
 
 if (typeof packageNodeEngine !== "string") {
   throw new Error("eve package.json must declare a valid engines.node range.");
+}
+
+function parseNodeVersionTuple(raw) {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\+.*)?$/u.exec(raw.trim());
+  if (match === null) return undefined;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function parseRangeComparator(token) {
+  const match = /^(>=|<=|>|<|=)?(\d+)(?:\.(\d+))?(?:\.(\d+))?$/u.exec(token);
+  if (match === null) return undefined;
+  return {
+    major: Number(match[2]),
+    minor: match[3] === undefined ? 0 : Number(match[3]),
+    operator: match[1] ?? "=",
+    patch: match[4] === undefined ? 0 : Number(match[4]),
+  };
+}
+
+function compareTuples(left, right) {
+  if (left[0] !== right[0]) return left[0] - right[0];
+  if (left[1] !== right[1]) return left[1] - right[1];
+  return left[2] - right[2];
+}
+
+function parseEngineRange(range) {
+  const tokens = range.trim().split(/\s+/u).filter(Boolean);
+  if (tokens.length === 0) return undefined;
+  const comparators = tokens.map(parseRangeComparator);
+  return comparators.every((comparator) => comparator !== undefined) ? comparators : undefined;
+}
+
+function satisfiesNodeEngine(version, comparators) {
+  const tuple = parseNodeVersionTuple(version);
+  if (tuple === undefined) return false;
+  return comparators.every((comparator) => {
+    const diff = compareTuples(tuple, [comparator.major, comparator.minor, comparator.patch]);
+    switch (comparator.operator) {
+      case ">=":
+        return diff >= 0;
+      case ">":
+        return diff > 0;
+      case "<=":
+        return diff <= 0;
+      case "<":
+        return diff < 0;
+      default:
+        return diff === 0;
+    }
+  });
 }
 
 function createBootstrapOptions(overrides = {}) {
   const packageRoot = overrides.packageRoot ?? bootstrapPackageRoot;
 
   return {
+    buildRuntimeScriptPath:
+      overrides.buildRuntimeScriptPath ?? resolve(packageRoot, "scripts", "build-runtime.mjs"),
     cliEntrypointPath:
       overrides.cliEntrypointPath ?? resolve(packageRoot, "dist", "src", "cli", "run.js"),
     packageRoot,
     postBuildScriptPaths: overrides.postBuildScriptPaths ?? [
-      resolve(packageRoot, "scripts", "copy-compiled-assets.mjs"),
       resolve(packageRoot, "scripts", "copy-runtime-assets.mjs"),
       resolve(packageRoot, "scripts", "copy-docs.mjs"),
       resolve(packageRoot, "scripts", "stamp-version-tokens.mjs"),
     ],
-    tscCliPath: overrides.tscCliPath,
+    vendorManifestPath:
+      overrides.vendorManifestPath ?? resolve(packageRoot, "dist", "vendor", "sbom.cdx.json"),
   };
 }
 
@@ -54,21 +115,29 @@ async function getPathMtimeMs(path) {
   }
 }
 
-async function getLatestDirectoryMtimeMs(path) {
+function isIgnoredBuildInput(name, isDirectory, isSrcRootChild) {
+  if (isDirectory) return isSrcRootChild && name === "testing";
+  return /\.test\.tsx?$/u.test(name) || name.endsWith(".fixtures.ts");
+}
+
+async function getLatestDirectoryMtimeMs(path, isSrcRoot = false) {
   const stats = await stat(path);
-  let latestMtimeMs = stats.mtimeMs;
 
   if (!stats.isDirectory()) {
-    return latestMtimeMs;
+    return stats.mtimeMs;
   }
 
+  let latestMtimeMs = stats.mtimeMs;
   const entries = await readdir(path, {
     withFileTypes: true,
   });
 
   for (const entry of entries) {
+    if (isIgnoredBuildInput(entry.name, entry.isDirectory(), isSrcRoot)) {
+      continue;
+    }
     const entryPath = resolve(path, entry.name);
-    const entryLatestMtimeMs = await getLatestDirectoryMtimeMs(entryPath);
+    const entryLatestMtimeMs = await getLatestDirectoryMtimeMs(entryPath, false);
 
     if (entryLatestMtimeMs > latestMtimeMs) {
       latestMtimeMs = entryLatestMtimeMs;
@@ -81,7 +150,7 @@ async function getLatestDirectoryMtimeMs(path) {
 async function getLatestBuildInputMtimeMs({ packageRoot }) {
   let latestMtimeMs = 0;
 
-  for (const relativePath of ["src", "bin", "scripts"]) {
+  for (const relativePath of ["src", "bin", "scripts", "vendor.policy.mjs"]) {
     const path = resolve(packageRoot, relativePath);
     const pathMtimeMs = await getPathMtimeMs(path);
 
@@ -89,7 +158,7 @@ async function getLatestBuildInputMtimeMs({ packageRoot }) {
       continue;
     }
 
-    const latestPathMtimeMs = await getLatestDirectoryMtimeMs(path);
+    const latestPathMtimeMs = await getLatestDirectoryMtimeMs(path, relativePath === "src");
 
     if (latestPathMtimeMs > latestMtimeMs) {
       latestMtimeMs = latestPathMtimeMs;
@@ -99,14 +168,17 @@ async function getLatestBuildInputMtimeMs({ packageRoot }) {
   return latestMtimeMs;
 }
 
-async function canBuildWorkspaceCli({ exists, packageRoot, postBuildScriptPaths }) {
+async function canBuildWorkspaceCli({
+  buildRuntimeScriptPath,
+  exists,
+  packageRoot,
+  postBuildScriptPaths,
+}) {
   for (const requiredPath of [
     resolve(packageRoot, "bin"),
-    inputTsconfigPath({
-      packageRoot,
-    }),
     resolve(packageRoot, "src"),
-    vendorCompiledScriptPath({ packageRoot }),
+    resolve(packageRoot, "vendor.policy.mjs"),
+    buildRuntimeScriptPath,
     ...postBuildScriptPaths,
   ]) {
     if (!(await exists(requiredPath))) {
@@ -117,78 +189,13 @@ async function canBuildWorkspaceCli({ exists, packageRoot, postBuildScriptPaths 
   return true;
 }
 
-function inputTsconfigPath({ packageRoot }) {
-  return resolve(packageRoot, "tsconfig.json");
-}
-
-function vendorCompiledScriptPath({ packageRoot }) {
-  return resolve(packageRoot, "scripts", "vendor-compiled.mjs");
-}
-
-function generatedSemverPath({ packageRoot }) {
-  return resolve(packageRoot, ".generated", "compiled", "semver", "index.js");
-}
-
-async function canBuildVendoredSemver({ exists, packageRoot }) {
-  return await exists(vendorCompiledScriptPath({ packageRoot }));
-}
-
-function isModuleNotFoundError(error) {
-  return typeof error === "object" && error !== null && error.code === "ERR_MODULE_NOT_FOUND";
-}
-
-async function loadVendoredSemver(options, dependencies = {}) {
-  semverPromise ??= (async () => {
-    const exists = dependencies.exists ?? fileExists;
-    const executeCommand = dependencies.runCommand ?? runCommand;
-    const importModule = dependencies.importBootstrapModule ?? ((specifier) => import(specifier));
-
-    try {
-      const module = await importModule("#compiled/semver/index.js");
-      return module.default;
-    } catch (error) {
-      if (
-        !isModuleNotFoundError(error) ||
-        !(await canBuildVendoredSemver({ exists, packageRoot: options.packageRoot }))
-      ) {
-        throw error;
-      }
-    }
-
-    const scriptPath = vendorCompiledScriptPath({
-      packageRoot: options.packageRoot,
-    });
-    const semverPath = generatedSemverPath({
-      packageRoot: options.packageRoot,
-    });
-
-    if (!(await exists(semverPath))) {
-      await executeCommand(process.execPath, [scriptPath], {
-        cwd: options.packageRoot,
-      });
-    }
-
-    if (!(await exists(semverPath))) {
-      throw new Error(`Building eve's vendored dependencies did not produce ${semverPath}.`);
-    }
-
-    const module = await importModule(pathToFileURL(semverPath).href);
-    return module.default;
-  })();
-
-  return semverPromise;
-}
-
-async function assertSupportedNodeVersion(
+function assertSupportedNodeVersion(
   version = process.version,
   requiredRange = packageNodeEngine,
-  options = createBootstrapOptions(),
-  dependencies = {},
   bunVersion = process.versions.bun,
 ) {
-  const semver = await loadVendoredSemver(options, dependencies);
-
-  if (semver.validRange(requiredRange) === null) {
+  const comparators = parseEngineRange(requiredRange);
+  if (comparators === undefined) {
     throw new Error(`eve declares an invalid Node.js engine range: "${requiredRange}".`);
   }
   if (bunVersion !== undefined) {
@@ -200,7 +207,7 @@ async function assertSupportedNodeVersion(
       ].join(" "),
     );
   }
-  if (semver.satisfies(version, requiredRange)) {
+  if (satisfiesNodeEngine(version, comparators)) {
     return;
   }
 
@@ -211,15 +218,6 @@ async function assertSupportedNodeVersion(
       "Please install a compatible Node.js version and try again.",
     ].join(" "),
   );
-}
-
-function resolveTscCliPath({ tscCliPath }) {
-  if (tscCliPath) {
-    return tscCliPath;
-  }
-
-  const packageJsonPath = require.resolve("typescript/package.json");
-  return resolve(dirname(packageJsonPath), "bin", "tsc");
 }
 
 async function runCommand(command, args, options) {
@@ -246,6 +244,74 @@ async function runCommand(command, args, options) {
   });
 }
 
+function isProcessAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function evictStaleCliBuildLock(lockDir) {
+  const staleDir = `${lockDir}.stale-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  try {
+    await rename(lockDir, staleDir);
+  } catch (error) {
+    if (error?.code === "ENOENT" || error?.code === "EEXIST" || error?.code === "ENOTEMPTY") {
+      return;
+    }
+    throw error;
+  }
+  await rm(staleDir, { recursive: true, force: true });
+}
+
+async function withCliBuildLock(packageRoot, task) {
+  const lockDir = resolve(packageRoot, ".cli-build-lock");
+  const ownerPath = resolve(lockDir, "owner.json");
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  const deadline = Date.now() + 120_000;
+  for (;;) {
+    try {
+      await mkdir(lockDir);
+      break;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      try {
+        const owner = JSON.parse(await readFile(ownerPath, "utf8"));
+        if (!isProcessAlive(owner?.pid)) {
+          await evictStaleCliBuildLock(lockDir);
+          continue;
+        }
+      } catch {
+        const lockMtime = await getPathMtimeMs(lockDir);
+        if (lockMtime !== undefined && Date.now() - lockMtime > 10_000) {
+          await evictStaleCliBuildLock(lockDir);
+          continue;
+        }
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for workspace CLI build lock at ${lockDir}.`);
+      }
+      await new Promise((resolveWait) => setTimeout(resolveWait, 25));
+    }
+  }
+  try {
+    await writeFile(ownerPath, `${JSON.stringify({ pid: process.pid, token })}\n`);
+    return await task();
+  } finally {
+    try {
+      const owner = JSON.parse(await readFile(ownerPath, "utf8"));
+      if (owner?.token === token) {
+        await rm(lockDir, { recursive: true, force: true });
+      }
+    } catch {
+      await rm(lockDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+}
+
 export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
   const options = createBootstrapOptions(overrides);
   const exists = dependencies.exists ?? fileExists;
@@ -254,26 +320,32 @@ export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
   const getEntrypointMtimeMs = dependencies.getPathMtimeMs ?? getPathMtimeMs;
   const executeCommand = dependencies.runCommand ?? runCommand;
   const packageCanBuildCli = await canBuildWorkspaceCli({
+    buildRuntimeScriptPath: options.buildRuntimeScriptPath,
     exists,
     packageRoot: options.packageRoot,
     postBuildScriptPaths: options.postBuildScriptPaths,
   });
 
-  if (await exists(options.cliEntrypointPath)) {
-    if (!packageCanBuildCli) {
-      return options.cliEntrypointPath;
-    }
+  const isCliFresh = async () => {
+    if (!(await exists(options.cliEntrypointPath))) return false;
+    if (!packageCanBuildCli) return true;
+    if (!(await exists(options.vendorManifestPath))) return false;
+    const [latestBuildInputMtimeMs, cliEntrypointMtimeMs, vendorManifestMtimeMs] =
+      await Promise.all([
+        getBuildInputMtimeMs({ packageRoot: options.packageRoot }),
+        getEntrypointMtimeMs(options.cliEntrypointPath),
+        getEntrypointMtimeMs(options.vendorManifestPath),
+      ]);
+    return (
+      cliEntrypointMtimeMs !== undefined &&
+      vendorManifestMtimeMs !== undefined &&
+      cliEntrypointMtimeMs >= latestBuildInputMtimeMs &&
+      vendorManifestMtimeMs >= latestBuildInputMtimeMs
+    );
+  };
 
-    const [latestBuildInputMtimeMs, cliEntrypointMtimeMs] = await Promise.all([
-      getBuildInputMtimeMs({
-        packageRoot: options.packageRoot,
-      }),
-      getEntrypointMtimeMs(options.cliEntrypointPath),
-    ]);
-
-    if (cliEntrypointMtimeMs !== undefined && cliEntrypointMtimeMs >= latestBuildInputMtimeMs) {
-      return options.cliEntrypointPath;
-    }
+  if (await isCliFresh()) {
+    return options.cliEntrypointPath;
   }
 
   if (!packageCanBuildCli) {
@@ -282,36 +354,32 @@ export async function ensureBuiltCli(overrides = {}, dependencies = {}) {
     );
   }
 
-  await executeCommand(process.execPath, [vendorCompiledScriptPath(options)], {
-    cwd: options.packageRoot,
-  });
-  await executeCommand(
-    process.execPath,
-    [resolveTscCliPath({ tscCliPath: options.tscCliPath }), "-p", "tsconfig.json"],
-    {
-      cwd: options.packageRoot,
-    },
-  );
-  for (const scriptPath of options.postBuildScriptPaths) {
-    await executeCommand(process.execPath, [scriptPath], {
+  const runBuild = async () => {
+    if (await isCliFresh()) {
+      return options.cliEntrypointPath;
+    }
+    await executeCommand(process.execPath, [options.buildRuntimeScriptPath], {
       cwd: options.packageRoot,
     });
-  }
-
-  if (await exists(options.cliEntrypointPath)) {
+    if (!(await exists(options.cliEntrypointPath))) {
+      throw new Error(`Building eve did not produce ${options.cliEntrypointPath}.`);
+    }
+    if (!(await exists(options.vendorManifestPath))) {
+      throw new Error(`Building eve did not produce ${options.vendorManifestPath}.`);
+    }
     return options.cliEntrypointPath;
-  }
+  };
 
-  throw new Error(`Building eve did not produce ${options.cliEntrypointPath}.`);
+  return dependencies.runCommand === undefined
+    ? await withCliBuildLock(options.packageRoot, runBuild)
+    : await runBuild();
 }
 
 export async function runEveCli(argv = process.argv.slice(2), overrides = {}, dependencies = {}) {
   const options = createBootstrapOptions(overrides);
-  await assertSupportedNodeVersion(
+  assertSupportedNodeVersion(
     dependencies.nodeVersion,
     dependencies.nodeEngineRequirement,
-    options,
-    dependencies,
     dependencies.bunVersion,
   );
 
@@ -360,16 +428,12 @@ async function isDirectExecution() {
     return false;
   }
 
-  try {
-    const [currentPath, invokedPath] = await Promise.all([
-      realpath(fileURLToPath(import.meta.url)),
-      realpath(process.argv[1]),
-    ]);
+  const [entryPath, invokedPath] = await Promise.all([
+    realpath(fileURLToPath(import.meta.url)),
+    realpath(process.argv[1]).catch(() => resolve(process.argv[1])),
+  ]);
 
-    return currentPath === invokedPath;
-  } catch {
-    return false;
-  }
+  return entryPath === invokedPath;
 }
 
 if (await isDirectExecution()) {

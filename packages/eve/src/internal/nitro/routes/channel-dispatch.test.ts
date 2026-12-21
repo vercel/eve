@@ -1,4 +1,4 @@
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import type { H3Event } from "nitro";
 import {
   context as apiContext,
@@ -14,10 +14,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  context as vendoredContext,
-  trace as vendoredTrace,
-} from "#compiled/@opentelemetry/api/index.js";
+import { context as vendoredContext, trace as vendoredTrace } from "@opentelemetry/api";
 
 import {
   CHANNEL_SENTINEL,

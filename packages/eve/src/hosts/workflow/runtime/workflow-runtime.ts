@@ -10,7 +10,7 @@ import { prewarmWorkflowSession } from "#hosts/workflow/runtime/session-prewarm.
 import { readRemoteChildBinding } from "#execution/child-binding.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { context, trace } from "#compiled/@opentelemetry/api/index.js";
+import { context, trace } from "@opentelemetry/api";
 import {
   EntityConflictError,
   HookConflictError,
@@ -18,7 +18,7 @@ import {
   RunExpiredError,
   StreamError,
   WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 
 import type {
   DispatchContinuationInput,

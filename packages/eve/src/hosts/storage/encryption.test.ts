@@ -3,7 +3,7 @@ import {
   importKey as workflowImportKey,
 } from "@workflow/core/encryption";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession } from "#embed/core-session.js";
 import {

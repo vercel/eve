@@ -12,7 +12,7 @@ import {
 import type { Fact } from "#protocol/session-events/facts.js";
 import type { Capability, CallOutcome } from "#protocol/session-events/families/call.js";
 import type { InteractionOrigin } from "#protocol/session-events/families/interaction.js";
-import { traceContext } from "#protocol/session-events/families/session.js";
+import { traceContext } from "#protocol/session-events/families/session-schemas.js";
 import {
   v26InteractionOutcome,
   v26InteractionRequest,

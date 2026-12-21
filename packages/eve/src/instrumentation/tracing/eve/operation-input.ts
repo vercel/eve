@@ -5,7 +5,7 @@ import {
   type AgentTelemetry,
   type AgentRun,
   type TraceCheckpointer,
-} from "#compiled/@vercel/agent-runs/index.js";
+} from "@vercel/agent-runs";
 
 export function checkpointContent(value: string | undefined): unknown {
   if (value === undefined) return undefined;

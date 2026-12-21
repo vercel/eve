@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAgentToolModels } from "#tools/agent-models.js";
 
 import { NonRetryableError } from "#shared/run-errors.js";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { agent } from "#public/tools/agent.js";
 import { agentSessionsOver } from "#execution/agent-sessions/sessions-over.js";
@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
   targetKind: "local" as "local" | "remote",
 }));
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   getStepMetadata: () => ({ stepId: "step_0" }),
   getWorkflowMetadata: () => ({ url: "https://parent.example", workflowRunId: "run_0" }),
 }));

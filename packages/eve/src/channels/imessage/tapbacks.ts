@@ -1,13 +1,6 @@
 import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { loadContext } from "#context/container.js";
-import type {
-  Adapter,
-  Author,
-  Chat,
-  Message,
-  ReactionEvent,
-  Thread,
-} from "#compiled/chat/index.js";
+import type { Adapter, Author, Chat, Message, ReactionEvent, Thread } from "chat";
 import type {
   ChatSdkChannel,
   ChatSdkChannelBridge,

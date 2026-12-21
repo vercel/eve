@@ -1,7 +1,4 @@
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 

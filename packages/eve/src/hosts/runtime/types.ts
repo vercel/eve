@@ -1,4 +1,4 @@
-import type { StandardJSONSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1 } from "#shared/standard-schema.js";
 import type { ClientSessionState } from "#client/types.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/session-view.js";

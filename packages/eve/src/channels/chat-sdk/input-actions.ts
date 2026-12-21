@@ -1,8 +1,8 @@
 import { resolvedPromptLabel, responderName } from "#channel/resolved-prompt.js";
 import { optionStyle, type RequestSettlement } from "#channel/interaction-prompts.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
-import type { CardChild } from "#compiled/chat/index.js";
-import { Actions, Button, Card, CardText } from "#compiled/chat/index.js";
+import type { CardChild } from "chat";
+import { Actions, Button, Card, CardText } from "chat";
 
 const FREEFORM_HINT = "Reply with your answer.";
 

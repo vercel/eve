@@ -7,7 +7,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { describe, expect, it, vi } from "vitest";
 
-import { createAgentRun, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { createAgentRun, otelTelemetry } from "@vercel/agent-runs";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { byPrincipal } from "#public/memory/scope.js";

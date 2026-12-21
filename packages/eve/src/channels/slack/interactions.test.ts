@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
+import { parseSlackWebhookBody } from "@chat-adapter/slack/webhook";
 import { parseBlockActionsPayload, parseShortcutPayload } from "#channels/slack/interactions.js";
 
 function makePayload(overrides: Record<string, unknown>): Record<string, unknown> {

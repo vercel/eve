@@ -1,6 +1,6 @@
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { Approval, ApprovalResponsePolicy } from "#approval/definition.js";
 import type { SessionAuthContext } from "#shared/session-types.js";

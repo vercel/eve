@@ -5,7 +5,7 @@ import {
   type ConnectConnectorRef,
 } from "#setup/connect-provisioning.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const GITHUB_TRIGGER_PATH = "/eve/v1/github";
 

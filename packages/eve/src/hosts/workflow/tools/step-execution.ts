@@ -1,5 +1,5 @@
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
-import { getStepMetadata } from "#compiled/@workflow/core/index.js";
+import { getStepMetadata } from "@workflow/core";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import {
   AuthKey,

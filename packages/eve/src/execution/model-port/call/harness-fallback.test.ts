@@ -1,6 +1,6 @@
 import { APICallError, type LanguageModel } from "ai";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { defineTool } from "#embed/core-agent.js";
 import type { EveModelMessage } from "#shared/eve-message.js";

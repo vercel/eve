@@ -6,7 +6,7 @@ afterEach(() => {
   globalThis.Function = RealFunction;
 });
 
-it("builds object schemas with eve's Zod without compiling code from strings", async () => {
+it("loads and validates browser client entrypoints without compiling code from strings", async () => {
   const compiled: unknown[][] = [];
   globalThis.Function = new Proxy(RealFunction, {
     apply(target, thisArg, args) {
@@ -19,10 +19,32 @@ it("builds object schemas with eve's Zod without compiling code from strings", a
     },
   });
   vi.resetModules();
-  const { z } = await import("#compiled/zod/index.js");
 
-  const schema = z.object({ ok: z.literal(true), workflowId: z.string() });
+  const [clientMod, healthMod, deliveryMod, prewarmMod] = await Promise.all([
+    import("#client/index.js"),
+    import("#client/health-schema.js"),
+    import("#protocol/delivery.js"),
+    import("#protocol/prewarm-session.js"),
+  ]);
 
-  expect(schema.parse({ ok: true, workflowId: "wf_1" })).toEqual({ ok: true, workflowId: "wf_1" });
+  expect(healthMod.parseHealthResult({ ok: true, status: "ready", workflowId: "wf_1" })).toEqual({
+    success: true,
+    data: { ok: true, status: "ready", workflowId: "wf_1" },
+  });
+  expect(
+    deliveryMod.parseDeliveryResponse({ ok: true, sessionId: "s_1", deliveryId: "d_1" }),
+  ).toEqual({
+    ok: true,
+    sessionId: "s_1",
+    deliveryId: "d_1",
+  });
+  expect(prewarmMod.parsePrewarmResponse({ ok: true, status: "ready" })).toEqual({
+    ok: true,
+    status: "ready",
+  });
+  expect(clientMod.parseAnswer({ interactionId: "i_1", optionId: "approve" })).toEqual({
+    interactionId: "i_1",
+    optionId: "approve",
+  });
   expect(compiled).toEqual([]);
 });

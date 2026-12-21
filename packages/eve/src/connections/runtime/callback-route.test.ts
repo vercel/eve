@@ -7,7 +7,7 @@ import { registerHost } from "#execution/hosts.js";
 
 const resumeHookMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   getHookByToken: async (token: string) => ({ runId: "owner", specVersion: 6, token }),
   getWorld: async () => ({ capabilities: { deploymentAffinity: true } }),
   resumeHook: (token: string, payload: unknown) => resumeHookMock(token, payload),
