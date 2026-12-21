@@ -191,19 +191,22 @@ importers:
     dependencies:
       '@agent-browser/eve':
         specifier: 0.43.0
-        version: 0.43.0(@vercel/sandbox@4.0.0)(eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
+        version: 0.43.0(@vercel/sandbox@4.0.0)(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
       '@chat-adapter/github':
         specifier: ^4.45.0
         version: 4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7)
       '@chat-adapter/slack':
         specifier: ^4.45.0
         version: 4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7)
+      '@eve/board':
+        specifier: ^0.7.0
+        version: 0.7.0(@chat-adapter/github@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
       '@vercel/board':
-        specifier: 0.74.1
-        version: 0.74.1(@chat-adapter/github@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))
+        specifier: 0.87.1
+        version: 0.87.1(@chat-adapter/github@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))
       '@vercel/connect':
         specifier: ^2.9.4
-        version: 2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
+        version: 2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
       '@vercel/oidc':
         specifier: ^4.0.9
         version: 4.0.9
@@ -216,9 +219,12 @@ importers:
       chat:
         specifier: ^4.45.0
         version: 4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7)
+      diff:
+        specifier: 8.0.4
+        version: 8.0.4
       eve:
-        specifier: 1.18.0
-        version: 1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+        specifier: 1.21.0
+        version: 1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
       geist:
         specifier: ^1.9.2
         version: 1.9.2(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))
@@ -305,17 +311,14 @@ packages:
     resolution: {integrity: sha512-SJZ/XOclZjXFd4iUXL9uvkLZdb8IfQ4E4WmR52j5B2hdFrBV8j3DzkdorvupKgNTYUhD73vBIFVaSZKwqkuexA==}
     engines: {node: '>=20'}
 
-  '@emnapi/core@2.0.0-beta.2':
-    resolution: {integrity: sha512-MzCVoWtcg4Pm2B3je5mMvYMvj3MmBKw+fU7vbsJc9/iT8ip6/eYIHo/Dsm/mr+wsHB6SEyJDuxB09Yy6r/8+4A==}
-
   '@emnapi/runtime@1.11.3':
     resolution: {integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==}
 
-  '@emnapi/runtime@2.0.0-beta.2':
-    resolution: {integrity: sha512-JcrSPzPvZuNZvJqPTF9Fw25LbOJ8avzFVlaf2grmH4Cku0oGP47tRgqPZadcfj3YoZMHkFVnCYFbQM8I+i5QEw==}
-
-  '@emnapi/wasi-threads@2.2.0':
-    resolution: {integrity: sha512-JP7OYH38Q7+pyTAe14raZHLQIK7BDKbdwji+Xi3pcd/6QkJYQH3SX4wu6EplGrGJWRepoNzedfm0G3B9Z4e9Rw==}
+  '@eve/board@0.7.0':
+    resolution: {integrity: sha512-CIIAHzJEcfwY/8vSCFTz4Z0qvAKRgvZZcjbp0d48UvADB/XJjKtOi7BhjE1VqjpYRh0MYB3Lp0k8JJnwosT2kw==}
+    engines: {node: '>=24'}
+    peerDependencies:
+      eve: '>=1.19.0'
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -481,13 +484,6 @@ packages:
 
   '@mixmark-io/domino@2.2.0':
     resolution: {integrity: sha512-Y28PR25bHXUg88kCV7nivXrP2Nj2RueZ3/l/jdx6J9f8J4nsEGcgX0Qe6lt7Pa+J79+kPiJU3LguR6O/6zrLOw==}
-
-  '@napi-rs/wasm-runtime@1.2.6':
-    resolution: {integrity: sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw==}
-    engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
-    peerDependencies:
-      '@emnapi/core': ^1.7.1 || 2.0.0-beta.2
-      '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2
 
   '@next/env@16.5.1':
     resolution: {integrity: sha512-D1m3eyvnEKz7i2HtYrcghprEvR5WGLI1AfVaWRmJzdWy2glqibp9r03UGhdqyR5XVKmLVvn7eABIvDDe622CgA==}
@@ -696,106 +692,106 @@ packages:
   '@octokit/types@18.0.0':
     resolution: {integrity: sha512-l6bAF43PNxkJp6g+W4PjoUSSkxHomXw2nOum5CTftJz1NlV3vu93NImgOYtLf6CbBUb5j+fiuzW0PPQ5JTSvZA==}
 
-  '@oxc-project/types@0.158.0':
-    resolution: {integrity: sha512-xZ66qA4WmLbTLlxH3mqMd8f9UKbaOzOT0ATwFf4DH/14pMgpUrtqtjyYzOQmgfl2a0iRAAMbQ9G1th/67jRzGw==}
+  '@oxc-project/types@0.163.0':
+    resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
 
-  '@rolldown/binding-android-arm-eabi@1.3.2':
-    resolution: {integrity: sha512-kqR2xcygEx3WwDY69LsKeyf7SVmx4yzMtKZRknyaHieVJdRvvnAM97L0Gq6tUFc9T2YXcW/Ghij2+Um6He0LTw==}
+  '@rolldown/binding-android-arm-eabi@1.5.1':
+    resolution: {integrity: sha512-ZGJ1GJMeVhFHiNbnHbct7YzanG2lBXfP1hiKVck278QOe2jQhPttXQ+euA1UbwrR9QgL057bMzJZVICpFnbXAQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm]
     os: [android]
 
-  '@rolldown/binding-android-arm64@1.3.2':
-    resolution: {integrity: sha512-gXM4GAAvvIZA7qUuSCQS+Zz91H2fagKa5MNppUdjzysJ8LXMWm9D/gQj4nfOKo6okquDQ5pkjsuo2SUMXNW0Rw==}
+  '@rolldown/binding-android-arm64@1.5.1':
+    resolution: {integrity: sha512-ZGDeOW5VTJjqNGBccaRLQ2xCU8FmeZ/7uKLGt8ud2CrhCtOf77ejZvVqifZPfKDtVd3DLC+zRYuRj3VDpFcGbw==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [android]
 
-  '@rolldown/binding-darwin-arm64@1.3.2':
-    resolution: {integrity: sha512-OBs5hp3W+LwMEUmDMMMnu08ncG0t6DDgnFU+6TAucKtAfNgerYLZSr2jtREKb/JuPQ1J7bJnWIgKKkxvjuAw1g==}
+  '@rolldown/binding-darwin-arm64@1.5.1':
+    resolution: {integrity: sha512-rLXMSLD/YiQp+rvjB8lQZXILCLvt1fXTUkHF72tkCo0YaKA4zHD/L3KltDIWybiiFCixlfFeZxcC/wNnTNRzuA==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [darwin]
 
-  '@rolldown/binding-darwin-x64@1.3.2':
-    resolution: {integrity: sha512-X0VGYd4v/gdjfa/IP6uHuMhofPoUDYvK/byk3bC0jQ1pKKgt6RZ4B4puMqP0AHkjmIHAsxA471mM6AxZ39IaTA==}
+  '@rolldown/binding-darwin-x64@1.5.1':
+    resolution: {integrity: sha512-0jj1HVC0M+ofl/6/URm/LtD3YvOhyUsVjBtVvJyaNE4OAY8xLTz7M0+25YxHTPV/ryiAyEvGOSv1HTnUNd2DXQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [darwin]
 
-  '@rolldown/binding-freebsd-x64@1.3.2':
-    resolution: {integrity: sha512-mr04K4cp9J/fj9fknrX8e4QvI/V48Sp+4v64PoLwhoirIH8b8L8EBrF/0bTjV1It2IL91hoNG13GblnWLglkxA==}
+  '@rolldown/binding-freebsd-x64@1.5.1':
+    resolution: {integrity: sha512-pkyga8EVQe6g6JlPm8Qsx1UQSPKKV56b3FsZi7Gwm6ojrZYgsuxiqLsFlFmTT3yy3IqIJKgG+NHfUwocCtODxg==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [freebsd]
 
-  '@rolldown/binding-linux-arm-gnueabihf@1.3.2':
-    resolution: {integrity: sha512-VgWy02HU9Tiy6tU8U+kF3Fd4TQwTNdIBvs2MlgViP1ksMtAnQQTIPAj0ZsJzIQXKIOugqQSpqxQgELJ3fkuL5w==}
+  '@rolldown/binding-linux-arm-gnueabihf@1.5.1':
+    resolution: {integrity: sha512-rZmS50ekyXBRBIiVCIV1PJT/JBnaON/5wTHJprgz1vXGo8c+MsFviaR0BV9oveelE+uc1pg3cW/nPBrTAk7lgQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm]
     os: [linux]
 
-  '@rolldown/binding-linux-arm64-gnu@1.3.2':
-    resolution: {integrity: sha512-0wloJFYqV844gv6boiERbHpErxbxHbmlgnMX5VxP1Ux+DLBqGrUOn0cIpBmCZEcTITes3QUelxya4u8c9ziQvQ==}
+  '@rolldown/binding-linux-arm64-gnu@1.5.1':
+    resolution: {integrity: sha512-vvm+sVfYdnlvOS4dnwQcbb073UofKXT/zKkexXfOpo1JvYfLjQZypfQoKNLCmuft1+T4uvcNvmJKVAPox2gXbQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@rolldown/binding-linux-arm64-musl@1.3.2':
-    resolution: {integrity: sha512-Kys8wgFQy8H8vua0MNpC0akMBFoNO8455RHk2yycBM0iayMIAtVAL6xmV9TWAkehFgrrlImTL2fZdX5LXfYtAA==}
+  '@rolldown/binding-linux-arm64-musl@1.5.1':
+    resolution: {integrity: sha512-JSgb8j4QgWrgy7jAahyXi9rzDO7NBWVcUsuQXm+D7EDMii26mmUzPgHdEHkHuSioRPMr294zYw6lE7biBM70wQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@rolldown/binding-linux-ppc64-gnu@1.3.2':
-    resolution: {integrity: sha512-L8eej7+/StRxUHHOPsOVl7Fzx/3tumuGB4hGQZKT73xRI16KZhaSJr0gi3C3WBjNRxeJRKKps2UD4lQukP+oBw==}
+  '@rolldown/binding-linux-ppc64-gnu@1.5.1':
+    resolution: {integrity: sha512-czYIoOm19bvWk25s7SANOyC7qVQsOXY53jB9qS2T78cR01JtuK4L0XITSatoc+/35HnigrKFIA/aIhzhm/TvTA==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [ppc64]
     os: [linux]
     libc: [glibc]
 
-  '@rolldown/binding-linux-s390x-gnu@1.3.2':
-    resolution: {integrity: sha512-MV5CEb/nV8neQOj7l6945q1vy62HXtWO8zPDvfySPusoUzdBoLoJ/DfXXwaYThGTXZCniF+5bCf253WTPPK7Yw==}
+  '@rolldown/binding-linux-s390x-gnu@1.5.1':
+    resolution: {integrity: sha512-RIlcvgIY44YYm+BpfnMjA8q99+5mXB+ZCmD51hQgva4Hvly1sGxsMEvfYdW+dVlxlvw2xkW7u2LrxSK1MP/ofA==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [s390x]
     os: [linux]
     libc: [glibc]
 
-  '@rolldown/binding-linux-x64-gnu@1.3.2':
-    resolution: {integrity: sha512-3qssvvVvkwQookZ1/1avlKWc5orAR85vgKdzDd5noZS8nnHiI/ejOAEt0xfNYvtBBF7/DZmP8dANWkRBJVOBCA==}
+  '@rolldown/binding-linux-x64-gnu@1.5.1':
+    resolution: {integrity: sha512-yzBS3zezW2JNz2r7yaMNafe5A6bJ+Tno/ZaKPsNDF6Kocor7Km+Hom+OBOw00FwtwfFT7d0uIlT+7S8yT+D45Q==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@rolldown/binding-linux-x64-musl@1.3.2':
-    resolution: {integrity: sha512-rJqoFTm/bCZFKKgaT4NzWn/TuJkFDToZ/rzYFnYVBL28jH1nIfg6snx2mDri30nal9H+wcYfKpoPR9jrMQgQQg==}
+  '@rolldown/binding-linux-x64-musl@1.5.1':
+    resolution: {integrity: sha512-kdjVQjMca17YQINBABfgA8VTjD+T99DEtIqvRfb7RSOuzNu1L0X7SqPJ05uAVkMX9U3TddfWB4dGiBhNwZo1jg==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@rolldown/binding-openharmony-arm64@1.3.2':
-    resolution: {integrity: sha512-ozdbCjHfh0N//wJNExjJlSlcDaeIKo8k1ktzkLUyESr2Gu/Qw7nBYxKe3jgtoaxda570vg10WdYosre82263hQ==}
+  '@rolldown/binding-openharmony-arm64@1.5.1':
+    resolution: {integrity: sha512-MuRe65OibGqW1SaXKIZHnnVqMYlbXeSWZyHs5eKjCDVtY/iQGNsK8Tuz2DphcZI9XXBKccpEPQXw2tFwoPmgHQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [openharmony]
 
-  '@rolldown/binding-wasm32-wasi@1.3.2':
-    resolution: {integrity: sha512-p5VA6Vk/2cXZPVWf+dDbuE0dkhrcoAo6pISTJmzUnsSdQqNJdusyR8lZgHku095+r27zrYISNLZnJoqrcePW0A==}
+  '@rolldown/binding-wasm32-wasi@1.5.1':
+    resolution: {integrity: sha512-Uo9BtMJVVStHrMSkvo2Q2vzPt5lfpUyQe1QYP9qBQhJP2uYmJNrCY+uZjoc79qSJS3b7zDZKgXAWjS0nbqrQqg==}
     engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
     cpu: [wasm32]
 
-  '@rolldown/binding-win32-arm64-msvc@1.3.2':
-    resolution: {integrity: sha512-XDb2U14Orf4r76SwzvJ7avePL00w4gHBmi1Ig4B/itYFEUTmYMNDHVU0dcYuBa0LgNBqyREoJOrQKxQlyYJA7A==}
+  '@rolldown/binding-win32-arm64-msvc@1.5.1':
+    resolution: {integrity: sha512-69FF2FOqQQRH/HOyqBmhYrjc9bm4nJC78xT4dd+CBtulJR7Srzo1wDAzonfR3aPR9F1BMINQPI4ktAZ9genu7A==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [arm64]
     os: [win32]
 
-  '@rolldown/binding-win32-x64-msvc@1.3.2':
-    resolution: {integrity: sha512-lEsKzKJqIUDZVCBhS4lkZuyQUhV1oRg5UHkI72qlOAqJn7qEXcoVdTridFS7PHNWdZknBl95EAF/4P1Xv0K1eQ==}
+  '@rolldown/binding-win32-x64-msvc@1.5.1':
+    resolution: {integrity: sha512-I2xXFSIQL7tWyHfSSlDvzPH/wi9dF4vUNtMjKwQHQxCenDcRKeOjPNquunqPk6hbHDMkMp5nsz3laQ6WXU0Kig==}
     engines: {node: ^20.19.0 || >=22.12.0}
     cpu: [x64]
     os: [win32]
@@ -831,9 +827,6 @@ packages:
 
   '@tokenizer/token@0.3.0':
     resolution: {integrity: sha512-OvjF+z51L3ov0OyAU0duzsYuvO01PH7x4t6DJx+guahgTnBHkhJdG7soQeTSFLWN3efnHyibZ4Z8l2EuWwJN3A==}
-
-  '@tybys/wasm-util@0.10.5':
-    resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
 
   '@types/debug@4.1.13':
     resolution: {integrity: sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw==}
@@ -990,8 +983,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@vercel/board@0.74.1':
-    resolution: {integrity: sha512-uq/s9G+m1qwBUB0kxItCdqXz2PMKfG+8W0R68ow243fqBX2wv7q+Qtp7xX03zfno4GKsap0MWXgaMcfmlD60Mg==}
+  '@vercel/board@0.87.1':
+    resolution: {integrity: sha512-wM2jvWco5j85qWLjTgWYBEHWWCSbB84X68UOXf/FTA5pOpG/7ZOIZQIR4FzWEE/RI4M/O0OZAliz8RIzjYgnkg==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -1027,9 +1020,16 @@ packages:
   '@vercel/cli-config@0.4.0':
     resolution: {integrity: sha512-7+DnWjfcHA/u2FjiPMknhlqZFmJZZq1qS5ziIxNH+3zNBo2U4NQjkJABKDGMZlLBlBLK94RXuA2dceC4SCFumA==}
 
+  '@vercel/cli-config@0.6.1':
+    resolution: {integrity: sha512-2hW9CjHi0Ry+94F6BKIqVJg3s5X9Pe80AOHns3lNHaM3R/GLh5xVsOi0sY2uo97Vd6F50OmKaYKYt12BdMF5Ww==}
+
   '@vercel/cli-exec@1.0.1':
     resolution: {integrity: sha512-g9XerViJ/paZujufXYcu5XYI2vU2rtB4sgdpjUHde5RnOkdmpu0ngH46LCFGHoPXO/C+qDPSczIHIRN+8Q2YKQ==}
     engines: {node: '>= 18'}
+
+  '@vercel/cli-exec@2.0.2':
+    resolution: {integrity: sha512-aHF6cO0yruJlX3qAQ3PvPMmOE089gIeWCMFmfqSXOpFPtBaHkh8Tdf2+k7dFDW8qzjWNpG9i7vFNrsYO2m8ywA==}
+    engines: {node: '>= 22'}
 
   '@vercel/connect@2.9.4':
     resolution: {integrity: sha512-OVqjUDivmm8anxPAFoc2OUmCrpDepPnYJdiawHuISTSUf3r60HvR5Ge96ZzqdzCVbCtkLIeoy2XLO1qB22JbxA==}
@@ -1065,10 +1065,6 @@ packages:
     resolution: {integrity: sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug==}
     engines: {node: '>= 20'}
 
-  '@vercel/oidc@3.8.10':
-    resolution: {integrity: sha512-sPw1kIfQEA6/2dB+zlAJHnhhNBRJ8t/t4HfFvKO+g0EPBA7NbCKyGovuhgAV6Mnl865ka7HqCEguIy596czdAw==}
-    engines: {node: '>= 20'}
-
   '@vercel/oidc@4.0.0':
     resolution: {integrity: sha512-ko6ATeRUlHZMB5hLFdC7+/Q1dI2f3NX3gZHxtpALdkxurwjD5HFHGWYF+4o+4SF0E47jg6KzcHknmRpHcKgJ5A==}
     engines: {node: '>= 20'}
@@ -1076,6 +1072,10 @@ packages:
   '@vercel/oidc@4.0.9':
     resolution: {integrity: sha512-LBNEPlKHv3ZAhOX2Dcj1hrxdmqYrdzxukGltouKbyjU8IeJvAFSuOHn5X0ZWg0qG2huANcgrHAb03giWeUyubQ==}
     engines: {node: '>= 20'}
+
+  '@vercel/oidc@6.0.5':
+    resolution: {integrity: sha512-frCQiD5rDju6uRC1ITbF7T3rqkyejazmN6CpEyGe9ezJk0mpVhZ6MV1LEdpp6v6WBvJq41JhzEdfqu8v5kPH1g==}
+    engines: {node: '>= 22'}
 
   '@vercel/sandbox@4.0.0':
     resolution: {integrity: sha512-wFYlkheUEofX47e5MWKQ80MumZ+tYmqLc+Ni3DT4mMRXiQdbyg1caH7hSr24CgnGVWmRO0QV8oQwi6Pgyt9CRQ==}
@@ -1253,8 +1253,8 @@ packages:
     resolution: {integrity: sha512-/veY75JbMK4j1yjvuUxuVsiS/hr/4iHs9FTT6cgTexxdE0Ly/glccBAkloH/DofkjRbZU3bnoj38mOmhkZ0lHw==}
     engines: {node: '>=12'}
 
-  eve@1.18.0:
-    resolution: {integrity: sha512-cqkOuUbSw+QbCXm1YzMsXRohxcxRE9N3xgWO16fq8Ca8ux0pZRpqkRUJXrHJ2GnlWH/DYPYfZ7xqT3IOhSMuYQ==}
+  eve@1.21.0:
+    resolution: {integrity: sha512-n/ndoU5467zg55NsCx8N4HGAnacMR0T45HhJ3ukC9/Ja2pCLNC0FSquxxLDEoVbpo4K+GlfkiH9WT3e46p/fCA==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -1741,8 +1741,8 @@ packages:
     resolution: {integrity: sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==}
     engines: {node: '>= 4'}
 
-  rolldown@1.3.2:
-    resolution: {integrity: sha512-EFHqbVkXiYZA6akmYm2bvJhNbEGdUwAResRhYwl/BO8QhB5KxsG+t3RVHJSIOy5jBEb0XCACvrIGnnl6Z8sMGA==}
+  rolldown@1.5.1:
+    resolution: {integrity: sha512-KWyt0TfYKmhdnGQk1+fXT2KWrH6bwdBL3hbUk4or2hA5NO3pVaKSY4905CwzntZi1pXIp9tcKNazviqlm0JAwQ==}
     engines: {node: ^20.19.0 || >=22.12.0}
     hasBin: true
 
@@ -1965,10 +1965,10 @@ packages:
 
 snapshots:
 
-  '@agent-browser/eve@0.43.0(@vercel/sandbox@4.0.0)(eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))':
+  '@agent-browser/eve@0.43.0(@vercel/sandbox@4.0.0)(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))':
     dependencies:
       '@agent-browser/sandbox': 0.43.0(@vercel/sandbox@4.0.0)
-      eve: 1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+      eve: 1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
       zod: 4.4.3
     transitivePeerDependencies:
       - '@vercel/sandbox'
@@ -2036,26 +2036,25 @@ snapshots:
       - workflow
       - zod
 
-  '@emnapi/core@2.0.0-beta.2':
-    dependencies:
-      '@emnapi/wasi-threads': 2.2.0
-      tslib: 2.9.1
-    optional: true
-
   '@emnapi/runtime@1.11.3':
     dependencies:
       tslib: 2.9.1
     optional: true
 
-  '@emnapi/runtime@2.0.0-beta.2':
+  '@eve/board@0.7.0(@chat-adapter/github@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))':
     dependencies:
-      tslib: 2.9.1
-    optional: true
-
-  '@emnapi/wasi-threads@2.2.0':
-    dependencies:
-      tslib: 2.9.1
-    optional: true
+      '@vercel/board': 0.87.1(@chat-adapter/github@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))
+      eve: 1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+      zod: 4.6.7
+    transitivePeerDependencies:
+      - '@chat-adapter/github'
+      - '@chat-adapter/linear'
+      - '@chat-adapter/slack'
+      - '@vercel/blob'
+      - '@vercel/connect'
+      - '@vercel/queue'
+      - chat
+      - pg
 
   '@img/colour@1.1.0':
     optional: true
@@ -2165,13 +2164,6 @@ snapshots:
     optional: true
 
   '@mixmark-io/domino@2.2.0': {}
-
-  '@napi-rs/wasm-runtime@1.2.6(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)':
-    dependencies:
-      '@emnapi/core': 2.0.0-beta.2
-      '@emnapi/runtime': 2.0.0-beta.2
-      '@tybys/wasm-util': 0.10.5
-    optional: true
 
   '@next/env@16.5.1': {}
 
@@ -2360,58 +2352,56 @@ snapshots:
     dependencies:
       '@octokit/openapi-types': 29.0.1
 
-  '@oxc-project/types@0.158.0': {}
+  '@oxc-project/types@0.163.0': {}
 
-  '@rolldown/binding-android-arm-eabi@1.3.2':
+  '@rolldown/binding-android-arm-eabi@1.5.1':
     optional: true
 
-  '@rolldown/binding-android-arm64@1.3.2':
+  '@rolldown/binding-android-arm64@1.5.1':
     optional: true
 
-  '@rolldown/binding-darwin-arm64@1.3.2':
+  '@rolldown/binding-darwin-arm64@1.5.1':
     optional: true
 
-  '@rolldown/binding-darwin-x64@1.3.2':
+  '@rolldown/binding-darwin-x64@1.5.1':
     optional: true
 
-  '@rolldown/binding-freebsd-x64@1.3.2':
+  '@rolldown/binding-freebsd-x64@1.5.1':
     optional: true
 
-  '@rolldown/binding-linux-arm-gnueabihf@1.3.2':
+  '@rolldown/binding-linux-arm-gnueabihf@1.5.1':
     optional: true
 
-  '@rolldown/binding-linux-arm64-gnu@1.3.2':
+  '@rolldown/binding-linux-arm64-gnu@1.5.1':
     optional: true
 
-  '@rolldown/binding-linux-arm64-musl@1.3.2':
+  '@rolldown/binding-linux-arm64-musl@1.5.1':
     optional: true
 
-  '@rolldown/binding-linux-ppc64-gnu@1.3.2':
+  '@rolldown/binding-linux-ppc64-gnu@1.5.1':
     optional: true
 
-  '@rolldown/binding-linux-s390x-gnu@1.3.2':
+  '@rolldown/binding-linux-s390x-gnu@1.5.1':
     optional: true
 
-  '@rolldown/binding-linux-x64-gnu@1.3.2':
+  '@rolldown/binding-linux-x64-gnu@1.5.1':
     optional: true
 
-  '@rolldown/binding-linux-x64-musl@1.3.2':
+  '@rolldown/binding-linux-x64-musl@1.5.1':
     optional: true
 
-  '@rolldown/binding-openharmony-arm64@1.3.2':
+  '@rolldown/binding-openharmony-arm64@1.5.1':
     optional: true
 
-  '@rolldown/binding-wasm32-wasi@1.3.2':
+  '@rolldown/binding-wasm32-wasi@1.5.1':
     dependencies:
-      '@emnapi/core': 2.0.0-beta.2
-      '@emnapi/runtime': 2.0.0-beta.2
-      '@napi-rs/wasm-runtime': 1.2.6(@emnapi/core@2.0.0-beta.2)(@emnapi/runtime@2.0.0-beta.2)
+      '@oxc-project/types': 0.163.0
     optional: true
 
-  '@rolldown/binding-win32-arm64-msvc@1.3.2':
+  '@rolldown/binding-win32-arm64-msvc@1.5.1':
     optional: true
 
-  '@rolldown/binding-win32-x64-msvc@1.3.2':
+  '@rolldown/binding-win32-x64-msvc@1.5.1':
     optional: true
 
   '@rolldown/pluginutils@1.1.1': {}
@@ -2466,11 +2456,6 @@ snapshots:
       - supports-color
 
   '@tokenizer/token@0.3.0': {}
-
-  '@tybys/wasm-util@0.10.5':
-    dependencies:
-      tslib: 2.9.1
-    optional: true
 
   '@types/debug@4.1.13':
     dependencies:
@@ -2565,15 +2550,15 @@ snapshots:
   '@typescript/typescript-win32-x64@7.1.2':
     optional: true
 
-  '@vercel/board@0.74.1(@chat-adapter/github@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))':
+  '@vercel/board@0.87.1(@chat-adapter/github@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))':
     dependencies:
-      '@vercel/oidc': 3.8.10
+      '@vercel/oidc': 6.0.5
       jose: 6.2.17
       zod: 4.6.7
     optionalDependencies:
       '@chat-adapter/github': 4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7)
       '@chat-adapter/slack': 4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7)
-      '@vercel/connect': 2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
+      '@vercel/connect': 2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))
       chat: 4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7)
 
   '@vercel/cli-config@0.3.1':
@@ -2586,27 +2571,30 @@ snapshots:
       xdg-app-paths: 5.1.0
       zod: 4.6.7
 
+  '@vercel/cli-config@0.6.1':
+    dependencies:
+      xdg-app-paths: 5.1.0
+      zod: 4.6.7
+
   '@vercel/cli-exec@1.0.1':
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))':
+  '@vercel/cli-exec@2.0.2':
+    dependencies:
+      execa: 5.1.1
+
+  '@vercel/connect@2.9.4(@chat-adapter/slack@4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7))(ai@7.1.6(zod@4.6.7))(eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       '@chat-adapter/slack': 4.45.0(ai@7.1.6(zod@4.6.7))(debug@4.4.3)(zod@4.6.7)
       ai: 7.1.6(zod@4.6.7)
-      eve: 1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
+      eve: 1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1)
 
   '@vercel/detect-agent@1.2.5': {}
 
   '@vercel/oidc@3.2.0': {}
-
-  '@vercel/oidc@3.8.10':
-    dependencies:
-      '@vercel/cli-config': 0.3.1
-      '@vercel/cli-exec': 1.0.1
-      jose: 5.10.0
 
   '@vercel/oidc@4.0.0':
     dependencies:
@@ -2619,6 +2607,11 @@ snapshots:
       '@vercel/cli-config': 0.4.0
       '@vercel/cli-exec': 1.0.1
       jose: 5.10.0
+
+  '@vercel/oidc@6.0.5':
+    dependencies:
+      '@vercel/cli-config': 0.6.1
+      '@vercel/cli-exec': 2.0.2
 
   '@vercel/sandbox@4.0.0':
     dependencies:
@@ -2782,12 +2775,11 @@ snapshots:
 
   escape-string-regexp@5.0.0: {}
 
-  eve@1.18.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
+  eve@1.21.0(ai@7.1.6(zod@4.6.7))(chat@4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@types/node@26.6.6)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react@19.3.1):
     dependencies:
       ai: 7.1.6(zod@4.6.7)
       nitro: 3.0.261103-rc
-      rolldown: 1.3.2
-      undici: 8.12.4
+      rolldown: 1.5.1
     optionalDependencies:
       chat: 4.45.0(ai@7.1.6(zod@4.6.7))(zod@4.6.7)
       just-bash: 3.6.1
@@ -3418,27 +3410,27 @@ snapshots:
 
   retry@0.13.1: {}
 
-  rolldown@1.3.2:
+  rolldown@1.5.1:
     dependencies:
-      '@oxc-project/types': 0.158.0
+      '@oxc-project/types': 0.163.0
       '@rolldown/pluginutils': 1.1.1
     optionalDependencies:
-      '@rolldown/binding-android-arm-eabi': 1.3.2
-      '@rolldown/binding-android-arm64': 1.3.2
-      '@rolldown/binding-darwin-arm64': 1.3.2
-      '@rolldown/binding-darwin-x64': 1.3.2
-      '@rolldown/binding-freebsd-x64': 1.3.2
-      '@rolldown/binding-linux-arm-gnueabihf': 1.3.2
-      '@rolldown/binding-linux-arm64-gnu': 1.3.2
-      '@rolldown/binding-linux-arm64-musl': 1.3.2
-      '@rolldown/binding-linux-ppc64-gnu': 1.3.2
-      '@rolldown/binding-linux-s390x-gnu': 1.3.2
-      '@rolldown/binding-linux-x64-gnu': 1.3.2
-      '@rolldown/binding-linux-x64-musl': 1.3.2
-      '@rolldown/binding-openharmony-arm64': 1.3.2
-      '@rolldown/binding-wasm32-wasi': 1.3.2
-      '@rolldown/binding-win32-arm64-msvc': 1.3.2
-      '@rolldown/binding-win32-x64-msvc': 1.3.2
+      '@rolldown/binding-android-arm-eabi': 1.5.1
+      '@rolldown/binding-android-arm64': 1.5.1
+      '@rolldown/binding-darwin-arm64': 1.5.1
+      '@rolldown/binding-darwin-x64': 1.5.1
+      '@rolldown/binding-freebsd-x64': 1.5.1
+      '@rolldown/binding-linux-arm-gnueabihf': 1.5.1
+      '@rolldown/binding-linux-arm64-gnu': 1.5.1
+      '@rolldown/binding-linux-arm64-musl': 1.5.1
+      '@rolldown/binding-linux-ppc64-gnu': 1.5.1
+      '@rolldown/binding-linux-s390x-gnu': 1.5.1
+      '@rolldown/binding-linux-x64-gnu': 1.5.1
+      '@rolldown/binding-linux-x64-musl': 1.5.1
+      '@rolldown/binding-openharmony-arm64': 1.5.1
+      '@rolldown/binding-wasm32-wasi': 1.5.1
+      '@rolldown/binding-win32-arm64-msvc': 1.5.1
+      '@rolldown/binding-win32-x64-msvc': 1.5.1
 
   rou3@1.0.0: {}
 

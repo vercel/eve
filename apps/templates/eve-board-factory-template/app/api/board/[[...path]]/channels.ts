@@ -8,6 +8,19 @@ import type { ServiceName } from "../../../../agent/lib/services.ts";
 
 const own = ownRepo();
 
+// Optional issue-only repos. Each gets a dedicated channel and a read-only sandbox.
+// Enable autofix only after securing CI and previews for app-authored branches.
+export type IssueRepo = {
+  repo: string;
+  channel: string;
+  autofix?: boolean;
+  slack?: string;
+  hosts?: string[];
+};
+export const issueRepos: IssueRepo[] = [
+  // { repo: "acme/web", channel: channel("web"), slack: "C0123456789", hosts: ["registry.npmjs.org"] },
+];
+
 /** Each repo (`owner/name`, as GitHub writes it) and the board channel its PRs and issues come into: one per repo. */
 export const repoChannels: Record<string, string> = own ? { [own]: channel("rsi") } : {};
 
@@ -18,6 +31,22 @@ export const slackChannels: Record<string, string> = {
   [slackChannel("-rsi")]: channel("rsi"),
   // "#web": channel("web"),
 };
+
+for (const entry of issueRepos) {
+  if (
+    Object.keys(repoChannels).some((repo) => repo.toLowerCase() === entry.repo.toLowerCase()) ||
+    Object.values(repoChannels).includes(entry.channel) ||
+    Object.values(slackChannels).includes(entry.channel) ||
+    (entry.slack &&
+      (!/^C[A-Z0-9]+$/.test(entry.slack) || Object.hasOwn(slackChannels, entry.slack)))
+  ) {
+    throw new Error(
+      `Use a separate repository, board channel and Slack channel ID for ${entry.repo}`,
+    );
+  }
+  repoChannels[entry.repo] = entry.channel;
+  if (entry.slack) slackChannels[entry.slack] = entry.channel;
+}
 
 /**
  * Each board channel and the services (agent/lib/services.ts) its threads reach, with the keys in

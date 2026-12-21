@@ -1,3 +1,5 @@
+import { issueRepos, type IssueRepo } from "../../app/api/board/[[...path]]/channels.ts";
+import { issueTurn } from "./issue-intake.ts";
 import { defineState } from "eve/context";
 import type { SandboxNetworkPolicy } from "eve/sandbox";
 import type { ToolContext } from "eve/tools";
@@ -21,8 +23,12 @@ import {
 import { byAgent, NAME, WATCHER } from "./identity.ts";
 import { policy } from "./policy.ts";
 import { threadServices } from "./services.ts";
-import { agentBoard } from "./vb-tool.ts";
+import { agentBoard } from "./board.ts";
 import { stale } from "./tokens.ts";
+
+function writableRepos() {
+  return Object.keys(repoChannels).filter((repo) => !issueRepos.some((item) => item.repo === repo));
+}
 
 const GITHUB_MS = 30 * 60_000;
 const GIT_EMAIL = `${NAME}@users.noreply.github.com`;
@@ -71,7 +77,7 @@ export async function resolveGitHubAccess(
   thread: string,
   view: ThreadView | null,
   principal: string | null,
-  configuredRepos: readonly string[] = Object.keys(repoChannels),
+  configuredRepos: readonly string[] = writableRepos(),
   checkWritePermission: typeof hasRepoWritePermission = hasRepoWritePermission,
 ): Promise<{ github: string | null; writeAuthorized: boolean }> {
   if (!view || principal === null) {
@@ -138,6 +144,8 @@ export async function syncCredentials(deps: {
   getToken: typeof import("@vercel/connect").getToken;
   configuredRepos?: readonly string[];
   configuredServices?: typeof serviceChannels;
+  configuredIssueRepos?: readonly IssueRepo[];
+  issueRepo?: IssueRepo;
   checkWritePermission?: typeof hasRepoWritePermission;
 }): Promise<void> {
   const {
@@ -149,8 +157,9 @@ export async function syncCredentials(deps: {
     readMe,
     getSandbox,
     getToken,
-    configuredRepos = Object.keys(repoChannels),
+    configuredRepos = writableRepos(),
     configuredServices = serviceChannels,
+    configuredIssueRepos = issueRepos,
     checkWritePermission = hasRepoWritePermission,
   } = deps;
   const [view, me] = await Promise.all([
@@ -170,17 +179,33 @@ export async function syncCredentials(deps: {
     return;
   }
   const sandbox = await getSandbox();
-  const { github, writeAuthorized } = await resolveGitHubAccess(
-    getToken,
-    thread,
-    view,
-    principal,
-    configuredRepos,
-    checkWritePermission,
-  );
+  const entry =
+    deps.issueRepo ?? configuredIssueRepos.find((item) => item.channel === view?.message.channel);
+  const { github, writeAuthorized } = entry
+    ? {
+        github:
+          principal && view?.message.channel === entry.channel
+            ? await mintReadOnlyGitHubToken(getToken, [entry.repo])
+            : null,
+        writeAuthorized: false,
+      }
+    : await resolveGitHubAccess(
+        getToken,
+        thread,
+        view,
+        principal,
+        configuredRepos,
+        checkWritePermission,
+      );
   // Other services' keys: only in the channels channels.ts gives them, and only for authorized turns.
   const services = writeAuthorized ? threadServices(view?.message.channel, configuredServices) : [];
-  await sandbox.setNetworkPolicy(policy({ github, services }) as SandboxNetworkPolicy);
+  await sandbox.setNetworkPolicy(
+    policy({
+      github,
+      services,
+      hosts: entry ? (entry.hosts ?? []) : undefined,
+    }) as SandboxNetworkPolicy,
+  );
   const git = await sandbox.run({
     command: `git config --global user.name ${JSON.stringify(NAME)} && git config --global user.email ${GIT_EMAIL}`,
   });
@@ -194,13 +219,17 @@ export async function syncCredentials(deps: {
 
 /** Puts fresh tokens and git's identity in the sandbox: always with `force` (each turn's start, which also covers a sandbox eve recreated), else when the authorizing message changed or tokens are near their end. */
 export async function give(
-  ctx: Pick<ToolContext, "getSandbox">,
+  ctx: Pick<ToolContext, "getSandbox" | "session">,
   thread: string,
   { force = false } = {},
 ) {
   const { getToken } = await import("@vercel/connect");
   const board = agentBoard(factory);
+  const work = issueTurn(ctx.session);
+  const entry = issueRepos.find((item) => item.repo === work?.repo);
+  if (work && !entry) throw new Error("Issue repository no longer configured");
   await syncCredentials({
+    issueRepo: entry,
     thread,
     force,
     now: Date.now(),

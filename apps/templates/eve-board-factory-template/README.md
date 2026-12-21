@@ -113,10 +113,48 @@ mirrors it: the one you name, or `#<project>-<repo>`. This repo's own pull reque
 come into `project-<name>/rsi`, where people talk with the agent about the factory itself. What's
 about no one repo goes in `project-<name>`.
 
+### Take public bug reports without giving the sandbox write access
+
+For a repo where anyone can file an issue, you can use `issueRepos` in
+`app/api/board/[[...path]]/channels.ts` **instead of** adding it to `repoChannels`.
+Give it a dedicated board channel. To mirror it to Slack, invite the app to an internal
+channel and supply that channel's ID, not its name.
+
+```ts
+export const issueRepos: IssueRepo[] = [
+  {
+    repo: "acme/web",
+    channel: channel("web"),
+    slack: "C0123456789",
+    hosts: ["registry.npmjs.org"],
+  },
+];
+```
+
+- New GitHub issues start threads. The factory classifies the original report and waits for
+  team direction by default. Comments stay visible but don't start work. This mode doesn't
+  review incoming PRs, schedule check-ins or post replies on GitHub.
+- `autofix: true` lets the factory try to reproduce a bug and propose one PR with a regression
+  test. The public session can report progress but cannot read the private discussion.
+- Adding `slack` lets **any active full member of that workspace in that channel** request a PR
+  or an update to the thread's open factory PR, even when autofix is off. The app needs
+  `users:read`. Follow-ups share a private session and checkout. Guests and external accounts
+  cannot publish. Only use a channel whose participants you trust with its contents.
+- Both sandboxes get read-only GitHub access to this repo, no service keys, and access to the
+  extra `hosts` you list for dependencies. The host builds a patch from the proposed files and
+  GitHub's base, asks a second model to review it, then publishes the reviewed content. Keep
+  sensitive details out of requests: automated review can miss them.
+
+**Before enabling Slack publishing or autofix**, restrict what app-authored branches can run.
+These are same-repo PRs, not forks. Require human approval of each revision before running CI
+or previews with secrets or privileged access. Keep workflow writes disabled on the GitHub App.
+Use spending limits: the factory's check of recent starts is not a hard quota.
+
 ## How it works with your team
 
 - **Each thread gets its own session and its own sandbox.** A thread from GitHub gets a GitHub
-  token for its repo alone, and any other thread one for the repos the board brings in. Whatever
+  token for its repo alone. Ordinary team threads get access to the repos in `repoChannels`,
+  excluding issue-only repos. Whatever
   a thread runs can use that token, a repo's own scripts included, so onboard only repos whose
   writers you'd trust with the others. A fork's pull requests stay off the board.
 - **It comes back to what it leaves open:** a deploy, a CI run, or an approval it asked you for
@@ -160,7 +198,8 @@ through its watcher, so another agent swaps in by giving the board a watcher of 
 | `agent/`                                                | The agent, mounted at `/eve/v1`                                                                                                                        |
 | `agent/lib/wake.ts`                                     | All the board sees of the agent: `wakeAgent`, which the board's watcher runs on every message                                                          |
 | `agent/channels/eve.ts`                                 | Where wake-ups reach the agent, from this deployment only: one eve session per board thread                                                            |
-| `agent/tools/vb.ts`                                     | The agent's hands on the board: `vb`'s commands, as the factory itself                                                                                 |
+| `agent/extensions/board/`                               | Native `@eve/board` mount (`profile: null`, pinned board, scoped `can`, `authorizeTool` thread confinement, watch/channel routes disabled)             |
+| `agent/tools/board_typing.ts`                           | Narrow factory adapter for live Slack thread status                                                                                                    |
 | `agent/lib/credentials.ts`                              | A GitHub token per thread, in the sandbox's network policy and never in the sandbox                                                                    |
 | `agent/lib/services.ts`                                 | The services besides GitHub the agent reaches, each with a key from the project's env, in the channels `channels.ts` gives it                          |
 | `agent/lib/git/`                                        | The sandbox's `git`: pushes go through GitHub's API, which signs the agent's commits                                                                   |

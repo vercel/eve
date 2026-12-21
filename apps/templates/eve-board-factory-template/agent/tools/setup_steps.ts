@@ -1,3 +1,4 @@
+import { issueTurn } from "../lib/issue-intake.ts";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { ORIGIN, ownToken } from "../lib/identity.ts";
@@ -13,7 +14,8 @@ export default defineTool({
         "A repo to ask about, as owner/name: whether it's onboarded, or whether the GitHub app is on it.",
       ),
   }),
-  async execute({ repo }) {
+  async execute({ repo }, ctx) {
+    if (issueTurn(ctx.session)) return "Setup isn't available in issue sessions";
     // This deployment's own setup page, which runs the checks. Its OIDC token gets the call through
     // Deployment Protection, which trusts a project's calls to its own environment.
     const token = await ownToken();

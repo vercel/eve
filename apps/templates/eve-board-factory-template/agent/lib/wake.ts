@@ -1,11 +1,13 @@
+import { issueRepos } from "../../app/api/board/[[...path]]/channels.ts";
+import { issueWake, type IssueTurn } from "./issue-intake.ts";
 import type { WatcherContext } from "@vercel/board";
-import { byAgent, ORIGIN, ownToken } from "./identity.ts";
+import { byAgent, ORIGIN, ownToken, WATCHER } from "./identity.ts";
 
 // All the board sees of the agent: its watcher hands over every message posted where it tails, and
 // reactions to the agent's own messages. The agent reads the thread and decides what each needs.
 
 /** One wake-up: the thread it's about, the event's cursor, and what to tell the agent. */
-export type AgentMessage = { thread: string; key: string; text: string };
+export type AgentMessage = { thread: string; key: string; text: string; work?: IssueTurn };
 
 export type Deliver = (message: AgentMessage) => Promise<void>;
 
@@ -17,12 +19,19 @@ const own = (board: Pick<WatcherContext["board"], "me">) =>
     throw error;
   });
 
-export async function wakeAgent(
-  { event, board }: WatcherContext,
-  deliver: Deliver = send,
-): Promise<void> {
+export async function wakeAgent(context: WatcherContext, deliver: Deliver = send): Promise<void> {
+  const { event, board } = context;
   const message = event.message;
   if (!message) return;
+  const entry = issueRepos.find((item) => item.channel === message.channel);
+  if (entry) {
+    const me = await own(board);
+    if (byAgent(message.by, me) || (message.by.principal === me && message.by.profile === WATCHER))
+      return;
+    const wake = await issueWake(context, entry, me);
+    if (wake) await sendToAgent(board, wake, deliver);
+    return;
+  }
   const thread = message.re ?? message.id;
   let text: string;
   if (event.type === "message.posted") {
@@ -85,7 +94,7 @@ const READY_MS = [250, 500, 1_000, 2_000];
  * thread's events in order: two first wake-ups at the very same moment could each start a session.
  */
 export async function send(
-  { thread, key, text }: AgentMessage,
+  { thread, key, text, work }: AgentMessage,
   request: typeof fetch = fetch,
   oidc: () => Promise<string | null> = ownToken,
   readyMs = READY_MS,
@@ -115,14 +124,16 @@ export async function send(
       `eve answered ${answer.status} to ${what}${answer.code ? ` (${answer.code})` : ""}${answer.error ? `: ${answer.error}` : ""}`,
     );
   const open = async () => {
-    const opened = await post("/eve/v1/session", { operationId: `thread-${thread}` });
+    const opened = await post("/eve/v1/session", {
+      operationId: `${work?.source ?? "thread"}-${thread}`,
+    });
     if (!opened.ok || !opened.sessionId) throw failed("opening the thread's session", opened);
     return opened.sessionId;
   };
   const deliver = (session: string) =>
     post(`/eve/v1/session/${session}`, {
       message: text,
-      clientContext: { board: { thread } },
+      clientContext: { board: { thread, work } },
       idempotencyKey: key,
     });
   let session = await open();
