@@ -204,7 +204,7 @@ function textPartsResult(parts: readonly string[]): SerializedResult {
       let changed = false;
       const formattedParts = parts.map((part) => {
         const pretty = prettyPrintSingleLineJson(part);
-        if (pretty === undefined) return part;
+        if (pretty === undefined || pretty === part) return part;
         changed = true;
         return pretty;
       });
@@ -228,10 +228,115 @@ function prettyPrintSingleLineJson(text: string): string | undefined {
     return undefined;
   }
   try {
-    return JSON.stringify(JSON.parse(trimmed) as unknown, null, 2);
+    JSON.parse(trimmed);
   } catch {
     return undefined;
   }
+  return formatValidJson(trimmed, MAX_SAVED_BYTES);
+}
+
+function formatValidJson(json: string, maxLength: number): string | undefined {
+  const chunks: string[] = [];
+  const indents: string[] = [""];
+  let depth = 0;
+  let length = 0;
+
+  const indent = (level: number): string => {
+    while (indents.length <= level) {
+      indents.push(`${indents[indents.length - 1]}  `);
+    }
+    return indents[level] as string;
+  };
+
+  const append = (chunk: string): boolean => {
+    length += chunk.length;
+    if (length > maxLength) return false;
+    chunks.push(chunk);
+    return true;
+  };
+
+  for (let i = 0; i < json.length; i += 1) {
+    const ch = json[i] as string;
+    if (isJsonWhitespace(ch)) continue;
+
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < json.length) {
+        const inner = json[i];
+        if (inner === "\\") {
+          i += 2;
+          continue;
+        }
+        if (inner === '"') break;
+        i += 1;
+      }
+      if (!append(json.slice(start, i + 1))) return undefined;
+      continue;
+    }
+
+    if (ch === "{" || ch === "[") {
+      const closer = ch === "{" ? "}" : "]";
+      let next = i + 1;
+      while (next < json.length && isJsonWhitespace(json[next] as string)) {
+        next += 1;
+      }
+      if (next < json.length && json[next] === closer) {
+        if (!append(ch === "{" ? "{}" : "[]")) return undefined;
+        i = next;
+        continue;
+      }
+      depth += 1;
+      if (length + 2 + depth * 2 > maxLength) return undefined;
+      if (!append(`${ch}\n${indent(depth)}`)) return undefined;
+      continue;
+    }
+
+    if (ch === "}" || ch === "]") {
+      depth -= 1;
+      if (length + 2 + depth * 2 > maxLength) return undefined;
+      if (!append(`\n${indent(depth)}${ch}`)) return undefined;
+      continue;
+    }
+
+    if (ch === ",") {
+      if (length + 2 + depth * 2 > maxLength) return undefined;
+      if (!append(`,\n${indent(depth)}`)) return undefined;
+      continue;
+    }
+
+    if (ch === ":") {
+      if (!append(": ")) return undefined;
+      continue;
+    }
+
+    const start = i;
+    let end = i + 1;
+    while (end < json.length && !isJsonTokenEnd(json[end] as string)) {
+      end += 1;
+    }
+    if (!append(json.slice(start, end))) return undefined;
+    i = end - 1;
+  }
+
+  return chunks.join("");
+}
+
+function isJsonWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+function isJsonTokenEnd(ch: string): boolean {
+  return (
+    isJsonWhitespace(ch) ||
+    ch === "," ||
+    ch === ":" ||
+    ch === "[" ||
+    ch === "]" ||
+    ch === "{" ||
+    ch === "}" ||
+    ch === '"'
+  );
 }
 
 function fileStem(ctx: ToolModelOutputContext): string {

@@ -622,6 +622,57 @@ describe("offloadContent", () => {
     expect(contentResult.value).toContain(contentPath);
   });
 
+  it("preserves exact JSON tokens when pretty-printing offloaded text and content parts", async () => {
+    const { access, files } = fakeSandbox();
+    const padding = "p".repeat(20_100);
+    const raw =
+      `{"id":9007199254740993,"amount":1e400,"tiny":1e-400,"negZero":-0,"decimal":1.00,` +
+      `"dup":1,"dup":2,"b":1,"2":2,"1":3,"emptyObj":{ },"emptyArr":[  ],` +
+      `"escaped":"quote \\" backslash \\\\ braces { [ : , ] }","pad":"${padding}"}`;
+    const expected = [
+      "{",
+      '  "id": 9007199254740993,',
+      '  "amount": 1e400,',
+      '  "tiny": 1e-400,',
+      '  "negZero": -0,',
+      '  "decimal": 1.00,',
+      '  "dup": 1,',
+      '  "dup": 2,',
+      '  "b": 1,',
+      '  "2": 2,',
+      '  "1": 3,',
+      '  "emptyObj": {},',
+      '  "emptyArr": [],',
+      '  "escaped": "quote \\" backslash \\\\ braces { [ : , ] }",',
+      `  "pad": "${padding}"`,
+      "}",
+    ].join("\n");
+
+    await inContext(access, (toolCtx) =>
+      offloadContent()(raw, toolModelOutputContext(toolCtx, "mcp__ledger", "call_text")),
+    );
+    expect(files.get("/tmp/.eve/tool-results/mcp__ledger-call_text.txt")).toBe(expected);
+
+    await inContext(access, (toolCtx) =>
+      offloadContent({
+        toModelOutput: () =>
+          toolOutput.content([toolOutputPart.text(raw), toolOutputPart.text("trailing note")]),
+      })(raw, toolModelOutputContext(toolCtx, "mcp__ledger", "call_content")),
+    );
+    expect(files.get("/tmp/.eve/tool-results/mcp__ledger-call_content.txt")).toBe(
+      `${expected}\ntrailing note`,
+    );
+
+    const deeplyNested = `${"[".repeat(3_300)}1${"]".repeat(3_300)}`;
+    await inContext(access, (toolCtx) =>
+      offloadContent({ maxBytes: 1_000 })(
+        deeplyNested,
+        toolModelOutputContext(toolCtx, "mcp__ledger", "call_nested"),
+      ),
+    );
+    expect(files.get("/tmp/.eve/tool-results/mcp__ledger-call_nested.txt")).toBe(deeplyNested);
+  });
+
   it("adapts the inspection hint to available tools", async () => {
     const { access } = fakeSandbox();
     const run = (value: unknown, tools: readonly string[]) =>
