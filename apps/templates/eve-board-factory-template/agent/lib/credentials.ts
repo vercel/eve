@@ -197,9 +197,16 @@ export async function syncCredentials(deps: {
   }
   const sandbox = await getSandbox();
   // Never escalate a verified-untrusted turn (writeAuthorized === false) mid-turn on force: false.
-  // A transient read failure (trigger === null) fails closed for this call without latching
-  // a trusted turn (including one whose initial turn.started lookup blipped) into read-only mode.
-  const allowWrite = force || cached.writeAuthorized !== false;
+  // If turn.started (force: true) hit a transient read failure (writeAuthorized === undefined),
+  // only allow recovery to write on force: false when the thread has no GitHub origin or messages
+  // (pure Slack/Board), so a queued Slack reply on a GitHub thread can never escalate an untrusted
+  // turn whose initial lookup blipped.
+  const unverifiedTrustedOnly =
+    cached.writeAuthorized === undefined &&
+    view !== null &&
+    !view.message.origin?.thread?.startsWith("github:") &&
+    [view.message, ...view.replies].every((m) => githubSender(m) === null);
+  const allowWrite = force || cached.writeAuthorized === true || unverifiedTrustedOnly;
   const { github, writeAuthorized } = await resolveGitHubAccess(
     getToken,
     thread,

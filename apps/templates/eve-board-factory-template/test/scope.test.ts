@@ -367,8 +367,8 @@ test("syncCredentials caches by triggering message and downgrades immediately wh
   assert.equal(appliedPolicies.length, 6);
   assert.equal(apiHeader(appliedPolicies[5]), "Bearer ghs_write");
 
-  // 6. A transient failure on initial turn.started (force: true) also fails closed without
-  // latching the rest of the trusted turn into read-only mode once the board recovers.
+  // 6a. If turn.started (force: true) blips on a GitHub thread and a Slack reply arrives before
+  // recovery, force: false must stay read-only so an untrusted GitHub turn can never escalate.
   currentMe = null;
   await runSync(true, 6_000);
   assert.equal(appliedPolicies.length, 7);
@@ -378,7 +378,37 @@ test("syncCredentials caches by triggering message and downgrades immediately wh
   currentMe = { principal: "vercel:project:prj_1" };
   await runSync(false, 6_100);
   assert.equal(appliedPolicies.length, 8);
-  assert.equal(apiHeader(appliedPolicies[7]), "Bearer ghs_write");
+  assert.equal(apiHeader(appliedPolicies[7]), "Bearer ghs_read_only");
+  assert.equal(cache.writeAuthorized, false);
+
+  // 6b. On a pure Slack/Board thread (no GitHub origin or messages), recovering after an initial
+  // turn.started (force: true) lookup blip restores write credentials on force: false.
+  currentView = {
+    message: {
+      id: "msg_slack_1",
+      revision: 1,
+      by: {
+        actor: "vercel:project:prj_1+slack:user:U1",
+        principal: "vercel:project:prj_1",
+        profile: "slack:user:U1",
+      },
+      author: { id: "slack:user:U1", name: "Ada", platform: "slack" },
+      origin: { thread: "slack:C1:1700000000.0002" },
+      channel: "project-factory/web",
+    },
+    replies: [],
+  };
+  currentMe = null;
+  await runSync(true, 6_200);
+  assert.equal(appliedPolicies.length, 9);
+  assert.equal(apiHeader(appliedPolicies[8]), undefined);
+  assert.equal(cache.writeAuthorized, undefined);
+
+  currentMe = { principal: "vercel:project:prj_1" };
+  await runSync(false, 6_300);
+  assert.equal(appliedPolicies.length, 10);
+  assert.equal(apiHeader(appliedPolicies[9]), "Bearer ghs_write");
+  assert.equal(cache.writeAuthorized, true);
 
   // Also verify resolveGitHubAccess fails closed when deployment identity is missing.
   const failedAccess = await resolveGitHubAccess(
