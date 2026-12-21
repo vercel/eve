@@ -59,11 +59,15 @@ const DEFINITIVE_AGENT_ROOT_KINDS = new Set([
   "system-module",
 ]);
 
-async function isAgentRoot(directory: string, strict = false): Promise<boolean> {
+async function isAgentRoot(
+  directory: string,
+  mode: "any" | "flat-package" | "strict" = "any",
+): Promise<boolean> {
   const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
   return entries.some((entry) => {
     const kind = classifyAgentRootEntry(entry.name, getDirectoryEntryType(entry));
-    if (strict) return DEFINITIVE_AGENT_ROOT_KINDS.has(kind);
+    if (mode === "strict") return DEFINITIVE_AGENT_ROOT_KINDS.has(kind);
+    if (mode === "flat-package" && kind === "hooks-directory") return false;
     return kind !== "unknown" && kind !== "ignored-directory" && kind !== "lib-directory";
   });
 }
@@ -88,11 +92,11 @@ async function isExistingEveProject(
   projectPath: string,
   entries: readonly string[],
 ): Promise<boolean> {
-  if (await isAgentRoot(projectPath, true)) return true;
+  if (await isAgentRoot(projectPath, "strict")) return true;
   if (
     entries.includes("package.json") &&
     (await hasEvePackageDependency(projectPath)) &&
-    (await isAgentRoot(projectPath))
+    (await isAgentRoot(projectPath, "flat-package"))
   ) {
     return true;
   }

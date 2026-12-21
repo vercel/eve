@@ -136,6 +136,20 @@ describe("resolveInitTarget", () => {
     await expect(resolveTarget(projectPath, ".")).rejects.toThrow("An eve project already exists");
   });
 
+  it("allows init in an existing app with eve in package.json and only a root hooks/ directory", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-nextjs-eve-hooks-");
+    await writeFile(
+      join(projectPath, "package.json"),
+      JSON.stringify({ dependencies: { eve: "^0.1.0", next: "^15.0.0" }, name: "my-next-app" }),
+    );
+    await mkdir(join(projectPath, "hooks"));
+
+    await expect(resolveTarget(projectPath, ".")).resolves.toEqual({
+      kind: "existing",
+      projectPath,
+    });
+  });
+
   it("lists arbitrary content with a runnable init hint and caps long entry lists", async () => {
     const projectPath = await createScratchDirectory("eve-init-target-content-");
     await writeFile(join(projectPath, "README.md"), "# Existing\n");
