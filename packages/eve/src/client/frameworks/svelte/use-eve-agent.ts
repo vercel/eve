@@ -20,6 +20,7 @@ import type { ClientSession } from "#client/session.js";
 import type {
   ClientAuth,
   ClientCredentialsPolicy,
+  ClientRedirectPolicy,
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
@@ -133,6 +134,10 @@ export interface UseEveAgentOptions<
   readonly headers?: HeadersValue;
   /** Fetch credentials mode for agent requests, including stream reconnects. */
   readonly credentials?: ClientCredentialsPolicy;
+  /** Redirect policy for agent requests, including stream reconnects. Defaults to `"error"`. */
+  readonly redirect?: ClientRedirectPolicy;
+  /** Stable operation identifier for idempotent session creation on authenticated requests. */
+  readonly operationId?: string;
   /**
    * Base URL for eve client requests. Do not combine with `agent`. Empty targets same-origin eve routes
    * such as `/eve/v1/...`; a same-origin prefix like `/api` routes through an
@@ -285,6 +290,8 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     auth: options.auth,
     credentials: options.credentials,
     headers: options.headers,
+    redirect: options.redirect,
+    operationId: options.operationId,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
     fetch: options.fetch,
     initialEvents: options.initialEvents,
