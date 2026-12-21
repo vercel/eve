@@ -27,16 +27,10 @@ import {
 } from "#channels/slack/code-channel.js";
 import type {
   SlackEventEnvelope,
-  SlackInboundContext,
   SlackMessage,
   SlackMessageEdit,
 } from "#channels/slack/inbound.js";
-import {
-  formatSlackInboundMessage,
-  formatSlackInboundMessageEdit,
-  formatSlackThreadContext,
-  slackThreadSessionHistory,
-} from "#channels/slack/model-context.js";
+import { slackModelTurn } from "#channels/slack/model-context.js";
 import type {
   SlackConversationKind,
   SlackConversationKindReader,
@@ -524,45 +518,29 @@ export async function deliverSlackMessage(input: {
     await input.acknowledged;
 
     input.applyConversationKind(conversationKind);
-    const seedsHistory =
-      priorMessages.length > 0 &&
-      input.result.history === undefined &&
-      existingSession === undefined;
-    const threadContext = seedsHistory ? undefined : formatSlackThreadContext(priorMessages, users);
-    const history =
-      input.result.history ??
-      (seedsHistory ? slackThreadSessionHistory(priorMessages, users) : undefined);
-    const inboundContext: SlackInboundContext = {
+    const startsSession =
+      input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined);
+    const shared = {
       botUserId: input.botUserId,
-      channelId: message.channelId,
-      displayName: message.author?.displayName,
-      email: message.author?.email,
-      fullName: message.author?.fullName,
+      guidance: input.result.guidance,
       isMentioned: input.isMentioned,
-      teamId: message.teamId,
-      threadTs: message.threadTs,
-      userId: message.author?.userId ?? "",
-      userName: message.author?.userName,
+      message,
     };
-    const { guidance } = input.result;
-    const attributedMessage =
+    const modelTurn = slackModelTurn(
       edit === undefined
-        ? formatSlackInboundMessage(inboundContext, {
-            guidance,
-            text: message.text,
-            ts: message.ts,
-          })
-        : formatSlackInboundMessageEdit(inboundContext, {
-            editedTs: edit.editedTs,
-            guidance,
-            previousText: edit.previousText,
-            text: message.text,
-            ts: message.ts,
-          });
-    const turnMessage = buildSlackTurnMessage(
-      threadContext === undefined ? attributedMessage : `${threadContext}\n\n${attributedMessage}`,
-      fileParts,
+        ? {
+            ...shared,
+            history: input.result.history,
+            thread: {
+              messages: priorMessages,
+              startsSession,
+              users,
+            },
+          }
+        : { ...shared, edit },
     );
+    const { history } = modelTurn;
+    const turnMessage = buildSlackTurnMessage(modelTurn.message, fileParts);
 
     const channelContext = input.result.context ?? [];
     const title = conversationKind.isPrivate
@@ -582,11 +560,10 @@ export async function deliverSlackMessage(input: {
       ...(fileParts.length === 0 && { answerText: typedText }),
     };
 
-    const startsSession: SlackSendOptions & StartsNewAddressOption =
-      input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined)
-        ? { ...sendOptions, [startsNewAddress]: true }
-        : sendOptions;
-    await input.sessionOperations.send(turnMessage, startsSession);
+    const options: SlackSendOptions & StartsNewAddressOption = startsSession
+      ? { ...sendOptions, [startsNewAddress]: true }
+      : sendOptions;
+    await input.sessionOperations.send(turnMessage, options);
   } catch (error) {
     logError(log, `${input.kind} delivery failed`, error, { channelId: rawMessage.channelId });
   }
