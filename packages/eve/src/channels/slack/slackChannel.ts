@@ -14,7 +14,7 @@ import {
 } from "#channels/slack/defaults.js";
 import { checkThreadRootGone, withFinalReplyDelivery } from "#channels/slack/reply-delivery.js";
 import {
-  resolveSlackChannelTransport,
+  resolveSlackTransportOptions,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import { composeInteractionCards, composeSlackRenderers } from "#channels/slack/renderers.js";
@@ -91,7 +91,7 @@ function rebuildSlackContext(
  * replacing it.
  */
 export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
-  const api = resolveSlackChannelTransport(config.api);
+  const api = resolveSlackTransportOptions(config.api);
   const uploadPolicy = mergeUploadPolicy(config.uploadPolicy);
   const usersOption = config.messageContext?.users;
   const userResolver = createSlackUserResolver(usersOption);
