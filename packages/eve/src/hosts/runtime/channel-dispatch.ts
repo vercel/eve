@@ -40,6 +40,8 @@ import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
+import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
+import { inactiveCommandResult } from "#execution/session-commands.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
@@ -80,13 +82,16 @@ export function toReadable<T>(
   onCancel?: () => void,
 ): ReadableStream<T> {
   const iterator = iterable[Symbol.asyncIterator]();
+  let cancelled = false;
   return new ReadableStream<T>({
     async pull(controller) {
       const next = await iterator.next();
+      if (cancelled) return;
       if (next.done) controller.close();
       else controller.enqueue(next.value);
     },
     async cancel() {
+      cancelled = true;
       onCancel?.();
       await iterator.return?.();
     },
@@ -266,7 +271,9 @@ async function resolveAdapterMessageFiles(
         ? part.data.href
         : isSerializedUrlFilePart(part.data)
           ? deserializeUrlFilePart(part.data).href
-          : typeof part.data === "string" && /^https?:\/\//i.test(part.data)
+          : typeof part.data === "string" &&
+              !/^data:/i.test(part.data) &&
+              /^[a-z][a-z0-9+.-]*:/i.test(part.data)
             ? part.data
             : undefined;
     let fetched: Awaited<ReturnType<typeof fetchFile>> = null;
@@ -307,6 +314,40 @@ async function resolveAdapterMessageFiles(
     });
   }
   return changed ? resolved : message;
+}
+
+export async function resolveAdapterHistoryFiles(
+  history: readonly import("#shared/session-history.js").SessionHistoryMessage[],
+  adapter: ChannelAdapter,
+  adapterCtx: ChannelAdapterContext<Record<string, unknown>>,
+  container: ContextContainer,
+): Promise<readonly import("#shared/session-history.js").SessionHistoryMessage[]> {
+  if (
+    history.length === 0 ||
+    adapter.fetchFile === undefined ||
+    (adapter.uploadPolicy !== undefined && isUploadsDisabled(adapter.uploadPolicy))
+  ) {
+    return history;
+  }
+  let changed = false;
+  const out: import("#shared/session-history.js").SessionHistoryMessage[] = [];
+  for (const msg of history) {
+    if (msg.role === "user" && msg.parts !== undefined) {
+      const resolvedParts = await resolveAdapterMessageFiles(
+        msg.parts,
+        adapter,
+        adapterCtx,
+        container,
+      );
+      if (resolvedParts !== msg.parts && Array.isArray(resolvedParts)) {
+        changed = true;
+        out.push({ ...msg, parts: resolvedParts as typeof msg.parts });
+        continue;
+      }
+    }
+    out.push(msg);
+  }
+  return changed ? out : history;
 }
 
 export async function prepareAdapterDelivery(input: {
@@ -395,6 +436,17 @@ export async function prepareAdapterDelivery(input: {
           stepInput = { ...stepInput, message: resolvedMessage };
         }
       }
+      if (adapter.fetchFile !== undefined && stepInput.history !== undefined) {
+        const resolvedHistory = await resolveAdapterHistoryFiles(
+          stepInput.history,
+          adapter,
+          adapterCtxPair.ctx,
+          adapterCtxPair.container,
+        );
+        if (resolvedHistory !== stepInput.history) {
+          stepInput = { ...stepInput, history: resolvedHistory };
+        }
+      }
     }
   } else {
     stepInput = defaultDeliverResult(payload);
@@ -421,6 +473,7 @@ interface EmbeddedChannel extends Pick<
   Runtime,
   "createSession" | "getStreamTailIndex" | "hasRunnableOwner"
 > {
+  readonly isSessionExpired?: (sessionId: string) => boolean;
   readonly onSessionEnded?: (sessionId: string) => void;
   readonly resolveActiveSessionId: (token: string) => Promise<string | undefined>;
   readonly send: (
@@ -433,6 +486,7 @@ interface EmbeddedChannel extends Pick<
       readonly continuationToken?: string;
       readonly deliveryId?: string;
       readonly principalPolicy?: PrincipalPolicy;
+      readonly reply?: boolean;
       readonly turnPolicy?: TurnMode;
       readonly typedAnswers?: boolean;
     },
@@ -458,15 +512,65 @@ export function createEmbeddedChannelRuntime(
       return { status: "ready" } as SessionCommandResult<TCommand>;
     }
     if (command.kind === "reset") {
+      const deliveryId = command.deliveryId;
+      if (backend.runControl !== undefined) {
+        await backend.runControl(sessionId, {
+          ...(deliveryId !== undefined && { deliveryId }),
+          kind: "end",
+          ...(command.reason !== undefined && { reason: command.reason }),
+        });
+        channel.onSessionEnded?.(sessionId);
+        return {
+          ...(deliveryId !== undefined && { deliveryId }),
+          previousSessionId: sessionId,
+          status: "reset",
+        } as SessionCommandResult<TCommand>;
+      }
       const delivery = await handle.end({ waitUntil });
       await delivery.result().catch(() => undefined);
       channel.onSessionEnded?.(sessionId);
       return attachCommandDelivery(
-        { previousSessionId: sessionId, status: "reset" } as SessionCommandResult<TCommand>,
+        {
+          ...(deliveryId !== undefined && { deliveryId }),
+          previousSessionId: sessionId,
+          status: "reset",
+        } as SessionCommandResult<TCommand>,
         delivery,
       );
     }
+    if (command.kind === "emit-data") {
+      const existing = await backend.readRecord(sessionId);
+      if (existing === undefined || existing.linesClosed === true) {
+        return inactiveCommandResult(command);
+      }
+      const bytes = buildOutOfBandDataLineBytes(command.data);
+      const emitted =
+        backend.emitData !== undefined ? await backend.emitData(sessionId, bytes) : false;
+      return (
+        emitted ? { sessionId, status: "accepted" } : inactiveCommandResult(command)
+      ) as SessionCommandResult<TCommand>;
+    }
     if (command.kind === "cancel" || command.kind === "clear" || command.kind === "compact") {
+      const existing = await backend.readRecord(sessionId);
+      if (existing === undefined || existing.linesClosed === true) {
+        return inactiveCommandResult(command);
+      }
+      const deliveryId = command.deliveryId;
+      if (backend.runControl !== undefined) {
+        const controlWork = backend.runControl(sessionId, {
+          ...(deliveryId !== undefined && { deliveryId }),
+          kind: command.kind,
+          ...(command.kind === "cancel" &&
+            command.turnId !== undefined && { turnId: command.turnId }),
+        });
+        waitUntil?.(controlWork);
+        void controlWork.catch(() => undefined);
+        return {
+          ...(deliveryId !== undefined && { deliveryId }),
+          sessionId,
+          status: "accepted",
+        } as SessionCommandResult<TCommand>;
+      }
       const delivery =
         command.kind === "cancel"
           ? await handle.cancel({
@@ -479,24 +583,68 @@ export function createEmbeddedChannelRuntime(
         delivery,
       );
     }
-    if (command.kind === "send") {
-      if ("reply" in command && command.reply === true) {
-        throw new Error(
-          'Embedded channel runtime does not support reply-only sends ("session.reply()").',
-        );
+    type AuthCallbackArg = Parameters<
+      NonNullable<RuntimeBackend["deliverAuthorizationCallback"]>
+    >[1];
+    const rawCommand = command as {
+      readonly attemptId?: string;
+      readonly authorizationCallback?: AuthCallbackArg;
+      readonly callback?: AuthCallbackArg["callback"];
+      readonly connectionName?: string;
+      readonly deliveryId?: string;
+      readonly kind: string;
+      readonly payloads?: readonly { readonly authorizationCallback?: AuthCallbackArg }[];
+    };
+    if (rawCommand.kind === "authorization-callback") {
+      const callbacks: AuthCallbackArg[] = [];
+      if (rawCommand.payloads !== undefined) {
+        for (const entry of rawCommand.payloads) {
+          if (entry.authorizationCallback !== undefined) {
+            callbacks.push(entry.authorizationCallback);
+          }
+        }
+      } else {
+        const single =
+          rawCommand.authorizationCallback ??
+          (rawCommand.attemptId !== undefined &&
+          rawCommand.callback !== undefined &&
+          rawCommand.connectionName !== undefined
+            ? {
+                attemptId: rawCommand.attemptId,
+                callback: rawCommand.callback,
+                connectionName: rawCommand.connectionName,
+              }
+            : undefined);
+        if (single !== undefined) callbacks.push(single);
       }
+      if (callbacks.length > 0 && backend.deliverAuthorizationCallback !== undefined) {
+        for (const cb of callbacks) {
+          const work = backend.deliverAuthorizationCallback(sessionId, cb);
+          waitUntil?.(work);
+          void work.catch(() => undefined);
+        }
+      }
+      return {
+        ...(rawCommand.deliveryId !== undefined && { deliveryId: rawCommand.deliveryId }),
+        sessionId,
+        status: "accepted",
+      } as SessionCommandResult<TCommand>;
+    }
+    if (command.kind === "send") {
       const existing = await backend.readRecord(sessionId);
       if (existing?.linesClosed === true) {
         channel.onSessionEnded?.(sessionId);
         return { status: "session_not_active" } as SessionCommandResult<TCommand>;
       }
       const deliveryId = command.idempotencyKey ?? command.delivery?.deliveryId;
+      const isReply = "reply" in command && command.reply === true;
       const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
         auth: command.auth,
         ...(command.caller !== undefined && { caller: command.caller }),
         continuationToken,
         deliveryId,
         principalPolicy: command.principalPolicy,
+        ...(isReply && { reply: true }),
         turnPolicy: command.turnPolicy,
         ...(command.caller !== undefined && { typedAnswers: false }),
       });
@@ -509,7 +657,9 @@ export function createEmbeddedChannelRuntime(
         delivery,
       );
     }
-    throw new Error(`Embedded channel runtime does not support session command "${command.kind}".`);
+    throw new Error(
+      `Embedded channel runtime does not support session command "${rawCommand.kind}".`,
+    );
   };
 
   return {
@@ -526,18 +676,43 @@ export function createEmbeddedChannelRuntime(
       return await dispatch(existingId, command, successor?.adapter, continuationToken);
     },
     dispatchSession: ({ command, sessionId }) => dispatch(sessionId, command),
-    getEventStream: async (sessionId, streamOptions): Promise<ReadableStream<SessionStreamEvent>> =>
-      toReadable(runtime.session(sessionId).stream(streamOptions)),
+    getEventStream: async (
+      sessionId,
+      streamOptions,
+    ): Promise<ReadableStream<SessionStreamEvent>> => {
+      if (channel.isSessionExpired?.(sessionId) === true) {
+        const error = new Error(`Session "${sessionId}" has expired.`);
+        error.name = "RunExpiredError";
+        throw error;
+      }
+      const ac = new AbortController();
+      return toReadable(
+        runtime.session(sessionId).stream({ ...streamOptions, signal: ac.signal }),
+        () => ac.abort(),
+      );
+    },
     getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
+      if (channel.isSessionExpired?.(sessionId) === true) {
+        const error = new Error(`Session "${sessionId}" has expired.`);
+        error.name = "RunExpiredError";
+        throw error;
+      }
       if ((await backend.readRecord(sessionId)) === undefined) {
         const error = new Error(`Session "${sessionId}" has no stream here.`);
         error.name = "WorkflowRunNotFoundError";
         throw error;
       }
+      const ac = new AbortController();
       return toReadable(
         (async function* () {
-          for await (const { line } of backend.streamLines(sessionId, streamOptions)) yield line;
+          for await (const { line } of backend.streamLines(sessionId, {
+            ...streamOptions,
+            signal: ac.signal,
+          })) {
+            yield line;
+          }
         })(),
+        () => ac.abort(),
       );
     },
     getStreamTailIndex: channel.getStreamTailIndex,

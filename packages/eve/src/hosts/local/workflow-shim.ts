@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import {
   contextScopeValue,
+  contextStorage,
   withContextScopeValue,
   withoutActiveContextScope,
 } from "#context/container.js";
+import { SandboxKey, SessionKey, ToolChannelKey } from "#context/keys.js";
 import type {
   DurableToolAskOutcome,
   ResumableToolContext,
@@ -611,7 +613,7 @@ interface LiveWorkflowRun {
   activeServeCallId?: string;
   error?: string;
   notify?: () => void;
-  pendingAsk?: LiveWorkflowAsk;
+  readonly pendingAsks: LiveWorkflowAsk[];
   readonly pendingChildren: Map<string, LiveWorkflowChildWait>;
   progressFn?: (update: JsonValue) => Promise<void>;
   result?: JsonValue;
@@ -621,21 +623,28 @@ interface LiveWorkflowRun {
 
 const liveWorkflowRuns = new Map<string, LiveWorkflowRun>();
 
-function notifyLiveRun(live: LiveWorkflowRun, hookToken = live.hookToken): void {
+function wakeLiveWaiter(live: LiveWorkflowRun): void {
   const fn = live.notify;
   if (fn !== undefined) {
     live.notify = undefined;
     fn();
+  }
+}
+
+function notifyLiveRun(live: LiveWorkflowRun, hookToken = live.hookToken): void {
+  if (live.notify !== undefined) {
+    wakeLiveWaiter(live);
   } else {
     signalExternalHook(hookToken, live.sessionId);
   }
 }
 
-function waitLiveTurnPoint(live: LiveWorkflowRun): Promise<void> {
-  if (live.status !== "running" || live.pendingAsk !== undefined || live.pendingChildren.size > 0) {
-    return Promise.resolve();
+async function waitLiveTurnPoint(live: LiveWorkflowRun): Promise<void> {
+  if (live.status !== "running" || live.pendingAsks.length > 0 || live.pendingChildren.size > 0) {
+    await Promise.resolve();
+    return;
   }
-  return new Promise<void>((resolve) => {
+  await new Promise<void>((resolve) => {
     live.notify = resolve;
   });
 }
@@ -644,6 +653,8 @@ export function createLocalWorkflowToolSpec(
   fn: (...args: readonly unknown[]) => unknown,
   entryPoint: "execute" | "task" | "serve",
   toolName: string,
+  resolveAgent?: (name: string, options?: { readonly model?: unknown }) => unknown,
+  agents?: Readonly<Record<string, { readonly description: string }>>,
 ): ResumableToolSpec<unknown, JsonValue, JsonValue> {
   const ensureHost = () => {
     if (!routed && (routed = true)) {
@@ -662,6 +673,10 @@ export function createLocalWorkflowToolSpec(
 
   const startLive = (liveId: string, initialInput: unknown, rCtx: ResumableToolContext) => {
     ensureHost();
+    const activeStore = contextStorage.getStore();
+    const capturedSandboxAccess = activeStore?.get(SandboxKey);
+    const capturedSession = activeStore?.get(SessionKey);
+    const capturedToolChannel = activeStore?.get(ToolChannelKey);
     const abort = new AbortController();
     const hookToken = `eve:wf-live:${liveId}`;
     const serveQueue: Q<ServeRequestItem> | undefined =
@@ -675,6 +690,7 @@ export function createLocalWorkflowToolSpec(
       entryPoint,
       hookToken,
       liveId,
+      pendingAsks: [],
       pendingChildren: new Map(),
       progressFn: rCtx.progress,
       serveQueue,
@@ -688,12 +704,19 @@ export function createLocalWorkflowToolSpec(
 
     const wfCtx = {
       abortSignal: abort.signal,
-      agent: (agent: string) => ({
+      agents: agents ?? {},
+      agent: (agentName: string, options?: { readonly model?: unknown }) => ({
         async send(msg: unknown) {
           return await runOutsideWorkflowStep(async () => {
             const c = `wf_${createUlid()}`;
             const sessions = live.sessions;
-            await sessions?.open(c, { agent, onSettle: "manual", relayApprovals: "human" });
+            const resolved = resolveAgent?.(agentName, options) ?? agentName;
+            await sessions?.open(c, {
+              agent: resolved as never,
+              onSettle: "manual",
+              relayApprovals: "human",
+              target: agentName,
+            });
             await sessions?.send(c, typeof msg === "string" ? msg : JSON.stringify(msg));
             let ev = (await sessions?.ready([c]))?.[0];
             if (ev === undefined && sessions !== undefined) {
@@ -718,15 +741,20 @@ export function createLocalWorkflowToolSpec(
       }),
       ask: (q: ToolQuestion) =>
         new Promise<ReturnType<typeof toToolAnswer>>((resolve) => {
-          live.pendingAsk = { q, resolve };
-          notifyLiveRun(live);
+          live.pendingAsks.push({ q, resolve });
+          queueMicrotask(() => wakeLiveWaiter(live));
         }),
       callId: rCtx.callId,
-      session: { id: rCtx.sessionId },
-      getSandbox: stepOnly,
+      ...(capturedToolChannel?.channel !== undefined && { channel: capturedToolChannel.channel }),
+      session: capturedSession ?? { auth: { current: null, initiator: null }, id: rCtx.sessionId },
+      getSandbox: async () => {
+        const sb = await capturedSandboxAccess?.get();
+        if (!sb) throw new Error("No sandbox is configured for this session.");
+        return sb;
+      },
       getToken: stepOnly,
       requireAuth: stepOnly,
-      to: stepOnly,
+      to: capturedToolChannel?.to ?? stepOnly,
       toolName,
     };
 
@@ -769,7 +797,7 @@ export function createLocalWorkflowToolSpec(
         );
         live.status = "settled";
         live.result = (res ?? null) as JsonValue;
-        live.pendingAsk = undefined;
+        live.pendingAsks.length = 0;
         if (serveReplies !== undefined) {
           for (const slot of serveReplies.values()) {
             if (!slot.replied) {
@@ -783,7 +811,7 @@ export function createLocalWorkflowToolSpec(
       } catch (e) {
         live.status = "failed";
         live.error = e instanceof Error ? e.message : String(e);
-        live.pendingAsk = undefined;
+        live.pendingAsks.length = 0;
         if (serveReplies !== undefined) {
           for (const slot of serveReplies.values()) {
             if (!slot.replied) {
@@ -815,10 +843,14 @@ export function createLocalWorkflowToolSpec(
         }
         return { done: slot.value ?? null };
       }
-      if (live.pendingAsk !== undefined) {
+      if (live.pendingAsks.length > 0) {
+        const wakeHook = slot?.hookToken ?? live.hookToken;
         return {
           state,
-          wait: { ask: live.pendingAsk.q, wakeHook: slot?.hookToken ?? live.hookToken },
+          wait:
+            live.pendingAsks.length === 1
+              ? { ask: live.pendingAsks[0]!.q, wakeHook }
+              : { asks: live.pendingAsks.map((a) => a.q), wakeHook },
         };
       }
       if (live.status === "failed") {
@@ -839,8 +871,14 @@ export function createLocalWorkflowToolSpec(
       liveWorkflowRuns.delete(live.liveId);
       return { done: live.error ?? "Failed.", isError: true };
     }
-    if (live.pendingAsk !== undefined) {
-      return { state, wait: { ask: live.pendingAsk.q, wakeHook: live.hookToken } };
+    if (live.pendingAsks.length > 0) {
+      return {
+        state,
+        wait:
+          live.pendingAsks.length === 1
+            ? { ask: live.pendingAsks[0]!.q, wakeHook: live.hookToken }
+            : { asks: live.pendingAsks.map((a) => a.q), wakeHook: live.hookToken },
+      };
     }
     if (live.pendingChildren.size > 0) {
       return { state, wait: { child: [...live.pendingChildren.keys()] } };
@@ -868,11 +906,12 @@ export function createLocalWorkflowToolSpec(
       }
       live.progressFn = rCtx.progress;
       live.sessions = rCtx.sessions;
-      if (ev.kind === "answer" && live.pendingAsk !== undefined) {
-        const ask = live.pendingAsk;
-        live.pendingAsk = undefined;
+      if (ev.kind === "answer" && live.pendingAsks.length > 0) {
+        const asks = live.pendingAsks.splice(0, live.pendingAsks.length);
         const answers = ev.answers ?? [ev.answer];
-        ask.resolve(toToolAnswer(answers[0]!));
+        for (let i = 0; i < asks.length; i += 1) {
+          asks[i]!.resolve(toToolAnswer(answers[i] ?? answers[0]!));
+        }
         if (entryPoint === "execute") {
           await waitLiveTurnPoint(live);
         }

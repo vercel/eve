@@ -652,6 +652,13 @@ export function createChildSessionsHost<
   const runtimes = new Map<string, CoreActorRuntime>();
   const dynamicDefs = new Map<string, TDef>();
   const running = new Map<string, Promise<unknown>>();
+  const manualInFlight = new Map<
+    string,
+    {
+      readonly abort: AbortController;
+      readonly work: Promise<Awaited<ReturnType<CoreActorRuntime["deliver"]>>>;
+    }
+  >();
   const liveErrors = new Map<string, string>();
   const claimedWaits = new Set<string>();
   const baseRoute = adapter.baseRoute ?? [];
@@ -1160,6 +1167,26 @@ export function createChildSessionsHost<
           );
           running.set(rec.childSessionId, tracked);
           adapter.trackBackgroundWork?.(p, name, tracked);
+        } else if (rec.onSettle === "manual") {
+          const inFlightKey = `${rec.childSessionId}:${seq}`;
+          const abort = new AbortController();
+          const eagerOpts = adapter.childDriveOptions?.(p, abort.signal) ?? {
+            abortSignal: abort.signal,
+          };
+          const childWork = outside(() =>
+            child.deliver(
+              rec.childSessionId,
+              {
+                ...auth,
+                deliveries: [{ deliveryId, parts: [{ kind: "text", text: message }] }],
+                message,
+                typedAnswers: false,
+              },
+              eagerOpts,
+            ),
+          );
+          void childWork.catch(() => undefined);
+          manualInFlight.set(inFlightKey, { abort, work: childWork });
         }
         return { childSessionId: rec.childSessionId, name, state: "working", target: rec.target };
       },
@@ -1384,7 +1411,23 @@ export function createChildSessionsHost<
               ...(matchedCbs.length && { authorizationCallbacks: matchedCbs }),
             };
 
-      let delivered = await outside(() => child.deliver(rec.childSessionId, childInput, opts));
+      const inFlightKey = `${rec.childSessionId}:${rec.seq ?? 1}`;
+      const existingDeliver =
+        !answered.length && !matchedCbs.length ? manualInFlight.get(inFlightKey) : undefined;
+      if (existingDeliver !== undefined) manualInFlight.delete(inFlightKey);
+      let delivered: Awaited<ReturnType<CoreActorRuntime["deliver"]>>;
+      if (existingDeliver !== undefined) {
+        const forwardAbort = () => existingDeliver.abort.abort(signal?.reason);
+        if (signal?.aborted) forwardAbort();
+        else signal?.addEventListener("abort", forwardAbort, { once: true });
+        try {
+          delivered = await existingDeliver.work;
+        } finally {
+          signal?.removeEventListener("abort", forwardAbort);
+        }
+      } else {
+        delivered = await outside(() => child.deliver(rec.childSessionId, childInput, opts));
+      }
       throwIfTurnAborted(signal);
       if (delivered.duplicate && delivered.status !== "idle") {
         const woken = await outside(() => child.wake(rec.childSessionId, opts));

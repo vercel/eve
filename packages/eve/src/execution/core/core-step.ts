@@ -802,6 +802,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                     fresh.map((d) => ({
                       deliveryId: d.deliveryId,
                       ...(d.principal !== undefined && { principal: d.principal }),
+                      ...((d as { readonly reply?: boolean }).reply === true && { reply: true }),
                       ...(d.source !== undefined && { source: d.source }),
                       ...(ignoredDroppedAnswerDelivery && {
                         ignored: { reason: "unknown-or-unauthorized-response" },

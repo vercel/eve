@@ -26,7 +26,7 @@ export interface ActorLineStore extends SessionLineStore {
   drain(record: SessionRecord, progress?: readonly StagedLineProgress[]): Promise<void>;
   emitProgress(sessionId: string, events: readonly SessionEvent[], after?: number): void;
   has(sessionId: string): Promise<boolean>;
-  onProgress(sessionId: string, listener: ProgressListener): () => void;
+  onProgress(sessionId: string, listener: ProgressListener, replayFrom?: number): () => void;
   refresh(sessionId: string): Promise<void>;
 }
 
@@ -35,6 +35,7 @@ type ProgressListener = (after: number, events: readonly SessionEvent[]) => void
 const DRAIN_CONCURRENCY = 16;
 const READ_BATCH_SIZE = 16;
 const MAX_CACHED_LINES = 256;
+const MAX_BUFFERED_PROGRESS = 256;
 const MAX_LIVE_TAILS = 512;
 
 interface Tail {
@@ -48,6 +49,7 @@ interface Tail {
   failure?: { readonly reason: unknown };
   readonly cache: Map<number, string>;
   readonly listeners: Set<ProgressListener>;
+  readonly recentProgress: StagedLineProgress[];
   readonly waiters: Set<() => void>;
 }
 
@@ -59,6 +61,7 @@ export const newLineTail = (): Tail => ({
   expired: false,
   listeners: new Set(),
   readers: 0,
+  recentProgress: [],
   waiters: new Set(),
 });
 
@@ -177,6 +180,15 @@ export function createActorLineState(storage: SessionStorage) {
     }
   };
 
+  const recordProgress = (tail: Tail, after: number, events: readonly SessionEvent[]): void => {
+    if (tail.closed || tail.expired || events.length === 0) return;
+    tail.recentProgress.push({ after, events });
+    if (tail.recentProgress.length > MAX_BUFFERED_PROGRESS) {
+      tail.recentProgress.splice(0, tail.recentProgress.length - MAX_BUFFERED_PROGRESS);
+    }
+    for (const listener of tail.listeners) listener(after, events);
+  };
+
   const drainInto = async (
     record: SessionRecord,
     progress: readonly StagedLineProgress[] | undefined,
@@ -205,8 +217,7 @@ export function createActorLineState(storage: SessionStorage) {
     cachePending(tail, pendingLines);
     if (progress !== undefined && !tail.closed) {
       for (const { after, events } of progress) {
-        if (events.length === 0) continue;
-        for (const listener of tail.listeners) listener(after, events);
+        recordProgress(tail, after, events);
       }
     }
     advance(tail, nextLineSeq ?? 0, linesClosed === true);
@@ -282,13 +293,19 @@ export function createActorLineState(storage: SessionStorage) {
     drain,
     emitProgress(sessionId, events, after) {
       const tail = live.get(sessionId);
-      if (tail === undefined || tail.closed || tail.expired || events.length === 0) return;
-      const position = after ?? tail.count;
-      for (const listener of tail.listeners) listener(position, events);
+      if (tail === undefined) return;
+      recordProgress(tail, after ?? tail.count, events);
     },
-    onProgress(sessionId, listener) {
+    onProgress(sessionId, listener, replayFrom) {
       const tail = live.get(sessionId);
-      tail?.listeners.add(listener);
+      if (tail !== undefined) {
+        if (replayFrom !== undefined && tail.recentProgress.length > 0) {
+          for (const entry of tail.recentProgress) {
+            if (entry.after >= replayFrom) listener(entry.after, entry.events);
+          }
+        }
+        tail.listeners.add(listener);
+      }
       return () => tail?.listeners.delete(listener);
     },
     prepare: (sessionId) =>
@@ -430,12 +447,16 @@ export async function* streamStoredLines(
   let arrived: (() => void) | undefined;
   const wake = () => arrived?.();
   const unsubscribeProgress = follow
-    ? lines.onProgress(sessionId, (after, events) => {
-        for (const event of events) {
-          progress.push({ after, line: { $eve: "progress", progress: event } });
-        }
-        wake();
-      })
+    ? lines.onProgress(
+        sessionId,
+        (after, events) => {
+          for (const event of events) {
+            progress.push({ after, line: { $eve: "progress", progress: event } });
+          }
+          wake();
+        },
+        startIndex,
+      )
     : undefined;
   const unsubscribeExternal =
     follow && subscribeSession !== undefined
@@ -470,6 +491,9 @@ export async function* streamStoredLines(
         if (isStoredLine(parsed)) yield { line: parsed, seq: position };
         if (!follow && tailIndex !== undefined && position >= tailIndex) return;
         position += 1;
+        while (progress[0] !== undefined && progress[0].after <= position) {
+          yield { line: progress.shift()!.line, seq: position - 1 };
+        }
       }
     }
   } finally {

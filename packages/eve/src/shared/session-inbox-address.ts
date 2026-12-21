@@ -27,7 +27,7 @@ export function sessionCommandHookToken(sessionId: string): string {
 }
 
 export function isSessionCommandHookToken(token: string): boolean {
-  return /^eve:session:[^:]+:inbox$/.test(token);
+  return /^eve:session:[^:]+(?:::sub::[^:]+)*:inbox$/.test(token);
 }
 
 const SESSION_INBOX_HOOK_TOKEN_PREFIX = "eve:inbox:v1:";

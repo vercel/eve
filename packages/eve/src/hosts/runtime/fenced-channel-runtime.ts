@@ -1,5 +1,5 @@
 import { seedChannelState, type ChannelAdapter } from "#channel/adapter.js";
-import { attachCommandDelivery } from "#channel/delivery.js";
+import { attachCommandDelivery, getAttachedCommandDelivery } from "#channel/delivery.js";
 import type {
   DeliverPayload,
   PrincipalPolicy,
@@ -49,6 +49,7 @@ import { createUlid } from "#shared/ulid.js";
 import {
   createEmbeddedChannelRuntime,
   prepareAdapterDelivery,
+  resolveAdapterHistoryFiles,
   toReadable,
 } from "./channel-dispatch.js";
 import { storage as storageStrategy } from "./fenced-strategy.js";
@@ -127,13 +128,13 @@ export function createFencedChannelRuntime(
   options: { readonly callbackBaseUrl?: string; readonly storage?: SessionStorage } = {},
 ): FencedChannelRuntime {
   const getAgent = () => {
-    const raw = typeof config.agent === "function" ? config.agent() : config.agent;
-    if (raw.reference.kind === "runtime") {
+    const base = typeof config.agent === "function" ? config.agent() : config.agent;
+    if (base.reference.kind === "runtime") {
       try {
-        return resolveHeldSessionAgent(raw.reference.id);
+        return resolveHeldSessionAgent(base.reference.id);
       } catch {}
     }
-    return raw;
+    return base;
   };
   const sessionStorage = options.storage ?? createMemoryStorage();
   const callbackBaseUrl = options.callbackBaseUrl?.replace(/\/$/, "");
@@ -141,6 +142,7 @@ export function createFencedChannelRuntime(
   const sessions = new Map<
     string,
     {
+      activeAuth?: SessionAuthContext | null;
       activeCaller?: TurnCaller;
       activeCallerWatcher?: AbortController;
       readonly adapter?: ChannelAdapter;
@@ -238,7 +240,9 @@ export function createFencedChannelRuntime(
           return undefined;
         }
         const sid = extractSessionIdFromAuthHookToken(token);
-        if (!sid || !sessions.has(sid) || sessions.get(sid)?.ended) return undefined;
+        const rootSid = sid?.includes("::sub::") ? sid.slice(0, sid.indexOf("::sub::")) : sid;
+        if (!sid || !rootSid || !sessions.has(rootSid) || sessions.get(rootSid)?.ended)
+          return undefined;
         const item = (
           payload as {
             readonly payloads?: readonly {
@@ -249,7 +253,7 @@ export function createFencedChannelRuntime(
           }
         ).payloads?.[0]?.authorizationCallback;
         if (!item) return undefined;
-        await backend.deliverAuthorizationCallback?.(sid, item);
+        await backend.deliverAuthorizationCallback?.(rootSid, item);
         return "delivered";
       },
       runEnded: () => undefined,
@@ -270,7 +274,16 @@ export function createFencedChannelRuntime(
     if (!meta) return;
     meta.ended = true;
     for (const [token, holder] of continuations) if (holder === sid) continuations.delete(token);
-    if (meta.retention === 0) void purgeSessionStorage(sessionStorage, sid).catch(() => undefined);
+    if (meta.retention === 0) {
+      void (async () => {
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          const rec = await backend.readRecord(sid).catch(() => undefined);
+          if (rec === undefined || rec.ownerId === undefined) break;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        await purgeSessionStorage(sessionStorage, sid);
+      })().catch(() => undefined);
+    }
   };
 
   const watchRemoteCaller = (
@@ -430,39 +443,103 @@ export function createFencedChannelRuntime(
       readonly caller?: TurnCaller;
       readonly deliveryId?: string;
       readonly principalPolicy?: PrincipalPolicy;
+      readonly reply?: boolean;
       readonly turnPolicy?: "queue" | "steer";
       readonly typedAnswers?: boolean;
     },
   ): Promise<Delivery> => {
     syncAgent();
     const meta = sessions.get(sid);
+    const existingRecord = await backend.readRecord(sid);
+    if (
+      opts.deliveryId !== undefined &&
+      (existingRecord?.deliveredIds?.includes(opts.deliveryId) ||
+        existingRecord?.pendingInputs.some((entry) =>
+          entry.deliveries?.some((d) => d.deliveryId === opts.deliveryId),
+        ))
+    ) {
+      return {
+        deliveryId: opts.deliveryId,
+        result: async () => ({
+          data: undefined,
+          deliveryId: opts.deliveryId!,
+          interactions: [],
+          outcome: "ignored",
+          reply: undefined,
+          sessionEnded: false,
+          sessionId: sid,
+          status: "completed",
+        }),
+        sessionId: sid,
+        stream: () => ({
+          async *[Symbol.asyncIterator]() {},
+        }),
+      };
+    }
     if (opts.caller !== undefined && meta !== undefined) {
       meta.activeCallerWatcher?.abort();
       meta.activeCaller = opts.caller;
-      const startIndex = (await backend.readRecord(sid))?.nextLineSeq ?? 0;
+      const startIndex = existingRecord?.nextLineSeq ?? 0;
       meta.activeCallerWatcher = watchRemoteCaller(sid, opts.caller, startIndex);
     }
     const compiled = meta?.channelKey ? adapters.get(meta.channelKey) : undefined;
     const adapter = override?.deliver ? override : (compiled ?? override ?? meta?.adapter);
-    const existingRec = adapter?.deliver ? await backend.readRecord(sid) : undefined;
-    const { channelMeta, contextPatch, continuationAliases, stepInput } =
-      await prepareAdapterDelivery({
-        adapter,
-        auth: opts.auth,
-        channelKey: compiled ? meta!.channelKey : undefined,
-        continuationToken: meta?.continuationToken,
-        existingBinding: existingRec?.channel,
-        payload,
-        persistedContext: existingRec?.userState,
-        sessionId: sid,
-      });
+    const activeTurnAuth =
+      existingRecord?.ownerId !== undefined
+        ? (existingRecord.auth?.current ?? meta?.activeAuth ?? null)
+        : undefined;
+    if (
+      meta !== undefined &&
+      opts.auth !== undefined &&
+      (activeTurnAuth === undefined || opts.principalPolicy !== "retain")
+    ) {
+      meta.activeAuth = opts.auth;
+    }
+    const prepared =
+      opts.reply === true
+        ? {
+            adapterCtxPair: undefined,
+            channelMeta: undefined,
+            contextPatch: undefined,
+            continuationAliases: undefined,
+            stepInput: { message: payload.message },
+          }
+        : await prepareAdapterDelivery({
+            activeTurnAuth,
+            adapter,
+            auth: opts.auth,
+            channelKey: compiled ? meta!.channelKey : undefined,
+            continuationToken: meta?.continuationToken,
+            existingBinding: adapter?.deliver ? existingRecord?.channel : undefined,
+            payload,
+            persistedContext: existingRecord?.userState,
+            principalPolicy: opts.principalPolicy,
+            sessionId: sid,
+          });
+    const { adapterCtxPair, channelMeta, contextPatch, continuationAliases, stepInput } = prepared;
     if (contextPatch !== undefined) {
       await backend.patchSerializedContext?.(sid, contextPatch);
     }
     registerAliases(sid, continuationAliases);
-    const pendingHistory = meta?.pendingHistory;
-    if (meta && pendingHistory !== undefined) meta.pendingHistory = undefined;
-    const history = [...(pendingHistory ?? []), ...(stepInput?.history ?? payload.history ?? [])];
+    const hasAcceptedContent =
+      stepInput !== undefined &&
+      (stepInput.message !== undefined ||
+        (stepInput.context?.length ?? 0) > 0 ||
+        (stepInput.answers?.length ?? 0) > 0);
+    const rawHistory = [
+      ...(hasAcceptedContent ? (meta?.pendingHistory ?? []) : []),
+      ...(stepInput?.history ?? payload.history ?? []),
+    ];
+    if (meta !== undefined && hasAcceptedContent) meta.pendingHistory = undefined;
+    const history =
+      rawHistory.length > 0 && adapter?.fetchFile !== undefined && adapterCtxPair !== undefined
+        ? await resolveAdapterHistoryFiles(
+            rawHistory,
+            adapter,
+            adapterCtxPair.ctx,
+            adapterCtxPair.container,
+          )
+        : rawHistory;
     const clientContext = (stepInput && readClientContext(stepInput)) ?? readClientContext(payload);
     const typedAnswers =
       opts.typedAnswers === false || meta?.delegated === true ? false : opts.typedAnswers;
@@ -500,16 +577,24 @@ export function createFencedChannelRuntime(
         ? continuations.get(input.continuationToken)
         : undefined;
       if (existing && !sessions.get(existing)?.ended) {
-        if (input.continuationConflictCommand)
-          await embedded.dispatchSession({
-            command: input.continuationConflictCommand,
-            sessionId: existing,
-          });
-        return {
+        const res = input.continuationConflictCommand
+          ? await embedded.dispatchSession({
+              command: input.continuationConflictCommand,
+              sessionId: existing,
+            })
+          : undefined;
+        const deliveryId =
+          res !== undefined && "deliveryId" in res && typeof res.deliveryId === "string"
+            ? res.deliveryId
+            : undefined;
+        const handle: RunHandle = {
           claimedContinuation: false,
+          ...(deliveryId !== undefined && { deliveryId }),
           events: toReadable(eve.session(existing).stream()),
           sessionId: existing,
         };
+        const attached = res !== undefined ? getAttachedCommandDelivery(res) : undefined;
+        return attached !== undefined ? attachCommandDelivery(handle, attached) : handle;
       }
       const prepared = await prepareInitialEntry({ agent: getAgent() }, input);
       const sid = `session_${createUlid()}`;
@@ -564,17 +649,32 @@ export function createFencedChannelRuntime(
               continuationToken: meta.continuationToken,
               dispatchedSeq: -1,
               state: JSON.parse(
-                JSON.stringify(seedChannelState(chAdapter.state, undefined)),
+                JSON.stringify(
+                  seedChannelState(
+                    chAdapter.state,
+                    typeof input.adapter.state === "object" && input.adapter.state !== null
+                      ? (input.adapter.state as Record<string, unknown>)
+                      : undefined,
+                  ),
+                ),
               ) as JsonObject,
             })
           : undefined;
-      const { "eve.channel": _c, ...fencedContext } = prepared.serializedContext;
+      const rawExtraContext = (
+        input as RunInput & { readonly serializedContext?: Readonly<Record<string, unknown>> }
+      ).serializedContext;
+      const { "eve.channel": _c, ...fencedContext } = {
+        ...prepared.serializedContext,
+        ...rawExtraContext,
+      };
       await backend.seedHistory(sid, [], ch, fencedContext);
       const answerText = readInputText(input.input);
-      const hasImmediateDelivery =
+      const hasContent =
         input.input.message !== undefined || (input.input.context?.length ?? 0) > 0;
-      if (!hasImmediateDelivery && input.input.history?.length) {
+      if (!hasContent && input.input.history?.length) {
         meta.pendingHistory = input.input.history;
+      } else if (!hasContent) {
+        await backend.prewarm(sid);
       }
       const initialCaller: TurnCaller | undefined =
         input.callback !== undefined
@@ -588,7 +688,7 @@ export function createFencedChannelRuntime(
               subagentName: input.callback.subagentName,
             }
           : undefined;
-      const d = hasImmediateDelivery
+      const d = hasContent
         ? await send(
             sid,
             {
@@ -614,14 +714,26 @@ export function createFencedChannelRuntime(
       return d ? attachCommandDelivery(handle, d) : handle;
     },
     getStreamTailIndex: async (sid) => {
+      const meta = sessions.get(sid);
+      if (meta?.ended === true && meta.retention === 0) {
+        const error = new Error(`Session "${sid}" has expired.`);
+        error.name = "RunExpiredError";
+        throw error;
+      }
       const rec = await backend.readRecord(sid);
       if (rec === undefined) missingStream(sid);
       return (rec.nextLineSeq ?? 0) - 1;
     },
+    isSessionExpired: (sid) => {
+      const meta = sessions.get(sid);
+      return meta?.ended === true && meta.retention === 0;
+    },
     onSessionEnded,
     resolveActiveSessionId: async (t) => {
       const sid = continuations.get(t);
-      if (!sid || sessions.get(sid)?.ended) return undefined;
+      if (sid === undefined) return undefined;
+      const meta = sessions.get(sid);
+      if (!meta || meta.ended) return undefined;
       const rec = await backend.readRecord(sid);
       if (rec?.linesClosed === true) {
         onSessionEnded(sid);
@@ -633,10 +745,37 @@ export function createFencedChannelRuntime(
     waitUntil: (task) => void task.catch(() => undefined),
   });
 
+  const isLive = async (sid: string): Promise<boolean> => {
+    const meta = sessions.get(sid);
+    if (!meta || meta.ended) return false;
+    const rec = await backend.readRecord(sid);
+    if (rec?.linesClosed === true) {
+      onSessionEnded(sid);
+      return false;
+    }
+    return true;
+  };
+
   const runtime: FencedChannelRuntime = {
     createSession: (i) => embedded.createSession(i),
     dispatchContinuation: (i) => (syncAgent(), embedded.dispatchContinuation(i)),
-    dispatchSession: (i) => (syncAgent(), embedded.dispatchSession(i)),
+    dispatchSession: async <TCommand extends import("#channel/types.js").SessionCommand>(
+      i: Parameters<Runtime["dispatchSession"]>[0] & { readonly command: TCommand },
+    ): Promise<import("#channel/types.js").SessionCommandResult<TCommand>> => {
+      syncAgent();
+      if (!(await isLive(i.sessionId))) {
+        return (
+          i.command.kind === "reset"
+            ? { status: "no_active_session" }
+            : i.command.kind === "cancel"
+              ? { status: "no_active_turn" }
+              : { status: "session_not_active" }
+        ) as import("#channel/types.js").SessionCommandResult<TCommand>;
+      }
+      const res = await embedded.dispatchSession(i);
+      if (i.command.kind === "reset") onSessionEnded(i.sessionId);
+      return res as import("#channel/types.js").SessionCommandResult<TCommand>;
+    },
     getEventStream: (sid, o) => embedded.getEventStream(sid, o),
     getLineStream: (sid, o) => embedded.getLineStream(sid, o),
     getStreamTailIndex: (sid) => embedded.getStreamTailIndex(sid),
@@ -645,7 +784,9 @@ export function createFencedChannelRuntime(
       if (rec === undefined) missingStream(sid);
       return { closed: rec.linesClosed === true, tailIndex: (rec.nextLineSeq ?? 0) - 1 };
     },
-    prewarmSession: (sid) => embedded.prewarmSession!(sid),
+    prewarmSession: async (sid) => ({
+      status: (await isLive(sid)) ? "ready" : "no_active_session",
+    }),
     readChildBinding: readRemoteChildBinding,
     resolveContinuation: (t) => embedded.resolveContinuation(t),
     async dispose() {

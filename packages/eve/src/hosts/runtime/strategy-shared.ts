@@ -257,8 +257,10 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
             ...(input.history?.length && {
               history: toImportedHistoryMessages(input.history),
             }),
-            parts: input.message !== undefined ? userPartsOf(input.message) : [],
+            parts:
+              input.message !== undefined && input.reply !== true ? userPartsOf(input.message) : [],
             ...(input.deliveryPrincipal !== undefined && { principal: input.deliveryPrincipal }),
+            ...(input.reply === true && { reply: true }),
             ...(input.deliverySource !== undefined && { source: input.deliverySource }),
           },
         ],
@@ -269,6 +271,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
           preserveAuthAttributes: input.preserveAuthAttributes,
         }),
         ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
+        ...(input.reply === true && { reply: true }),
         ...(input.typedAnswers !== undefined && { typedAnswers: input.typedAnswers }),
         ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
       },

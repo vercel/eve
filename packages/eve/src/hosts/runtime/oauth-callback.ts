@@ -97,7 +97,13 @@ export async function handleRuntimeOAuthCallback(
     );
   }
 
-  const pending = await backend.hasPendingSignIn(sessionId, name, attemptId);
+  const rootSessionId = sessionId.includes("::sub::")
+    ? sessionId.slice(0, sessionId.indexOf("::sub::"))
+    : sessionId;
+  const pending =
+    (await backend.hasPendingSignIn(sessionId, name, attemptId)) ||
+    (rootSessionId !== sessionId &&
+      (await backend.hasPendingSignIn(rootSessionId, name, attemptId)));
   if (!pending) {
     return Response.json(
       { error: "Connection callback not pending.", ok: false },
@@ -109,7 +115,7 @@ export async function handleRuntimeOAuthCallback(
   if (!projected.ok) return projected.response;
 
   await backend.deliverAuthorizationCallback(
-    sessionId,
+    rootSessionId,
     {
       attemptId,
       callback: projected.callback,
