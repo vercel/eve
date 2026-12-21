@@ -8,13 +8,18 @@ import {
   type TeamsApiOptions,
   type TeamsAttachment,
 } from "#channels/teams/api.js";
+import { createLogger } from "#context/logging.js";
 import {
+  evaluateFilePart,
+  formatUploadPolicyViolation,
   isUploadsDisabled,
   mergeUploadPolicy,
   type UploadPolicy,
   type UploadPolicyInput,
 } from "#channel/upload-policy.js";
 import { isObject } from "#shared/guards.js";
+
+const log = /*#__PURE__*/ createLogger("teams.attachments");
 
 const BOT_CONNECTOR_HOSTS = new Set([
   "smba.trafficmanager.net",
@@ -83,6 +88,16 @@ export function collectTeamsFileParts(
   for (const attachment of attachments) {
     const part = toTeamsFilePart(attachment, parts.length, policy);
     if (part === null) continue;
+    const normalized = part.mediaType.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!GENERIC_MEDIA_TYPES.has(normalized)) {
+      const violation = evaluateFilePart(part, policy.uploadPolicy);
+      if (violation !== null) {
+        log.warn(`dropped Teams attachment — ${formatUploadPolicyViolation(violation)}`, {
+          name: attachment.name,
+        });
+        continue;
+      }
+    }
     parts.push(part);
   }
   return parts;

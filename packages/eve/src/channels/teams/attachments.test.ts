@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildTeamsTurnMessage,
   collectTeamsFileParts,
   createTeamsFetchFile,
   normalizeTeamsFilesPolicy,
@@ -234,7 +235,7 @@ describe("collectTeamsFileParts", () => {
     );
   });
 
-  it("maps Office file types, normalizes image/*, and defers uploadPolicy enforcement to staging", () => {
+  it("maps Office file types, normalizes image/*, and defers generic MIME enforcement to staging", () => {
     const parts = collectTeamsFileParts(
       [
         {
@@ -267,14 +268,7 @@ describe("collectTeamsFileParts", () => {
           name: "pasted",
         },
       ],
-      normalizeTeamsFilesPolicy({
-        uploadPolicy: {
-          allowedMediaTypes: [
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "image/png",
-          ],
-        },
-      }),
+      normalizeTeamsFilesPolicy(undefined),
     );
 
     expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
@@ -295,5 +289,44 @@ describe("collectTeamsFileParts", () => {
         mediaType: "application/octet-stream",
       },
     ]);
+  });
+
+  it("drops disallowed concrete MIME types at intake so accompanying text is preserved, while deferring generic MIME types", () => {
+    const parts = collectTeamsFileParts(
+      [
+        {
+          contentType: "text/plain",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/blocked/views/original",
+          name: "notes.txt",
+        },
+        {
+          contentType: "image/*",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/pasted/views/original",
+          name: "pasted",
+        },
+      ],
+      normalizeTeamsFilesPolicy({
+        uploadPolicy: { allowedMediaTypes: ["image/*"] },
+      }),
+    );
+
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      { filename: "pasted", mediaType: "application/octet-stream" },
+    ]);
+
+    const onlyDisallowed = collectTeamsFileParts(
+      [
+        {
+          contentType: "text/plain",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/blocked/views/original",
+          name: "notes.txt",
+        },
+      ],
+      normalizeTeamsFilesPolicy({
+        uploadPolicy: { allowedMediaTypes: ["image/*"] },
+      }),
+    );
+    expect(onlyDisallowed).toEqual([]);
+    expect(buildTeamsTurnMessage("Keep this message", onlyDisallowed)).toBe("Keep this message");
   });
 });
