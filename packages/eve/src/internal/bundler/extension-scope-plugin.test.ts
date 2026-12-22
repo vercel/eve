@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import * as publicContext from "#public/context/index.js";
 import {
   createExtensionScopePlugin,
   createFixedMountScopePlugin,
@@ -130,6 +131,15 @@ describe("shim baking (shared)", () => {
     );
     expect(shim?.code).toContain(`import { defineMountedState } from "eve/internal/mount-state"`);
     expect(shim?.code).toContain(`defineMountedState("extensions/crm", name, initial)`);
+  });
+
+  it("exposes every runtime export of eve/context from the shim", () => {
+    const shim = createFixedMountScopePlugin("extensions/crm").load.handler(
+      "\0eve-ext-scope:context:extensions%2Fcrm",
+    );
+    for (const name of Object.keys(publicContext)) {
+      expect(shim?.code).toMatch(new RegExp(`\\b${name}\\b`));
+    }
   });
 
   it("passes through non-shim ids in load", () => {

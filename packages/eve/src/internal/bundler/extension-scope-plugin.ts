@@ -32,6 +32,9 @@ function importerPath(importer: string): string {
 function shimSource(mountId: string): string {
   return [
     `import { defineMountedState } from "eve/internal/mount-state";`,
+    // Keep eve/context's other runtime exports. Importers starting with "\0" are not
+    // redirected, so this resolves to the real module.
+    `export { getCurrentAuth } from "eve/context";`,
     `export function defineState(name, initial) {`,
     `  return defineMountedState(${JSON.stringify(mountId)}, name, initial);`,
     `}`,

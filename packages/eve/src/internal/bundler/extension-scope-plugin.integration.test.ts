@@ -228,6 +228,23 @@ describe("extension-scope plugin (bundled)", () => {
     expect(code).toContain("eve/internal/mount-state");
   });
 
+  it("keeps eve/context's other exports available to extension-owned modules", async () => {
+    const { modulePath, sourceRoot } = scratchModule(
+      [
+        'import { defineState, getCurrentAuth } from "eve/context";',
+        'export const budget = defineState("budget", () => ({ count: 0 }));',
+        "export const auth = () => getCurrentAuth();",
+        "",
+      ].join("\n"),
+    );
+    const code = await bundle(modulePath, [
+      createExtensionScopePlugin([{ sourceRoot, mountId: "extensions/crm" }]),
+      externalizeEvePlugin,
+    ]);
+    expect(code).toContain('defineMountedState("extensions/crm", name, initial)');
+    expect(code).toMatch(/import \{[^}]*getCurrentAuth[^}]*\} from "eve\/context"/);
+  });
+
   it("leaves a module outside every extension source root unscoped", async () => {
     const { modulePath } = scratchModule(STATE_MODULE);
     const code = await bundle(modulePath, [
