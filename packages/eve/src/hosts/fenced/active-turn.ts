@@ -109,10 +109,14 @@ export function projectActiveTurnFromRecord(
   for (const continuation of detachedContinuations(record.state)) {
     if (continuation.detached !== true || continuation.task === undefined) continue;
     detachedTaskIds.add(continuation.task.taskId);
+    const call = view.calls[continuation.callId];
+    const ownerTurn = call !== undefined ? callTurn(view, call) : undefined;
+    if (continuation.task.holdsTurn !== true || (ownerTurn !== undefined && ownerTurn !== turnId)) {
+      continue;
+    }
     if (continuation.task.status === "idle" || continuation.task.status === "cancelled") {
       continue;
     }
-    const call = view.calls[continuation.callId];
     const label = nonEmptyLabel(call?.label ?? call?.capability.label);
     workingTasks.push({
       id: continuation.task.taskId,
@@ -154,8 +158,9 @@ export function projectActiveTurnFromRecord(
   const waitingOn = orderWaitKinds(waitKinds);
   const hasOpenModelRun = openRunOf(projection, turnId) !== undefined;
   const status: ActiveTurnSnapshot["status"] =
-    hasPersonWait ||
-    (workingTasks.length > 0 && !hasOpenModelRun && record.hasRunnableWork !== true)
+    !hasOpenModelRun &&
+    record.hasRunnableWork !== true &&
+    (hasPersonWait || workingTasks.length > 0)
       ? "paused"
       : "running";
 

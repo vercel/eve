@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { createV26HistoryReader } from "#backcompat/v26/history.js";
 import { bindChannelSessionOperations } from "#channel/channel-operations.js";
 import { createSession } from "#channel/session.js";
 import type { Runtime } from "#channel/types.js";
@@ -800,5 +801,205 @@ describe("bindChannelSessionOperations.activeTurn", () => {
     );
 
     expect(foldActiveTurnTail(lines, { startIndex: 0 }).snapshot.steeredBy).toBeUndefined();
+  });
+
+  it("reports running and truncated when progress-only tail lines fill both read windows", async () => {
+    const stream: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d1", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { owner: { turnId: "turn_0" }, runId: "run_0" }, type: "model.requested" },
+      ]),
+    ];
+    for (let i = 0; i < ACTIVE_TURN_EXPANDED_TAIL_LINES + 20; i += 1) {
+      stream.push({
+        progress: {
+          data: { delta: `chunk-${i}`, kind: "text", partId: "run_0.0" },
+          scope: { runId: "run_0", turnId: "turn_0" },
+          type: "content.delta",
+        },
+      });
+    }
+
+    const tailIndex = stream.length - 1;
+    const snapshot = await readActiveTurnFromStream({
+      getTailInfo: async () => ({ tailIndex }),
+      readLines: async (startIndex, endIndex) => stream.slice(startIndex, endIndex + 1),
+    });
+
+    expect(snapshot).toEqual({
+      status: "running",
+      truncated: true,
+      turnId: "turn_0",
+    });
+  });
+
+  it("reports running when an open question coexists with runnable queued work", () => {
+    const lines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d1", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        {
+          data: {
+            interactionId: "i_q1",
+            request: { kind: "question", prompt: "Which region?" },
+            subject: { turnId: "turn_0" },
+          },
+          scope: { turnId: "turn_0" },
+          type: "interaction.opened",
+        },
+      ]),
+    ];
+
+    const record = recordFromLines(lines, {
+      auth: { current: ALICE_AUTH, initiator: ALICE_AUTH },
+      hasRunnableWork: true,
+    });
+
+    expect(projectActiveTurnFromRecord(record)).toEqual({
+      caller: ALICE_PRINCIPAL,
+      status: "running",
+      turnId: "turn_0",
+      waitingOn: ["question"],
+    });
+  });
+
+  it("excludes an earlier turn's surviving holdsTurn false detached task from a later turn's snapshot", () => {
+    const lines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d1", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { owner: { turnId: "turn_0" }, runId: "run_0" }, type: "model.requested" },
+        {
+          data: {
+            callId: "c_old_bg",
+            capability: { kind: "tool", name: "old_daemon" },
+            input: {},
+            owner: { runId: "run_0" },
+          },
+          scope: { runId: "run_0", turnId: "turn_0" },
+          type: "call.requested",
+        },
+        {
+          data: {
+            kind: "tool",
+            name: "old_daemon",
+            startedBy: { callId: "c_old_bg" },
+            taskId: "task_old_bg",
+          },
+          scope: { turnId: "turn_0" },
+          type: "task.started",
+        },
+        {
+          data: { callId: "c_old_bg", taskId: "task_old_bg" },
+          scope: { runId: "run_0", turnId: "turn_0" },
+          type: "call.started",
+        },
+        { data: { outcome: "completed", runId: "run_0" }, type: "model.settled" },
+        { data: { outcome: "completed", turnId: "turn_0" }, type: "turn.settled" },
+        { data: { deliveryId: "d2", principal: BOB_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d2" }, follows: "turn_0", turnId: "turn_1" },
+          type: "turn.started",
+        },
+      ]),
+    ];
+
+    const record = recordFromLines(lines, {
+      auth: { current: BOB_AUTH, initiator: BOB_AUTH },
+      turnState: {
+        batches: [
+          {
+            assistant: [],
+            key: { sequence: 1, stepIndex: 0, turnId: "turn_1" },
+            work: {
+              c_sleep: {
+                call: { input: { seconds: 5 }, toolName: "sleep" },
+                phase: {
+                  driver: {
+                    kind: "builtin-durable",
+                    onSteer: "keep",
+                    state: null,
+                    version: 1,
+                    waiting: { wakeAt: Date.now() + 5_000 },
+                  },
+                  kind: "running_driver",
+                },
+              },
+            },
+          },
+        ],
+        detached: [
+          {
+            callId: "c_old_bg",
+            detached: true,
+            kind: "builtin-durable",
+            onSteer: "keep",
+            state: null,
+            task: {
+              holdsTurn: false,
+              status: "working",
+              taskId: "task_old_bg",
+              taskKind: "tool",
+              toolName: "old_daemon",
+            },
+            version: 1,
+          },
+        ],
+        remembered: {},
+      },
+    });
+
+    expect(projectActiveTurnFromRecord(record)).toEqual({
+      caller: BOB_PRINCIPAL,
+      status: "running",
+      turnId: "turn_1",
+    });
+  });
+
+  it("folds translated legacy v26 session records into an active turn snapshot", () => {
+    const reader = createV26HistoryReader();
+    const rawV26 = [
+      {
+        data: {
+          runtime: { agentId: "legacy-agent", agentName: "legacy-agent", eveVersion: "0.82.0" },
+        },
+        meta: { at: "2026-10-22T21:36:06.909Z", deliveryIds: ["del-v26-1"] },
+        type: "session.started",
+      },
+      {
+        data: { sequence: 0, turnId: "turn_0" },
+        meta: { at: "2026-10-22T21:36:06.912Z", deliveryIds: ["del-v26-1"] },
+        type: "turn.started",
+      },
+      {
+        data: { modelId: "eve-mock/model", sequence: 0, stepIndex: 0, turnId: "turn_0" },
+        meta: { at: "2026-10-22T21:36:06.914Z", deliveryIds: ["del-v26-1"] },
+        type: "step.started",
+      },
+    ];
+    const translated: StoredLine[] = [];
+    rawV26.forEach((entry, index) => {
+      const line = reader.read(entry, index);
+      if (line !== undefined) translated.push(line);
+    });
+
+    const folded = foldActiveTurnTail(translated, { startIndex: 0 }).snapshot;
+    expect(folded).toMatchObject({
+      status: "running",
+      turnId: "turn_0",
+    });
   });
 });

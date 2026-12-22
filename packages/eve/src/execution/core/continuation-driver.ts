@@ -2,7 +2,9 @@ import type { ToolResultPart } from "ai";
 
 import { ContextKey } from "#context/key.js";
 import {
+  hasQueuedTurnInput,
   parkSession,
+  waitOf,
   workingTaskIdsOf,
   type SessionStore,
   type StepRuntime,
@@ -254,7 +256,7 @@ export async function settleContinuationCall(
   );
 }
 
-async function projectContinuationOutput(
+export async function projectContinuationOutput(
   runtime: StepRuntime,
   store: SessionStore,
   callId: string,
@@ -416,11 +418,14 @@ export function parkDetachedStep(
   wakeAt?: number,
 ): StepResult {
   const view = store.view();
+  const wait = waitOf(rt, store);
+  if (wait.kind === "runnable" && (wait.continuation !== undefined || hasQueuedTurnInput(view))) {
+    return { outcome: { kind: "continue" }, session: store.session() };
+  }
   const treeWake = earliestWakeAt(detachedTreeContinuations(view.turn));
-  const earliest =
-    wakeAt !== undefined && treeWake !== undefined
-      ? Math.min(wakeAt, treeWake)
-      : (wakeAt ?? treeWake);
+  const waitWake = wait.kind === "waiting" ? wait.wakeAt : undefined;
+  const due = [wakeAt, treeWake, waitWake].filter((at) => at !== undefined);
+  const earliest = due.length === 0 ? undefined : Math.min(...due);
   if (!hasForegroundBatches(view.turn)) {
     const held = workingTaskIdsOf(rt, store);
     if (held.length > 0 && nextTaskHold.read(store.session().state) !== undefined) {

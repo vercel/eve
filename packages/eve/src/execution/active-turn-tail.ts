@@ -118,6 +118,23 @@ export function foldActiveTurnTail(
   };
 
   for (const line of lines) {
+    if ("progress" in line && line.progress !== null && typeof line.progress === "object") {
+      if (sessionEnded) break;
+      const scope = (
+        line.progress as {
+          readonly scope?: { readonly runId?: unknown; readonly turnId?: unknown };
+        }
+      ).scope;
+      const progressTurnId = scope?.turnId;
+      if (typeof progressTurnId === "string" && !settledTurns.has(progressTurnId)) {
+        observeTurn(progressTurnId);
+        const progressRunId = scope?.runId;
+        if (typeof progressRunId === "string" && currentTurnId === progressTurnId) {
+          openRuns.add(progressRunId);
+        }
+      }
+      continue;
+    }
     if (!("facts" in line) || !Array.isArray(line.facts)) continue;
     for (const raw of line.facts) {
       if (raw === null || typeof raw !== "object") continue;
