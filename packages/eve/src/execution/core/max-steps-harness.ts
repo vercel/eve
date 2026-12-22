@@ -29,6 +29,7 @@ const DEFAULT_MAX_STEPS = 200;
 const maxStepsLimitKey = new ContextKey<number>("eve/max-steps:limit");
 const staticMaxStepsSpecs = new WeakMap<Harness, DynamicSubagentMaxStepsHarnessSpec>();
 const suppressedLimitActions = new WeakMap<object, HarnessAction>();
+const clearedStepState = new WeakMap<AlsContext, StepCounterState>();
 
 const maxStepsState = /*#__PURE__*/ defineState<StepCounterState | undefined>(
   "eve/max-steps",
@@ -48,7 +49,7 @@ export function createMaxStepsHarness(
 ): Harness {
   const onExceed = options.onExceed ?? "fail";
   const normalizeLimit = (raw: number): number =>
-    Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_STEPS;
+    Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.floor(raw)) : DEFAULT_MAX_STEPS;
   const maxOf = (ctx: HarnessObserverContext): number =>
     normalizeLimit(typeof limit === "function" ? limit(ctx) : limit);
   const turnState = (turnId: string | undefined): StepCounterState | undefined => {
@@ -81,12 +82,23 @@ export function createMaxStepsHarness(
         ? (suppressedLimitActions.get(action) ?? { model: true })
         : action;
       if (!effectiveAction.model && !effectiveAction.call) {
-        if (!effectiveAction.wait) activeAlsContext()?.delete(maxStepsLimitKey);
+        if (!effectiveAction.wait) {
+          const prev = maxStepsState.get();
+          const als = activeAlsContext();
+          if (prev !== undefined) {
+            if (als !== undefined) clearedStepState.set(als, prev);
+            maxStepsState.update(() => undefined);
+          }
+          als?.delete(maxStepsLimitKey);
+        }
         return action;
       }
       const turnId = ctx.turn?.id ?? "";
       const key = `${ctx.reason}:${ctx.history.length}:${ctx.calls.length}`;
-      const cur = maxStepsState.get();
+      const als = activeAlsContext();
+      const cur =
+        maxStepsState.get() ?? (als !== undefined ? clearedStepState.get(als) : undefined);
+      if (als !== undefined) clearedStepState.delete(als);
       let count = cur && cur.turnId === turnId ? cur.count : 0;
       const isCallAction = effectiveAction.call !== undefined;
       if (!cur || cur.turnId !== turnId || cur.lastKey !== key) {

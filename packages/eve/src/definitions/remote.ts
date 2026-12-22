@@ -1,3 +1,4 @@
+import type { ModelMessage } from "ai";
 import type { SessionFrame } from "#dynamic/session-frame.js";
 import type { ContextReader } from "#context/key.js";
 import { AgentIdentityKey, SessionIdKey } from "#context/keys.js";
@@ -13,6 +14,7 @@ export interface DynamicRemoteBinding {
   readonly channel: SessionFrame["channel"];
   readonly conversation?: SessionFrame["conversation"];
   readonly model?: string;
+  readonly messages?: readonly ModelMessage[];
   readonly at: string;
   readonly position: number;
   readonly memos: Readonly<Record<string, JsonValue>>;

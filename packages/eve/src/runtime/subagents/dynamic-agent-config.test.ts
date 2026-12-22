@@ -100,6 +100,9 @@ describe("normalizeDynamicSubagentAgentConfig", () => {
     ).toEqual({
       harness: { kind: "max-steps", limit: 300, replace: true },
     });
+    expect((await normalize({ harness: createMaxStepsHarness(0.5) })).experimental).toEqual({
+      harness: { kind: "max-steps", limit: 1 },
+    });
     expect((await normalize({ harness: createMaxStepsHarness(Number.NaN) })).experimental).toEqual({
       harness: { kind: "max-steps", limit: 200 },
     });
@@ -109,9 +112,10 @@ describe("normalizeDynamicSubagentAgentConfig", () => {
     ).toEqual({ harness: { kind: "resolver" } });
   });
 
-  it("rebuilds custom resolver-backed experimental.harness with restored memos and parentSessionId", async () => {
+  it("rebuilds custom resolver-backed experimental.harness with restored memos, messages, and parentSessionId", async () => {
     const customHarness = defineHarness({ instructions: "Custom." });
     let seenParentSessionId: string | undefined;
+    let seenMessagesCount: number | undefined;
     let returnHarness = true;
     const bundle = {
       graph: {
@@ -124,9 +128,11 @@ describe("normalizeDynamicSubagentAgentConfig", () => {
                   {
                     evaluate: async (ctx: {
                       readonly memo: <T>(key: unknown, fn: () => T) => Promise<T>;
+                      readonly messages: () => Promise<readonly unknown[]>;
                       readonly parentSessionId?: string;
                     }) => {
                       seenParentSessionId = ctx.parentSessionId;
+                      seenMessagesCount = (await ctx.messages()).length;
                       const tier = await ctx.memo("tier", () => {
                         throw new Error("should restore from memo");
                       });
@@ -153,6 +159,7 @@ describe("normalizeDynamicSubagentAgentConfig", () => {
       at: "2026-01-01T00:00:00.000Z",
       channel: { kind: "unknown", metadata: {} },
       memos: { [digestOf("tier")]: "pro" },
+      messages: [{ content: "Refactor the parser.", role: "user" }],
       position: 0,
       session: {
         auth: { current: null, initiator: null },
@@ -168,11 +175,12 @@ describe("normalizeDynamicSubagentAgentConfig", () => {
 
     const rebuilt = await resolveDynamicSubagentHarness({
       bundle: bundle as never,
-      harness: { binding: binding as never, kind: "resolver" },
+      harness: { binding: binding as never, kind: "resolver", needsMessages: true },
     });
     expect(rebuilt).toBe(customHarness);
     expect(isHarness(rebuilt)).toBe(true);
     expect(seenParentSessionId).toBe("root");
+    expect(seenMessagesCount).toBe(1);
 
     await expect(
       resolveDynamicSubagentHarness({ bundle: bundle as never, harness: { kind: "resolver" } }),

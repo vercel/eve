@@ -44,6 +44,7 @@ export async function evaluateBoundDynamicSubagent(input: {
     ...frame,
     memo: memos.memo,
     messages: async () => {
+      if (binding.messages !== undefined) return binding.messages;
       throw new Error(
         `"${label}" read ctx.messages() while eve rebuilt ${purpose} for its child, where the conversation as it was isn't available. Decide from the conversation inside a memo, so the child keeps the decision.`,
       );

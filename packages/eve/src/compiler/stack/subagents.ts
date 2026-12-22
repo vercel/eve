@@ -1,3 +1,4 @@
+import type { ModelMessage } from "ai";
 import { isRemoteAgentDefinition } from "#compiler/normalize-subagent.js";
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
 import type { ContextContainer } from "#context/container.js";
@@ -5,6 +6,8 @@ import type { ContextReader } from "#context/key.js";
 import type { DurableDynamicSubagentSelection } from "#execution/agent-sessions/target.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { appliedSession } from "#harness/session-machine/current.js";
+import type { HarnessSession } from "#harness/types.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import {
   compiledBundleOf,
@@ -35,6 +38,17 @@ import { bindingOf } from "#definitions/remote.js";
 
 type Selection = Exclude<DurableDynamicSubagentSelection, null>;
 
+const TRACKED_SUBAGENT_RESULT = Symbol("eve.tracked-subagent-result");
+interface TrackedSubagentResult {
+  readonly [TRACKED_SUBAGENT_RESULT]: true;
+  readonly messages: readonly ModelMessage[];
+  readonly raw: unknown;
+}
+
+function isTrackedSubagentResult(value: unknown): value is TrackedSubagentResult {
+  return typeof value === "object" && value !== null && TRACKED_SUBAGENT_RESULT in value;
+}
+
 export interface SubagentNodeInfo {
   readonly modelMetadata: CompiledBundle["modelMetadata"];
   readonly nodeId?: string;
@@ -48,26 +62,71 @@ export function subagentLayerFor(
 ): HarnessLayer {
   const id = `subagent:${resolver.nodeId}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return dynamicLayer({ id, label: resolver.logicalPath }, (evaluation) => evaluate(evaluation), {
-    finalize: async (result, ctx) => {
-      if (result === null || result === undefined) return null;
-      const { credentials, selection } = await selectionOf(ctx, resolver, result, node);
-      const value = parseJsonValue(JSON.parse(JSON.stringify(selection)));
-      return credentials === undefined ? { value } : { live: credentials, value };
+  return dynamicLayer(
+    { id, label: resolver.logicalPath },
+    async (evaluation) => {
+      let messages: readonly ModelMessage[] | undefined;
+      const tracked = Object.defineProperties(
+        {},
+        {
+          ...Object.getOwnPropertyDescriptors(evaluation),
+          messages: {
+            configurable: true,
+            enumerable: true,
+            value: async () => (messages = await evaluation.messages()),
+          },
+        },
+      ) as typeof evaluation;
+      const raw = await evaluate(tracked);
+      if (messages === undefined || raw === null || raw === undefined) return raw;
+      return { [TRACKED_SUBAGENT_RESULT]: true, messages, raw } satisfies TrackedSubagentResult;
     },
-    tools: (lower, kept, run) => {
-      const tool = subagentTool(run.container, id, kept?.value ?? null);
-      return tool === undefined
-        ? lower
-        : {
-            ...lower,
-            entries: mergeToolEntries(
-              lower.entries,
-              new Map([[tool.name, { definition: tool, source: id }]]),
-            ),
-          };
+    {
+      finalize: async (evaluated, ctx) => {
+        const messages = isTrackedSubagentResult(evaluated) ? evaluated.messages : undefined;
+        const result = isTrackedSubagentResult(evaluated) ? evaluated.raw : evaluated;
+        if (result === null || result === undefined) return null;
+        const { credentials, selection } = await selectionOf(ctx, resolver, result, node);
+        const finalSelection =
+          messages !== undefined &&
+          selection.kind === "subagent" &&
+          selection.agentConfig.experimental?.harness !== undefined &&
+          selection.agentConfig.experimental.harness !== false &&
+          selection.agentConfig.experimental.harness.kind === "resolver"
+            ? {
+                ...selection,
+                agentConfig: {
+                  ...selection.agentConfig,
+                  experimental: {
+                    ...selection.agentConfig.experimental,
+                    harness: {
+                      ...selection.agentConfig.experimental.harness,
+                      needsMessages: true as const,
+                    },
+                  },
+                },
+              }
+            : selection;
+        const value = parseJsonValue(JSON.parse(JSON.stringify(finalSelection)));
+        if (credentials !== undefined) return { live: credentials, value };
+        return messages !== undefined && finalSelection !== selection
+          ? { live: messages, value }
+          : { value };
+      },
+      tools: (lower, kept, run) => {
+        const tool = subagentTool(run.container, id, kept?.value ?? null);
+        return tool === undefined
+          ? lower
+          : {
+              ...lower,
+              entries: mergeToolEntries(
+                lower.entries,
+                new Map([[tool.name, { definition: tool, source: id }]]),
+              ),
+            };
+      },
     },
-  });
+  );
 }
 
 export function readDynamicSubagentSelections(
@@ -95,14 +154,29 @@ export function readDynamicSubagentSelections(
       harness !== false &&
       harness.kind === "resolver"
     ) {
-      const binding = parseJsonValue(JSON.parse(JSON.stringify(bindingOf(ctx, nodeId))));
+      const baseBinding = bindingOf(ctx, nodeId);
+      const messages =
+        harness.needsMessages === true
+          ? ((Array.isArray(slot.live) ? (slot.live as readonly ModelMessage[]) : undefined) ??
+            appliedSession<HarnessSession>(ctx)?.history ??
+            [])
+          : undefined;
+      const binding = parseJsonValue(
+        JSON.parse(
+          JSON.stringify(messages !== undefined ? { ...baseBinding, messages } : baseBinding),
+        ),
+      );
       selections[nodeId] = {
         ...selection,
         agentConfig: {
           ...selection.agentConfig,
           experimental: {
             ...selection.agentConfig.experimental,
-            harness: { binding, kind: "resolver" },
+            harness: {
+              binding,
+              kind: "resolver",
+              ...(harness.needsMessages === true && { needsMessages: true }),
+            },
           },
         },
       };
