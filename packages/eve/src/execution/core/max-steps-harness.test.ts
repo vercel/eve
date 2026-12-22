@@ -214,4 +214,27 @@ describe("createMaxStepsHarness", () => {
       await session.close();
     }
   });
+
+  it("enforces a 200-step default limit via defaultMaxStepsHarness", async () => {
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        instructions: "Tick.",
+        model: loopingModel(250),
+        modelContextWindowTokens: 128_000,
+        tools: { tick: tickTool },
+      },
+      sessionId: "max-steps-default",
+      storage: memory(),
+    });
+    try {
+      await session.send("Run.");
+      const settled = await readSettledTurn(session);
+      expect(settled?.outcome).toBe("failed");
+      expect(settled?.error?.code).toBe("TURN_STEP_LIMIT");
+      expect(settled?.error?.message).toBe("The turn ran 200 steps without settling.");
+    } finally {
+      await session.close();
+    }
+  });
 });
