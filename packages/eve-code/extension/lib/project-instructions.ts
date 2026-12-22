@@ -16,7 +16,7 @@ export async function readProjectInstructions(
 ): Promise<ProjectInstructionsFile | null> {
   const paths = FILE_NAMES.map((name) => shellQuote(sandbox.resolvePath(name))).join(" ");
   const result = await sandbox.run({
-    command: `for f in ${paths}; do if [ -f "$f" ] && [ -s "$f" ]; then printf '%s\\n' "$f"; head -c ${MAX_BYTES + 1} -- "$f"; exit 0; fi; done`,
+    command: `for f in ${paths}; do if [ -f "$f" ] && [ -s "$f" ]; then printf '%s\\n' "$f"; head -c ${MAX_BYTES + 1} -- "$f"; exit; fi; done`,
   });
   if (result.exitCode !== 0) {
     throw new Error(`Could not read project instructions: ${commandFailureDetail(result)}`);

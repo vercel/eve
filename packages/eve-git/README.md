@@ -1,6 +1,6 @@
 # eve/extensions/git
 
-`eve/extensions/git` is an eve extension for GitHub work. It contributes GitHub instructions and a `pr` skill and, with `github` config, an authenticated `gh` tool with signed commits.
+`eve/extensions/git` is an eve extension for GitHub work. It contributes GitHub instructions, a `pr` skill, the `AGENTS.md` of each repository the agent clones, and, with `github` config, an authenticated `gh` tool with signed commits.
 
 It ships inside the `eve` package. This private `@eve/git` workspace package is its source of truth: eve's build copies `extension/` into `packages/eve/src/extensions/git/extension` and publishes it with these entry points:
 
