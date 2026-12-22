@@ -351,6 +351,7 @@ export function resolveToolValue(
         : { ...def.behavior, shape }
       : { availability: [], handling: { kind: "workflow-tool", ...def.workflow }, shape };
   const base = {
+    ...(def.annotations !== undefined && { annotations: def.annotations }),
     availableInSubagents: def.availableInSubagents,
     behavior,
     deferred: def.deferred,
@@ -359,6 +360,7 @@ export function resolveToolValue(
     ...(def.modelInputSchema !== undefined && { modelInputSchema: def.modelInputSchema }),
     name: toolName,
     owner,
+    ...(def.title !== undefined && { title: def.title }),
     ...sourceRefOf(source),
   };
   if (!def.hasExecute) {

@@ -395,6 +395,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
           await contextStorage.run(container, () => callAdapterEventHandler(adapter, event, ctx));
           live.state = ctx.state;
         },
+        onSettle: () => adapter.settle?.(live.state),
         onClose: () => adapter.close?.(live.state),
       }),
       expectedDispatchedSeq: binding.dispatchedSeq,

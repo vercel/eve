@@ -50,6 +50,7 @@ import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import { runPreparedSession, type SessionHost } from "#execution/session/program.js";
+import { refreshChannelStatus } from "#execution/session/status-keepalive-step.js";
 import { turnStepOn } from "#execution/session/turn-step.js";
 import { applyRunMessagesOn } from "#hosts/workflow/tools/apply-run-messages.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
@@ -226,6 +227,7 @@ export function createLocalRuntime(
     toolStubs,
     applyRunMessages: (i) => actor.working(() => applyMessages(i)),
     cancelWork: (i) => actor.working(() => withSessionStateDelta(i, cancelWorkflowWork)),
+    refreshChannelStatus: (i) => actor.working(() => refreshChannelStatus(i)),
     retireIdleTasks: (i) => actor.working(() => withSessionStateDelta(i, retireIdleWorkflowTasks)),
     runTurnStep: ({ abortSignal, sessionWritable, steeringSignal, ...data }) =>
       actor.working(async () => {

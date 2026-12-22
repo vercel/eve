@@ -72,6 +72,16 @@ export interface SessionStoreCallbacks<TData extends AppDataMap = AppDataMap> {
   readonly prepareSend?: PrepareSend;
 }
 
+/** Options for {@link SessionStore.replaceSession}. */
+export interface ReplaceSessionOptions {
+  /**
+   * Replay the durable stream from the hydrated position after replacing the session.
+   *
+   * @default false
+   */
+  readonly resume?: boolean;
+}
+
 /**
  * Configuration for constructing an eve frontend session store. Pass connection
  * options or a configured `Client` for store-owned sessions, or an existing

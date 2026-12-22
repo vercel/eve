@@ -49,7 +49,7 @@ To discard model-message history instead of summarizing it, call `clear()` on an
 
 ## Step limits
 
-The default harness limits each turn to **50 steps**. If a turn reaches 50 steps without settling, it fails with `TURN_STEP_LIMIT` and the session can receive another message.
+The default harness limits each turn to **200 steps**. If a turn reaches 200 steps without settling, it fails with `TURN_STEP_LIMIT` and the session can receive another message.
 
 ## Length continuation
 

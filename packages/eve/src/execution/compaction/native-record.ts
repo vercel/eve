@@ -20,6 +20,22 @@ export function stripAssistantParts<Message extends ModelMessage>(
   });
 }
 
+function leadingSystemCount(messages: readonly ModelMessage[]): number {
+  let head = 0;
+  while (head < messages.length && messages[head]!.role === "system") head += 1;
+  return head;
+}
+
+function recordFirst<Message>(messages: readonly Message[], head: number, at: number): Message[] {
+  if (at <= head) return [...messages];
+  return [
+    ...messages.slice(0, head),
+    messages[at]!,
+    ...messages.slice(head, at),
+    ...messages.slice(at + 1),
+  ];
+}
+
 function keepNativeRecord(
   recordAt: (messages: readonly ModelMessage[]) => number,
 ): NativeCompactionProfile["keepRecord"] {
@@ -47,6 +63,7 @@ export function createNativeCompactionProfile(spec: {
   ) => void;
   readonly gatewayOnlyError: (configured: readonly unknown[]) => string;
   readonly gatewayVendor: string;
+  readonly isStandaloneRecord: (message: ModelMessage) => boolean;
   readonly isTrigger: NativeCompactionProfile["isTrigger"];
   readonly recordAt: (messages: readonly ModelMessage[]) => number;
   readonly triggerOptions: () => Readonly<Record<string, JsonObject>>;
@@ -85,11 +102,22 @@ export function createNativeCompactionProfile(spec: {
       if (gateway && Array.isArray(configured) && !configured.includes(spec.gatewayVendor)) {
         throw new Error(spec.gatewayOnlyError(configured));
       }
+      const head = leadingSystemCount(messages);
+      const canRelocate =
+        at >= head &&
+        spec.isStandaloneRecord(messages[at]!) &&
+        messages.slice(head, at).every((message) => message.role === "user");
+      const prepared = !canRelocate
+        ? [...messages]
+        : recordFirst(
+            messages[at + 1]?.role === "user"
+              ? messages
+              : [...messages.slice(0, at + 1), CONTINUATION, ...messages.slice(at + 1)],
+            head,
+            at,
+          );
       return {
-        messages:
-          at === -1 || messages[at + 1]?.role === "user"
-            ? [...messages]
-            : [...messages.slice(0, at + 1), CONTINUATION, ...messages.slice(at + 1)],
+        messages: prepared,
         providerOptions: gateway
           ? {
               ...providerOptions,
