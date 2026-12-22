@@ -90,6 +90,7 @@ const MAX_SLACK_RATE_LIMIT_RETRIES = 1;
 
 export interface SlackApiOptionsOverrides {
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 export function slackApiOptions(
@@ -100,22 +101,42 @@ export function slackApiOptions(
   const resolved = resolveSlackTransportOptions(api);
   return {
     apiUrl: resolved?.apiBaseUrl,
-    fetch: wrapSlackApiFetch(resolved?.fetch, overrides?.timeoutMs ?? DEFAULT_SLACK_API_TIMEOUT_MS),
+    fetch: wrapSlackApiFetch(
+      resolved?.fetch,
+      overrides?.timeoutMs ?? DEFAULT_SLACK_API_TIMEOUT_MS,
+      overrides?.signal,
+    ),
     token,
   };
 }
 
-function wrapSlackApiFetch(baseFetch: SlackFetch | undefined, timeoutMs: number): SlackFetch {
+function combineSignals(
+  callerSignal: AbortSignal | undefined,
+  overrideSignal: AbortSignal | undefined,
+): AbortSignal | undefined {
+  if (callerSignal === undefined) return overrideSignal;
+  if (overrideSignal === undefined) return callerSignal;
+  return AbortSignal.any([callerSignal, overrideSignal]);
+}
+
+function wrapSlackApiFetch(
+  baseFetch: SlackFetch | undefined,
+  timeoutMs: number,
+  overrideSignal?: AbortSignal,
+): SlackFetch {
   return async (target, init) => {
     const rawFetch = baseFetch ?? globalThis.fetch;
+    const effectiveSignal = combineSignals(init?.signal ?? undefined, overrideSignal);
+    const effectiveInit =
+      effectiveSignal === undefined ? init : { ...init, signal: effectiveSignal };
     for (let attempt = 0; ; attempt += 1) {
-      const response = await fetchWithTimeout(rawFetch, target, init, timeoutMs);
+      const response = await fetchWithTimeout(rawFetch, target, effectiveInit, timeoutMs);
       if (response.status !== 429) return response;
 
       const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
       if (attempt < MAX_SLACK_RATE_LIMIT_RETRIES && retryAfterMs <= MAX_SLACK_RETRY_AFTER_MS) {
         await response.body?.cancel();
-        await waitWithSignal(retryAfterMs, init?.signal ?? undefined);
+        await waitWithSignal(retryAfterMs, effectiveSignal);
         continue;
       }
 

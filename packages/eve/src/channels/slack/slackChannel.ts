@@ -323,7 +323,6 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   registerSlackChannelAttachRuntime(channel, {
     api,
     credentials: config.credentials,
-    maxBytes: maxBytesOf(uploadPolicy),
   });
   return channel;
 }

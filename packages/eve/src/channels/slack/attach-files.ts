@@ -53,13 +53,22 @@ const UNCERTAIN_COMPLETION_ERRORS = new Set([
   "fatal_error",
 ]);
 
-const DEFAULT_TOOL_DESCRIPTION =
-  "Attach one to five files from this conversation's sandbox workspace to this Slack conversation, where your reply goes. Any file type works: CSV, JSON, text, images, PDFs, archives. Write the file inside the sandbox workspace first, then pass its path; a file you only describe never reaches the conversation. Files in one call post together as one message, in order, totaling at most 25 MiB. Give each file a clear name with the right extension so Slack can preview it, and alt_text only for images (PNG, JPEG, GIF, or WebP). Everyone in the conversation can open what you attach. Keep your written reply brief without repeating the file's contents. If success is false, report what went wrong and do not claim the files were attached.";
+function createDefaultToolDescription(maxFiles: number, maxBytes: number): string {
+  const maxMiB = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
+  return `Attach one to ${maxFiles} files from this conversation's sandbox workspace to this Slack conversation, where your reply goes. Any file type works: CSV, JSON, text, images, PDFs, archives. Write the file inside the sandbox workspace first, then pass its path; a file you only describe never reaches the conversation. Files in one call post together as one message, in order, totaling at most ${maxMiB} MiB. Give each file a clear name with the right extension so Slack can preview it, and alt_text only for images (PNG, JPEG, GIF, or WebP). Everyone in the conversation can open what you attach. Keep your written reply brief without repeating the file's contents. If success is false, report what went wrong and do not claim the files were attached.`;
+}
 
 interface SlackChannelAttachRuntime {
   readonly api: SlackTransportOptions | undefined;
   readonly credentials: SlackChannelCredentials | undefined;
-  readonly maxBytes: number;
+}
+
+function resolveUploadLimit(value: number | undefined, ceiling: number, name: string): number {
+  if (value === undefined) return ceiling;
+  if (!Number.isSafeInteger(value) || value < 1 || value > ceiling) {
+    throw new RangeError(`${name} must be an integer between 1 and ${ceiling}.`);
+  }
+  return value;
 }
 
 const channelAttachRuntimes = new WeakMap<SlackChannel, SlackChannelAttachRuntime>();
@@ -85,9 +94,9 @@ export interface SlackAttachFileInput {
 export interface SlackAttachFilesOptions {
   /** Sandbox environment to resolve through `ctx.getSandbox(sandbox)`. Omit to use the default sandbox. */
   readonly sandbox?: SandboxEnvironment<object | undefined, SandboxSession>;
-  /** Maximum files accepted in one call. Defaults to `5`. */
+  /** Maximum files accepted in one call (1 to 5). Defaults to `5`. */
   readonly maxFiles?: number;
-  /** Maximum cumulative bytes accepted in one call. Defaults to the channel's upload limit up to 25 MiB. */
+  /** Maximum cumulative bytes accepted in one call (1 to 25 MiB). Defaults to 25 MiB. */
   readonly maxBytes?: number;
   /** Optional guard run after reading sandbox files and immediately before uploading to Slack. */
   readonly beforeUpload?: () => void | Promise<void>;
@@ -108,9 +117,9 @@ export interface SlackAttachFilesToolOptions {
   readonly enabled?: (ctx: DynamicContext) => boolean | Promise<boolean>;
   /** Optional guard invoked before reading sandbox files and again right before uploading to Slack. */
   readonly beforeAttach?: (ctx: ToolContext) => void | Promise<void>;
-  /** Maximum files accepted in one tool call. Defaults to `5`. */
+  /** Maximum files accepted in one tool call (1 to 5). Defaults to `5`. */
   readonly maxFiles?: number;
-  /** Maximum cumulative bytes accepted in one tool call. Defaults to the channel's upload limit up to 25 MiB. */
+  /** Maximum cumulative bytes accepted in one tool call (1 to 25 MiB). Defaults to 25 MiB. */
   readonly maxBytes?: number;
 }
 
@@ -343,7 +352,8 @@ async function postUploadBytes(
 ): Promise<boolean> {
   const parsed = URL.parse(uploadUrl);
   const useCustomFetch =
-    parsed !== null && api?.fetch !== undefined && customOrigins.has(parsed.origin);
+    api?.fetch !== undefined &&
+    (customOrigins.size === 0 || (parsed !== null && customOrigins.has(parsed.origin)));
   const send = useCustomFetch ? api.fetch : globalThis.fetch;
   const response = await send(uploadUrl, {
     method: "POST",
@@ -494,6 +504,7 @@ async function checkConversationDelivery(
   destination: SlackFileDestination,
   fileIds: readonly string[],
   oldest: string,
+  signal: AbortSignal,
 ): Promise<DeliveryCheck> {
   const postedIds = new Set<string>();
   let cursor: string | undefined;
@@ -501,6 +512,7 @@ async function checkConversationDelivery(
     destination.threadTs === undefined ? "conversations.history" : "conversations.replies";
 
   for (let page = 0; page < MAXIMUM_DELIVERY_CHECK_PAGES; page += 1) {
+    signal.throwIfAborted();
     let response: SlackApiResponse;
     try {
       response = await request(operation, {
@@ -511,8 +523,10 @@ async function checkConversationDelivery(
         ...(cursor !== undefined && { cursor }),
       });
     } catch {
+      signal.throwIfAborted();
       return { status: "unreadable" };
     }
+    signal.throwIfAborted();
 
     const pageIds = extractPostedFileIds(response);
     if (pageIds === null) {
@@ -545,7 +559,7 @@ async function waitForConversationDelivery(
   for (const delayMs of DELIVERY_CHECK_DELAYS_MS) {
     if (delayMs > 0) await pause(signal, delayMs);
     signal.throwIfAborted();
-    const delivery = await checkConversationDelivery(request, destination, fileIds, oldest);
+    const delivery = await checkConversationDelivery(request, destination, fileIds, oldest, signal);
     signal.throwIfAborted();
     if (delivery.status === "delivered") return true;
     if (
@@ -566,6 +580,9 @@ export async function attachSlackFilesWithPause(
   options: SlackAttachFilesOptions = {},
   pause: SlackDeliveryCheckPause = defaultDeliveryCheckPause,
 ): Promise<SlackAttachFilesResult> {
+  const maxFiles = resolveUploadLimit(options.maxFiles, DEFAULT_MAX_UPLOAD_FILES, "maxFiles");
+  const maxBytes = resolveUploadLimit(options.maxBytes, DEFAULT_MAX_UPLOAD_BYTES, "maxBytes");
+
   if (!isChannel(ctx.channel, slack)) {
     return {
       success: false,
@@ -581,12 +598,6 @@ export async function attachSlackFilesWithPause(
   }
 
   const runtime = channelAttachRuntimes.get(slack);
-  const maxFiles = Math.max(1, Math.min(options.maxFiles ?? DEFAULT_MAX_UPLOAD_FILES, 5));
-  const defaultLimit = Math.min(
-    runtime?.maxBytes ?? DEFAULT_MAX_UPLOAD_BYTES,
-    DEFAULT_MAX_UPLOAD_BYTES,
-  );
-  const maxBytes = Math.max(1, options.maxBytes ?? defaultLimit);
 
   const validated = validateFileRequests(files, maxFiles);
   if (!validated.ok) return validated.failure;
@@ -631,6 +642,7 @@ export async function attachSlackFilesWithPause(
       ...(destination.teamId !== undefined && { context: { teamId: destination.teamId } }),
       operation,
       body,
+      signal: ctx.abortSignal,
     });
 
   const customOrigins = allowedCustomOrigins(runtime?.api);
@@ -676,19 +688,24 @@ export async function attachSlackFilesWithPause(
 
     ctx.abortSignal.throwIfAborted();
     completionSent = true;
-    const completed = await request("files.completeUploadExternal", {
-      files: JSON.stringify(uploaded),
-      channel_id: destination.channelId,
-      ...(destination.threadTs !== undefined && { thread_ts: destination.threadTs }),
-    });
-
     let uncertainError: string | undefined;
-    if (completed.ok !== true) {
-      const code = typeof completed.error === "string" ? completed.error : undefined;
-      if (code !== undefined && !UNCERTAIN_COMPLETION_ERRORS.has(code)) {
-        return formatSlackRefusal(code);
+    let completionThrew = false;
+    try {
+      const completed = await request("files.completeUploadExternal", {
+        files: JSON.stringify(uploaded),
+        channel_id: destination.channelId,
+        ...(destination.threadTs !== undefined && { thread_ts: destination.threadTs }),
+      });
+      if (completed.ok !== true) {
+        const code = typeof completed.error === "string" ? completed.error : undefined;
+        if (code !== undefined && !UNCERTAIN_COMPLETION_ERRORS.has(code)) {
+          return formatSlackRefusal(code);
+        }
+        uncertainError = code ?? "unknown_error";
       }
-      uncertainError = code ?? "unknown_error";
+    } catch {
+      ctx.abortSignal.throwIfAborted();
+      completionThrew = true;
     }
 
     const delivered = await waitForConversationDelivery(
@@ -701,6 +718,13 @@ export async function attachSlackFilesWithPause(
     );
     if (delivered) {
       return { success: true, attached: uploaded.map((file) => file.title) };
+    }
+    if (completionThrew) {
+      return {
+        success: false,
+        error:
+          "Could not confirm whether Slack attached the files after sending them. Ask the person whether they can see them before attaching again.",
+      };
     }
     return {
       success: false,
@@ -827,7 +851,8 @@ export function slackAttachFilesTool(
   slack: SlackChannel,
   options: SlackAttachFilesToolOptions = {},
 ): DynamicSentinel<DynamicToolResult> {
-  const maxFiles = Math.max(1, Math.min(options.maxFiles ?? DEFAULT_MAX_UPLOAD_FILES, 5));
+  const maxFiles = resolveUploadLimit(options.maxFiles, DEFAULT_MAX_UPLOAD_FILES, "maxFiles");
+  const maxBytes = resolveUploadLimit(options.maxBytes, DEFAULT_MAX_UPLOAD_BYTES, "maxBytes");
   const inputSchema = createAttachFilesInputSchema(maxFiles);
 
   return defineDynamic(async (ctx) => {
@@ -846,7 +871,7 @@ export function slackAttachFilesTool(
             : "Could not attach files";
         },
       },
-      description: options.description ?? DEFAULT_TOOL_DESCRIPTION,
+      description: options.description ?? createDefaultToolDescription(maxFiles, maxBytes),
       inputSchema,
       outputSchema: ATTACH_FILES_OUTPUT_SCHEMA,
       execute: async (input, toolCtx): Promise<SlackAttachFilesResult> => {
@@ -863,8 +888,8 @@ export function slackAttachFilesTool(
           })),
           {
             ...(options.sandbox !== undefined && { sandbox: options.sandbox }),
-            ...(options.maxFiles !== undefined && { maxFiles: options.maxFiles }),
-            ...(options.maxBytes !== undefined && { maxBytes: options.maxBytes }),
+            maxFiles,
+            maxBytes,
             ...(options.beforeAttach !== undefined && {
               beforeUpload: () => options.beforeAttach!(toolCtx),
             }),

@@ -455,6 +455,93 @@ describe("attachSlackFiles", () => {
     });
     expect(permanentPolls).toBe(1);
   });
+
+  it("enforces explicit outbound limits independent of inbound uploadPolicy, uses fetch-only transport overrides, reconciles thrown completion calls, and propagates abort signals", async () => {
+    const sandbox = createFakeSandbox({ "a.txt": "hello world" });
+
+    const seenUrls: string[] = [];
+    const seenSignals: AbortSignal[] = [];
+    const fetchOnly: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      seenUrls.push(url);
+      if (init?.signal) seenSignals.push(init.signal);
+      if (url.endsWith("/files.getUploadURLExternal")) {
+        return Response.json({
+          ok: true,
+          upload_url: "https://files.slack.com/upload/v1/F_ONLY",
+          file_id: "F_ONLY",
+        });
+      }
+      if (url === "https://files.slack.com/upload/v1/F_ONLY") {
+        return new Response("OK", { status: 200 });
+      }
+      if (url.endsWith("/files.completeUploadExternal")) {
+        throw new Error("socket hang up");
+      }
+      if (url.endsWith("/conversations.replies")) {
+        return Response.json({ ok: true, messages: [{ files: [{ id: "F_ONLY" }] }] });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const channel = slackChannel({
+      api: { fetch: fetchOnly },
+      credentials: { botToken: "xoxb-test" },
+      uploadPolicy: "disabled",
+    });
+    const ctx = createChannelContext(
+      channel,
+      { channelId: "C01", threadTs: "1700000000.000100" },
+      sandbox,
+    );
+
+    await expect(
+      attachSlackFilesWithPause(ctx, channel, [{ path: "a.txt" }], {}, noPause),
+    ).resolves.toEqual({ success: true, attached: ["a.txt"] });
+    expect(seenUrls).toContain("https://files.slack.com/upload/v1/F_ONLY");
+    expect(seenSignals.length).toBeGreaterThanOrEqual(3);
+
+    await expect(
+      attachSlackFilesWithPause(ctx, channel, [{ path: "a.txt" }], { maxBytes: 0 }, noPause),
+    ).rejects.toThrow(RangeError);
+    await expect(
+      attachSlackFilesWithPause(
+        ctx,
+        channel,
+        [{ path: "a.txt" }],
+        { maxBytes: 26 * 1024 * 1024 },
+        noPause,
+      ),
+    ).rejects.toThrow(RangeError);
+    expect(() => slackAttachFilesTool(channel, { maxFiles: 6 })).toThrow(RangeError);
+
+    const controller = new AbortController();
+    let pageCalls = 0;
+    const aborting = createMockSlackFetch({
+      replies() {
+        pageCalls += 1;
+        controller.abort(new Error("turn cancelled"));
+        return { ok: true, messages: [], response_metadata: { next_cursor: "page_2" } };
+      },
+    });
+    const abortChannel = slackChannel({
+      api: { apiBaseUrl: "https://slack-test.local/api/", fetch: aborting.mockFetch },
+      credentials: { botToken: "xoxb-test" },
+    });
+    const abortCtx = {
+      ...createChannelContext(
+        abortChannel,
+        { channelId: "C01", threadTs: "1700000000.000100" },
+        sandbox,
+      ),
+      abortSignal: controller.signal,
+    };
+
+    await expect(
+      attachSlackFilesWithPause(abortCtx, abortChannel, [{ path: "a.txt" }], {}, noPause),
+    ).rejects.toThrow("turn cancelled");
+    expect(pageCalls).toBe(1);
+  });
 });
 
 describe("slackAttachFilesTool", () => {

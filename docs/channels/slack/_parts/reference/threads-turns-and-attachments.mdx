@@ -252,5 +252,5 @@ export default slackAttachFilesTool(slack);
 ```
 
 - Offered only on turns served by `slack` with a resolved destination, never in subagents. Pass `enabled` for extra per-turn gating, `sandbox` for a named sandbox environment, or `beforeAttach` for authorization checks before reading and before uploading.
-- Uses `slack`'s own credentials, `api` transport overrides, and upload byte limit (up to 5 files and 25 MiB per call). Requires the `files:write` bot scope and polls the conversation to confirm delivery before reporting success.
+- Uses `slack`'s own credentials and `api` transport overrides, with an independent outbound limit (defaults to 5 files and 25 MiB per call, configurable via `maxFiles` and `maxBytes` up to those caps). Requires the `files:write` bot scope plus conversation history scopes (`channels:history`, `groups:history`, `im:history`, `mpim:history`) so delivery confirmation can poll the conversation before reporting success.
 - Call `attachSlackFiles(ctx, slack, files, options)` directly from a custom tool when you need to upload workspace files programmatically.
