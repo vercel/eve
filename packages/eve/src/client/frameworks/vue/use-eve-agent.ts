@@ -8,6 +8,7 @@ import {
   attachSessionStore,
   detachSessionStore,
   SessionStore,
+  type ReplaceSessionOptions,
   type SessionStoreCallbacks,
   type SessionStoreInit,
   type SessionStoreSnapshot,
@@ -19,13 +20,15 @@ import type { ClientSession } from "#client/session.js";
 import type {
   ClientAuth,
   ClientCredentialsPolicy,
+  ClientRedirectPolicy,
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
+  SessionSnapshot,
   ClientSessionState,
 } from "#client/types.js";
 
-export type { PrepareSend };
+export type { PrepareSend, ReplaceSessionOptions, SessionSnapshot };
 
 /**
  * Outstanding work this binding has observed or still owes. Failures are reported separately in
@@ -77,6 +80,14 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
   readonly prewarm: () => Promise<void>;
   /** Clear all state and start a new session. */
   readonly newSession: () => void;
+  /**
+   * Atomically replaces the bound session in place without remounting the component.
+   * Stops any local stream, hydrates `snapshot`, and optionally resumes from its cursor.
+   */
+  readonly replaceSession: (
+    snapshot: SessionSnapshot,
+    options?: ReplaceSessionOptions,
+  ) => Promise<void>;
   /** Retires the server-side session; call newSession() to prepare a fresh conversation. */
   readonly end: () => Promise<Delivery>;
   readonly clear: () => Promise<Delivery>;
@@ -127,6 +138,10 @@ export interface UseEveAgentOptions<
   readonly headers?: HeadersValue;
   /** Fetch credentials mode for agent requests, including stream reconnects. */
   readonly credentials?: ClientCredentialsPolicy;
+  /** Redirect policy for agent requests, including stream reconnects. Defaults to `"error"`. */
+  readonly redirect?: ClientRedirectPolicy;
+  /** Stable operation identifier for idempotent session creation on authenticated requests. */
+  readonly operationId?: string;
   /**
    * Base URL used for eve client requests. Do not combine with `agent`.
    *
@@ -137,6 +152,11 @@ export interface UseEveAgentOptions<
    * @default ""
    */
   readonly baseUrl?: string;
+  /**
+   * Custom fetch implementation for HTTP requests and streams. Defaults to
+   * `globalThis.fetch`. Ignored when `session` is supplied.
+   */
+  readonly fetch?: typeof fetch;
   /** Ordered prefix of the session stream used to rehydrate projected state. */
   readonly initialEvents?: readonly SessionStreamEvent[];
   /** Prior session cursor to resume from on mount. */
@@ -187,7 +207,10 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     auth: options.auth,
     credentials: options.credentials,
     headers: options.headers,
+    redirect: options.redirect,
+    operationId: options.operationId,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
+    fetch: options.fetch,
     initialEvents: options.initialEvents,
     initialSession: options.initialSession,
     optimistic: options.optimistic,
@@ -232,6 +255,8 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     prewarm: () => store.prewarm(),
     end: () => store.end(),
     newSession: () => store.newSession(),
+    replaceSession: (nextSnapshot, replaceOptions) =>
+      store.replaceSession(nextSnapshot, replaceOptions),
     clear: () => store.clear(),
     compact: () => store.compact(),
     respond: <TOutput = unknown>(

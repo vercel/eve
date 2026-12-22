@@ -112,17 +112,33 @@ export function flattenProviderToolHistory(
   if (toolNames.size === 0) return [...messages];
   const flattened: ModelMessage[] = [];
   let resultText: TextPart[] = [];
+  let resultImported = false;
   const flushResultText = () => {
     if (resultText.length === 0) return;
-    flattened.push({ role: "user", content: resultText });
+    flattened.push(
+      resultImported
+        ? ({
+            content: resultText,
+            metadata: { "eve.imported": true },
+            role: "user",
+          } as ModelMessage)
+        : { role: "user", content: resultText },
+    );
     resultText = [];
+    resultImported = false;
+  };
+  const pushResultPart = (part: ToolResultPart) => {
+    const imported = part.toolCallId.startsWith("imported_");
+    if (resultText.length > 0 && resultImported !== imported) flushResultText();
+    resultImported = imported;
+    resultText.push(describeUntrustedToolResult(part));
   };
 
   for (const message of messages) {
     if (message.role === "tool") {
       const content = message.content.filter((part) => {
         if (part.type !== "tool-result" || !toolNames.has(part.toolName)) return true;
-        resultText.push(describeUntrustedToolResult(part));
+        pushResultPart(part);
         return false;
       });
       if (content.length > 0) flattened.push({ ...message, content });
@@ -142,7 +158,7 @@ export function flattenProviderToolHistory(
     for (const part of message.content) {
       if (part.type === "tool-result" && toolNames.has(part.toolName)) {
         flushAssistant();
-        resultText.push(describeUntrustedToolResult(part));
+        pushResultPart(part);
       } else {
         flushResultText();
         assistantParts.push(flattenAssistantPart(part, toolNames));

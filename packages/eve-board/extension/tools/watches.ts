@@ -1,5 +1,9 @@
 import extension from "../extension.ts";
-import { defineBoardWatchesTool } from "../lib/tools.ts";
+import { defineBoardWatchesTool, gateBoardTool } from "../lib/tools.ts";
 
 /** Lists the agent's board watches. */
-export default defineBoardWatchesTool(() => extension.config);
+export default gateBoardTool(
+  "watches",
+  () => extension.config,
+  () => defineBoardWatchesTool(() => extension.config),
+);

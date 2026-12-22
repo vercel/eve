@@ -9,13 +9,14 @@ import {
   contextScopeValue,
   withContextScopeValue,
 } from "#context/container.js";
-import type { ContextAccessor, ContextReader } from "#context/key.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
+import type { ModelProfile, NativeCompactionProfile } from "#execution/model-port/prompt-cache.js";
 import type { ModelCredentialFailure } from "#execution/model-port/call/errors.js";
 import type { AuthorizationSignal } from "#harness/authorization.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { SignInWaiter } from "#harness/hitl/sign-ins.js";
 import type {
+  BackgroundTasksPort,
   HarnessSession,
   HarnessStepInput,
   SessionPublication,
@@ -27,20 +28,37 @@ import type {
 } from "#shared/authorization-errors.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import type { SandboxSession } from "#shared/sandbox-session.js";
+import type { RenderAttachment } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
+import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
+import type { ApprovedCall, ToolContext } from "#tools/definition.js";
 
 export interface TelemetryHost {
+  inspectError?(error: unknown): string;
   recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
+  redactsErrorContent?(): boolean;
   packageUserAgent?(): string;
+  redactSpanAttributes?(
+    key: string,
+    value: string | number | boolean | readonly string[] | readonly number[] | readonly boolean[],
+    context: { readonly spanName: string },
+  ):
+    | string
+    | number
+    | boolean
+    | readonly string[]
+    | readonly number[]
+    | readonly boolean[]
+    | undefined;
 }
 
-export interface ResolvedTelemetryHost {
-  recordErrorOnActiveSpan(message: string, fields?: Readonly<Record<string, unknown>>): void;
+export interface ResolvedTelemetryHost extends TelemetryHost {
   packageUserAgent(): string;
 }
 
-export interface AttachmentStager {
+export interface SandboxLifecyclePort {
   readonly bindSandboxAbortSignal?: <TSession extends SandboxSession>(
     session: TSession,
     abortSignal: AbortSignal,
@@ -50,9 +68,19 @@ export interface AttachmentStager {
     target: Target,
     wrapSignal?: (signal: AbortSignal | undefined) => AbortSignal,
   ) => Target;
+  readonly isSandboxFrameworkTool?: (toolName: string) => boolean;
+  readonly wrapSandboxLifecycle?: <Session extends SandboxSession>(
+    sandbox: Session,
+    deleteSandbox: RuntimeSandboxSession["delete"],
+    stop: () => Promise<void>,
+  ) => Session & Pick<RuntimeSandboxSession, "delete" | "stop">;
+}
+
+export interface AttachmentStager {
   hydrateSandboxAttachments(
     messages: readonly ModelMessage[],
     ctx: ContextAccessor,
+    render: RenderAttachment,
   ): Promise<ModelMessage[]>;
   stageAttachmentsToSandbox(
     message: string | UserContent,
@@ -65,12 +93,16 @@ export interface AttachmentStager {
   stageToolResultMedia<T extends ModelMessage>(
     messages: readonly T[],
     ctx: ContextAccessor,
+    options?: { readonly mode?: "sandbox" | "inline" },
   ): Promise<T[]>;
 }
 
 export interface WebSearchProviderPort {
   resolveWebSearchBackend(profile: ModelProfile, selection?: WebSearchSelection): string | null;
-  resolveWebSearchProviderTool(backend: string): Promise<ToolSet[string]>;
+  resolveWebSearchProviderTool(
+    backend: string,
+    selection?: WebSearchSelection,
+  ): Promise<ToolSet[string]>;
 }
 
 export interface CredentialedModel {
@@ -85,6 +117,20 @@ export interface ModelCredentialsPort {
   prepareModelSignIn(error: ScopedAuthorizationRequiredError): Promise<AuthorizationSignal>;
 }
 
+export interface ToolAuthHandle {
+  readonly approval?: ApprovedCall;
+  readonly getToken: ToolContext["getToken"];
+  readonly requireAuth: ToolContext["requireAuth"];
+  readonly run?: (execute: () => unknown) => Promise<unknown> | AsyncIterable<unknown>;
+}
+
+export interface AuthorizationCallbacksResult {
+  readonly cleanup?: () => void;
+  readonly session: HarnessSession;
+  readonly signInCompletions?: SignInCompletions;
+  readonly stepInput: HarnessStepInput | undefined;
+}
+
 export interface AuthorizationPort {
   settleEndingSignIns(
     ctx: ContextReader,
@@ -96,6 +142,15 @@ export interface AuthorizationPort {
     readonly responder: ApprovalResponse["principal"];
     readonly scope: string;
   }): ApprovalResponseAuth;
+  consumeCallbacks?(input: {
+    readonly ctx: ContextContainer;
+    readonly input: HarnessStepInput | undefined;
+    readonly session: HarnessSession;
+  }): AuthorizationCallbacksResult;
+  createToolAuth?(input: {
+    readonly responder?: SessionAuthContext;
+    readonly scope: string;
+  }): ToolAuthHandle;
   handleAuthorizationError(error: unknown): Promise<AuthorizationSignal>;
   stepSignInWaiter(ctx: ContextReader, sessionId: string): SignInWaiter | undefined;
 }
@@ -105,10 +160,10 @@ export interface StepLifecycleScope {
   readonly signInCompletions?: SignInCompletions;
   readonly stepInput?: HarnessStepInput;
   checkpoint?(session: HarnessSession): Promise<void>;
-  commit(session: HarnessSession): Promise<HarnessSession>;
+  commit?(session: HarnessSession): Promise<HarnessSession>;
   requestedEnd?(): { readonly hook: string } | undefined;
-  rollback(error: unknown): Promise<void>;
-  dispose(): Promise<void>;
+  rollback?(error: unknown): Promise<void>;
+  dispose?(): Promise<void>;
   onEnd?(reason: "completed" | "failed" | "cancelled"): Promise<void>;
   idleWakeAt?(): number | undefined;
 }
@@ -134,33 +189,115 @@ export interface StepLifecyclePort {
   }): Promise<void>;
 }
 
-export interface CoreHost {
-  readonly telemetry?: TelemetryHost;
-  readonly attachments?: AttachmentStager;
-  readonly webSearchProvider?: WebSearchProviderPort;
-  readonly modelCredentials?: ModelCredentialsPort;
-  readonly authorization?: AuthorizationPort;
-  readonly stepLifecycle?: StepLifecyclePort;
-  readonly onAttempt?: (
-    callMessages: readonly ModelMessage[],
-    turnMessages: readonly HarnessModelMessage[],
-    request: import("#execution/model-port/call/request.js").RequestMessages,
-    target: {
-      readonly profile: ModelProfile;
-      readonly reference: import("#shared/agent-definition.js").RuntimeModelReference;
+export interface NativeCompactionPort {
+  nativeFor(model: {
+    readonly provider: string;
+    readonly modelId: string;
+  }): NativeCompactionProfile | undefined;
+  prepareNative(
+    profile: ModelProfile,
+    request: {
+      readonly messages: readonly ModelMessage[];
+      readonly providerOptions: Record<string, JsonObject> | undefined;
     },
-    providerOptions: Readonly<Record<string, unknown>> | undefined,
-  ) => readonly [ModelMessage[], import("#execution/model-port/call/request.js").RequestMessages];
+  ): {
+    readonly messages: ModelMessage[];
+    readonly providerOptions: Record<string, JsonObject> | undefined;
+  };
+  warnUnreadable(
+    profile: ModelProfile,
+    messages: readonly ModelMessage[],
+    model: { readonly provider: string; readonly modelId: string },
+  ): string | undefined;
+}
+
+export interface ModelErrorsPort {
+  describeGatewayFailure?(
+    signals: import("#execution/model-port/semantic-errors/index.js").ErrorSignals,
+    known: import("#execution/model-port/semantic-errors/index.js").SemanticErrorSummary | null,
+  ): {
+    readonly details?: JsonObject;
+    readonly gatewayTerminal?: boolean;
+    readonly maskedByok?: {
+      readonly message?: string;
+      readonly transient: boolean;
+    };
+    readonly rejection?: {
+      readonly message: string;
+      readonly name: string;
+    } | null;
+    readonly retryableGatewayType?: boolean;
+  };
+  extractWorkflowStreamWriteDetails?(error: unknown): JsonObject | null;
+}
+
+export interface GatewayModelPort {
+  attributionHeaders?(
+    profile: ModelProfile,
+    runtimeIdentity: import("#harness/types.js").KernelConfig["runtimeIdentity"],
+  ): Record<string, string> | undefined;
+  withTraceContext?(
+    model: LanguageModel,
+    profile: ModelProfile,
+    createTraceContextHeaders?: () => Record<string, string> | undefined,
+  ): LanguageModel;
+}
+
+export interface TaskPromotionInfo {
+  readonly handoff: JsonObject;
+  readonly onCancel?: () => Promise<void> | void;
+  readonly preview?: string;
+  readonly workflowId: string;
+}
+
+export interface ProviderHostPort {
+  readonly gateway?: GatewayModelPort;
+  readonly modelErrors?: ModelErrorsPort;
+  readonly nativeCompaction?: NativeCompactionPort;
+  readonly normalizeProviderToolHistory?: (input: {
+    readonly messages: readonly ModelMessage[];
+    readonly providerExecutedOutcomeIds: ReadonlySet<string>;
+    readonly profile?: { readonly gateway: boolean; readonly provider: string };
+  }) => { readonly messages: ModelMessage[]; readonly outcomeEndsResponse: boolean };
+  readonly webSearchProvider?: WebSearchProviderPort;
+}
+
+export interface AuthHostPort {
+  readonly authorization?: AuthorizationPort;
+  readonly modelCredentials?: ModelCredentialsPort;
+}
+
+export interface ExecutionHostPort {
+  readonly attachments?: AttachmentStager;
+  readonly backgroundTasks?: BackgroundTasksPort;
+  readonly inspectTaskPromotion?: (value: unknown) => TaskPromotionInfo | undefined;
+  readonly sandbox?: SandboxLifecyclePort;
+  readonly stepLifecycle?: StepLifecyclePort;
+}
+
+export interface CoreHost {
+  readonly provider?: ProviderHostPort;
+  readonly auth?: AuthHostPort;
+  readonly host?: ExecutionHostPort;
+  readonly telemetry?: TelemetryHost;
 }
 
 export type HostPorts = CoreHost;
 
-type DefaultedPort = "attachments" | "webSearchProvider";
+export interface ResolvedProviderHostPort extends ProviderHostPort {
+  readonly webSearchProvider: WebSearchProviderPort;
+}
 
-export type ResolvedCoreHost = { readonly [K in DefaultedPort]-?: NonNullable<CoreHost[K]> } & {
+export interface ResolvedExecutionHostPort extends ExecutionHostPort {
+  readonly attachments: AttachmentStager;
+}
+
+export interface ResolvedCoreHost {
+  readonly provider: ResolvedProviderHostPort;
+  readonly auth?: AuthHostPort;
+  readonly host: ResolvedExecutionHostPort;
   readonly telemetry: ResolvedTelemetryHost;
-  readonly modelCredentials?: ModelCredentialsPort;
-};
+}
 
 export type ResolvedHostPorts = ResolvedCoreHost;
 
@@ -174,42 +311,30 @@ export class CoreHostNotRegisteredError extends Error {
   }
 }
 
-function failClosed(port: keyof CoreHost, detail: string): never {
-  throw new CoreHostNotRegisteredError(port, detail);
-}
-
 const DEFAULT_TELEMETRY: ResolvedTelemetryHost = {
   packageUserAgent: () => `${EVE_PACKAGE_NAME}/${readStampedPackageVersion() ?? "0.0.0"}`,
   recordErrorOnActiveSpan: () => {},
 };
 
-const WEB_SEARCH_UNREGISTERED =
-  "Provider-native web search tools require the full eve host or a registered webSearchProvider.";
-
-const ATTACHMENTS_UNREGISTERED =
-  "Sandbox attachment staging requires the full eve host or an explicit HostPorts.attachments port.";
-
-const UNREGISTERED_ATTACHMENTS: AttachmentStager = {
-  hydrateSandboxAttachments: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-  stageAttachmentsToSandbox: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-  stageHistoryAttachments: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-  stageToolResultMedia: () => failClosed("attachments", ATTACHMENTS_UNREGISTERED),
-};
+const copyMessages = async <T>(messages: readonly T[]): Promise<T[]> => [...messages];
 
 export const NOOP_ATTACHMENTS: AttachmentStager = {
-  hydrateSandboxAttachments: async (messages) => [...messages],
+  hydrateSandboxAttachments: copyMessages,
   stageAttachmentsToSandbox: async (message) => message,
-  stageHistoryAttachments: async (messages) => [...messages],
-  stageToolResultMedia: async (messages) => [...messages],
+  stageHistoryAttachments: copyMessages,
+  stageToolResultMedia: copyMessages,
 };
 
-const DEFAULT_CORE_HOST: ResolvedCoreHost = {
-  attachments: NOOP_ATTACHMENTS,
-  telemetry: DEFAULT_TELEMETRY,
-  webSearchProvider: {
-    resolveWebSearchBackend: () => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED),
-    resolveWebSearchProviderTool: () => failClosed("webSearchProvider", WEB_SEARCH_UNREGISTERED),
-  },
+const failWebSearch = (): never => {
+  throw new CoreHostNotRegisteredError(
+    "provider",
+    "Provider-native web search tools require the full eve host or a registered provider.webSearchProvider.",
+  );
+};
+
+const DEFAULT_WEB_SEARCH_PROVIDER: WebSearchProviderPort = {
+  resolveWebSearchBackend: failWebSearch,
+  resolveWebSearchProviderTool: failWebSearch,
 };
 
 interface ScopedHostState {
@@ -217,44 +342,56 @@ interface ScopedHostState {
   readonly resolved: ResolvedCoreHost;
 }
 
-const CORE_HOST_REALM = import.meta.url.endsWith(".ts") ? ":src" : "";
-const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
+export function coreHostRealmFor(frame: unknown): string {
+  return typeof frame === "string" && /\.ts(?::\d|$)/.test(frame) ? ":src" : "";
+}
 
-const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
-  active: {} as CoreHost,
-  resolved: {
-    ...DEFAULT_CORE_HOST,
-    attachments: UNREGISTERED_ATTACHMENTS,
-  } as ResolvedCoreHost,
-}));
+function currentModuleFrame(): string | undefined {
+  const stack = new Error().stack;
+  if (typeof stack !== "string") return undefined;
+  const lines = stack.split("\n");
+  return lines[0]?.startsWith("Error") ? lines[1] : lines[0];
+}
+
+export const CORE_HOST_REALM = coreHostRealmFor(currentModuleFrame());
+const CORE_HOST_SCOPE = Symbol.for(`eve.core-host${CORE_HOST_REALM}`);
 
 export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   return {
-    attachments: host.attachments ?? DEFAULT_CORE_HOST.attachments,
-    modelCredentials: host.modelCredentials,
+    ...(host.auth !== undefined && { auth: host.auth }),
+    host: { ...host.host, attachments: host.host?.attachments ?? NOOP_ATTACHMENTS },
+    provider: {
+      ...host.provider,
+      webSearchProvider: host.provider?.webSearchProvider ?? DEFAULT_WEB_SEARCH_PROVIDER,
+    },
     telemetry:
       host.telemetry === undefined
         ? DEFAULT_TELEMETRY
         : {
+            ...host.telemetry,
             packageUserAgent: host.telemetry.packageUserAgent ?? DEFAULT_TELEMETRY.packageUserAgent,
-            recordErrorOnActiveSpan: host.telemetry.recordErrorOnActiveSpan,
           },
-    webSearchProvider: host.webSearchProvider ?? DEFAULT_CORE_HOST.webSearchProvider,
   };
 }
 
+const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
+  active: {} as CoreHost,
+  resolved: resolveCoreHost({}),
+}));
+
+export function mergeCoreHost(base: CoreHost | undefined, patch: Partial<CoreHost>): CoreHost {
+  const out: Record<string, unknown> = {};
+  for (const key of ["provider", "auth", "host", "telemetry"] as const) {
+    const a = base?.[key];
+    const b = patch[key];
+    if (a || b) out[key] = a && b ? { ...a, ...b } : (b ?? a);
+  }
+  return out as CoreHost;
+}
+
 export function registerCoreHost(patch: Partial<CoreHost>): void {
-  hostState.active = {
-    ...hostState.active,
-    ...patch,
-    ...(patch.telemetry !== undefined && {
-      telemetry: { ...hostState.active.telemetry, ...patch.telemetry },
-    }),
-  };
-  hostState.resolved = {
-    ...resolveCoreHost(hostState.active),
-    ...(hostState.active.attachments === undefined && { attachments: UNREGISTERED_ATTACHMENTS }),
-  };
+  hostState.active = mergeCoreHost(hostState.active, patch);
+  hostState.resolved = resolveCoreHost(hostState.active);
 }
 
 const scopedHostStates = new WeakMap<HostPorts, ScopedHostState>();
@@ -277,10 +414,16 @@ export function coreHost(): CoreHost {
   return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? hostState.active;
 }
 
-export function resolvedCoreHost(): ResolvedCoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ?? hostState.resolved;
+export const CoreHostKey = /*#__PURE__*/ new ContextKey<ResolvedCoreHost>("eve.coreHost");
+
+export function hostOf(ctx?: Pick<ContextReader, "get">): CoreHost {
+  return ctx?.get(CoreHostKey) ?? coreHost();
 }
 
-export function coreAttachments(): AttachmentStager {
-  return resolvedCoreHost().attachments;
+export function resolvedCoreHost(ctx?: Pick<ContextReader, "get">): ResolvedCoreHost {
+  return (
+    ctx?.get(CoreHostKey) ??
+    contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ??
+    hostState.resolved
+  );
 }

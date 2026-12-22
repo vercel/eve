@@ -9,7 +9,7 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 import { scheduleCollectionTools, scheduleScopesTools } from "#schedules/tools/collection.js";
 import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import {
   resolveApprovalPolicy,
   type ApprovalConfiguration,
@@ -18,9 +18,9 @@ import {
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";
@@ -304,9 +304,7 @@ describe("schedule creation and invocation", () => {
     await app.runAsSession(undefined, async () => {
       await bindCaller();
       const bundle = requireCompiledBundle(loadContext());
-      const slots = (await agentContentsOf(bundle)).files.scheduleTools.map(
-        (definition) => definition.id,
-      );
+      const slots = (await agentContentsOf(bundle)).schedules.map((definition) => definition.id);
       expect(slots).toEqual(["tool::schedule__workflows"]);
       const resolved = declared(bundle.resolvedAgent, "schedules");
       expect(resolved.map((collection) => collection.name)).toEqual([
@@ -688,7 +686,7 @@ describe("schedule creation and invocation", () => {
 
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
+      const runtime = createLocalRuntime({ compiledArtifactsSource });
       try {
         const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
         const payload = createScheduleCollectionPayload({

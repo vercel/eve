@@ -1,3 +1,4 @@
+import "#runtime/register-eve-host.js";
 import { NoSuchProviderReferenceError } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
 
@@ -123,15 +124,30 @@ describe("ModelCallError classification", () => {
     });
   });
 
-  it("classifies provider-specific 400 quirks as plain request_rejected without leaking quirk fields", () => {
-    for (const raw of [
-      apiError("Could not process image: image exceeds 5 MB maximum", { statusCode: 400 }),
-      apiError("max_tokens: 65536 > 16384 maximum allowed", { statusCode: 400 }),
-      apiError("tool type 'web_search_20250305' is not supported", { statusCode: 400 }),
-    ]) {
+  it("classifies provider-specific 400 quirks into normalized semantic request_rejected facts", () => {
+    const cases = [
+      [
+        apiError("Could not process image: image exceeds 5 MB maximum", { statusCode: 400 }),
+        { imageRejected: true, kind: "request_rejected", status: 400 },
+      ],
+      [
+        apiError("max_tokens: 65536 > 16384 maximum allowed", { statusCode: 400 }),
+        { kind: "request_rejected", maxOutputTokensLimit: 16_384, status: 400 },
+      ],
+      [
+        apiError("tool type 'web_search_20250305' is not supported", {
+          responseBody: JSON.stringify({
+            error: { message: "tool type 'web_search_20250305' is not supported" },
+          }),
+          statusCode: 400,
+        }),
+        { kind: "request_rejected", status: 400, unsupportedTools: ["web_search"] },
+      ],
+    ] as const;
+    for (const [raw, expected] of cases) {
       const classified = toModelCallError(raw);
       expect(classified.retryable).toBe(false);
-      expect(classified.reason).toEqual({ kind: "request_rejected", status: 400 });
+      expect(classified.reason).toEqual(expected);
       expect(classified.cause).toBe(raw);
     }
   });
@@ -159,6 +175,46 @@ describe("ModelCallError classification", () => {
     );
     expect(gatewayInternal.reason).toEqual({ kind: "request_rejected", status: 400 });
     expect(classifyModelCallError(gatewayInternal)).toBe("recoverable");
+
+    const gatewayInternalTyped = toModelCallError(
+      Object.assign(new Error("Gateway internal bad request"), {
+        statusCode: 400,
+        type: "internal_server_error",
+      }),
+    );
+    expect(classifyModelCallError(gatewayInternalTyped)).toBe("recoverable");
+
+    const gatewayWithTerminalUpstream = toModelCallError(
+      Object.assign(
+        new Error("Gateway bad request", {
+          cause: Object.assign(new Error("Invalid input"), {
+            data: { error: { type: "invalid_request_error" } },
+            name: "AI_APICallError",
+            statusCode: 400,
+          }),
+        }),
+        { name: "GatewayInternalServerError", statusCode: 400 },
+      ),
+    );
+    expect(classifyModelCallError(gatewayWithTerminalUpstream)).toBe("terminal");
+  });
+
+  it("classifies standalone network stream disconnects as retryable transient failures", () => {
+    const terminated = toModelCallError(new TypeError("terminated"));
+    expect(terminated.retryable).toBe(true);
+    expect(terminated.reason).toEqual({ kind: "transient" });
+    expect(classifyModelCallError(terminated)).toBe("retry");
+
+    for (const code of ["ECONNRESET", "ETIMEDOUT", "EPIPE", "UND_ERR_SOCKET"] as const) {
+      const err = toModelCallError(
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error(`network ${code}`), { code }),
+        }),
+      );
+      expect(err.retryable).toBe(true);
+      expect(err.reason).toEqual({ kind: "transient" });
+      expect(classifyModelCallError(err)).toBe("retry");
+    }
   });
 
   it("classifies AI_NoSuchProviderReferenceError as sanitized nonretryable request_rejected without leaking file IDs", () => {

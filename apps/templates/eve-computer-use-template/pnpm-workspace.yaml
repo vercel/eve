@@ -13,6 +13,8 @@ minimumReleaseAgeExclude:
   - workflow
   - "@agent-browser/eve@0.44.0"
   - "@agent-browser/sandbox@0.44.0"
+  - "typescript@7.1.2"
+  - "@typescript/*@7.1.2"
 
 overrides:
   "@mongodb-js/zstd:optional": "-"

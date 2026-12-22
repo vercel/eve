@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
-import { defineExtension } from "#definitions/authoring/extension.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
+import { defineExtension, type ExtensionHandle } from "#definitions/authoring/extension.js";
 
 describe("defineExtension", () => {
   it("exposes the declared schema", () => {
@@ -83,5 +83,52 @@ describe("defineExtension", () => {
 
     expect(apiKey).toBe("k");
     expect(tier).toBe("free");
+  });
+
+  it("infers input and output types from a non-Zod Standard Schema", () => {
+    const schema: StandardSchemaV1<
+      { readonly apiKey: string; readonly retries?: number },
+      { readonly apiKey: string; readonly retries: number }
+    > = {
+      "~standard": {
+        version: 1,
+        vendor: "custom",
+        validate(value) {
+          if (typeof value !== "object" || value === null) {
+            return { issues: [{ message: "Expected an object." }] };
+          }
+          const record = value as Record<string, unknown>;
+          if (typeof record.apiKey !== "string") {
+            return { issues: [{ message: "Expected string.", path: ["apiKey"] }] };
+          }
+          return {
+            value: {
+              apiKey: record.apiKey,
+              retries: typeof record.retries === "number" ? record.retries : 3,
+            },
+          };
+        },
+      },
+    };
+    const ext = defineExtension({ config: schema });
+    ext({ apiKey: "custom-key" });
+    const apiKey: string = ext.config.apiKey;
+    const retries: number = ext.config.retries;
+    // @ts-expect-error retries is a number, not a string
+    const wrong: string = ext.config.retries;
+    void wrong;
+
+    expect(apiKey).toBe("custom-key");
+    expect(retries).toBe(3);
+  });
+
+  it("preserves ExtensionHandle<typeof schema> assignability and schema-specific members", () => {
+    const schema = z.object({ apiKey: z.string(), retries: z.number().default(2) });
+    const ext: ExtensionHandle<typeof schema> = defineExtension({ config: schema });
+    ext({ apiKey: "legacy-key" });
+    const apiKey: string = ext.config.apiKey;
+    const retries: number = ext.config.retries;
+    expect(ext.schema.shape.apiKey).toBeDefined();
+    expect({ apiKey, retries }).toEqual({ apiKey: "legacy-key", retries: 2 });
   });
 });

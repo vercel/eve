@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
 import { bindInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
 import {

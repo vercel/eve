@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
-import { ts } from "./guard-ast.mjs";
+import { version } from "typescript";
+import { API, flattenDiagnosticMessage } from "typescript/sync";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const EVE_SRC = "packages/eve/src/";
@@ -26,32 +27,39 @@ const DEFAULT_TARGETS = [
 const rel = (p) => path.relative(ROOT, path.resolve(p)).replaceAll("\\", "/");
 const short = (p) => (p.startsWith(EVE_SRC) ? p.slice(EVE_SRC.length) : p);
 
-const cfg = ts.readConfigFile(TSCONFIG, ts.sys.readFile);
-if (cfg.error) throw new Error(ts.flattenDiagnosticMessageText(cfg.error.messageText, "\n"));
-const parsed = ts.parseJsonConfigFileContent(cfg.config, ts.sys, path.dirname(TSCONFIG));
-const program = ts.createProgram([ENTRY], {
+const isDeclarationFile = (file) =>
+  /\.d\.[cm]?ts$/.test(file) || (file.endsWith(".ts") && path.basename(file).includes(".d."));
+
+using api = new API();
+const cfg = api.readConfigFile(TSCONFIG);
+if (cfg.error) throw new Error(flattenDiagnosticMessage(cfg.error, "\n"));
+const parsed = api.parseJsonConfigFileContent(cfg.config, {
+  configDirectory: path.dirname(TSCONFIG),
+});
+using program = api.createProgram([ENTRY], {
   ...parsed.options,
   composite: false,
   incremental: false,
   noEmit: true,
 });
 
-const allFiles = program.getSourceFiles();
-const dtsCount = allFiles.filter((sf) => sf.isDeclarationFile).length;
+const allFiles = program.getSourceFileNames();
+const dtsCount = allFiles.filter(isDeclarationFile).length;
 const repoFiles = new Map(
   allFiles
-    .filter((sf) => !sf.isDeclarationFile)
-    .map((sf) => [rel(sf.fileName), sf])
+    .filter((file) => !isDeclarationFile(file))
+    .map((file) => [rel(file), file])
     .filter(([r]) => !r.startsWith("..") && !r.includes("node_modules/")),
 );
 
 const adj = new Map();
-for (const [from, sf] of repoFiles) {
+for (const [from, file] of repoFiles) {
+  const sf = program.getSourceFile(file);
   const next = new Set();
-  for (const spec of sf.imports ?? []) {
-    const file = program.getResolvedModuleFromModuleSpecifier(spec, sf)?.resolvedModule
-      ?.resolvedFileName;
-    if (file && !file.endsWith(".d.ts") && repoFiles.has(rel(file))) next.add(rel(file));
+  for (const spec of sf?.imports ?? []) {
+    const resolved = program.getResolvedModuleFromModuleSpecifier(spec, file)?.resolvedFileName;
+    if (resolved && !resolved.endsWith(".d.ts") && repoFiles.has(rel(resolved)))
+      next.add(rel(resolved));
   }
   adj.set(from, [...next].sort());
 }
@@ -73,7 +81,7 @@ const pathTo = (node) => {
 const reachable = [...parent.keys()];
 const eveSrcCount = reachable.filter((f) => f.startsWith(EVE_SRC)).length;
 console.log(
-  `[eve-core-ts-graph] ts=${ts.version} program=${allFiles.length} repoTs=${repoFiles.size} dts=${dtsCount} reachable=${reachable.length} eveSrc=${eveSrcCount} sqlite=${reachable.some((f) => f.includes("sqlite"))}`,
+  `[eve-core-ts-graph] ts=${version} program=${allFiles.length} repoTs=${repoFiles.size} dts=${dtsCount} reachable=${reachable.length} eveSrc=${eveSrcCount} sqlite=${reachable.some((f) => f.includes("sqlite"))}`,
 );
 
 for (const target of process.argv.length > 2 ? process.argv.slice(2) : DEFAULT_TARGETS) {

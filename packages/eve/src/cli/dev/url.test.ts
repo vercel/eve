@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { InvalidArgumentError } from "#compiled/commander/index.js";
+import { InvalidArgumentError } from "commander";
 
 import { parseDevelopmentServerUrl } from "./url.js";
 

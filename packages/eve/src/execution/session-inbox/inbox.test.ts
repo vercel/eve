@@ -2,7 +2,7 @@ import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-t
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { takeLeadingAppliedRunMessages } from "#execution/session-workflow-tool-run.js";
+import { takeLeadingAppliedRunMessages } from "#execution/session/workflow-tool-run.js";
 
 import {
   createSessionInbox,
@@ -30,8 +30,8 @@ function hookTokens(inbox: SessionInboxHandle): readonly string[] {
 
 const createHookMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   createHook: (...args: unknown[]) => createHookMock(...args),
   getWritable: vi.fn(),
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),

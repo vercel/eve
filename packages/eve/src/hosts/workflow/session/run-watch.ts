@@ -1,4 +1,4 @@
-import { sleep } from "#compiled/@workflow/core/index.js";
+import { sleep } from "@workflow/core";
 
 import { hasRunEndedStep } from "#hosts/workflow/session/handoff-steps.js";
 import type { SessionInboxHandle } from "#execution/session-inbox/inbox.js";

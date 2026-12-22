@@ -89,21 +89,12 @@ export interface EveToolMessage extends EveMessageEnvelope {
   readonly content: readonly (EveToolResultPart | EveProviderOpaquePart)[];
 }
 
+/** Normalized conversation message carried through harness stages and model requests. */
 export type EveModelMessage =
   | EveSystemMessage
   | EveUserMessage
   | EveAssistantMessage
   | EveToolMessage;
-
-const FRAMEWORK_MESSAGE_KINDS: ReadonlySet<string> = new Set([
-  "context.instruction",
-  "context.state",
-  "context.compaction",
-  "memory.load",
-  "execution.continuation",
-  "execution.retry",
-  "task.result",
-]);
 
 export function isEveModelMessage(value: unknown): value is EveModelMessage {
   if (typeof value !== "object" || value === null || !("role" in value)) return false;
@@ -113,18 +104,6 @@ export function isEveModelMessage(value: unknown): value is EveModelMessage {
 
 export function isInjectedMessage(message: EveModelMessage): boolean {
   return message.origin === "injected";
-}
-
-export function filterConversationHistory(messages: readonly EveModelMessage[]): EveModelMessage[] {
-  return messages.filter(
-    (message) =>
-      message.origin !== "injected" &&
-      !(
-        message.role === "user" &&
-        message.kind !== undefined &&
-        FRAMEWORK_MESSAGE_KINDS.has(message.kind)
-      ),
-  );
 }
 
 export function eveModelMessageText(message: EveModelMessage): string {

@@ -1,22 +1,23 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
-import {
-  type CompactionCallRequest,
-  type CompactionContext,
-  type NativeCompaction,
-  withCompactionInternals,
-} from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type {
+  Harness,
+  HarnessCompactContext,
+  HarnessCompactionCallRequest,
+  HarnessNativeCompaction,
+} from "#shared/harness-definition.js";
 
-import { defaultCompaction, type DefaultCompactionOptions } from "./default.js";
+import { createCompactionHarness, type CompactionHarnessOptions } from "./default.js";
 
-const user = (text: string): StoredHistoryMessage => ({
+const user = (text: string): EveModelMessage => ({
   content: text,
   kind: "user",
   role: "user",
 });
-const answer = (text: string): StoredHistoryMessage => ({
+const answer = (text: string): EveModelMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
 });
@@ -24,76 +25,93 @@ const nativeResult = answer("NATIVE");
 const filler = "Alice reviewed the quarterly numbers. ".repeat(400);
 const history = [user("First."), answer(filler), user("Second."), answer(filler), user("Now.")];
 
-function native(compact: NativeCompaction["compact"] = async () => [nativeResult]) {
+const run = (harness: Harness, ctx: HarnessCompactContext) =>
+  harness.layers[0]!.compact!(ctx, async () => undefined);
+
+function native(compact: HarnessNativeCompaction["compact"] = async () => [nativeResult]) {
   const stub = {
     compact: vi.fn(compact),
-    keepRecord: vi.fn<NativeCompaction["keepRecord"]>((summarize) => async (ctx) => [
-      answer("KEPT"),
-      ...((await summarize(ctx)) ?? []),
-    ]),
+    isEnabled: vi.fn(async () => true),
+    preserveNativeRecords: vi.fn<HarnessNativeCompaction["preserveNativeRecords"]>(
+      async (summarize) => [answer("KEPT"), ...((await summarize(currentCtx!)) ?? [])],
+    ),
   };
-  return stub;
+  let currentCtx: HarnessCompactContext | undefined;
+  return {
+    bind(ctx: HarnessCompactContext) {
+      currentCtx = ctx;
+      return stub;
+    },
+    stub,
+  };
 }
 
 function context(
-  nativeCompaction: NativeCompaction | undefined,
-  overrides: Partial<CompactionContext> = {},
+  nativeStub: ReturnType<typeof native> | undefined,
+  overrides: Partial<HarnessCompactContext> = {},
 ) {
-  const requests: CompactionCallRequest[] = [];
-  const call = vi.fn(async (request: CompactionCallRequest) => {
+  const requests: HarnessCompactionCallRequest[] = [];
+  const call = vi.fn(async (request: HarnessCompactionCallRequest) => {
     requests.push(request);
     return { finishReason: "stop", messages: [answer("SUMMARY")], text: "SUMMARY" };
   });
-  const ctx = withCompactionInternals(
-    {
-      abortSignal: new AbortController().signal,
-      call,
-      estimate: estimateTokens,
-      fixedTokens: 0,
-      history,
-      model: { contextWindowTokens: 100_000, modelId: "model", provider: "provider" },
-      overflow: false,
-      requested: true,
-      session: { id: "session" },
-      tokens: 100_000,
-      ...overrides,
-    },
-    { recompacting: false, ...(nativeCompaction !== undefined && { nativeCompaction }) },
-  );
+  const ctx: HarnessCompactContext = {
+    abortSignal: new AbortController().signal,
+    call,
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
+    fixedTokens: 0,
+    history,
+    input: "",
+    instructions: [],
+    model: { contextWindowTokens: 100_000, id: "model", provider: "provider" },
+    now: new Date(0),
+    overflow: false,
+    requested: true,
+    session: { id: "session" } as never,
+    tokens: 100_000,
+    tools: {},
+    turn: null,
+    view: {} as never,
+    ...overrides,
+  };
+  if (nativeStub !== undefined) {
+    Object.assign(ctx, { native: nativeStub.bind(ctx) });
+  }
   return { ctx, requests };
 }
 
-describe("defaultCompaction()", () => {
+describe("createCompactionHarness()", () => {
   it("returns what the model's own compaction keeps, at the configured threshold", async () => {
-    const stub = native();
-    const { ctx, requests } = context(stub);
+    const wrapped = native();
+    const { ctx, requests } = context(wrapped);
 
-    expect(await defaultCompaction({ threshold: 0.8 })(ctx)).toEqual([nativeResult]);
-    expect(stub.compact).toHaveBeenCalledWith(ctx, 0.8);
+    expect(await run(createCompactionHarness({ threshold: 0.8 }), ctx)).toEqual([nativeResult]);
+    expect(wrapped.stub.compact).toHaveBeenCalledWith({ threshold: 0.8 });
     expect(requests).toEqual([]);
   });
 
   it("defaults the threshold to 0.9", async () => {
-    const stub = native();
+    const wrapped = native();
 
-    await defaultCompaction()(context(stub).ctx);
+    await run(createCompactionHarness(), context(wrapped).ctx);
 
-    expect(stub.compact.mock.calls[0]?.[1]).toBe(0.9);
+    expect(wrapped.stub.compact).toHaveBeenCalledWith({ threshold: 0.9 });
   });
 
   it("does nothing when the model's compaction finds the history not due", async () => {
-    const stub = native(async () => undefined);
-    const { ctx, requests } = context(stub, { overflow: false, requested: false });
+    const wrapped = native(async () => undefined);
+    const { ctx, requests } = context(wrapped, { overflow: false, requested: false });
 
-    expect(await defaultCompaction()(ctx)).toBeUndefined();
+    expect(await run(createCompactionHarness(), ctx)).toBeUndefined();
     expect(requests).toEqual([]);
-    expect(stub.keepRecord).not.toHaveBeenCalled();
+    expect(wrapped.stub.preserveNativeRecords).not.toHaveBeenCalled();
   });
 
   it("summarizes as text on a model with no compaction of its own", async () => {
     const { ctx, requests } = context(undefined);
 
-    const kept = await defaultCompaction()(ctx);
+    const kept = await run(createCompactionHarness(), ctx);
 
     expect(requests).toHaveLength(1);
     expect(requests[0]?.tools).toBeUndefined();
@@ -104,24 +122,24 @@ describe("defaultCompaction()", () => {
     ["a model", { model: "openai/gpt-5-mini" }],
     ["instructions", { instructions: "Keep every ticket ID." }],
   ])("summarizes as text when %s is set", async (_name, options) => {
-    const stub = native();
-    const { ctx, requests } = context(stub);
+    const wrapped = native();
+    const { ctx, requests } = context(wrapped);
 
-    await defaultCompaction(options)(ctx);
+    await run(createCompactionHarness(options), ctx);
 
-    expect(stub.compact).not.toHaveBeenCalled();
+    expect(wrapped.stub.compact).not.toHaveBeenCalled();
     expect(requests).toHaveLength(1);
   });
 
   it("falls back to text, through the model's record keeper, when its compaction fails", async () => {
-    const stub = native(async () => {
+    const wrapped = native(async () => {
       throw new Error("gateway refused");
     });
-    const { ctx, requests } = context(stub);
+    const { ctx, requests } = context(wrapped);
 
-    const kept = await defaultCompaction()(ctx);
+    const kept = await run(createCompactionHarness(), ctx);
 
-    expect(stub.keepRecord).toHaveBeenCalledOnce();
+    expect(wrapped.stub.preserveNativeRecords).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(1);
     expect(kept?.[0]).toEqual(answer("KEPT"));
     expect(JSON.stringify(kept)).toContain("SUMMARY");
@@ -131,30 +149,30 @@ describe("defaultCompaction()", () => {
     ["requested", { overflow: false, requested: true }],
     ["an overflow retry", { overflow: true, requested: false }],
   ])("summarizes as text when the model's compaction does nothing on %s", async (_name, flags) => {
-    const stub = native(async () => undefined);
-    const { ctx, requests } = context(stub, flags);
+    const wrapped = native(async () => undefined);
+    const { ctx, requests } = context(wrapped, flags);
 
-    const kept = await defaultCompaction()(ctx);
+    const kept = await run(createCompactionHarness(), ctx);
 
-    expect(stub.keepRecord).toHaveBeenCalledOnce();
+    expect(wrapped.stub.preserveNativeRecords).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(1);
     expect(JSON.stringify(kept)).toContain("SUMMARY");
   });
 
   it("takes no placement option, so its summary always goes first", () => {
-    expectTypeOf<DefaultCompactionOptions>().not.toHaveProperty("placement");
+    expectTypeOf<CompactionHarnessOptions>().not.toHaveProperty("placement");
   });
 
   it("rethrows an abort instead of falling back to text", async () => {
     const controller = new AbortController();
-    const stub = native(async () => {
+    const wrapped = native(async () => {
       controller.abort();
       throw new Error("aborted");
     });
-    const { ctx, requests } = context(stub, { abortSignal: controller.signal });
+    const { ctx, requests } = context(wrapped, { abortSignal: controller.signal });
 
-    await expect(defaultCompaction()(ctx)).rejects.toThrow("aborted");
-    expect(stub.keepRecord).not.toHaveBeenCalled();
+    await expect(run(createCompactionHarness(), ctx)).rejects.toThrow("aborted");
+    expect(wrapped.stub.preserveNativeRecords).not.toHaveBeenCalled();
     expect(requests).toEqual([]);
   });
 });

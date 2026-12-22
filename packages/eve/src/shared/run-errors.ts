@@ -39,10 +39,6 @@ export function isHookNotFound(error: unknown): boolean {
   return hasName(error, "HookNotFoundError");
 }
 
-export function isHookConflict(error: unknown): boolean {
-  return hasName(error, "HookConflictError");
-}
-
 export function isRunNotFound(error: unknown): boolean {
   return anyCause(error, ["WorkflowRunNotFoundError"]);
 }

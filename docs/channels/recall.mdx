@@ -114,7 +114,7 @@ export default recallChannel({
           instructions: `Is the latest line asking ${botName} to do or answer something?`,
         },
       },
-      abortSignal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(5_000),
     });
     return answers.addressed.probability >= 0.5;
   },
@@ -179,6 +179,23 @@ The same operations are exported as standalone functions for code outside the ch
 ## Webhook handling
 
 The route answers `503` when no verification secret is configured and `413` for bodies over 256 KiB. It then checks Recall's `webhook-signature` header and answers `401` when the signature doesn't match. Nothing reaches the session before the signature check. Recall retries any other non-2xx response every second, so the route acknowledges with `204` before it delivers the event, and also acknowledges signed bodies it can't parse.
+
+## Options
+
+`recallChannel(config?)` takes these options. All are optional.
+
+| Option           | Default                                                     | Description                                                                                                                                                                        |
+| ---------------- | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `credentials`    | `RECALL_API_KEY` and `RECALL_WORKSPACE_VERIFICATION_SECRET` | `{ apiKey, verificationSecret }` for Recall REST calls and webhook verification.                                                                                                   |
+| `region`         | `RECALL_REGION`, then `"us-east-1"`                         | Recall workspace region, such as `"us-east-1"` or `"eu-central-1"`.                                                                                                                |
+| `route`          | `"/eve/v1/recall"`                                          | Webhook path for real-time and bot status events.                                                                                                                                  |
+| `botName`        | `"eve"`                                                     | Bot display name used to match addressed speech and ignore the bot's own chat messages.                                                                                            |
+| `webhookUrl`     | `RECALL_WEBHOOK_URL`, then current Vercel deployment route  | Public webhook URL for bots created via `receive()`.                                                                                                                               |
+| `turnPolicy`     | `"queue"`                                                   | `"queue"` or `"steer"` (or `{ mode: "steer", principal }`) for messages that arrive during a turn. See [Overlapping messages](/docs/channels#overlapping-messages).                |
+| `api`            | `https://<region>.recall.ai` and the global `fetch`         | `{ apiBaseUrl?, fetch? }` overriding the API origin derived from `region` or the `fetch` implementation used for Recall REST calls.                                                |
+| `onMeetingEvent` | Deliver speech, chat, joins, and leaves as participant      | `(ctx, event)` webhook-route hook deciding which events reach the session and as whom.                                                                                             |
+| `shouldRespond`  | Every chat message and speech naming `botName`              | `({ event, line, transcript, botName })` session hook deciding whether a delivered line starts a turn.                                                                             |
+| `events`         | eve's default handlers                                      | Per-event handler overrides (`turn.started`, `call.requested`, `call.settled`, `content.completed`, `interaction.opened`, `interaction.settled`, `turn.settled`, `session.ended`). |
 
 ## Disclaimer
 

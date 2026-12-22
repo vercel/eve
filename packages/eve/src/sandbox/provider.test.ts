@@ -1,7 +1,7 @@
 import type { Experimental_SandboxSession } from "ai";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
-import type * as Vercel from "#compiled/@vercel/sandbox/index.js";
+import type * as Vercel from "@vercel/sandbox";
 import {
   createSandboxPrepareContext,
   type SandboxTemplateResources,

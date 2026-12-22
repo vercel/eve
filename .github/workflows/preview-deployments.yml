@@ -1,0 +1,16 @@
+name: Preview deployments
+on:
+  pull_request:
+  pull_request_review:
+    types: [submitted]
+
+jobs:
+  deploy:
+    if: github.repository == 'vercel/eve' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+      id-token: write
+    # Pin a commit already on main in both this caller and the eve-approved-previews OIDC policy.
+    uses: vercel/eve/.github/workflows/deploy-approved-previews.yml@103bb00124a6767ef1404c72a8bfe7c11428e632

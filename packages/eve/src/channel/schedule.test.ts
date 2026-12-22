@@ -29,7 +29,7 @@ import { PermanentScheduleMessageError } from "#schedules/internal/verify-delive
 import { captureLogRecords } from "#testing/log-records.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { defineChannel } from "#definitions/authoring/channel.js";
 
 function createMockRunHandle(): RunHandle {

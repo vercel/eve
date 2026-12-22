@@ -20,7 +20,7 @@ import {
   type RemoteAuthPreparation,
 } from "./remote-auth-result.js";
 import { toErrorMessage } from "#shared/errors.js";
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 export type RemoteAuthFlow = typeof runRemoteAuthFlow;
 

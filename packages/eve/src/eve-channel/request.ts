@@ -29,6 +29,12 @@ import {
   EVE_STREAM_FORMAT_HEADER,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
+  parseFollowParam,
+  parseIncludeTailIndexParam,
+  parseStartIndexValue,
+  parseTurnMetadataValue,
+  SESSION_STREAM_HEARTBEAT_MS,
+  SESSION_STREAM_LEASE_MS,
 } from "#protocol/session-http.js";
 import type { ClientContextValue } from "#eve-channel/types.js";
 import {
@@ -52,8 +58,6 @@ import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";
 import { type ParsedCreateBody, validateMessageFreeCreate } from "#eve-channel/create-request.js";
 
-const SESSION_STREAM_HEARTBEAT_MS = 10_000;
-const SESSION_STREAM_LEASE_MS = 60_000;
 const SESSION_VERSION_CHECK_TIMEOUT_MS = 5_000;
 
 export function rejectUnknownFields(
@@ -100,6 +104,14 @@ export async function deriveOperationContinuationToken(input: {
   return `eve:op:${hex.slice(0, 32)}`;
 }
 
+function parseMetadataField(raw: unknown): JsonObject | undefined | Response {
+  const parsed = parseTurnMetadataValue(raw);
+  if (!parsed.ok) {
+    return Response.json({ error: parsed.error, ok: false }, { status: 400 });
+  }
+  return parsed.value;
+}
+
 export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBody | Response {
   const protocolVersion =
     input.callback === undefined ? undefined : parseProtocolVersionField(input.protocolVersion);
@@ -107,6 +119,7 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
   const fields = [
     "message",
     "clientContext",
+    "metadata",
     "outputSchema",
     "operationId",
     "callback",
@@ -132,6 +145,8 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
 
   const outputSchema = parseOutputSchemaField(payload.outputSchema);
   if (outputSchema instanceof Response) return outputSchema;
+  const metadata = parseMetadataField(payload.metadata);
+  if (metadata instanceof Response) return metadata;
 
   const messageFreeRejection = validateMessageFreeCreate({
     callback,
@@ -154,6 +169,7 @@ export function parseCreateBody(input: Record<string, unknown>): ParsedCreateBod
     callback,
     capabilities,
     context,
+    ...(metadata !== undefined && { metadata }),
     outputSchema,
   };
   if (payload.stubs !== undefined) {
@@ -179,6 +195,7 @@ interface ParsedSessionMessageBody {
   message?: MessageContent;
   answers?: readonly ValidatedAnswer[];
   context?: ClientContextValue;
+  metadata?: JsonObject;
   outputSchema?: JsonObject;
   turnPolicy?: TurnMode;
 }
@@ -191,6 +208,7 @@ export function parseSessionMessageBody(
     "message",
     "answers",
     "clientContext",
+    "metadata",
     "outputSchema",
     "turnPolicy",
     "callback",
@@ -214,6 +232,8 @@ export function parseSessionMessageBody(
   if (context instanceof Response) return context;
   const outputSchema = parseOutputSchemaField(payload.outputSchema);
   if (outputSchema instanceof Response) return outputSchema;
+  const metadata = parseMetadataField(payload.metadata);
+  if (metadata instanceof Response) return metadata;
   const turnPolicy = parseTurnPolicyField(payload.turnPolicy);
   if (turnPolicy instanceof Response) return turnPolicy;
 
@@ -240,6 +260,7 @@ export function parseSessionMessageBody(
     message,
     answers,
     context,
+    ...(metadata !== undefined && { metadata }),
     outputSchema,
     turnPolicy,
     ...(idempotencyKey !== undefined && { idempotencyKey }),
@@ -882,20 +903,18 @@ function parseClientContextField(value: unknown): ClientContextValue | Response 
 }
 
 export function parseIncludeTailIndex(request: Request): boolean {
-  const raw = new URL(request.url).searchParams.get("includeTailIndex");
-  return raw === "1" || raw === "true";
+  return parseIncludeTailIndexParam(new URL(request.url));
 }
 
 function parseFollow(request: Request): boolean {
-  const raw = new URL(request.url).searchParams.get("follow");
-  return raw !== "0" && raw !== "false";
+  return parseFollowParam(new URL(request.url));
 }
 
 export function parseStartIndex(request: Request): number | undefined | Response {
   const raw = new URL(request.url).searchParams.get("startIndex");
   if (raw === null) return undefined;
-  const parsed = Number(raw);
-  if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(parsed)) {
+  const parsed = parseStartIndexValue(raw);
+  if (parsed === null || parsed === undefined) {
     return Response.json(
       { error: "Expected startIndex to be an integer.", ok: false },
       { status: 400 },

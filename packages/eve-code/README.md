@@ -69,5 +69,3 @@ pnpm exec oxfmt --check packages/eve-code
 ```
 
 Tests live under `test/`, outside the extension distribution. Unit and integration tests run through the workspace's matching test tasks. Turbo builds eve once before the integration tasks that import its runtime files. Scenario tests exercise temporary files, local Git repositories, and subprocesses; they need Node.js 24 or newer, Git, and Bash, but no model or service credentials.
-
-`prepack` builds the extension; installation does not run the extension CLI before the local framework has been built.

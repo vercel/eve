@@ -9,6 +9,7 @@ import {
   type StoredLine,
 } from "#protocol/session-events/envelope.js";
 import {
+  acceptsNdjsonStream,
   EVE_DELIVERY_ID_HEADER,
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
@@ -18,9 +19,20 @@ import {
   EVE_STREAM_START_INDEX_HEADER,
   EVE_STREAM_TAIL_INDEX_HEADER,
   EVE_STREAM_VERSION_HEADER,
+  isMultipartRequest,
+  jsonErrorResponse as jsonError,
+  mergeExposeHeaders,
+  parseFollowParam,
+  parseIncludeTailIndexParam,
+  parsePostStartIndex,
+  parseStartIndexValue,
+  parseTurnMetadataValue,
+  SESSION_STREAM_HEARTBEAT_MS,
+  SESSION_STREAM_LEASE_MS,
 } from "#protocol/session-http.js";
 import type { Answer } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
+import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import type { TurnMode } from "#channel/types.js";
 import {
@@ -41,47 +53,99 @@ export type { FetchAttachmentOptions };
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const MAX_BUFFERED_TAIL_LINES = 512;
 const MAX_BUFFERED_TAIL_BYTES = 2 * 1024 * 1024;
-const SESSION_STREAM_HEARTBEAT_MS = 10_000;
-const SESSION_STREAM_LEASE_MS = 60_000;
 const utf8 = new TextEncoder();
 
+/** Authenticated caller identity returned by {@link FetchHandlerOptions.authorize}. */
 export interface AuthorizedCaller {
+  /** Stable principal identifier (for example user or tenant ID). */
   readonly id: string;
+  /** Optional display name. */
   readonly name?: string;
+  /** Optional application-specific attributes passed to `canAccessSession`. */
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
+/** Optional host context passed alongside a Web `Request` to a {@link FetchHandler}. */
 export interface FetchHandlerContext {
+  /** Keeps detached turn execution alive after the HTTP response returns (for example Next.js `after()`). */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
+/** Standard Web Fetch handler serving the `/eve/v1/*` protocol. */
 export type FetchHandler = (request: Request, ctx?: FetchHandlerContext) => Promise<Response>;
 
+/** Input passed to {@link FetchHandlerOptions.beforeSend} before delivering a turn. */
+export interface FetchBeforeSendInput {
+  /** Target session ID receiving the turn. */
+  readonly sessionId: string;
+  /** Normalized user message content about to be delivered. */
+  readonly message: MessageContent;
+  /** Optional ephemeral client context notes supplied with the request. */
+  readonly clientContext?: readonly string[];
+  /** Optional durable per-turn metadata supplied with the request. */
+  readonly metadata?: JsonObject;
+}
+
+/** Optional overrides returned by {@link FetchHandlerOptions.beforeSend}. */
+export interface FetchBeforeSendResult {
+  /** Replacement ephemeral client context notes for this turn. */
+  readonly clientContext?: readonly string[];
+  /** Replacement message content for this turn. */
+  readonly message?: MessageContent;
+  /** Replacement durable per-turn metadata for this turn. */
+  readonly metadata?: JsonObject;
+}
+
+/** Per-session authorization check required alongside {@link FetchHandlerOptions.authorize}, or explicit `"any"` opt-in. Returning a `Response` serves it directly. */
 export type SessionAccessPolicy =
   | "any"
-  | ((sessionId: string, caller: AuthorizedCaller, request: Request) => Promise<boolean> | boolean);
+  | ((
+      sessionId: string,
+      caller: AuthorizedCaller,
+      request: Request,
+    ) => Promise<boolean | Response> | boolean | Response);
 
+/** Options accepted by {@link createFetchHandler}. Fail-closed: pass `authorize` + `canAccessSession`, or `public: true`. */
 export type FetchHandlerOptions = {
+  /** Optional upload byte, count, and blob-spill limits for file and image attachments. */
   readonly attachments?: FetchAttachmentOptions;
+  /** Optional mount prefix stripped before matching `/eve/v1/...` (for example `"/api/agent"`). */
   readonly basePath?: string;
+  /** Optional hook run before delivering a user turn; may reject with a `Response` or override `clientContext`, `message`, or `metadata`. */
+  readonly beforeSend?: (
+    input: FetchBeforeSendInput,
+    caller: AuthorizedCaller | undefined,
+    request: Request,
+  ) => Promise<FetchBeforeSendResult | Response | void> | FetchBeforeSendResult | Response | void;
+  /** Optional hook run after `POST /eve/v1/session` creates a session (at-least-once for caller-supplied `sessionId`s across instances/restarts); throwing ends server-generated sessions but leaves caller-supplied sessions intact. */
+  readonly onSessionCreated?: (
+    sessionId: string,
+    caller: AuthorizedCaller | undefined,
+    request: Request,
+  ) => Promise<void> | void;
+  /** Optional filter or transform applied to each child/descendant stream line (`null` drops the line). */
+  readonly transformChildEvent?: (
+    event: StoredLine,
+    sessionId: string,
+    caller: AuthorizedCaller | undefined,
+  ) => StoredLine | null | undefined;
 } & (
   | {
+      /** Authenticates each incoming request. Returning `null` or `undefined` rejects with `401`. */
       readonly authorize: (
         request: Request,
       ) => Promise<AuthorizedCaller | null | undefined> | AuthorizedCaller | null | undefined;
+      /** Per-session authorization check run after `authorize()` (returning `false` yields `403`, or a custom `Response` is returned directly), or `"any"` to explicitly allow all authenticated callers. */
       readonly canAccessSession: SessionAccessPolicy;
       readonly public?: never;
     }
   | {
+      /** Explicitly allows unauthenticated requests (for local demos, tests, or browser-local handlers). */
       readonly public: true;
       readonly authorize?: never;
       readonly canAccessSession?: never;
     }
 );
-
-function jsonError(status: number, error: string): Response {
-  return Response.json({ error, ok: false }, { headers: { "cache-control": "no-store" }, status });
-}
 
 function resolveRoutePath(pathname: string, basePath?: string): string | undefined {
   if (basePath !== undefined && basePath.length > 0) {
@@ -122,16 +186,9 @@ async function readJsonBody(
   return parsed;
 }
 
-function isMultipartRequest(request: Request): boolean {
-  return (request.headers.get("content-type") ?? "")
-    .toLowerCase()
-    .startsWith("multipart/form-data");
-}
-
 function parseStartIndex(raw: string | null): number | undefined {
-  if (raw === null || raw.length === 0) return 0;
-  const num = Number(raw);
-  return Number.isSafeInteger(num) ? num : undefined;
+  const parsed = parseStartIndexValue(raw);
+  return parsed === undefined ? 0 : (parsed ?? undefined);
 }
 
 function routePrefixOf(url: URL, basePath?: string): string {
@@ -144,32 +201,6 @@ function routePrefixOf(url: URL, basePath?: string): string {
     return url.pathname.slice(0, -EVE_ROUTE_PREFIX.length);
   }
   return "";
-}
-
-function mergeExposeHeaders(existing: string | undefined, ...exposed: readonly string[]): string {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of [existing, ...exposed]) {
-    if (raw === undefined) continue;
-    for (const header of raw.split(",")) {
-      const name = header.trim().toLowerCase();
-      if (name.length === 0 || seen.has(name)) continue;
-      seen.add(name);
-      out.push(name);
-    }
-  }
-  return out.join(", ");
-}
-
-function acceptsNdjsonStream(request: Request): boolean {
-  return (request.headers.get("accept") ?? "").toLowerCase().includes("application/x-ndjson");
-}
-
-function parsePostStartIndex(request: Request, url: URL): number | undefined {
-  const raw =
-    request.headers.get(EVE_STREAM_START_INDEX_HEADER) ?? url.searchParams.get("startIndex");
-  const parsed = parseStartIndex(raw);
-  return parsed !== undefined && parsed >= 0 ? parsed : undefined;
 }
 
 function deliveryBoundaryOf(
@@ -230,6 +261,12 @@ function parseDescendantTarget(rootSessionId: string, raw: string | null): strin
   return target;
 }
 
+/**
+ * Creates a Web-standard Fetch handler serving eve's `/eve/v1/*` HTTP and v27 NDJSON
+ * streaming protocol for an embedded {@link EveRuntime}.
+ *
+ * Fail-closed by default: requires either `authorize(request)` or explicit `public: true`.
+ */
 export function createFetchHandler(
   runtime: EveRuntime,
   options: FetchHandlerOptions,
@@ -298,6 +335,7 @@ export function createFetchHandler(
       return undefined;
     }
     const allowed = await options.canAccessSession(rootSessionIdOf(sessionId), caller, request);
+    if (allowed instanceof Response) return allowed;
     return allowed ? undefined : jsonError(403, "Forbidden.");
   };
 
@@ -325,13 +363,95 @@ export function createFetchHandler(
     return res.ok ? undefined : res.response;
   };
 
+  const parseTurnMetadata = (
+    raw: unknown,
+  ):
+    | { readonly ok: true; readonly value: JsonObject | undefined }
+    | { readonly ok: false; readonly response: Response } => {
+    const parsed = parseTurnMetadataValue(raw);
+    return parsed.ok ? parsed : { ok: false, response: jsonError(400, parsed.error) };
+  };
+
+  const parseClientContextBody = (raw: unknown): readonly string[] | undefined => {
+    if (typeof raw === "string") return raw.length > 0 ? [raw] : undefined;
+    if (Array.isArray(raw) && raw.every((entry) => typeof entry === "string")) {
+      return raw.length > 0 ? raw : undefined;
+    }
+    return undefined;
+  };
+
+  const MAX_TRACKED_EMPTY_SESSIONS = 4096;
+  const createdEmptySessions = new Set<string>();
+  const trackEmptySession = (sid: string): void => {
+    createdEmptySessions.delete(sid);
+    createdEmptySessions.add(sid);
+    if (createdEmptySessions.size > MAX_TRACKED_EMPTY_SESSIONS) {
+      const oldest = createdEmptySessions.values().next().value;
+      if (oldest !== undefined) createdEmptySessions.delete(oldest);
+    }
+  };
+  const sessionExists = async (sid: string): Promise<boolean> => {
+    if (createdEmptySessions.has(sid)) return true;
+    for await (const _line of backend.streamLines(sid, { follow: false, startIndex: 0 })) {
+      return true;
+    }
+    return false;
+  };
+
+  const runOnSessionCreated = async (
+    sid: string,
+    caller: AuthorizedCaller | undefined,
+    request: Request,
+    ctx: FetchHandlerContext | undefined,
+    existedBefore = false,
+    cleanupOnError = true,
+  ): Promise<void> => {
+    if (options.onSessionCreated === undefined || existedBefore) return;
+    try {
+      await options.onSessionCreated(sid, caller, request);
+    } catch (error) {
+      if (cleanupOnError) {
+        await runtime
+          .session(sid)
+          .end({ waitUntil: ctx?.waitUntil })
+          .catch(() => undefined);
+      }
+      throw error;
+    }
+  };
+
+  const runBeforeSend = async (
+    input: FetchBeforeSendInput,
+    caller: AuthorizedCaller | undefined,
+    request: Request,
+  ): Promise<
+    | { readonly ok: true; readonly value: FetchBeforeSendInput }
+    | { readonly ok: false; readonly response: Response }
+  > => {
+    if (options.beforeSend === undefined) return { ok: true, value: input };
+    const result = await options.beforeSend(input, caller, request);
+    if (result instanceof Response) return { ok: false, response: result };
+    if (result === undefined) return { ok: true, value: input };
+    return {
+      ok: true,
+      value: {
+        ...input,
+        ...(result.clientContext !== undefined && { clientContext: result.clientContext }),
+        ...(result.message !== undefined && { message: result.message }),
+        ...(result.metadata !== undefined && { metadata: result.metadata }),
+      },
+    };
+  };
+
   const streamResponse = async (
     request: Request,
     targetSessionId: string,
     url: URL,
     extraHeaders: Record<string, string> = {},
     streamOptions?: {
+      readonly caller?: AuthorizedCaller;
       readonly follow?: boolean;
+      readonly isChildStream?: boolean;
       readonly startIndex?: number;
       readonly stopAfterDeliveryId?: string;
     },
@@ -341,11 +461,19 @@ export function createFetchHandler(
     if (startIndex === undefined) {
       return jsonError(400, "Invalid startIndex query parameter.");
     }
-    const follow = streamOptions?.follow ?? url.searchParams.get("follow") !== "false";
+    const follow = streamOptions?.follow ?? parseFollowParam(url);
     const stopAfterDeliveryId = streamOptions?.stopAfterDeliveryId;
+    const isChild =
+      streamOptions?.isChildStream === true || targetSessionId !== rootSessionIdOf(targetSessionId);
+    const childTransform = isChild ? options.transformChildEvent : undefined;
+    const transformLine = (line: StoredLine): StoredLine | null => {
+      if (childTransform === undefined) return line;
+      const out = childTransform(line, targetSessionId, streamOptions?.caller);
+      return out === undefined ? line : out;
+    };
     const wantsTail =
       stopAfterDeliveryId === undefined &&
-      (url.searchParams.get("includeTailIndex") === "1" || !follow || startIndex < 0);
+      (parseIncludeTailIndexParam(url) || !follow || startIndex < 0);
 
     const headers: Record<string, string> = {
       "cache-control": "no-store",
@@ -377,7 +505,9 @@ export function createFetchHandler(
       })) {
         tailCount = Math.max(tailCount, seq + 1);
         if (bufferedTail === undefined || seq < startIndex) continue;
-        const bytes = utf8.encode(`${JSON.stringify(line)}\n`);
+        const transformed = transformLine(line);
+        if (transformed === null) continue;
+        const bytes = utf8.encode(`${JSON.stringify(transformed)}\n`);
         bufferedTail.push({ bytes, seq });
         bufferedBytes += bytes.byteLength;
         if (startIndex < 0 && bufferedTail.length > -startIndex) {
@@ -399,6 +529,24 @@ export function createFetchHandler(
     request.signal.addEventListener("abort", onRequestAbort, { once: true });
     if (request.signal.aborted) abort.abort(request.signal.reason);
 
+    let expectedSeq = effectiveStartIndex;
+    let maxConsumedSeq = effectiveStartIndex - 1;
+    const advanceConsumedSeq = (seq: number) => {
+      if (seq > maxConsumedSeq) maxConsumedSeq = seq;
+    };
+    const emitSeqLine = (
+      controller: ReadableStreamDefaultController<Uint8Array>,
+      seq: number,
+      bytes: Uint8Array,
+      liveProgress: boolean,
+    ) => {
+      if (!liveProgress) advanceConsumedSeq(seq);
+      if (seq > expectedSeq) {
+        controller.enqueue(utf8.encode(`${JSON.stringify({ $eve: "position", next: seq })}\n`));
+      }
+      if (!liveProgress) expectedSeq = seq + 1;
+      controller.enqueue(bytes);
+    };
     const iterable: AsyncIterable<TailLine | { readonly line: StoredLine; readonly seq: number }> =
       bufferedTail !== undefined
         ? {
@@ -407,7 +555,9 @@ export function createFetchHandler(
                 if (abort.signal.aborted) return;
                 if (entry.seq >= effectiveStartIndex) yield entry;
               }
-              if (!follow || abort.signal.aborted) return;
+              if (abort.signal.aborted) return;
+              advanceConsumedSeq(tailCount - 1);
+              if (!follow) return;
               yield* backend.streamLines(targetSessionId, {
                 follow: true,
                 signal: abort.signal,
@@ -421,7 +571,14 @@ export function createFetchHandler(
             startIndex: effectiveStartIndex,
           });
     const iterator = iterable[Symbol.asyncIterator]();
-    let expectedSeq = effectiveStartIndex;
+    const flushTrailingPosition = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+      if (maxConsumedSeq + 1 > expectedSeq) {
+        expectedSeq = maxConsumedSeq + 1;
+        controller.enqueue(
+          utf8.encode(`${JSON.stringify({ $eve: "position", next: expectedSeq })}\n`),
+        );
+      }
+    };
     let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
     let leaseTimer: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
@@ -471,6 +628,7 @@ export function createFetchHandler(
             abort.abort();
             void iterator.return?.().catch(() => undefined);
             try {
+              flushTrailingPosition(controller);
               controller.enqueue(utf8.encode(`${JSON.stringify(LEASE_ENDED_RECORD)}\n`));
               controller.close();
             } catch {
@@ -483,42 +641,59 @@ export function createFetchHandler(
       async pull(controller) {
         if (closed) return;
         try {
-          const next = await iterator.next();
-          if (closed) return;
-          if (next.done) {
-            cleanup();
-            if (!abort.signal.aborted) {
-              controller.enqueue(utf8.encode(`${JSON.stringify(STREAM_ENDED_RECORD)}\n`));
-            }
-            controller.close();
-            return;
-          }
-          const entry = next.value;
-          if (entry.seq > expectedSeq) {
-            controller.enqueue(
-              utf8.encode(`${JSON.stringify({ $eve: "position", next: entry.seq })}\n`),
-            );
-          }
-          if ("bytes" in entry || !isLiveProgress(entry.line)) expectedSeq = entry.seq + 1;
-          controller.enqueue(
-            "bytes" in entry ? entry.bytes : utf8.encode(`${JSON.stringify(entry.line)}\n`),
-          );
-          if (stopAfterDeliveryId !== undefined && "line" in entry) {
-            const boundary = deliveryBoundaryOf(entry.line, stopAfterDeliveryId);
-            if (boundary !== undefined) {
+          while (!closed) {
+            const next = await iterator.next();
+            if (closed) return;
+            if (next.done) {
               cleanup();
-              abort.abort();
-              void iterator.return?.().catch(() => undefined);
-              controller.enqueue(
-                utf8.encode(
-                  `${JSON.stringify(boundary === "session-ended" ? STREAM_ENDED_RECORD : LEASE_ENDED_RECORD)}\n`,
-                ),
-              );
+              if (!abort.signal.aborted) {
+                flushTrailingPosition(controller);
+                controller.enqueue(utf8.encode(`${JSON.stringify(STREAM_ENDED_RECORD)}\n`));
+              }
               controller.close();
               return;
             }
+            const entry = next.value;
+            let emitted = false;
+            if ("bytes" in entry) {
+              emitSeqLine(controller, entry.seq, entry.bytes, false);
+              emitted = true;
+            } else {
+              const liveProgress = isLiveProgress(entry.line);
+              const transformed = transformLine(entry.line);
+              if (transformed !== null) {
+                emitSeqLine(
+                  controller,
+                  entry.seq,
+                  utf8.encode(`${JSON.stringify(transformed)}\n`),
+                  liveProgress,
+                );
+                emitted = true;
+              } else if (!liveProgress) {
+                advanceConsumedSeq(entry.seq);
+              }
+            }
+            if (stopAfterDeliveryId !== undefined && "line" in entry) {
+              const boundary = deliveryBoundaryOf(entry.line, stopAfterDeliveryId);
+              if (boundary !== undefined) {
+                cleanup();
+                abort.abort();
+                void iterator.return?.().catch(() => undefined);
+                flushTrailingPosition(controller);
+                controller.enqueue(
+                  utf8.encode(
+                    `${JSON.stringify(boundary === "session-ended" ? STREAM_ENDED_RECORD : LEASE_ENDED_RECORD)}\n`,
+                  ),
+                );
+                controller.close();
+                return;
+              }
+            }
+            if (emitted) {
+              scheduleHeartbeat(controller);
+              return;
+            }
           }
-          scheduleHeartbeat(controller);
         } catch (error) {
           if (closed) return;
           cleanup();
@@ -602,7 +777,12 @@ export function createFetchHandler(
         responseSessionId,
         url,
         { [EVE_DELIVERY_ID_HEADER]: delivery.deliveryId },
-        { follow: true, startIndex: streamStartIndex, stopAfterDeliveryId: delivery.deliveryId },
+        {
+          caller,
+          follow: true,
+          startIndex: streamStartIndex,
+          stopAfterDeliveryId: delivery.deliveryId,
+        },
       );
     }
     return acceptedTurn(url, responseSessionId, delivery.deliveryId, blobs);
@@ -676,9 +856,22 @@ export function createFetchHandler(
         });
         if (!parsedMulti.ok) return parsedMulti.response;
         const sid = parsedMulti.sessionId;
+        const existedBefore =
+          options.onSessionCreated !== undefined && parsedMulti.payload.sessionId !== undefined
+            ? await sessionExists(sid)
+            : false;
         captureCallbackBaseUrl(url, sid);
         if (parsedMulti.payload.messageParts.length === 0) {
           await backend.prewarm(sid);
+          await runOnSessionCreated(
+            sid,
+            preAuth.caller,
+            request,
+            ctx,
+            existedBefore,
+            parsedMulti.payload.sessionId === undefined,
+          );
+          trackEmptySession(sid);
           return Response.json(
             { ok: true, sessionId: sid },
             {
@@ -687,13 +880,32 @@ export function createFetchHandler(
             },
           );
         }
-        const delivery = await runtime.session(sid).send(parsedMulti.payload.messageParts, {
+        const before = await runBeforeSend(
+          { message: parsedMulti.payload.messageParts, sessionId: sid },
+          preAuth.caller,
+          request,
+        );
+        if (!before.ok) return before.response;
+        await runOnSessionCreated(
+          sid,
+          preAuth.caller,
+          request,
+          ctx,
+          existedBefore,
+          parsedMulti.payload.sessionId === undefined,
+        );
+        const delivery = await runtime.session(sid).send(before.value.message, {
           ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
+          ...(before.value.clientContext !== undefined && {
+            clientContext: before.value.clientContext,
+          }),
           deliveryId: parsedMulti.payload.deliveryId,
+          ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
           outputSchema: parsedMulti.payload.outputSchema as JsonObject | undefined,
           turnPolicy: parsedMulti.payload.turnPolicy as TurnMode | undefined,
           waitUntil: ctx?.waitUntil,
         });
+        trackEmptySession(delivery.sessionId);
         return acceptedTurn(
           url,
           delivery.sessionId,
@@ -704,16 +916,30 @@ export function createFetchHandler(
 
       const parsed = await readJsonBody(request, maxSessionJsonBytes);
       if (!parsed.ok) return parsed.response;
-      const requestedId =
-        typeof parsed.body.sessionId === "string" && parsed.body.sessionId.length > 0
-          ? parsed.body.sessionId
-          : `session_${crypto.randomUUID()}`;
+      const callerSuppliedSessionId =
+        typeof parsed.body.sessionId === "string" && parsed.body.sessionId.length > 0;
+      const requestedId = callerSuppliedSessionId
+        ? (parsed.body.sessionId as string)
+        : `session_${crypto.randomUUID()}`;
       const denied = await authorizeSessionAccess(request, preAuth.caller, requestedId);
       if (denied !== undefined) return denied;
+      const existedBefore =
+        options.onSessionCreated !== undefined && callerSuppliedSessionId
+          ? await sessionExists(requestedId)
+          : false;
       captureCallbackBaseUrl(url, requestedId);
 
       if (parsed.body.message === undefined) {
         await backend.prewarm(requestedId);
+        await runOnSessionCreated(
+          requestedId,
+          preAuth.caller,
+          request,
+          ctx,
+          existedBefore,
+          !callerSuppliedSessionId,
+        );
+        trackEmptySession(requestedId);
         return Response.json(
           { ok: true, sessionId: requestedId },
           {
@@ -722,6 +948,8 @@ export function createFetchHandler(
           },
         );
       }
+      const parsedMeta = parseTurnMetadata(parsed.body.metadata);
+      if (!parsedMeta.ok) return parsedMeta.response;
       const normalized = await normalizeAndSpillMessageContent({
         blobs: backend.blobs,
         limits: attachmentLimits,
@@ -729,6 +957,18 @@ export function createFetchHandler(
         sessionId: requestedId,
       });
       if (!normalized.ok) return jsonError(normalized.status, normalized.error);
+      const bodyClientContext = parseClientContextBody(parsed.body.clientContext);
+      const before = await runBeforeSend(
+        {
+          ...(bodyClientContext !== undefined && { clientContext: bodyClientContext }),
+          message: normalized.message,
+          ...(parsedMeta.value !== undefined && { metadata: parsedMeta.value }),
+          sessionId: requestedId,
+        },
+        preAuth.caller,
+        request,
+      );
+      if (!before.ok) return before.response;
       const deliveryId =
         typeof parsed.body.deliveryId === "string" && parsed.body.deliveryId.length > 0
           ? parsed.body.deliveryId
@@ -739,14 +979,29 @@ export function createFetchHandler(
         preAuth.caller,
         requestedId,
         normalized.blobs,
-        () =>
-          runtime.session(requestedId).send(normalized.message, {
+        async () => {
+          await runOnSessionCreated(
+            requestedId,
+            preAuth.caller,
+            request,
+            ctx,
+            existedBefore,
+            !callerSuppliedSessionId,
+          );
+          const delivery = await runtime.session(requestedId).send(before.value.message, {
             ...(preAuth.auth !== undefined && { auth: preAuth.auth }),
+            ...(before.value.clientContext !== undefined && {
+              clientContext: before.value.clientContext,
+            }),
             deliveryId,
+            ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
             outputSchema: parsed.body.outputSchema as JsonObject | undefined,
             turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
             waitUntil: ctx?.waitUntil,
-          }),
+          });
+          trackEmptySession(delivery.sessionId);
+          return delivery;
+        },
       );
     }
 
@@ -787,9 +1042,19 @@ export function createFetchHandler(
         if (parsedMulti.payload.messageParts.length === 0) {
           return jsonError(400, "A session turn requires a non-empty message, file, or answers.");
         }
-        const delivery = await runtime.session(sessionId).send(parsedMulti.payload.messageParts, {
+        const before = await runBeforeSend(
+          { message: parsedMulti.payload.messageParts, sessionId },
+          authResult.caller,
+          request,
+        );
+        if (!before.ok) return before.response;
+        const delivery = await runtime.session(sessionId).send(before.value.message, {
           ...(authResult.auth !== undefined && { auth: authResult.auth }),
+          ...(before.value.clientContext !== undefined && {
+            clientContext: before.value.clientContext,
+          }),
           deliveryId: parsedMulti.payload.deliveryId,
+          ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
           outputSchema: parsedMulti.payload.outputSchema as JsonObject | undefined,
           turnPolicy: parsedMulti.payload.turnPolicy as TurnMode | undefined,
           waitUntil: ctx?.waitUntil,
@@ -827,6 +1092,8 @@ export function createFetchHandler(
       if (parsed.body.message === undefined) {
         return jsonError(400, "A session turn requires a non-empty message or answers.");
       }
+      const parsedMeta = parseTurnMetadata(parsed.body.metadata);
+      if (!parsedMeta.ok) return parsedMeta.response;
       const normalized = await normalizeAndSpillMessageContent({
         blobs: backend.blobs,
         limits: attachmentLimits,
@@ -834,6 +1101,18 @@ export function createFetchHandler(
         sessionId,
       });
       if (!normalized.ok) return jsonError(normalized.status, normalized.error);
+      const bodyClientContext = parseClientContextBody(parsed.body.clientContext);
+      const before = await runBeforeSend(
+        {
+          ...(bodyClientContext !== undefined && { clientContext: bodyClientContext }),
+          message: normalized.message,
+          ...(parsedMeta.value !== undefined && { metadata: parsedMeta.value }),
+          sessionId,
+        },
+        authResult.caller,
+        request,
+      );
+      if (!before.ok) return before.response;
       return await postTurnResponse(
         request,
         url,
@@ -841,9 +1120,13 @@ export function createFetchHandler(
         sessionId,
         normalized.blobs,
         () =>
-          runtime.session(sessionId).send(normalized.message, {
+          runtime.session(sessionId).send(before.value.message, {
             ...(authResult.auth !== undefined && { auth: authResult.auth }),
+            ...(before.value.clientContext !== undefined && {
+              clientContext: before.value.clientContext,
+            }),
             deliveryId,
+            ...(before.value.metadata !== undefined && { metadata: before.value.metadata }),
             outputSchema: parsed.body.outputSchema as JsonObject | undefined,
             turnPolicy: parsed.body.turnPolicy as TurnMode | undefined,
             waitUntil: ctx?.waitUntil,
@@ -853,10 +1136,10 @@ export function createFetchHandler(
 
     if (segments.length === 2) {
       const action = segments[1];
-      const denied = await checkAccess(request, sessionId);
-      if (denied !== undefined) return denied;
+      const authResult = await authorizeRequest(request, sessionId);
+      if (!authResult.ok) return authResult.response;
       if (method === "GET" && action === "stream") {
-        return await streamResponse(request, sessionId, url);
+        return await streamResponse(request, sessionId, url, {}, { caller: authResult.caller });
       }
       if (method !== "POST") return jsonError(405, "Method not allowed.");
       if (action === "cancel") {
@@ -904,15 +1187,21 @@ export function createFetchHandler(
       segments[1] === "descendants" &&
       segments[2] === "stream"
     ) {
-      const denied = await checkAccess(request, sessionId);
-      if (denied !== undefined) return denied;
+      const authResult = await authorizeRequest(request, sessionId);
+      if (!authResult.ok) return authResult.response;
       const targetSessionId = parseDescendantTarget(sessionId, url.searchParams.get("children"));
       if (targetSessionId === undefined) {
         return jsonError(403, "Descendant stream does not belong to this session.");
       }
-      return await streamResponse(request, targetSessionId, url, {
-        [EVE_OBSERVATION_KEY_HEADER]: `local:${targetSessionId}`,
-      });
+      return await streamResponse(
+        request,
+        targetSessionId,
+        url,
+        {
+          [EVE_OBSERVATION_KEY_HEADER]: `local:${targetSessionId}`,
+        },
+        { caller: authResult.caller, isChildStream: true },
+      );
     }
 
     return jsonError(404, "Not found.");

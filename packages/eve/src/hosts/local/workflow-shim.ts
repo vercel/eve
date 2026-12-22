@@ -22,6 +22,48 @@ interface RequestWithResponse extends Request {
 }
 
 const IN_PROCESS_WORKFLOW_HOST_KEY = Symbol.for("eve.in-process-workflow-host");
+const MAX_IN_PROCESS_LOCK_KEY_BYTES = 512;
+const MIN_IN_PROCESS_LOCK_LEASE_MS = 60_000;
+const MAX_IN_PROCESS_LOCK_LEASE_MS = 24 * 60 * 60_000;
+const DEFAULT_IN_PROCESS_LOCK_LEASE_MS = 60 * 60_000;
+
+interface InProcessLockWaiter {
+  readonly ownerRunId: string;
+  readonly concurrency: number;
+  readonly grantAndResolve: () => void;
+  readonly reject: (error: Error) => void;
+}
+
+interface InProcessHeldLease {
+  readonly leaseExpiresAtMs: number;
+  readonly createLostError: () => Error;
+  expired: boolean;
+}
+
+interface InProcessLockKeyState {
+  readonly held: Map<
+    number,
+    {
+      readonly ownerRunId: string;
+      readonly leaseExpiresAtMs: number;
+      readonly expire: () => void;
+      readonly reclaim: () => void;
+    }
+  >;
+  readonly waiters: InProcessLockWaiter[];
+}
+
+interface InProcessLockRegistry {
+  readonly keys: Map<string, InProcessLockKeyState>;
+  readonly leasesByRun: Map<string, Set<InProcessHeldLease>>;
+  lastToken: number;
+}
+
+const inProcessLocks = eveGlobal<InProcessLockRegistry>("eve.in-process-locks", () => ({
+  keys: new Map<string, InProcessLockKeyState>(),
+  leasesByRun: new Map<string, Set<InProcessHeldLease>>(),
+  lastToken: 0,
+}));
 const webhooks = eveGlobal(
   "eve.in-process-webhooks",
   () =>
@@ -35,12 +77,15 @@ const webhooks = eveGlobal(
 );
 const hostStartTimes = new WeakMap<RunHost, Date>();
 const DURATION_UNITS: Record<string, number> = {
-  ms: 1,
   s: 1_000,
   m: 60_000,
   h: 3_600_000,
   d: 86_400_000,
+  w: 7 * 86_400_000,
+  y: 365.25 * 86_400_000,
 };
+const DURATION_STRING_RE =
+  /^(\d+(?:\.\d+)?|\.\d+) *(ms|msecs?|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|y|yrs?|years?)?$/i;
 
 function currentHost(): RunHost | undefined {
   return contextScopeValue<RunHost>(IN_PROCESS_WORKFLOW_HOST_KEY);
@@ -52,15 +97,231 @@ function requireHost(api: string): RunHost {
   return host;
 }
 
+function parseDurationStringMs(input: string): number | undefined {
+  if (input.length > 100) return undefined;
+  const match = DURATION_STRING_RE.exec(input);
+  if (match === null) return undefined;
+  const unit = match[2]?.toLowerCase();
+  const multiplier =
+    unit === undefined || unit.startsWith("ms") || unit.startsWith("mill")
+      ? 1
+      : DURATION_UNITS[unit[0]!]!;
+  return Number(match[1]) * multiplier;
+}
+
 function parseDurationMs(input: number | string | Date): number {
   if (input instanceof Date) return Math.max(0, input.getTime() - Date.now());
   if (typeof input === "number") return Math.max(0, input);
-  const match = /^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/i.exec(input.trim());
-  if (match === null) throw new Error(`Unsupported sleep duration "${input}".`);
-  return Math.max(
-    0,
-    Math.round(Number(match[1]) * DURATION_UNITS[(match[2] ?? "ms").toLowerCase()]!),
-  );
+  const parsed = parseDurationStringMs(input.trim());
+  if (parsed === undefined) throw new Error(`Unsupported sleep duration "${input}".`);
+  return Math.max(0, Math.round(parsed));
+}
+
+function parseLockLeaseMs(lease: string | number | undefined): number {
+  if (lease === undefined) return DEFAULT_IN_PROCESS_LOCK_LEASE_MS;
+  const parsed =
+    typeof lease === "number"
+      ? lease
+      : typeof lease === "string"
+        ? parseDurationStringMs(lease)
+        : undefined;
+  if (parsed === undefined || !Number.isFinite(parsed)) {
+    throw new RangeError(
+      'lock(): invalid lease. Expected a duration like "10m" or "1h", or milliseconds.',
+    );
+  }
+  const rounded = Math.round(parsed);
+  if (rounded < MIN_IN_PROCESS_LOCK_LEASE_MS || rounded > MAX_IN_PROCESS_LOCK_LEASE_MS) {
+    throw new RangeError(`lock(): lock lease must be from 1 minute to 1 day, got ${rounded} ms.`);
+  }
+  return rounded;
+}
+
+function lostInProcessLockLease(ownerRunId: string): Error | undefined {
+  const leases = inProcessLocks.leasesByRun.get(ownerRunId);
+  if (leases === undefined || leases.size === 0) return undefined;
+  const now = Date.now();
+  for (const lease of leases) {
+    if (lease.expired || now >= lease.leaseExpiresAtMs) return lease.createLostError();
+  }
+  return undefined;
+}
+
+function assertNoLostLockLease(ownerRunId: string): void {
+  const lost = lostInProcessLockLease(ownerRunId);
+  if (lost !== undefined) throw lost;
+}
+
+function drainInProcessLockWaiters(lockKey: string, keyState: InProcessLockKeyState): void {
+  while (keyState.waiters.length > 0) {
+    const next = keyState.waiters[0]!;
+    const lost = lostInProcessLockLease(next.ownerRunId);
+    if (lost !== undefined) {
+      keyState.waiters.shift();
+      next.reject(lost);
+      continue;
+    }
+    if (keyState.held.size >= next.concurrency) break;
+    keyState.waiters.shift();
+    next.grantAndResolve();
+  }
+  if (keyState.held.size === 0 && keyState.waiters.length === 0) {
+    inProcessLocks.keys.delete(lockKey);
+  }
+}
+
+function expireOverdueInProcessLocks(state: InProcessLockKeyState): void {
+  const now = Date.now();
+  for (const slot of Array.from(state.held.values())) {
+    if (now >= slot.leaseExpiresAtMs) slot.expire();
+  }
+}
+
+function reclaimInProcessLocks(ownerRunId: string): void {
+  inProcessLocks.leasesByRun.delete(ownerRunId);
+  if (inProcessLocks.keys.size === 0) return;
+  for (const [key, state] of Array.from(inProcessLocks.keys)) {
+    let removedWaiter = false;
+    for (let index = state.waiters.length - 1; index >= 0; index--) {
+      if (state.waiters[index]!.ownerRunId === ownerRunId) {
+        state.waiters.splice(index, 1);
+        removedWaiter = true;
+      }
+    }
+    const toReclaim = [...state.held.values()].filter((slot) => slot.ownerRunId === ownerRunId);
+    for (const slot of toReclaim) slot.reclaim();
+    if (removedWaiter && toReclaim.length === 0) drainInProcessLockWaiters(key, state);
+  }
+}
+
+async function acquireInProcessLock(
+  ownerRunId: string,
+  key: string,
+  options: { readonly concurrency?: number; readonly lease?: string | number } | undefined,
+  createLostError: (key: string, fencingToken: number, leaseExpiresAt: Date) => Error,
+): Promise<unknown> {
+  if (typeof key !== "string" || key.length === 0) {
+    throw new RangeError("lock(): lock key must be a non-empty string");
+  }
+  if (!key.isWellFormed()) {
+    throw new RangeError(
+      "lock(): lock key must be well-formed UTF-16 (it contains a lone surrogate)",
+    );
+  }
+  const keyBytes = new TextEncoder().encode(key).length;
+  if (keyBytes > MAX_IN_PROCESS_LOCK_KEY_BYTES) {
+    throw new RangeError(
+      `lock(): lock key is ${keyBytes} bytes, over the limit of ${MAX_IN_PROCESS_LOCK_KEY_BYTES}`,
+    );
+  }
+  if (key.startsWith("$")) {
+    throw new RangeError(
+      `lock(): lock key ${JSON.stringify(key.slice(0, 64))} starts with the reserved prefix "$".`,
+    );
+  }
+  const concurrency = options?.concurrency === undefined ? 1 : options.concurrency;
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+    throw new RangeError("lock(): lock concurrency must be a whole number of at least 1");
+  }
+  const leaseMs = parseLockLeaseMs(options?.lease);
+  assertNoLostLockLease(ownerRunId);
+
+  const existing = inProcessLocks.keys.get(key);
+  if (existing !== undefined) expireOverdueInProcessLocks(existing);
+
+  let state = inProcessLocks.keys.get(key);
+  if (state === undefined) {
+    state = { held: new Map(), waiters: [] };
+    inProcessLocks.keys.set(key, state);
+  }
+
+  const grant = () => {
+    const fencingToken = ++inProcessLocks.lastToken;
+    const leaseExpiresAt = new Date(Date.now() + leaseMs);
+    const heldLease: InProcessHeldLease = {
+      leaseExpiresAtMs: leaseExpiresAt.getTime(),
+      createLostError: () => createLostError(key, fencingToken, leaseExpiresAt),
+      expired: false,
+    };
+    let runLeases = inProcessLocks.leasesByRun.get(ownerRunId);
+    if (runLeases === undefined)
+      inProcessLocks.leasesByRun.set(ownerRunId, (runLeases = new Set()));
+    runLeases.add(heldLease);
+    const removeHeldLease = () => {
+      runLeases.delete(heldLease);
+      if (runLeases.size === 0 && inProcessLocks.leasesByRun.get(ownerRunId) === runLeases) {
+        inProcessLocks.leasesByRun.delete(ownerRunId);
+      }
+    };
+
+    let closed = false;
+    let releasePromise:
+      | Promise<{ readonly released: boolean; readonly leaseExpired: boolean }>
+      | undefined;
+
+    const closeSlot = (markExpired: boolean): boolean => {
+      if (closed) return false;
+      closed = true;
+      clearTimeout(timer);
+      if (markExpired) heldLease.expired = true;
+      else removeHeldLease();
+      state.held.delete(fencingToken);
+      drainInProcessLockWaiters(key, state);
+      return true;
+    };
+
+    const timer = setTimeout(() => void closeSlot(true), leaseMs);
+    timer.unref?.();
+    state.held.set(fencingToken, {
+      ownerRunId,
+      leaseExpiresAtMs: heldLease.leaseExpiresAtMs,
+      expire: () => void closeSlot(true),
+      reclaim: () => void closeSlot(false),
+    });
+
+    const release = () => {
+      if (releasePromise === undefined) {
+        if (!closed && Date.now() >= heldLease.leaseExpiresAtMs) closeSlot(true);
+        removeHeldLease();
+        const result = closeSlot(false)
+          ? { released: true, leaseExpired: false }
+          : { released: false, leaseExpired: heldLease.expired };
+        releasePromise = Promise.resolve(result);
+      }
+      return releasePromise;
+    };
+
+    const slot = {
+      key,
+      concurrency,
+      fencingToken,
+      leaseExpiresAt,
+      release,
+      async [Symbol.asyncDispose]() {
+        await release();
+      },
+    };
+    const fallbackAsyncDispose = Symbol.for("Symbol.asyncDispose");
+    if (!(fallbackAsyncDispose in slot)) {
+      Object.defineProperty(slot, fallbackAsyncDispose, {
+        value: slot[Symbol.asyncDispose],
+        configurable: true,
+      });
+    }
+    return slot;
+  };
+
+  if (state.waiters.length === 0 && state.held.size < concurrency) {
+    return grant();
+  }
+  return await new Promise((resolve, reject) => {
+    state.waiters.push({
+      ownerRunId,
+      concurrency,
+      grantAndResolve: () => resolve(grant()),
+      reject,
+    });
+  });
 }
 
 function makeThenableHook<T>(
@@ -69,6 +330,7 @@ function makeThenableHook<T>(
   iterator: () => AsyncIterator<T>,
   dispose: () => unknown,
   extra?: { readonly url: string },
+  beforeAwait?: () => void,
 ) {
   return {
     token,
@@ -79,6 +341,11 @@ function makeThenableHook<T>(
       onfulfilled?: ((value: T) => TResult1 | PromiseLike<TResult1>) | null,
       onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
     ): Promise<TResult1 | TResult2> {
+      try {
+        beforeAwait?.();
+      } catch (error) {
+        return Promise.reject(error).then(onfulfilled, onrejected);
+      }
       return next()
         .finally(() => {
           dispose();
@@ -114,16 +381,31 @@ const runBodyStep = workflowToolStep(
 
 const workflowShim: InProcessWorkflowShim = {
   createHook<T = unknown>(options?: { readonly token?: string }) {
-    const hook = requireHost("createHook").createHook<T>(options?.token);
+    const host = requireHost("createHook");
+    const ownerRunId = host.runId();
+    assertNoLostLockLease(ownerRunId);
+    const hook = host.createHook<T>(options?.token);
     const iter = hook[Symbol.asyncIterator]();
+    const guardedIter: AsyncIterator<T> = {
+      next: () => {
+        const lost = lostInProcessLockLease(ownerRunId);
+        return lost === undefined ? iter.next() : Promise.reject(lost);
+      },
+      ...(iter.return !== undefined && { return: iter.return.bind(iter) }),
+      ...(iter.throw !== undefined && { throw: iter.throw.bind(iter) }),
+    };
     return makeThenableHook(
       hook.token,
-      async () => (await iter.next()).value,
-      () => iter,
+      async () => (await guardedIter.next()).value,
+      () => guardedIter,
       () => hook.dispose(),
+      undefined,
+      () => assertNoLostLockLease(ownerRunId),
     );
   },
   createWebhook(options) {
+    const ownerRunId = currentHost()?.runId();
+    if (ownerRunId !== undefined) assertNoLostLockLease(ownerRunId);
     const token = options?.token ?? `whk_${randomUUID()}`;
     const baseUrl = (process.env.WORKFLOW_LOCAL_BASE_URL ?? "http://127.0.0.1:3000").replace(
       /\/+$/,
@@ -140,10 +422,13 @@ const workflowShim: InProcessWorkflowShim = {
         else queue.push(req);
       },
     });
-    const next = () =>
-      queue.length > 0
+    const next = () => {
+      const lost = ownerRunId === undefined ? undefined : lostInProcessLockLease(ownerRunId);
+      if (lost !== undefined) return Promise.reject(lost);
+      return queue.length > 0
         ? Promise.resolve(queue.shift()!)
         : new Promise<RequestWithResponse>((r) => waiting.push(r));
+    };
     return makeThenableHook(
       token,
       next,
@@ -156,6 +441,7 @@ const workflowShim: InProcessWorkflowShim = {
       },
       dispose,
       { url: `${baseUrl}/.well-known/workflow/v1/webhook/${encodeURIComponent(token)}` },
+      ownerRunId === undefined ? undefined : () => assertNoLostLockLease(ownerRunId),
     );
   },
   getWorkflowMetadata() {
@@ -170,18 +456,34 @@ const workflowShim: InProcessWorkflowShim = {
     };
   },
   hasHost: () => currentHost() !== undefined,
+  lock: async (key, options, createLostError) =>
+    await acquireInProcessLock(requireHost("lock").runId(), key, options, createLostError),
   resumeHook: (token, payload) => deliverToHostedHook(token, payload),
   resumeWebhook: dispatchInProcessWebhook,
-  runBody: async <T>(ctx: ToolContext, fn: () => Promise<T>): Promise<T> =>
-    (await runBodyStep(ctx, { ctx }, requireHost("runBody"), fn)) as T,
-  sleep: (duration) => requireHost("sleep").sleep(parseDurationMs(duration)),
+  runBody: async <T>(ctx: ToolContext, fn: () => Promise<T>): Promise<T> => {
+    const host = requireHost("runBody");
+    assertNoLostLockLease(host.runId());
+    return (await runBodyStep(ctx, { ctx }, host, fn)) as T;
+  },
+  sleep: async (duration) => {
+    const host = requireHost("sleep");
+    assertNoLostLockLease(host.runId());
+    await host.sleep(parseDurationMs(duration));
+  },
   async start(workflow, args) {
+    const host = currentHost();
+    if (host !== undefined) assertNoLostLockLease(host.runId());
     const runId = `wrun_in_process_${createUlid()}`;
     let status: "pending" | "running" | "completed" | "failed" | "cancelled" = "running";
     let rejectCancel!: (error: Error) => void;
     const cancelled = new Promise<never>((_r, reject) => (rejectCancel = reject));
     void cancelled.catch(() => {});
-    const host = currentHost();
+    const childHost: RunHost | undefined =
+      host === undefined
+        ? undefined
+        : Object.create(host, {
+            runId: { configurable: true, enumerable: true, value: () => runId },
+          });
     const runWorkflow = async () => {
       if (status === "cancelled") throw new Error(`Workflow run "${runId}" was cancelled.`);
       return await workflow(...(args ?? []));
@@ -189,7 +491,9 @@ const workflowShim: InProcessWorkflowShim = {
     const execution = Promise.resolve()
       .then(() =>
         withoutActiveContextScope(() =>
-          host === undefined ? runWorkflow() : runWithInProcessWorkflowHost(host, runWorkflow),
+          childHost === undefined
+            ? runWorkflow()
+            : runWithInProcessWorkflowHost(childHost, runWorkflow),
         ),
       )
       .then(
@@ -211,15 +515,24 @@ const workflowShim: InProcessWorkflowShim = {
       async cancel() {
         if (status === "completed" || status === "failed" || status === "cancelled") return;
         status = "cancelled";
+        reclaimInProcessLocks(runId);
         rejectCancel(new Error(`Workflow run "${runId}" was cancelled.`));
       },
     };
   },
 };
 
-export function runWithInProcessWorkflowHost<T>(host: RunHost, fn: () => Promise<T>): Promise<T> {
+export async function runWithInProcessWorkflowHost<T>(
+  host: RunHost,
+  fn: () => Promise<T>,
+): Promise<T> {
   setInProcessWorkflowShim(workflowShim);
-  return withContextScopeValue(IN_PROCESS_WORKFLOW_HOST_KEY, host, fn);
+  const isTopLevel = currentHost() !== host;
+  try {
+    return await withContextScopeValue(IN_PROCESS_WORKFLOW_HOST_KEY, host, fn);
+  } finally {
+    if (isTopLevel) reclaimInProcessLocks(host.runId());
+  }
 }
 
 export async function dispatchInProcessWebhook(

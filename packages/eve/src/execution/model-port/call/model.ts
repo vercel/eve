@@ -1,5 +1,6 @@
-import { gateway, type LanguageModel, type LanguageModelMiddleware, wrapLanguageModel } from "ai";
+import { gateway as defaultGateway, type LanguageModel } from "ai";
 
+import type { GatewayModelPort } from "#context/core-host.js";
 import type { KernelConfig } from "#harness/types.js";
 import {
   evaluateStepModel,
@@ -9,24 +10,14 @@ import {
   type ValueRun,
 } from "#definitions/harness/stack.js";
 import type { RuntimeModel } from "#internal/runtime-model.js";
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
-import { readEnv } from "#shared/node-runtime.js";
-import { appendPackageUserAgent } from "#internal/user-agent.js";
+import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 
 export function buildGatewayAttributionHeaders(
   profile: ModelProfile,
   runtimeIdentity: KernelConfig["runtimeIdentity"],
+  gateway?: GatewayModelPort,
 ): Record<string, string> | undefined {
-  if (!profile.gateway) return undefined;
-
-  const title = runtimeIdentity?.agentName ?? runtimeIdentity?.agentId;
-  const deploymentHost = readEnv("VERCEL_PROJECT_PRODUCTION_URL") || readEnv("VERCEL_URL");
-  const referer = deploymentHost ? `https://${deploymentHost}` : undefined;
-
-  const headers: Record<string, string> = Object.fromEntries(appendPackageUserAgent(new Headers()));
-  if (title) headers["x-title"] = title;
-  if (referer) headers["http-referer"] = referer;
-  return headers;
+  return gateway?.attributionHeaders?.(profile, runtimeIdentity);
 }
 
 const MAX_GATEWAY_TAG_LENGTH = 64;
@@ -50,8 +41,8 @@ export function resolveDefaultLanguageModel(
 ): Exclude<LanguageModel, string> | undefined {
   if (typeof model !== "string") return model;
   const provider =
-    (Reflect.get(globalThis, "AI_SDK_DEFAULT_PROVIDER") as DefaultGatewayProvider | undefined) ??
-    gateway;
+    (globalThis as { AI_SDK_DEFAULT_PROVIDER?: DefaultGatewayProvider }).AI_SDK_DEFAULT_PROVIDER ??
+    defaultGateway;
   return typeof provider.languageModel === "function" ? provider.languageModel(model) : undefined;
 }
 
@@ -59,19 +50,9 @@ export function withGatewayTraceContext(
   model: LanguageModel,
   profile: ModelProfile,
   createTraceContextHeaders?: () => Record<string, string> | undefined,
+  gateway?: GatewayModelPort,
 ): LanguageModel {
-  if (!profile.gateway || createTraceContextHeaders === undefined) return model;
-  const gatewayModel = resolveDefaultLanguageModel(model);
-  if (gatewayModel === undefined || gatewayModel.provider.split(".")[0] !== "gateway") return model;
-  const middleware: LanguageModelMiddleware = {
-    async transformParams({ params }) {
-      const traceHeaders = createTraceContextHeaders();
-      return traceHeaders === undefined
-        ? params
-        : { ...params, headers: { ...params.headers, ...traceHeaders } };
-    },
-  };
-  return wrapLanguageModel({ model: gatewayModel, middleware });
+  return gateway?.withTraceContext?.(model, profile, createTraceContextHeaders) ?? model;
 }
 
 export async function resolveEffectiveRuntimeModel(

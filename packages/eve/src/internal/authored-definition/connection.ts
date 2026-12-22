@@ -13,6 +13,7 @@ import type {
 import { normalizeAuthorizationSpec } from "#shared/validate-authorization.js";
 import { expectObjectRecord, expectOnlyKnownKeys } from "#internal/authored-module.js";
 import { parseJsonValue } from "#shared/json.js";
+import { isLoopbackHostname, isReservedIpAddress } from "#shared/network-address.js";
 
 const KNOWN_TOP_LEVEL_KEYS = [
   "approval",
@@ -335,6 +336,16 @@ function validateBaseUrl(record: Record<string, unknown>, message: string): void
   }
 }
 
+function isLocalOrInternalHostname(hostname: string): boolean {
+  if (isLoopbackHostname(hostname) || isReservedIpAddress(hostname)) return true;
+  const normalized = hostname.trim().toLowerCase().replace(/\.$/u, "");
+  if (normalized.length === 0) return false;
+  if (!normalized.includes(".") && !normalized.includes(":")) return true;
+  return (
+    normalized.endsWith(".internal") || normalized.endsWith(".local") || normalized.endsWith(".svc")
+  );
+}
+
 function validateUrl(record: Record<string, unknown>, message: string): void {
   if (typeof record.url !== "string" || !URL.canParse(record.url)) {
     throw new Error(`${message} The "url" field must be a valid URL.`);
@@ -344,6 +355,11 @@ function validateUrl(record: Record<string, unknown>, message: string): void {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(
       `${message} The "url" field must use the http or https protocol, got "${parsed.protocol}".`,
+    );
+  }
+  if (parsed.protocol === "http:" && !isLocalOrInternalHostname(parsed.hostname)) {
+    throw new Error(
+      `${message} The "url" field must use https for non-local hosts, got "${parsed.protocol}//${parsed.host}".`,
     );
   }
 }

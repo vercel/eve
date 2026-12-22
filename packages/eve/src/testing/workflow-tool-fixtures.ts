@@ -1,4 +1,4 @@
-import { createHook, sleep as workflowSleep } from "#compiled/@workflow/core/index.js";
+import { createHook, sleep as workflowSleep } from "@workflow/core";
 
 import type {
   WorkflowServeContext,

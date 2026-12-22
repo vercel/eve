@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { installShutdownSignal, waitForShutdownSignal } from "#cli/shutdown.js";
 
@@ -26,5 +26,25 @@ describe("installShutdownSignal", () => {
 
     expect(process.listenerCount("SIGINT")).toBe(sigint);
     expect(process.listenerCount("SIGTERM")).toBe(sigterm);
+  });
+
+  it("invokes onForceStop before exiting on a second SIGTERM", () => {
+    const onStop = vi.fn();
+    const onForceStop = vi.fn();
+    const exitSpy = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    const lifecycle = installShutdownSignal({ onForceStop, onStop });
+    try {
+      process.emit("SIGTERM", "SIGTERM");
+      expect(onStop).toHaveBeenCalledOnce();
+      expect(onForceStop).not.toHaveBeenCalled();
+      expect(exitSpy).not.toHaveBeenCalled();
+
+      process.emit("SIGTERM", "SIGTERM");
+      expect(onForceStop).toHaveBeenCalledOnce();
+      expect(exitSpy).toHaveBeenCalledWith(143);
+    } finally {
+      lifecycle.dispose();
+      exitSpy.mockRestore();
+    }
   });
 });

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { trace } from "#compiled/@opentelemetry/api/index.js";
+import { trace } from "@opentelemetry/api";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "successor-run" }),
   getStepMetadata: () => ({ stepId: "turn-step", attempt: 1 }),
 }));

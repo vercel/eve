@@ -2113,37 +2113,81 @@ export default { description: "Read a note.", execute: () => note };`,
     });
   });
 
-  it.each(["?raw", ""])(
-    "rejects asset imports outside the authored package (%j)",
-    async (suffix) => {
-      const app = await createApp({
-        files: {
-          "agent/tools/outside_asset.ts": `export default {};
+  it("loads text and bytes import attributes beside ?raw", async () => {
+    const app = await createApp({
+      files: {
+        "agent/assets/logo.png": "png-bytes",
+        "agent/lib/snippet.ts": "export const snippet = 1;\n",
+        "agent/prompts/system.md": "# System\n",
+        "agent/tools/use_attributes.ts": [
+          'import bytes from "../assets/logo.png" with { type: "bytes" };',
+          'import imageUrl from "../assets/logo.png";',
+          'import snippet from "../lib/snippet.ts" with { type: "text" };',
+          'import raw from "../prompts/system.md?raw";',
+          'import text from "../prompts/system.md" with { type: "text" };',
+          "",
+          "export default {",
+          '  description: "Use import attributes.",',
+          "  async execute() {",
+          '    const dynamic = await import("../prompts/system.md", { with: { type: "text" } });',
+          "    return { bytes: Array.from(bytes), dynamic: dynamic.default, imageUrl, isBytes: bytes instanceof Uint8Array, raw, snippet, text };",
+          "  },",
+          "};",
+          "",
+        ].join("\n"),
+      },
+      name: "import-attribute-assets",
+    });
+
+    const moduleNamespace = await loadAuthoredModuleNamespace(
+      join(app.appRoot, "agent", "tools", "use_attributes.ts"),
+    );
+    const tool = moduleNamespace.default as { execute(): Promise<unknown> };
+
+    await expect(tool.execute()).resolves.toEqual({
+      bytes: [...Buffer.from("png-bytes")],
+      dynamic: "# System\n",
+      imageUrl: "data:image/png;base64,cG5nLWJ5dGVz",
+      isBytes: true,
+      raw: "# System\n",
+      snippet: "export const snippet = 1;\n",
+      text: "# System\n",
+    });
+  });
+
+  it.each([
+    ["?raw", ""],
+    ["", ' with { type: "text" }'],
+    ["", ' with { type: "bytes" }'],
+    ["", ""],
+  ])("rejects asset imports outside the authored package (%j%j)", async (suffix, attributes) => {
+    const app = await createApp({
+      files: {
+        "agent/tools/outside_asset.ts": `export default {};
 `,
-        },
-        name: "outside-asset-import",
-      });
-      const outsideFileName = `${basename(app.appRoot)}.txt`;
-      const outsidePath = join(app.appRoot, "..", outsideFileName);
-      const modulePath = join(app.appRoot, "agent", "tools", "outside_asset.ts");
+      },
+      name: "outside-asset-import",
+    });
+    const outsideFileName = `${basename(app.appRoot)}.txt`;
+    const outsidePath = join(app.appRoot, "..", outsideFileName);
+    const modulePath = join(app.appRoot, "agent", "tools", "outside_asset.ts");
 
-      try {
-        await Promise.all([
-          writeFile(outsidePath, "outside\n"),
-          writeFile(
-            modulePath,
-            `import value from "../../../${outsideFileName}${suffix}";\nexport default value;\n`,
-          ),
-        ]);
+    try {
+      await Promise.all([
+        writeFile(outsidePath, "outside\n"),
+        writeFile(
+          modulePath,
+          `import value from "../../../${outsideFileName}${suffix}"${attributes};\nexport default value;\n`,
+        ),
+      ]);
 
-        await expect(loadAuthoredModuleNamespace(modulePath)).rejects.toThrow(
-          /resolves outside package root/,
-        );
-      } finally {
-        await rm(outsidePath, { force: true });
-      }
-    },
-  );
+      await expect(loadAuthoredModuleNamespace(modulePath)).rejects.toThrow(
+        /resolves outside package root/,
+      );
+    } finally {
+      await rm(outsidePath, { force: true });
+    }
+  });
 
   it("loads ?raw imports inside a symlinked workspace package", async () => {
     const app = await createApp({

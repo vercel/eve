@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { captureConsoleOutput } from "#testing/log-records.js";
@@ -74,17 +74,23 @@ describe("adversarial defineHarness DST", () => {
           },
         };
 
-        const harness = defineHarness({
-          ...(naked && { extends: false as const }),
+        const baseHarness = defineHarness({
           ...(scenario === "loop-cap" && {
             next: () => ({ model: { message: "keep looping" } }),
           }),
           ...(scenario === "compact-empty" && {
+            ...(naked && {
+              call: async (ctx, below) => {
+                if (ctx.purpose === "turn") await ctx.compact();
+                return await below();
+              },
+            }),
             compact: async () => [],
           }),
           instructions: async (_ctx, below) => [...(await below()), `seed=${seedIndex}`],
           on,
         });
+        const harness = naked ? { replace: baseHarness } : baseHarness;
 
         const { model } = createScriptedModel(() => {
           modelCalls += 1;
@@ -177,7 +183,7 @@ describe("adversarial defineHarness DST", () => {
     const session = createCoreSession({
       agent: {
         harness: defineHarness({
-          provideTools: {
+          tools: {
             ship: defineTool({
               approval: () => "user-approval",
               description: "Ship revision 1",
@@ -188,7 +194,7 @@ describe("adversarial defineHarness DST", () => {
               inputSchema: z.object({ target: z.string() }),
             }),
           },
-          tools: async (_ctx, below) => {
+          selectTools: async (_ctx, below) => {
             const base = await below();
             return {
               ...base,

@@ -50,7 +50,7 @@ npx eve@latest init my-agent
 ```
 
 This creates a new `my-agent` directory, installs its dependencies, initializes Git, and starts
-the interactive terminal UI. The generated agent uses `openai/gpt-6-luna-fast` with high reasoning.
+the interactive terminal UI. The generated agent uses `google/gemini-helium` with medium reasoning.
 
 To start with another AI Gateway model, pass its model ID:
 
@@ -100,8 +100,8 @@ Choose the model in `agent/agent.ts`:
 import { defineAgent } from "eve";
 
 export default defineAgent({
-  model: "openai/gpt-6-luna-fast",
-  reasoning: "high",
+  model: "google/gemini-helium",
+  reasoning: "medium",
 });
 ```
 

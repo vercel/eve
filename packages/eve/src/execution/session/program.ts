@@ -30,7 +30,8 @@ import {
   type TurnControl,
 } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelWorkingTasks, retireIdleTasks, sessionTaskTable } from "#execution/tasks/session.js";
+import { cancelWorkingTasks, retireIdleTasks } from "#execution/session/task-steps.js";
+import { sessionTaskTable } from "#execution/tasks/session.js";
 import { workingTasks } from "#execution/tasks/table.js";
 import type { TurnOutcome, TurnStepPayload } from "#execution/session/turn-step-types.js";
 import { settleCancelledTurnStep } from "#hosts/workflow/runtime/settle-cancelled-turn-step.js";

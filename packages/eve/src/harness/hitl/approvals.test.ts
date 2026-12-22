@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
 
+import type { ModelMessage, ToolCallPart } from "ai";
+
 import { approvalOpened } from "#harness/interaction-facts.js";
 import { saveTransition, sessionView, type Transition } from "#harness/session-machine/commit.js";
-import { batchCall, batchMessages } from "#execution/code-mode/programs.js";
 import type { ApprovalAsk } from "#harness/session-machine/state.js";
 import { matchSignIns } from "#harness/session-machine/host-transitions.js";
 import { settle } from "#harness/session-machine/transitions.js";
@@ -10,6 +11,17 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import { withParkedStep, withPublished } from "#testing/session-machine.js";
 import { askRecheckedApprovals, openDeferredApprovals, requireSignIn } from "./approvals.js";
+
+const batchCall = (callId: string, toolName: string, input: unknown): ToolCallPart => ({
+  input,
+  toolCallId: callId,
+  toolName,
+  type: "tool-call",
+});
+
+const batchMessages = (calls: readonly ToolCallPart[]): ModelMessage[] => [
+  { content: [...calls], role: "assistant" },
+];
 
 const BASE: HarnessSession = {
   compaction: {},

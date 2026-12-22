@@ -1,10 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  RunExpiredError,
-  WorkflowRunNotFoundError,
-  WorkflowWorldError,
-} from "#compiled/@workflow/errors/index.js";
+import { RunExpiredError, WorkflowRunNotFoundError, WorkflowWorldError } from "@workflow/errors";
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";

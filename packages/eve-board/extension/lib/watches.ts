@@ -317,7 +317,7 @@ async function withRegistrationLock<T>(
   boardKey: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  const key = `${boardKey}\n${client.profile}`;
+  const key = JSON.stringify([boardKey, client.profile]);
   const previous = localLocks.get(key) ?? Promise.resolve();
   const turn = previous
     .catch(() => {})

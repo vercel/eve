@@ -1,6 +1,6 @@
 import { traceStepIndex } from "#instrumentation/scope.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
-import { ROOT_CONTEXT, context, trace } from "#compiled/@opentelemetry/api/index.js";
+import { ROOT_CONTEXT, context, trace } from "@opentelemetry/api";
 
 import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { createAgentApprovalInstrumentation } from "#instrumentation/tracing/eve/agent-approval-instrumentation.js";
@@ -45,7 +45,7 @@ import type {
   AgentTelemetry,
   AttemptOperation,
   ModelOperation,
-} from "#compiled/@vercel/agent-runs/index.js";
+} from "@vercel/agent-runs";
 import { isUserMessageKind } from "#harness/messages.js";
 import { isTurnCancellation } from "#harness/turn-cancellation.js";
 import { isObject } from "#shared/guards.js";
@@ -358,6 +358,17 @@ export function createAgentOtelInstrumentation(
         operation.attributes({ "gen_ai.generation.id": cost.generationId });
       const routing = gatewayRoutingAttributes(event.providerMetadata);
       if (routing !== undefined) target.attributes(routing);
+      if (
+        operation !== undefined &&
+        event.providerToolCalls !== undefined &&
+        event.providerToolCalls.length > 0
+      ) {
+        const names = [...new Set(event.providerToolCalls.map((call) => call.toolName))];
+        operation.attributes({
+          "eve.provider_tool_calls.count": event.providerToolCalls.length,
+          "eve.provider_tool_calls.names": names,
+        });
+      }
     }
     if (operation === undefined) return;
     if (event.outcome === "completed")

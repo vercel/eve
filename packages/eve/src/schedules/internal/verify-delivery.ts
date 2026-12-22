@@ -1,5 +1,5 @@
-import type { Schedule as VercelSchedule } from "#compiled/@vercel/schedules/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { Schedule as VercelSchedule } from "@vercel/schedules";
+import { z } from "zod";
 
 import { deriveEveScheduleQueueTopic } from "#schedules/runtime/queue-namespace.js";
 

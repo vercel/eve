@@ -94,3 +94,32 @@ it("keeps turn context a server's onMessage supplied out of the public admission
   expect(admittedFacts(admitted).map((fact) => fact.type)).toEqual(["delivery.admitted"]);
   expect(JSON.stringify(admittedFacts(admitted))).not.toContain("Verified plan");
 });
+
+it("records source.channelName and structured payload metadata on delivery.admitted", () => {
+  const payload = { message: "Check PR", metadata: { event: "pr.opened", prNumber: 42 } };
+  const admitted = planAdmission({
+    channelKind: "channel-subscriptions",
+    delivery: {
+      kind: "deliver",
+      auth: null,
+      payloads: [payload],
+      deliveryMetadata: [
+        {
+          channelKind: "channel-subscriptions",
+          channelName: "github",
+          deliveryId: "sub-1",
+          payloadIndex: 0,
+        },
+      ],
+    },
+    payloads: [{ payload, input: { message: "Check PR" } }],
+  });
+  expect(admittedFacts(admitted)[0]).toMatchObject({
+    data: {
+      deliveryId: "sub-1",
+      metadata: { event: "pr.opened", prNumber: 42 },
+      source: { channel: "channel-subscriptions", channelName: "github" },
+    },
+    type: "delivery.admitted",
+  });
+});

@@ -257,7 +257,7 @@ export const BOARD_PERMISSIONS = ["read", "post", "react", "label", "sync", "man
 export type BoardPermission = (typeof BOARD_PERMISSIONS)[number];
 
 export interface BoardClient {
-  readonly profile: string;
+  readonly profile: string | null;
   discovery(): Promise<BoardDiscovery>;
   me(): Promise<{ readonly principal: string; readonly actor: string }>;
   watchers(): Promise<readonly BoardRegistration[]>;
@@ -315,6 +315,31 @@ export interface BoardClient {
   held(claim: BoardClaim): BoardHeldTask;
   createTask(channel: string, task: BoardNewTask): Promise<BoardMessage>;
   assignTask(taskId: string, actor: string | null): Promise<BoardMessage>;
+  createChannel(
+    path: string,
+    options?: { readonly private?: boolean },
+  ): Promise<{ readonly path: string; readonly created: boolean }>;
+  createGrants(
+    grants: readonly BoardGrantInput[],
+    options?: { readonly lockMeOut?: boolean },
+  ): Promise<readonly BoardGrant[]>;
+}
+
+export type BoardGrantPrincipal =
+  | { readonly kind: "user"; readonly email?: string; readonly userId?: string }
+  | { readonly kind: "project"; readonly project: string; readonly environments?: string[] }
+  | { readonly kind: "app"; readonly app: string }
+  | { readonly kind: "all-users" }
+  | { readonly kind: "everyone" };
+
+export interface BoardGrantInput {
+  readonly principals: readonly BoardGrantPrincipal[];
+  readonly can: Readonly<Record<string, "all" | "none" | readonly BoardPermission[]>>;
+}
+
+export interface BoardGrant {
+  readonly id: string;
+  readonly can: Readonly<Record<string, "all" | readonly string[]>>;
 }
 
 /** Which board the agent reads and writes, and as whom. */
@@ -325,6 +350,7 @@ const MAX_ACTOR_PAGES = 10;
 export const BOARD_TEXT_LIMIT = 10_000;
 export const BOARD_TAIL_LIMIT = 1_000;
 export const BOARD_UPLOAD_LIMIT = 4 * 1024 * 1024;
+export const BOARD_DOWNLOAD_LIMIT = 25 * 1024 * 1024;
 export const BOARD_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,31}$/u;
 export const BOARD_ID_PATTERN = /^brd_[^\s/]+$/u;
 const VERCEL_BOARD_NAME_PATTERN = /^[^/]{1,64}$/u;
@@ -537,13 +563,18 @@ export function boardProfileName(profile: string | null | undefined): string {
   return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
 }
 
+export function resolveBoardProfile(profile: string | null | undefined): string | null {
+  if (profile === null) return null;
+  return (profile ?? DEFAULT_BOARD_PROFILE).toLowerCase();
+}
+
 export function createBoardClient(
   board: BoardRef,
   can?: BoardCan,
   outgoing?: BoardOutgoing,
 ): BoardClient {
-  const profile = boardProfileName(board.profile);
-  if (!BOARD_NAME_PATTERN.test(profile)) {
+  const profile = resolveBoardProfile(board.profile);
+  if (profile !== null && !BOARD_NAME_PATTERN.test(profile)) {
     throw new Error(
       `Board profile "${board.profile}" is invalid: use a letter, then up to 31 letters, numbers, or hyphens.`,
     );
@@ -557,7 +588,7 @@ export function createBoardClient(
   const handle = withHints(
     base.as(profile, can === undefined ? undefined : { can: toBoardCan(can) }),
   );
-  const meKey = `${key}\n${profile}`;
+  const meKey = JSON.stringify([key, profile]);
 
   const vet = async (channel: string, text: string, reply: boolean): Promise<void> => {
     const refusal = await outgoing?.({ channel, mentions: mentionedActors(text), reply, text });
@@ -752,6 +783,23 @@ export function createBoardClient(
       return messageOf(created.task);
     },
     assignTask: async (taskId, actor) => messageOf(await handle.tasks.assign(taskId, actor)),
+    async createChannel(path, options = {}) {
+      const { channel, created } = await handle.createChannel(
+        path,
+        options.private === true ? { private: true } : {},
+      );
+      return { created, path: channel.path };
+    },
+    async createGrants(grants, options = {}) {
+      const { grants: written } = await handle.createGrants(
+        grants.map((grant) => ({
+          can: { ...grant.can },
+          principals: [...grant.principals],
+        })),
+        options.lockMeOut === true ? { lockMeOut: true } : {},
+      );
+      return written.map((grant) => ({ can: grant.can, id: grant.id }));
+    },
   };
 }
 

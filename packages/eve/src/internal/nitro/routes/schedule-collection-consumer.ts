@@ -1,9 +1,5 @@
-import {
-  handleCallback,
-  type MessageHandler,
-  type RetryHandler,
-} from "#compiled/@vercel/queue/index.js";
-import { SchedulesApiError, SchedulesClient } from "#compiled/@vercel/schedules/index.js";
+import { handleCallback, type MessageHandler, type RetryHandler } from "@vercel/queue";
+import { SchedulesApiError, SchedulesClient } from "@vercel/schedules";
 
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
@@ -22,7 +18,7 @@ import {
   readVercelScheduleClientOptions,
   VERCEL_SCHEDULES_CLIENT_HEADERS,
 } from "#schedules/providers/vercel.js";
-import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";
+import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
 import {
   loadScheduleCollectionDefinition,
@@ -95,7 +91,7 @@ export function createScheduleCollectionConsumer(config: NitroArtifactsConfig): 
           bundle,
           runtime:
             inProcess?.runtime ??
-            createWorkflowRuntime({
+            (await workflowRuns.loadCreateRuntime())({
               compiledArtifactsSource:
                 bundle.compiledArtifactsSource ?? resolveNitroCompiledArtifactsSource(config),
             }),

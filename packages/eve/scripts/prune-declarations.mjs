@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, readdir, realpath, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { createRequire, isBuiltin } from "node:module";
+import { dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
+
+import { collectModuleSpecifiers, loadRolldownParseAst, parsePackageName } from "./rolldown.mjs";
 
 const RESOLUTIONS = [
   ["--module", "nodenext", "--moduleResolution", "nodenext"],
@@ -28,6 +30,7 @@ const targets = (value) =>
   typeof value === "string" ? [value] : Object.values(value ?? {}).flatMap(targets);
 const DECLARATION = /\.d\.[cm]?ts$/u;
 for (const [subpath, value] of Object.entries(manifest.exports ?? {})) {
+  if (subpath.startsWith("./internal/compiled/")) continue;
   const subpathTargets = targets(value);
   if (
     subpathTargets.some((target) => /\.[cm]?js$/u.test(target)) &&
@@ -107,11 +110,57 @@ const missing = roots.filter((root) => !reachable.has(root));
 if (missing.length > 0) throw new Error(`tsc did not list the root ${missing.join(", ")}.`);
 
 const dist = join(packageRoot, "dist");
-const unreachable = (await readdir(dist, { recursive: true }))
+const allDeclarations = (await readdir(dist, { recursive: true }))
   .filter((file) => file.endsWith(".d.ts"))
-  .map((file) => join(dist, file))
-  .filter((file) => !reachable.has(file));
+  .map((file) => join(dist, file));
+const unreachable = allDeclarations.filter((file) => !reachable.has(file));
 await Promise.all(unreachable.map((file) => rm(file)));
+
+const { parseAst } = await loadRolldownParseAst();
+const surviving = allDeclarations.filter((file) => reachable.has(file));
+const allowedDeclarationPackages = new Set([
+  ...Object.keys(manifest.dependencies ?? {}),
+  ...Object.keys(manifest.peerDependencies ?? {}),
+  manifest.name,
+]);
+allowedDeclarationPackages.delete("zod");
+
+function extractDeclarationSpecifiers(source, filePath) {
+  const ast = parseAst(source, { astType: "ts", lang: "dts", sourceType: "module" }, filePath);
+  return collectModuleSpecifiers(ast, { includeDynamic: false, includeTypes: true });
+}
+
+const declarationLeaks = [];
+for (const file of surviving) {
+  const rel = relative(packageRoot, file).replaceAll("\\", "/");
+  const source = await readFile(file, "utf8");
+  for (const specifier of extractDeclarationSpecifiers(source, rel)) {
+    if (
+      specifier.startsWith(".") ||
+      specifier.startsWith("/") ||
+      specifier.startsWith("#") ||
+      isBuiltin(specifier)
+    ) {
+      if (specifier.startsWith("#compiled/")) {
+        declarationLeaks.push(`${rel} imports banned #compiled/* specifier "${specifier}".`);
+      }
+      continue;
+    }
+    const pkg = parsePackageName(specifier);
+    if (!allowedDeclarationPackages.has(pkg)) {
+      declarationLeaks.push(
+        `${rel} leaks banned or undeclared declaration package "${specifier}" (package "${pkg}").`,
+      );
+    }
+  }
+}
+
+if (declarationLeaks.length > 0) {
+  throw new Error(
+    `Declaration boundary check failed:\n${declarationLeaks.map((line) => `  - ${line}`).join("\n")}`,
+  );
+}
+
 console.log(
   `Removed ${unreachable.length} declarations that no export or template import reaches.`,
 );

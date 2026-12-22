@@ -70,7 +70,7 @@ const mocks = vi.hoisted(() => {
   };
 });
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({ createHook: mocks.createHook }));
+vi.mock("@workflow/core", () => ({ createHook: mocks.createHook }));
 vi.mock("#execution/agent-sessions/requests.js", () => ({
   forwardAgentSessionRequest: vi.fn(async () => {}),
 }));

@@ -9,10 +9,7 @@ let warnedMissingEveOtelIntegration = false;
 
 export async function ensureOtelIntegration(): Promise<void> {
   if (eveOtelIntegration !== undefined) return;
-  registrationPromise ??= Promise.all([
-    import("#compiled/@ai-sdk/otel/index.js"),
-    import("ai"),
-  ]).then(
+  registrationPromise ??= Promise.all([import("@ai-sdk/otel"), import("ai")]).then(
     ([{ OpenTelemetry }, { registerTelemetry }]) => {
       if (eveOtelIntegration !== undefined) return;
       eveOtelIntegration = new OpenTelemetry({ runtimeContext: true });

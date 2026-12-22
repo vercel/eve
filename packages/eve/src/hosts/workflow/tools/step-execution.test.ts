@@ -30,7 +30,7 @@ const durable = vi.hoisted(() => ({
   stepId: "step-1",
   entries: new Map<string, unknown[]>(),
 }));
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   getStepMetadata: () => ({ attempt: durable.attempt, stepId: durable.stepId }),
   getWorkflowMetadata: () => ({ workflowRunId: "run-1" }),
   getWritable: ({ namespace }: { namespace: string }) => ({

@@ -44,7 +44,7 @@ export function appLogin(connector: string): () => Promise<string | null> {
       const token = await getToken(connector, { subject: { type: "app" } });
       const response = await fetch("https://api.github.com/graphql", {
         method: "POST",
-        headers: { authorization: `Bearer ${token}` },
+        headers: { authorization: `Bearer ${token}`, "user-agent": "eve-board-factory" },
         body: JSON.stringify({ query: "query { viewer { login } }" }),
       });
       const body = (await response.json()) as { data?: { viewer?: { login?: string } } };

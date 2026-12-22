@@ -1,6 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
 
-import type { Message } from "#compiled/chat/index.js";
+import type { Message } from "chat";
 import { messageContentOf } from "#channels/chat-sdk/index.js";
 import type { QuotedMessage } from "#channels/chat-sdk/reply-context.js";
 

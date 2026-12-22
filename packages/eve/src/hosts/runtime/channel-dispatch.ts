@@ -47,7 +47,7 @@ export class ChannelNotRegisteredError extends Error {
   constructor(channelKey: string, sessionId?: string) {
     const where = sessionId !== undefined ? ` for session "${sessionId}"` : "";
     super(
-      `Channel "${channelKey}" is not registered on this EveRuntime${where}. Register it via createRuntime({ channels: { ${JSON.stringify(channelKey)}: channel } }).`,
+      `Channel "${channelKey}" is not registered on this agent${where}. Register it via createAgent(config, { channels: { ${JSON.stringify(channelKey)}: channel } }).`,
     );
     this.name = "ChannelNotRegisteredError";
     this.channelKey = channelKey;
@@ -99,7 +99,7 @@ export function createRuntimeChannelRegistry(
   const compiled = new Map<string, CompiledChannel<any, any, any>>();
   for (const [key, input] of Object.entries(channels)) {
     if (key.length === 0) {
-      throw new Error("createRuntime({ channels }) keys must be non-empty strings.");
+      throw new Error("createAgent(config, { channels }) keys must be non-empty strings.");
     }
     compiled.set(
       key,
@@ -395,6 +395,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
           await contextStorage.run(container, () => callAdapterEventHandler(adapter, event, ctx));
           live.state = ctx.state;
         },
+        onSettle: () => adapter.settle?.(live.state),
         onClose: () => adapter.close?.(live.state),
       }),
       expectedDispatchedSeq: binding.dispatchedSeq,

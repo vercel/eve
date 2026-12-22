@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ROOT_CONTEXT } from "#compiled/@opentelemetry/api/index.js";
+import { ROOT_CONTEXT } from "@opentelemetry/api";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
 import { readConversationId, resolveConversationId } from "#context/conversation-identity.js";

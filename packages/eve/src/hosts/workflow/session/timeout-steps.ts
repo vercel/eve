@@ -3,7 +3,7 @@ import {
   HookNotFoundError,
   RunExpiredError,
   WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 
 import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { sessionTimeoutWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";

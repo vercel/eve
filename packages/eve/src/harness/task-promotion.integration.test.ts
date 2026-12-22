@@ -7,8 +7,8 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { TASK_SYSTEM_BLOCK } from "#execution/tasks/render.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
@@ -62,7 +62,7 @@ async function runPromotionScenario(
     tools: input.tools,
   });
   await app.run(async () => {
-    const runtime = createTestInProcessRuntime({
+    const runtime = createLocalRuntime({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     runtime.registerWorkflow(PROMOTED_WORKFLOW_ID, input.workflow);

@@ -15,7 +15,7 @@ import type {
 import { CHATGPT_MODEL_SELECTION_PREFIX } from "#shared/chatgpt-model.js";
 import { createStaticSourceChange } from "#source-change/static-source-change.js";
 
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 export type ApplyModelSettingsOutcome =
   | {

@@ -1,6 +1,6 @@
 import { relative } from "node:path";
 
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import { formatNodeEngineOverrideWarning, type NodeEngineOverride } from "#setup/node-engine.js";
 import type { PackageManagerKind } from "#setup/package-manager.js";
