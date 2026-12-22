@@ -802,4 +802,79 @@ describe("bash detach-on-steer", () => {
     expect(steerContexts).toEqual([]);
     expect(seenEvents).not.toContain("task.started");
   });
+
+  it("retains captured stdout and stderr previews when yielding early for steering and later auto-detaching at yieldDeadlineMs", async () => {
+    const encoder = new TextEncoder();
+    const yieldController = new AbortController();
+    yieldController.abort();
+    const sandbox = {
+      readBinaryFile: async () => null,
+      readFile: async () => null,
+      readTextFile: async () => null,
+      removePath: async () => {},
+      resolvePath: (path: string) => path,
+      run: async ({ command }: { command: string }) => {
+        const marker = /printf '%s %s %s %s\\n' (eve-bash:[0-9a-f]+)/u.exec(command)?.[1];
+        if (marker !== undefined) {
+          const out = "build step 1\n";
+          const err = "warn: slow network\n";
+          return {
+            exitCode: 0,
+            stderr: err,
+            stdout: `${marker} 4321 ${Buffer.byteLength(out)} ${Buffer.byteLength(err)}\n${out}`,
+          };
+        }
+        const pollMarker = /printf '%s running\\n' (eve-bash-poll:[0-9a-f]+)/u.exec(command)?.[1];
+        if (pollMarker !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${pollMarker} running\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => ({
+        kill: async () => {},
+        stderr: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode("warn: slow network\n"));
+          },
+        }),
+        stdout: new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode("build step 1\n"));
+          },
+        }),
+        wait: () => new Promise(() => {}),
+      }),
+      writeBinaryFile: async () => {},
+      writeFile: async () => {},
+      writeFiles: async () => {},
+      writeTextFile: async () => {},
+    } as never;
+
+    const fastBash = createBashTool({ yieldSeconds: 10 });
+    const reg = registrationOf(fastBash);
+    if (reg?.kind !== "durable" || !reg.spec) throw new Error("Expected durable bash spec.");
+    const spec = reg.spec;
+    let clock = 1_000;
+    const ctx = {
+      callId: "c-preview",
+      getSandbox: async () => sandbox,
+      now: () => clock,
+      signal: new AbortController().signal,
+      toolDirectory: { descriptions: {}, names: [] },
+      yieldSignal: yieldController.signal,
+    } as never;
+
+    const yielded = await spec.start({ command: "npm run build" }, ctx);
+    expect("wait" in yielded).toBe(true);
+    if (!("wait" in yielded)) return;
+
+    clock = 15_000;
+    const promoted = await spec.resume(yielded.state, { kind: "wake", now: clock }, ctx);
+    expect("detach" in promoted).toBe(true);
+    if (!("detach" in promoted)) return;
+    expect(promoted.detach.receipt).toContain("build step 1");
+    expect(promoted.detach.receipt).toContain("warn: slow network");
+    expect(promoted.detach.state).not.toHaveProperty("previewStdout");
+    expect(promoted.detach.state).not.toHaveProperty("previewStderr");
+  });
 });

@@ -5,8 +5,8 @@ import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 
 export function defaultContinuationDrivers(now?: () => number): readonly ContinuationDriver[] {
   return [
-    createResumableToolDriver(now ? { now } : undefined),
     workflowToolContinuationDriver,
+    createResumableToolDriver(now ? { now } : undefined),
     legacyCodeModeContinuationDriver,
   ];
 }

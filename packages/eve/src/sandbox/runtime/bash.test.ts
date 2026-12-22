@@ -268,6 +268,46 @@ describe("executeBashOnSandbox", () => {
     expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -7777"))).toBe(false);
   });
 
+  it("does not emit an unhandled rejection when yieldSignal is already aborted and child.wait rejects", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const yieldController = new AbortController();
+      yieldController.abort();
+      const encoder = new TextEncoder();
+      const sandbox: SandboxSession = {
+        ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+        run: async ({ command }) => {
+          const marker = /printf '%s %s %s %s\\n' (eve-bash:[0-9a-f]+)/u.exec(command)?.[1];
+          if (marker !== undefined) {
+            return { exitCode: 0, stderr: "", stdout: `${marker} 8888 0 0\n` };
+          }
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+        spawn: async () => ({
+          kill: async () => {},
+          stderr: bufferToStream(encoder.encode("")),
+          stdout: bufferToStream(encoder.encode("")),
+          wait: async () => {
+            throw new Error("spawn wait crashed after early yield");
+          },
+        }),
+      };
+
+      const result = await executeBashOnSandbox(
+        sandbox,
+        { command: "sleep 30" },
+        { onTimeout: "background", yieldSeconds: 30, yieldSignal: yieldController.signal },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(result).toMatchObject({ pid: 8888, status: "running", yieldedBySignal: true });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("rejects non-positive process group ids in poll and cancel helpers", async () => {
     const sandbox = {} as SandboxSession;
     await expect(

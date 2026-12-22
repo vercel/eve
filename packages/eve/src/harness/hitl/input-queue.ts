@@ -34,13 +34,16 @@ export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStep
   if (input.message !== undefined && input.messageConsumed !== true) result.message = input.message;
   if (input.metadata !== undefined && input.messageConsumed !== true)
     result.metadata = input.metadata;
-  const turnInput = preserveFrameworkKind(
+  const turnInput: {
+    auth?: HarnessStepInput["auth"];
+    uploadPolicy?: HarnessStepInput["uploadPolicy"];
+  } & HarnessStepInput = preserveFrameworkKind(
     preserveClientContext(result, input),
     result.message !== undefined ? input : undefined,
   );
   if (isEmptyInput(turnInput)) return undefined;
-  if (input.auth !== undefined) result.auth = input.auth;
-  if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
+  if (input.auth !== undefined) turnInput.auth = input.auth;
+  if (input.uploadPolicy !== undefined) turnInput.uploadPolicy = input.uploadPolicy;
   return turnInput;
 }
 

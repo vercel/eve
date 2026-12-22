@@ -57,7 +57,13 @@ export function canAdmitDuringActiveTurn(
   fallbackTurnAuth?: PrincipalAuth | null,
   recordAuth?: SessionAuthRecord,
 ): boolean {
-  if (entry.continuationWakes !== undefined && entry.continuationWakes.length > 0) return true;
+  if (
+    entry.continuationWakes !== undefined &&
+    entry.continuationWakes.length > 0 &&
+    !hasTurnPayload(entry)
+  ) {
+    return true;
+  }
   const turnAuth = recordAuth === undefined ? fallbackTurnAuth : recordAuth.current;
   return (
     activeStepAdmission(

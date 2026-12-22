@@ -576,7 +576,10 @@ async function waitUpToOrYield<T>(
   | { readonly kind: "timeout" }
   | { readonly kind: "yielded" }
 > {
-  if (yieldSignal?.aborted) return { kind: "yielded" };
+  if (yieldSignal?.aborted) {
+    promise.catch(() => {});
+    return { kind: "yielded" };
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onYield: (() => void) | undefined;
   try {

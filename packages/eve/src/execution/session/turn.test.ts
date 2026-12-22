@@ -2296,6 +2296,86 @@ describe("SessionExecution checkpoints", () => {
     releaseInbox();
     await expect(running).resolves.toMatchObject({ kind: "done", output: "ok" });
   });
+
+  it("refreshes suspended status keepalive during paused on tasks", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const settledState = state("");
+    const timerGates: Array<() => void> = [];
+    let releaseInbox!: () => void;
+    const inboxGate = new Promise<void>((resolve) => {
+      releaseInbox = resolve;
+    });
+    let inboxPending = false;
+    const inbox: SessionInbox = {
+      ...idleInbox(),
+      hasPending: () => inboxPending,
+      whenPending: () => inboxGate,
+      next: vi.fn(async (): Promise<SessionInboxPayload> => {
+        await inboxGate;
+        inboxPending = false;
+        return {
+          from: {
+            callId: "research-call",
+            input: {},
+            runId: "research-run",
+            sequence: 0,
+            stepIndex: 0,
+            taskId,
+            toolName: "research",
+            turnId: "turn_0",
+          },
+          kind: "outcome",
+          result: { output: "done", status: "completed" },
+        };
+      }),
+    };
+    const refreshChannelStatus = vi.fn(
+      stepWork(async (input: Entered<{ serializedContext: Record<string, unknown> }>) => ({
+        active: true,
+        serializedContext: input.serializedContext,
+      })),
+    );
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      refreshChannelStatus,
+      until: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            timerGates.push(resolve);
+          }),
+      ),
+    };
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async () => ({
+          action: "paused",
+          on: "tasks",
+          serializedContext: {},
+          sessionState,
+          statusKeepalive: { intervalMs: 1_000, maxRefreshes: 5 },
+          taskIds: [taskId],
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "task-keepalive-ok",
+          serializedContext: input.serializedContext,
+          sessionState: settledState,
+        })),
+      );
+
+    const running = createExecution({ host, inbox, sessionState }).runTurn(undefined);
+
+    await vi.waitFor(() => expect(timerGates).toHaveLength(1));
+    timerGates[0]!();
+    await vi.waitFor(() => expect(refreshChannelStatus).toHaveBeenCalledTimes(1));
+
+    inboxPending = true;
+    releaseInbox();
+    await expect(running).resolves.toMatchObject({ kind: "done", output: "task-keepalive-ok" });
+  });
 });
 
 const PUBLISHED = "test.published";

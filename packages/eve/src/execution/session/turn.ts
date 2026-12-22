@@ -374,7 +374,7 @@ export class SessionExecution {
         ? this.input.host.until(continuationWakeAt).then(() => CONTINUATION_WAKE_ID)
         : undefined;
     const keepalive =
-      paused.on === "continuations" &&
+      (paused.on === "continuations" || paused.on === "tasks") &&
       paused.statusKeepalive !== undefined &&
       this.input.host.refreshChannelStatus !== undefined
         ? paused.statusKeepalive

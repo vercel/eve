@@ -131,7 +131,7 @@ integration or scenario runs.
 12. **Sealed `@eve/core`.** `pnpm guard:eve-core` bundles
     `embed/core-entry.ts` with Rolldown to enforce core's closure (`compiled=[]`,
     zero `node:*`), banned type-import ceiling (`0`), tight `bare-core` kernel
-    ratchet (`<= 40 KB` min), and coarse `@eve/core` dependency-leak alarm
+    ratchet (`<= 36 KB` min), and coarse `@eve/core` dependency-leak alarm
     (`<= 550 KB` min — not a tight byte ratchet; never code-golf for bytes). `HostPorts` are narrow core-owned
     interfaces—never `typeof <non-core impl>`, new ambient globals, or
     `StepRuntime`/`SessionStore` callbacks that let hosts drive core transitions.
