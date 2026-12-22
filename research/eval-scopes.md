@@ -1,5 +1,5 @@
 ---
-issue: TBD
+issue: https://github.com/vercel/eve/pull/8215
 status: proposal
 last_updated: "2026-12-22"
 ---
