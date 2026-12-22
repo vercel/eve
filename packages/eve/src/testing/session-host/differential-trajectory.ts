@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
@@ -31,7 +31,7 @@ import {
   toolCallStreamResult,
   type ScriptedUsage,
 } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -386,7 +386,8 @@ export async function runOnFencedHost(
     const streamViolations = await checkStoredLines(storage, session.sessionId);
     return summarizeEvents(events, toolRuns, streamViolations);
   } finally {
-    session.close();
+    await session.close();
+    await storage.close?.();
     if (sqliteDir !== undefined) {
       rmSync(sqliteDir, { force: true, recursive: true });
     }

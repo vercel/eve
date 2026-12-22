@@ -1,5 +1,4 @@
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { HarnessToolLookup } from "#harness/types.js";
 import type { PreparedDispatchTarget } from "#tools/behavior.js";
 import type { WorkflowToolEntryPoint } from "#execution/core/workflow-entry-point.js";
 
@@ -18,36 +17,9 @@ export function isTaskTool(definition: HarnessToolDefinition | undefined): boole
   );
 }
 
-export function isWorkflowTool(definition: HarnessToolDefinition | undefined): boolean {
-  return definition?.workflowId !== undefined || isTaskTool(definition);
-}
-
-export function startsTasks(definition: HarnessToolDefinition | undefined): boolean {
-  return entryPointOf(definition) !== "execute";
-}
-
 export function isAgentTool(definition: HarnessToolDefinition | undefined): boolean {
   const target = dispatchTargetOf(definition);
   return target !== undefined && target.kind !== "workflow-tool-call";
-}
-
-export function isProgramTool(definition: HarnessToolDefinition | undefined): boolean {
-  return definition?.workflowProgram?.tools === true;
-}
-
-export function withoutModelOutput<T extends HarnessToolDefinition>(definition: T): T {
-  if (definition.toModelOutput === undefined) return definition;
-  const { toModelOutput: _projection, ...own } = definition;
-  return own as T;
-}
-
-export function withOwnOutputs(tools: HarnessToolLookup): HarnessToolLookup {
-  return {
-    get: (name) => {
-      const definition = tools.get(name);
-      return definition === undefined ? undefined : withoutModelOutput(definition);
-    },
-  };
 }
 
 function dispatchTargetOf(

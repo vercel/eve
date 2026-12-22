@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
-import type { CompactionContext } from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type { Harness, HarnessCompactContext } from "#shared/harness-definition.js";
 
 import {
   assertThreshold,
@@ -149,12 +150,12 @@ describe("historyBudget", () => {
   });
 });
 
-const user = (text: string): StoredHistoryMessage => ({
+const user = (text: string): EveModelMessage => ({
   content: text,
   kind: "user",
   role: "user",
 });
-const answer = (text: string): StoredHistoryMessage => ({
+const answer = (text: string): EveModelMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
 });
@@ -164,28 +165,38 @@ const history = [
   user("Now."),
 ];
 
-function context(overrides: Partial<CompactionContext> & { window?: number | null } = {}) {
+const run = (harness: Harness, ctx: HarnessCompactContext) =>
+  harness.layers[0]!.compact!(ctx, async () => undefined);
+
+function context(overrides: Partial<HarnessCompactContext> & { window?: number | null } = {}) {
   const { window = 10_000, ...rest } = overrides;
   const call = vi.fn(async () => ({
     finishReason: "stop",
     messages: [answer("SUMMARY")],
     text: "SUMMARY",
   }));
-  const ctx: CompactionContext = {
+  const ctx: HarnessCompactContext = {
     abortSignal: new AbortController().signal,
     call,
-    estimate: estimateTokens,
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
     fixedTokens: 0,
     history,
+    input: "",
+    instructions: [],
     model: {
-      modelId: "gpt-5",
+      id: "gpt-5",
       provider: "openai.responses",
       ...(window !== null && { contextWindowTokens: window }),
     },
+    now: new Date(0),
     overflow: false,
     requested: false,
-    session: { id: "session" },
+    session: { id: "session" } as never,
     tokens: 9_500,
+    tools: {},
+    turn: null,
+    view: {} as never,
     ...rest,
   };
   return { call, ctx };
@@ -195,28 +206,28 @@ describe("textCompaction() budget", () => {
   it("makes no model call while the request is within the threshold", async () => {
     const { call, ctx } = context({ tokens: 9_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS });
 
-    expect(await textCompaction()(ctx)).toBeUndefined();
+    expect(await run(textCompaction(), ctx)).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
   });
 
   it("compacts past the threshold", async () => {
     const { call, ctx } = context();
 
-    expect(await textCompaction()(ctx)).toBeDefined();
+    expect(await run(textCompaction(), ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();
   });
 
   it("compacts against the whole window when the fixed part exceeds the threshold but not the window", async () => {
     const { call, ctx } = context({ fixedTokens: 9_500, tokens: 9_900 });
 
-    expect(await textCompaction()(ctx)).toBeDefined();
+    expect(await run(textCompaction(), ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();
   });
 
   it("throws when the fixed part leaves no room in the window either", async () => {
     const { call, ctx } = context({ fixedTokens: 10_000, tokens: 10_500 });
 
-    await expect(textCompaction()(ctx)).rejects.toThrow(
+    await expect(run(textCompaction(), ctx)).rejects.toThrow(
       /leave no room for the conversation in this model's ~10000-token context window/,
     );
     expect(call).not.toHaveBeenCalled();
@@ -225,14 +236,14 @@ describe("textCompaction() budget", () => {
   it("sends the request as it is when the window is unknown and the fixed part exceeds 100k", async () => {
     const { call, ctx } = context({ fixedTokens: 100_000, tokens: 101_000, window: null });
 
-    expect(await textCompaction()(ctx)).toBeUndefined();
+    expect(await run(textCompaction(), ctx)).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
   });
 
   it("throws for a requested compaction instead of falling back to the window", async () => {
     const { call, ctx } = context({ fixedTokens: 9_500, requested: true });
 
-    await expect(textCompaction()(ctx)).rejects.toThrow(CompactionOverLimitError);
+    await expect(run(textCompaction(), ctx)).rejects.toThrow(CompactionOverLimitError);
     expect(call).not.toHaveBeenCalled();
   });
 

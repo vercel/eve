@@ -57,7 +57,9 @@ describe("createWorkflowWorldPluginSource", () => {
       defaultWorld: "local",
     });
 
-    expect(source).toContain("/compiled/@workflow/world-local/index.js");
+    expect(source).toMatch(
+      /(?:\/@workflow\/world-local\/dist\/index\.js|\/dist\/vendor\/workflow-world-local\.js)/,
+    );
     expect(source).toContain("resolveLocalWorkflowWorldDataDirectory(process.cwd())");
     expect(source).toContain("applyLocalWorkflowWorldDeliveryTimeoutDefaults");
     expect(source).toContain("recoverActiveRuns: true");
@@ -82,11 +84,28 @@ describe("createWorkflowWorldPluginSource", () => {
       defaultWorld: "vercel",
     });
 
-    expect(source).toContain("/compiled/@workflow/world-vercel/index.js");
+    expect(source).toMatch(
+      /(?:\/@workflow\/world-vercel\/dist\/index\.js|\/dist\/vendor\/workflow-world-vercel\.js)/,
+    );
     expect(source).toMatch(/headers: \{ "User-Agent": "eve\/.+" \}/);
     expect(source).not.toContain("authenticateLocalWorkflowDeliveries");
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeGreaterThan(-1);
     expect(source.indexOf('installWorkflowDeploymentId("')).toBeLessThan(
+      source.indexOf("await workflowWorldModule.createWorld("),
+    );
+  });
+
+  it("installs the configured workflow VM before creating the world", () => {
+    const source = createWorkflowWorldPluginSource({
+      compiledArtifactsBootstrapPath: "/app/.eve/compile/bootstrap.mjs",
+      configuredVm: "quickjs",
+      configuredWorld: undefined,
+      defaultWorld: "local",
+    });
+
+    expect(source).toContain("import { installWorkflowVm } from ");
+    expect(source.indexOf('installWorkflowVm("quickjs");')).toBeGreaterThan(-1);
+    expect(source.indexOf('installWorkflowVm("quickjs");')).toBeLessThan(
       source.indexOf("await workflowWorldModule.createWorld("),
     );
   });

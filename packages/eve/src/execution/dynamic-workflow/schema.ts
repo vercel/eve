@@ -94,9 +94,23 @@ export function parseWorkflowProgramOptions(value: unknown): WorkflowProgramOpti
   if (input.tools !== undefined && typeof input.tools !== "boolean") {
     throw new TypeError("workflow tools must be a boolean.");
   }
-  return input.tools === true
-    ? { maxSubagents: input.maxSubagents, tools: true }
-    : { maxSubagents: input.maxSubagents };
+  const { exclude, maxSubagents } = input;
+  if (input.tools !== true) {
+    if (exclude !== undefined) throw new TypeError("workflow exclude requires tools: true.");
+    return { maxSubagents };
+  }
+  if (exclude === undefined) return { maxSubagents, tools: true };
+  if (
+    !Array.isArray(exclude) ||
+    exclude.some((name) => typeof name !== "string" || name === "" || /[\s*?]/u.test(name))
+  ) {
+    throw new TypeError("workflow exclude must be an array of exact, non-empty tool names.");
+  }
+  return {
+    ...(exclude.length > 0 && { exclude: [...new Set(exclude)] }),
+    maxSubagents,
+    tools: true,
+  };
 }
 
 export function readWorkflowProgramAgentCall(value: unknown): WorkflowProgramAgentCall {

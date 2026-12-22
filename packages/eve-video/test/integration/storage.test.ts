@@ -23,7 +23,6 @@ import { vercelBlob } from "../../extension/lib/storage/vercel-blob.ts";
 import { MP3_BYTES, MP4_BYTES, WEBM_BYTES, withCleanStorageEnv } from "../helpers.ts";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const UNDICI = Symbol.for("undici.globalDispatcher.1");
 const SIG = new AbortController().signal;
 
 const putItem = (
@@ -135,7 +134,7 @@ describe("localDisk filesystem storage adapter", () => {
 describe("vercelBlob storage adapter over local HTTP server", () => {
   let server: Server;
   let baseUrl: string;
-  let prevDisp: unknown;
+  let prevFetch: typeof globalThis.fetch | undefined;
   let nextGetStatus: number | undefined;
   const blobs = new Map<string, { data: Buffer; ct: string }>();
   const mpu = new Map<string, { parts: Buffer[]; ct: string }>();
@@ -145,8 +144,10 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
 
   before(async () => {
     const json = (res: ServerResponse, st: number, body: unknown) =>
-      void (res.writeHead(st, { "content-type": "application/json" }),
-      res.end(JSON.stringify(body)));
+      void (
+        res.writeHead(st, { "content-type": "application/json" }),
+        res.end(JSON.stringify(body))
+      );
     server = createServer((req, res) => {
       void (async () => {
         const body = await readBody(req);
@@ -271,18 +272,26 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
 
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    prevDisp = Reflect.get(globalThis, UNDICI);
-    const underlying = prevDisp as { dispatch(o: Record<string, unknown>, h: unknown): boolean };
-    Reflect.set(globalThis, UNDICI, {
-      dispatch(opts: Record<string, unknown>, h: unknown) {
-        const origin = opts.origin !== undefined ? String(opts.origin) : "";
-        if (origin.endsWith(".blob.vercel-storage.com")) {
-          rerouted.push(origin);
-          return underlying.dispatch({ ...opts, origin: baseUrl }, h);
-        }
-        return underlying.dispatch(opts, h);
-      },
-    });
+    const originalFetch = globalThis.fetch;
+    prevFetch = originalFetch;
+    globalThis.fetch = (input, init) => {
+      const rawUrl =
+        input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+      const parsed = URL.parse(rawUrl);
+      if (
+        parsed &&
+        (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+        parsed.hostname.endsWith(".blob.vercel-storage.com")
+      ) {
+        rerouted.push(parsed.origin);
+        const rewritten = `${baseUrl}${parsed.pathname}${parsed.search}`;
+        return originalFetch(
+          input instanceof Request ? new Request(rewritten, input) : rewritten,
+          init,
+        );
+      }
+      return originalFetch(input, init);
+    };
   });
 
   afterEach(() => {
@@ -293,7 +302,7 @@ describe("vercelBlob storage adapter over local HTTP server", () => {
     nextGetStatus = undefined;
   });
   after(async () => {
-    if (prevDisp !== undefined) Reflect.set(globalThis, UNDICI, prevDisp);
+    if (prevFetch !== undefined) globalThis.fetch = prevFetch;
     await new Promise<void>((r, j) => server.close((e) => (e ? j(e) : r())));
   });
   const withBlob = (fn: () => Promise<void>) =>

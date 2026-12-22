@@ -13,10 +13,11 @@ import {
   authoredEvaluate,
   digestOf,
   dynamicConnectionVersions,
-  dynamicSlotLayer,
+  dynamicLayer,
   sessionConnectionNames,
   slotsOf,
 } from "#definitions/cached-slot.js";
+import { createConnectionLazySource } from "#execution/catalog/step-catalog.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 import { dynamicToolNames } from "./tools.js";
@@ -116,22 +117,48 @@ export const connectionsLayer: HarnessLayer = {
   resolveTools: async (run, below) => {
     const tools = await below();
     if (run.where.metadataOnly === true) {
+      const connections = metadataConnectionsOf(run.container);
       return {
         ...tools,
-        connections: metadataConnectionsOf(run.container),
+        connections,
+        ...(connections.length > 0 && {
+          lazySource: createConnectionLazySource(
+            connections,
+            run.container.get(ConnectionRegistryKey),
+            run.container,
+            tools.agentApproval,
+          ),
+        }),
       };
     }
     await installDynamicConnections(run.container);
+    const registry = run.container.get(ConnectionRegistryKey);
+    const connections = registry?.getConnections() ?? [];
     return {
       ...tools,
-      connections: run.container.get(ConnectionRegistryKey)?.getConnections() ?? [],
+      connections,
+      ...(connections.length > 0 && {
+        lazySource: createConnectionLazySource(
+          connections,
+          registry,
+          run.container,
+          tools.agentApproval,
+        ),
+      }),
     };
   },
 };
 
-export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection">): HarnessLayer {
+export interface ConnectionNodeInfo {
+  readonly staticEntryNames: readonly string[];
+}
+
+export function connectionLayer(
+  resolver: ResolvedDynamicDefinition<"connection">,
+  node?: ConnectionNodeInfo,
+): HarnessLayer {
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return dynamicSlotLayer(
+  return dynamicLayer(
     {
       id: `connection:${resolver.extensionNamespace ?? ""}:${resolver.slug}`,
       label: resolver.logicalPath,
@@ -149,7 +176,7 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
           }),
         );
         const resolved = entries.map((entry) => entry.resolved);
-        assertOwnsNoEntries(ctx, resolved, resolver);
+        assertOwnsNoEntries(ctx, resolved, resolver, node);
         if (entries.length === 0) return null;
         if (entries.length === 1) {
           const only = entries[0]!;
@@ -161,6 +188,8 @@ export function connectionLayer(resolver: ResolvedDynamicDefinition<"connection"
     },
   );
 }
+
+export const connectionLayerFor = connectionLayer;
 
 function target(connection: ResolvedConnectionDefinition): JsonObject {
   const authorization = connection.authorization;
@@ -204,14 +233,20 @@ function assertOwnsNoEntries(
   ctx: ContextContainer,
   connections: readonly ResolvedConnectionDefinition[],
   resolver: ResolvedDynamicDefinition<"connection">,
+  node?: ConnectionNodeInfo,
 ): void {
-  const bundle = compiledBundleOf(ctx);
-  const entryNames = [
-    ...(bundle?.toolRegistry.toolsByName.keys() ?? []),
-    ...(bundle?.subagentRegistry.subagentsByName.keys() ?? []),
-    ...(bundle?.subagentRegistry.dynamicResolvers.map((dynamic) => dynamic.name) ?? []),
-    ...dynamicToolNames(ctx),
-  ];
+  const staticNames =
+    node !== undefined
+      ? node.staticEntryNames
+      : (() => {
+          const bundle = compiledBundleOf(ctx);
+          return [
+            ...(bundle?.toolRegistry.toolsByName.keys() ?? []),
+            ...(bundle?.subagentRegistry.subagentsByName.keys() ?? []),
+            ...(bundle?.subagentRegistry.dynamicResolvers.map((dynamic) => dynamic.name) ?? []),
+          ];
+        })();
+  const entryNames = [...staticNames, ...dynamicToolNames(ctx)];
   const connectionNames = connections.map((connection) => connection.connectionName);
   for (const name of entryNames) {
     assertNotConnectionOwned({

@@ -6,7 +6,7 @@ import type { JsonValue } from "#shared/json.js";
 
 const AUTHORIZATION_PENDING_BRAND = "__eveAuthorizationPending" as const;
 
-const AUTHORIZATION_SIGNAL: unique symbol = Symbol.for("eve.authorizationSignal");
+const AUTHORIZATION_SIGNAL: unique symbol = /*#__PURE__*/ Symbol.for("eve.authorizationSignal");
 
 export interface AuthorizationChallenge {
   readonly attemptId?: string;

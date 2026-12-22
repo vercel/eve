@@ -1,5 +1,5 @@
 import type { Interaction } from "#channel/interaction-prompts.js";
-import { escapeSlackText } from "#compiled/@chat-adapter/slack/format.js";
+import { escapeSlackText } from "@chat-adapter/slack/format";
 import { createLogger, logError } from "#context/logging.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import {

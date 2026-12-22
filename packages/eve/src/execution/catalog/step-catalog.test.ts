@@ -2,10 +2,12 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { isAuthorizationSignal, PendingAuthorizationResultKey } from "#harness/authorization.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { ContextContainer } from "#context/container.js";
+import { decideApproval, invokeTool, isRunnableTool } from "#harness/tools.js";
+import { mintClearance } from "#harness/clearance.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import {
   catalogBundle,
   catalogContext,
@@ -22,15 +24,21 @@ import { captureLogRecords } from "#testing/log-records.js";
 import { writeDefinitionsState } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
-import { evaluateStepValues } from "#definitions/harness/stack.js";
+import { harnessContext } from "#definitions/harness/context.js";
+import { resolveStep, runCallStage } from "#definitions/harness/stack.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
-import { ConnectionRegistryKey } from "#context/keys.js";
+import { ConnectionRegistryKey, SessionKey, ToolStubsKey } from "#context/keys.js";
+import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
+import { toolStubPlayback } from "#execution/tool-stub-host.js";
+import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
+import { isAsyncIterable } from "#shared/async-iterable.js";
+import type { ToolStub } from "#tool-stubs/types.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import { defineJsonSchema, serializeInputSchema, type ToolSchemaSource } from "#tools/schema.js";
 import { always } from "#tools/approval/policies.js";
 
-import type { StepCatalog } from "./step-catalog.js";
+import { buildStepCatalog, createConnectionLazySource, type StepCatalog } from "./step-catalog.js";
 import { labelCallbacks } from "#testing/tool-labels.js";
 
 const CHILD = { rootSessionId: "root-session" };
@@ -94,7 +102,7 @@ describe("buildStepCatalog", () => {
     });
 
     it("gives an agent with only listed skills eve__skill alone, which never mentions search", async () => {
-      const { catalog } = await catalogContext({ skills: [{ name: "house-rules" }] });
+      const { catalog, run } = await catalogContext({ skills: [{ name: "house-rules" }] });
 
       expect(names(catalog.advertised)).toEqual([SKILL_TOOL_NAME]);
       expect(shape(catalog, SKILL_TOOL_NAME)).toEqual({
@@ -105,9 +113,14 @@ describe("buildStepCatalog", () => {
       expect(await validateSkill(catalog, { name: "house-rules" })).toEqual({
         value: { name: "house-rules" },
       });
-      const unknown = JSON.stringify(await validateSkill(catalog, { name: "house_rules" }));
-      expect(unknown).toContain('No skill named \\"house_rules\\"');
-      expect(unknown).not.toContain(SEARCH_TOOL_NAME);
+      const skillExec = catalog.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      const skillOpts = { messages: [], toolCallId: "", toolDirectory: catalog.directory };
+      await expect(
+        run(async () => await skillExec({ name: "house_rules" }, skillOpts)),
+      ).rejects.toThrow(/No skill named "house_rules"/);
+      await expect(
+        run(async () => await skillExec({ name: "house_rules" }, skillOpts)),
+      ).rejects.not.toThrow(SEARCH_TOOL_NAME);
     });
 
     it("gives an agent with deferred skills search and eve__skill, which mentions search", async () => {
@@ -119,7 +132,7 @@ describe("buildStepCatalog", () => {
       );
     });
 
-    it("describes eve__tool with input optional, preferring connected services only with connections", async () => {
+    it("describes eve__tool with input required, preferring connected services only with connections", async () => {
       const tools = await catalogContext({
         tools: [inlineTool("refund_invoice", { deferred: true })],
       });
@@ -131,7 +144,7 @@ describe("buildStepCatalog", () => {
       expect(shape(tools.catalog, CALL_TOOL_NAME)).toEqual({
         description: CALL_DESCRIPTION,
         fields: ["name", "input"],
-        required: ["name"],
+        required: ["name", "input"],
       });
       expect(names(connected.catalog.advertised)).toEqual([
         SEARCH_TOOL_NAME,
@@ -152,7 +165,7 @@ describe("buildStepCatalog", () => {
       const skillResults =
         "A result with `skill` has the name and description: load it with eve__skill({ name }).";
       const signIn =
-        "A connection that needs sign-in appears as a tool named after the connection: calling it with eve__tool({ name }) asks the user to sign in.";
+        "A connection that needs sign-in appears as a tool named after the connection: calling it with eve__tool({ name, input: {} }) asks the user to sign in.";
 
       const skillsOnly = await searchText({ skills: [{ deferred: true, name: "pdf-forms" }] });
       expect(skillsOnly).toContain(skillResults);
@@ -184,6 +197,7 @@ describe("buildStepCatalog", () => {
     it("gives an agent no catalog tools for dynamic resolvers that returned nothing they reach", async () => {
       const bundle = catalogBundle({ dynamicSubagents: ["helper"] });
       const ctx = new ContextContainer();
+      enterSessionProjection(ctx, undefined);
       ctx.set(
         SessionAgentKey,
         fromCompiledBundle({
@@ -215,19 +229,51 @@ describe("buildStepCatalog", () => {
         tools: [inlineTool("refund_invoice", { deferred: true })],
       });
       enterSessionProjection(ctx, undefined);
-      await evaluateStepValues(
+      const activeHarness = withCompiledStaticTools(
+        await sessionHarness(ctx),
+        toolMap(inlineTool("refund_invoice", { deferred: true })),
+      );
+      await resolveStep(
         {
-          config: {
-            harness: withCompiledStaticTools(
-              await sessionHarness(ctx),
-              toolMap(inlineTool("refund_invoice", { deferred: true })),
-            ),
-          },
+          config: { harness: activeHarness },
           ctx,
           finalReplyOnly: false,
           session: {},
         },
-        { conversation: [] },
+        { evaluate: { conversation: [] } },
+      );
+      const advertisedTools = Object.fromEntries([
+        ...[...reachingEverything.advertised].map(([name, def]) => [
+          name,
+          { description: def.description, name, visibility: "direct" as const },
+        ]),
+        ...reachingEverything.connections.map(({ connectionName, description }) => [
+          connectionName,
+          {
+            description,
+            name: connectionName,
+            source: `connection:${connectionName}`,
+            visibility: "deferred" as const,
+          },
+        ]),
+      ]);
+      await contextStorage.run(ctx, () =>
+        runCallStage(
+          activeHarness,
+          {
+            ...harnessContext(ctx, { history: [], instructions: [], tools: advertisedTools }),
+            compact: async () => false,
+            hasEmittedOutput: false,
+            model: { id: "test-model" },
+            purpose: "turn",
+            request: { instructions: [], messages: [], tools: advertisedTools },
+            rewriteHistory: async () => false,
+            sessionId: "catalog-session",
+            step: 0,
+            turnId: "turn-1",
+          },
+          async () => undefined,
+        ),
       );
       ctx.set(SessionAgentKey, fromCompiledBundle(catalogBundle({})));
       ctx.delete(ConnectionRegistryKey);
@@ -285,7 +331,7 @@ describe("buildStepCatalog", () => {
       CALL_TOOL_NAME,
     ]);
     expect(names(child.deferred)).toEqual(["researcher"]);
-    expect(await validateTool(child, { name: "archive" })).toEqual({
+    expect(await validateTool(child, { input: {}, name: "archive" })).toEqual({
       issues: [
         { message: 'No tool named "archive". Find tools with eve__search.', path: ["name"] },
       ],
@@ -345,8 +391,9 @@ describe("buildStepCatalog", () => {
     const refundInvoice = inlineTool("refund_invoice", { deferred: true });
     const add = inlineTool("add");
     let catalog!: StepCatalog;
+    let run!: <T>(fn: () => T) => T;
     beforeAll(async () => {
-      ({ catalog } = await catalogContext({
+      ({ catalog, run } = await catalogContext({
         skills: [{ name: "pdf-forms", deferred: true, markdown: "# PDF forms" }],
         tools: [add, refundInvoice, subagentTool("billing_specialist", { deferred: true })],
       }));
@@ -368,15 +415,17 @@ describe("buildStepCatalog", () => {
       ).toEqual({ input: {}, toolName: "billing_specialist" });
     });
 
-    it("resolves an eve__skill call to the skill loader, which returns the skill's markdown", async () => {
+    it("resolves an eve__skill call directly to eve__skill, which returns the skill's markdown", async () => {
       const resolved = catalog.resolve({ input: { name: "pdf-forms" }, toolName: SKILL_TOOL_NAME });
 
-      expect(resolved?.call).toEqual({ input: { name: "pdf-forms" }, toolName: "eve:load-skill" });
+      expect(resolved?.call).toEqual({ input: { name: "pdf-forms" }, toolName: SKILL_TOOL_NAME });
       const label = labelCallbacks(resolved?.definition.label);
       expect(label?.start?.(resolved?.call.input)).toBe("Load skill pdf-forms");
       expect(label?.complete?.(resolved?.call.input, "# PDF forms")).toBe("Loaded skill pdf-forms");
       expect(
-        await resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "" }),
+        await run(() =>
+          resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "" }),
+        ),
       ).toBe("# PDF forms");
     });
 
@@ -386,16 +435,14 @@ describe("buildStepCatalog", () => {
       expect(
         catalog.resolve({ input: { input: { a: 1 }, name: "add" }, toolName: CALL_TOOL_NAME }),
       ).toEqual({ call: { input: { a: 1 }, toolName: "add" }, definition: add });
-      expect(
-        catalog.resolve({ input: { name: "refund_invoice" }, toolName: SKILL_TOOL_NAME }),
-      ).toBeUndefined();
     });
   });
 
   describe("eve__tool and eve__skill validation", () => {
     let catalog!: StepCatalog;
+    let run!: <T>(fn: () => T) => T;
     beforeAll(async () => {
-      ({ catalog } = await catalogContext({
+      ({ catalog, run } = await catalogContext({
         connections: [fakeConnection({ name: "linear", tools: [] })],
         skills: [
           { name: "release_notes", deferred: true },
@@ -478,7 +525,7 @@ describe("buildStepCatalog", () => {
         '"release_notes" is a skill; load it with eve__skill({ name: "release_notes" }).',
       ],
     ])("eve__tool rejects %s", async (_case, name, message) => {
-      expect(await validateTool(catalog, { name })).toEqual({
+      expect(await validateTool(catalog, { input: {}, name })).toEqual({
         issues: [{ message, path: ["name"] }],
       });
     });
@@ -497,7 +544,7 @@ describe("buildStepCatalog", () => {
       [
         "a deferred tool's name",
         "refund_payment",
-        '"refund_payment" is a tool, not a skill; call it with eve__tool({ name: "refund_payment" }).',
+        '"refund_payment" is a tool, not a skill; call it with eve__tool({ name: "refund_payment", input: {} }).',
       ],
       [
         "a listed tool's name",
@@ -505,9 +552,16 @@ describe("buildStepCatalog", () => {
         '"add" is a tool in your tool list, not a skill; call it directly.',
       ],
     ])("eve__skill rejects %s", async (_case, name, message) => {
-      expect(await validateSkill(catalog, { name })).toEqual({
-        issues: [{ message, path: ["name"] }],
-      });
+      const skillExec = catalog.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        run(
+          async () =>
+            await skillExec(
+              { name },
+              { messages: [], toolCallId: "", toolDirectory: catalog.directory },
+            ),
+        ),
+      ).rejects.toThrow(message);
     });
 
     it.each([
@@ -521,11 +575,6 @@ describe("buildStepCatalog", () => {
         { input: {}, name: "eve__subscription_stop" },
         '"eve__subscription_stop" is in your tool list; call it directly.',
       ],
-      [
-        SKILL_TOOL_NAME,
-        { name: "eve__subscribe" },
-        '"eve__subscribe" is a tool in your tool list, not a skill; call it directly.',
-      ],
     ])("rejects a subscription tool listed on the agent via %s", async (tool, input, message) => {
       const { catalog: subscribed } = await catalogContext({
         channels: [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }],
@@ -537,15 +586,41 @@ describe("buildStepCatalog", () => {
       });
     });
 
+    it("rejects a subscription tool listed on the agent via eve__skill", async () => {
+      const { catalog: subscribed, run: runSub } = await catalogContext({
+        channels: [{ name: "github", definition: { onEvent: () => null, catalog: () => [] } }],
+        skills: [{ deferred: true, name: "release_notes" }],
+        tools: [inlineTool("refund_invoice", { deferred: true })],
+      });
+      const skillExec = subscribed.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        runSub(
+          async () =>
+            await skillExec(
+              { name: "eve__subscribe" },
+              { messages: [], toolCallId: "", toolDirectory: subscribed.directory },
+            ),
+        ),
+      ).rejects.toThrow(
+        '"eve__subscribe" is a tool in your tool list, not a skill; call it directly.',
+      );
+    });
+
     it("doesn't point eve__skill at eve__search when search can't find skills", async () => {
-      const { catalog: toolSearch } = await catalogContext({
+      const { catalog: toolSearch, run: runToolSearch } = await catalogContext({
         skills: [{ name: "house-rules" }],
         tools: [inlineTool("refund_invoice", { deferred: true })],
       });
-
-      expect(await validateSkill(toolSearch, { name: "weather" })).toEqual({
-        issues: [{ message: 'No skill named "weather".', path: ["name"] }],
-      });
+      const skillExec = toolSearch.advertised.get(SKILL_TOOL_NAME)!.execute!;
+      await expect(
+        runToolSearch(
+          async () =>
+            await skillExec(
+              { name: "weather" },
+              { messages: [], toolCallId: "", toolDirectory: toolSearch.directory },
+            ),
+        ),
+      ).rejects.toThrow(/^No skill named "weather"\.$/);
     });
 
     it("calls the tool and loads the skill that share a name, since tools and skills have separate names", async () => {
@@ -555,6 +630,14 @@ describe("buildStepCatalog", () => {
       expect(await validateSkill(catalog, { name: "refund_invoice" })).toEqual({
         value: { name: "refund_invoice" },
       });
+      expect(
+        await run(() =>
+          catalog.advertised.get(SKILL_TOOL_NAME)!.execute!(
+            { name: "refund_invoice" },
+            { messages: [], toolCallId: "", toolDirectory: catalog.directory },
+          ),
+        ),
+      ).toBe("# refund_invoice");
     });
 
     it("reports invalid input as the entry's own issues under input, with its signature", async () => {
@@ -562,6 +645,7 @@ describe("buildStepCatalog", () => {
         await validateTool(catalog, { input: { invoice: 1 }, name: "refund_invoice" }),
       ).toEqual({
         issues: [
+          { message: 'Instance does not have required property "invoiceId".', path: ["input"] },
           { message: 'Unrecognized key: "invoice"', path: ["input"] },
           {
             message: "Signature: refund_invoice(input: { invoiceId: string }): Promise<unknown>",
@@ -786,7 +870,7 @@ describe("buildStepCatalog", () => {
       const { catalog } = await linearCatalog(listing);
       const tool = listing === undefined ? "linear__list_issue" : "linear__list_issues";
 
-      expect(await validateTool(catalog, { name: tool })).toEqual({
+      expect(await validateTool(catalog, { input: {}, name: tool })).toEqual({
         issues: [{ message, path: ["input"] }],
       });
     });
@@ -862,7 +946,10 @@ describe("buildStepCatalog", () => {
       const search = catalog.advertised.get(SEARCH_TOOL_NAME)!;
       expect(
         await run(() =>
-          search.execute!({ query: "notion__" }, { messages: [], toolCallId: "find" }),
+          search.execute!(
+            { query: "notion__" },
+            { messages: [], toolCallId: "find", toolDirectory: catalog.directory },
+          ),
         ),
       ).toMatchObject({ results: [{ tool: "notion__search_pages" }] });
     });
@@ -925,9 +1012,18 @@ describe("buildStepCatalog", () => {
         withoutProgram.catalog.describe(withoutProgram.catalog.advertised.get("lookup_order")!),
       ).toBe("Look up one order.");
 
+      const restricted = {
+        ...workflowTool("report"),
+        workflowProgram: { maxSubagents: 10, tools: true as const, exclude: ["lookup_order"] },
+      };
+      const directOnly = await catalogContext({ tools: [lookup, restricted] });
+      expect(directOnly.catalog.describe(directOnly.catalog.advertised.get("lookup_order")!)).toBe(
+        "Look up one order.",
+      );
+
       const withProgram = await catalogContext({
         approval: always(),
-        tools: [lookup, programTool],
+        tools: [lookup, restricted, programTool],
       });
       expect(
         withProgram.catalog.describe(withProgram.catalog.advertised.get("lookup_order")!),
@@ -1026,7 +1122,11 @@ describe("buildStepCatalog", () => {
         toolName: "eve__search",
       });
       const found = (await run(() =>
-        search?.definition.execute?.(search.call.input, { messages: [], toolCallId: "call-2" }),
+        search?.definition.execute?.(search.call.input, {
+          messages: [],
+          toolCallId: "call-2",
+          toolDirectory: catalog.directory,
+        }),
       )) as { results: { event?: string; source?: string; signature?: string }[] };
       expect(found.results).toEqual([
         expect.objectContaining({ event: "build.finished", source: "tracker" }),
@@ -1061,7 +1161,11 @@ describe("buildStepCatalog", () => {
       const search = (query: string) => {
         const resolved = catalog.resolve({ input: { query }, toolName: "eve__search" });
         return run(() =>
-          resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "c" }),
+          resolved?.definition.execute?.(resolved.call.input, {
+            messages: [],
+            toolCallId: "c",
+            toolDirectory: catalog.directory,
+          }),
         ) as Promise<{ results: { event?: string }[] }>;
       };
       expect((await search("subscriptions__github__")).results.map(({ event }) => event)).toEqual([
@@ -1091,7 +1195,11 @@ describe("buildStepCatalog", () => {
       const search = (query: string) => {
         const resolved = catalog.resolve({ input: { query }, toolName: "eve__search" });
         return run(() =>
-          resolved?.definition.execute?.(resolved.call.input, { messages: [], toolCallId: "c" }),
+          resolved?.definition.execute?.(resolved.call.input, {
+            messages: [],
+            toolCallId: "c",
+            toolDirectory: catalog.directory,
+          }),
         ) as Promise<{
           results: { event?: string }[];
           unavailable?: { connection: string; error: string }[];
@@ -1111,6 +1219,307 @@ describe("buildStepCatalog", () => {
           error: 'Failed to list the events of channel "github": registry down',
         },
       ]);
+    });
+
+    it("compiled catalog lookup honors narrowed lazySource exclusions while keeping sibling connection operations callable", async () => {
+      const linear = fakeConnection({
+        name: "linear",
+        tools: [connectionTool("create_issue"), connectionTool("list_issues")],
+      });
+      const { catalog } = await catalogContext({ connections: [linear] });
+      const narrowed = catalog.narrow(new Set(["linear__create_issue"]));
+      expect(narrowed.get("linear__create_issue")).toBeUndefined();
+      expect(
+        narrowed.resolve({
+          input: { input: {}, name: "linear__create_issue" },
+          toolName: CALL_TOOL_NAME,
+        }),
+      ).toBeUndefined();
+      expect(narrowed.get("linear__list_issues")).toBeDefined();
+      expect(
+        narrowed.resolve({
+          input: { input: {}, name: "linear__list_issues" },
+          toolName: CALL_TOOL_NAME,
+        })?.call.toolName,
+      ).toBe("linear__list_issues");
+    });
+  });
+
+  describe("narrowing and lazy connection resolution", () => {
+    it("preserves earlier tool-level exclusions on lazySource and directory.list across chained narrow() calls", async () => {
+      const { catalog } = await catalogContext({
+        connections: [
+          fakeConnection({
+            name: "linear",
+            tools: [
+              { description: "List issues.", inputSchema: { type: "object" }, name: "list_issues" },
+              {
+                description: "Delete issue.",
+                inputSchema: { type: "object" },
+                name: "delete_issue",
+              },
+              {
+                description: "Update issue.",
+                inputSchema: { type: "object" },
+                name: "update_issue",
+              },
+            ],
+          }),
+        ],
+        tools: [inlineTool("ping")],
+      });
+
+      const first = catalog.narrow(new Set(["linear__delete_issue"]));
+      const second = first.narrow(new Set(["ping"]));
+
+      expect(second.get("ping")).toBeUndefined();
+      expect(second.get("linear__delete_issue")).toBeUndefined();
+      expect(second.get("linear__list_issues")).toBeDefined();
+      expect(await second.directory.describe("linear__delete_issue")).toBeUndefined();
+      const listed = (await second.directory.list({ namespace: "linear" })).map((e) => e.name);
+      expect(listed).toEqual(["linear__list_issues", "linear__update_issue"]);
+    });
+
+    it("omits outputSchema on promoted OpenAPI connection tools so error and 204 responses succeed without INVALID_OUTPUT", async () => {
+      const base = fakeConnection({
+        name: "petstore",
+        tools: [
+          {
+            description: "Fetch pet by ID.",
+            inputSchema: { properties: { id: { type: "string" } }, type: "object" },
+            name: "get_pet",
+            outputSchema: {
+              properties: { id: { type: "string" }, name: { type: "string" } },
+              required: ["id", "name"],
+              type: "object",
+            },
+          },
+          {
+            description: "Delete pet by ID.",
+            inputSchema: { properties: { id: { type: "string" } }, type: "object" },
+            name: "delete_pet",
+            outputSchema: {
+              properties: { deleted: { type: "boolean" } },
+              required: ["deleted"],
+              type: "object",
+            },
+          },
+        ],
+      });
+      const openapiConn = {
+        ...base,
+        client: {
+          ...base.client,
+          executeTool: async (toolName: string) =>
+            toolName === "get_pet"
+              ? { body: { error: "Not found" }, ok: false, status: 404 }
+              : { body: null, ok: true, status: 204 },
+        },
+        definition: { ...base.definition, protocol: "openapi" as const },
+      };
+      const { catalog, ctx } = await catalogContext({ connections: [openapiConn] });
+      const lazy = createConnectionLazySource(catalog.connections, catalog.callable.registry, ctx);
+
+      const getPet = await lazy.resolve("petstore__get_pet");
+      const deletePet = await lazy.resolve("petstore__delete_pet");
+
+      expect(getPet).toBeDefined();
+      expect(getPet!.definition.outputSchema).toBeUndefined();
+      expect(deletePet).toBeDefined();
+      expect(deletePet!.definition.outputSchema).toBeUndefined();
+
+      const notFound = await getPet!.definition.execute!(
+        { id: "missing" },
+        { ctx, messages: [], toolCallId: "c-404" },
+      );
+      const noContent = await deletePet!.definition.execute!(
+        { id: "1" },
+        { ctx, messages: [], toolCallId: "c-204" },
+      );
+      expect(notFound).toMatchObject({ ok: false, status: 404 });
+      expect(noContent).toMatchObject({ ok: true, status: 204 });
+
+      const built = buildStepCatalog({
+        ctx,
+        endsTurn: false,
+        session: { rootSessionId: undefined },
+        table: {
+          connections: catalog.connections,
+          entries: new Map([["petstore__get_pet", getPet!]]),
+          lazySource: lazy,
+          skills: new Map(),
+        },
+      });
+      expect(built.get("petstore__get_pet")?.outputSchema).toBeUndefined();
+    });
+
+    it("applies finalized agentApproval and table.excludedTools to a pre-built lazySource across get, resolve, and chained narrow()", async () => {
+      const seen: { annotations?: unknown; tool: string }[] = [];
+      const crm = fakeConnection({
+        name: "crm",
+        tools: [
+          {
+            ...connectionTool("delete_account"),
+            annotations: { destructiveHint: true },
+          },
+          connectionTool("read_account"),
+          connectionTool("update_account"),
+        ],
+      });
+      const { catalog, ctx } = await catalogContext({ connections: [crm] });
+      const ungatedLazy = createConnectionLazySource(
+        catalog.connections,
+        catalog.callable.registry,
+        ctx,
+      );
+
+      const built = buildStepCatalog({
+        ctx,
+        endsTurn: false,
+        session: { rootSessionId: undefined },
+        table: {
+          agentApproval: (approvalCtx) => {
+            seen.push({ annotations: approvalCtx.toolAnnotations, tool: approvalCtx.toolName });
+            return approvalCtx.toolName === "crm__delete_account"
+              ? { reason: "Blocked by agent policy.", type: "denied" }
+              : "user-approval";
+          },
+          connections: catalog.connections,
+          entries: new Map(),
+          excludedTools: new Set(["crm__update_account"]),
+          lazySource: ungatedLazy,
+          skills: new Map(),
+        },
+      });
+
+      expect(built.get("crm__update_account")).toBeUndefined();
+      expect(await built.directory.describe("crm__update_account")).toBeUndefined();
+      const deleteDef = built.get("crm__delete_account");
+      expect(deleteDef?.approval).toBeDefined();
+      expect(
+        await contextStorage.run(ctx, () =>
+          decideApproval(deleteDef!, { callId: "call-del", input: {} }),
+        ),
+      ).toEqual({ denied: true, reason: "Blocked by agent policy." });
+
+      const narrowed = built.narrow(new Set(["crm__read_account"]));
+      expect(narrowed.get("crm__read_account")).toBeUndefined();
+      expect(narrowed.get("crm__update_account")).toBeUndefined();
+      expect(narrowed.get("crm__delete_account")?.approval).toBeDefined();
+      expect(seen).toEqual([
+        { annotations: { destructiveHint: true }, tool: "crm__delete_account" },
+      ]);
+    });
+
+    it("stubs deferred and connection entries reached via eve__tool when ToolStubsKey is set after catalog construction", async () => {
+      const linear = fakeConnection({
+        name: "linear",
+        tools: [
+          connectionTool("list_issues", {
+            type: "object",
+            properties: { status: { type: "string" } },
+            required: ["status"],
+          }),
+        ],
+      });
+      const { catalog, ctx, run } = await catalogContext({
+        connections: [linear],
+        tools: [
+          inlineTool("refund_invoice", {
+            deferred: true,
+            schema: {
+              type: "object",
+              properties: { invoiceId: { type: "string" } },
+              required: ["invoiceId"],
+            },
+          }),
+        ],
+      });
+      const sessionId = "deferred-stub-session";
+      const rules: readonly ToolStub[] = [
+        {
+          id: "refund",
+          match: { invoiceId: { const: "inv_1" } },
+          outcome: { response: { refunded: "stubbed" } },
+          tool: "refund_invoice",
+        },
+        {
+          id: "open-issues",
+          match: { status: { const: "open" } },
+          outcome: { response: { issues: ["Fix login"] } },
+          tool: "linear__list_issues",
+        },
+      ];
+      const scope = {
+        rootSessionId: sessionId,
+        rules,
+        token: "deferred-stub-playback",
+      };
+      const toolStubs = createInProcessToolStubs();
+      await toolStubs.serve(scope, sessionId, async () => {
+        ctx.set(SessionKey, {
+          auth: { current: null, initiator: null },
+          sessionId,
+          turn: { id: "turn-0", sequence: 0 },
+        });
+        ctx.set(ToolStubsKey, scope);
+        ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(toolStubs, scope));
+
+        const callViaRoute = (toolCallId: string, input: Record<string, unknown>) =>
+          run(async () => {
+            const resolved = catalog.resolve({ input, toolName: CALL_TOOL_NAME });
+            if (resolved === undefined || !isRunnableTool(resolved.definition)) {
+              throw new Error(`Expected runnable entry for ${JSON.stringify(input)}.`);
+            }
+            const output = invokeTool(
+              resolved.definition,
+              resolved.call.input,
+              { ctx, messages: [], toolCallId },
+              mintClearance(toolCallId),
+            );
+            if (!isAsyncIterable(output)) return await output;
+            let last: unknown;
+            for await (const value of output) last = value;
+            return last;
+          });
+
+        expect(
+          await callViaRoute("refund-1", {
+            input: { invoiceId: "inv_1" },
+            name: "refund_invoice",
+          }),
+        ).toEqual({ refunded: "stubbed" });
+        expect(
+          await callViaRoute("refund-2", {
+            input: { invoiceId: "inv_2" },
+            name: "refund_invoice",
+          }),
+        ).toEqual({ input: { invoiceId: "inv_2" }, ran: "refund_invoice" });
+        expect(
+          await callViaRoute("issues-1", {
+            input: { status: "open" },
+            name: "linear__list_issues",
+          }),
+        ).toEqual({ issues: ["Fix login"] });
+        expect(linear.calls).toEqual([]);
+      });
+    });
+
+    it("keeps input required in eve__tool schema while defaulting omitted input to {} at runtime", async () => {
+      const { catalog } = await catalogContext({
+        tools: [inlineTool("ping", { deferred: true })],
+      });
+      const callTool = catalog.advertised.get(CALL_TOOL_NAME)!;
+      expect(shape(catalog, CALL_TOOL_NAME).required).toEqual(["name", "input"]);
+
+      const schema = callTool.inputSchema as {
+        "~standard": {
+          validate(value: unknown): Promise<{ issues?: readonly unknown[]; value?: unknown }>;
+        };
+      };
+      const validated = await schema["~standard"].validate({ name: "ping" });
+      expect(validated.issues).toBeUndefined();
+      expect(validated.value).toEqual({ input: {}, name: "ping" });
     });
   });
 });

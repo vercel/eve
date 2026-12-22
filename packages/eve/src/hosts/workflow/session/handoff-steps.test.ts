@@ -1,8 +1,8 @@
 import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { trace } from "#compiled/@opentelemetry/api/index.js";
+import { trace } from "@opentelemetry/api";
 
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { IncompatibleStateLayoutError } from "#runtime/sessions/serialize-context.js";
 import {
   SESSION_CHECKPOINT_VERSION,
@@ -33,7 +33,7 @@ const resumeHookMock = vi.fn();
 const getHookByTokenMock = vi.fn();
 const startWorkflowOnDeploymentMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   setAttributes: (...args: unknown[]) => setAttributesMock(...args),
   getWorkflowMetadata: () => ({ workflowRunId: "source-run" }),
   getStepMetadata: () => ({ stepId: "handover-step", attempt: 2 }),
@@ -207,6 +207,21 @@ describe("prepareSuccessorStep", () => {
         session: {
           providerName: "vercel",
           state: { sandboxName: "eve-sbx-vercel-old", version: 3 },
+          stateProtocolVersion: 1,
+        },
+      },
+    });
+
+    await expect(validate(createCheckpoint())).resolves.toEqual({ kind: "valid" });
+  });
+
+  it("accepts a sandbox record whose provider changed between deployments", async () => {
+    deserializeContextMock.mockResolvedValue(contextWithAgent().context);
+    readDurableSessionMock.mockReturnValue({
+      sandboxState: {
+        session: {
+          providerName: "default",
+          state: { sandboxName: "eve-sbx-default-old", version: 3 },
           stateProtocolVersion: 1,
         },
       },

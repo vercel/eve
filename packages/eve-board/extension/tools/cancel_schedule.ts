@@ -1,5 +1,9 @@
 import extension from "../extension.ts";
-import { defineBoardCancelScheduleTool } from "../lib/tools.ts";
+import { defineBoardCancelScheduleTool, gateBoardTool } from "../lib/tools.ts";
 
 /** Cancels a scheduled board message. */
-export default defineBoardCancelScheduleTool(() => extension.config);
+export default gateBoardTool(
+  "cancel_schedule",
+  () => extension.config,
+  () => defineBoardCancelScheduleTool(() => extension.config),
+);

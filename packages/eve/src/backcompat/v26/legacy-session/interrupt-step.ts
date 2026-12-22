@@ -1,11 +1,7 @@
 import { readDurableSession } from "#execution/durable-session-store.js";
 import { enterSessionStep } from "#execution/publish-session-events.js";
 import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
-import {
-  EntityConflictError,
-  RunExpiredError,
-  WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+import { EntityConflictError, RunExpiredError, WorkflowRunNotFoundError } from "@workflow/errors";
 import { isObject } from "#shared/guards.js";
 import { createLogger, logError } from "#context/logging.js";
 import { walkCauseChain } from "#shared/errors.js";

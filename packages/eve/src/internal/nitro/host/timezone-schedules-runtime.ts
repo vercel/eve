@@ -1,4 +1,4 @@
-import { Cron } from "#compiled/croner/index.js";
+import { Cron } from "croner";
 import { runTask } from "nitro/task";
 
 interface TimezoneSchedule {

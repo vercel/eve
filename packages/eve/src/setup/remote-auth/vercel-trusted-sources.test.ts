@@ -2,12 +2,12 @@ import { createFakePrompter } from "#testing/fake-prompter.js";
 import { resolveTestVercelTarget } from "#testing/auth-oidc/verified-vercel-target.js";
 import type { VercelCaptureResult } from "#setup/primitives/index.js";
 import type { Prompter, PrompterValue, SingleSelectOptions } from "#setup/prompter.js";
-import { trustedSourcesToJSON } from "#compiled/@vercel/sdk/index.js";
-import { describe, expect, it } from "vitest";
-import { vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  parseTrustedSources,
   planTrustedSourceAccess,
+  trustedSourcesToJSON,
   type TrustedSourceEnvironmentRule,
 } from "./vercel-trusted-sources-policy.js";
 import {
@@ -484,5 +484,33 @@ describe("prepareVercelTrustedSourceAccess", () => {
     ).resolves.toEqual({ kind: "cancelled" });
 
     expect(captureVercel).toHaveBeenCalledTimes(1);
+  });
+
+  it("round-trips trusted sources JSON including OIDC providers and presets", () => {
+    const value = {
+      enableVercelCiSameRepository: true,
+      projects: {
+        prj_target: {
+          label: "target",
+          customAllow: [
+            { from: { slugs: ["development"] }, to: { preset: "all-custom" as const } },
+          ],
+        },
+      },
+      oidcProviders: {
+        "https://token.actions.githubusercontent.com": [
+          {
+            label: "gh",
+            to: { slugs: ["production"] },
+            claims: { repository: ["acme/app"] },
+          },
+        ],
+      },
+    };
+    const json = trustedSourcesToJSON(value);
+    expect(parseTrustedSources(JSON.parse(json))).toEqual(value);
+    expect(
+      parseTrustedSources({ projects: { prj_target: { customAllow: "invalid" } } }),
+    ).toBeUndefined();
   });
 });

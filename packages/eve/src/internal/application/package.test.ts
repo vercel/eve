@@ -17,7 +17,7 @@ describe("resolveWorkflowModulePath", () => {
       /\/src\/hosts\/workflow\/runtime\/builtins\.ts$/,
     );
     expect(resolveWorkflowModulePath("workflow/internal/private")).toMatch(
-      /\/\.generated\/compiled\/@workflow\/core\/private\.js$/,
+      /(?:\/@workflow\/core\/dist\/private\.js|\/dist\/vendor\/workflow-core-private\.js)$/,
     );
     expect(resolveWorkflowModulePath("workflow/runtime")).toMatch(
       /\/src\/hosts\/workflow\/runtime\/runtime\.ts$/,

@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { defineBuiltinDurableTool, type BuiltinDurableBody } from "#hosts/fenced/durable-tools.js";
 import type { JsonValue } from "#shared/json.js";
 import type { ToolDefinition } from "#tools/definition.js";

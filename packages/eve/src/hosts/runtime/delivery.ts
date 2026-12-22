@@ -1,3 +1,4 @@
+import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import { StreamDelivery } from "#client/delivery.js";
 import { deliveryEvents } from "#client/delivery-events.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -151,6 +152,6 @@ export async function buildSnapshot(
     events,
     pending,
     session: { sessionId, streamIndex },
-    view,
+    view: snapshotOf(view),
   };
 }

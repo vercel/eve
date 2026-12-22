@@ -44,6 +44,8 @@ export interface CompileFromMemoryInput {
 
 export interface CompileFromMemoryToolInput {
   readonly name: string;
+  readonly title?: ToolDefinition["title"];
+  readonly annotations?: ToolDefinition["annotations"];
   readonly description?: string;
   readonly inputSchema?: JsonObject | null;
   readonly outputSchema?: JsonObject;
@@ -100,12 +102,14 @@ export function toToolSpecRecord(
       return [
         tool.name,
         defineTool({
+          ...(tool.annotations !== undefined && { annotations: tool.annotations }),
           ...(tool.approval !== undefined && { approval: tool.approval }),
           description: tool.description ?? `Memory test tool ${tool.name}.`,
           execute: tool.execute ?? (async () => ({ ok: true })),
           inputSchema,
           ...(label !== undefined && { label }),
           ...(outputSchema !== undefined && { outputSchema }),
+          ...(tool.title !== undefined && { title: tool.title }),
           ...(tool.toModelOutput !== undefined && { toModelOutput: tool.toModelOutput }),
         }),
       ];

@@ -16,7 +16,7 @@ import {
   dynamicTools,
   evaluationError,
   definitionSession,
-} from "#testing/definition-session.js";
+} from "./stack.fixtures.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";

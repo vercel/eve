@@ -6,6 +6,7 @@
     "self-hosting",
     "workflow-worlds",
     "postgres-multi-deployment",
-    "data-storage-and-residency"
+    "data-storage-and-residency",
+    "../portable-bundles"
   ]
 }

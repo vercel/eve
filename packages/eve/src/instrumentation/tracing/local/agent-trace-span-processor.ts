@@ -1,4 +1,4 @@
-import type { SpanProcessor } from "#compiled/@vercel/otel/index.js";
+import type { SpanProcessor } from "#instrumentation/tracing/eve/otel-configuration.js";
 import {
   isAgentActivationSpan,
   isDirectToolCallSpan,

@@ -52,7 +52,7 @@ vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
   openAgentSessionStep: mocks.openAgent,
   sendAgentSessionMessageStep: mocks.sendAgent,
 }));
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   createHook: (options?: { readonly token?: string }) =>
     options?.token === "control"
       ? Object.assign(

@@ -1,5 +1,6 @@
+import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { createCoreAgent } from "#embed/core-agent.js";
@@ -221,7 +222,7 @@ it("refuses to run a withdrawn durable tool body when a harness replaces it with
     agent: {
       harness: defineHarness([
         {
-          provideTools: {
+          tools: {
             deploy: defineTool({
               description: "Restricted inline replacement.",
               execute: async () => {
@@ -233,8 +234,7 @@ it("refuses to run a withdrawn durable tool body when a harness replaces it with
           },
         },
         {
-          extends: false,
-          tools: () => ({}),
+          selectTools: () => ({}),
         },
       ]),
       model: createScriptedModel([
@@ -373,7 +373,10 @@ it("steers a parked default ask_question by withdrawing it and completing with i
       toolCall: {
         id: "ask-2",
         input: {
-          options: [{ label: "Apple" }, { label: "Pretzels" }],
+          options: [
+            { description: "Fresh fruit", label: "Apple" },
+            { description: "Salty snack", label: "Pretzels" },
+          ],
           question: "Pick a snack:",
         },
         name: "ask_question",
@@ -385,6 +388,7 @@ it("steers a parked default ask_question by withdrawing it and completing with i
     agent: {
       model: model.model,
       modelContextWindowTokens: 128_000,
+      tools: { ask_question: DEFAULT_ASK_QUESTION },
     },
     sessionId: "steer-ask-1",
   });
@@ -423,6 +427,7 @@ it("steers a parked default sleep by interrupting it and responding to the new m
     agent: {
       model: model.model,
       modelContextWindowTokens: 128_000,
+      tools: { sleep: DEFAULT_SLEEP },
     },
     now: () => clock,
     sessionId: "steer-sleep-1",

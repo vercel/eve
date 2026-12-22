@@ -1,11 +1,11 @@
 import { EVE_HEALTH_ROUTE_PATH, EVE_INFO_ROUTE_PATH } from "#protocol/routes.js";
 import { AgentInfoResponseError } from "#client/agent-info-error.js";
 import { HealthResponseError } from "#client/health-response-error.js";
-import { HealthResultSchema } from "#client/health-schema.js";
+import { parseHealthResult } from "#client/health-schema.js";
 import { encodeBasicCredentials } from "#shared/basic-auth.js";
 import {
-  AgentInfoResultSchema,
   describeAgentInfoVersionMismatch,
+  parseAgentInfoResult,
 } from "#client/agent-info-schema.js";
 import { ClientError } from "#client/client-error.js";
 import { ClientSessions } from "#client/sessions.js";
@@ -33,6 +33,7 @@ export class Client {
   readonly #auth: ClientAuth | undefined;
   readonly #headers: HeadersValue | undefined;
   readonly #baseUrl: string;
+  readonly #fetch: typeof fetch | undefined;
   readonly #redirect: ClientRedirectPolicy;
   readonly #credentials: ClientCredentialsPolicy | undefined;
   /** Explicit create/attach surface for ID-addressed sessions. */
@@ -42,11 +43,13 @@ export class Client {
     this.#baseUrl = options.baseUrl;
     this.#auth = options.auth;
     this.#headers = options.headers;
+    this.#fetch = options.fetch;
     this.#redirect = options.redirect ?? "error";
     this.#credentials = options.credentials;
     this.sessions = new ClientSessions({
       baseUrl: this.#baseUrl,
       credentials: this.#credentials,
+      fetch: this.#fetch,
       redirect: this.#redirect,
       resolveHeaders: (perRequest) => this.#resolveHeaders(perRequest),
     });
@@ -72,14 +75,9 @@ export class Client {
       throw new HealthResponseError();
     }
 
-    const result = HealthResultSchema.safeParse(payload);
+    const result = parseHealthResult(payload);
     if (!result.success) {
-      throw new HealthResponseError(
-        result.error.issues.slice(0, 5).map((issue) => {
-          const path = issue.path.join(".");
-          return path.length === 0 ? issue.message : `${path}: ${issue.message}`;
-        }),
-      );
+      throw new HealthResponseError(result.issues.slice(0, 5));
     }
     return result.data;
   }
@@ -117,14 +115,9 @@ export class Client {
     const versionMismatch = describeAgentInfoVersionMismatch(payload);
     if (versionMismatch !== undefined) throw new AgentInfoResponseError([versionMismatch]);
 
-    const result = AgentInfoResultSchema.safeParse(payload);
+    const result = parseAgentInfoResult(payload);
     if (!result.success) {
-      throw new AgentInfoResponseError(
-        result.error.issues.slice(0, 5).map((issue) => {
-          const path = issue.path.join(".");
-          return path.length === 0 ? issue.message : `${path}: ${issue.message}`;
-        }),
-      );
+      throw new AgentInfoResponseError(result.issues.slice(0, 5));
     }
 
     return result.data;
@@ -141,7 +134,8 @@ export class Client {
   async fetch(path: string, init: RequestInit = {}): Promise<Response> {
     const url = createClientUrl(this.#baseUrl, path);
     const headers = await this.#resolveHeaders(headersInitToRecord(init.headers));
-    return await fetch(url, {
+    const fetchImpl: typeof fetch = this.#fetch ?? ((input, init) => globalThis.fetch(input, init));
+    return await fetchImpl(url, {
       ...init,
       headers,
       credentials: init.credentials ?? this.#credentials,

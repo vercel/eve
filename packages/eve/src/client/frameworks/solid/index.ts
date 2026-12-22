@@ -1,6 +1,8 @@
 export {
   useEveAgent,
   type PrepareSend,
+  type ReplaceSessionOptions,
+  type SessionSnapshot,
   type UseEveAgentOptions,
   type UseEveAgentReturn,
   type UseEveAgentSnapshot,

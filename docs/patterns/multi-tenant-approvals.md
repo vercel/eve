@@ -180,11 +180,23 @@ When a policy lookup fails, throw or deny. Never allow silently. Check authoriza
 
 ## Protect the approval response
 
-An approval pauses the session, and the pause survives restarts and redeploys. A later request resumes the session. Your HTTP boundary must stop a caller from continuing or streaming another tenant's session. Save which tenant and user each session belongs to, and check it before you forward these requests:
-
-- `POST /eve/v1/session/:sessionId`, including `answers`;
-- `GET /eve/v1/session/:sessionId/stream`.
+An approval pauses the session, and the pause survives restarts and redeploys. A later request resumes the session. On `eveChannel()`, eve enforces per-session membership by default: non-members receive `409` (`session_not_active`) on `POST /eve/v1/session/:sessionId` (including `answers`) and `404` on `GET /eve/v1/session/:sessionId/stream`. See [Session access](/docs/channels/eve#session-access). If your HTTP proxy or custom channel forwards these routes under a shared service principal, also save which tenant and user each session belongs to and check it before forwarding.
 
 By default, only the caller whose turn requested the call can approve or cancel it. To change who may respond, add an [approval response policy](/docs/human-in-the-loop#authorizing-approval-responses). The policy receives the responder as `response.principal` and the requester as `request.principal`. It runs for both Approve and Cancel.
 
-For a four-eyes workflow, where a different person or role must approve, branch on `response.decision`. Allow `deny` so the requester can still cancel the call. For `approve`, reject a `response.principal` that matches `request.principal`, and check the responder's role.
+For a four-eyes workflow, where a different person or role must approve:
+
+1. Configure `sessionAccess` on `eveChannel()` to admit authorized approvers in the same tenant. Without `sessionAccess`, eve rejects another user's approval response with `409` (`session_not_active`) before the approval response policy runs:
+
+```ts title="agent/channels/eve.ts"
+import { eveChannel } from "eve/channels/eve";
+import { tenantAppAuth } from "../lib/tenant-auth";
+import { canApproveTenantSession } from "../lib/tenant-sessions";
+
+export default eveChannel({
+  auth: [tenantAppAuth()],
+  sessionAccess: async (caller, { sessionId }) => await canApproveTenantSession(caller, sessionId),
+});
+```
+
+2. In your approval response policy, branch on `response.decision`. Allow `deny` so the requester can still cancel the call. For `approve`, reject a `response.principal` that matches `request.principal`, and check the responder's role.

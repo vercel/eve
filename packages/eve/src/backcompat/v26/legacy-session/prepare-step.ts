@@ -1,4 +1,4 @@
-import { hydrateWorkflowArguments } from "#compiled/@workflow/core/serialization.js";
+import { hydrateWorkflowArguments } from "@workflow/core/serialization";
 import { getWorld, resolveRunEncryptionKey } from "#hosts/workflow/runtime/runtime.js";
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import { readLegacyTurnInput, type LegacyTurnInput } from "./input.js";

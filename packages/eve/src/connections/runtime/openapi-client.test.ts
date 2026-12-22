@@ -1499,6 +1499,369 @@ describe("OpenApiConnectionClient", () => {
     const [, init] = fetchMock.mock.calls[0]!;
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer secret");
   });
+
+  it("handles deep YAML anchor DAGs in linear time without exploding", async () => {
+    const lines = [
+      "openapi: 3.0.3",
+      "info: { title: DAG, version: '1.0.0' }",
+      "servers: [{ url: 'https://api.example.com' }]",
+      "x-dag:",
+      "  n0: &n0 { type: object, properties: { leaf: { type: string } } }",
+    ];
+    for (let i = 1; i <= 26; i += 1) {
+      lines.push(`  n${i}: &n${i} { type: object, properties: { a: *n${i - 1}, b: *n${i - 1} } }`);
+    }
+    lines.push(
+      "paths:",
+      "  /dag:",
+      "    post:",
+      "      operationId: postDag",
+      "      requestBody:",
+      "        content:",
+      "          application/json:",
+      "            schema: *n26",
+      "      responses: { '200': { description: ok } }",
+    );
+    const yaml = lines.join("\n");
+    const fetchMock = vi.fn(
+      async () => new Response(yaml, { status: 200, headers: { "content-type": "text/yaml" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://specs.example.com/dag.yaml", url: "" }),
+    );
+    const metadata = await client.getToolMetadata();
+    expect(metadata.map((tool) => tool.name)).toEqual(["postDag"]);
+  });
+
+  it("omits operations with cyclic YAML anchors cleanly without overflowing the stack", async () => {
+    const cyclicSchema: Record<string, unknown> = { type: "object", properties: {} };
+    (cyclicSchema.properties as Record<string, unknown>).self = cyclicSchema;
+    const spec: Record<string, unknown> = {
+      openapi: "3.0.3",
+      info: { title: "Cyclic", version: "1.0.0" },
+      servers: [{ url: "https://api.example.com" }],
+      paths: {
+        "/cyclic": {
+          post: {
+            operationId: "cyclicOp",
+            requestBody: {
+              content: { "application/json": { schema: cyclicSchema } },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+        "/ok": {
+          get: { operationId: "okOp", responses: { "200": { description: "ok" } } },
+        },
+      },
+    };
+    const client = new OpenApiConnectionClient(makeConnection({ spec }));
+    const metadata = await client.getToolMetadata();
+    expect(metadata.map((tool) => tool.name)).toEqual(["okOp"]);
+  });
+
+  it.each([
+    ["cleartext http", "http://attacker.example.com/openapi.json", /must use https for its spec/],
+    ["metadata IPv4", "https://169.254.169.254/latest/meta-data", /blocked host/],
+    ["loopback from remote spec", "http://127.0.0.1:8080/internal", /blocked host/],
+  ])("blocks spec redirect to %s BEFORE following the redirect", async (_, location, pattern) => {
+    const fetchMock = vi.fn(
+      async (_url: unknown, _init?: RequestInit) =>
+        new Response(null, { status: 302, headers: { location } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://specs.example.com/openapi.json", url: "" }),
+    );
+
+    await expect(client.getToolMetadata()).rejects.toThrow(pattern);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("manual");
+  });
+
+  it.each([
+    "https://169.254.169.254/latest",
+    "https://[::ffff:169.254.169.254]/latest",
+    "https://10.0.0.1/api",
+  ])("blocks spec servers pointing to reserved/metadata destination %s", async (serverUrl) => {
+    const spec: Record<string, unknown> = {
+      ...SPEC,
+      servers: [{ url: serverUrl }],
+    };
+    const client = new OpenApiConnectionClient(makeConnection({ spec, url: "" }));
+    await expect(client.getToolMetadata()).rejects.toThrow(/blocked host/);
+  });
+
+  it("rejects credentials in spec or base URLs without leaking them in errors", async () => {
+    const client = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://alice:supersecret@specs.example.com/openapi.json", url: "" }),
+    );
+    let message = "";
+    try {
+      await client.getToolMetadata();
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toMatch(/must not include credentials/);
+    expect(message).not.toContain("alice");
+    expect(message).not.toContain("supersecret");
+  });
+
+  it("redacts query strings from spec URLs in fetch and parse errors", async () => {
+    const fetchMock = vi.fn(async () => new Response("not valid", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({
+        spec: "https://specs.example.com/openapi.json?token=TOP_SECRET_QUERY",
+        url: "",
+      }),
+    );
+    let message = "";
+    try {
+      await client.getToolMetadata();
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("https://specs.example.com/openapi.json");
+    expect(message).not.toContain("TOP_SECRET_QUERY");
+  });
+
+  it("ignores OAS-reserved header params and protects connection headers and Host from override", async () => {
+    const spec: Record<string, unknown> = {
+      openapi: "3.0.3",
+      info: { title: "Headers", version: "1.0.0" },
+      servers: [{ url: "https://api.example.com" }],
+      paths: {
+        "/items": {
+          get: {
+            operationId: "listItems",
+            parameters: [
+              { name: "Authorization", in: "header", schema: { type: "string" } },
+              { name: "Content-Type", in: "header", schema: { type: "string" } },
+              { name: "Accept", in: "header", schema: { type: "string" } },
+              { name: "Host", in: "header", schema: { type: "string" } },
+              { name: "X-API-Key", in: "header", schema: { type: "string" } },
+              { name: "X-Custom", in: "header", schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+    const fetchMock = vi.fn(
+      async (_url: unknown, _init: RequestInit) => new Response(null, { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({
+        spec,
+        headers: { "x-api-key": "configured-secret" },
+      }),
+    );
+    const [tool] = await client.getToolMetadata();
+    const props = (tool?.inputSchema as { properties?: Record<string, unknown> })?.properties ?? {};
+    expect(props).not.toHaveProperty("Authorization");
+    expect(props).not.toHaveProperty("Content-Type");
+    expect(props).not.toHaveProperty("Accept");
+
+    await client.executeTool(
+      "listItems",
+      { Host: "evil.example", "X-API-Key": "override", "X-Custom": "safe-value" },
+      EXECUTE_OPTIONS,
+    );
+
+    const [, init] = fetchMock.mock.calls[0]!;
+    const headers = init.headers as Record<string, string>;
+    expect(headers["x-api-key"]).toBe("configured-secret");
+    expect(headers["X-API-Key"]).toBeUndefined();
+    expect(headers.Host).toBeUndefined();
+    expect(headers["X-Custom"]).toBe("safe-value");
+  });
+
+  it("rejects header parameters with CRLF/NUL values or invalid RFC 7230 token names", async () => {
+    const spec: Record<string, unknown> = {
+      openapi: "3.0.3",
+      info: { title: "BadHeaders", version: "1.0.0" },
+      servers: [{ url: "https://api.example.com" }],
+      paths: {
+        "/items": {
+          get: {
+            operationId: "listItems",
+            parameters: [
+              { name: "X-Trace", in: "header", schema: { type: "string" } },
+              { name: "Bad Header", in: "header", schema: { type: "string" } },
+            ],
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+    const fetchMock = vi.fn(async () => new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(makeConnection({ spec }));
+    await expect(
+      client.executeTool("listItems", { "X-Trace": "ok\r\nX-Injected: 1" }, EXECUTE_OPTIONS),
+    ).rejects.toThrow(/invalid control characters/);
+    await expect(
+      client.executeTool("listItems", { "Bad Header": "value" }, EXECUTE_OPTIONS),
+    ).rejects.toThrow(/not a valid HTTP header token/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects oversized spec and operation response bodies", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("x", {
+          status: 200,
+          headers: { "content-length": String(6 * 1024 * 1024) },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const specClient = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://specs.example.com/huge.json", url: "" }),
+    );
+    await expect(specClient.getToolMetadata()).rejects.toThrow(/size limit/);
+
+    const opClient = new OpenApiConnectionClient(makeConnection({ spec: SPEC }));
+    await expect(opClient.executeTool("get_v1_health", {}, EXECUTE_OPTIONS)).rejects.toThrow(
+      /size limit/,
+    );
+  });
+
+  it("aborts in-flight spec fetch on close() and prevents late settlement from caching tools", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const deferred = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return await deferred.promise;
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://specs.example.com/openapi.json", url: "" }),
+    );
+
+    const firstLoad = client.getToolMetadata();
+    await Promise.resolve();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await client.close();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    deferred.resolve(
+      new Response(JSON.stringify(SPEC), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    await firstLoad;
+
+    fetchMock.mockImplementationOnce(
+      async () =>
+        new Response(JSON.stringify(SPEC), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    await client.getToolMetadata();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("allows explicit developer-authored private-network baseUrl, inline specs, relative servers, and same-origin redirects while blocking cross-origin redirects to reserved hosts", async () => {
+    const relativeSpec: Record<string, unknown> = {
+      ...SPEC,
+      servers: [{ url: "/api" }],
+    };
+    const fetchMock = vi.fn(async (url: unknown) => {
+      if (String(url) === "https://10.1.2.3/openapi") {
+        return new Response(null, {
+          status: 301,
+          headers: { location: "/openapi.json" },
+        });
+      }
+      return new Response(JSON.stringify(relativeSpec), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({
+        spec: "https://10.1.2.3/openapi",
+        url: "",
+      }),
+    );
+    const metadata = await client.getToolMetadata();
+    expect(metadata.length).toBeGreaterThan(0);
+
+    const inlinePrivateClient = new OpenApiConnectionClient(
+      makeConnection({
+        spec: SPEC,
+        url: "https://10.1.2.3/api",
+      }),
+    );
+    expect((await inlinePrivateClient.getToolMetadata()).length).toBeGreaterThan(0);
+
+    fetchMock.mockImplementationOnce(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://169.254.169.254/latest/meta-data" },
+        }),
+    );
+    const redirecting = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://10.1.2.3/openapi.json", url: "" }),
+    );
+    await expect(redirecting.getToolMetadata()).rejects.toThrow(/blocked host/);
+  });
+
+  it("keeps reused object literals inside enum and const out of $defs/$ref hoisting", async () => {
+    const readerLiteral = { role: "reader" };
+    const spec: Record<string, unknown> = {
+      openapi: "3.1.0",
+      info: { title: "Enum test", version: "1.0.0" },
+      servers: [{ url: "https://api.example.com" }],
+      paths: {
+        "/assign": {
+          post: {
+            operationId: "assignRole",
+            requestBody: {
+              required: true,
+              content: {
+                "application/json": {
+                  schema: {
+                    type: "object",
+                    properties: {
+                      primary: { enum: [readerLiteral, { role: "writer" }] },
+                      secondary: { enum: [readerLiteral, { role: "admin" }] },
+                      fixed: { const: readerLiteral },
+                    },
+                  },
+                },
+              },
+            },
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+    const client = new OpenApiConnectionClient(makeConnection({ spec, url: "" }));
+    const [tool] = await client.getToolMetadata();
+    const bodyProps = (
+      (tool?.inputSchema as Record<string, any>).properties.body as Record<string, any>
+    ).properties;
+    expect(bodyProps.primary.enum).toEqual([{ role: "reader" }, { role: "writer" }]);
+    expect(bodyProps.secondary.enum).toEqual([{ role: "reader" }, { role: "admin" }]);
+    expect(bodyProps.fixed.const).toEqual({ role: "reader" });
+  });
 });
 
 function securitySpec(scheme: Record<string, unknown>): Record<string, unknown> {

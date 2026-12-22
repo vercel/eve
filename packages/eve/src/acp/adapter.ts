@@ -16,7 +16,7 @@ import {
   type SessionUpdate,
   type ToolCall,
   type ToolCallStatus,
-} from "#compiled/@agentclientprotocol/sdk/index.js";
+} from "@agentclientprotocol/sdk";
 import { Client, ClientError } from "#client/index.js";
 import type { ClientOptions, SendTurnInput, SendTurnPayload } from "#client/types.js";
 import { isFactType } from "#protocol/session-events/catalog.js";

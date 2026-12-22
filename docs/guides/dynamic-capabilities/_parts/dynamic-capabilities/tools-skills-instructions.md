@@ -2,6 +2,27 @@
 
 Return a single `defineTool(...)`, a map of tools, or `null`. Executors receive the same `ToolContext` as static tools, including `ctx.getToken` and `ctx.requireAuth`. Validators, including refinements and transformations, and an `endsTurn` function run as they do on a static tool.
 
+When gating a tool behind a permission or feature check, define the tool at module scope and memoize the check by caller or tenant:
+
+```ts title="agent/tools/billing.ts"
+import { defineDynamic, defineTool } from "eve/tools";
+import { z } from "zod";
+import { hasBillingAccess, readBillingStatus } from "../lib/billing";
+
+const billingStatus = defineTool({
+  description: "Read billing status for an account.",
+  inputSchema: z.object({ accountId: z.string() }),
+  execute: ({ accountId }) => readBillingStatus(accountId),
+});
+
+export default defineDynamic(async (ctx) => {
+  const callerId = ctx.session.auth.current?.principalId;
+  if (!callerId) return null;
+  const allowed = await ctx.memo(["billing", callerId], () => hasBillingAccess(callerId));
+  return allowed ? billingStatus : null;
+});
+```
+
 ### Return a workflow tool
 
 A dynamic function can also return a [workflow tool](/docs/tools/workflows), so a tool that waits for a person, a webhook, or a timer is offered only on some calls. Assign the `defineWorkflowTool()` to a top-level `const`, so the build compiles its body, and return that `const`:
@@ -26,7 +47,7 @@ export default defineDynamic((ctx) =>
 
 The entry point can also reference a top-level `async function` that starts with `"use workflow"`, in the same module or an imported one. eve compiles an inline body as a top-level function named after the `const` and the entry point, such as `escalate$execute`, so renaming the `const` changes the workflow's ID, as renaming a static tool's entry point does.
 
-A workflow can't read the variables around it, so a `defineWorkflowTool()` created inside the dynamic function, and an entry point without `"use workflow"`, fail the build. An imported entry point is checked when the tool is offered: if it isn't a compiled workflow, the turn fails with an error that names the tool. A call that has started keeps running when a later model call no longer offers the tool, and its result still reaches the turn; while its task runs, the model keeps `eve__task_wait` and `eve__task_cancel`. A task's result that arrives after the function stops returning the tool skips the tool's `toModelOutput`, so the model reads the raw output. eve's built-in workflow tools, such as `agent({ models })`, only work as static tools, so returning one fails the turn.
+A workflow can't read the variables around it, so a `defineWorkflowTool()` created inside the dynamic function, and an entry point without `"use workflow"`, fail the build. An imported entry point is checked when the tool is offered: if it isn't a compiled workflow, the turn fails with an error that names the tool. A call that has started keeps running when a later model call no longer offers the tool, and its result still reaches the turn; while its task runs, the model keeps `eve__task_wait` and `eve__task_cancel`. A task's result that arrives after the function stops returning the tool skips the tool's `toModelOutput`, so the model reads the raw output. Built-in `workflow()` tools from `eve/tools/workflow` can be returned from `defineDynamic()` (including `mode: "execute"` with `tools: true`); other built-in workflow tools, such as `agent({ models })`, only work as static tools, so returning one fails the turn.
 
 ### Author replayable callbacks
 

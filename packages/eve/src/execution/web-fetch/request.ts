@@ -1,20 +1,16 @@
-import type { Dispatcher1Wrapper } from "undici";
+import { REDIRECT_STATUSES, requestPublicDestination } from "#execution/public-destination.js";
 
-import {
-  assertPublicHostname,
-  cancelResponseBody,
-  createPublicDispatcher,
-  fetchWithDispatcher,
-  readBoundedResponse,
-} from "#execution/public-destination.js";
-
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 10;
 const WEB_FETCH_DESTINATION_POLICY = { allowLoopback: false } as const;
 
 interface PublicUrlRequestOptions {
   readonly headers: Readonly<Record<string, string>>;
   readonly maxResponseSize: number;
+  readonly onRedirect?: (redirect: {
+    readonly from: URL;
+    readonly redirectCount: number;
+    readonly to: URL;
+  }) => Promise<void> | void;
   readonly signal: AbortSignal;
 }
 
@@ -25,29 +21,30 @@ export async function requestPublicUrl(
   let url = parseHttpsUrl(urlText);
 
   for (let redirectCount = 0; ; redirectCount++) {
-    const { dispatcher, response } = await requestOnce(url, options);
+    const canFollowRedirect = redirectCount < MAX_REDIRECTS;
+    const response = await requestPublicDestination(url, WEB_FETCH_DESTINATION_POLICY, {
+      headers: options.headers,
+      maxResponseSize: options.maxResponseSize,
+      ...(canFollowRedirect && { redirect: "manual" }),
+      signal: options.signal,
+    });
 
-    try {
-      const location = response.headers.get("location");
+    const location = response.headers.get("location");
 
-      if (
-        location !== null &&
-        REDIRECT_STATUSES.has(response.status) &&
-        redirectCount < MAX_REDIRECTS
-      ) {
-        await cancelResponseBody(response);
-        url = parseHttpsUrl(new URL(location, url).toString());
-        continue;
+    if (location !== null && REDIRECT_STATUSES.has(response.status) && canFollowRedirect) {
+      const nextUrl = parseHttpsUrl(new URL(location, url).toString());
+      if (options.onRedirect !== undefined) {
+        await options.onRedirect({ from: url, redirectCount: redirectCount + 1, to: nextUrl });
       }
-
-      return await readBoundedResponse(response, options.maxResponseSize);
-    } finally {
-      await dispatcher.close();
+      url = nextUrl;
+      continue;
     }
+
+    return response;
   }
 }
 
-function parseHttpsUrl(urlText: string): URL {
+export function parseHttpsUrl(urlText: string): URL {
   let url: URL;
 
   try {
@@ -61,25 +58,4 @@ function parseHttpsUrl(urlText: string): URL {
   }
 
   return url;
-}
-
-async function requestOnce(
-  url: URL,
-  options: PublicUrlRequestOptions,
-): Promise<{ readonly dispatcher: Dispatcher1Wrapper; readonly response: Response }> {
-  assertPublicHostname(url.hostname, WEB_FETCH_DESTINATION_POLICY);
-  const dispatcher = await createPublicDispatcher(WEB_FETCH_DESTINATION_POLICY);
-
-  try {
-    const response = await fetchWithDispatcher(url, {
-      dispatcher,
-      headers: options.headers,
-      redirect: "manual",
-      signal: options.signal,
-    });
-    return { dispatcher, response };
-  } catch (error) {
-    await dispatcher.close();
-    throw error;
-  }
 }

@@ -115,7 +115,7 @@ export function createVercelSandbox(
   VercelSandboxExtensions
 > {
   const loadSandboxModule =
-    input.loadSandboxModule ?? (async () => await import("#compiled/@vercel/sandbox/index.js"));
+    input.loadSandboxModule ?? (async () => await import("@vercel/sandbox"));
   const createOptions: ResolvedVercelCreateOptions = {
     ...input.createOptions,
     env: { ...SANDBOX_AGENT_ENV, ...input.createOptions?.env },

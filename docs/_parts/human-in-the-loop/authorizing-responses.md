@@ -93,7 +93,7 @@ export default defineTool({
     response: ({ response }) =>
       itAdmins.includes(response.principal.principalId)
         ? { status: "allowed" }
-        : { status: "rejected" },
+        : { status: "rejected", reason: "Only an IT admin can approve repository access." },
   },
   async execute({ repo }, ctx) {
     const admin = await ctx.approval?.responder.getToken(github);

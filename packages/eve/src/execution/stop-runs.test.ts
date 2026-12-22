@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
-import { EntityConflictError, HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { EntityConflictError, HookNotFoundError } from "@workflow/errors";
 import { cancelRun, getRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { logError } from "#context/logging.js";
 import { stopRuns } from "#execution/stop-runs.js";
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   cancelRun: vi.fn(),
   getRun: vi.fn(),
   getWorld: vi.fn(),

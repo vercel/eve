@@ -1,4 +1,4 @@
-import { getStepMetadata } from "#compiled/@workflow/core/index.js";
+import { getStepMetadata } from "@workflow/core";
 import { isRetriedStep } from "#execution/hosts.js";
 
 async function reportRetry(): Promise<{ readonly attempt: number; readonly retried: boolean }> {

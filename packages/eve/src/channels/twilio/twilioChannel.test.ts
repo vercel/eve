@@ -120,4 +120,24 @@ describe("twilioChannel voice", () => {
     expect(twiml).toContain("Say &quot;yes&quot; &amp; &lt;wait&gt;");
     expect(twiml).not.toContain("<wait>");
   });
+
+  it("preserves named-agent mount paths on Gather action URLs via publicBaseUrl and EVE_PUBLIC_ROUTE_PREFIX", async () => {
+    const withBase = await post(
+      channel({ publicBaseUrl: "https://agent.example.com/eve/support" }),
+      call(ALICE),
+    );
+    expect(await withBase.response.text()).toContain(
+      'action="https://agent.example.com/eve/support/v1/twilio/voice/transcription"',
+    );
+
+    vi.stubEnv("EVE_PUBLIC_ROUTE_PREFIX", "/eve/support");
+    try {
+      const withEnv = await post(channel(), call(ALICE));
+      expect(await withEnv.response.text()).toContain(
+        'action="https://agent.example.com/eve/support/v1/twilio/voice/transcription"',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

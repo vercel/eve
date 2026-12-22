@@ -1,10 +1,7 @@
 {
   "_description": "Baselines for framework mechanical lints. Each rule guard refuses to let new violations slip in beyond what is recorded here. Lower a count by removing offenders, never raise it. Empty allowlists/maps mean the rule is fully enforced.",
   "rule13_spreadTernaryByFile": {},
-  "rule19_asyncLocalStorageAllowlist": [
-    "packages/eve/src/context/container.ts",
-    "packages/eve/src/runtime/sessions/runtime-session.ts"
-  ],
+  "rule19_asyncLocalStorageAllowlist": ["packages/eve/src/runtime/sessions/runtime-session.ts"],
   "rule21_authoredNameAllowlist": [],
   "rule23_unknownCastByFile": {},
   "rule25_installRuntimeArtifactsAllowlist": [
@@ -75,10 +72,7 @@
     "packages/eve/src/cli/dev/tui/startup.ts": 1,
     "packages/eve/src/cli/dev/tui/tui.ts": 3
   },
-  "rule93_unexportedPublicFiles": [
-    "packages/eve/src/public/channels/slack/defaults.ts",
-    "packages/eve/src/public/channels/slack/renderers.ts"
-  ],
+  "rule93_unexportedPublicFiles": [],
   "rule94_ambientContextByFile": {
     "packages/eve/src/channel/channel-address.ts": 1,
     "packages/eve/src/channels/chat-sdk/chatSdkChannel.ts": 1,

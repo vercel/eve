@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const GetMeSchema = z.object({
   ok: z.literal(true),

@@ -1,7 +1,7 @@
 // @linux-only: descendant stream auth proxies
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "#client/client.js";
-import { StreamExpiredError } from "#compiled/@workflow/errors/index.js";
+import { StreamExpiredError } from "@workflow/errors";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InternalSession } from "#channel/session.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";

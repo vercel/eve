@@ -7,6 +7,7 @@ import { createEffect, createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectScope } from "vue";
 
+import { Client } from "#client/client.js";
 import type { ConversationState } from "#client/conversation-state.js";
 import { testTurnFacts } from "#testing/events.js";
 import {
@@ -354,6 +355,47 @@ describe("the framework bindings", () => {
       ]);
     },
   );
+
+  it.each(Object.keys(bindings))(
+    "%s uses the configured fetch option without calling globalThis.fetch",
+    async (name) => {
+      const globalFetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockRejectedValue(new Error("globalThis.fetch must not be called"));
+      const customFetch = vi.fn<typeof fetch>(async (_request, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          return Response.json(
+            { deliveryId: "d_0", sessionId: "session_custom", status: "accepted" },
+            { status: 202 },
+          );
+        }
+        return new Response(
+          linesOf(testTurnFacts(0, "From custom fetch.", ["d_0"]), "2026-10-10T00:00:00.000Z")
+            .map((line) => `${JSON.stringify(line)}\n`)
+            .join(""),
+          {
+            headers: {
+              [EVE_STREAM_TAIL_INDEX_HEADER]: "0",
+              [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+            },
+          },
+        );
+      });
+
+      const binding = bindings[name]!({
+        baseUrl: "https://eve.test",
+        fetch: customFetch,
+      });
+      try {
+        await binding.send("Hello custom fetch");
+        await vi.waitFor(() => expect(binding.finished).toHaveBeenCalledTimes(1));
+        expect(globalFetch).not.toHaveBeenCalled();
+        expect(customFetch).toHaveBeenCalled();
+      } finally {
+        binding.dispose();
+      }
+    },
+  );
 });
 
 describe("the React binding", () => {
@@ -493,6 +535,73 @@ describe("the React binding", () => {
     expect(helpers?.session?.sessionId).toBe("session_1");
     await act(async () => renderer?.unmount());
   });
+
+  it("uses the latest fetch function across renders without discarding the session", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const globalFetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("globalThis.fetch must not be called"));
+    let deliveries = 0;
+    const makeFetch = (label: string) =>
+      vi.fn<typeof fetch>(async (_request, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          const deliveryId = `d_${deliveries++}`;
+          return Response.json({ deliveryId, sessionId: "session_1" }, { status: 202 });
+        }
+        const turnIndex = Math.max(0, deliveries - 1);
+        return new Response(
+          linesOf(
+            testTurnFacts(turnIndex, `Reply from ${label}.`, [`d_${turnIndex}`]),
+            "2026-10-10T00:00:00.000Z",
+          )
+            .map((line) => `${JSON.stringify(line)}\n`)
+            .join(""),
+          {
+            headers: {
+              [EVE_STREAM_TAIL_INDEX_HEADER]: String(turnIndex),
+              [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+            },
+          },
+        );
+      });
+
+    const fetchA = makeFetch("A");
+    const fetchB = makeFetch("B");
+    let helpers: UseEveAgentReturn | undefined;
+    function Probe({ customFetch }: { readonly customFetch: typeof fetch }) {
+      helpers = useReactAgent({
+        baseUrl: "https://eve.test",
+        fetch: customFetch,
+        followWhile: () => false,
+      });
+      return null;
+    }
+
+    let renderer: ReturnType<typeof createRenderer> | undefined;
+    await act(async () => {
+      renderer = createRenderer(createElement(Probe, { customFetch: fetchA }));
+    });
+    try {
+      await act(async () => {
+        await helpers!.send("First");
+      });
+      expect(fetchA).toHaveBeenCalled();
+      expect(fetchB).not.toHaveBeenCalled();
+      expect(helpers?.session?.sessionId).toBe("session_1");
+
+      await act(async () => {
+        renderer?.update(createElement(Probe, { customFetch: fetchB }));
+      });
+      await act(async () => {
+        await helpers!.send("Second");
+      });
+      expect(fetchB).toHaveBeenCalled();
+      expect(helpers?.session?.sessionId).toBe("session_1");
+      expect(globalFetch).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => renderer?.unmount());
+    }
+  });
 });
 
 describe("the Solid binding", () => {
@@ -594,5 +703,172 @@ describe("the Solid binding", () => {
     await expect(sent).resolves.toMatchObject({ deliveryId: "d_0" });
     expect(binding.messages().map((message) => message.role)).toEqual(["user"]);
     dispose();
+  });
+
+  it("exposes replaceSession across React, Vue, Svelte, and Solid bindings", async () => {
+    vi.stubGlobal("window", {});
+    const events = linesOf(
+      testTurnFacts(0, "Switched reply.", ["d_switched"]),
+      "2026-10-10T00:00:00.000Z",
+    ).flatMap((line, index) => eventsOfLine(line, index, "2026-10-10T00:00:00.000Z"));
+    const snapshot = {
+      session: { sessionId: "session_switched", streamIndex: events.length },
+      events,
+    };
+
+    let reactBinding!: UseEveAgentReturn;
+    function Harness() {
+      reactBinding = useReactAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_initial", streamIndex: 0 },
+        resume: true,
+      });
+      return null;
+    }
+    let renderer!: ReturnType<typeof createRenderer>;
+    act(() => {
+      renderer = createRenderer(createElement(Harness));
+    });
+    expect(reactBinding.status).toBe("resuming");
+    await act(async () => {
+      await reactBinding.replaceSession(snapshot);
+    });
+    expect(reactBinding.session?.sessionId).toBe("session_switched");
+    expect(reactBinding.status).toBe("idle");
+    expect(reactBinding.messages).toHaveLength(2);
+    act(() => renderer.unmount());
+
+    const vueScope = effectScope();
+    const vueBinding = vueScope.run(() => useVueAgent({ baseUrl: "https://eve.test" }))!;
+    await vueBinding.replaceSession(snapshot);
+    expect(vueBinding.session.value?.sessionId).toBe("session_switched");
+    expect(vueBinding.messages.value).toHaveLength(2);
+    vueScope.stop();
+
+    let svelteSessionId: string | undefined;
+    const svelteBinding = useSvelteAgent({
+      baseUrl: "https://eve.test",
+      onSessionChange: (next) => {
+        svelteSessionId = next?.sessionId;
+      },
+    });
+    await svelteBinding.replaceSession(snapshot);
+    expect(svelteSessionId).toBe("session_switched");
+    for (const cleanup of mounts.splice(0)) cleanup();
+
+    const { binding: solidBinding, dispose: disposeSolid } = createRoot((dispose) => ({
+      binding: useSolidAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_initial", streamIndex: 0 },
+        resume: true,
+      }),
+      dispose,
+    }));
+    await solidBinding.replaceSession(snapshot);
+    flush();
+    expect(solidBinding.session()?.sessionId).toBe("session_switched");
+    expect(solidBinding.status()).toBe("idle");
+    expect(solidBinding.messages()).toHaveLength(2);
+    disposeSolid();
+
+    const externalServer = agent();
+    externalServer.append(testTurnFacts(0, "External resumed reply.", ["d_ext"]));
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const externalSession = client.sessions.attach("session_ext");
+    let externalBinding!: UseEveAgentReturn;
+    function ExternalHarness() {
+      externalBinding = useReactAgent({
+        session: externalSession,
+        resume: true,
+      });
+      return null;
+    }
+    let externalRenderer!: ReturnType<typeof createRenderer>;
+    act(() => {
+      externalRenderer = createRenderer(createElement(ExternalHarness));
+    });
+    expect(externalBinding.status).toBe("resuming");
+    await expect(externalBinding.replaceSession(snapshot)).rejects.toThrow(
+      "replaceSession() requires a store backed by an eve Client.",
+    );
+    expect(externalBinding.status).toBe("resuming");
+    await vi.waitFor(() => expect(externalBinding.messages).toHaveLength(2));
+    expect(externalBinding.session?.sessionId).toBe("session_ext");
+    act(() => externalRenderer.unmount());
+  });
+
+  it("forwards redirect and operationId from all 4 framework bindings", async () => {
+    vi.stubGlobal("window", {});
+    const requests: Array<{ readonly body?: string; readonly redirect?: RequestInit["redirect"] }> =
+      [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_request, init) => {
+      if ((init?.method ?? "GET") === "POST") {
+        requests.push({ body: init?.body as string | undefined, redirect: init?.redirect });
+        return Response.json(
+          { deliveryId: `d_${requests.length}`, ok: true, sessionId: `s_${requests.length}` },
+          { status: 202 },
+        );
+      }
+      return new Response(JSON.stringify({ $eve: "stream.ended" }) + "\n", {
+        headers: {
+          [EVE_STREAM_TAIL_INDEX_HEADER]: "-1",
+          [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION,
+        },
+      });
+    });
+
+    let reactAgent!: UseEveAgentReturn;
+    function Harness() {
+      reactAgent = useReactAgent({
+        baseUrl: "https://eve.test",
+        operationId: "op-react",
+        redirect: "manual",
+      });
+      return null;
+    }
+    let renderer!: ReturnType<typeof createRenderer>;
+    await act(async () => {
+      renderer = createRenderer(createElement(Harness));
+    });
+    await reactAgent.prewarm();
+    await act(async () => {
+      renderer.unmount();
+    });
+
+    const solidCleanup = createRoot((dispose) => {
+      const solidAgent = useSolidAgent({
+        baseUrl: "https://eve.test",
+        operationId: "op-solid",
+        redirect: "follow",
+      });
+      return { dispose, solidAgent };
+    });
+    await solidCleanup.solidAgent.prewarm();
+    solidCleanup.dispose();
+
+    const svelteAgent = useSvelteAgent({
+      baseUrl: "https://eve.test",
+      operationId: "op-svelte",
+      redirect: "manual",
+    });
+    await svelteAgent.prewarm();
+
+    const vueScope = effectScope();
+    const vueAgent = vueScope.run(() =>
+      useVueAgent({
+        baseUrl: "https://eve.test",
+        operationId: "op-vue",
+        redirect: "follow",
+      }),
+    )!;
+    await vueAgent.prewarm();
+    vueScope.stop();
+
+    expect(requests).toEqual([
+      { body: JSON.stringify({ operationId: "op-react" }), redirect: "manual" },
+      { body: JSON.stringify({ operationId: "op-solid" }), redirect: "follow" },
+      { body: JSON.stringify({ operationId: "op-svelte" }), redirect: "manual" },
+      { body: JSON.stringify({ operationId: "op-vue" }), redirect: "follow" },
+    ]);
   });
 });

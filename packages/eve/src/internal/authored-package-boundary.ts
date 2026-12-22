@@ -11,6 +11,7 @@ import {
   resolvePackageRoot,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { matchesExtensionSpecifier } from "#internal/bundler/extension-mount-plugin.js";
 import { prefixRegex } from "#internal/bundler/filters.js";
 import { hasEsmModuleSyntaxWithRolldown } from "#internal/bundler/rolldown.js";
 import { matchesHostTracedDependency } from "#internal/host-traced-dependencies.js";
@@ -96,6 +97,21 @@ function resolveCommonJsExternalProxyEdge(
   return undefined;
 }
 
+const PORTABLE_V1_CONTRACT_EXPORTS: Readonly<Record<string, string>> = {
+  zod: "eve/internal/compiled/zod/index.js",
+  "zod/v3": "eve/internal/compiled/zod/v3.js",
+  "zod/v4": "eve/internal/compiled/zod/index.js",
+  "zod/v4/core": "eve/internal/compiled/zod/v4/core.js",
+  "zod/v4/locales/en.js": "eve/internal/compiled/zod/v4/locales/en.js",
+  "@opentelemetry/api": "eve/internal/compiled/@opentelemetry/api/index.js",
+};
+
+function isFrameworkVendorFilePath(filePath: string): boolean {
+  canonicalFrameworkPackageRoot ??= toCanonicalPath(resolvePackageRoot());
+  const vendorRoot = join(canonicalFrameworkPackageRoot, "dist", "vendor");
+  return isPathInsideOrEqual(toCanonicalPath(filePath), vendorRoot);
+}
+
 export function createGenerationPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
@@ -118,10 +134,19 @@ export function createGenerationPackageBoundaryPlugin(input: {
       }
 
       if (!isPackageImport(source)) {
+        if (input.portable && typeof importer === "string" && source.startsWith(".")) {
+          const cleanImporter = stripPathQuery(importer);
+          if (isFrameworkPackagePath(cleanImporter)) {
+            const candidate = resolve(dirname(cleanImporter), source);
+            if (isFrameworkVendorFilePath(candidate) && existsSync(candidate)) {
+              return { id: candidate };
+            }
+          }
+        }
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source)) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
@@ -131,17 +156,21 @@ export function createGenerationPackageBoundaryPlugin(input: {
         };
       }
 
+      if (input.portable && typeof importer === "string") {
+        const cleanImporter = stripPathQuery(importer);
+        if (isFrameworkPackagePath(cleanImporter)) {
+          const v1Export = PORTABLE_V1_CONTRACT_EXPORTS[source];
+          if (v1Export !== undefined) {
+            return { external: true, id: v1Export };
+          }
+        }
+      }
+
       if (source.startsWith("#")) {
         const resolvedPackageImport = resolvePackageImport(source, importer, input.packageRoot);
         if (resolvedPackageImport !== undefined) {
           if (!isFrameworkPackagePath(resolvedPackageImport)) return { id: resolvedPackageImport };
           if (input.portable) {
-            if (source.startsWith(COMPILED_IMPORT_PREFIX)) {
-              return {
-                external: true,
-                id: `eve/internal/compiled/${source.slice(COMPILED_IMPORT_PREFIX.length)}`,
-              };
-            }
             assertPortableFrameworkImport(source);
           }
           return {
@@ -236,7 +265,7 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source) === true) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
@@ -680,8 +709,6 @@ function isFrameworkRuntimeImport(source: string, importer: string | undefined):
 
   return false;
 }
-
-const COMPILED_IMPORT_PREFIX = "#compiled/";
 
 function assertPortableFrameworkImport(source: string): never {
   throw new Error(

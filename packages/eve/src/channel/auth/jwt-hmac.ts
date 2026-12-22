@@ -1,6 +1,6 @@
 import { createSecretKey } from "node:crypto";
 
-import { jwtVerify } from "#compiled/jose/index.js";
+import { jwtVerify } from "jose";
 
 import {
   areTokenClaimMatchersSatisfied,

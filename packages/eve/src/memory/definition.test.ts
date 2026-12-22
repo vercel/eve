@@ -7,7 +7,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { describe, expect, it, vi } from "vitest";
 
-import { createAgentRun, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { createAgentRun, otelTelemetry } from "@vercel/agent-runs";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { byPrincipal } from "#public/memory/scope.js";
@@ -399,4 +399,88 @@ describe("resolveMemoryScope", () => {
     );
     expect(steered).toBeNull();
   });
+
+  it.each([
+    { mode: "append" as const, transition: "same-principal" as const },
+    { mode: "append" as const, transition: "new-principal" as const },
+    { mode: "append" as const, transition: "steered" as const },
+    { mode: "append" as const, transition: "disabled" as const },
+    { mode: "hide" as const, transition: "same-principal" as const },
+    { mode: "hide" as const, transition: "new-principal" as const },
+    { mode: "hide" as const, transition: "steered" as const },
+    { mode: "hide" as const, transition: "disabled" as const },
+  ])(
+    "enforces principal/steering isolation across supersede=$mode and transition=$transition",
+    async ({ mode, transition }) => {
+      const alice = {
+        attributes: {},
+        authenticator: "slack",
+        principalId: "alice",
+        principalType: "user" as const,
+      };
+      const bob = { ...alice, principalId: "bob" };
+      const resolved = {
+        callerScoped: transition !== "disabled",
+        namespace: `matrix-${mode}-${transition}`,
+        provider: {
+          recall: {
+            "turn.started": async ({ scope }: { readonly scope: string }) => ({
+              messages: [{ content: `secret-for-${scope.slice(0, 12)}`, id: "k1" }],
+            }),
+          },
+        },
+        scope:
+          transition === "disabled"
+            ? () => null
+            : (scopeCtx: Parameters<typeof byPrincipal>[0]) =>
+                scopeCtx.session.auth.steeredBy?.length ? null : byPrincipal(scopeCtx),
+        slot: "personal",
+        supersede: mode,
+      };
+      const container = new ContextContainer();
+      const first = await resolveMemoryScope(resolved as never, {
+        abortSignal: new AbortController().signal,
+        channel: { kind: "channel:slack", metadata: {} },
+        conversation: {
+          audience: "unknown",
+          channel: { kind: "channel:slack", name: "slack" },
+          environment: "production",
+          principalType: "user",
+        },
+        ctx: container as never,
+        session: { auth: { current: alice, initiator: alice }, id: "s-matrix" },
+      });
+      const secondAuth =
+        transition === "same-principal"
+          ? { current: alice, initiator: alice }
+          : transition === "new-principal"
+            ? { current: bob, initiator: alice }
+            : transition === "steered"
+              ? { current: alice, initiator: alice, steeredBy: [bob] }
+              : { current: null, initiator: null };
+      if (transition === "steered") container.set(SteeredByKey, [bob]);
+      const second = await resolveMemoryScope(resolved as never, {
+        abortSignal: new AbortController().signal,
+        channel: { kind: "channel:slack", metadata: {} },
+        conversation: {
+          audience: "unknown",
+          channel: { kind: "channel:slack", name: "slack" },
+          environment: "production",
+          principalType: secondAuth.current ? "user" : "anonymous",
+        },
+        ctx: container as never,
+        session: { auth: secondAuth, id: "s-matrix" },
+      });
+      if (transition === "disabled") {
+        expect(first).toBeNull();
+        expect(second).toBeNull();
+      } else if (transition === "same-principal") {
+        expect(second?.key).toBe(first?.key);
+      } else if (transition === "new-principal") {
+        expect(second?.key).not.toBe(first?.key);
+      } else {
+        expect(second).toBeNull();
+      }
+    },
+  );
 });

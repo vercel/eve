@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createMCPClient } from "#compiled/@ai-sdk/mcp/index.js";
+import { createMCPClient } from "@ai-sdk/mcp";
 import { createStatefulMcpServer, type StatefulMcpServer } from "#testing/stateful-mcp-server.js";
 
 const SERVER_URL = "http://127.0.0.1:8000/mcp";
