@@ -354,7 +354,6 @@ export function routeAnswer(
       readonly refused?: { readonly reason: string };
     }[];
     readonly forwarded: readonly ResponseSubmittedData[];
-    readonly refused?: readonly { readonly responseId: string; readonly reason: string }[];
     readonly decided: readonly {
       readonly answer: Answer;
       readonly outcome: "accepted" | "declined";
@@ -388,18 +387,6 @@ export function routeAnswer(
     submitted.set(binding.responseId, binding);
     events.push(responseSubmitted(binding));
   }
-  const refused = new Set<string>();
-  for (const { reason, responseId } of input.refused ?? []) {
-    if (refused.has(responseId)) continue;
-    if (
-      submitted.has(responseId) ||
-      (tables.responses[responseId] !== undefined &&
-        tables.responses[responseId]!.status !== "settled")
-    ) {
-      refused.add(responseId);
-      events.push(responseSettled(responseId, "refused", reason));
-    }
-  }
   const settled = new Set<string>();
   for (const { answer, outcome } of input.decided) {
     const row = tables.interactions[answer.interactionId];
@@ -407,18 +394,10 @@ export function routeAnswer(
     settled.add(row.interactionId);
     const answers = [
       ...Object.values(tables.responses)
-        .filter(
-          (entry) =>
-            entry.interactionId === row.interactionId &&
-            entry.status !== "settled" &&
-            !refused.has(entry.responseId),
-        )
+        .filter((entry) => entry.interactionId === row.interactionId && entry.status !== "settled")
         .map((entry) => entry.responseId),
       ...[...submitted.values()]
-        .filter(
-          (binding) =>
-            binding.interactionId === row.interactionId && !refused.has(binding.responseId),
-        )
+        .filter((binding) => binding.interactionId === row.interactionId)
         .map((binding) => binding.responseId),
     ];
     const decider = answers.at(-1);

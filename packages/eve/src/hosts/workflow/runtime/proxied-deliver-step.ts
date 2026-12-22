@@ -1,4 +1,3 @@
-import { checkQuestionResponder } from "#approval/requester-only.js";
 import { userPartsOf } from "#execution/attachments/user-parts.js";
 import { selectDeliveryPayloads } from "#execution/session/delivery-batches.js";
 import { routeAnswer } from "#harness/session-machine/host-transitions.js";
@@ -12,7 +11,7 @@ import { StrandedSessionOwnerError } from "#hosts/workflow/session-inbox/owner.j
 import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
-import type { DeliverHookPayload, DeliverPayload, SessionAuthContext } from "#channel/types.js";
+import type { DeliverHookPayload, DeliverPayload } from "#channel/types.js";
 import { AuthKey } from "#context/keys.js";
 import { appendSerializedTurnDeliveryIds } from "#context/turn-authority-host.js";
 import { setChannelContext } from "#execution/channel-context.js";
@@ -123,9 +122,6 @@ export async function routeProxiedDeliver(
     readonly source?: { readonly channel: string };
   }[] = [];
   const answers: ResponseSubmittedData[] = [];
-  const refusedResponses: { readonly responseId: string; readonly reason: string }[] = [];
-  const turnAuth = serializedContext[AuthKey.name] as SessionAuthContext | null | undefined;
-  const responderAuth = sourceDelivery.auth !== undefined ? sourceDelivery.auth : turnAuth;
 
   for (const [sourcePayloadIndex, payload] of sourceDelivery.payloads.entries()) {
     const routed = routeDeliverPayload({
@@ -135,43 +131,18 @@ export async function routeProxiedDeliver(
       state: durableSession.state,
     });
     parentActions.push(...routed.parentActions);
-    const allowedForChildren: RoutedDeliverPayload["forChildren"][number][] = [];
-    const refusedChildren: {
-      readonly forChild: RoutedDeliverPayload["forChildren"][number];
-      readonly reason: string;
-    }[] = [];
-    for (const forChild of routed.forChildren) {
-      if (forChild.workflowAsk !== undefined) {
-        const requester =
-          forChild.workflowAsk.requester !== undefined ? forChild.workflowAsk.requester : turnAuth;
-        const decision = checkQuestionResponder(requester, responderAuth);
-        if (decision.status === "rejected") {
-          refusedChildren.push({ forChild, reason: decision.reason });
-          continue;
-        }
-      }
-      allowedForChildren.push(forChild);
-    }
     const payloadMetadata = (sourceDelivery.deliveryMetadata ?? []).filter(
       (metadata) => metadata.payloadIndex === sourcePayloadIndex,
     );
     const refusedOnly =
-      allowedForChildren.length === 0 &&
-      (routed.refused.length > 0 || refusedChildren.length > 0) &&
+      routed.forChildren.length === 0 &&
+      routed.refused.length > 0 &&
       !hasDeliverableParentContent(routed.forSelf);
     if (refusedOnly) {
-      const reasons = [
-        ...(routed.refused.length > 0
-          ? [
-              staleRelayedAnswerReason(
-                routed.refused.map((answer) => answer.interactionId),
-                tables,
-              ),
-            ]
-          : []),
-        ...new Set(refusedChildren.map(({ reason }) => reason)),
-      ];
-      const reason = reasons.join("\n");
+      const reason = staleRelayedAnswerReason(
+        routed.refused.map((answer) => answer.interactionId),
+        tables,
+      );
       for (const metadata of payloadMetadata) {
         refusedDeliveries.push({
           deliveryId: metadata.deliveryId,
@@ -184,23 +155,9 @@ export async function routeProxiedDeliver(
       parentPayloads.set(sourcePayloadIndex, routed.forSelf);
     }
     const answeredBy = payloadMetadata[0]?.deliveryId;
-    const recordForwarded = (response: Answer): string => {
-      const index = (payload.answers ?? []).indexOf(response);
-      const value: { optionId?: string; text?: string } = {};
-      if (response.optionId !== undefined) value.optionId = response.optionId;
-      if (response.text !== undefined) value.text = response.text;
-      const responseId = `response_${answeredBy}_forwarded_${index === -1 ? `typed_0` : String(index)}`;
-      answers.push({
-        deliveryId: answeredBy!,
-        interactionId: response.interactionId,
-        responseId,
-        value,
-      });
-      return responseId;
-    };
-    if (allowedForChildren.length > 0 && answeredBy !== undefined) {
-      const message = allowedForChildren.find((forChild) => forChild.message !== undefined);
-      const askedIn = allowedForChildren
+    if (routed.forChildren.length > 0 && answeredBy !== undefined) {
+      const message = routed.forChildren.find((forChild) => forChild.message !== undefined);
+      const askedIn = routed.forChildren
         .flatMap((child) => child.payload.answers)
         .map((response) => tables.interactions[response.interactionId])
         .find((row) => {
@@ -228,29 +185,23 @@ export async function routeProxiedDeliver(
             metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
         });
       }
-      for (const forChild of allowedForChildren) {
-        for (const response of forChild.payload.answers) recordForwarded(response);
-      }
-    } else if (refusedChildren.length > 0 && !refusedOnly && answeredBy !== undefined) {
-      for (const metadata of payloadMetadata) {
-        routedDeliveries.push({
-          continues: true,
-          deliveryId: metadata.deliveryId,
-          principal: principalOf(sourceDelivery.auth),
-          source:
-            metadata.channelKind === undefined ? undefined : { channel: metadata.channelKind },
-        });
-      }
-    }
-    if (refusedChildren.length > 0 && answeredBy !== undefined) {
-      for (const { forChild, reason } of refusedChildren) {
+      for (const forChild of routed.forChildren) {
         for (const response of forChild.payload.answers) {
-          refusedResponses.push({ reason, responseId: recordForwarded(response) });
+          const index = (payload.answers ?? []).indexOf(response);
+          const value: { optionId?: string; text?: string } = {};
+          if (response.optionId !== undefined) value.optionId = response.optionId;
+          if (response.text !== undefined) value.text = response.text;
+          answers.push({
+            deliveryId: answeredBy,
+            interactionId: response.interactionId,
+            responseId: `response_${answeredBy}_forwarded_${index === -1 ? `typed_0` : String(index)}`,
+            value,
+          });
         }
       }
     }
 
-    for (const [childIndex, forChild] of allowedForChildren.entries()) {
+    for (const [childIndex, forChild] of routed.forChildren.entries()) {
       if (forChild.workflowAsk !== undefined || forChild.message !== undefined) {
         for (const { interactionId } of forChild.payload.answers)
           resolvedRequests.add(interactionId);
@@ -457,7 +408,6 @@ export async function routeProxiedDeliver(
         ],
         deliveries: routedDeliveries,
         forwarded: answers,
-        ...(refusedResponses.length > 0 && { refused: refusedResponses }),
         relays: Object.keys(receiptRoutes).length === 0 ? undefined : receiptRoutes,
         withdrawn: withdrawn.size === 0 ? undefined : [...withdrawn],
       }),
@@ -567,43 +517,25 @@ async function deliverChannelAnswers(
   readonly serializedContext: Record<string, unknown>;
 }> {
   const { routable } = input;
-  const hasAnswers = input.delivery.payloads.some((payload) => (payload.answers?.length ?? 0) > 0);
-  if (!hasAnswers) return input;
+  const unrouted = input.delivery.payloads.some(
+    (payload) => payload.answers?.some((response) => !routable(response)) === true,
+  );
+  if (!unrouted) return input;
   const ctx = await deserializeContext(input.serializedContext);
   const adapter = ctx.require(ChannelKey);
   if (adapter.deliver === undefined) return input;
 
   let state = adapter.state ?? {};
   let mapped = false;
-  let stateUpdated = false;
   const payloads: DeliverPayload[] = [];
   for (const payload of input.delivery.payloads) {
-    if (payload.answers === undefined || payload.answers.length === 0) {
+    if (payload.answers === undefined) {
       payloads.push(payload);
       continue;
     }
     const responses: Answer[] = [];
-    let observedRoutable = false;
     for (const response of payload.answers) {
       if (routable(response)) {
-        if (!observedRoutable) {
-          observedRoutable = true;
-          const adapterCtx = buildAdapterContext(
-            { ...adapter, state: structuredClone(state) },
-            ctx,
-          );
-          await adapter.deliver(
-            {
-              ...payload,
-              ...(input.delivery.auth !== undefined && { auth: input.delivery.auth }),
-              answers: [response],
-              message: undefined,
-            },
-            adapterCtx,
-          );
-          state = adapterCtx.state;
-          stateUpdated = true;
-        }
         responses.push(response);
         continue;
       }
@@ -624,16 +556,15 @@ async function deliverChannelAnswers(
       }
       mapped = true;
       state = adapterCtx.state;
-      stateUpdated = true;
       responses.push(...routed);
     }
     payloads.push({ ...payload, answers: responses });
   }
-  if (!mapped && !stateUpdated) return input;
+  if (!mapped) return input;
 
   setChannelContext(ctx, { ...adapter, state });
   return {
-    delivery: mapped ? { ...input.delivery, payloads } : input.delivery,
+    delivery: { ...input.delivery, payloads },
     serializedContext: serializeContext(ctx),
   };
 }
