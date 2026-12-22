@@ -99,7 +99,7 @@ export function defineJsonSchema<T = unknown>(
   return toolSchema;
 }
 
-const plainJsonSchemas = /*#__PURE__*/ new WeakSet<object>();
+const plainJsonSchemas = new WeakSet<object>();
 
 export function isPlainJsonSchema(schema: object): boolean {
   return plainJsonSchemas.has(schema);
@@ -118,11 +118,11 @@ export const UNSPECIFIED_INPUT_SCHEMA: ToolSchema = {
   },
 };
 
-const AI_SDK_SCHEMA = /*#__PURE__*/ Symbol.for("vercel.ai.schema");
+const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
 
 const modelSchemaCache: Record<SchemaDirection, WeakMap<object, Schema>> = {
-  input: /*#__PURE__*/ new WeakMap(),
-  output: /*#__PURE__*/ new WeakMap(),
+  input: new WeakMap(),
+  output: new WeakMap(),
 };
 
 export function toModelSchema(schema: FlexibleSchema, direction: SchemaDirection): FlexibleSchema;
@@ -217,14 +217,20 @@ function toSchema(
   direction: SchemaDirection,
 ): ToolSchema | null | undefined {
   if (source === null || source === undefined) return source;
-  return isToolSchema(source) ? source : defineJsonSchema(emitJsonSchema(source, direction));
+  if (isToolSchema(source)) return source;
+  return defineJsonSchema(toJsonObject(source, direction));
 }
 
 function serializeSchema(
   source: ToolSchemaSource | null | undefined,
   direction: SchemaDirection,
 ): JsonObject | null | undefined {
-  return source === null || source === undefined ? source : emitJsonSchema(source, direction);
+  if (source === null || source === undefined) return source;
+  return toJsonObject(source, direction);
+}
+
+function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): JsonObject {
+  return emitJsonSchema(source, direction);
 }
 
 export const PORTABLE_BUILTIN_TOOL = Symbol.for("eve.portable-builtin-tool");
