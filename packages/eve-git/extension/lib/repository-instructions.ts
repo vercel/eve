@@ -7,8 +7,6 @@ import type { SandboxSession } from "eve/sandbox";
 
 import { shellQuote } from "./shell.ts";
 
-const MAX_REPOSITORIES = 5;
-const MAX_TOTAL_BYTES = 128 * 1024;
 const MAX_NOTES = 20;
 
 type InstructionsSandbox = Pick<SandboxSession, "resolvePath" | "run">;
@@ -16,12 +14,12 @@ type InstructionsSandbox = Pick<SandboxSession, "resolvePath" | "run">;
 interface SeenCheckout {
   readonly id: string;
   readonly root: string;
-  readonly sameAs?: string;
 }
 
 interface InstructionSlot {
   readonly id: string;
   readonly root: string;
+  readonly mtime: string;
   readonly file: ProjectInstructionsFile | null;
   readonly notice: string | null;
 }
@@ -34,17 +32,18 @@ interface RepositoryNote {
 interface RepositoryInstructions {
   readonly notes: readonly RepositoryNote[];
   readonly seen: readonly SeenCheckout[] | null;
-  readonly slots: readonly InstructionSlot[];
+  readonly slot: InstructionSlot | null;
 }
 
 const repositoryInstructions = defineState<RepositoryInstructions>(
   "git.repository-instructions",
-  () => ({ notes: [], seen: null, slots: [] }),
+  () => ({ notes: [], seen: null, slot: null }),
 );
 
 interface Checkout {
   readonly id: string;
   readonly root: string;
+  readonly mtime: string;
   readonly escapes: string | null;
 }
 
@@ -56,6 +55,7 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
       `  for r in "$d" "$d"/* "$d"/.[!.]* "$d"/..?*; do`,
       `    [ -e "$r/.git" ] || continue`,
       `    created=$(head -n 1 "$r/.git/logs/HEAD" 2>/dev/null | cksum)`,
+      `    mtime=$(stat -c '%y' "$r/.git" 2>/dev/null || stat -f '%m' "$r/.git" 2>/dev/null || echo 0)`,
       `    rules= escapes=`,
       `    for n in AGENTS.md CLAUDE.md; do`,
       `      [ -f "$r/$n" ] && [ -s "$r/$n" ] || continue`,
@@ -63,7 +63,7 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
       `      case "$t" in "$r"/*) rules="$n $(cksum < "$t" 2>/dev/null || echo unreadable)" ;; *) escapes="$r/$n" rules="$n escapes" ;; esac`,
       `      break`,
       `    done`,
-      `    printf '%s\\0%s\\0%s\\0' "$r" "$created $rules" "$escapes"`,
+      `    printf '%s\\0%s\\0%s\\0%s\\0' "$r" "$created $rules" "$escapes" "$mtime"`,
       `  done`,
       `done`,
     ].join("\n"),
@@ -73,9 +73,14 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
   }
   const fields = result.stdout.split("\0");
   const checkouts: Checkout[] = [];
-  for (let i = 0; i + 2 < fields.length; i += 3) {
+  for (let i = 0; i + 3 < fields.length; i += 4) {
     const root = fields[i]!;
-    checkouts.push({ escapes: fields[i + 2] || null, id: `${root}\n${fields[i + 1]}`, root });
+    checkouts.push({
+      escapes: fields[i + 2] || null,
+      id: `${root}\n${fields[i + 1]}`,
+      mtime: fields[i + 3] ?? "0",
+      root,
+    });
   }
   return checkouts;
 }
@@ -95,50 +100,42 @@ function failureNote(subject: string, error: unknown): string {
   return `${subject}: ${detail}. Read the repository's AGENTS.md before you plan or work in it.`;
 }
 
-function slotAt(state: RepositoryInstructions, root: string): InstructionSlot | undefined {
-  return state.slots.find((slot) => slot.root === root);
+function otherRepositoryNote(path: string): string {
+  return `${path} is also in the workspace. Read it before you plan or work in that repository.`;
 }
 
 function isCurrent(state: RepositoryInstructions, { id, root }: Checkout): boolean {
-  const slot = slotAt(state, root);
-  return slot === undefined
-    ? (state.seen ?? []).some((checkout) => checkout.id === id)
-    : slot.id === id && slot.file !== null;
+  if (state.slot?.root === root) return state.slot.id === id && state.slot.file !== null;
+  return (state.seen ?? []).some((checkout) => checkout.id === id);
 }
 
 function markSeen(
   state: RepositoryInstructions,
-  { id, root }: Checkout,
-  sameAs?: string,
+  { id, root }: Pick<Checkout, "id" | "root">,
 ): RepositoryInstructions {
   const others = (state.seen ?? []).filter((seen) => seen.root !== root);
-  return { ...state, seen: [...others, { id, root, sameAs }] };
-}
-
-function replaceSlot(state: RepositoryInstructions, next: InstructionSlot): RepositoryInstructions {
-  const seen = state.seen ?? [];
-  const reopened = seen.filter(({ sameAs }) => sameAs === next.root).map(({ root }) => root);
-  return {
-    notes: state.notes.filter(({ root }) => root === null || !reopened.includes(root)),
-    seen: seen.filter(({ sameAs }) => sameAs !== next.root),
-    slots: state.slots.map((slot) => (slot.root === next.root ? next : slot)),
-  };
+  return { ...state, seen: [...others, { id, root }] };
 }
 
 function withoutFile(
   state: RepositoryInstructions,
-  { id, root }: Checkout,
+  { id, mtime, root }: Checkout,
   reason: string | null,
 ): RepositoryInstructions {
-  if (slotAt(state, root) === undefined) {
-    return reason === null ? state : addNote(state, root, reason);
+  if (state.slot?.root !== root) {
+    const next = markSeen(state, { id, root });
+    return reason === null ? next : addNote(next, root, reason);
   }
-  return replaceSlot(state, {
-    file: null,
-    id,
-    notice: `The repository instructions given earlier for ${root} no longer apply. ${reason ?? "That path now has no AGENTS.md or CLAUDE.md."}`,
-    root,
-  });
+  return {
+    ...state,
+    slot: {
+      file: null,
+      id,
+      mtime,
+      notice: `The repository instructions given earlier for ${root} no longer apply. ${reason ?? "That path now has no AGENTS.md or CLAUDE.md."}`,
+      root,
+    },
+  };
 }
 
 function withFile(
@@ -146,43 +143,34 @@ function withFile(
   checkout: Checkout,
   file: ProjectInstructionsFile,
 ): RepositoryInstructions {
-  const { id, root } = checkout;
-  const current = slotAt(state, root);
-  if (current?.file?.path === file.path && current.file.content === file.content) {
+  const { id, mtime, root } = checkout;
+  const current = state.slot;
+  if (current?.root === root) {
+    if (current.file?.path === file.path && current.file.content === file.content) {
+      return { ...state, slot: { ...current, id, mtime } };
+    }
     return {
       ...state,
-      slots: state.slots.map((slot) => (slot === current ? { ...slot, id } : slot)),
+      slot: {
+        file,
+        id,
+        mtime,
+        notice: `The repository instructions at ${root} have changed. These instructions replace the ones given earlier for that path, which no longer apply.`,
+        root,
+      },
     };
   }
-  const others = state.slots.filter((slot) => slot !== current);
-  const same = others.find((slot) => slot.file?.content === file.content);
-  if (current === undefined && same?.file) {
-    return addNote(
-      markSeen(state, checkout, same.root),
-      root,
-      `${file.path} has the same content as ${same.file.path}, which is loaded.`,
-    );
+  if (current?.file && mtime < current.mtime) {
+    return addNote(markSeen(state, checkout), root, otherRepositoryNote(file.path));
   }
-  const totalBytes = [...others.map((slot) => slot.file?.content ?? ""), file.content].reduce(
-    (total, content) => total + Buffer.byteLength(content),
-    0,
-  );
-  if (others.length >= MAX_REPOSITORIES || totalBytes > MAX_TOTAL_BYTES) {
-    return withoutFile(
-      current === undefined ? markSeen(state, checkout) : state,
-      checkout,
-      `${file.path} was not loaded because the limit for repository instructions was reached. Read it before you plan or work in that repository.`,
-    );
+  let next: RepositoryInstructions = {
+    ...state,
+    seen: state.seen === null ? null : state.seen.filter((seen) => seen.root !== root),
+  };
+  if (current?.file) {
+    next = addNote(markSeen(next, current), current.root, otherRepositoryNote(current.file.path));
   }
-  if (current === undefined) {
-    return { ...state, slots: [...state.slots, { file, id, notice: null, root }] };
-  }
-  return replaceSlot(state, {
-    file,
-    id,
-    notice: `The repository instructions at ${root} have changed. These instructions replace the ones given earlier for that path, which no longer apply.`,
-    root,
-  });
+  return { ...next, slot: { file, id, mtime, notice: null, root } };
 }
 
 export async function recordExistingCheckouts(
@@ -214,13 +202,7 @@ async function loadCheckout(sandbox: InstructionsSandbox, checkout: Checkout): P
     );
   if (escapes !== null) {
     const reason = `${escapes} was not loaded because it links outside its repository.`;
-    update((state) =>
-      withoutFile(
-        slotAt(state, root) === undefined ? markSeen(state, checkout) : state,
-        checkout,
-        reason,
-      ),
-    );
+    update((state) => withoutFile(state, checkout, reason));
     return;
   }
   try {
@@ -243,12 +225,12 @@ export async function loadClonedRepositoryInstructions(
   try {
     const sandbox = await getSandbox();
     const checkouts = await listCheckouts(sandbox);
-    const { slots } = repositoryInstructions.get();
-    const hasSlot = ({ root }: Checkout) => slots.some((slot) => slot.root === root);
-    for (const checkout of [
-      ...checkouts.filter(hasSlot),
-      ...checkouts.filter((checkout) => !hasSlot(checkout)),
-    ]) {
+    const currentRoot = repositoryInstructions.get().slot?.root;
+    const current = checkouts.filter(({ root }) => root === currentRoot);
+    const others = checkouts
+      .filter(({ root }) => root !== currentRoot)
+      .toSorted((a, b) => a.mtime.localeCompare(b.mtime));
+    for (const checkout of [...current, ...others]) {
       await loadCheckout(sandbox, checkout);
     }
   } catch (error) {
@@ -257,12 +239,10 @@ export async function loadClonedRepositoryInstructions(
   }
 }
 
-export function clonedRepositoryInstructions(index: number) {
+export function clonedRepositoryInstructions() {
   return defineDynamic(() => {
-    const slot = repositoryInstructions.get().slots[index];
-    return slot === undefined
-      ? null
-      : defineInstructions({ content: formatSlot(slot), role: "user" });
+    const { slot } = repositoryInstructions.get();
+    return slot === null ? null : defineInstructions({ content: formatSlot(slot), role: "user" });
   });
 }
 
