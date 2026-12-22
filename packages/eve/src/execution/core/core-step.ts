@@ -869,6 +869,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           await runLifecycleOnEnd("completed");
         }
         if (lifecycleScope !== undefined) {
+          await flushPendingData(currentHistory);
           if (lifecycleScope.commit !== undefined) {
             slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
           }

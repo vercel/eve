@@ -146,6 +146,7 @@ export async function ensureSandboxAccess(
   let lastReportedSessionId = input.state?.lastReportedSessionId;
   let pendingStopReason = input.state?.pendingStopReason;
   let unhealthy = false;
+  let ended = false;
   const canReportUsage = input.ownsSandbox !== false && !isToolSessionId(input.sessionId);
   const acceptUsage = (
     providerName: string,
@@ -634,11 +635,14 @@ export async function ensureSandboxAccess(
       }
       const accepted = acceptUsage(effectiveProviderName, "session-end", usage);
       if (accepted !== undefined) stoppedRuns.push(accepted);
+      ended = true;
       forgetSandbox(provider.providerName);
       return stoppedRuns;
     },
     async get() {
+      if (ended) return null;
       await preparations;
+      if (ended) return null;
       const joined = requiring;
       try {
         return await openSession();
@@ -653,6 +657,7 @@ export async function ensureSandboxAccess(
       unhealthy = true;
     },
     async open() {
+      if (ended) return null;
       const started = requiring === undefined;
       const pending = requireOpened();
       if (started) speculativeRequiring = pending;

@@ -659,6 +659,9 @@ describe("ensureSandboxAccess", () => {
       { reason: "expired" },
     );
     await expect(access.captureState()).resolves.toEqual({ session: null });
+    await expect(access.get()).resolves.toBeNull();
+    await expect(access.open()).resolves.toBeNull();
+    expect(value.start).toHaveBeenCalledOnce();
   });
 
   it("removes a sandbox a sharing child opened when the parent session ends without opening it", async () => {

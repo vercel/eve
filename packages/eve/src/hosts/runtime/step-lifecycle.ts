@@ -378,7 +378,7 @@ export function createRuntimeStepLifecycle(
         let committed = nextSession;
         if (sandboxCreated && sandboxProvider.commit) {
           committed = await sandboxProvider.commit(sandboxCreated.value, committed);
-          if (stoppedIdleInStep) {
+          if (stoppedIdleInStep && sandboxCreated.value.peek?.() === null) {
             committed = { ...committed, sandboxState: clearSandboxRunning(committed.sandboxState) };
           }
           ctx.set(PersistedSandboxStateKey, committed.sandboxState ?? null);

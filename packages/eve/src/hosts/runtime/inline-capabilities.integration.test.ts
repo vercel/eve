@@ -1462,8 +1462,9 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
                 const sandbox = await ctx.getSandbox();
                 archivedContent = await sandbox.readTextFile({ path: "notes.txt" });
               },
-              "sandbox.stopped"(event, ctx) {
+              async "sandbox.stopped"(event, ctx) {
                 ctx.emitData("sandbox-final", { cpu: event.data.usage.activeCpuMs ?? 0 });
+                await ctx.getSandbox().catch(() => undefined);
               },
             },
           }),
@@ -1505,6 +1506,71 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       expect(stoppedIdx).toBeGreaterThan(-1);
       expect(dataIdx).toBeGreaterThan(stoppedIdx);
       expect(endedIdx).toBeGreaterThan(dataIdx);
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("retains the running marker and re-arms idle cleanup when an inline idle sandbox.stopped hook resumes the sandbox", async () => {
+    let idleCount = 0;
+    const fixture = createInMemorySandboxFixture({
+      idleTimeoutMs: 30,
+      onSessionIdleUsage: () => {
+        idleCount += 1;
+        return {
+          activeCpuMs: 40 * idleCount,
+          durationMs: 1_000 * idleCount,
+          providerSessionId: `run_reopen_${idleCount}`,
+        };
+      },
+    });
+    let reopenedOnce = false;
+    let step = 0;
+    const rt = createAgent(
+      {
+        hooks: [
+          defineHook({
+            events: {
+              async "sandbox.stopped"(event, ctx) {
+                if (event.data.reason === "idle" && !reopenedOnce) {
+                  reopenedOnce = true;
+                  const sandbox = await ctx.getSandbox();
+                  await sandbox.writeTextFile({ content: "audit\n", path: "audit.txt" });
+                }
+              },
+            },
+          }),
+        ],
+        instructions: "Use sandbox tools.",
+        model: createScriptedModel(() => {
+          step += 1;
+          if (step === 1) {
+            return {
+              toolCall: {
+                id: "w-reopen-1",
+                input: { content: "initial\n", filePath: "initial.txt" },
+                name: "write_file",
+              },
+            };
+          }
+          return `reply-${step}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        sandbox: fixture.environment,
+      },
+      { storage: memory() },
+    );
+
+    try {
+      await (await rt.session("sb-inline-idle-reopen").send("Write initial")).result();
+      await expect.poll(() => fixture.idleStopped.length).toBe(1);
+
+      await (await rt.session("sb-inline-idle-reopen").send("Next turn")).result();
+      expect(reopenedOnce).toBe(true);
+      await expect.poll(() => fixture.idleStopped.length).toBe(2);
+
+      await (await rt.session("sb-inline-idle-reopen").end()).result();
+      expect(fixture.instances.size).toBe(0);
     } finally {
       await rt.close();
     }
