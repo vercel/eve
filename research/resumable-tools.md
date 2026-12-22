@@ -53,7 +53,7 @@ Ordinary `defineTool({ execute })` is simply sugar for a one-step resumable tool
 Resumable tools receive narrow runtime-owned capabilities on their context rather than relying on bespoke runtime drivers:
 
 - **`ctx.getSandbox()`** — sandbox command launch, polling, and cancellation (`bash`).
-- **`ctx.sessions`** — child session lifecycle (`open`, `send`, `cancel`, `close`, `status`) with auth inheritance, spend roll-up, cascading cleanup, and monotonic approval relay enforced by the runtime floor.
+- **`ctx.sessions`** — child session lifecycle (`open`, `send`, `cancel`, `close`, `status`, `ready`, `approve`, `deny`) with auth inheritance, spend roll-up, cascading cleanup, and monotonic approval relay enforced by the runtime floor. `ready(names)` returns already-available `ChildSessionEvent[]` (`settled`, `failed`, `cancelled`, or `approval_needed`) without parking.
 - **`ctx.tasks`** — read active detached tasks, cancel a task through its owning driver, and schedule `<task_result>` delivery (`eve__task_wait` and `eve__task_cancel`), paired with `{ wait: { tasks: true, wakeAt } }`.
 
 Because task control and subagents are built on normal resumable tools and narrow ports, custom harnesses can author their own coordination tools without reaching into session storage.
@@ -460,7 +460,7 @@ Every field is token-free and presentation-safe:
 
 - `status`: `"idle" | "running" | "paused"`
 - `turnId?`: active turn identifier
-- `caller?: Principal | null`: verified `{ id, type, issuer? }` principal of the active turn's caller—reusing eve's existing token-free `Principal` type (never raw credentials or PII, while preserving `type` and `issuer` for multi-issuer safety)
+- `caller?: Principal | null`: verified `{ id, type, issuer? }` principal of the active turn's caller—reusing eve's existing token-free `Principal` type (never raw credentials or PII, while preserving `type` and `issuer` for multi-issuer safety; `Principal` intentionally omits `authenticator`, which remains enforced internally by kernel admission and `sameResponder`)
 - `steeredBy?: readonly Principal[]`: verified principals who have already joined the active turn (distinguishing participants already in the turn from new arrivals, and giving classifiers accurate multi-user context)
 - `waitingOn?`: open `"approval" | "question" | "sign_in" | "tasks"` waits
 - `workingTasks?`: presentation-safe `{ id, tool, label? }` summaries (never tool arguments or outputs)
@@ -490,6 +490,18 @@ export interface ActiveTurnSnapshot {
 ```
 
 ```ts
+function sameCaller(
+  caller: Principal | null | undefined,
+  author: SessionAuthContext,
+): boolean {
+  return (
+    caller != null &&
+    caller.id === author.principalId &&
+    caller.type === author.principalType &&
+    (caller.issuer ?? "") === (author.issuer ?? "")
+  );
+}
+
 async onMessage(ctx, message) {
   const author = await admitLinkedUser(ctx, message);
   if (!author) return null;
@@ -498,7 +510,7 @@ async onMessage(ctx, message) {
 
   // Active turn's own caller steers immediately:
   // zero Slack thread fetch, zero classifier call, zero steeredBy taint.
-  if (active && active.status !== "idle" && active.caller?.id === author.principalId) {
+  if (active && active.status !== "idle" && sameCaller(active.caller, author)) {
     return {
       auth: author,
       status: "deferred",
