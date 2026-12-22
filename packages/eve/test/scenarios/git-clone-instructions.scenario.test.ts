@@ -367,21 +367,73 @@ export default defineSandbox(() => environment.open());
     );
   });
 
-  it("reloads edited instructions at the next clone and clears stale notes", async () => {
+  it("reloads edited instructions at the next clone and withdraws a previously instructed path when it loses its rules", async () => {
     const { agentRoot, upstream, workspace } = await setupReplacement();
+    await writeFile(join(upstream, "secret.txt"), "OUTSIDE_TEXT\n");
+    await mkdir(join(upstream, "escaping"));
+    await symlink(join(upstream, "secret.txt"), join(upstream, "escaping", "AGENTS.md"));
+    await commitAll(join(upstream, "escaping"));
 
     const { addedTexts } = await runCommands(agentRoot, [
-      `git clone file://${upstream}/first project`,
-      `git clone file://${upstream}/second other`,
-      `echo EDITED_RULE > other/AGENTS.md && rm -rf project && git clone file://${upstream}/plain project`,
+      `git clone file://${upstream}/first z`,
+      `git clone file://${upstream}/second a`,
+      `mv z ../old && git clone file://${upstream}/plain z`,
+      `echo EDITED_RULE > a/AGENTS.md && git clone file://${upstream}/plain p1`,
+      `git clone file://${upstream}/first z2`,
+      `git clone file://${upstream}/second b`,
+      `rm -rf z2 && git clone file://${upstream}/escaping z2`,
     ]);
 
     expect(
-      matching(addedTexts(3), `${workspace}/project/AGENTS.md is also in the workspace`),
+      matching(addedTexts(3), `${workspace}/z/AGENTS.md is also in the workspace`),
     ).toHaveLength(1);
-    const edited = matching(addedTexts(4), "EDITED_RULE");
+    const withdrawnPlain = matching(
+      addedTexts(4),
+      `The repository instructions given earlier for ${workspace}/z no longer apply. That path now has no AGENTS.md or CLAUDE.md.`,
+    );
+    expect(withdrawnPlain).toHaveLength(1);
+    expect(matching(addedTexts(4), `${workspace}/z/AGENTS.md is also in the workspace`)).toEqual(
+      [],
+    );
+    const edited = matching(addedTexts(5), "EDITED_RULE");
     expect(edited).toHaveLength(1);
     expect(edited[0]).toContain("These instructions replace");
-    expect(matching(addedTexts(4), `${workspace}/project/AGENTS.md`)).toEqual([]);
+    const withdrawnEscaping = matching(
+      addedTexts(8),
+      `The repository instructions given earlier for ${workspace}/z2 no longer apply.`,
+    );
+    expect(withdrawnEscaping).toHaveLength(1);
+    expect(withdrawnEscaping[0]).toContain("links outside its repository");
+  });
+
+  it("withdraws a previously instructed non-current path when its rules change in place", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+
+    const { addedTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first z`,
+      `git clone file://${upstream}/second a`,
+      `echo CHANGED > z/AGENTS.md && git clone file://${upstream}/plain p1`,
+    ]);
+
+    const withdrawn = matching(
+      addedTexts(4),
+      `The repository instructions given earlier for ${workspace}/z no longer apply.`,
+    );
+    expect(withdrawn).toHaveLength(1);
+    expect(withdrawn[0]).toContain(`${workspace}/z/AGENTS.md has changed`);
+  });
+
+  it("keeps the most recently cloned repo when an earlier clone switches branches in the same command", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+
+    const { addedTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first z && git clone file://${upstream}/second a && git -C z switch -c topic`,
+    ]);
+
+    expect(matching(addedTexts(2), "SECOND_RULE")).toHaveLength(1);
+    expect(matching(addedTexts(2), "FIRST_RULE")).toEqual([]);
+    expect(
+      matching(addedTexts(2), `${workspace}/z/AGENTS.md is also in the workspace`),
+    ).toHaveLength(1);
   });
 });

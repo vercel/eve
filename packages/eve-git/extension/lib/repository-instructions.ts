@@ -19,7 +19,7 @@ interface SeenCheckout {
 interface InstructionSlot {
   readonly id: string;
   readonly root: string;
-  readonly mtime: string;
+  readonly created: string;
   readonly file: ProjectInstructionsFile | null;
   readonly notice: string | null;
 }
@@ -30,6 +30,7 @@ interface RepositoryNote {
 }
 
 interface RepositoryInstructions {
+  readonly instructed: readonly string[];
   readonly notes: readonly RepositoryNote[];
   readonly seen: readonly SeenCheckout[] | null;
   readonly slot: InstructionSlot | null;
@@ -37,13 +38,13 @@ interface RepositoryInstructions {
 
 const repositoryInstructions = defineState<RepositoryInstructions>(
   "git.repository-instructions",
-  () => ({ notes: [], seen: null, slot: null }),
+  () => ({ instructed: [], notes: [], seen: null, slot: null }),
 );
 
 interface Checkout {
   readonly id: string;
   readonly root: string;
-  readonly mtime: string;
+  readonly created: string;
   readonly escapes: string | null;
 }
 
@@ -55,7 +56,8 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
       `  for r in "$d" "$d"/* "$d"/.[!.]* "$d"/..?*; do`,
       `    [ -e "$r/.git" ] || continue`,
       `    created=$(head -n 1 "$r/.git/logs/HEAD" 2>/dev/null | cksum)`,
-      `    mtime=$(stat -c '%y' "$r/.git" 2>/dev/null || stat -f '%m' "$r/.git" 2>/dev/null || echo 0)`,
+      `    birth=$(stat -c '%w' "$r/.git" 2>/dev/null)`,
+      `    case "$birth" in ""|-*) ref="$r/.git"; [ -f "$r/.git/description" ] && ref="$r/.git/description"; birth=$(stat -c '%y' "$ref" 2>/dev/null || stat -f '%B' "$r/.git" 2>/dev/null || stat -f '%m' "$ref" 2>/dev/null || echo 0) ;; esac`,
       `    rules= escapes=`,
       `    for n in AGENTS.md CLAUDE.md; do`,
       `      [ -f "$r/$n" ] && [ -s "$r/$n" ] || continue`,
@@ -63,7 +65,7 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
       `      case "$t" in "$r"/*) rules="$n $(cksum < "$t" 2>/dev/null || echo unreadable)" ;; *) escapes="$r/$n" rules="$n escapes" ;; esac`,
       `      break`,
       `    done`,
-      `    printf '%s\\0%s\\0%s\\0%s\\0' "$r" "$created $rules" "$escapes" "$mtime"`,
+      `    printf '%s\\0%s\\0%s\\0%s\\0' "$r" "$created $rules" "$escapes" "$birth"`,
       `  done`,
       `done`,
     ].join("\n"),
@@ -76,9 +78,9 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
   for (let i = 0; i + 3 < fields.length; i += 4) {
     const root = fields[i]!;
     checkouts.push({
+      created: fields[i + 3] ?? "0",
       escapes: fields[i + 2] || null,
       id: `${root}\n${fields[i + 1]}`,
-      mtime: fields[i + 3] ?? "0",
       root,
     });
   }
@@ -119,23 +121,24 @@ function markSeen(
 
 function withoutFile(
   state: RepositoryInstructions,
-  { id, mtime, root }: Checkout,
+  { created, id, root }: Checkout,
   reason: string | null,
 ): RepositoryInstructions {
-  if (state.slot?.root !== root) {
-    const next = markSeen(state, { id, root });
-    return reason === null ? next : addNote(next, root, reason);
+  const wasInstructed = state.instructed.includes(root);
+  const instructed = wasInstructed
+    ? state.instructed.filter((candidate) => candidate !== root)
+    : state.instructed;
+  const withdrawal = `The repository instructions given earlier for ${root} no longer apply. ${reason ?? "That path now has no AGENTS.md or CLAUDE.md."}`;
+  if (state.slot?.root === root) {
+    return {
+      ...state,
+      instructed,
+      slot: { created, file: null, id, notice: withdrawal, root },
+    };
   }
-  return {
-    ...state,
-    slot: {
-      file: null,
-      id,
-      mtime,
-      notice: `The repository instructions given earlier for ${root} no longer apply. ${reason ?? "That path now has no AGENTS.md or CLAUDE.md."}`,
-      root,
-    },
-  };
+  const next = markSeen({ ...state, instructed }, { id, root });
+  if (wasInstructed) return addNote(next, root, withdrawal);
+  return reason === null ? next : addNote(next, root, reason);
 }
 
 function withFile(
@@ -143,34 +146,59 @@ function withFile(
   checkout: Checkout,
   file: ProjectInstructionsFile,
 ): RepositoryInstructions {
-  const { id, mtime, root } = checkout;
+  const { created, id, root } = checkout;
   const current = state.slot;
+  const wasInstructed = state.instructed.includes(root);
   if (current?.root === root) {
     if (current.file?.path === file.path && current.file.content === file.content) {
-      return { ...state, slot: { ...current, id, mtime } };
+      return { ...state, slot: { ...current, created, id } };
     }
     return {
       ...state,
+      instructed: wasInstructed ? state.instructed : [...state.instructed, root],
       slot: {
+        created,
         file,
         id,
-        mtime,
         notice: `The repository instructions at ${root} have changed. These instructions replace the ones given earlier for that path, which no longer apply.`,
         root,
       },
     };
   }
-  if (current?.file && mtime < current.mtime) {
+  if (current?.file && created < current.created) {
+    if (wasInstructed) {
+      const next = markSeen(
+        { ...state, instructed: state.instructed.filter((candidate) => candidate !== root) },
+        checkout,
+      );
+      return addNote(
+        next,
+        root,
+        `The repository instructions given earlier for ${root} no longer apply. ${file.path} has changed. Read it before you plan or work in that repository.`,
+      );
+    }
     return addNote(markSeen(state, checkout), root, otherRepositoryNote(file.path));
   }
   let next: RepositoryInstructions = {
     ...state,
+    instructed: wasInstructed ? state.instructed : [...state.instructed, root],
     seen: state.seen === null ? null : state.seen.filter((seen) => seen.root !== root),
   };
   if (current?.file) {
     next = addNote(markSeen(next, current), current.root, otherRepositoryNote(current.file.path));
   }
-  return { ...next, slot: { file, id, mtime, notice: null, root } };
+  return {
+    ...next,
+    slot: {
+      created,
+      file,
+      id,
+      notice: wasInstructed
+        ? `The repository instructions at ${root} have changed. These instructions replace the ones given earlier for that path, which no longer apply.`
+        : null,
+      root,
+    },
+  };
 }
 
 export async function recordExistingCheckouts(
@@ -229,7 +257,7 @@ export async function loadClonedRepositoryInstructions(
     const current = checkouts.filter(({ root }) => root === currentRoot);
     const others = checkouts
       .filter(({ root }) => root !== currentRoot)
-      .toSorted((a, b) => a.mtime.localeCompare(b.mtime));
+      .toSorted((a, b) => a.created.localeCompare(b.created));
     for (const checkout of [...current, ...others]) {
       await loadCheckout(sandbox, checkout);
     }
