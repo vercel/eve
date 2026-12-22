@@ -289,4 +289,113 @@ describe("createHostPlugins", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("stubs quickjs-entrypoint imports from vendored workflow-core modules unless quickjsAssetsDir is set", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "eve-host-quickjs-stub-")));
+    try {
+      const vendorDir = join(dir, "node_modules", "eve", "dist", "vendor");
+      const chunksDir = join(vendorDir, "_chunks");
+      mkdirSync(chunksDir, { recursive: true });
+      const realEntrypoint = join(chunksDir, "quickjs-entrypoint-REAL.js");
+      writeFileSync(
+        realEntrypoint,
+        [
+          'export const quickjsWasiVersion = "real-wasi";',
+          'export async function resolveBaselineDictionary() { return "REAL_BASELINE"; }',
+          'export async function runWorkflowWithQuickJS() { return "REAL_QUICKJS_MARKER"; }',
+        ].join("\n"),
+      );
+      const runtimeFile = join(vendorDir, "workflow-core-runtime.js");
+      writeFileSync(
+        runtimeFile,
+        [
+          "export async function runFromRuntime() {",
+          '  const { runWorkflowWithQuickJS } = await import("./_chunks/quickjs-entrypoint-REAL.js");',
+          "  return await runWorkflowWithQuickJS();",
+          "}",
+        ].join("\n"),
+      );
+      const deliveryFile = join(chunksDir, "delivery-REAL.js");
+      writeFileSync(
+        deliveryFile,
+        [
+          "export async function runFromDelivery() {",
+          '  const { runWorkflowWithQuickJS } = await import("./quickjs-entrypoint-REAL.js");',
+          "  return await runWorkflowWithQuickJS();",
+          "}",
+        ].join("\n"),
+      );
+      const entryPath = join(dir, "entry.mjs");
+      writeFileSync(
+        entryPath,
+        [
+          `export { runFromRuntime } from ${JSON.stringify(runtimeFile)};`,
+          `export { runFromDelivery } from ${JSON.stringify(deliveryFile)};`,
+        ].join("\n"),
+      );
+
+      const stubbedChunk = await buildSingleRolldownChunk("host quickjs stub", {
+        input: entryPath,
+        platform: "node",
+        plugins: createHostPlugins({
+          appRoot: dir,
+          authoredPackageRoot: dir,
+          externals: NO_EXTERNALS,
+          extensionMounts: [],
+          extensionOverridePaths: new Map(),
+          runtimeModules: [],
+          workflowArtifacts: {
+            stepTargets: [],
+            stepsPath: join(dir, ".eve", "workflow", "steps.mjs"),
+            workflowsPath: join(dir, ".eve", "workflow", "workflows.mjs"),
+          },
+        }),
+        output: { comments: false, format: "esm", inlineDynamicImports: true },
+      });
+      expect(stubbedChunk.code).not.toContain("REAL_QUICKJS_MARKER");
+      const stubbedMod = (await import(
+        `data:text/javascript,${encodeURIComponent(stubbedChunk.code)}`
+      )) as {
+        runFromDelivery: () => Promise<string>;
+        runFromRuntime: () => Promise<string>;
+      };
+      await expect(stubbedMod.runFromRuntime()).rejects.toThrow(
+        "QuickJS workflow VM is not bundled in this build.",
+      );
+      await expect(stubbedMod.runFromDelivery()).rejects.toThrow(
+        "QuickJS workflow VM is not bundled in this build.",
+      );
+
+      const quickjsChunk = await buildSingleRolldownChunk("host quickjs enabled", {
+        input: entryPath,
+        platform: "node",
+        plugins: createHostPlugins({
+          appRoot: dir,
+          authoredPackageRoot: dir,
+          externals: NO_EXTERNALS,
+          extensionMounts: [],
+          extensionOverridePaths: new Map(),
+          runtimeModules: [],
+          workflowArtifacts: {
+            quickjsAssetsDir: join(dir, ".eve", "workflow", "assets"),
+            stepTargets: [],
+            stepsPath: join(dir, ".eve", "workflow", "steps.mjs"),
+            workflowsPath: join(dir, ".eve", "workflow", "workflows.mjs"),
+          },
+        }),
+        output: { comments: false, format: "esm", inlineDynamicImports: true },
+      });
+      expect(quickjsChunk.code).toContain("REAL_QUICKJS_MARKER");
+      const quickjsMod = (await import(
+        `data:text/javascript,${encodeURIComponent(quickjsChunk.code)}`
+      )) as {
+        runFromDelivery: () => Promise<string>;
+        runFromRuntime: () => Promise<string>;
+      };
+      await expect(quickjsMod.runFromRuntime()).resolves.toBe("REAL_QUICKJS_MARKER");
+      await expect(quickjsMod.runFromDelivery()).resolves.toBe("REAL_QUICKJS_MARKER");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
