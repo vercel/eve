@@ -5,7 +5,7 @@ import { bindChannelSessionOperations } from "#channel/channel-operations.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
-import { createServerAgent } from "#hosts/runtime/server-runtime.js";
+import { createAgent as createServerAgent } from "#hosts/runtime/server-runtime.js";
 import { defineChannel, POST } from "#public/channels/index.js";
 import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -49,7 +49,6 @@ async function waitFor<T>(
 
 describe("ActiveTurnSnapshot on FencedActor", () => {
   it("projects no-session, running, detached task, paused approval, cross-principal steeredBy, and settled states without leaking secrets", async () => {
-    let clock = 10_000;
     let releaseFirstModel!: () => void;
     const firstModelEntered = Promise.withResolvers<void>();
     const firstModelGate = new Promise<void>((resolve) => {
@@ -98,18 +97,22 @@ describe("ActiveTurnSnapshot on FencedActor", () => {
       { chunkDelayInMs: null },
     ).model;
 
+    let bgReady = false;
     const bash = defineResumableTool<{ readonly command: string }, { readonly command: string }>({
       description: "Run a detached background shell command.",
       inputSchema: z.object({ command: z.string() }),
       onSteer: "keep",
-      resume: () => ({ done: "BACKGROUND_DONE:SECRET_OUTPUT" }),
+      resume: (state, _event, ctx) =>
+        bgReady
+          ? { done: "BACKGROUND_DONE:SECRET_OUTPUT" }
+          : { state, wait: { wakeAt: ctx.now() + 50 } },
       start: ({ command }, ctx) => ({
         detach: {
           holdsTurn: true,
           receipt: "Background command started.",
           state: { command },
           taskId: "task_bg_bash",
-          wait: { wakeAt: ctx.now() + 30_000 },
+          wait: { wakeAt: ctx.now() + 50 },
         },
       }),
     });
@@ -187,7 +190,6 @@ describe("ActiveTurnSnapshot on FencedActor", () => {
         tools: { bash, deploy },
       },
       { channels: { probe: channel }, storage: memory() },
-      { now: () => clock },
     );
     const handler = createChannelHandler(agent, "probe");
 
@@ -287,7 +289,7 @@ describe("ActiveTurnSnapshot on FencedActor", () => {
         interactionId: approvalInteraction!.interactionId,
       });
 
-      clock += 35_000;
+      bgReady = true;
       await waitFor(async () => {
         await agent.session(sessionId).wake();
         const res = await post({ action: "inspect", address: "room_1" });
