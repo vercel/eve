@@ -12,7 +12,7 @@ Vercel's project setup flow creates a repository in your Git account and a Verce
 | -------------------- | ------------------------------------------------------------------------ |
 | `GITHUB_ORG`         | The GitHub organization or user whose repositories the agent may access. |
 
-After it deploys, finish the steps in [Connect Slack and GitHub](#connect-slack-and-github) that the flow can't do for you: add the code channel scopes and events to the Slack app, install the GitHub App on your repositories, and set `GITHUB_BOT_NAME` to the app's slug.
+After it deploys, finish the steps in [Connect Slack and GitHub](#connect-slack-and-github) that the flow can't do for you: install the GitHub App on your repositories, set `GITHUB_BOT_NAME` to the app's slug, and — if you added Slack — add the code channel scopes and events to the Slack app.
 
 ## How it works
 
