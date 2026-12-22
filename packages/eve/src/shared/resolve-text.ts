@@ -9,13 +9,25 @@ interface TextResolvable {
   readonly request: Pick<InteractionRequest, "allowFreeform" | "options">;
 }
 
+export function allowsPositionalReply(options: readonly InteractionOption[] | undefined): boolean {
+  return options !== undefined && options.length > 0 && !options.some(isNumberNamed);
+}
+
+export function textReplyInstruction(
+  request: Pick<InteractionRequest, "allowFreeform" | "options">,
+): string {
+  const choice = allowsPositionalReply(request.options) ? "a number" : "an option";
+  return request.allowFreeform === true
+    ? `Reply with ${choice}, or with your own answer.`
+    : `Reply with ${choice} to choose.`;
+}
+
 export function renderTextInteraction(
   request: Pick<InteractionRequest, "options" | "prompt">,
 ): string {
   const lines = [request.prompt];
   if (request.options !== undefined && request.options.length > 0) {
-    // Number-named options can't be picked by position, so don't number them.
-    const numbered = !request.options.some(isNumberNamed);
+    const numbered = allowsPositionalReply(request.options);
     lines.push(
       "",
       ...request.options.map((option, index) => {
@@ -68,9 +80,7 @@ function matchOption(
     return byLabel;
   }
 
-  // A typed number is a position only when no option is itself named by a
-  // number; otherwise "3" among labels 1, 2, 5 would silently pick "5".
-  if (!POSITION_PATTERN.test(normalized) || options.some(isNumberNamed)) {
+  if (!POSITION_PATTERN.test(normalized) || !allowsPositionalReply(options)) {
     return undefined;
   }
   const position = Number(normalized);

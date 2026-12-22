@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { answerFromText, renderTextInteraction } from "#shared/resolve-text.js";
+import {
+  allowsPositionalReply,
+  answerFromText,
+  renderTextInteraction,
+  textReplyInstruction,
+} from "#shared/resolve-text.js";
 
 const asked = (interactionId: string, request: InteractionRequest) => ({ interactionId, request });
 
@@ -192,5 +197,25 @@ describe("renderTextInteraction", () => {
         prompt: "How many?",
       }),
     ).toBe("How many?\n\n- 1\n- 5");
+  });
+
+  it("matches reply instructions to whether positional replies are allowed", () => {
+    const numericIds = {
+      options: [
+        { id: "1", label: "One" },
+        { id: "5", label: "Five" },
+        { id: "9", label: "Nine" },
+      ],
+    };
+    expect(allowsPositionalReply(SELECT_REQUEST.request.options)).toBe(true);
+    expect(allowsPositionalReply(numericIds.options)).toBe(false);
+    expect(textReplyInstruction(SELECT_REQUEST.request)).toBe("Reply with a number to choose.");
+    expect(textReplyInstruction(SELECT_WITH_FREEFORM_REQUEST.request)).toBe(
+      "Reply with a number, or with your own answer.",
+    );
+    expect(textReplyInstruction(numericIds)).toBe("Reply with an option to choose.");
+    expect(textReplyInstruction({ ...numericIds, allowFreeform: true })).toBe(
+      "Reply with an option, or with your own answer.",
+    );
   });
 });
