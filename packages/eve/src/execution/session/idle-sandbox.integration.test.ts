@@ -768,4 +768,60 @@ describe("idle sandbox stop step", () => {
       },
     );
   });
+
+  it("honors ctx.end(), drains ctx.emitData(), and deduplicates ctx.getSandbox() inside an idle sandbox.stopped hook", async () => {
+    const idleUsage = {
+      activeCpuMs: 110,
+      durationMs: 4_200,
+      providerSessionId: "sbx_idle_hook_1",
+    };
+    const endUsage = {
+      activeCpuMs: 30,
+      durationMs: 900,
+      providerSessionId: "sbx_idle_hook_2",
+    };
+
+    await withSession(
+      {
+        input: { message: "Alice runs a quick job." },
+        hooks: {
+          "idle-react": defineHook({
+            events: {
+              async "sandbox.stopped"(event, ctx) {
+                if (event.data.reason === "idle") {
+                  await ctx.getSandbox();
+                  ctx.emitData("sandbox-meter", { cpu: event.data.usage.activeCpuMs ?? 0 });
+                  ctx.end("Idle hook ended session.");
+                }
+              },
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        name: "sandbox-idle-hook-end-and-emit-in-process",
+        sandboxIdle: {
+          idleTimeoutMs: 0,
+          onResume: (_id, ctx) => {
+            ctx.reportStoppedUsage?.(idleUsage);
+          },
+          onSessionEnd: async () => endUsage,
+          onSessionIdle: async () => idleUsage,
+        },
+      },
+      async (session) => {
+        const events = await session.nextUntil((event) => event.type === "session.ended");
+        const stoppedEvents = events
+          .filter((event) => event.type === "sandbox.stopped")
+          .map((event) => event.data);
+        const dataEvents = events
+          .filter((event) => event.type === "data.emitted")
+          .map((event) => event.data);
+        expect(stoppedEvents).toEqual([
+          { provider: "eve-test-memory", reason: "idle", usage: idleUsage },
+          { provider: "eve-test-memory", reason: "session-end", usage: endUsage },
+        ]);
+        expect(dataEvents).toEqual([{ kind: "sandbox-meter", value: { cpu: 110 } }]);
+      },
+    );
+  });
 });

@@ -39,7 +39,9 @@ afterEach(() => {
 function createInMemorySandboxFixture(options?: {
   readonly idleTimeoutMs?: number;
   readonly onSessionEndUsage?: (instanceId: string) => SandboxUsage | void;
-  readonly onSessionIdleUsage?: (instanceId: string) => SandboxUsage | void;
+  readonly onSessionIdleUsage?: (
+    instanceId: string,
+  ) => Promise<SandboxUsage | void> | SandboxUsage | void;
 }) {
   const instances = new Map<string, Map<string, Uint8Array>>();
   const starts: string[] = [];
@@ -121,7 +123,7 @@ function createInMemorySandboxFixture(options?: {
         async onSessionIdle(_ctx, state: { readonly instanceId: string } | null) {
           if (state?.instanceId) {
             idleStopped.push(state.instanceId);
-            return options.onSessionIdleUsage?.(state.instanceId);
+            return await options.onSessionIdleUsage?.(state.instanceId);
           }
         },
       }),
@@ -1370,6 +1372,139 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       ]);
       expect(hookEvents).toEqual(stoppedEvents);
       expect(fixture.idleStopped).toEqual(["sb_1"]);
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("awaits an in-flight positive-delay inline idle timer when the next step starts before stopIdle resolves", async () => {
+    const idleUsage: SandboxUsage = {
+      activeCpuMs: 85,
+      durationMs: 3_100,
+      providerSessionId: "run_inflight_timer_1",
+    };
+    const timerStarted = Promise.withResolvers<void>();
+    const finishIdle = Promise.withResolvers<void>();
+    let idleReturned = false;
+    const fixture = createInMemorySandboxFixture({
+      idleTimeoutMs: 25,
+      onSessionIdleUsage: async () => {
+        if (idleReturned) return undefined;
+        idleReturned = true;
+        timerStarted.resolve();
+        await finishIdle.promise;
+        return idleUsage;
+      },
+    });
+    let step = 0;
+    const rt = createAgent(
+      {
+        instructions: "Use sandbox tools.",
+        model: createScriptedModel(() => {
+          step += 1;
+          if (step === 1) {
+            return {
+              toolCall: {
+                id: "w-inflight-1",
+                input: { content: "inflight\n", filePath: "inflight.txt" },
+                name: "write_file",
+              },
+            };
+          }
+          return `reply-${step}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        sandbox: fixture.environment,
+      },
+      { storage: memory() },
+    );
+
+    try {
+      await (await rt.session("sb-inline-inflight-timer").send("Write file")).result();
+      await timerStarted.promise;
+
+      const ending = rt.session("sb-inline-inflight-timer").end();
+      finishIdle.resolve();
+      await (await ending).result();
+
+      const snap = await rt.session("sb-inline-inflight-timer").snapshot();
+      const stoppedEvents = snap.events
+        .filter((ev) => ev.type === "sandbox.stopped")
+        .map((ev) => ev.data);
+      expect(stoppedEvents).toEqual([
+        {
+          provider: "in-memory-test",
+          reason: "idle",
+          usage: idleUsage,
+        },
+      ]);
+      expect(fixture.idleStopped).toEqual(["sb_1"]);
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("runs inline session.ended hooks before deleting the sandbox and drains data emitted by sandbox.stopped hooks", async () => {
+    const endUsage: SandboxUsage = {
+      activeCpuMs: 130,
+      durationMs: 4_800,
+      providerSessionId: "run_archive_1",
+    };
+    const fixture = createInMemorySandboxFixture({ onSessionEndUsage: () => endUsage });
+    let archivedContent: string | null = null;
+    let step = 0;
+    const rt = createAgent(
+      {
+        hooks: [
+          defineHook({
+            events: {
+              async "session.ended"(_event, ctx) {
+                const sandbox = await ctx.getSandbox();
+                archivedContent = await sandbox.readTextFile({ path: "notes.txt" });
+              },
+              "sandbox.stopped"(event, ctx) {
+                ctx.emitData("sandbox-final", { cpu: event.data.usage.activeCpuMs ?? 0 });
+              },
+            },
+          }),
+        ],
+        instructions: "Use sandbox tools.",
+        model: createScriptedModel(() => {
+          step += 1;
+          if (step === 1) {
+            return {
+              toolCall: {
+                id: "w-archive-1",
+                input: { content: "archive-me\n", filePath: "notes.txt" },
+                name: "write_file",
+              },
+            };
+          }
+          return "Saved.";
+        }).model,
+        modelContextWindowTokens: 128_000,
+        sandbox: fixture.environment,
+      },
+      { storage: memory() },
+    );
+
+    try {
+      await (await rt.session("sb-inline-archive").send("Save notes")).result();
+      await (await rt.session("sb-inline-archive").end()).result();
+
+      expect(archivedContent).toBe("archive-me\n");
+      expect(fixture.starts).toEqual(["sb_1"]);
+      expect(fixture.ended).toEqual(["sb_1"]);
+
+      const snap = await rt.session("sb-inline-archive").snapshot();
+      const stoppedIdx = snap.events.findIndex((ev) => ev.type === "sandbox.stopped");
+      const dataIdx = snap.events.findIndex(
+        (ev) => ev.type === "data.emitted" && ev.data.kind === "sandbox-final",
+      );
+      const endedIdx = snap.events.findIndex((ev) => ev.type === "session.ended");
+      expect(stoppedIdx).toBeGreaterThan(-1);
+      expect(dataIdx).toBeGreaterThan(stoppedIdx);
+      expect(endedIdx).toBeGreaterThan(dataIdx);
     } finally {
       await rt.close();
     }

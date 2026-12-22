@@ -29,7 +29,7 @@ import { SessionStreamWriteError } from "#harness/session-stream-write-error.js"
 import { type SessionView } from "#protocol/session-projection/tables.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 
-import { isDataEmittedLine, sameLine, type OrphanedLine } from "./orphaned-lines.js";
+import { isTrailingInformationalLine, sameLine, type OrphanedLine } from "./orphaned-lines.js";
 
 export type SessionEventOrigin = "own" | "relayed";
 
@@ -88,27 +88,32 @@ export function openSessionEventPublisher(input: {
   const dispatcher = createSessionEventDispatcher({
     ...input,
     flushPendingData: async () => {
-      const pendingData = ctx.get(PendingDataPublicationsKey);
-      if (pendingData !== undefined && pendingData.length > 0) {
-        const queued = pendingData.splice(0);
-        if (currentView(ctx).session.status !== "ended") {
-          for (const { data, scope } of queued) {
-            await emit(commitDataFact(data, scope));
+      for (let round = 0; round < 16; round += 1) {
+        const pendingData = ctx.get(PendingDataPublicationsKey);
+        const hasData = pendingData !== undefined && pendingData.length > 0;
+        const pendingSandbox = ctx.get(PendingSandboxStoppedKey);
+        const hasSandbox = pendingSandbox !== undefined && pendingSandbox.length > 0;
+        if (!hasData && !hasSandbox) return;
+        if (hasData) {
+          const queued = pendingData.splice(0);
+          if (currentView(ctx).session.status !== "ended") {
+            for (const { data, scope } of queued) {
+              await emit(commitDataFact(data, scope));
+            }
           }
         }
-      }
-      const pendingSandbox = ctx.get(PendingSandboxStoppedKey);
-      if (pendingSandbox !== undefined && pendingSandbox.length > 0) {
-        const queued = pendingSandbox.splice(0);
-        if (currentView(ctx).session.status === "open") {
-          for (const data of queued) {
-            const written = await emit(commitSandboxStoppedFact(data));
-            if (written.length > 0) {
-              await runEffects(ctx, { written });
-              const events = written.map(({ event }) => event);
-              await withUsageInEffect(async () =>
-                runHarnessObservers(ctx, await sessionHarness(ctx), events),
-              );
+        if (hasSandbox) {
+          const queued = pendingSandbox.splice(0);
+          if (currentView(ctx).session.status === "open") {
+            for (const data of queued) {
+              const written = await emit(commitSandboxStoppedFact(data));
+              if (written.length > 0) {
+                await runEffects(ctx, { written });
+                const events = written.map(({ event }) => event);
+                await withUsageInEffect(async () =>
+                  runHarnessObservers(ctx, await sessionHarness(ctx), events),
+                );
+              }
             }
           }
         }
@@ -140,11 +145,11 @@ export function openSessionEventPublisher(input: {
           position,
           eventsOfLine(earlier.line, position, lineAt),
         );
-        if (!isDataEmittedLine(earlier.line)) {
+        if (!isTrailingInformationalLine(earlier.line)) {
           while (
             orphaned[0] !== undefined &&
             orphaned[0].position === nextLinePosition(ctx) &&
-            isDataEmittedLine(orphaned[0].line)
+            isTrailingInformationalLine(orphaned[0].line)
           ) {
             const trailing = orphaned.shift()!;
             const trailingAt = "facts" in trailing.line ? trailing.line.at : at;

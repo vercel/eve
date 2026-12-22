@@ -81,7 +81,11 @@ export async function nextTurnDelivery(input: {
       if (targetDeploymentId !== undefined) return { kind: "prewarm", targetDeploymentId };
     }
 
-    if (!inbox.hasPending()) await input.whileWaiting?.();
+    if (!inbox.hasPending()) {
+      await input.whileWaiting?.();
+      const endAfterWaiting = pendingSessionEnd(cursor.serializedContext);
+      if (endAfterWaiting !== undefined) return { kind: "end", ...endAfterWaiting };
+    }
     const wasIdle = queue.pendingCount === 0;
     const payload = await inbox.next();
     if (payload === undefined) return { kind: "closed" };

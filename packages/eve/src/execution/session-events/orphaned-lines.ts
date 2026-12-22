@@ -67,12 +67,10 @@ export function followInterruptedAttempt(
   });
 }
 
-export function isDataEmittedLine(line: StoredLine): boolean {
-  return (
-    "facts" in line &&
-    line.facts.length === 1 &&
-    (line.facts[0] as { readonly type?: unknown })?.type === "data.emitted"
-  );
+export function isTrailingInformationalLine(line: StoredLine): boolean {
+  if (!("facts" in line) || line.facts.length !== 1) return false;
+  const type = (line.facts[0] as { readonly type?: unknown })?.type;
+  return type === "data.emitted" || type === "sandbox.stopped";
 }
 
 function isOutOfBandLine(line: StoredLine | undefined): boolean {

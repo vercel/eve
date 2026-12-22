@@ -89,11 +89,19 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
     input.sessionWritable !== undefined &&
     storedProjection(durable.state).view.session.status === "open"
   ) {
+    const prePublishSandboxState = recordReportedSandboxSession(
+      clearSandboxRunning(durable.sandboxState),
+      stopped.usage.providerSessionId,
+    );
+    const prePublishState = replaceDurableSessionSnapshot({
+      session: { ...durable, sandboxState: prePublishSandboxState },
+      state: sessionState,
+    });
     try {
       const published = await publishSessionEvents(
         enterSessionStep({
           serializedContext,
-          sessionState,
+          sessionState: prePublishState,
           sessionWritable: input.sessionWritable,
         }),
         [commitSandboxStoppedFact(stopped)],
@@ -108,13 +116,14 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
       });
     }
   }
+  if (publishedStopped) {
+    return { serializedContext, sessionState };
+  }
   const latest = readDurableSession(sessionState);
   const cleared = clearSandboxRunning(latest.sandboxState);
-  const nextSandboxState = publishedStopped
-    ? recordReportedSandboxSession(cleared, stopped?.usage.providerSessionId)
-    : stopCompleted
-      ? recordPendingSandboxStopReason(cleared, "idle")
-      : cleared;
+  const nextSandboxState = stopCompleted
+    ? recordPendingSandboxStopReason(cleared, "idle")
+    : cleared;
   return {
     serializedContext,
     sessionState: replaceDurableSessionSnapshot({

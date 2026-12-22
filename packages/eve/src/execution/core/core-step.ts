@@ -97,6 +97,7 @@ import {
   normalizeMessage,
   userContentOf,
 } from "#harness/messages.js";
+import { eventsOf } from "#harness/publication.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -108,6 +109,7 @@ import {
   currentProjection,
   enterSessionProjection,
   foldPublication,
+  previewPublication,
   recordAppliedSession,
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
@@ -296,32 +298,37 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     };
 
     const flushPendingData = async (messages?: readonly import("ai").ModelMessage[]) => {
-      const pendingData = ctx.get(PendingDataPublicationsKey);
-      if (pendingData !== undefined && pendingData.length > 0) {
-        const queued = pendingData.splice(0);
-        if (currentProjection(ctx).view.session.status !== "ended") {
-          for (const { data, scope } of queued) {
-            const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
-            await input.onEvent?.(dataEvent, messages);
+      for (let round = 0; round < 16; round += 1) {
+        const pendingData = ctx.get(PendingDataPublicationsKey);
+        const hasData = pendingData !== undefined && pendingData.length > 0;
+        const pendingSandbox = ctx.get(PendingSandboxStoppedKey);
+        const hasSandbox = pendingSandbox !== undefined && pendingSandbox.length > 0;
+        if (!hasData && !hasSandbox) return;
+        if (hasData) {
+          const queued = pendingData.splice(0);
+          if (currentProjection(ctx).view.session.status !== "ended") {
+            for (const { data, scope } of queued) {
+              const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
+              await input.onEvent?.(dataEvent, messages);
+            }
           }
         }
-      }
-      const pendingSandbox = ctx.get(PendingSandboxStoppedKey);
-      if (pendingSandbox !== undefined && pendingSandbox.length > 0) {
-        const queued = pendingSandbox.splice(0);
-        if (currentProjection(ctx).view.session.status === "open") {
-          for (const data of queued) {
-            const sandboxEvent = foldPublication(ctx, commitSandboxStoppedFact(data));
-            await input.onEvent?.(sandboxEvent, messages);
-            if (stepLifecycle?.onPublish !== undefined) {
-              await stepLifecycle.onPublish({
-                abortSignal: effectiveAbortSignal,
-                ctx,
-                harness: stack,
-                history: currentHistory,
-                publication: sandboxEvent,
-                view: currentProjection(ctx).view,
-              });
+        if (hasSandbox) {
+          const queued = pendingSandbox.splice(0);
+          if (currentProjection(ctx).view.session.status === "open") {
+            for (const data of queued) {
+              const sandboxEvent = foldPublication(ctx, commitSandboxStoppedFact(data));
+              await input.onEvent?.(sandboxEvent, messages);
+              if (stepLifecycle?.onPublish !== undefined) {
+                await stepLifecycle.onPublish({
+                  abortSignal: effectiveAbortSignal,
+                  ctx,
+                  harness: stack,
+                  history: currentHistory,
+                  publication: sandboxEvent,
+                  view: currentProjection(ctx).view,
+                });
+              }
             }
           }
         }
@@ -333,12 +340,28 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       messages?: readonly import("ai").ModelMessage[],
     ) => {
       if (messages !== undefined) currentHistory = messages;
-      const incoming = Array.isArray(publication) ? publication : [publication];
-      const sessionEnded = incoming.find((event) => event.type === "session.ended");
-      if (sessionEnded !== undefined) {
-        await runLifecycleOnEnd(sessionEnded.data.outcome === "failed" ? "failed" : "completed");
-      }
       await flushPendingData(messages);
+      const incoming = eventsOf(publication);
+      const sessionEnded = incoming.find((event) => event.type === "session.ended");
+      if (sessionEnded !== undefined && !wasEnded && !endedLifecycleRan) {
+        if (stepLifecycle?.onPublish !== undefined) {
+          const preview = previewPublication(ctx, publication);
+          await stepLifecycle.onPublish({
+            abortSignal: effectiveAbortSignal,
+            ctx,
+            harness: stack,
+            history: currentHistory,
+            publication: preview.publication,
+            view: preview.view,
+          });
+          await flushPendingData(messages);
+        }
+        await runLifecycleOnEnd(sessionEnded.data.outcome === "failed" ? "failed" : "completed");
+        await flushPendingData(messages);
+        const materialized = foldPublication(ctx, publication);
+        await input.onEvent?.(materialized, messages);
+        return;
+      }
       const materialized = foldPublication(ctx, publication);
       await input.onEvent?.(materialized, messages);
       if (stepLifecycle?.onPublish !== undefined) {

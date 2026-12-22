@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { SandboxKey } from "#context/keys.js";
-import { createDurableSessionState, readDurableSession } from "#execution/durable-session-store.js";
+import {
+  createDurableSessionState,
+  readDurableSession,
+  replaceDurableSessionSnapshot,
+} from "#execution/durable-session-store.js";
 import { publishSessionEvents } from "#execution/publish-session-events.js";
 import { applyValueDelta } from "#execution/session/value-delta.js";
 import { SESSION_PROJECTION_STATE_KEY } from "#harness/session-machine/view.js";
@@ -83,10 +87,16 @@ describe("stopIdleSessionSandboxStep", () => {
       },
     };
     mockState.stopIdle.mockResolvedValueOnce(stopped);
-    vi.mocked(publishSessionEvents).mockResolvedValueOnce({
-      cancelled: false,
-      serializedContext: { published: true },
-      sessionState,
+    vi.mocked(publishSessionEvents).mockImplementationOnce(async (step) => {
+      expect(readDurableSession(step.sessionState).sandboxState).toEqual({
+        lastReportedSessionId: "sbx_idle_ok",
+        session: { providerName: "vercel", state: { sandboxName: "sbx" }, stateProtocolVersion: 1 },
+      });
+      return {
+        cancelled: false,
+        serializedContext: { published: true },
+        sessionState: step.sessionState,
+      };
     });
 
     const { stateDelta } = await stopIdleSessionSandboxStep({
@@ -98,6 +108,50 @@ describe("stopIdleSessionSandboxStep", () => {
 
     expect(next.sandboxState).toEqual({
       lastReportedSessionId: "sbx_idle_ok",
+      session: { providerName: "vercel", state: { sandboxName: "sbx" }, stateProtocolVersion: 1 },
+    });
+  });
+
+  it("preserves a running marker created when a sandbox.stopped hook reopens the sandbox", async () => {
+    const sessionState = openSessionState();
+    const stopped = {
+      provider: "vercel",
+      reason: "idle" as const,
+      usage: {
+        activeCpuMs: 120,
+        durationMs: 4_000,
+        providerSessionId: "sbx_idle_reopened",
+      },
+    };
+    mockState.stopIdle.mockResolvedValueOnce(stopped);
+    vi.mocked(publishSessionEvents).mockImplementationOnce(async (step) => {
+      const hydrated = readDurableSession(step.sessionState);
+      return {
+        cancelled: false,
+        serializedContext: { reopened: true },
+        sessionState: replaceDurableSessionSnapshot({
+          session: {
+            ...hydrated,
+            sandboxState: {
+              ...hydrated.sandboxState!,
+              running: { idleTimeoutMs: 60_000 },
+            },
+          },
+          state: step.sessionState,
+        }),
+      };
+    });
+
+    const { stateDelta } = await stopIdleSessionSandboxStep({
+      serializedContext: {},
+      sessionState,
+      sessionWritable: new WritableStream(),
+    });
+    const next = readDurableSession(applyValueDelta(sessionState, stateDelta.sessionState));
+
+    expect(next.sandboxState).toEqual({
+      lastReportedSessionId: "sbx_idle_reopened",
+      running: { idleTimeoutMs: 60_000 },
       session: { providerName: "vercel", state: { sandboxName: "sbx" }, stateProtocolVersion: 1 },
     });
   });
