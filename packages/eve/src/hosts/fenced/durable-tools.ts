@@ -1,5 +1,11 @@
 import { boundSandboxOf, boundSessionsOf } from "#context/build-callback-context.js";
 import type { AlsContext } from "#context/container.js";
+import { CapabilitiesKey } from "#context/keys.js";
+import {
+  isUnattendedTurn,
+  readSessionSchedule,
+  turnCapabilities,
+} from "#context/session-schedule.js";
 import { hasSteerWorkStage, stepCatalog } from "#definitions/harness/stack.js";
 import { durableBatchHooks } from "#execution/code-mode/batch.js";
 import * as cd from "#execution/core/continuation-driver.js";
@@ -129,6 +135,14 @@ export const parkDetachedStep = cd.parkDetachedStep;
 
 const KIND = BUILTIN_DURABLE_CONTINUATION_KIND;
 const neverAborted = new AbortController().signal;
+
+function canRequestInput(rt: StepRuntime): boolean {
+  const schedule = readSessionSchedule(rt.ctx);
+  if (isUnattendedTurn(schedule)) return false;
+  const capabilities = rt.config.capabilities ?? rt.ctx.get(CapabilitiesKey);
+  if (capabilities === undefined) return true;
+  return turnCapabilities(capabilities, schedule).requestInput === true;
+}
 
 export function createResumableToolDriver(options?: ResumableDriverOptions): cd.ContinuationDriver;
 export function createResumableToolDriver(
@@ -318,6 +332,7 @@ export function createResumableToolDriver(
           };
           const yieldSignal =
             !inDetachedTree &&
+            spec.onDetach !== undefined &&
             (cur.canBackground === true || spec.canBackground === true) &&
             hasSteerWorkStage(stepRt.config.harness) &&
             stepRt.config.steeringSignal
@@ -458,6 +473,12 @@ export function createResumableToolDriver(
                 rec = { ...rec, pending: { hook: wait.hook } };
                 return (await persist({ hookTokens: [wait.hook] }), park());
               } else if ("ask" in wait) {
+                if (!canRequestInput(stepRt)) {
+                  tr = await runTr(
+                    spec.resume(rec.state, { answer: { unavailable: true }, kind: "answer" }, tCtx),
+                  );
+                  continue;
+                }
                 const idx = rec.askCount ?? 0;
                 const askId = `${rec.turnId ?? "turn"}:${callId}:ask:${idx}`;
                 if (!tablesOf(store).interactions[askId]) {
