@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";

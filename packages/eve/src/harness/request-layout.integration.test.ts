@@ -9,7 +9,7 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult, usage } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { readStoredTurnState } from "#testing/session-test-helpers.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -491,13 +491,14 @@ describe("what eve sends the model", () => {
       expect(
         rootCalls.some(({ modelMessages }) => modelMessages.includes("<task_result id=")),
       ).toBe(true);
+      expect(
+        rootCalls.some(({ modelMessages }) => /\[Tasks\][\s\S]*?<\/tasks>/.test(modelMessages)),
+      ).toBe(true);
       for (const { dynamicMessages, modelMessages } of rootCalls) {
-        for (const pattern of [
-          /\[Tasks\][\s\S]*?<\/tasks>(?:\\n<idle>[\s\S]*?<\/idle>)?/g,
-          /<task_result id=[\s\S]*?<\/task_result>/g,
-        ]) {
-          expect(dynamicMessages.match(pattern) ?? []).toEqual(modelMessages.match(pattern) ?? []);
-        }
+        const resultPattern = /<task_result id=[\s\S]*?<\/task_result>/g;
+        expect(dynamicMessages.match(resultPattern) ?? []).toEqual(
+          modelMessages.match(resultPattern) ?? [],
+        );
       }
       expect(projections).toHaveLength(failEvaluation ? 2 : 1);
       if (failEvaluation) {

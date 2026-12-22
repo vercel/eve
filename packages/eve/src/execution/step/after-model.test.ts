@@ -7,13 +7,15 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import type { EndsTurnTools } from "#execution/model-port/call/tools.js";
 import { callsEndTurn, handleStepResult, type EndingCall } from "#execution/step/after-model.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { FINAL_OUTPUT_MISSING } from "#harness/final-output.js";
+import { missingStructuredOutputNotice } from "#execution/core/structured-output-harness.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { eventsOf } from "#harness/publication.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { storedProjection, turnPosition } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import { withOpenTurn, withPublished } from "#testing/session-machine.js";
+import { defineHarness, type HarnessLastStep } from "#shared/harness-definition.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 function call(toolName: string, overrides: Partial<EndingCall> = {}): EndingCall {
@@ -114,7 +116,7 @@ describe("handleStepResult missing outputSchema retries", () => {
     ctx.set(SessionIdKey, initial.sessionId);
     const core = createCoreAgent({ model: "openai/gpt-5.4" });
     enterSessionProjection(ctx, initial.state);
-    const host = { attachments: NOOP_ATTACHMENTS };
+    const host = { host: { attachments: NOOP_ATTACHMENTS } };
     const runtime: StepRuntime = {
       config: {
         ctx,
@@ -193,7 +195,9 @@ describe("handleStepResult missing outputSchema retries", () => {
     const initial = openTurnSession("turn_0");
     const first = await runProseStep(initial);
     expect(first.step.outcome.kind).toBe("continue");
-    expect(JSON.stringify(first.step.session.history)).toContain(FINAL_OUTPUT_MISSING);
+    expect(JSON.stringify(first.step.session.history)).toContain(
+      missingStructuredOutputNotice(REPLY_TOOL_NAME),
+    );
 
     const afterCompaction: HarnessSession = { ...first.step.session, history: [] };
     const second = await runProseStep(afterCompaction);
@@ -218,5 +222,296 @@ describe("handleStepResult missing outputSchema retries", () => {
       ),
     );
     expect(nextTurn.step.outcome.kind).toBe("continue");
+  });
+
+  it("populates HarnessLastStep invalidToolCalls, providerExecutedToolCalls, and usage.reasoningTokens", async () => {
+    let seenLastStep: HarnessLastStep | undefined;
+    const host = resolveCoreHost({ host: { attachments: NOOP_ATTACHMENTS } });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "s-last-step");
+    let current = openTurnSession("turn_0");
+    current = { ...current, outputSchema: undefined };
+    enterSessionProjection(ctx, current.state);
+    const core = createCoreAgent({
+      harness: {
+        replace: defineHarness({
+          next: (nextCtx, below) => {
+            seenLastStep = nextCtx.lastStep;
+            return below();
+          },
+        }),
+      },
+      model: "openai/gpt-5",
+    });
+    const runtime: StepRuntime = {
+      config: {
+        ctx,
+        harness: core.harness,
+        resolveModel: async () => {
+          throw new Error("unused");
+        },
+      },
+      consumeDeferCallerSteeredClear: () => false,
+      ctx,
+      emit: async () => {},
+      endsTurn: false,
+      finalReplyOnly: false,
+      hasDelegatedCaller: false,
+      hostPorts: host,
+      instrumentation: undefined,
+      isFrameworkTool: () => false,
+      setFrameworkTools: () => {},
+    };
+    const store: SessionStore = {
+      apply: async (change) => {
+        if ("events" in change) {
+          current = withPublished(saveTransition(current, change), change.events);
+        } else {
+          current = withPublished(current, eventsOf(change));
+        }
+        enterSessionProjection(ctx, current.state);
+      },
+      position: () => turnPosition(store.view().projection),
+      publish: async (publication) => {
+        current = withPublished(current, eventsOf(publication));
+      },
+      session: () => current,
+      setSession: (next) => {
+        current = next;
+      },
+      view: () => sessionView(storedProjection(current.state), current.state),
+    };
+    await withCoreHost(host, () =>
+      handleStepResult(runtime, store, {
+        catalog: { entries: new Map(), tools: {} },
+        durableModelPromptMessageCount: 1,
+        endsTurnTools: new Map(),
+        modelId: "m",
+        profile: { provider: "openai" },
+        promptMessages: [],
+        result: {
+          content: [
+            {
+              providerExecuted: true,
+              toolCallId: "ws-1",
+              toolName: "web_search",
+              type: "tool-result",
+            },
+          ],
+          finishReason: "stop",
+          response: {
+            messages: [{ content: [{ text: "done", type: "text" }], role: "assistant" }],
+          },
+          text: "done",
+          toolCalls: [
+            {
+              error: new Error("bad args"),
+              input: "not-json",
+              invalid: true,
+              toolCallId: "bad-1",
+              toolName: "lookup",
+              type: "tool-call",
+            },
+            {
+              input: { query: "eve" },
+              providerExecuted: true,
+              toolCallId: "ws-1",
+              toolName: "web_search",
+              type: "tool-call",
+            },
+          ],
+          toolResults: [],
+          usage: {
+            inputTokenDetails: { cacheReadTokens: 12, cacheWriteTokens: 4, noCacheTokens: 84 },
+            inputTokens: 100,
+            outputTokenDetails: { reasoningTokens: 35, textTokens: 15 },
+            outputTokens: 50,
+            totalTokens: 150,
+          },
+        },
+      } as never),
+    );
+
+    expect(seenLastStep?.invalidToolCalls).toEqual([
+      { callId: "bad-1", error: "bad args", toolName: "lookup" },
+    ]);
+    expect(seenLastStep?.providerExecutedToolCalls).toEqual([
+      { callId: "ws-1", toolName: "web_search" },
+    ]);
+    expect(seenLastStep?.usage).toEqual({
+      cacheReadTokens: 12,
+      cacheWriteTokens: 4,
+      inputTokens: 100,
+      outputTokens: 50,
+      reasoningTokens: 35,
+    });
+    expect(current.compaction.lastKnownInputTokens).toBeUndefined();
+  });
+
+  it("records prompt measurement when web_search is not provider-executed", async () => {
+    const host = resolveCoreHost({ host: { attachments: NOOP_ATTACHMENTS } });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "session-measurement");
+    let current: HarnessSession = openTurnSession("turn_0");
+    enterSessionProjection(ctx, current.state);
+    const core = createCoreAgent({ model: "openai/gpt-5" });
+    const runtime: StepRuntime = {
+      config: {
+        ctx,
+        harness: core.harness,
+        resolveModel: async () => {
+          throw new Error("unused");
+        },
+      },
+      consumeDeferCallerSteeredClear: () => false,
+      ctx,
+      emit: async () => {},
+      endsTurn: false,
+      finalReplyOnly: false,
+      hasDelegatedCaller: false,
+      hostPorts: host,
+      instrumentation: undefined,
+      isFrameworkTool: () => false,
+      setFrameworkTools: () => {},
+    };
+    const store: SessionStore = {
+      apply: async (change) => {
+        if ("events" in change) {
+          current = withPublished(saveTransition(current, change), change.events);
+        } else {
+          current = withPublished(current, eventsOf(change));
+        }
+        enterSessionProjection(ctx, current.state);
+      },
+      position: () => turnPosition(store.view().projection),
+      publish: async (publication) => {
+        current = withPublished(current, eventsOf(publication));
+      },
+      session: () => current,
+      setSession: (next) => {
+        current = next;
+      },
+      view: () => sessionView(storedProjection(current.state), current.state),
+    };
+    await withCoreHost(host, () =>
+      handleStepResult(runtime, store, {
+        catalog: { entries: new Map(), tools: {} },
+        durableModelPromptMessageCount: 1,
+        endsTurnTools: new Map(),
+        modelId: "m",
+        profile: { provider: "openai" },
+        promptMessages: [{ content: "hi", kind: "user", role: "user" }],
+        result: {
+          content: [],
+          finishReason: "stop",
+          response: {
+            messages: [{ content: [{ text: "done", type: "text" }], role: "assistant" }],
+          },
+          text: "done",
+          toolCalls: [
+            {
+              input: { query: "eve" },
+              providerExecuted: false,
+              toolCallId: "ws-local",
+              toolName: "web_search",
+              type: "tool-call",
+            },
+          ],
+          toolResults: [],
+          usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+        },
+      } as never),
+    );
+    expect(current.compaction.lastKnownInputTokens).toBe(100);
+  });
+
+  it("skips prompt measurement when a renamed provider-executed webSearch() tool ran", async () => {
+    const host = resolveCoreHost({ host: { attachments: NOOP_ATTACHMENTS } });
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "session-measurement-renamed");
+    let current: HarnessSession = openTurnSession("turn_0");
+    enterSessionProjection(ctx, current.state);
+    const core = createCoreAgent({ model: "openai/gpt-5" });
+    const runtime: StepRuntime = {
+      config: {
+        ctx,
+        harness: core.harness,
+        resolveModel: async () => {
+          throw new Error("unused");
+        },
+      },
+      consumeDeferCallerSteeredClear: () => false,
+      ctx,
+      emit: async () => {},
+      endsTurn: false,
+      finalReplyOnly: false,
+      hasDelegatedCaller: false,
+      hostPorts: host,
+      instrumentation: undefined,
+      isFrameworkTool: () => false,
+      setFrameworkTools: () => {},
+    };
+    const store: SessionStore = {
+      apply: async (change) => {
+        if ("events" in change) {
+          current = withPublished(saveTransition(current, change), change.events);
+        } else {
+          current = withPublished(current, eventsOf(change));
+        }
+        enterSessionProjection(ctx, current.state);
+      },
+      position: () => turnPosition(store.view().projection),
+      publish: async (publication) => {
+        current = withPublished(current, eventsOf(publication));
+      },
+      session: () => current,
+      setSession: (next) => {
+        current = next;
+      },
+      view: () => sessionView(storedProjection(current.state), current.state),
+    };
+    await withCoreHost(host, () =>
+      handleStepResult(runtime, store, {
+        catalog: {
+          entries: new Map(),
+          get: (name: string) =>
+            name === "search"
+              ? {
+                  behavior: {
+                    availability: [],
+                    handling: { kind: "provider-tool", provider: "native" },
+                  },
+                  name: "search",
+                }
+              : undefined,
+          tools: {},
+        },
+        durableModelPromptMessageCount: 1,
+        endsTurnTools: new Map(),
+        modelId: "m",
+        profile: { provider: "openai" },
+        promptMessages: [{ content: "hi", kind: "user", role: "user" }],
+        result: {
+          content: [],
+          finishReason: "stop",
+          response: {
+            messages: [{ content: [{ text: "done", type: "text" }], role: "assistant" }],
+          },
+          text: "done",
+          toolCalls: [
+            {
+              input: { query: "eve" },
+              providerExecuted: true,
+              toolCallId: "ws-renamed",
+              toolName: "search",
+              type: "tool-call",
+            },
+          ],
+          toolResults: [],
+          usage: { inputTokens: 80000, outputTokens: 20, totalTokens: 80020 },
+        },
+      } as never),
+    );
+    expect(current.compaction.lastKnownInputTokens).toBeUndefined();
   });
 });

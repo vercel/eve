@@ -5,6 +5,8 @@ import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import type {
   Adapter,
   AdapterPostableMessage,
@@ -18,8 +20,8 @@ import type {
   StreamOptions,
   ThreadInfo,
   WebhookOptions,
-} from "#compiled/chat/index.js";
-import { Message, parseMarkdown } from "#compiled/chat/index.js";
+} from "chat";
+import { Message, parseMarkdown } from "chat";
 import { captureLogRecords } from "#testing/log-records.js";
 import {
   callChannelEvent,
@@ -29,6 +31,7 @@ import {
 } from "#testing/mocks/mock-channel-calls.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { encodeChatSdkFileRef } from "#attachments/chat-sdk-file-ref.js";
 import { chatSdkChannel, type ChatSdkChannelState } from "#channels/chat-sdk/index.js";
 
 const THREAD_ID = "test:C01:1700000000.000001";
@@ -535,6 +538,76 @@ describe("chatSdkChannel call status", () => {
   });
 });
 
+describe("chatSdkChannel prompts the platform did not post", () => {
+  it("posts the prompt again at the next commit when the post came back without an id", async () => {
+    const adapter = testAdapter();
+    const ids = ["", "posted-card"];
+    adapter.postMessage = async (threadId, message) => {
+      adapter.posted.push({ message, threadId });
+      return { id: ids.shift() ?? "posted-extra", raw: message, threadId };
+    };
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    const compiled = compiledChannel<ChatSdkChannelState>(bridge.channel);
+    const channel = { ...compiled.adapter, state: { thread: THREAD } };
+    const view = emptySessionView();
+    foldLine(
+      view,
+      {
+        at: "2026-01-01T00:00:00.000Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+          {
+            data: {
+              cause: { deliveryId: "d_0" },
+              follows: null,
+              turnId: "turn_0",
+            },
+            type: "turn.started",
+          },
+          {
+            data: {
+              interactionId: "q_1",
+              request: { kind: "approval", prompt: "Deploy?" },
+              subject: { turnId: "turn_0" },
+            },
+            type: "interaction.opened",
+          } as SessionEvent,
+        ],
+      },
+      0,
+    );
+    const ctx = {
+      ...buildAdapterContext(channel, stubSessionAccessor()),
+      view,
+    };
+    const commit = () =>
+      callChannelEvent(
+        channel,
+        { at: "2026-01-01T00:00:00.000Z", facts: [] } as never,
+        ctx as never,
+      );
+
+    await commit();
+    expect(adapter.posted).toHaveLength(1);
+    expect(channel.state).not.toHaveProperty("shownPromptId");
+
+    await commit();
+    expect(adapter.posted).toHaveLength(2);
+    expect(channel.state).toMatchObject({
+      pendingInputCards: {
+        "posted-card": { requests: [{ interactionId: "q_1" }] },
+      },
+      shownPromptId: "q_1",
+    });
+  });
+});
+
 function testAdapter(): TestAdapter & Adapter {
   return new TestAdapter() as TestAdapter & Adapter;
 }
@@ -729,3 +802,46 @@ function memoryState(): StateAdapter {
     },
   };
 }
+
+describe("chatSdkChannel uploadPolicy and fetchFile", () => {
+  it("forwards uploadPolicy and delegates non-Chat-SDK URLs to config.fetchFile", async () => {
+    const adapter = testAdapter();
+    adapter.rehydrateAttachment = (serialized) => ({
+      ...serialized,
+      fetchData: async () => Buffer.from("01234567890"),
+    });
+    const customFetchFile = vi.fn(async (url: string) => ({
+      bytes: Buffer.from(`fetched:${url}`),
+      mediaType: "text/plain",
+    }));
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      fetchFile: customFetchFile,
+      logger: "warn",
+      state: memoryState(),
+      uploadPolicy: { allowedMediaTypes: ["text/plain"], maxBytes: 10 },
+      userName: "bot",
+    });
+
+    const compiled = compiledChannel(bridge.channel);
+    expect(compiled.adapter.uploadPolicy).toEqual({
+      allowedMediaTypes: ["text/plain"],
+      maxBytes: 10,
+    });
+
+    const custom = await compiled.adapter.fetchFile!("https://cdn.example.com/a.txt");
+    expect(customFetchFile).toHaveBeenCalledWith("https://cdn.example.com/a.txt", undefined);
+    expect(custom).toEqual({
+      bytes: Buffer.from("fetched:https://cdn.example.com/a.txt"),
+      mediaType: "text/plain",
+    });
+
+    const ref = encodeChatSdkFileRef({
+      adapter: "test",
+      attachment: { mimeType: "text/plain", name: "big.txt", size: 11, type: "file" },
+    });
+    await expect(compiled.adapter.fetchFile!(ref.toString())).rejects.toThrow("upload limit");
+    expect(customFetchFile).toHaveBeenCalledTimes(1);
+  });
+});

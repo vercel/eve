@@ -1,6 +1,6 @@
 // @linux-only: terminal stream close failure on Workflow
 import { afterEach, expect, it, vi } from "vitest";
-import { FatalError } from "#compiled/@workflow/core/index.js";
+import { FatalError } from "@workflow/core";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";

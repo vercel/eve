@@ -294,4 +294,4 @@ The provider must fail closed for unknown tenants, keep secrets out of logs and 
 4. eve sends the resulting token and headers directly to the remote service.
 5. Neither becomes a model message or tool result.
 
-Also check which tenant a session belongs to on the session create, continue, and stream routes. Route authentication identifies the caller. Your application's access list decides which session IDs that caller may access.
+On `eveChannel()`, eve restricts session continue, control, and stream routes to the principals recorded when the session was created; pass `sessionAccess` to admit other authorized callers in the same tenant (see [Session access](/docs/channels/eve#session-access)). If multiple users or tenants share one principal, or if a custom channel or proxy fronts eve, also verify which tenant a session belongs to before admitting a caller to that session ID.

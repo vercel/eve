@@ -33,7 +33,7 @@ vi.mock("#schedules/runtime/load-collection.js", () => ({
     events: { "occurrence.failed": mocks.failed },
   }),
 }));
-vi.mock("#compiled/@vercel/schedules/index.js", () => ({
+vi.mock("@vercel/schedules", () => ({
   SchedulesApiError: class extends Error {},
   SchedulesClient: class {
     async get({ name, namespace }: { name: string; namespace: string }) {

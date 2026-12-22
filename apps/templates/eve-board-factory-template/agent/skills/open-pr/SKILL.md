@@ -35,11 +35,10 @@ not the request repeated when it doesn't say what changes.
 
 Short enough to read on one screen, in this order:
 
-1. **Where it came from**, as one quoted line with a link someone can open. A Slack thread
-   (`vb sync <thread id>` lists its link): `> From <who>'s [Slack thread](<link>)`. An issue:
+1. **Where it came from**, as one quoted line with a link someone can open. A GitHub issue:
    `> From <owner/repo>#<issue>`, with `Closes #<issue>` under it when the PR fixes it. A thread
-   that's only on the board has no link: `> Asked by <who> on the board, in <channel>`. Never a
-   board ID: it means nothing on GitHub.
+   on the board or in Slack: `> Asked by <who> in <channel>` (include a Slack permalink only if one
+   is already in the thread and the repo is private). Never a board ID: it means nothing on GitHub.
 2. **What changes** for the people who use it, in a sentence or two: what they'll see or can
    now do, and where (the page, the command, the channel).
 3. **That it works:** for a fix, the test that fails without it. For something visible, a

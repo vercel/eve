@@ -86,18 +86,6 @@ export function changedSkillAnnouncements(
   );
 }
 
-export function visibleSkillNotice(
-  message: HarnessModelMessage,
-  skills: ReadonlyMap<string, CatalogSkill>,
-): boolean {
-  if (message.role !== "user" || message.kind !== "context.instruction") return true;
-  const notice = message.metadata?.[SKILL_RELOAD_KEY];
-  if (notice === undefined) return true;
-  if (!isObject(notice) || typeof notice.name !== "string") return false;
-  const current = staticSkillProvenance(skills.get(notice.name));
-  return current !== undefined && skillSourceKey(current) === notice.source;
-}
-
 function staticSkillProvenance(skill: CatalogSkill | undefined): SkillLoadProvenance | undefined {
   return skill?.source === undefined ? skill?.provenance : undefined;
 }

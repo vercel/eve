@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Plugin } from "rolldown";
 
-import { type ParseError, parse as parseJsonc } from "#compiled/jsonc-parser/index.js";
+import { type ParseError, parse as parseJsonc } from "jsonc-parser";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { isNodeModulesPath } from "#internal/authored-package-boundary.js";
 import {

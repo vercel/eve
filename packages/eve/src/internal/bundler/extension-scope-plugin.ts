@@ -32,6 +32,7 @@ function importerPath(importer: string): string {
 function shimSource(mountId: string): string {
   return [
     `import { defineMountedState } from "eve/internal/mount-state";`,
+    `export { getCurrentAuth } from "eve/context";`,
     `export function defineState(name, initial) {`,
     `  return defineMountedState(${JSON.stringify(mountId)}, name, initial);`,
     `}`,

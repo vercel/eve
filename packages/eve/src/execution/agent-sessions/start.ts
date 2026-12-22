@@ -3,7 +3,7 @@ import { NonRetryableError } from "#shared/run-errors.js";
 import type { RunInput, SessionCommand } from "#channel/types.js";
 import type { SessionAuth } from "#context/session-context.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";

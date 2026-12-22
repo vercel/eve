@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { announcedKind, capabilityOf } from "#harness/call-facts.js";
-import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 
 describe("what a call invokes", () => {
@@ -51,7 +51,7 @@ describe("what a call invokes", () => {
 
   it("announces the kind a call's row will name", () => {
     expect(announcedKind("deploy", undefined)).toBe("tool");
-    expect(announcedKind(SKILL_ENTRY_NAME, undefined)).toBe("skill");
+    expect(announcedKind(SKILL_TOOL_NAME, undefined)).toBe("skill");
     expect(
       announcedKind("researcher", {
         behavior: {

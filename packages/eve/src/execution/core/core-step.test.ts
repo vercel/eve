@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { contextStorage } from "#context/container.js";
 import { stackOf } from "#definitions/harness/stack.js";
@@ -11,7 +11,7 @@ import {
   runCoreStep,
   stripResponderSteerInput,
 } from "#execution/core/core-step.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import {
   defineBuiltinDurableTool,
   withStackDurableContinuation,
@@ -43,7 +43,7 @@ describe("runCoreStep", () => {
       ...(options?.toModelOutput !== undefined && { toModelOutput: options.toModelOutput }),
     });
 
-  it("runs a multi-step turn with provideTools approval pause, context serialization, and defineState persistence", async () => {
+  it("runs a multi-step turn with tools approval pause, context serialization, and defineState persistence", async () => {
     const counter = defineState<number>("core-step-counter", () => 0);
     let deployRuns = 0;
     const { model } = createScriptedModel([
@@ -54,7 +54,7 @@ describe("runCoreStep", () => {
     const core = createCoreAgent({
       harness: defineHarness({
         instructions: async (_ctx, below) => [...(await below()), `count=${counter.get()}`],
-        provideTools: {
+        tools: {
           deploy: defineTool({
             approval: () => "user-approval",
             description: "Deploy target.",
@@ -205,7 +205,7 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Answer tersely."],
           model: () => "demo/scripted",
-          provideTools: {
+          tools: {
             add: defineTool({
               description: "Add two numbers.",
               execute: async ({ a, b }) => {
@@ -218,7 +218,7 @@ describe("runCoreStep", () => {
         }),
         label: "minimal",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
     const resolveModel = async (reference: { readonly id: string }) => {
       resolvedModelIds.push(reference.id);
@@ -275,8 +275,8 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Pause then reply."],
           model: () => scripted.model,
-          provideTools: { pause },
-          tools: async (_ctx, below) => {
+          tools: { pause },
+          selectTools: async (_ctx, below) => {
             const available = await below();
             if (!hidePause) return available;
             const { pause: _hidden, ...rest } = available;
@@ -285,7 +285,7 @@ describe("runCoreStep", () => {
         }),
         label: "durable-harness",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
     const continuations = withStackDurableContinuation(undefined, harness, () => clock);
 
@@ -331,7 +331,7 @@ describe("runCoreStep", () => {
     expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("500");
   });
 
-  it("auto-registers durable tools from provideTools on createFencedActorRuntime and preserves registered toModelOutput when hidden or replaced", async () => {
+  it("auto-registers durable tools from tools on createFencedActorRuntime and preserves registered toModelOutput when hidden or replaced", async () => {
     let clock = 2_000;
     const storage = createMemoryStorage();
     const scripted = createScriptedModel([
@@ -355,16 +355,16 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Pause then reply."],
           model: () => scripted.model,
-          provideTools: { pause },
+          tools: { pause },
         }),
         label: "actor-durable-harness",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
     const replacedHarness = stackOf([
       {
         harness: defineHarness({
-          provideTools: { pause: unrelatedPause },
+          tools: { pause: unrelatedPause },
         }),
         label: "outer-replacement",
       },
@@ -372,15 +372,15 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Post-resume replacement active."],
           model: () => scripted.model,
-          provideTools: { pause },
-          tools: async (_ctx, below) => {
+          tools: { pause },
+          selectTools: async (_ctx, below) => {
             const { pause: _hidden, ...rest } = await below();
             return rest;
           },
         }),
         label: "actor-durable-harness",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
 
     const runtime = createFencedActorRuntime({
@@ -415,7 +415,7 @@ describe("runCoreStep", () => {
     expect(resumePrompt).not.toContain("UNRELATED_PROJECTOR");
   });
 
-  it("runs createCoreSession without SessionAgent, auto-registers provideTools durable tools, and preserves reasoning on model override", async () => {
+  it("runs createCoreSession without SessionAgent, auto-registers tools durable tools, and preserves reasoning on model override", async () => {
     let clock = 3_000;
     let hidePause = false;
     let sawSessionAgent: unknown = "unset";
@@ -436,7 +436,7 @@ describe("runCoreStep", () => {
           },
           instructions: () => ["Check then pause."],
           model: () => "demo/override-model",
-          provideTools: {
+          tools: {
             check: defineTool({
               description: "Check active context.",
               execute: async () => {
@@ -447,7 +447,7 @@ describe("runCoreStep", () => {
             }),
             pause,
           },
-          tools: async (_ctx, below) => {
+          selectTools: async (_ctx, below) => {
             const available = await below();
             if (!hidePause) return available;
             const { pause: _hidden, ...rest } = available;
@@ -519,7 +519,7 @@ describe("runCoreStep", () => {
     session.close();
   });
 
-  it("allows provideTools to supply a custom durable sleep tool without disabling defaultTools", async () => {
+  it("allows tools to supply a custom durable sleep tool without disabling defaultTools", async () => {
     let clock = 5_000;
     const scripted = createScriptedModel([
       { toolCall: { id: "sleep-custom-1", input: { ms: 200 }, name: "sleep" } },
@@ -528,7 +528,7 @@ describe("runCoreStep", () => {
     const session = createCoreSession({
       agent: {
         harness: defineHarness({
-          provideTools: { sleep: makePauseTool() },
+          tools: { sleep: makePauseTool() },
         }),
         model: scripted.model,
         name: "core-session-custom-sleep",
@@ -554,8 +554,8 @@ describe("runCoreStep", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "check child lifecycle", target: "worker" },
-          name: "agent",
+          input: { prompt: "check child lifecycle" },
+          name: "worker",
         },
       },
       "Parent finished.",

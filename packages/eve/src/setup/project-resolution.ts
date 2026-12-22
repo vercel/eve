@@ -197,7 +197,3 @@ export function projectResolutionFromDeployResult(
 export function isProjectResolved(project: ProjectResolution): boolean {
   return project.kind !== "unresolved";
 }
-
-export function projectProductionUrlFromResolution(project: ProjectResolution): string | undefined {
-  return project.kind === "deployed" ? project.productionUrl : undefined;
-}

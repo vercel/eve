@@ -16,7 +16,7 @@ import type { SandboxState } from "#shared/sandbox-session.js";
 import type { JsonObject } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
-import type { SessionUsageLimit } from "#shared/agent-definition.js";
+import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
@@ -74,6 +74,7 @@ export interface StepInput {
   readonly message?: MessageContent;
   readonly context?: readonly string[];
   readonly history?: readonly SessionHistoryMessage[];
+  readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
 }
 
@@ -130,7 +131,9 @@ export type StepFn = (session: HarnessSession, input?: HarnessStepInput) => Prom
 
 export type HarnessToolMap = ReadonlyMap<string, HarnessToolDefinition>;
 
-export type HarnessToolLookup = Pick<HarnessToolMap, "get">;
+export type HarnessToolLookup = Pick<HarnessToolMap, "get"> & {
+  readonly directory?: import("#shared/harness-definition.js").ToolDirectory;
+};
 
 export interface ToolCallLike {
   readonly input: unknown;
@@ -250,6 +253,80 @@ export interface SessionInstrumentation {
   ) => Promise<TResult>;
 }
 
+export interface BackgroundTaskOutputContextFactory {
+  (toolName: string, callId: string): import("#tools/model-output.js").ToolModelOutputContext;
+}
+
+export type BackgroundTaskOutputObserver = <T>(
+  tool: string,
+  calls: readonly { readonly callId: string; readonly turnId?: string }[],
+  project: () => T | Promise<T>,
+  recover?: (error: unknown) => T,
+) => Promise<T>;
+
+export type TaskPromotionCancel = () => Promise<void> | void;
+
+export interface PromotedTaskCall {
+  readonly callId: string;
+  readonly clearance: import("#harness/clearance.js").Clearance;
+  readonly handoff: JsonObject;
+  readonly input: unknown;
+  readonly onCancel?: TaskPromotionCancel;
+  readonly preview?: string;
+  readonly toolName: string;
+  readonly workflowId: string;
+}
+
+export interface BackgroundTaskDispatchInput {
+  readonly calls: readonly import("#execution/tool-port/coordination.js").CoordinationToolCall[];
+  readonly clearances: Readonly<Record<string, import("#harness/clearance.js").Clearance>>;
+  readonly owner?: string;
+  readonly promoted?: readonly PromotedTaskCall[];
+  readonly tools: HarnessToolLookup;
+  readonly turnId: string;
+}
+
+export type BackgroundTaskOutputProjector = (input: {
+  readonly authoredProjection: boolean;
+  readonly callId: string;
+  readonly output: import("#tools/model-output.js").ToolModelOutput;
+  readonly toolName: string;
+}) => Promise<import("#tools/model-output.js").ToolModelOutput>;
+
+export interface BackgroundTasksPort {
+  readonly appendContext: (input: {
+    readonly messages: readonly HarnessModelMessage[];
+    readonly observeOutput?: BackgroundTaskOutputObserver;
+    readonly outputContext: BackgroundTaskOutputContextFactory;
+    readonly projectOutput?: BackgroundTaskOutputProjector;
+    readonly session: HarnessSession;
+    readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
+  }) => Promise<{
+    readonly messages: readonly HarnessModelMessage[];
+    readonly session: HarnessSession;
+  }>;
+  readonly clearResults: <T extends { readonly state?: SessionStateMap }>(session: T) => T;
+  readonly dispatch: (
+    session: HarnessSession,
+    dispatch: BackgroundTaskDispatchInput,
+  ) => {
+    readonly requests: readonly import("#shared/runtime-action-types.js").RuntimeWorkflowTaskRequest[];
+    readonly session: HarnessSession;
+  };
+  readonly forgetFinishedRuns: (
+    session: HarnessSession,
+    results: readonly import("#shared/runtime-action-types.js").RuntimeActionResult[],
+    turnId: string,
+  ) => { readonly requestIds: readonly string[]; readonly session: HarnessSession };
+  readonly snapshot?: (
+    session: { readonly state?: SessionStateMap },
+    view?: import("#protocol/session-projection/tables.js").SessionView,
+    options?: { readonly finalReplyOnly?: boolean },
+  ) => import("#shared/harness-definition.js").HarnessTasksSnapshot;
+  readonly workingError: (workingTasks: readonly string[]) => string;
+  readonly workingTaskIds: (session: { readonly state?: SessionStateMap }) => readonly string[];
+}
+
 export interface KernelConfig {
   readonly steeringSignal?: AbortSignal;
   readonly abortSignal?: AbortSignal;
@@ -260,7 +337,7 @@ export interface KernelConfig {
   readonly now?: () => number;
   readonly environment?: string;
   readonly eveVersion?: string;
-  readonly sessionUsageLimit?: SessionUsageLimit;
+  readonly sessionUsageLimit?: SessionUsageLimitSetting;
   readonly externalUsage?: (
     sessionId: string,
   ) => Promise<import("#shared/token-usage.js").TokenUsage | undefined>;
@@ -274,6 +351,7 @@ export interface KernelConfig {
   readonly eagerToolExecution?: boolean;
   readonly handleEvent?: HandleEventFn;
   readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+  readonly hitl?: import("#execution/core/hitl-handlers.js").HitlExecutionHandlers;
   readonly hostPorts?: import("#context/core-host.js").HostPorts;
   readonly instrumentation?: SessionInstrumentation;
   readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;

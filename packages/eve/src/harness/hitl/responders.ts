@@ -10,7 +10,7 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { ContextReader } from "#context/key.js";
 import { AuthKey, SessionKey } from "#context/keys.js";
-import { coreHost } from "#context/core-host.js";
+import { hostOf } from "#context/core-host.js";
 import type { ApprovalResponseAuth } from "#approval/definition.js";
 import {
   getAuthorizationResult,
@@ -27,9 +27,11 @@ import {
 } from "#harness/session-machine/view.js";
 import { workApprovalAsk } from "#harness/session-machine/suspended-steps.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
+import { attachApprovalToolDirectory } from "#harness/tools.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
+import type { StepCatalog } from "#shared/step-catalog.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
 const UNAUTHENTICATED_FEEDBACK = "Authentication is required to respond to this approval.";
@@ -43,7 +45,7 @@ const EXPIRED_REASON = "The approval response expired. Please submit a new respo
 const AUTHORIZER_TIMEOUT_MS = 10_000;
 const RESPONSE_TTL_MS = 10 * 60_000;
 
-const log = createLogger("harness.hitl");
+const log = /*#__PURE__*/ createLogger("harness.hitl");
 
 export interface PendingResponder {
   readonly responder: SessionAuthContext;
@@ -68,6 +70,9 @@ export function checkResponders(
   const refused: { responseId?: string; reason: string }[] = [];
   const weigh: Record<string, PendingResponder> = {};
   const seen = new Set<string>();
+  const refuse = (reason: string, responseId?: string) => {
+    refused.push({ reason, responseId });
+  };
   for (const response of delivery?.answers ?? []) {
     const { responder: auth, responseId } = response;
     if (seen.has(responseId)) continue;
@@ -78,30 +83,26 @@ export function checkResponders(
       if (responseId !== undefined) admit.push(responseId);
       continue;
     }
-    const decision = decisionOf(response);
-    if (decision === undefined) {
-      refused.push({ reason: INVALID_FEEDBACK, responseId });
+    if (decisionOf(response) === undefined) {
+      refuse(INVALID_FEEDBACK, responseId);
       continue;
     }
-    const gated = found.work.phase.approval.responseAuth === true;
-    if (!gated) {
+    if (found.work.phase.approval.responseAuth !== true) {
       const responder = auth !== undefined ? auth : currentResponder(ctx);
       const requester = found.batch.requester ?? null;
       if (requester !== null && responder === null) {
-        refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
-        continue;
+        refuse(UNAUTHENTICATED_FEEDBACK, responseId);
+      } else if (requester !== null && responder !== null && !sameResponder(requester, responder)) {
+        refuse(REQUESTER_ONLY_FEEDBACK, responseId);
+      } else if (responseId !== undefined) {
+        admit.push(responseId);
       }
-      if (requester !== null && responder !== null && !sameResponder(requester, responder)) {
-        refused.push({ reason: REQUESTER_ONLY_FEEDBACK, responseId });
-        continue;
-      }
-      if (responseId !== undefined) admit.push(responseId);
       continue;
     }
     if (responseId === undefined) continue;
     const responder = auth !== undefined ? auth : buildCallbackContext(ctx).session.auth.current;
     if (responder === null) {
-      refused.push({ reason: UNAUTHENTICATED_FEEDBACK, responseId });
+      refuse(UNAUTHENTICATED_FEEDBACK, responseId);
       continue;
     }
     weigh[responseId] = { expiresAt: now + RESPONSE_TTL_MS, responder };
@@ -173,10 +174,8 @@ export async function weighResponders(
         }
         break;
       case "refused":
-        events.push(responseSettled(responseId, "refused", weighed.reason));
-        break;
       case "failed":
-        events.push(responseSettled(responseId, "failed", weighed.reason));
+        events.push(responseSettled(responseId, weighed.kind, weighed.reason));
         break;
       case "unavailable":
         events.push(responseSettled(responseId, "failed", UNAVAILABLE_REASON));
@@ -265,7 +264,7 @@ async function weigh(input: {
   const policy =
     approval !== undefined && typeof approval !== "function" ? approval.response : undefined;
   if (policy === undefined) return { kind: "failed", reason: TEMPORARILY_UNAVAILABLE_REASON };
-  const authorization = coreHost().authorization;
+  const authorization = hostOf(input.ctx).auth?.authorization;
   try {
     const context = buildCallbackContext(input.ctx);
     const requestContext = {
@@ -309,6 +308,8 @@ async function weigh(input: {
     if (input.ctx !== undefined && isTurnSteered(input.ctx)) {
       markSteeredResponseContext(policyContext);
     }
+    const directory = "directory" in tools ? (tools as StepCatalog).directory : undefined;
+    attachApprovalToolDirectory(policyContext, directory);
     const outcome = await withTimeout(policy(policyContext));
     if (outcome.status === "rejected") return { kind: "refused", reason: outcome.reason ?? "" };
     if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };

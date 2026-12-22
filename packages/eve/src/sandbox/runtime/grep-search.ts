@@ -1,5 +1,5 @@
 import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
-import { shellQuote } from "#sandbox/runtime/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 
 export interface WorkspaceSandbox {
   resolvePath(path: string): string;

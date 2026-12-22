@@ -75,7 +75,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "8vLEoKR83DEC0MbejpFu4j"
+      "shape": "cps8-iW_xsc-d66gPsuhzP"
     },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
@@ -107,45 +107,8 @@
         "turn.started": 14,
         "usage.recorded": 19
       },
-      "memos": {
-        "memory:team:recall": {
-          "vgwb_PJlsAJUva0VtMYUPM": {
-            "cleared": null,
-            "result": {
-              "messages": [
-                {
-                  "content": "Alice prefers short answers.",
-                  "id": "pref"
-                }
-              ]
-            },
-            "scope": "memscope1_E5YJf50lfBgjJcUOx82L-fIVkSQsxP8owp5vo1buSu0",
-            "turnId": "turn_1"
-          }
-        }
-      },
       "revision": "bundled",
       "slots": {
-        "memory:team:recall": {
-          "digest": "6Zi3ovH1B6sg1Rbn3wxE4K",
-          "since": 1,
-          "value": {
-            "batches": [
-              {
-                "delimited": true,
-                "messages": [
-                  {
-                    "content": "Alice prefers short answers.",
-                    "id": "memitem1_l_0g5ejyTqm90lIwFg1_WAIPpUfKBNzG7A8WBk9IgH8"
-                  }
-                ],
-                "turnId": "turn_0"
-              }
-            ],
-            "cleared": null,
-            "scope": "memscope1_E5YJf50lfBgjJcUOx82L-fIVkSQsxP8owp5vo1buSu0"
-          }
-        },
         "model:agent": {
           "digest": "73k_W8o1EGGLe7T_hzcT_I",
           "live": true,
@@ -156,6 +119,11 @@
               "id": "openai/layout"
             }
           }
+        },
+        "tool::team": {
+          "digest": "dCNOmK_nSY-12vHzasLXis",
+          "since": 1,
+          "value": null
         }
       }
     },
@@ -167,7 +135,33 @@
     "eve.stateLayout": 1,
     "eve.turnDeliveryIds": [
       "<uuid1>"
-    ]
+    ],
+    "eve/memory:team:recall": {
+      "batches": [
+        {
+          "delimited": true,
+          "messages": [
+            {
+              "content": "Alice prefers short answers.",
+              "id": "memitem1_l_0g5ejyTqm90lIwFg1_WAIPpUfKBNzG7A8WBk9IgH8"
+            }
+          ],
+          "turnId": "turn_0"
+        }
+      ],
+      "callerScoped": false,
+      "cleared": null,
+      "compacted": null,
+      "configKey": "bundled:layout-native-compaction:fn:replace",
+      "principal": null,
+      "scope": "memscope1_E5YJf50lfBgjJcUOx82L-fIVkSQsxP8owp5vo1buSu0",
+      "steeredBy": "",
+      "turn": 14
+    },
+    "eve/tasks-offered": {
+      "statusAnnounced": false,
+      "toolsOffered": true
+    }
   },
   "sessionState": {
     "continuationToken": "http:layout-native-compaction",
@@ -227,7 +221,8 @@
                     }
                   ],
                   "source": {
-                    "channel": "channel:http"
+                    "channel": "channel:http",
+                    "channelName": "http"
                   },
                   "startedAt": "<time>",
                   "status": "settled",

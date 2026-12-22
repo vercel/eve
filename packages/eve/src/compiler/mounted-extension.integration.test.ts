@@ -7,6 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import { compileAgent } from "#compiler/compile-agent.js";
 import type { BundledAgentEntry, HostBuildMetadata } from "#shared/host-metadata.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { AuthKey } from "#context/keys.js";
+import * as publicContext from "#public/context/index.js";
 import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
 import { loadAgent } from "#embed/load-agent.js";
 import { createAgentEntryData } from "#compiler/agent-entry.js";
@@ -321,6 +323,46 @@ describe("mounted extension via authored-source loader", () => {
       expect(execute(generated, "one")).toBe(4);
       expect(execute(generated, "two")).toBe(3);
     });
+  });
+
+  it("gives a mounted extension every eve/context export, including the current caller", async () => {
+    const app = await createAppRoot("eve-mount-current-auth-", {
+      files: {
+        "agent/agent.mjs":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });',
+        "agent/instructions.md": "Work with the available tools.",
+        "agent/extensions/crm.mjs": 'export { default } from "@acme/crm";',
+        "node_modules/@acme/crm/package.json": JSON.stringify({
+          name: "@acme/crm",
+          type: "module",
+          eve: { extension: { source: "source", dist: "extension" } },
+          exports: { ".": "./extension/extension.mjs" },
+        }),
+        "node_modules/@acme/crm/extension/_manifest.json": compatibilityManifest(),
+        "node_modules/@acme/crm/extension/extension.mjs": "export default {};",
+        "node_modules/@acme/crm/extension/tools/caller.mjs": [
+          'import * as context from "eve/context";',
+          'import { getCurrentAuth } from "eve/context";',
+          'export default { description: "Read the caller", inputSchema: {}, execute: () => ({ caller: getCurrentAuth()?.principalId, exports: Object.keys(context).sort() }) };',
+        ].join("\n"),
+      },
+    });
+    const { graph, hostMetadata } = await compileRuntimeGraph(app.appRoot);
+    const generated = await loadGeneratedGraph(app.appRoot, graph, hostMetadata, "current-auth");
+    const ctx = new ContextContainer();
+    ctx.set(AuthKey, {
+      attributes: {},
+      authenticator: "test",
+      principalId: "user-alice",
+      principalType: "user",
+    });
+    const exports = Object.keys(publicContext).sort();
+    for (const loaded of [graph, generated]) {
+      const caller = loaded.root.agent.tools.find((entry) => entry.name === "crm__caller")!;
+      const execute = () => caller.execute!({}, {} as never);
+      expect(contextStorage.run(ctx, execute)).toEqual({ caller: "user-alice", exports });
+      expect(execute()).toEqual({ caller: undefined, exports });
+    }
   });
 
   it("rejects application state using a generated mount key", async () => {

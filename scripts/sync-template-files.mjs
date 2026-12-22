@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { load as parseYaml } from "js-yaml";
-import { ts } from "./guard-ast.mjs";
+import { API } from "typescript/sync";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const docsRoot = join(repoRoot, "apps", "docs");
@@ -180,16 +180,18 @@ function invokedTsconfigPaths(templateDir, scripts, typecheckCommand) {
   return [...configs];
 }
 
-function tsconfigCoversAgent(templateDir, tsconfigPath, visited = new Set()) {
+function tsconfigCoversAgent(api, templateDir, tsconfigPath, visited = new Set()) {
   const normalized = resolve(tsconfigPath);
   if (visited.has(normalized) || !existsSync(normalized)) return false;
   visited.add(normalized);
 
-  const parsed = ts.readConfigFile(normalized, ts.sys.readFile);
+  const parsed = api.readConfigFile(normalized);
   if (parsed.error) return false;
 
   const configDir = dirname(normalized);
-  const parsedCommand = ts.parseJsonConfigFileContent(parsed.config, ts.sys, configDir);
+  const parsedCommand = api.parseJsonConfigFileContent(parsed.config, {
+    configDirectory: configDir,
+  });
   const agentPrefix = `${resolve(templateDir, "agent")}${sep}`;
   if (parsedCommand.fileNames.some((fileName) => resolve(fileName).startsWith(agentPrefix))) {
     return true;
@@ -200,12 +202,13 @@ function tsconfigCoversAgent(templateDir, tsconfigPath, visited = new Set()) {
       existsSync(ref.path) && statSync(ref.path).isDirectory()
         ? join(ref.path, "tsconfig.json")
         : ref.path;
-    if (tsconfigCoversAgent(templateDir, refPath, visited)) return true;
+    if (tsconfigCoversAgent(api, templateDir, refPath, visited)) return true;
   }
   return false;
 }
 
 function checkTemplateHygiene() {
+  using api = new API();
   const rootManifest = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
   const rootPackageManager = rootManifest.packageManager;
   const rootWorkspace = parseYaml(readFileSync(join(repoRoot, "pnpm-workspace.yaml"), "utf8"));
@@ -270,7 +273,7 @@ function checkTemplateHygiene() {
       } else {
         const tsconfigs = invokedTsconfigPaths(templateDir, manifest.scripts, typecheckCommand);
         const coversAgent = tsconfigs.some((configPath) =>
-          tsconfigCoversAgent(templateDir, configPath),
+          tsconfigCoversAgent(api, templateDir, configPath),
         );
         if (!coversAgent) {
           problems.push(

@@ -1,7 +1,7 @@
 import type { Runtime } from "#channel/types.js";
 import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 
 import { questionWorkflowBodies } from "./question-workflows.js";
 
@@ -20,12 +20,9 @@ const IN_PROCESS_CALLBACK_BASE_URL = "http://conformance.in-process";
 export function inProcessConformanceHost(
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
 ): ConformanceHost {
-  const runtime = createTestInProcessRuntime(
+  const runtime = createLocalRuntime(
     { compiledArtifactsSource },
-    {
-      callbackBaseUrl: IN_PROCESS_CALLBACK_BASE_URL,
-      deliveries: "immediate",
-    },
+    { callbackBaseUrl: IN_PROCESS_CALLBACK_BASE_URL },
   );
   for (const { body, workflowId } of questionWorkflowBodies())
     runtime.registerWorkflow(workflowId, body);

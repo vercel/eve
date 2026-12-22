@@ -25,6 +25,7 @@ import {
 } from "#shared/channel-subscriptions.js";
 import { isObject } from "#shared/guards.js";
 import { SEARCH_TOOL_NAME, STOP_SUBSCRIPTION_TOOL } from "#protocol/catalog-tools.js";
+export { STOP_SUBSCRIPTION_TOOL };
 import {
   checkEventInput,
   closestEventsHint,

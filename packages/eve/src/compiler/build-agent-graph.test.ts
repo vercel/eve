@@ -21,7 +21,7 @@ import { createScheduleCollectionClient } from "#schedules/runtime/collection-cl
 import { ContextContainer } from "#context/container.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import {
   EVE_NAMESPACE_NAMES,
@@ -136,6 +136,38 @@ describe("buildAgentGraph source graph", () => {
         },
       }),
     ).rejects.toThrow("experimental.workflow.world");
+  });
+
+  it("keeps Workflow VM selection root-only and records root vm in hostMetadata", async () => {
+    const built = await buildAgentGraph({
+      appRoot: "/virtual/source-test",
+      root: {
+        experimental: { workflow: { vm: "quickjs" } },
+        model: "openai/gpt-5.4",
+        name: "source-test",
+      },
+    });
+    expect(built.hostMetadata?.workflowVm).toBe("quickjs");
+
+    await expect(
+      buildAgentGraph({
+        appRoot: "/virtual/source-test",
+        root: {
+          model: "openai/gpt-5.4",
+          name: "source-test",
+          subagents: {
+            child: {
+              kind: "local",
+              spec: {
+                description: "Child",
+                experimental: { workflow: { vm: "quickjs" } },
+                model: "openai/gpt-5.4",
+              },
+            },
+          },
+        },
+      }),
+    ).rejects.toThrow("experimental.workflow.vm");
   });
 
   it("selects authored config and ordinary tools through one programmatic source", async () => {
@@ -414,7 +446,12 @@ describe("buildAgentGraph source graph", () => {
     { provider: "parallel" },
     { provider: "browserbase" },
     { provider: "tako" },
+    {
+      provider: "exa",
+      providerOptions: { exa: { contents: { highlights: { maxCharacters: 200 } }, numResults: 5 } },
+    },
     { fallback: "exa", provider: "native" },
+    { fallback: "exa", provider: "native", providerOptions: { exa: { type: "fast" } } },
   ])(
     "preserves the %o search selection through serialization and runtime preparation",
     async (selection) => {

@@ -51,11 +51,6 @@ export type { ChannelInstrumentationProjection } from "#channel/instrumentation.
 
 import type { ChannelInstrumentationProjection } from "#channel/instrumentation.js";
 
-export interface CancelTurnInput {
-  readonly sessionId: string;
-  readonly turnId?: string | null;
-}
-
 export type CancelTurnResult = ProtocolCancelTurnResult;
 
 export type CompactSessionResult =
@@ -308,6 +303,7 @@ export interface RunInput {
     readonly message?: MessageContent;
     readonly context?: readonly string[];
     readonly history?: readonly SessionHistoryMessage[];
+    readonly metadata?: JsonObject;
     readonly outputSchema?: JsonObject;
     readonly state?: unknown;
   };
@@ -316,14 +312,6 @@ export interface RunInput {
   readonly traceRoot?: SessionTraceRoot;
   readonly parentTraceContext?: SessionTraceSeed;
   readonly externalInvocation?: ExternalInvocation;
-}
-
-export interface DeliverInput {
-  readonly auth?: SessionAuthContext | null;
-  readonly caller?: TurnCaller;
-  readonly requestId?: string;
-  readonly continuationToken: string;
-  readonly payload: DeliverPayload;
 }
 
 export interface RunHandle {

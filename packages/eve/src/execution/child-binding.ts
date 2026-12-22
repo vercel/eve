@@ -1,5 +1,5 @@
 import { readInProcessRemoteBinding } from "#execution/hosts.js";
-import { getRun } from "#hosts/workflow/world.js";
+import { workflowStorage } from "#hosts/runtime/workflow-host.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 
@@ -22,14 +22,11 @@ export async function recordRemoteChildBinding(
   parentSessionId: string,
   binding: RemoteChildBinding,
 ): Promise<void> {
-  const writer = getRun(parentSessionId)
-    .getWritable<RemoteChildBinding>({ namespace: namespaceOf(binding.childSessionId) })
-    .getWriter();
-  try {
-    await writer.write(binding);
-  } finally {
-    writer.releaseLock();
-  }
+  await workflowStorage.writeRunNamespaceValue(
+    parentSessionId,
+    namespaceOf(binding.childSessionId),
+    binding,
+  );
 }
 
 export async function readRemoteChildBinding(
@@ -38,18 +35,11 @@ export async function readRemoteChildBinding(
 ): Promise<RemoteChildBinding | undefined> {
   const inProcess = readInProcessRemoteBinding<RemoteChildBinding>(parentSessionId, childSessionId);
   if (inProcess !== undefined) return inProcess;
-  const stream = getRun(parentSessionId).getReadable<unknown>({
-    namespace: namespaceOf(childSessionId),
-  });
-  try {
-    if ((await stream.getTailIndex()) < 0) return undefined;
-    const reader = stream.getReader();
-    const first = await reader.read();
-    reader.releaseLock();
-    return first.done ? undefined : parseBinding(first.value, childSessionId);
-  } finally {
-    await stream.cancel().catch(() => {});
-  }
+  const value = await workflowStorage.readFirstRunNamespaceValue(
+    parentSessionId,
+    namespaceOf(childSessionId),
+  );
+  return value === undefined ? undefined : parseBinding(value, childSessionId);
 }
 
 function parseBinding(value: unknown, childSessionId: string): RemoteChildBinding | undefined {

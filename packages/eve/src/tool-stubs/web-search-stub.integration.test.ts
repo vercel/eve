@@ -15,9 +15,10 @@ vi.mock("#execution/model-port/provider-tools.js", async (importOriginal) => {
     ...original,
     resolveWebSearchProviderTool: async (
       backend: Parameters<typeof original.resolveWebSearchProviderTool>[0],
+      selection?: Parameters<typeof original.resolveWebSearchProviderTool>[1],
     ) => {
       providerTools.built.push(backend);
-      return await original.resolveWebSearchProviderTool(backend);
+      return await original.resolveWebSearchProviderTool(backend, selection);
     },
   };
 });

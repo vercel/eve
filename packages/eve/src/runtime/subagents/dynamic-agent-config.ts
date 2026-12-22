@@ -15,6 +15,7 @@ import {
   isDynamicModelDefinition,
   type AgentReasoningDefinition,
   type AgentToolExposure,
+  type RuntimeModelReference,
 } from "#shared/agent-definition.js";
 
 export {
@@ -26,6 +27,8 @@ export {
 export async function normalizeDynamicSubagentAgentConfig(input: {
   readonly modelMetadata: () => Promise<ModelMetadata>;
   readonly name: string;
+  readonly parentModel?: RuntimeModelReference;
+  readonly parentNodeId?: string;
   readonly state: ContextAccessor;
   readonly value: unknown;
 }): Promise<DynamicSubagentAgentConfig> {
@@ -73,14 +76,14 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
   } = {
     description: definition.description,
     model:
-      parentProviderModel(input.state, input.value) ??
+      parentProviderModel(input.state, input.value, input.parentModel, input.parentNodeId) ??
       (await normalizeDurableModelSelection({
         modelMetadata: input.modelMetadata,
         selection: {
           model: definition.model,
           modelContextWindowTokens:
             definition.modelContextWindowTokens ??
-            parentContextWindow(input.state, definition.model),
+            parentContextWindow(input.state, definition.model, input.parentModel),
           modelOptions: definition.modelOptions,
         },
       })),
@@ -134,20 +137,29 @@ async function normalizeDurableModelSelection(input: {
 function parentProviderModel(
   state: ContextAccessor,
   definition: unknown,
+  parentModel?: RuntimeModelReference,
+  parentNodeId?: string,
 ): DynamicSubagentModelReference | undefined {
   if (!inheritsParentModel(definition)) return undefined;
-  const parent = currentModel(state) ?? compiledBundleOf(state)?.turnAgent.model;
+  const parent = currentModel(state) ?? parentModel ?? compiledBundleOf(state)?.turnAgent.model;
   if (parent?.source === undefined) return undefined;
   const { liveModelId: _liveModelId, reasoning: _reasoning, ...reference } = parent;
   return {
     ...reference,
     sourceNodeId:
-      reference.sourceNodeId ?? compiledBundleOf(state)?.nodeId ?? ROOT_COMPILED_AGENT_NODE_ID,
+      reference.sourceNodeId ??
+      parentNodeId ??
+      compiledBundleOf(state)?.nodeId ??
+      ROOT_COMPILED_AGENT_NODE_ID,
   };
 }
 
-function parentContextWindow(state: ContextAccessor, model: unknown): number | undefined {
+function parentContextWindow(
+  state: ContextAccessor,
+  model: unknown,
+  parentModel?: RuntimeModelReference,
+): number | undefined {
   if (typeof model !== "string") return undefined;
-  const parent = currentModel(state) ?? compiledBundleOf(state)?.turnAgent.model;
+  const parent = currentModel(state) ?? parentModel ?? compiledBundleOf(state)?.turnAgent.model;
   return parent?.id === model ? parent.contextWindowTokens : undefined;
 }

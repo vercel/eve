@@ -1,4 +1,4 @@
-import { decodeJwt } from "#compiled/jose/index.js";
+import { decodeJwt } from "jose";
 
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";

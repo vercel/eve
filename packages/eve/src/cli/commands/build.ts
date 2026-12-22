@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-import type { Command } from "#compiled/commander/index.js";
+import type { Command } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { resolveInternalVercelServiceOutput } from "#cli/vercel-service-output.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";

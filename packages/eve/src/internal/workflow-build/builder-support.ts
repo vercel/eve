@@ -1,9 +1,11 @@
 import { WORKFLOW_REGISTRY_GLOBAL } from "#hosts/workflow/runtime/workflow-registry.js";
 import { builtinModules } from "node:module";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
+import { type AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
+import { resolveEffectiveWorkflowVm } from "#shared/workflow-vm.js";
 import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import { atomicWriteFile } from "#shared/atomic-write-file.js";
 
@@ -28,6 +30,8 @@ import {
 } from "#internal/workflow-build/workflow-builders.js";
 
 export const WORKFLOW_VIRTUAL_ENTRY_ID = "\0eve-workflow-entry";
+export const WORKFLOW_FLOW_ASSETS_DIR = "__workflow_assets";
+export const WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER = "__EVE_WORKFLOW_ASSETS_DIR__";
 
 export interface AuthoredWorkflowModules {
   readonly directiveModules: readonly string[];
@@ -38,6 +42,7 @@ export interface WorkflowBundleBuilderOptions {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
   readonly extensionMounts?: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths?: ReadonlyMap<string, string>;
+  readonly workflowVm?: AgentWorkflowVmDefinition;
   agentName: string;
   appRoot: string;
   compiledArtifactsBootstrapPath: string;
@@ -102,6 +107,7 @@ export interface WorkflowBundleCreateWorkflowsBundleOptions {
 
 export interface WorkflowBundleCreateWorkflowsBundleResult {
   readonly manifest: WorkflowManifest;
+  readonly quickjsAssetsDir?: string;
 }
 
 interface WorkflowGraph {
@@ -242,27 +248,32 @@ export function createWorkflowDriverAliasPlugin(workingDir: string): WorkflowRol
 
 export function createEvePackageImportsPlugin(workingDir: string): WorkflowRolldownPlugin {
   const roots = [...new Set([workingDir, resolvePackageRoot()])];
+  const resolveWorkflowCoreShim = () =>
+    resolveFirstExistingPath(
+      roots.flatMap((root) => [
+        join(root, "src", "internal", "workflow-build", "workflow-core-shim.ts"),
+        join(root, "dist", "src", "internal", "workflow-build", "workflow-core-shim.js"),
+      ]),
+    );
+  const resolveWorkflowErrors = () =>
+    resolveFirstExistingPath(
+      roots.map((root) => join(root, "dist", "vendor", "workflow-errors.js")),
+    );
   return {
     name: "eve-package-imports",
-    resolveId(source: string) {
-      const compiledSubpath = source.match(/^#compiled\/(.+)$/)?.[1];
-
-      if (compiledSubpath !== undefined) {
-        if (compiledSubpath === "@workflow/core/index.js") {
-          return resolveFirstExistingPath(
-            roots.flatMap((root) => [
-              join(root, "src", "internal", "workflow-build", "workflow-core-shim.ts"),
-              join(root, "dist", "src", "internal", "workflow-build", "workflow-core-shim.js"),
-            ]),
-          );
+    resolveId(source: string, importer?: string) {
+      if (source === "@workflow/core") {
+        return resolveWorkflowCoreShim();
+      }
+      if (source === "@workflow/errors") {
+        return resolveWorkflowErrors();
+      }
+      if (source.startsWith(".") && typeof importer === "string") {
+        const cleanImporter = importer.split(/[?#]/u, 1)[0] ?? importer;
+        const resolved = resolve(dirname(cleanImporter), source).replaceAll("\\", "/");
+        if (resolved.endsWith("/dist/vendor/workflow-core.js")) {
+          return resolveWorkflowCoreShim();
         }
-
-        return resolveFirstExistingPath(
-          roots.flatMap((root) => [
-            join(root, ".generated", "compiled", compiledSubpath),
-            join(root, "dist", "src", "compiled", compiledSubpath),
-          ]),
-        );
       }
 
       const sourceSubpath = source.match(/^#(.+)\.js$/)?.[1];
@@ -373,20 +384,101 @@ export function createWorkflowNodeBuiltinGuardPlugin(): WorkflowRolldownPlugin {
   };
 }
 
+export interface WorkflowQuickJSAssets {
+  readonly assetsDir: string;
+  readonly baselineHeaderPath?: string;
+}
+
+function shouldPrebuildQuickJSBaseline(effectiveVm: AgentWorkflowVmDefinition): boolean {
+  const override = process.env.WORKFLOW_QUICKJS_PREBUILT_BASELINE?.trim().toLowerCase();
+  if (override === "1" || override === "true") return true;
+  if (override === "0" || override === "false") return false;
+  return effectiveVm === "quickjs";
+}
+
+async function prepareQuickJSFlowAssets(input: {
+  readonly code: string;
+  readonly outfile: string;
+  readonly workflowVm?: AgentWorkflowVmDefinition;
+}): Promise<WorkflowQuickJSAssets | undefined> {
+  const effectiveVm = resolveEffectiveWorkflowVm(input.workflowVm);
+  const prebuildBaseline = shouldPrebuildQuickJSBaseline(effectiveVm);
+
+  const assetsDir = join(dirname(input.outfile), WORKFLOW_FLOW_ASSETS_DIR);
+  const baselineHeaderPath = join(
+    dirname(input.outfile),
+    `${basename(input.outfile, extname(input.outfile))}.quickjs-baseline.json`,
+  );
+  await Promise.all([
+    rm(assetsDir, { force: true, recursive: true }),
+    rm(baselineHeaderPath, { force: true }),
+  ]);
+
+  if (effectiveVm !== "quickjs" && !prebuildBaseline) {
+    return undefined;
+  }
+
+  const { readQuickJSFlowAssets, createQuickJSFlowBaseline } =
+    await import("#hosts/workflow/runtime/quickjs-assets.js");
+  const files = await readQuickJSFlowAssets();
+  await mkdir(assetsDir, { recursive: true });
+  await Promise.all(
+    Object.entries(files).map(([name, bytes]) => writeFile(join(assetsDir, name), bytes)),
+  );
+
+  if (!prebuildBaseline) {
+    return { assetsDir };
+  }
+
+  const prebuilt = await createQuickJSFlowBaseline(input.code);
+  if (prebuilt === undefined) {
+    return { assetsDir };
+  }
+  const { assetName, built } = prebuilt;
+
+  if (built.error !== undefined) {
+    const detail = `${built.error.name ?? "Error"}: ${built.error.message}${built.error.stack ? `\n${built.error.stack}` : ""}`;
+    if (effectiveVm === "quickjs") {
+      throw new Error(
+        `The workflow bundle threw while evaluating in the QuickJS engine, so every QuickJS run would fail:\n${detail}`,
+      );
+    }
+    console.warn(`[eve] QuickJS baseline not prebuilt; workflow bundle threw:\n${detail}`);
+    return { assetsDir };
+  }
+
+  if (built.header.ineligible !== undefined) {
+    console.warn(
+      `[eve] QuickJS baseline not prebuilt: ${built.header.ineligible}. QuickJS runs will evaluate the workflow bundle on startup.`,
+    );
+  }
+
+  if (built.asset !== undefined) {
+    await writeFile(join(assetsDir, assetName), built.asset);
+  }
+  await writeWorkflowBundleAtomically(baselineHeaderPath, `${JSON.stringify(built.header)}\n`);
+  return { assetsDir, baselineHeaderPath };
+}
+
 export async function bundleFinalWorkflowOutput(input: {
   code: string;
   outfile: string;
   queueNamespace: string;
   stepRegistrationsPath?: string;
-}): Promise<void> {
+  workflowVm?: AgentWorkflowVmDefinition;
+}): Promise<{ readonly quickjsAssetsDir?: string }> {
   const codePath = workflowDriverCodePath(input.outfile);
-  await writeWorkflowBundleAtomically(
-    codePath,
-    input.code.endsWith("\n") ? input.code : `${input.code}\n`,
-  );
+  const normalizedCode = input.code.endsWith("\n") ? input.code : `${input.code}\n`;
+  await writeWorkflowBundleAtomically(codePath, normalizedCode);
+  const quickjsAssets = await prepareQuickJSFlowAssets({
+    code: normalizedCode,
+    outfile: input.outfile,
+    workflowVm: input.workflowVm,
+  });
   const workflowFunctionCode = createWorkflowEntrypointSource({
     codePath,
     queueNamespace: input.queueNamespace,
+    quickjsAssets,
     stepRegistrationsImport:
       input.stepRegistrationsPath === undefined
         ? undefined
@@ -394,6 +486,7 @@ export async function bundleFinalWorkflowOutput(input: {
   });
 
   await writeWorkflowBundleAtomically(input.outfile, workflowFunctionCode);
+  return quickjsAssets === undefined ? {} : { quickjsAssetsDir: quickjsAssets.assetsDir };
 }
 
 export function workflowDriverCodePath(outfile: string): string {
@@ -413,24 +506,59 @@ export function composeWorkflowDriverCode(chunks: readonly string[]): string {
 export function createWorkflowEntrypointSource(input: {
   readonly codePath: string;
   readonly queueNamespace: string;
+  readonly quickjsAssets?: WorkflowQuickJSAssets;
   readonly stepRegistrationsImport?: string;
 }): string {
   const workflowRuntimePath = normalizeEsmImportSpecifier(
     resolveWorkflowModulePath("workflow/runtime"),
   );
 
-  const stepRegistrationsImport =
-    input.stepRegistrationsImport === undefined
-      ? ""
-      : `import { __steps_registered as __eveWorkflowStepsRegistered } from ${JSON.stringify(input.stepRegistrationsImport)};\nvoid __eveWorkflowStepsRegistered;`;
+  const lines = [
+    "// Generated by eve. Do not edit by hand.",
+    `import { workflowEntrypoint } from ${JSON.stringify(workflowRuntimePath)};`,
+    `import workflowCode from ${stringifyNitroDataImportSpecifier("text", input.codePath)};`,
+  ];
 
-  return `// Generated by eve. Do not edit by hand.
-import { workflowEntrypoint } from ${JSON.stringify(workflowRuntimePath)};
-import workflowCode from ${stringifyNitroDataImportSpecifier("text", input.codePath)};
-${stepRegistrationsImport}
+  if (input.quickjsAssets !== undefined) {
+    lines.push('import { readFile as __eveReadFlowAsset } from "node:fs/promises";');
+    if (input.quickjsAssets.baselineHeaderPath !== undefined) {
+      lines.push(
+        `import __eveQuickjsBaselineJson from ${stringifyNitroDataImportSpecifier("text", input.quickjsAssets.baselineHeaderPath)};`,
+      );
+    }
+  }
 
-export const POST = workflowEntrypoint(workflowCode, { namespace: ${JSON.stringify(input.queueNamespace)} });
-`;
+  if (input.stepRegistrationsImport !== undefined) {
+    lines.push(
+      `import { __steps_registered as __eveWorkflowStepsRegistered } from ${JSON.stringify(input.stepRegistrationsImport)};`,
+      "void __eveWorkflowStepsRegistered;",
+    );
+  }
+
+  lines.push("");
+
+  if (input.quickjsAssets === undefined) {
+    lines.push(
+      `export const POST = workflowEntrypoint(workflowCode, { namespace: ${JSON.stringify(input.queueNamespace)} });`,
+    );
+  } else {
+    lines.push(
+      `const __eveWorkflowAssetsDir = ${JSON.stringify(`${WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER}/`)};`,
+      `const __eveWorkflowLoadAsset = (name) => __eveWorkflowAssetsDir.startsWith(${JSON.stringify("__EVE_WORKFLOW_")}) ? __eveReadFlowAsset(new URL(${JSON.stringify(`./${WORKFLOW_FLOW_ASSETS_DIR}/`)} + name, import.meta.url)) : __eveReadFlowAsset(new URL(__eveWorkflowAssetsDir + name, import.meta.url));`,
+    );
+    const optionEntries = [
+      `namespace: ${JSON.stringify(input.queueNamespace)}`,
+      "loadAsset: __eveWorkflowLoadAsset",
+    ];
+    if (input.quickjsAssets.baselineHeaderPath !== undefined) {
+      optionEntries.push("quickjsBaseline: JSON.parse(__eveQuickjsBaselineJson)");
+    }
+    lines.push(
+      `export const POST = workflowEntrypoint(workflowCode, { ${optionEntries.join(", ")} });`,
+    );
+  }
+
+  return `${lines.join("\n")}\n`;
 }
 
 export function convertStepsManifest(steps: WorkflowManifest["steps"]): Record<string, unknown> {

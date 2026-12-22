@@ -7,10 +7,7 @@ import { describe, it } from "vitest";
 const SOURCE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const DISALLOWED_ENTRYPOINT_PREFIXES = ["channel/", "harness/"];
-const WORKFLOW_PRIMITIVE_SPECIFIERS = new Set([
-  "#compiled/@workflow/core/index.js",
-  "#compiled/@workflow/core/runtime.js",
-]);
+const WORKFLOW_PRIMITIVE_SPECIFIERS = new Set(["@workflow/core", "@workflow/core/runtime"]);
 const SKIP_DIRS = new Set(["node_modules", "dist", "build", "coverage"]);
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"] as const;
 

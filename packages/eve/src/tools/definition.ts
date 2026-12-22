@@ -2,10 +2,7 @@ import type { JsonValue, Principal } from "#protocol/session-events/envelope.js"
 import type { EmitDataOptions } from "#protocol/session-events/families/data.js";
 import type { ToolExecutionOptions } from "ai";
 import type { HistoryMessage as ModelMessage } from "#shared/history-message.js";
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 
 import type { Approval } from "#approval/definition.js";
 import type { CrossChannelToFn } from "#shared/channel-context.js";
@@ -14,11 +11,14 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 import type { AlsContext } from "#context/container.js";
 import type { SessionContext } from "#context/session-context.js";
 import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
+import { isPlainRecord } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
+import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
+import type { WebSearchToolDefinition } from "#shared/web-search.js";
 import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
 type ApprovalContextInput<TInput> = 0 extends 1 & TInput
@@ -39,6 +39,8 @@ export type ToolExecuteOptions = Omit<ToolExecutionOptions<unknown>, "context"> 
   readonly approval?: { readonly responder: SessionAuthContext };
   readonly ctx?: AlsContext;
   readonly excludedTools?: readonly string[];
+  readonly onProgress?: (partial: unknown) => void;
+  readonly toolDirectory?: ToolDirectory;
 };
 
 export type ToolExecuteFn<TInput = unknown, TOutput = unknown> = (
@@ -46,7 +48,26 @@ export type ToolExecuteFn<TInput = unknown, TOutput = unknown> = (
   options: ToolExecuteOptions,
 ) => Promise<TOutput> | TOutput | AsyncIterable<TOutput>;
 
-interface ToolDefinitionBase {
+/** Advisory hints for MCP clients. These do not change how eve invokes or approves tools. */
+export interface ToolAnnotations {
+  /** Whether calling the tool leaves its environment unchanged. */
+  readonly readOnlyHint?: boolean;
+  /** Whether the tool may make destructive changes. */
+  readonly destructiveHint?: boolean;
+  /** Whether repeated calls with the same input have no additional effect. */
+  readonly idempotentHint?: boolean;
+  /** Whether the tool may interact with an external or open world. */
+  readonly openWorldHint?: boolean;
+}
+
+interface ToolMetadata {
+  /** A non-empty display name for MCP clients. The tool's identifier still comes from its path. */
+  readonly title?: string;
+  /** Advisory hints for MCP clients, independent of approval policy. */
+  readonly annotations?: ToolAnnotations;
+}
+
+interface ToolDefinitionBase extends ToolMetadata {
   /** Whether delegated agent sessions receive this tool. Defaults to `true`. */
   readonly availableInSubagents?: boolean;
   /**
@@ -242,6 +263,7 @@ export type ToolContext = SessionContext & {
    * Pass `{ id }` to reconcile updates in place, or `{ scope: "session" }` for session-level data.
    */
   emitData(kind: string, value: JsonValue, options?: EmitDataOptions): void;
+  readonly toolDirectory?: ToolDirectory;
 };
 
 /**
@@ -273,12 +295,14 @@ export interface ApprovalResponder extends SessionAuthContext {
 }
 
 /**
- * One tool a dynamic resolver returns, created with `defineTool()`, or a `defineWorkflowTool()`
- * that a top-level `const` holds. A single returned entry is named after the file; entries of a
- * returned map are named by their keys, prefixed with the mount namespace for an extension's
- * resolver.
+ * One tool a dynamic resolver returns, created with `defineTool()`, `webSearch()`, or a
+ * `defineWorkflowTool()` that a top-level `const` holds. A single returned entry is named after
+ * the file; entries of a returned map are named by their keys, prefixed with the mount namespace
+ * for an extension's resolver.
  */
-export type DynamicToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
+export type DynamicToolEntry =
+  | Pick<ToolDefinition, "description" | "inputSchema">
+  | WebSearchToolDefinition;
 
 /**
  * Public tool definition authored in `agent/tools/*.ts`.
@@ -374,19 +398,20 @@ export function defineTool<
     | Promise<StandardJSONSchemaV1.InferOutput<TOutputSchema>>
     | StandardJSONSchemaV1.InferOutput<TOutputSchema>
     | AsyncIterable<StandardJSONSchemaV1.InferOutput<TOutputSchema>>,
->(definition: {
-  description: ToolDefinition<unknown, unknown>["description"];
-  endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
-  inputSchema: TInputSchema;
-  outputSchema: TOutputSchema;
-  execute(input: StandardSchemaV1.InferOutput<TInputSchema>, ctx: ToolContext): TReturn;
-  label?: ToolDefinition<
-    StandardSchemaV1.InferOutput<TInputSchema>,
-    StandardJSONSchemaV1.InferOutput<TOutputSchema>
-  >["label"];
-  approval?: ToolDefinition<StandardSchemaV1.InferOutput<TInputSchema>, unknown>["approval"];
-  toModelOutput?: DefinedToolModelOutput<StandardJSONSchemaV1.InferOutput<TOutputSchema>>;
-}): ToolDefinitionWithExecuteReturn<
+>(
+  definition: ToolDefinitionBase & {
+    endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
+    inputSchema: TInputSchema;
+    outputSchema: TOutputSchema;
+    execute(input: StandardSchemaV1.InferOutput<TInputSchema>, ctx: ToolContext): TReturn;
+    label?: ToolDefinition<
+      StandardSchemaV1.InferOutput<TInputSchema>,
+      StandardJSONSchemaV1.InferOutput<TOutputSchema>
+    >["label"];
+    approval?: ToolDefinition<StandardSchemaV1.InferOutput<TInputSchema>, unknown>["approval"];
+    toModelOutput?: DefinedToolModelOutput<StandardJSONSchemaV1.InferOutput<TOutputSchema>>;
+  },
+): ToolDefinitionWithExecuteReturn<
   StandardSchemaV1.InferOutput<TInputSchema>,
   StandardJSONSchemaV1.InferOutput<TOutputSchema>,
   TReturn
@@ -394,19 +419,20 @@ export function defineTool<
 export function defineTool<
   TSchema extends StandardSchemaV1<unknown, unknown> | StandardJSONSchemaV1<unknown, unknown>,
   TReturn,
->(definition: {
-  description: ToolDefinition<unknown, unknown>["description"];
-  endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
-  inputSchema: TSchema;
-  outputSchema?: JsonObject;
-  execute(input: StandardSchemaV1.InferOutput<TSchema>, ctx: ToolContext): TReturn;
-  label?: ToolDefinition<
-    StandardSchemaV1.InferOutput<TSchema>,
-    ToolOutputFromExecuteReturn<TReturn>
-  >["label"];
-  approval?: ToolDefinition<StandardSchemaV1.InferOutput<TSchema>, unknown>["approval"];
-  toModelOutput?: DefinedToolModelOutput<ToolOutputFromExecuteReturn<TReturn>>;
-}): ToolDefinitionWithExecuteReturn<
+>(
+  definition: ToolDefinitionBase & {
+    endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
+    inputSchema: TSchema;
+    outputSchema?: JsonObject;
+    execute(input: StandardSchemaV1.InferOutput<TSchema>, ctx: ToolContext): TReturn;
+    label?: ToolDefinition<
+      StandardSchemaV1.InferOutput<TSchema>,
+      ToolOutputFromExecuteReturn<TReturn>
+    >["label"];
+    approval?: ToolDefinition<StandardSchemaV1.InferOutput<TSchema>, unknown>["approval"];
+    toModelOutput?: DefinedToolModelOutput<ToolOutputFromExecuteReturn<TReturn>>;
+  },
+): ToolDefinitionWithExecuteReturn<
   StandardSchemaV1.InferOutput<TSchema>,
   ToolOutputFromExecuteReturn<TReturn>,
   TReturn
@@ -417,33 +443,35 @@ export function defineTool<
     | Promise<StandardJSONSchemaV1.InferOutput<TOutputSchema>>
     | StandardJSONSchemaV1.InferOutput<TOutputSchema>
     | AsyncIterable<StandardJSONSchemaV1.InferOutput<TOutputSchema>>,
->(definition: {
-  description: ToolDefinition<unknown, unknown>["description"];
-  endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
-  inputSchema: JsonObject;
-  outputSchema: TOutputSchema;
-  execute(input: Record<string, unknown>, ctx: ToolContext): TReturn;
-  label?: ToolDefinition<
-    Record<string, unknown>,
-    StandardJSONSchemaV1.InferOutput<TOutputSchema>
-  >["label"];
-  approval?: ToolDefinition<Record<string, unknown>, unknown>["approval"];
-  toModelOutput?: DefinedToolModelOutput<StandardJSONSchemaV1.InferOutput<TOutputSchema>>;
-}): ToolDefinitionWithExecuteReturn<
+>(
+  definition: ToolDefinitionBase & {
+    endsTurn?: ToolDefinition<unknown, StandardJSONSchemaV1.InferOutput<TOutputSchema>>["endsTurn"];
+    inputSchema: JsonObject;
+    outputSchema: TOutputSchema;
+    execute(input: Record<string, unknown>, ctx: ToolContext): TReturn;
+    label?: ToolDefinition<
+      Record<string, unknown>,
+      StandardJSONSchemaV1.InferOutput<TOutputSchema>
+    >["label"];
+    approval?: ToolDefinition<Record<string, unknown>, unknown>["approval"];
+    toModelOutput?: DefinedToolModelOutput<StandardJSONSchemaV1.InferOutput<TOutputSchema>>;
+  },
+): ToolDefinitionWithExecuteReturn<
   Record<string, unknown>,
   StandardJSONSchemaV1.InferOutput<TOutputSchema>,
   TReturn
 >;
-export function defineTool<TReturn>(definition: {
-  description: ToolDefinition<unknown, unknown>["description"];
-  endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
-  inputSchema: JsonObject;
-  outputSchema?: JsonObject;
-  execute(input: Record<string, unknown>, ctx: ToolContext): TReturn;
-  label?: ToolDefinition<Record<string, unknown>, ToolOutputFromExecuteReturn<TReturn>>["label"];
-  approval?: ToolDefinition<Record<string, unknown>, unknown>["approval"];
-  toModelOutput?: DefinedToolModelOutput<ToolOutputFromExecuteReturn<TReturn>>;
-}): ToolDefinitionWithExecuteReturn<
+export function defineTool<TReturn>(
+  definition: ToolDefinitionBase & {
+    endsTurn?: ToolDefinition<unknown, ToolOutputFromExecuteReturn<TReturn>>["endsTurn"];
+    inputSchema: JsonObject;
+    outputSchema?: JsonObject;
+    execute(input: Record<string, unknown>, ctx: ToolContext): TReturn;
+    label?: ToolDefinition<Record<string, unknown>, ToolOutputFromExecuteReturn<TReturn>>["label"];
+    approval?: ToolDefinition<Record<string, unknown>, unknown>["approval"];
+    toModelOutput?: DefinedToolModelOutput<ToolOutputFromExecuteReturn<TReturn>>;
+  },
+): ToolDefinitionWithExecuteReturn<
   Record<string, unknown>,
   ToolOutputFromExecuteReturn<TReturn>,
   TReturn
@@ -457,9 +485,48 @@ export function defineTool<TInput = unknown, TOutput = unknown>(
   return stampToolDefinition(definition, "defineTool");
 }
 
+const TOOL_ANNOTATION_KEYS = [
+  "readOnlyHint",
+  "destructiveHint",
+  "idempotentHint",
+  "openWorldHint",
+] as const satisfies readonly (keyof ToolAnnotations)[];
+
+export function normalizeToolMetadata(
+  title: unknown,
+  annotations: unknown,
+  message: string,
+): ToolMetadata {
+  if (title !== undefined && (typeof title !== "string" || title.trim() === "")) {
+    throw new Error(`${message} "title" must be a non-empty string.`);
+  }
+  const metadata = title === undefined ? {} : { title };
+  if (annotations === undefined) return metadata;
+  if (!isPlainRecord(annotations)) {
+    throw new Error(`${message} "annotations" must be a plain object.`);
+  }
+  const hints: { -readonly [K in keyof ToolAnnotations]: ToolAnnotations[K] } = {};
+  for (const key of Reflect.ownKeys(annotations)) {
+    const hint = TOOL_ANNOTATION_KEYS.find((allowed) => allowed === key);
+    if (hint === undefined) {
+      throw new Error(
+        `${message} Unknown key "annotations.${String(key)}". Supported keys: ${TOOL_ANNOTATION_KEYS.join(", ")}.`,
+      );
+    }
+    const value = annotations[hint];
+    if (value === undefined) continue;
+    if (typeof value !== "boolean") {
+      throw new Error(`${message} "annotations.${hint}" must be a boolean.`);
+    }
+    hints[hint] = value;
+  }
+  return Object.keys(hints).length === 0
+    ? metadata
+    : { ...metadata, annotations: Object.freeze(hints) };
+}
+
 export function stampToolDefinition<
-  T extends {
-    readonly description: string;
+  T extends ToolDefinitionBase & {
     readonly inputSchema?: unknown;
     readonly outputSchema?: unknown;
     readonly execute?: (...args: never[]) => unknown;
@@ -479,6 +546,7 @@ export function stampToolDefinition<
       `${definer}: approvalKey is no longer supported. Use an approval policy for input-dependent decisions.`,
     );
   }
+  normalizeToolMetadata(definition.title, definition.annotations, `${definer}:`);
   Object.assign(definition, { [TOOL_BRAND]: true });
   stampDefinitionKey(definition, `tool:${definition.description}`);
   return definition;

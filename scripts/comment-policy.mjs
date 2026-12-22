@@ -4,8 +4,10 @@ import { readFile } from "node:fs/promises";
 import { basename, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import * as ts from "typescript/ast";
+import { API, SymbolFlags } from "typescript/sync";
 import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
-import { createTsProgram, scriptKind, ts } from "./guard-ast.mjs";
+import { createParser, createTsProgram, declarationsOf, scriptKind } from "./guard-ast.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const packagesDir = join(root, "packages");
@@ -210,10 +212,10 @@ function lineNumberAt(text, pos) {
 
 /**
  * Collects every comment in a parsed `SourceFile` by recording `STRING_LIKE_KINDS`
- * intervals via `ts.forEachChild` (avoiding `node.getChildren(file)` synthetic token
+ * intervals via `node.forEachChild` (avoiding `node.getChildren(file)` synthetic token
  * creation) and scanning the remaining source text linearly.
  *
- * @param {import("typescript").SourceFile} file
+ * @param {import("typescript/ast").SourceFile} file
  * @returns {{ pos: number; end: number; text: string }[]}
  */
 export function collectComments(file) {
@@ -221,13 +223,13 @@ export function collectComments(file) {
   if (!text.includes("//") && !text.includes("/*")) return [];
   /** @type {[number, number][]} */
   const skip = [];
-  /** @param {import("typescript").Node} node */
+  /** @param {import("typescript/ast").Node} node */
   const visit = (node) => {
     if (STRING_LIKE_KINDS.has(node.kind)) {
       skip.push([node.getStart(file), node.end]);
       return;
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
   visit(file);
 
@@ -264,24 +266,24 @@ export function collectComments(file) {
   return out;
 }
 
-/** @param {import("typescript").Node} node */
+/** @param {import("typescript/ast").Node} node */
 function docHost(node) {
   if (ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent))
     return node.parent.parent;
   return node;
 }
 
-/** @param {import("typescript").Node} node */
+/** @param {import("typescript/ast").Node} node */
 function isPrivateMember(node) {
   if (node.name !== undefined && ts.isPrivateIdentifier(node.name)) return true;
-  return (ts.canHaveModifiers(node) ? (ts.getModifiers(node) ?? []) : []).some(
+  return (ts.canHaveModifiers(node) ? (node.getModifiers() ?? []) : []).some(
     (modifier) => modifier.kind === ts.SyntaxKind.PrivateKeyword,
   );
 }
 
 /**
- * @param {import("typescript").SourceFile} file
- * @param {import("typescript").Node} node
+ * @param {import("typescript/ast").SourceFile} file
+ * @param {import("typescript/ast").Node} node
  */
 function jsDocBefore(file, node) {
   return (ts.getLeadingCommentRanges(file.text, node.pos) ?? []).filter((range) =>
@@ -293,15 +295,16 @@ function jsDocBefore(file, node) {
  * Collects the positions of every JSDoc comment that documents part of a
  * published declaration, and the exports that have none.
  *
- * @param {{ sourceFileCache?: ReturnType<import("./guard-ast.mjs").createSourceFileCache> }} [options]
+ * @param {import("typescript/sync").API} api
  */
-function publicDocs({ sourceFileCache } = {}) {
+function publicDocs(api) {
   const { entries, issues } = publicEntries();
-  const program = createTsProgram(
+  using program = createTsProgram(
+    api,
     entries.map((item) => item.source),
-    { sourceFileCache, bundler: true },
+    { bundler: true },
   );
-  const checker = program.getTypeChecker();
+  const { checker } = program.getProject();
   /** @type {Map<string, Set<number>>} */
   const allowed = new Map();
   /** @type {Map<string, { file: string; line: number; name: string; entry: string }>} */
@@ -311,10 +314,10 @@ function publicDocs({ sourceFileCache } = {}) {
 
   const hostsOf = (symbol) => {
     const target =
-      symbol !== undefined && symbol.flags & ts.SymbolFlags.Alias
+      symbol !== undefined && symbol.flags & SymbolFlags.Alias
         ? checker.getAliasedSymbol(symbol)
         : symbol;
-    return (target?.declarations ?? [])
+    return declarationsOf(target)
       .filter((node) => !ts.isSourceFile(node) && !ts.isModuleDeclaration(node))
       .map(docHost)
       .filter((node) =>
@@ -334,7 +337,7 @@ function publicDocs({ sourceFileCache } = {}) {
 
   const enqueueType = (type) => {
     if (type === undefined) return;
-    enqueue(type.aliasSymbol);
+    enqueue(type.getAliasSymbol());
     enqueue(type.getSymbol());
   };
 
@@ -353,7 +356,7 @@ function publicDocs({ sourceFileCache } = {}) {
         const signature = checker.getSignatureFromDeclaration(current);
         if (signature !== undefined) enqueueType(checker.getReturnTypeOfSignature(signature));
       }
-      ts.forEachChild(current, (child) => {
+      current.forEachChild((child) => {
         if (ts.isFunctionLike(current) && child === current.body) return;
         walk(child);
       });
@@ -374,7 +377,7 @@ function publicDocs({ sourceFileCache } = {}) {
     }
     for (const exported of checker.getExportsOfModule(moduleSymbol)) {
       const symbol =
-        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+        exported.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
       const hosts = hostsOf(symbol);
       if (hosts.length === 0) continue;
       enqueue(symbol);
@@ -407,32 +410,26 @@ function publicDocs({ sourceFileCache } = {}) {
  * workspace packages.
  *
  * @param {{
- *   sourceFileCache?: ReturnType<import("./guard-ast.mjs").createSourceFileCache>;
- *   program?: import("typescript").Program;
+ *   api: import("typescript/sync").API;
  *   skipSyncExtensions?: boolean;
  *   fileContents?: Map<string, string>;
- * }} [options]
+ * }} options
  */
-export async function collectCommentState({
-  sourceFileCache,
-  skipSyncExtensions = false,
-  fileContents,
-} = {}) {
+export async function collectCommentState({ api, skipSyncExtensions = false, fileContents }) {
   if (!skipSyncExtensions) await syncExtensions();
-  const { allowed, undocumented, issues } = publicDocs({ sourceFileCache });
+  const { allowed, undocumented, issues } = publicDocs(api);
   /** @type {Map<string, { pos: number; end: number; text: string; line: number }[]>} */
   const comments = new Map();
   const paths = sourceFiles();
   const uncachedPaths = [];
-  /** @type {{ path: string; absPath: string; text: string; sf?: import("typescript").SourceFile }[]} */
+  /** @type {{ path: string; absPath: string; text: string }[]} */
   const toCheck = [];
   for (const path of paths) {
     const absPath = join(root, path);
-    const cachedSf = sourceFileCache?.get(absPath);
-    const cachedText = cachedSf?.text ?? fileContents?.get(path);
+    const cachedText = fileContents?.get(path);
     if (cachedText !== undefined) {
       if (cachedText.includes("//") || cachedText.includes("/*")) {
-        toCheck.push({ path, absPath, text: cachedText, sf: cachedSf });
+        toCheck.push({ path, absPath, text: cachedText });
       }
       continue;
     }
@@ -448,12 +445,9 @@ export async function collectCommentState({
       toCheck.push({ path: batch[j].path, absPath: batch[j].absPath, text });
     }
   }
-  for (const { path, absPath, text, sf } of toCheck) {
-    const file =
-      sf ??
-      (sourceFileCache
-        ? sourceFileCache.getOrParse(absPath, text)
-        : ts.createSourceFile(absPath, text, ts.ScriptTarget.Latest, false, scriptKind(path)));
+  const parse = createParser(api);
+  for (const { path, absPath, text } of toCheck) {
+    const file = parse(absPath, text, scriptKind(path));
     const positions = allowed.get(path);
     const found = [];
     for (const comment of collectComments(file)) {
@@ -478,7 +472,7 @@ export async function collectCommentState({
 /**
  * Returns every comment outside the public API (rule 67) and every undocumented published export (rule 68).
  *
- * @param {{ sourceFileCache?: ReturnType<import("./guard-ast.mjs").createSourceFileCache> }} [options]
+ * @param {Parameters<typeof collectCommentState>[0]} options
  */
 export async function checkComments(options) {
   const { comments, undocumented, issues } = await collectCommentState(options);
@@ -502,7 +496,8 @@ export async function checkComments(options) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv.length > 2) throw new Error("Usage: node scripts/comment-policy.mjs");
-  const issues = await checkComments();
+  using api = new API();
+  const issues = await checkComments({ api });
   for (const issue of issues)
     process.stderr.write(
       `rule ${issue.rule} ${issue.file}${issue.line ? `:${issue.line}` : ""}: ${issue.message}\n`,

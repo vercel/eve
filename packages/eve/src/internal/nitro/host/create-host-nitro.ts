@@ -61,6 +61,7 @@ export async function createHostNitro(spec: HostSpec): Promise<Nitro> {
     outDir: locations.workflowBuildDir,
     inlineSourcemap: false,
     rootDir: resolvePackageRoot(),
+    workflowVm: spec.workflowVm,
   }).build();
   const skillFilesPlugin = await writeSkillFilesPlugin({
     skills: spec.skills,

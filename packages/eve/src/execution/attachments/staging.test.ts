@@ -22,6 +22,7 @@ import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
+import { renderDefaultAttachment } from "./harness.js";
 import {
   hydrateSandboxAttachments,
   stageAttachmentsToSandbox,
@@ -449,7 +450,7 @@ describe("hydrateSandboxAttachments", () => {
   }
 
   function hydrate(ctx: ContextContainer, content: UserContent): Promise<ModelMessage[]> {
-    return hydrateSandboxAttachments([{ content, role: "user" }], ctx);
+    return hydrateSandboxAttachments([{ content, role: "user" }], ctx, renderDefaultAttachment);
   }
 
   async function stageElsewhere(sandbox: MockSandbox, file: FilePart): Promise<FilePart> {

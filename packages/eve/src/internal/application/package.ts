@@ -18,9 +18,18 @@ const WORKFLOW_SOURCE_MODULE_ALIASES: Readonly<Record<string, string>> = {
   "workflow/runtime": "src/hosts/workflow/runtime/runtime.ts",
   "workflow/internal/builtins": "src/hosts/workflow/runtime/builtins.ts",
 };
-const WORKFLOW_MODULE_ALIASES: Readonly<Record<string, string>> = {
-  "workflow/errors": "src/compiled/@workflow/errors/index.js",
-  "workflow/internal/private": "src/compiled/@workflow/core/private.js",
+const WORKFLOW_MODULE_ALIASES: Readonly<
+  Record<
+    string,
+    { readonly facade: string; readonly relativeFile?: string; readonly specifier: string }
+  >
+> = {
+  "workflow/errors": { facade: "workflow-errors.js", specifier: "@workflow/errors" },
+  "workflow/internal/private": {
+    facade: "workflow-core-private.js",
+    relativeFile: "private.js",
+    specifier: "@workflow/core",
+  },
 };
 export const WORKFLOW_MODULE_SPECIFIERS: readonly string[] = [
   ...Object.keys(WORKFLOW_SOURCE_MODULE_ALIASES),
@@ -333,19 +342,22 @@ function resolveSourceCheckoutExport(packageRoot: string, specifier: string): st
   }
 }
 
-export function resolvePackageCompiledFilePath(relativeCompiledPath: string): string {
+export function resolvePackageVendorFilePath(
+  facadeFileName: string,
+  fallbackSpecifier: string,
+  relativeFile?: string,
+): string {
   const packageBuildRoot = resolvePackageBuildRoot();
 
   if (packageBuildRoot !== null) {
-    return join(packageBuildRoot, relativeCompiledPath);
+    const vendorPath = join(packageBuildRoot, "vendor", facadeFileName);
+    if (existsSync(vendorPath)) {
+      return vendorPath;
+    }
   }
 
-  return join(
-    resolvePackageRoot(),
-    ".generated",
-    "compiled",
-    relativeCompiledPath.replace(/^src\/compiled\//, ""),
-  );
+  const resolved = packageRequire.resolve(fallbackSpecifier);
+  return relativeFile === undefined ? resolved : join(dirname(resolved), relativeFile);
 }
 
 function normalizeInstalledPackageInfo(value: unknown): InstalledPackageInfo | undefined {
@@ -472,7 +484,7 @@ export function resolveWorkflowModulePath(specifier: string): string {
   const alias = WORKFLOW_MODULE_ALIASES[specifier];
 
   if (alias !== undefined) {
-    return resolvePackageCompiledFilePath(alias);
+    return resolvePackageVendorFilePath(alias.facade, alias.specifier, alias.relativeFile);
   }
 
   return packageRequire.resolve(specifier);

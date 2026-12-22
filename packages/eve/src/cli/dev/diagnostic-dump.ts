@@ -202,7 +202,10 @@ export async function findOnPath(
   const isExecutableFile = options.isExecutableFile ?? defaultIsExecutableFile;
   const pathOps = platform === "win32" ? win32 : posix;
   const rawPath = platform === "win32" ? (env.PATH ?? env.Path ?? "") : (env.PATH ?? "");
-  const entries = rawPath.split(pathOps.delimiter).filter((entry) => entry.length > 0);
+  const entries = rawPath
+    .split(pathOps.delimiter)
+    .map((entry) => (platform === "win32" ? entry.trim().replace(/^"(.*)"$/u, "$1") : entry))
+    .filter((entry) => entry.length > 0);
   const candidates = executableCandidates(executable, platform, env);
   for (const entry of entries) {
     for (const name of candidates) {

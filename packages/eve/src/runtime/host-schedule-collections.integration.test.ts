@@ -9,7 +9,9 @@ import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { schedules as scheduleClient } from "#public/schedules/index.js";
+import { defineDynamicSchedules, schedules as scheduleClient } from "#public/schedules/index.js";
+import { inMemoryScheduleProvider } from "#public/schedules/testing.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ScheduleRecord } from "#schedules/subscription.js";
 import { compileAgent } from "#compiler/compile-agent.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
@@ -20,7 +22,10 @@ import {
 import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 import { createRuntimeSession, withRuntimeSession } from "#runtime/sessions/runtime-session.js";
 import { declared } from "#runtime/types.js";
-import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
+import {
+  readScheduleCollectionSource,
+  stampScheduleCollectionSource,
+} from "#shared/schedule-collection-definition.js";
 
 installWorkflowHost();
 
@@ -195,5 +200,105 @@ describe("schedule collections of a bundle served by another deployment", () => 
     await expect(
       load({ ...inner, scheduleCollectionsSource: { ...inner, scheduleCollectionsSource: inner } }),
     ).rejects.toThrow("cannot itself name a scheduleCollectionsSource");
+  });
+
+  it("validates transforming non-Zod Standard Schema payloads only once during create and update preparation", async () => {
+    let validations = 0;
+    const transformingSchema: StandardSchemaV1<{ count: string }, { count: number }> &
+      StandardJSONSchemaV1<{ count: string }, { count: number }> = {
+      "~standard": {
+        version: 1,
+        vendor: "test",
+        jsonSchema: {
+          input: () => ({
+            type: "object",
+            properties: { count: { type: "string" } },
+            required: ["count"],
+          }),
+          output: () => ({
+            type: "object",
+            properties: { count: { type: "number" } },
+            required: ["count"],
+          }),
+        },
+        validate(value) {
+          validations += 1;
+          if (typeof value !== "object" || value === null || Array.isArray(value)) {
+            return { issues: [{ message: "Expected object" }] };
+          }
+          const rawCount = (value as { count?: unknown }).count;
+          if (typeof rawCount !== "string") {
+            return { issues: [{ message: "Expected numeric string", path: ["count"] }] };
+          }
+          const parsed = Number(rawCount);
+          if (!Number.isFinite(parsed)) {
+            return { issues: [{ message: "Expected numeric string", path: ["count"] }] };
+          }
+          return { value: { count: parsed } };
+        },
+      },
+    };
+    const provider = inMemoryScheduleProvider();
+    const definition = defineDynamicSchedules({
+      auth: () => null,
+      id: "transforming-wakes",
+      inputSchema: transformingSchema,
+      provider,
+      run: async () => {},
+      tool: true,
+    });
+    stampScheduleCollectionSource(definition, {
+      application: "test-app",
+      collection: "transforming-wakes",
+      logicalPath: "schedules/transform.ts",
+      sourceId: "test:transform",
+    });
+
+    const runtime = await createTestRuntime();
+    await runtime.runAsSession(undefined, async () => {
+      loadContext().set(AuthKey, alice);
+      const tools = scheduleCollectionTools(definition, "transform")!;
+      const create: {
+        approval: Parameters<typeof resolveApprovalPolicy>[0];
+        execute(input: unknown, ctx: never): Promise<ScheduleRecord>;
+      } = tools.schedule__transform__create! as never;
+      const update: {
+        approval: Parameters<typeof resolveApprovalPolicy>[0];
+        execute(input: unknown, ctx: never): Promise<ScheduleRecord>;
+      } = tools.schedule__transform__update! as never;
+
+      const createInput = {
+        name: "ping",
+        expression: { type: "delay", minutes: 1 },
+        payload: { count: "42" },
+      };
+      const createDecision = await resolveApprovalPolicy(create.approval)({
+        callId: "create-1",
+        session: { auth: { current: alice, initiator: alice } },
+        toolInput: createInput,
+        toolName: "schedule__transform__create",
+      } as never);
+      expect(createDecision).toBe("user-approval");
+      expect(validations).toBe(1);
+
+      const created = await create.execute(createInput, { callId: "create-1" } as never);
+      const storedAfterCreate = await (await scheduleClient(definition as never)).get(created.name);
+      expect(storedAfterCreate?.payload).toEqual({ count: 42 });
+
+      const updateInput = { name: created.name, payload: { count: "99" } };
+      const beforeUpdateApproval = validations;
+      const updateDecision = await resolveApprovalPolicy(update.approval)({
+        callId: "update-1",
+        session: { auth: { current: alice, initiator: alice } },
+        toolInput: updateInput,
+        toolName: "schedule__transform__update",
+      } as never);
+      expect(updateDecision).toBe("user-approval");
+      expect(validations).toBe(beforeUpdateApproval + 1);
+
+      await update.execute(updateInput, { callId: "update-1" } as never);
+      const storedAfterUpdate = await (await scheduleClient(definition as never)).get(created.name);
+      expect(storedAfterUpdate?.payload).toEqual({ count: 99 });
+    });
   });
 });

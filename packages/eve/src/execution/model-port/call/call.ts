@@ -1,3 +1,4 @@
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { ToolResultPart, ToolSet } from "ai";
 
 import { SandboxKey } from "#context/keys.js";
@@ -8,9 +9,7 @@ import {
 } from "#execution/model-port/call/errors.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
 import type { StepRuntime } from "#execution/core/step-session.js";
-import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import { createRuntimeToolResultFromMessagePart } from "#harness/action-result-helpers.js";
-import { toJsonValue } from "#harness/call-facts.js";
 import { normalizeAssistantStepFinishReason } from "#harness/finish-reason.js";
 import { type HarnessModelMessage, resolveAssistantStepText } from "#harness/messages.js";
 import { settleCall } from "#harness/session-machine/calls.js";
@@ -18,7 +17,6 @@ import { settleRun } from "#harness/session-machine/runs.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { HarnessEmitFn } from "#harness/types.js";
 import { createLogger } from "#context/logging.js";
-import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { extractToolResultCallIds } from "./response.js";
 import {
@@ -28,16 +26,8 @@ import {
   runUsageOf,
 } from "./usage.js";
 
-const log = createLogger("harness.tool-loop");
+const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 const REASONING_TAIL_CHARS = 1_500;
-const SANDBOX_FRAMEWORK_TOOLS = new Set([
-  "bash",
-  "edit_file",
-  "glob",
-  "grep",
-  "read_file",
-  "write_file",
-]);
 
 export function keepValidSkillReloadNotice(
   catalog: StepCatalog,
@@ -76,7 +66,8 @@ export function createToolPrewarmer(
     if (def === undefined) return;
     const run =
       def.prewarm ??
-      (def.frameworkTool === true && SANDBOX_FRAMEWORK_TOOLS.has(def.name)
+      (def.frameworkTool === true &&
+      runtime.hostPorts.host.sandbox?.isSandboxFrameworkTool?.(def.name) === true
         ? async ({ abortSignal }: { readonly abortSignal: AbortSignal }) => {
             if (!abortSignal.aborted) await runtime.ctx.get(SandboxKey)?.open();
           }
@@ -100,40 +91,30 @@ export async function emitStepActions(
     await emitFn(settleCall(createRuntimeToolResultFromMessagePart(part, part.toolName)));
   }
   if (state.runId === undefined) return;
-  const replyCall = (step.toolCalls ?? []).find(
-    (candidate) => candidate.toolName === REPLY_TOOL_NAME && !isInvalidToolCall(candidate),
-  );
-  const value = replyCall === undefined ? undefined : toJsonValue(replyCall.input);
   await emitFn(
-    settleRun(
-      {
-        finishReason: normalizeAssistantStepFinishReason(step.finishReason),
-        generationId: readGatewayGenerationId(step.providerMetadata),
-        outcome: "completed",
-        responseModelId: readResponseModelId(step),
-        runId: state.runId,
-        usage: runUsageOf({
-          costUsd: extractGatewayCostUsd(step.providerMetadata),
-          usage: step.usage,
-        }),
-      },
-      value === undefined
-        ? undefined
-        : {
-            kind: "result",
-            partId: `${state.runId}.result`,
-            phase: "reply",
-            runId: state.runId,
-            value,
-          },
-    ),
+    settleRun({
+      finishReason: normalizeAssistantStepFinishReason(step.finishReason),
+      generationId: readGatewayGenerationId(step.providerMetadata),
+      outcome: "completed",
+      ...(step.providerMetadata !== undefined && { providerMetadata: step.providerMetadata }),
+      responseModelId: readResponseModelId(step),
+      runId: state.runId,
+      usage: runUsageOf({
+        costUsd: extractGatewayCostUsd(step.providerMetadata),
+        usage: step.usage,
+      }),
+    }),
   );
 }
 
 export function assertUsableResponse(
   stepResult: HarnessStepResult,
   responseMessages: Parameters<typeof extractToolResultCallIds>[0],
-  options: { readonly allowEmptyStop: boolean; readonly hasInlineResults: boolean },
+  options: {
+    readonly allowEmptyStop: boolean;
+    readonly hasInlineResults: boolean;
+    readonly truncatedToolNames?: readonly string[];
+  },
 ): void {
   if (stepResult.finishReason === "content-filter") {
     throw new ContentFilteredModelResponseError(
@@ -160,6 +141,9 @@ export function assertUsableResponse(
     throw new EmptyModelResponseError({
       finishReason: stepResult.finishReason,
       reasoningTail: combined.length === 0 ? undefined : combined.slice(-REASONING_TAIL_CHARS),
+      ...(options.truncatedToolNames?.length && {
+        truncatedToolNames: options.truncatedToolNames,
+      }),
     });
   }
 }
@@ -181,8 +165,8 @@ export function narrowRequestTools(
         ? { ...existing, description: tool.description }
         : existing;
   }
-  if (available[REPLY_TOOL_NAME] !== undefined && out[REPLY_TOOL_NAME] === undefined) {
-    out[REPLY_TOOL_NAME] = available[REPLY_TOOL_NAME];
+  if (Object.hasOwn(available, REPLY_TOOL_NAME) && !Object.hasOwn(out, REPLY_TOOL_NAME)) {
+    out[REPLY_TOOL_NAME] = available[REPLY_TOOL_NAME]!;
   }
   return out;
 }
