@@ -411,7 +411,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       );
       if (hasOutcome) {
         const { canBackground: _bg, waiting: _waiting, ...runnable } = summary;
-        summaries.push({ ...runnable, onSteer: "keep" });
+        summaries.push({ ...runnable, onSteer: "keep", woken: true });
       } else {
         summaries.push(summary);
       }
@@ -426,7 +426,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       );
       if (hasWake) {
         const { waiting: _waiting, ...runnable } = summary;
-        summaries.push(runnable);
+        summaries.push({ ...runnable, woken: true });
       } else {
         summaries.push(summary);
       }
