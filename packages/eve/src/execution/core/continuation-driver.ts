@@ -254,7 +254,7 @@ export async function settleContinuationCall(
   );
 }
 
-async function projectContinuationOutput(
+export async function projectContinuationOutput(
   runtime: StepRuntime,
   store: SessionStore,
   callId: string,
