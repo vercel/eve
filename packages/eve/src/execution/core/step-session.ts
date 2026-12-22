@@ -51,7 +51,12 @@ import type {
 } from "#harness/types.js";
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
-import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
+import {
+  earliestInteractionDeadline,
+  sessionWait,
+  type SessionWait,
+  type WaitFacts,
+} from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
@@ -194,10 +199,15 @@ export function parkSession(
   store: SessionStore,
   wakeAt?: number,
 ): StepResult {
+  const view = store.view();
   const wait = waitOf(runtime, store);
+  const dueInteraction =
+    wait.kind === "runnable" &&
+    (earliestInteractionDeadline(view.projection.view, ownOpenRequestIds(view)) ?? Infinity) <=
+      nowOf(runtime);
   if (
     wait.kind === "runnable" &&
-    (wait.continuation !== undefined || hasQueuedTurnInput(store.view()))
+    (wait.continuation !== undefined || hasQueuedTurnInput(view) || dueInteraction)
   )
     return { outcome: { kind: "continue" }, session: store.session() };
   const due = [wakeAt, wait.kind === "waiting" ? wait.wakeAt : undefined].filter(

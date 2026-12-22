@@ -2272,6 +2272,44 @@ describe("createCoreSession unified session surface", () => {
     }
   });
 
+  it("continues immediately instead of parking when an interaction expires before parkSession runs", async () => {
+    let clock = Date.now() + 86_400_000;
+    let ran = 0;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "fast-1", input: {}, name: "refund" } },
+      "Expired before parking.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        limits: { interactionTimeoutMs: 1 },
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          refund: defineTool({
+            approval: () => "user-approval",
+            description: "Refund.",
+            execute: async () => {
+              ran += 1;
+              return "ok";
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      now: () => (clock += 5),
+      storage: memory(),
+    });
+    try {
+      const done = await session.send("Refund now.");
+      expect(done.status).toBe("idle");
+      expect(done.settledTurn?.output).toBe("Expired before parking.");
+      expect(ran).toBe(0);
+      expect(await session.pending()).toEqual([]);
+    } finally {
+      session.close();
+    }
+  });
+
   it("compacts history on demand with compact() and resets it cleanly with clear()", async () => {
     const scripted = createScriptedModel((opts, n) => {
       const serialized = JSON.stringify(opts.prompt);

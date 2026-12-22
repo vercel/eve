@@ -23,16 +23,17 @@ export type TurnPause =
 export function pausedOnInteraction(
   session: HarnessSession,
   projection: SessionProjection,
+  wakeAt?: number,
 ): TurnPause {
   const view = sessionView(projection, session.state);
-  const wakeAt = interactionDeadline(view);
+  const effectiveWakeAt = wakeAt ?? interactionDeadline(view);
   return {
     attemptIds: view.signIns.flatMap((challenge) =>
       challenge.attemptId === undefined ? [] : [challenge.attemptId],
     ),
     on: "interaction",
     requestIds: [...ownOpenRequestIds(view)],
-    ...(wakeAt !== undefined && { wakeAt }),
+    ...(effectiveWakeAt !== undefined && { wakeAt: effectiveWakeAt }),
   };
 }
 
