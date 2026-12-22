@@ -2099,4 +2099,73 @@ describe("FencedActor + chunked SessionRecord", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps direct replies and different auth attributes separate when batching queued deliveries", async () => {
+    const storage = createMemoryStorage();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const seenPrompts: string[] = [];
+    const seenLocales: (unknown | undefined)[] = [];
+    let callCount = 0;
+    const core = createCoreAgent({
+      model: createScriptedModel(async (opts) => {
+        callCount += 1;
+        seenPrompts.push(JSON.stringify(opts.prompt));
+        if (callCount === 1) {
+          entered.resolve();
+          await release.promise;
+          return { text: "Turn 1 done." };
+        }
+        return { text: `Reply ${callCount}` };
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: "batch-boundaries",
+    });
+    const actor = createFencedActorRuntime({ ...core, storage });
+    const authOf = (locale: string) => ({
+      attributes: { locale },
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "alice",
+    });
+    const first = actor.deliver("sess-batch", {
+      auth: authOf("en"),
+      deliveries: [{ deliveryId: "d-0", parts: [{ kind: "text", text: "Start turn 1" }] }],
+      message: "Start turn 1",
+    });
+    await entered.promise;
+    const q1 = actor.deliver("sess-batch", {
+      auth: authOf("en"),
+      deliveries: [{ deliveryId: "d-1", parts: [{ kind: "text", text: "English question" }] }],
+      message: "English question",
+      turnPolicy: "queue",
+    });
+    const q2 = actor.deliver("sess-batch", {
+      auth: authOf("fr"),
+      deliveries: [{ deliveryId: "d-2", parts: [{ kind: "text", text: "French question" }] }],
+      message: "French question",
+      turnPolicy: "queue",
+    });
+    const q3 = actor.deliver("sess-batch", {
+      auth: authOf("fr"),
+      deliveries: [
+        { deliveryId: "d-3", parts: [{ kind: "text", text: "Direct echo" }], reply: true },
+      ],
+      message: "Direct echo",
+      reply: true,
+      turnPolicy: "queue",
+    });
+    await vi.waitFor(async () =>
+      expect((await actor.getRecord("sess-batch"))?.pendingInputs).toHaveLength(3),
+    );
+    release.resolve();
+    await Promise.all([first, q1, q2, q3]);
+    expect(seenLocales).toEqual([]);
+    expect(callCount).toBe(3);
+    expect(seenPrompts[1]).toContain("English question");
+    expect(seenPrompts[1]).not.toContain("French question");
+    expect(seenPrompts[2]).toContain("French question");
+    expect(seenPrompts[2]).not.toContain("Direct echo");
+  });
 });

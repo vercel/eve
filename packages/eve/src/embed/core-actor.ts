@@ -106,6 +106,7 @@ export function createCoreActorRuntime(
   options: CoreSubagentDriverOptions & {
     readonly channelHost?: FencedActorConfig["channelHost"];
     readonly continuations?: readonly ContinuationDriver[];
+    readonly runtimeIdentity?: FencedActorConfig["runtimeIdentity"];
     readonly subagentRuntime?: true;
   },
 ): CoreActorRuntime {

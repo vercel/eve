@@ -84,6 +84,10 @@ export interface StrategyInit {
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
   readonly resolveModel?: AgentOptions["resolveModel"];
+  readonly runtimeIdentity?: (identity: {
+    readonly id: string;
+    readonly name?: string;
+  }) => import("#harness/types.js").KernelConfig["runtimeIdentity"];
   readonly toCoreAgent?: (
     agent: RuntimeAgentInput,
     name?: string,

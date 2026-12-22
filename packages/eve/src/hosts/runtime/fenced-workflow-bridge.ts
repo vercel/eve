@@ -67,7 +67,11 @@ import {
   isStaleRelayedOrBudgetAnswer,
   staleRelayedAnswerReason,
 } from "#kernel/relay.js";
-import { V26_INPUT_REMOTE_AGENT_PROTOCOL } from "#protocol/remote-agent-protocol.js";
+import {
+  REMOTE_CALLBACK_NOT_PENDING,
+  REMOTE_CALLBACK_NOT_PENDING_MESSAGE,
+  V26_INPUT_REMOTE_AGENT_PROTOCOL,
+} from "#protocol/remote-agent-protocol.js";
 import {
   createEveSessionStreamRoutePath,
   createEveSubagentStreamRoutePath,
@@ -665,6 +669,18 @@ export async function forwardRelayedDelivery(input: {
   };
 }
 
+const CALLBACK_NOT_PENDING_RETRY_DELAYS_MS: readonly number[] = [250, 500, 1000, 2000, 4000];
+
+async function isCallbackNotPending(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false;
+  const body: unknown = await response.json().catch(() => undefined);
+  if (body === null || typeof body !== "object") return false;
+  return (
+    Reflect.get(body, "code") === REMOTE_CALLBACK_NOT_PENDING ||
+    Reflect.get(body, "error") === REMOTE_CALLBACK_NOT_PENDING_MESSAGE
+  );
+}
+
 export function watchTurnCaller(input: {
   readonly caller: TurnCaller;
   readonly continuationToken?: string;
@@ -676,8 +692,17 @@ export function watchTurnCaller(input: {
   const ac = new AbortController();
   const deliverToCaller = async (body: unknown): Promise<void> => {
     if (caller.replyTo.kind === "callback") {
-      await postSessionCallbackRequest({ body, url: caller.replyTo.url }).catch(() => undefined);
-      return;
+      for (let attempt = 0; ; attempt += 1) {
+        const response = await postSessionCallbackRequest({
+          body,
+          url: caller.replyTo.url,
+        }).catch(() => undefined);
+        if (response === undefined || response.ok) return;
+        if (!(await isCallbackNotPending(response))) return;
+        const delay = CALLBACK_NOT_PENDING_RETRY_DELAYS_MS[attempt];
+        if (delay === undefined) return;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
     }
     await resumeRoutedHook(caller.replyTo.token, body).catch((error) => {
       if (!isGoneError(error)) return;
@@ -685,6 +710,7 @@ export function watchTurnCaller(input: {
   };
   void (async () => {
     let lastReply = "";
+    let lastResult: JsonValue | undefined;
     let totalUsage:
       | {
           cacheReadTokens: number;
@@ -709,6 +735,8 @@ export function watchTurnCaller(input: {
             ...(event.data.input !== undefined && { input: event.data.input }),
             name: event.data.capability.name,
           });
+        } else if (event.type === "content.completed" && event.data.kind === "result") {
+          lastResult = event.data.value as JsonValue;
         } else if (
           event.type === "content.completed" &&
           event.data.kind === "text" &&
@@ -775,6 +803,7 @@ export function watchTurnCaller(input: {
             : cancelled
               ? "The agent invocation was cancelled."
               : undefined;
+          const settledOutput: JsonValue = lastResult !== undefined ? lastResult : lastReply;
           const result: RuntimeSubagentChildResult =
             errorMessage !== undefined
               ? {
@@ -803,10 +832,10 @@ export function watchTurnCaller(input: {
                   origin: "child",
                   outcome: {
                     kind: "parked",
-                    result: { kind: "succeeded", output: lastReply },
+                    result: { kind: "succeeded", output: settledOutput },
                     usageDelta,
                   },
-                  output: lastReply,
+                  output: settledOutput,
                   ...(caller.replyId !== undefined && { replyId: caller.replyId }),
                   subagentName: caller.subagentName,
                   ...(totalUsage !== undefined && { usage: totalUsage }),
@@ -826,7 +855,7 @@ export function watchTurnCaller(input: {
                     callId: caller.callId,
                     kind: "turn.completed",
                     outcome: result.outcome,
-                    output: lastReply,
+                    output: settledOutput,
                     sessionId,
                     subagentName: caller.subagentName,
                   };

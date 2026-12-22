@@ -1,5 +1,6 @@
 import { mergeCoreHost, type WorkflowRunsPort } from "#context/core-host.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import { buildRuntimeIdentity } from "#execution/node-step.js";
 import { createEveCoreHost } from "#runtime/register-eve-host.js";
 import { createRuntimeWithInit } from "./create-runtime.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
@@ -55,6 +56,7 @@ export function createServerAgent(
         ...(internal.workflowRuns !== undefined && { workflowRuns: internal.workflowRuns }),
       },
     }),
+    runtimeIdentity: buildRuntimeIdentity,
     toCoreAgent: (agent, name) => {
       const resolved = unwrapAgent(agent);
       if (!("model" in resolved)) {

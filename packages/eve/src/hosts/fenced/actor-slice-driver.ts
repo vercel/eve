@@ -46,6 +46,7 @@ export function createActorSliceDriver(
         return await runCoreStep({
           abortSignal: collectSliceAbortSignal(drive, plan, leaseLost, claimSignal),
           ...(config.agentIdentity !== undefined && { agentIdentity: config.agentIdentity }),
+          ...(config.runtimeIdentity !== undefined && { runtimeIdentity: config.runtimeIdentity }),
           ...(config.cacheScope !== undefined && { cacheScope: config.cacheScope }),
           capabilities: config.capabilities,
           checkpoint: async (snapshot) => {

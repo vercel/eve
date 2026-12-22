@@ -3,7 +3,7 @@ import type { CoreControl, CoreSnapshot, CoreStop } from "#execution/core/core-s
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
-import { continueTurnAuth, principalOf, type PrincipalAuth } from "#kernel/principal.js";
+import { continueTurnAuth, sameAuthContext, type PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
@@ -343,6 +343,7 @@ export function observeMailboxForSlice(
 
 const batchable = (e: PendingDelivery): boolean =>
   e.turnPolicy === "queue" &&
+  e.reply !== true &&
   e.message !== undefined &&
   e.answers === undefined &&
   e.continuationWakes === undefined &&
@@ -350,18 +351,42 @@ const batchable = (e: PendingDelivery): boolean =>
   e.history === undefined &&
   e.auth != null;
 
+function mergeBatchChannelMeta(batch: readonly PendingDelivery[]): PendingDelivery["channelMeta"] {
+  let merged: PendingDelivery["channelMeta"];
+  let statePatch: NonNullable<PendingDelivery["channelMeta"]>["statePatch"];
+  let continuationToken: string | undefined;
+  for (const entry of batch) {
+    const meta = entry.channelMeta;
+    if (meta === undefined) continue;
+    merged = merged ?? meta;
+    if (meta.statePatch !== undefined) {
+      statePatch = { ...statePatch, ...meta.statePatch };
+    }
+    if (meta.continuationToken !== undefined) {
+      continuationToken = meta.continuationToken;
+    }
+  }
+  if (merged === undefined) return undefined;
+  return {
+    ...merged,
+    ...(continuationToken !== undefined && { continuationToken }),
+    ...(statePatch !== undefined && { statePatch }),
+  };
+}
+
 function takeQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery | undefined {
   const first = pending[0];
   if (first === undefined || !batchable(first)) return first;
   let auth = first.auth!;
-  const principal = principalOf(auth);
   const upload = JSON.stringify(first.uploadPolicy);
+  const metadata = JSON.stringify(first.metadata);
   const batch: PendingDelivery[] = [first];
   for (const next of pending.slice(1)) {
     if (
       !batchable(next) ||
-      principalOf(next.auth!) !== principal ||
-      JSON.stringify(next.uploadPolicy) !== upload
+      !sameAuthContext(auth, next.auth!, next.preserveAuthAttributes) ||
+      JSON.stringify(next.uploadPolicy) !== upload ||
+      JSON.stringify(next.metadata) !== metadata
     ) {
       break;
     }
@@ -374,6 +399,7 @@ function takeQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery |
   );
   const clientContext = batch.flatMap((e) => e.clientContext ?? []);
   const context = batch.flatMap((e) => e.context ?? []);
+  const channelMeta = mergeBatchChannelMeta(batch);
   const message: MessageContent = batch.every((e) => typeof e.message === "string")
     ? batch.map((e) => e.message as string).join("\n\n")
     : batch.flatMap((e) =>
@@ -382,6 +408,7 @@ function takeQueuedBatch(pending: readonly PendingDelivery[]): PendingDelivery |
   return {
     ...first,
     auth,
+    ...(channelMeta !== undefined && { channelMeta }),
     ...(clientContext.length > 0 && { clientContext }),
     ...(context.length > 0 && { context }),
     ...(deliveries.length > 0 && { deliveries }),

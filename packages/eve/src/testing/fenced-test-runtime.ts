@@ -35,13 +35,12 @@ export function createFencedTestRuntime(
     storage: options.storage,
   });
   const hooks = getFencedChannelRuntimeTestHooks(runtime)!;
-  return {
-    ...runtime,
+  return Object.assign(runtime, {
     holds: hooks.holds,
     idle: hooks.idle,
     settled: hooks.settled,
     startEntry: hooks.startEntry,
     stepsRunning: () => 0,
     workflowRunsStarted: hooks.workflowRunsStarted,
-  };
+  });
 }

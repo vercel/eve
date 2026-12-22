@@ -98,6 +98,7 @@ export interface FencedActorConfig {
   readonly hitl?: HitlExecutionHandlers;
   readonly actorName?: string;
   readonly agentIdentity?: AgentIdentity;
+  readonly runtimeIdentity?: KernelConfig["runtimeIdentity"];
   readonly cacheScope?: string;
   readonly defaultSettings?: KernelConfig["defaultSettings"];
   readonly eagerToolExecution?: boolean;

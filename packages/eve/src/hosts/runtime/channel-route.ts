@@ -408,7 +408,7 @@ export function createChannelHandler(
           {
             auth: input.auth,
             continuationToken: input.continuationToken,
-            deliveryId: input.idempotencyKey ?? input.delivery?.deliveryId,
+            deliveryId: input.delivery?.deliveryId ?? input.idempotencyKey,
             principalPolicy: conflictSend?.principalPolicy,
             turnPolicy: conflictSend?.turnPolicy,
           },

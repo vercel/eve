@@ -127,6 +127,7 @@ async function buildActorRuntime(
   liveness?: OwnerLivenessHandle,
 ): Promise<CoreActorRuntime> {
   const coreInput = await (init.toCoreAgent ?? toCoreAgentInput)(agentInput);
+  const resolvedIdentity = agentIdentity(agentInput);
   return createCoreActorRuntime(coreInput, {
     capabilities: init.capabilities,
     ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
@@ -142,6 +143,12 @@ async function buildActorRuntime(
     onHandover: options.onHandover,
     ownerId: liveness?.ownerId,
     resolveModel: init.resolveModel,
+    ...(init.runtimeIdentity !== undefined && {
+      runtimeIdentity: init.runtimeIdentity({
+        id: resolvedIdentity.agentId,
+        name: resolvedIdentity.agentName,
+      }),
+    }),
     shutdownSignal: options.shutdownSignal,
     storage,
   });

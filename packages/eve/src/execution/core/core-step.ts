@@ -218,6 +218,7 @@ export interface CoreSnapshot {
 
 export interface CoreStepInput {
   readonly agentIdentity?: AgentIdentity;
+  readonly runtimeIdentity?: KernelConfig["runtimeIdentity"];
   readonly harness: HarnessStack;
   readonly hitl?: HitlExecutionHandlers;
   readonly cacheScope?: string;
@@ -606,13 +607,15 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       }
       const activeKernelConfig: KernelConfig = {
         ...kernelConfig,
-        ...(input.agentIdentity !== undefined && {
-          runtimeIdentity: {
-            agentId: input.agentIdentity.id,
-            agentName: input.agentIdentity.name,
-            eveVersion: "",
-          },
-        }),
+        ...(input.runtimeIdentity !== undefined
+          ? { runtimeIdentity: input.runtimeIdentity }
+          : input.agentIdentity !== undefined && {
+              runtimeIdentity: {
+                agentId: input.agentIdentity.id,
+                agentName: input.agentIdentity.name,
+                eveVersion: "",
+              },
+            }),
         ...(lifecycleScope?.instrumentation !== undefined && {
           instrumentation: lifecycleScope.instrumentation,
         }),

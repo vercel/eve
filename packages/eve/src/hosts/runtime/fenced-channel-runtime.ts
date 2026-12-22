@@ -59,6 +59,7 @@ import { parseAnswers } from "#shared/input.js";
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import { isHookNotFound } from "#shared/run-errors.js";
+import { isStoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { logicalSessionInboxToken } from "#shared/session-inbox-address.js";
 import type { SessionLineStore } from "#shared/session-line-store.js";
@@ -223,8 +224,10 @@ interface SessionMeta {
   readonly delegated?: boolean;
   ended: boolean;
   expired?: boolean;
+  inactivityTimer?: ReturnType<typeof setTimeout>;
   pendingHistory?: readonly SessionHistoryMessage[];
   readonly retention?: number | "default";
+  readonly sessionTimeoutMs?: number | false;
   readonly settled?: Promise<void>;
   resolveSettled?: () => void;
 }
@@ -363,9 +366,17 @@ export function createFencedChannelRuntime(
         [Symbol.asyncIterator]();
       return new ReadableStream<Uint8Array>({
         async pull(controller) {
-          const next = await iterator.next();
-          if (next.done) controller.close();
-          else controller.enqueue(encoder.encode(`${JSON.stringify(next.value.line)}\n`));
+          while (true) {
+            const next = await iterator.next();
+            if (next.done) {
+              controller.close();
+              return;
+            }
+            if (isStoredLine(next.value.line)) {
+              controller.enqueue(encoder.encode(`${JSON.stringify(next.value.line)}\n`));
+              return;
+            }
+          }
         },
         async cancel() {
           ac.abort();
@@ -411,6 +422,7 @@ export function createFencedChannelRuntime(
       adapters = new Map();
       channelDefs.clear();
       registerAgentChannels(agent);
+      for (const meta of sessions.values()) meta.agent = agent;
       backend.invalidateAgents?.();
     }
   };
@@ -457,10 +469,38 @@ export function createFencedChannelRuntime(
     await purgeSessionStorage(sessionStorage, sid).catch(() => undefined);
   };
 
+  const clearInactivityTimeout = (meta: SessionMeta | undefined) => {
+    if (meta?.inactivityTimer !== undefined) {
+      clearTimeout(meta.inactivityTimer);
+      meta.inactivityTimer = undefined;
+    }
+  };
+
+  const armInactivityTimeout = (sid: string) => {
+    const meta = sessions.get(sid);
+    if (meta === undefined || meta.ended) return;
+    clearInactivityTimeout(meta);
+    if (typeof meta.sessionTimeoutMs !== "number" || !Number.isFinite(meta.sessionTimeoutMs))
+      return;
+    const ms = Math.max(0, meta.sessionTimeoutMs);
+    meta.inactivityTimer = setTimeout(() => {
+      meta.inactivityTimer = undefined;
+      if (meta.ended || disposed) return;
+      void backend
+        .runControl?.(sid, { kind: "end", reason: "Session timed out due to inactivity." })
+        .then(
+          () => onSessionEnded(sid),
+          () => undefined,
+        );
+    }, ms);
+    meta.inactivityTimer.unref?.();
+  };
+
   const onSessionEnded = (sid: string) => {
     const meta = sessions.get(sid);
     if (!meta) return;
     meta.ended = true;
+    clearInactivityTimeout(meta);
     meta.activeCallerWatcher?.abort();
     meta.resolveSettled?.();
     for (const [token, holder] of continuations) if (holder === sid) continuations.delete(token);
@@ -588,6 +628,9 @@ export function createFencedChannelRuntime(
             readInputText(stepInput) ?? readInputText(payload),
           );
     let effectiveStepInput = stepInput;
+    const isQueuedPolicy = opts.turnPolicy === "queue";
+    const allowTextRelay =
+      typedAnswers !== false && !isQueuedPolicy && deliverySource.channel !== "subscription";
     if (relayPayload !== undefined && opts.reply !== true) {
       const relayStartIndex = existingRecord?.nextLineSeq ?? 0;
       const forwarded = await forwardRelayedDelivery({
@@ -596,7 +639,7 @@ export function createFencedChannelRuntime(
         deliveryId: effectiveDeliveryId,
         deliverySource,
         payload: relayPayload,
-        resolveMessage: typedAnswers !== false,
+        resolveMessage: allowTextRelay,
         sessionId: sid,
       });
       if (forwarded.kind === "handled") {
@@ -637,6 +680,7 @@ export function createFencedChannelRuntime(
         : rawHistory;
     const clientContext =
       (effectiveStepInput && readClientContext(effectiveStepInput)) ?? readClientContext(payload);
+    clearInactivityTimeout(meta);
     const d = await backend.deliverStepInput(
       sid,
       definedFields({
@@ -659,6 +703,7 @@ export function createFencedChannelRuntime(
     void d.result().then(
       (r) => {
         if (r.sessionEnded) onSessionEnded(sid);
+        else armInactivityTimeout(sid);
       },
       () => undefined,
     );
@@ -818,6 +863,7 @@ export function createFencedChannelRuntime(
       ended: false,
       resolveSettled,
       retention: prepared.entry.retention,
+      sessionTimeoutMs: prepared.entry.sessionTimeoutMs,
       settled,
     };
     sessions.set(sid, meta);
@@ -895,7 +941,10 @@ export function createFencedChannelRuntime(
           {
             auth: input.auth,
             ...(initialCaller !== undefined && { caller: initialCaller, typedAnswers: false }),
-            deliveryId: input.idempotencyKey ?? prepared.input.delivery?.deliveryId,
+            deliveryId:
+              prepared.input.delivery?.deliveryId ??
+              input.delivery?.deliveryId ??
+              input.idempotencyKey,
             principalPolicy: input.continuationConflictCommand?.principalPolicy,
             turnPolicy: input.continuationConflictCommand?.turnPolicy,
           },
@@ -1027,10 +1076,10 @@ export function createFencedChannelRuntime(
       disposed = true;
       clearInterval(alarmTimer);
       for (const meta of sessions.values()) {
+        clearInactivityTimeout(meta);
         meta.activeCallerWatcher?.abort();
       }
       try {
-        await backend.whenIdle?.();
         const liveSids = [...sessions.entries()]
           .filter(([, meta]) => !meta.ended)
           .map(([sid]) => sid);
@@ -1043,6 +1092,7 @@ export function createFencedChannelRuntime(
         );
         for (const sid of liveSids) onSessionEnded(sid);
         await runs.stopAll("The in-process host is stopping.");
+        await backend.whenIdle?.();
         await Promise.all([...pendingExpirations.keys()].map((sid) => expireNow(sid)));
         await eve.close();
       } finally {
@@ -1090,14 +1140,25 @@ export function createFencedChannelRuntime(
         "eve.auth" in entry.serializedContext
           ? (entry.serializedContext["eve.auth"] as SessionAuthContext | null | undefined)
           : undefined;
+      const rawChannel = entry.serializedContext["eve.channel"] as
+        | { readonly kind?: string; readonly state?: unknown }
+        | undefined;
+      const entryChannelKind =
+        typeof rawChannel?.kind === "string" && rawChannel.kind.length > 0
+          ? rawChannel.kind
+          : "http";
+      const entryChannelKey = channelKeyOf(undefined, entryChannelKind);
+      const entryChannelName = entryChannelKey ?? entryChannelKind;
       const meta: SessionMeta = {
         agent,
-        channelKind: "http",
-        channelName: "http",
+        ...(entryChannelKey !== undefined && { channelKey: entryChannelKey }),
+        channelKind: entryChannelKind,
+        channelName: entryChannelName,
         ...(continuationToken !== undefined && { continuationToken }),
         ended: false,
         resolveSettled,
         retention: entry.retention,
+        sessionTimeoutMs: entry.sessionTimeoutMs,
         settled,
       };
       sessions.set(sid, meta);
@@ -1112,8 +1173,28 @@ export function createFencedChannelRuntime(
           status: meta.ended ? "completed" : "running",
         })),
       );
+      const entryAdapter = entryChannelKey ? adapters.get(entryChannelKey) : undefined;
+      const entryBinding: ChannelBindingRecord | undefined =
+        entryChannelKey && entryAdapter
+          ? definedFields({
+              auth: initialAuth ?? null,
+              channelKey: entryChannelKey,
+              continuationToken,
+              dispatchedSeq: -1,
+              state: JSON.parse(
+                JSON.stringify(
+                  seedChannelState(
+                    entryAdapter.state,
+                    typeof rawChannel?.state === "object" && rawChannel.state !== null
+                      ? (rawChannel.state as Record<string, unknown>)
+                      : undefined,
+                  ),
+                ),
+              ) as JsonObject,
+            })
+          : undefined;
       const { "eve.channel": _c, ...fencedContext } = entry.serializedContext;
-      await backend.seedHistory(sid, [], undefined, fencedContext);
+      await backend.seedHistory(sid, [], entryBinding, fencedContext);
       if (entry.kind === "initial") {
         const initialInput = entry.input;
         if (initialInput.message !== undefined || (initialInput.context?.length ?? 0) > 0) {
@@ -1121,6 +1202,9 @@ export function createFencedChannelRuntime(
             ...(initialAuth !== undefined && { auth: initialAuth }),
             deliveryId: entry.idempotencyKey,
           });
+        } else {
+          await backend.prewarm(sid);
+          armInactivityTimeout(sid);
         }
       }
       return { sessionId: sid };
@@ -1216,13 +1300,14 @@ export function createFencedChannelRuntime(
           syncAgent();
           const deliveryId = opts.deliveryId ?? `d_${createUlid()}`;
           const relayStartIndex = (await backend.readRecord(sid))?.nextLineSeq ?? 0;
+          const isQueued = opts.turnPolicy === "queue";
           const forwarded = await forwardRelayedDelivery({
             auth,
             backend,
             deliveryId,
             deliverySource: { channel: "http" },
             payload: { message },
-            resolveMessage: true,
+            resolveMessage: !isQueued,
             sessionId: sid,
           });
           if (forwarded.kind === "handled") {

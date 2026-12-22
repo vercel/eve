@@ -636,7 +636,7 @@ export function createEmbeddedChannelRuntime(
         channel.onSessionEnded?.(sessionId);
         return { status: "session_not_active" } as SessionCommandResult<TCommand>;
       }
-      const deliveryId = command.idempotencyKey ?? command.delivery?.deliveryId;
+      const deliveryId = command.delivery?.deliveryId ?? command.idempotencyKey;
       const isReply = "reply" in command && command.reply === true;
       const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
         auth: command.auth,
@@ -686,9 +686,12 @@ export function createEmbeddedChannelRuntime(
         throw error;
       }
       const ac = new AbortController();
-      return toReadable(
-        runtime.session(sessionId).stream({ ...streamOptions, signal: ac.signal }),
-        () => ac.abort(),
+      const signal =
+        streamOptions?.signal !== undefined
+          ? AbortSignal.any([streamOptions.signal, ac.signal])
+          : ac.signal;
+      return toReadable(runtime.session(sessionId).stream({ ...streamOptions, signal }), () =>
+        ac.abort(),
       );
     },
     getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
@@ -703,11 +706,15 @@ export function createEmbeddedChannelRuntime(
         throw error;
       }
       const ac = new AbortController();
+      const signal =
+        streamOptions?.signal !== undefined
+          ? AbortSignal.any([streamOptions.signal, ac.signal])
+          : ac.signal;
       return toReadable(
         (async function* () {
           for await (const { line } of backend.streamLines(sessionId, {
             ...streamOptions,
-            signal: ac.signal,
+            signal,
           })) {
             yield line;
           }
