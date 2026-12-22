@@ -47,6 +47,8 @@ const EXECUTE_OPTIONS = { callId: "call-1" } as const;
 
 interface MockResponse {
   readonly body?: string;
+  readonly bodyStream?: Readable;
+  readonly error?: Error;
   readonly headers?: Readonly<Record<string, string>>;
   readonly status?: number;
 }
@@ -169,12 +171,14 @@ describe("OpenApiConnectionClient resolved-address validation", () => {
     expect(networkMocks.socketAddresses).toEqual([[{ address: "93.184.216.34", family: 4 }]]);
   });
 
-  it("pins resolved addresses across spec redirects, operations, and operation redirects for an explicitly configured private DNS spec host", async () => {
+  it("pins resolved addresses per redirect chain and re-resolves between independent operations for a configured private DNS spec host", async () => {
     const relativeSpec = {
       ...VALID_SPEC,
       servers: [{ url: "/api" }],
     };
     queueLookup([{ address: "10.1.2.3", family: 4 }]);
+    queueLookup([{ address: "10.1.2.4", family: 4 }]);
+    queueLookup([{ address: "10.1.2.5", family: 4 }]);
     queueLookup([{ address: "169.254.169.254", family: 4 }]);
     queueHttpsResponse({
       headers: { location: "/openapi.json" },
@@ -190,7 +194,16 @@ describe("OpenApiConnectionClient resolved-address validation", () => {
       status: 308,
     });
     queueHttpsResponse({
-      body: JSON.stringify({ items: ["ok"] }),
+      body: JSON.stringify({ items: ["first"] }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      headers: { location: "/api/v2/items" },
+      status: 308,
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ items: ["second"] }),
       headers: { "content-type": "application/json" },
       status: 200,
     });
@@ -198,15 +211,92 @@ describe("OpenApiConnectionClient resolved-address validation", () => {
     const client = new OpenApiConnectionClient(
       makeConnection({ spec: "https://internal.corp.example/openapi", url: "" }),
     );
-    const result = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
+    const first = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
+    const second = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
 
-    expect(result).toEqual({ status: 200, statusText: "", body: { items: ["ok"] } });
-    expect(networkMocks.lookup).toHaveBeenCalledTimes(1);
+    expect(first).toEqual({ status: 200, statusText: "", body: { items: ["first"] } });
+    expect(second).toEqual({ status: 200, statusText: "", body: { items: ["second"] } });
+    expect(networkMocks.lookup).toHaveBeenCalledTimes(3);
     expect(networkMocks.socketAddresses).toEqual([
       [{ address: "10.1.2.3", family: 4 }],
       [{ address: "10.1.2.3", family: 4 }],
+      [{ address: "10.1.2.4", family: 4 }],
+      [{ address: "10.1.2.4", family: 4 }],
+      [{ address: "10.1.2.5", family: 4 }],
+      [{ address: "10.1.2.5", family: 4 }],
+    ]);
+  });
+
+  it("recovers through DNS when a configured private DNS service rotates addresses after a connection error", async () => {
+    const relativeSpec = {
+      ...VALID_SPEC,
+      servers: [{ url: "/api" }],
+    };
+    queueLookup([{ address: "10.1.2.3", family: 4 }]);
+    queueLookup([{ address: "10.1.2.3", family: 4 }]);
+    queueLookup([{ address: "10.1.2.4", family: 4 }]);
+    queueHttpsResponse({
+      body: JSON.stringify(relativeSpec),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      error: Object.assign(new Error("connect ECONNREFUSED 10.1.2.3:443"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ recovered: true }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://internal.corp.example/openapi", url: "" }),
+    );
+    await expect(client.executeTool("listItems", {}, EXECUTE_OPTIONS)).rejects.toThrow(
+      /ECONNREFUSED/,
+    );
+    const retried = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
+
+    expect(retried).toEqual({ status: 200, statusText: "", body: { recovered: true } });
+    expect(networkMocks.socketAddresses).toEqual([
       [{ address: "10.1.2.3", family: 4 }],
       [{ address: "10.1.2.3", family: 4 }],
+      [{ address: "10.1.2.4", family: 4 }],
+    ]);
+  });
+
+  it("does not treat a dual-homed public and private spec host as a private spec origin", async () => {
+    const relativeSpec = {
+      ...VALID_SPEC,
+      servers: [{ url: "/api" }],
+    };
+    queueLookup([
+      { address: "93.184.216.34", family: 4 },
+      { address: "10.0.0.1", family: 4 },
+    ]);
+    queueLookup([{ address: "10.0.0.1", family: 4 }]);
+    queueHttpsResponse({
+      body: JSON.stringify(relativeSpec),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ secret: "nope" }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+
+    const client = new OpenApiConnectionClient(makeConnection());
+    await expect(client.executeTool("listItems", {}, EXECUTE_OPTIONS)).rejects.toThrow(
+      /blocked host/,
+    );
+    expect(networkMocks.socketAddresses).toEqual([
+      [
+        { address: "93.184.216.34", family: 4 },
+        { address: "10.0.0.1", family: 4 },
+      ],
     ]);
   });
 
@@ -238,6 +328,52 @@ describe("OpenApiConnectionClient resolved-address validation", () => {
       [{ address: "10.0.0.5", family: 4 }],
       [{ address: "10.0.0.5", family: 4 }],
     ]);
+  });
+
+  it("skips buffering same-origin operation redirect bodies while preserving unfollowed redirect bodies", async () => {
+    const slowIntermediateBody = new Readable({ read() {} });
+    queueLookup([{ address: "93.184.216.34", family: 4 }]);
+    queueLookup([{ address: "93.184.216.35", family: 4 }]);
+    queueLookup([{ address: "93.184.216.35", family: 4 }]);
+    queueLookup([{ address: "93.184.216.35", family: 4 }]);
+    queueHttpsResponse({
+      body: JSON.stringify(VALID_SPEC),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      bodyStream: slowIntermediateBody,
+      headers: {
+        "content-length": String(5 * 1024 * 1024 + 1),
+        location: "/v2/items",
+      },
+      status: 302,
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ followed: true }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      body: "invalid location body",
+      headers: {
+        "content-type": "text/plain",
+        location: "http://[::1",
+      },
+      status: 302,
+    });
+
+    const client = new OpenApiConnectionClient(makeConnection());
+    const followed = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
+    expect(followed).toEqual({ status: 200, statusText: "", body: { followed: true } });
+    expect(slowIntermediateBody.destroyed).toBe(true);
+
+    const invalidLocation = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
+    expect(invalidLocation).toEqual({
+      status: 302,
+      statusText: "",
+      body: "invalid location body",
+    });
   });
 
   it("preserves cross-origin 3xx response bodies on spec-derived base URLs", async () => {
@@ -463,12 +599,18 @@ function queueResponse(target: ReturnType<typeof vi.fn>, response: MockResponse)
         end() {
           void connectThroughLookup(url, options.lookup as LookupFunction | undefined).then(
             () => {
+              if (response.error !== undefined) {
+                req.emit("error", response.error);
+                return;
+              }
               const rawHeaders: string[] = [];
               for (const [key, value] of Object.entries(response.headers ?? {})) {
                 rawHeaders.push(key, value);
               }
               const body = response.body ?? "";
-              const res = Object.assign(Readable.from(body.length > 0 ? [Buffer.from(body)] : []), {
+              const stream =
+                response.bodyStream ?? Readable.from(body.length > 0 ? [Buffer.from(body)] : []);
+              const res = Object.assign(stream, {
                 complete: true,
                 rawHeaders,
                 statusCode: response.status ?? 200,

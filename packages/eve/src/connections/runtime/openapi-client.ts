@@ -59,10 +59,7 @@ type SchemaConvert = SchemaConverter["convert"];
 
 type BaseUrlTransport =
   | { readonly kind: "explicit" }
-  | {
-      readonly kind: "configured";
-      readonly pinnedAddresses?: ConfiguredDestinationRequestInit["pinnedAddresses"];
-    }
+  | { readonly kind: "configured" }
   | { readonly kind: "public"; readonly allowLoopback: boolean };
 
 interface OpenApiToolCache {
@@ -176,12 +173,10 @@ export class OpenApiConnectionClient implements ConnectionClient {
   }
 
   async #buildTools(closeSignal: AbortSignal): Promise<OpenApiToolCache> {
-    const { allowPrivateBaseUrl, document, pinnedAddresses } =
-      await this.#loadDocument(closeSignal);
+    const { allowPrivateBaseUrl, document } = await this.#loadDocument(closeSignal);
     const { baseUrl, transport: baseUrlTransport } = this.#resolveBaseUrl(
       document,
       allowPrivateBaseUrl,
-      pinnedAddresses,
     );
     const operations = this.#extractOperations(document);
 
@@ -224,7 +219,6 @@ export class OpenApiConnectionClient implements ConnectionClient {
   #resolveBaseUrl(
     document: Record<string, unknown>,
     allowPrivateSpecOrigin: boolean,
-    pinnedSpecAddresses: ConfiguredDestinationRequestInit["pinnedAddresses"],
   ): { readonly baseUrl: string; readonly transport: BaseUrlTransport } {
     const explicit = this.#connection.url;
     const hasExplicit = typeof explicit === "string" && explicit.trim().length > 0;
@@ -251,11 +245,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     const transport: BaseUrlTransport = hasExplicit
       ? { kind: "explicit" }
       : specIsInline || (sameOriginAsSpec && allowPrivateSpecOrigin)
-        ? {
-            kind: "configured",
-            ...(sameOriginAsSpec &&
-              pinnedSpecAddresses !== undefined && { pinnedAddresses: pinnedSpecAddresses }),
-          }
+        ? { kind: "configured" }
         : { kind: "public", allowLoopback };
     return { baseUrl, transport };
   }
@@ -263,7 +253,6 @@ export class OpenApiConnectionClient implements ConnectionClient {
   async #loadDocument(closeSignal: AbortSignal): Promise<{
     readonly allowPrivateBaseUrl: boolean;
     readonly document: Record<string, unknown>;
-    readonly pinnedAddresses?: ConfiguredDestinationRequestInit["pinnedAddresses"];
   }> {
     const spec = this.#connection.spec;
     if (spec === undefined) {
@@ -284,7 +273,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     const allowLoopbackRedirects = isLoopbackHostname(initialUrl.hostname);
     const signal = AbortSignal.any([closeSignal, AbortSignal.timeout(SPEC_FETCH_TIMEOUT_MS)]);
 
-    const { allowPrivateBaseUrl, pinnedAddresses, response } = await fetchSpecDocument(
+    const { allowPrivateBaseUrl, response } = await fetchSpecDocument(
       initialUrl,
       this.#connection.connectionName,
       signal,
@@ -325,11 +314,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
         `OpenAPI connection "${this.#connection.connectionName}" spec at "${sanitizedSpec}" is not an OpenAPI document object.`,
       );
     }
-    return {
-      allowPrivateBaseUrl,
-      document: parsed,
-      ...(pinnedAddresses !== undefined && { pinnedAddresses }),
-    };
+    return { allowPrivateBaseUrl, document: parsed };
   }
 
   #extractOperations(document: Record<string, unknown>): OpenApiOperation[] {
@@ -621,7 +606,6 @@ async function fetchSpecDocument(
   allowLoopback: boolean,
 ): Promise<{
   readonly allowPrivateBaseUrl: boolean;
-  readonly pinnedAddresses?: ConfiguredDestinationRequestInit["pinnedAddresses"];
   readonly response: Response;
 }> {
   let current = initialUrl;
@@ -648,7 +632,7 @@ async function fetchSpecDocument(
           pinnedInitialAddresses = result.resolvedAddresses;
           initialIsPrivate =
             initialIsPrivate ||
-            result.resolvedAddresses.some(({ address }) =>
+            result.resolvedAddresses.every(({ address }) =>
               isBlockedDestinationHost(address, { allowLoopback }),
             );
         }
@@ -681,11 +665,8 @@ async function fetchSpecDocument(
     }
     const location = response.headers.get("location");
     if (!REDIRECT_STATUSES.has(response.status) || location === null) {
-      const allowPrivateBaseUrl = sameOriginChain && initialIsPrivate;
       return {
-        allowPrivateBaseUrl,
-        ...(allowPrivateBaseUrl &&
-          pinnedInitialAddresses !== undefined && { pinnedAddresses: pinnedInitialAddresses }),
+        allowPrivateBaseUrl: sameOriginChain && initialIsPrivate,
         response,
       };
     }
@@ -725,7 +706,7 @@ async function fetchWithinOrigin(
 ): Promise<{ readonly response: Response; readonly location?: string }> {
   let current = url;
   let request = init;
-  let pinnedAddresses = transport.kind === "configured" ? transport.pinnedAddresses : undefined;
+  let pinnedAddresses: ConfiguredDestinationRequestInit["pinnedAddresses"];
   for (let redirects = 0; ; redirects++) {
     let response: Response;
     if (transport.kind === "explicit") {
@@ -786,7 +767,10 @@ async function fetchOperationDestination(
     headers: init.headers,
     maxResponseSize: MAX_RESPONSE_BYTES,
     method: init.method,
-    preserveRedirectBody: true,
+    preserveRedirectBody: (location: string) => {
+      const next = URL.parse(location, url.href);
+      return next === null || next.origin !== url.origin;
+    },
     redirect: "manual" as const,
     ...(init.signal !== undefined && { signal: init.signal }),
   };

@@ -65,7 +65,7 @@ export interface PublicDestinationRequestInit {
   readonly headers?: Readonly<Record<string, string>>;
   readonly maxResponseSize: number;
   readonly method?: string;
-  readonly preserveRedirectBody?: boolean;
+  readonly preserveRedirectBody?: (location: string) => boolean;
   readonly redirect?: "error" | "manual";
   readonly signal?: AbortSignal;
 }
@@ -217,14 +217,15 @@ async function handleResponse(
   }
 
   const headers = buildResponseHeaders(res.rawHeaders);
+  const location = headers.get("location");
 
   if (
     NULL_BODY_STATUSES.has(status) ||
     method === "HEAD" ||
     (init.redirect === "manual" &&
-      init.preserveRedirectBody !== true &&
       REDIRECT_STATUSES.has(status) &&
-      headers.has("location"))
+      location !== null &&
+      init.preserveRedirectBody?.(location) !== true)
   ) {
     destroyQuietly(res, req);
     return new Response(null, { headers, status, statusText });
