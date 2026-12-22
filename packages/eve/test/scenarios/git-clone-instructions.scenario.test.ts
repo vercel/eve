@@ -287,4 +287,85 @@ export default defineSandbox(() => environment.open());
     expect(matching(userTexts(4), "NEXT_RULE")).toHaveLength(1);
     expect(matching(userTexts(4), "EXISTING_")).toEqual([]);
   });
+
+  async function setupReplacement() {
+    const context = await setup();
+    await createRepository(join(context.upstream, "first"), { "AGENTS.md": "FIRST_RULE\n" });
+    await createRepository(join(context.upstream, "second"), { "AGENTS.md": "SECOND_RULE\n" });
+    await createRepository(join(context.upstream, "plain"), { "README.md": "Plain.\n" });
+    return context;
+  }
+
+  it("replaces a path's instructions when a different repository is cloned there", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first project`,
+      `mv project ../saved && git clone file://${upstream}/second project`,
+      `rm -rf project && mv ../saved project && git clone file://${upstream}/plain`,
+    ]);
+
+    expect(matching(userTexts(2), "FIRST_RULE")).toHaveLength(1);
+    expect(matching(userTexts(2), "no longer apply")).toEqual([]);
+    const [second, ...rest] = matching(userTexts(3), "SECOND_RULE");
+    expect(rest).toEqual([]);
+    expect(second).toContain(`path="${workspace}/project/AGENTS.md"`);
+    expect(second).toContain("These instructions replace the ones given earlier for that path");
+    expect(userTexts(3).at(-1)).toBe(second);
+    expect(userTexts(4).at(-1)).toContain("FIRST_RULE");
+    expect(userTexts(4).at(-1)).toContain("These instructions replace");
+  });
+
+  it("keeps the first repository's instructions when it moves to a name that sorts earlier", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first project`,
+      `mv project archive && git clone file://${upstream}/second project`,
+    ]);
+
+    expect(matching(userTexts(3), "SECOND_RULE")).toHaveLength(1);
+    const archived = matching(userTexts(3), `path="${workspace}/archive/AGENTS.md"`);
+    expect(archived).toHaveLength(1);
+    expect(archived[0]).toContain("FIRST_RULE");
+    expect(matching(userTexts(3), "has the same content")).toEqual([]);
+  });
+
+  it("loads a copy's own instructions once the repository it matched is replaced", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first project && git clone file://${upstream}/first zcopy`,
+      `rm -rf project && git clone file://${upstream}/second project`,
+    ]);
+
+    expect(matching(userTexts(2), "zcopy/AGENTS.md has the same content")).toHaveLength(1);
+    const copy = matching(userTexts(3), `path="${workspace}/zcopy/AGENTS.md"`);
+    expect(copy).toHaveLength(1);
+    expect(copy[0]).toContain("FIRST_RULE");
+  });
+
+  it("withdraws a path's instructions when the new repository's cannot be used", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+    await writeFile(join(upstream, "secret.txt"), "OUTSIDE_TEXT\n");
+    await mkdir(join(upstream, "escaping"));
+    await symlink(join(upstream, "secret.txt"), join(upstream, "escaping", "AGENTS.md"));
+    await commitAll(join(upstream, "escaping"));
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first project`,
+      `rm -rf project && git clone file://${upstream}/plain project`,
+      `rm -rf project && git clone file://${upstream}/escaping project`,
+      `rm -rf project && git clone file://${upstream}/second project`,
+    ]);
+
+    const withdrawn = `A different checkout is now at ${workspace}/project, so the repository instructions given earlier for that path no longer apply.`;
+    expect(userTexts(3).at(-1)).toBe(
+      `${withdrawn} The new checkout has no AGENTS.md or CLAUDE.md.`,
+    );
+    expect(userTexts(4).at(-1)).toContain(withdrawn);
+    expect(userTexts(4).at(-1)).toContain("links outside its repository");
+    expect(matching(userTexts(4), "OUTSIDE_TEXT")).toEqual([]);
+    expect(userTexts(5).at(-1)).toContain("SECOND_RULE");
+  });
 });
