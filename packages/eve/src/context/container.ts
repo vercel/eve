@@ -117,14 +117,19 @@ interface AsyncContextGlobals {
 
 const PARENT_CONTEXT = Symbol.for("eve.parent-context");
 
+export function parentContextOf<T extends object>(ctx: T): T | undefined {
+  if (!(PARENT_CONTEXT in ctx)) return undefined;
+  const parent = (ctx as { readonly [PARENT_CONTEXT]?: T })[PARENT_CONTEXT];
+  return parent === undefined || parent === ctx ? undefined : parent;
+}
+
 export function rootContextOf<T extends object>(ctx: T): T {
   let current: T = ctx;
-  while (PARENT_CONTEXT in current) {
-    const parent = (current as { readonly [PARENT_CONTEXT]?: T })[PARENT_CONTEXT];
-    if (parent === undefined || parent === current) break;
+  for (;;) {
+    const parent = parentContextOf(current);
+    if (parent === undefined) return current;
     current = parent;
   }
-  return current;
 }
 
 export function attachParentContext<T extends AlsContext>(child: T, parent: AlsContext): T {
