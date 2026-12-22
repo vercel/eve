@@ -69,6 +69,7 @@ export interface EnsuredSandboxAccess extends SandboxAccess {
   release(): Promise<void>;
   settle(): Promise<void>;
   stopIdle(options: { readonly signal: AbortSignal }): Promise<void>;
+  wasTouched?(): boolean;
 }
 
 interface OpenedSandbox {
@@ -137,6 +138,7 @@ export async function ensureSandboxAccess(
   const idleTimeoutMs = idle?.idleTimeoutMs;
   const wasRunning = input.state?.running !== undefined;
   let running = wasRunning;
+  let touched = false;
   let unhealthy = false;
   const captured = (): SandboxState =>
     running && idle !== undefined && recordedSandboxStopsIdle(idle.provider, persisted)
@@ -163,6 +165,7 @@ export async function ensureSandboxAccess(
       async settle() {},
       async stop() {},
       async stopIdle() {},
+      wasTouched: () => false,
     };
   }
   const ownerDefinition = owningSandboxDefinition(registered);
@@ -412,6 +415,7 @@ export async function ensureSandboxAccess(
 
   function requireOpened(): Promise<OpenedSandbox> {
     if (requiring !== undefined) return requiring;
+    touched = true;
     running = true;
     requiring = resolveOpened().catch((error: unknown) => {
       requiring = undefined;
@@ -464,6 +468,7 @@ export async function ensureSandboxAccess(
     forgetOpened();
     stopped = undefined;
     untrackActiveSandboxConnection({ providerName, sessionId: input.sessionId });
+    touched = true;
     persisted = null;
     running = false;
   }
@@ -605,6 +610,7 @@ export async function ensureSandboxAccess(
       await preparations;
       const current = await requireOpened();
       await current.stop();
+      touched = true;
       running = false;
       forgetOpened();
       if (!current.closable) {
@@ -619,6 +625,8 @@ export async function ensureSandboxAccess(
     },
     async stopIdle({ signal }) {
       if (idle === undefined) return;
+      touched = true;
+      running = false;
       discardPooled(idle.provider);
       try {
         const recorded = await recordedProvider(idle.provider);
@@ -633,6 +641,7 @@ export async function ensureSandboxAccess(
         discardPooled(idle.provider);
       }
     },
+    wasTouched: () => touched,
   };
 
   async function openSandbox(

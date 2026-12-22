@@ -131,12 +131,12 @@ export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {
   },
 
   async commit(access, session) {
-    await (access as EnsuredSandboxAccess).settle();
-    const state = await access.captureState();
-    const running = state?.running ?? session.sandboxState?.running;
+    const ensured = access as EnsuredSandboxAccess;
+    await ensured.settle();
+    if (ensured.wasTouched?.() === false) return session;
     return {
       ...session,
-      sandboxState: running !== undefined ? { ...state, running } : state,
+      sandboxState: await access.captureState(),
     };
   },
 
