@@ -23,7 +23,10 @@ export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle
       sessionWritable: boot.sessionWritable,
     }),
     applyRunMessages: (input) => applyRunMessagesStep(input),
-    dispatchRuns: (input) => dispatchCoordinationStep(input),
+    dispatchRuns: (input) =>
+      dispatchCoordinationStep(
+        boot.retention === undefined ? input : { ...input, retention: boot.retention },
+      ),
     refreshChannelStatus: (input) => refreshChannelStatusStep(input),
     runTurnStep: (input) => turnStep(input),
     until: (at) => sleep(new Date(at)),
