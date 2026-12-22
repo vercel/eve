@@ -289,6 +289,11 @@ const THREAD_GUIDANCE =
   "This reply doesn't mention you. Answer only if it's meant for you; " +
   "otherwise call `no_reply`.";
 
+const ACTIVE_TURN_GUIDANCE =
+  "Another participant posted during an active turn. Address any relevant note " +
+  "without dropping the original caller's request, and do not call `no_reply` " +
+  "just because this note is unrelated.";
+
 export default slackChannel({
   credentials: connectSlackCredentials("slack/my-agent"),
   async onMessage(ctx, message) {
@@ -324,7 +329,7 @@ export default slackChannel({
       return {
         auth,
         status: "deferred",
-        guidance: THREAD_GUIDANCE,
+        guidance: ACTIVE_TURN_GUIDANCE,
         turnPolicy: { mode: "steer", principal: "retain" },
       };
     }
