@@ -7,6 +7,7 @@ import {
   AgentIdentityKey,
   ChannelInstrumentationKey,
   ConnectionRegistryKey,
+  PendingSandboxStoppedKey,
   SandboxKey,
   SandboxTerminalCleanupKey,
   SessionIdKey,
@@ -41,6 +42,8 @@ import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import {
   clearSandboxRunning,
   isRetiredSandboxSessionState,
+  recordPendingSandboxStopReason,
+  recordReportedSandboxSession,
   type SandboxState,
 } from "#sandbox/state.js";
 import { definedFields } from "#shared/objects.js";
@@ -94,11 +97,11 @@ function defaultEnvCallbackBaseUrl() {
     : undefined;
 }
 
-async function stopIdleSafe(
-  stopIdle: (opts: { readonly signal: AbortSignal }) => Promise<void>,
+async function stopIdleSafe<T>(
+  stopIdle: (opts: { readonly signal: AbortSignal }) => Promise<T>,
   sessionId: string | undefined,
   message: string,
-) {
+): Promise<T | undefined> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_r, reject) => {
@@ -112,9 +115,10 @@ async function stopIdleSafe(
     timer.unref?.();
   });
   try {
-    await Promise.race([stopIdle({ signal: controller.signal }), timedOut]);
+    return await Promise.race([stopIdle({ signal: controller.signal }), timedOut]);
   } catch (error) {
     lifecycleLog.warn(message, { error, sessionId });
+    return undefined;
   } finally {
     clearTimeout(timer);
   }
@@ -260,13 +264,22 @@ export function createRuntimeStepLifecycle(
     let stoppedIdleInStep = false;
     const stopSandboxIdleNow = async (target: typeof hydratedSession) => {
       if (!ensuredSandbox) return target;
-      await stopIdleSafe(
+      const stopped = await stopIdleSafe(
         (opts) => ensuredSandbox.stopIdle(opts),
         activeSessionId,
         "failed to stop an idle inline sandbox; provider timeout still applies",
       );
+      if (stopped !== undefined) {
+        const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
+        pending.push(stopped);
+        ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
+      }
       stoppedIdleInStep = true;
-      const cleared = clearSandboxRunning(target.sandboxState);
+      const withoutRunning = clearSandboxRunning(target.sandboxState);
+      const cleared =
+        stopped !== undefined
+          ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
+          : recordPendingSandboxStopReason(withoutRunning, "idle");
       ctx.set(PersistedSandboxStateKey, cleared ?? null);
       ctx.delete(SandboxIdleDeadlineKey);
       return { ...target, sandboxState: cleared };

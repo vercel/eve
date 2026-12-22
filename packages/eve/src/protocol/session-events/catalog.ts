@@ -23,6 +23,7 @@ export type Family =
   | "child"
   | "context"
   | "data"
+  | "sandbox"
   | "usage";
 
 /**
@@ -156,6 +157,7 @@ export const FACT_CATALOG: { readonly [TType in Fact["type"]]: FactDescriptor } 
   "response.admitted": desc("response", "responseId", U),
   "response.settled": desc("response", "responseId", T),
   "response.submitted": desc("response", "responseId", I),
+  "sandbox.stopped": desc("sandbox", "", R),
   "session.ended": desc("session", "", T),
   "session.started": desc("session", "", I),
   "task.ended": desc("task", "taskId", T),

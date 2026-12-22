@@ -329,8 +329,8 @@ async function runSessionLoop(
       idleWindow = "attempted";
       prewarmedSandbox = undefined;
       await cursor
-        .advance(({ serializedContext, sessionState }) =>
-          stopIdleSessionSandboxStep({ serializedContext, sessionState }),
+        .advance(({ serializedContext, sessionState, sessionWritable }) =>
+          stopIdleSessionSandboxStep({ serializedContext, sessionState, sessionWritable }),
         )
         .catch(() => undefined);
       return;

@@ -577,4 +577,139 @@ describe("idle sandbox stop step", () => {
       },
     );
   });
+
+  it("records sandbox.stopped on the stream and invokes hooks for idle, explicit stop, timeout on resume, and session end", async () => {
+    const hookEvents: unknown[] = [];
+    const idleUsage = {
+      activeCpuMs: 250,
+      durationMs: 12_000,
+      memoryMb: 4096,
+      networkEgressBytes: 512,
+      networkIngressBytes: 4096,
+      providerSessionId: "sbx_idle_1",
+      region: "iad1",
+      vcpus: 2,
+    };
+    const stopUsage = {
+      activeCpuMs: 100,
+      durationMs: 4_000,
+      providerSessionId: "sbx_stop_2",
+    };
+    const timeoutUsage = {
+      activeCpuMs: 75,
+      durationMs: 3_000,
+      providerSessionId: "sbx_timeout_3",
+    };
+    const endUsage = {
+      activeCpuMs: 50,
+      durationMs: 2_000,
+      providerSessionId: "sbx_end_4",
+    };
+    let settledTurns = 0;
+    let resumeCalls = 0;
+
+    await withSession(
+      {
+        agent: scriptedAgent((prompt) => {
+          if (prompt.includes("stop now") && !prompt.includes('"toolName":"stop_sandbox"')) {
+            return toolCallsStreamResult([
+              { input: "{}", toolCallId: "call_stop", toolName: "stop_sandbox" },
+            ]);
+          }
+          return textStreamResult("Done.");
+        }),
+        input: { message: "Alice opens the project notes." },
+        hooks: {
+          "finish-on-third": defineHook({
+            events: {
+              "turn.settled"(event, ctx) {
+                if (event.data.outcome === "completed") {
+                  settledTurns += 1;
+                  if (settledTurns === 3) ctx.end("Finished.");
+                }
+              },
+            },
+          }),
+          "record-sandbox": defineHook({
+            events: {
+              "sandbox.stopped"(event) {
+                hookEvents.push(event.data);
+              },
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        tools: {
+          stop_sandbox: defineTool({
+            description: "Stop the active sandbox.",
+            execute: async (_input, ctx) => {
+              const sandbox = await ctx.getSandbox();
+              await sandbox.stop();
+              return { stopped: true };
+            },
+            inputSchema: z.object({}).passthrough(),
+          }),
+        },
+        name: "sandbox-usage-events-in-process",
+        sandboxIdle: {
+          idleTimeoutMs: 0,
+          onResume: (_id, ctx) => {
+            resumeCalls += 1;
+            if (resumeCalls === 1) ctx.reportStoppedUsage?.(idleUsage);
+            if (resumeCalls === 2) ctx.reportStoppedUsage?.(timeoutUsage);
+          },
+          onSessionEnd: async () => endUsage,
+          onSessionIdle: async () => idleUsage,
+          onStop: async () => stopUsage,
+        },
+      },
+      async (session) => {
+        await session.nextTurn();
+        const idleEvents = await session.nextUntil((event) => event.type === "sandbox.stopped");
+        expect(idleEvents.at(-1)).toMatchObject({
+          data: {
+            provider: "eve-test-memory",
+            reason: "idle",
+            usage: idleUsage,
+          },
+          type: "sandbox.stopped",
+        });
+
+        await session.send("Alice asks to stop now.");
+        const secondTurn = await session.nextTurn();
+        expect(
+          secondTurn.filter((event) => event.type === "sandbox.stopped").map((event) => event.data),
+        ).toEqual([
+          {
+            provider: "eve-test-memory",
+            reason: "requested",
+            usage: stopUsage,
+          },
+        ]);
+
+        await session.send("Alice finishes the job.");
+        const ending = await session.nextUntil((event) => event.type === "session.ended");
+        expect(
+          ending.filter((event) => event.type === "sandbox.stopped").map((event) => event.data),
+        ).toEqual([
+          {
+            provider: "eve-test-memory",
+            reason: "stopped",
+            usage: timeoutUsage,
+          },
+          {
+            provider: "eve-test-memory",
+            reason: "session-end",
+            usage: endUsage,
+          },
+        ]);
+        expect(hookEvents).toEqual([
+          { provider: "eve-test-memory", reason: "idle", usage: idleUsage },
+          { provider: "eve-test-memory", reason: "requested", usage: stopUsage },
+          { provider: "eve-test-memory", reason: "stopped", usage: timeoutUsage },
+          { provider: "eve-test-memory", reason: "session-end", usage: endUsage },
+        ]);
+      },
+    );
+  });
 });
