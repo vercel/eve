@@ -406,4 +406,45 @@ describe("createMaxStepsHarness", () => {
       await session.close();
     }
   });
+
+  it("does not reset the durable step counter when an outer layer continues a provisional settle", async () => {
+    let modelCalls = 0;
+    const outerContinuation = defineHarness({
+      next: async (ctx, below) => {
+        const action = await below();
+        return ctx.reason === "model" && action.settle !== undefined
+          ? { model: { message: "Continue." } }
+          : action;
+      },
+    });
+    const model = createScriptedModel(() => {
+      modelCalls += 1;
+      return modelCalls % 2 === 1
+        ? { toolCalls: [{ id: `s-${modelCalls}`, input: {}, name: "tick" }] }
+        : "Provisional partial answer.";
+    }).model;
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: {
+          replace: defineHarness({ use: [outerContinuation, createMaxStepsHarness(2)] }),
+        },
+        instructions: "Tick.",
+        model,
+        modelContextWindowTokens: 128_000,
+        tools: { tick: tickTool },
+      },
+      sessionId: "max-steps-provisional-settle-preserved",
+      storage: memory(),
+    });
+    try {
+      await session.send("Run.");
+      const settled = await readSettledTurn(session);
+      expect(settled?.outcome).toBe("failed");
+      expect(settled?.error?.code).toBe("TURN_STEP_LIMIT");
+      expect(modelCalls).toBe(3);
+    } finally {
+      await session.close();
+    }
+  });
 });
