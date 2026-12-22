@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
+import {
+  createMaxStepsHarness,
+  defaultMaxStepsHarness,
+} from "#execution/core/max-steps-harness.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
@@ -216,10 +219,31 @@ describe("createMaxStepsHarness", () => {
     }
   });
 
-  it("enforces a 200-step default limit via defaultMaxStepsHarness", async () => {
-    const session = createCoreSession({
+  it("does not enforce a per-turn step limit by default, and enforces 200 steps when defaultMaxStepsHarness is mounted", async () => {
+    const uncapped = createCoreSession({
       agent: {
         defaultTools: false,
+        instructions: "Tick.",
+        model: loopingModel(205),
+        modelContextWindowTokens: 128_000,
+        tools: { tick: tickTool },
+      },
+      sessionId: "max-steps-uncapped-default",
+      storage: memory(),
+    });
+    try {
+      const outcome = await uncapped.send("Run.");
+      const settled = await readSettledTurn(uncapped);
+      expect(settled?.outcome).toBe("completed");
+      expect(outcome.settledTurn?.output).toBe("Wrapped up cleanly.");
+    } finally {
+      await uncapped.close();
+    }
+
+    const capped = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: defaultMaxStepsHarness,
         instructions: "Tick.",
         model: loopingModel(250),
         modelContextWindowTokens: 128_000,
@@ -229,13 +253,13 @@ describe("createMaxStepsHarness", () => {
       storage: memory(),
     });
     try {
-      await session.send("Run.");
-      const settled = await readSettledTurn(session);
+      await capped.send("Run.");
+      const settled = await readSettledTurn(capped);
       expect(settled?.outcome).toBe("failed");
       expect(settled?.error?.code).toBe("TURN_STEP_LIMIT");
       expect(settled?.error?.message).toBe("The turn ran 200 steps without settling.");
     } finally {
-      await session.close();
+      await capped.close();
     }
   });
 
@@ -257,7 +281,11 @@ describe("createMaxStepsHarness", () => {
           return action;
         },
       });
-      const combined = defineHarness({ use: [createMaxStepsHarness(3), verifier] });
+      const combined = defineHarness({
+        use: additive
+          ? [createMaxStepsHarness(3), verifier, defaultMaxStepsHarness]
+          : [createMaxStepsHarness(3), verifier],
+      });
       const session = createCoreSession({
         agent: {
           defaultTools: false,
@@ -299,7 +327,11 @@ describe("createMaxStepsHarness", () => {
             : action;
         },
       });
-      const combined = defineHarness({ use: [createMaxStepsHarness(3), looper] });
+      const combined = defineHarness({
+        use: additive
+          ? [createMaxStepsHarness(3), looper, defaultMaxStepsHarness]
+          : [createMaxStepsHarness(3), looper],
+      });
       const session = createCoreSession({
         agent: {
           defaultTools: false,
