@@ -20,7 +20,6 @@ export function stripAssistantParts<Message extends ModelMessage>(
   });
 }
 
-// The provider rejects any message ahead of a compaction record, so context placed before it moves behind it.
 function recordFirst<Message>(messages: readonly Message[], at: number): Message[] {
   return [messages[at]!, ...messages.slice(0, at), ...messages.slice(at + 1)];
 }
