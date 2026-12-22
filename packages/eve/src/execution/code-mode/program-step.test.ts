@@ -11,7 +11,8 @@ import { sessionView } from "#harness/session-machine/commit.js";
 import { batchContinuations, storedProjection } from "#harness/session-machine/view.js";
 import { sessionStorageKey, parseSessionRecord } from "#hosts/fenced/session-record.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { workflow } from "#public/tools/workflow.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { coreTestSession, gate, ofType, toolResultValue } from "#testing/core-session.js";
@@ -19,7 +20,7 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 const stringField = (key: string) => ({
   properties: { [key]: { type: "string" } },
