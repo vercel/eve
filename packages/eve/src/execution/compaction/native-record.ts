@@ -20,13 +20,18 @@ export function stripAssistantParts<Message extends ModelMessage>(
   });
 }
 
+// The provider rejects any message ahead of a compaction record, so context placed before it moves behind it.
+function recordFirst<Message>(messages: readonly Message[], at: number): Message[] {
+  return [messages[at]!, ...messages.slice(0, at), ...messages.slice(at + 1)];
+}
+
 function keepNativeRecord(
   recordAt: (messages: readonly ModelMessage[]) => number,
 ): NativeCompactionProfile["keepRecord"] {
   return (summarize) => async (ctx) => {
     const at = recordAt(toAiSdkMessages(ctx.history));
     if (at === -1) return await summarize(ctx);
-    const kept = ctx.history.slice(0, at + 1);
+    const kept = recordFirst(ctx.history.slice(0, at + 1), at);
     const rest = ctx.history.slice(at + 1);
     if (rest.length === 0) return undefined;
     const keptTokens = ctx.estimate(kept);
@@ -85,11 +90,12 @@ export function createNativeCompactionProfile(spec: {
       if (gateway && Array.isArray(configured) && !configured.includes(spec.gatewayVendor)) {
         throw new Error(spec.gatewayOnlyError(configured));
       }
+      const ordered = at === -1 ? [...messages] : recordFirst(messages, at);
       return {
         messages:
-          at === -1 || messages[at + 1]?.role === "user"
-            ? [...messages]
-            : [...messages.slice(0, at + 1), CONTINUATION, ...messages.slice(at + 1)],
+          at === -1 || ordered[1]?.role === "user"
+            ? ordered
+            : [ordered[0]!, CONTINUATION, ...ordered.slice(1)],
         providerOptions: gateway
           ? {
               ...providerOptions,

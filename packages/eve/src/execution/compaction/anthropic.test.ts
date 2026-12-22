@@ -1,4 +1,4 @@
-import type { ModelMessage } from "ai";
+import type { AssistantModelMessage, ModelMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,9 +10,10 @@ import {
 } from "#execution/compaction/anthropic.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
+import { withClientContext } from "#execution/step/prompt.js";
 import type { HarnessCompactContext } from "#shared/harness-definition.js";
 
-function signedBlock(text = "Compacted summary."): ModelMessage {
+function signedBlock(text = "Compacted summary."): AssistantModelMessage {
   return {
     content: [
       {
@@ -166,6 +167,46 @@ describe("anthropic native compaction", () => {
         providerOptions: { gateway: { only: ["bedrock"] } },
       }),
     ).toThrow("excludes anthropic");
+  });
+
+  it("sends the compaction block first when client context lands ahead of it", () => {
+    const after: AssistantModelMessage = { content: "Tool output.", role: "assistant" };
+    const messages = withClientContext({
+      clientContext: { insertionIndex: 0, messages: ["Client context."], turnId: "t1" },
+      messages: [signedBlock(), after],
+    });
+    const prepared = anthropicNativeCompaction.prepare({
+      gateway: false,
+      messages,
+      providerOptions: undefined,
+    });
+    expect(holdsAnthropicCompaction(prepared.messages[0])).toBe(true);
+    expect(prepared.messages.slice(1)).toEqual([
+      expect.objectContaining({ content: "Client context.", role: "user" }),
+      after,
+    ]);
+  });
+
+  it("keeps messages that precede the compaction block after it", async () => {
+    const block = fromAiSdkMessages([signedBlock()])[0]!;
+    const context: EveModelMessage = {
+      content: "Client context.",
+      kind: "context.instruction",
+      role: "user",
+    };
+    const ctx = makeCtx({
+      history: [context, block, { content: "After.", kind: "user", role: "user" }],
+    });
+    const fallback = vi.fn(async (): Promise<EveModelMessage[]> => [
+      { content: "Text summary.", kind: "context.compaction", role: "user" },
+    ]);
+
+    const result = await anthropicNativeCompaction.keepRecord(fallback)(ctx);
+    expect(result).toEqual([
+      block,
+      context,
+      { content: "Text summary.", kind: "context.compaction", role: "user" },
+    ]);
   });
 
   it("keeps an existing compaction block ahead of a fallback text summary", async () => {
