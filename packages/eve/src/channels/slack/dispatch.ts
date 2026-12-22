@@ -8,7 +8,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type { Delivery } from "#shared/delivery.js";
-import { buildSlackTurnMessage, collectInboundFileParts } from "#channels/slack/attachments.js";
+import { loadSlackTurnFiles, type SlackTurnFiles } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
   buildSlackWorkspaceHandle,
@@ -494,11 +494,10 @@ export async function deliverSlackMessage(input: {
       rawMessage.threadTs !== rawMessage.ts
         ? input.sessionOperations.resolveSession()
         : undefined;
-    const filePartsPromise =
+    const filesPromise: Promise<SlackTurnFiles> =
       edit !== undefined
-        ? Promise.resolve([])
-        : collectInboundFileParts({
-            botUserId: input.botUserId,
+        ? Promise.resolve({ attachments: [], recentMessages: [] })
+        : loadSlackTurnFiles({
             fetchFileInfo: (fileId) => fetchSlackFileInfo(thread, fileId),
             fetchThreadWindow: (latest, size) => fetchSlackThreadWindow(thread, latest, size),
             isMentioned: input.kind === "app_mention",
@@ -517,14 +516,14 @@ export async function deliverSlackMessage(input: {
             }),
           );
 
-    const [conversationKind, message, priorMessages, existingSession, users, fileParts] =
+    const [conversationKind, message, priorMessages, existingSession, users, files] =
       await Promise.all([
         input.conversationKind,
         input.message,
         priorMessagesPromise,
         existingSessionPromise,
         usersPromise,
-        filePartsPromise,
+        filesPromise,
       ]);
     await input.acknowledged;
 
@@ -556,17 +555,20 @@ export async function deliverSlackMessage(input: {
       edit === undefined
         ? {
             ...shared,
+            message: { ...message, attachments: files.attachments },
             history: input.result.history,
             thread: {
               messages: deferThreadContext ? [] : priorMessages,
+              recentMessages: files.recentMessages,
               startsSession,
               users,
             },
+            uploadPolicy: input.uploadPolicy,
           }
         : { ...shared, edit },
     );
-    const { history } = modelTurn;
-    const turnMessage = buildSlackTurnMessage(modelTurn.message, fileParts);
+    const { history, content: turnMessage } = modelTurn;
+    const hasFiles = typeof turnMessage !== "string";
 
     const channelContext = input.result.context ?? [];
     const title = conversationKind.isPrivate
@@ -583,7 +585,7 @@ export async function deliverSlackMessage(input: {
       ...(input.result.turnPolicy !== undefined && { turnPolicy: input.result.turnPolicy }),
       ...(channelContext.length > 0 && { context: channelContext }),
       ...(edit === undefined && { title, ...(history !== undefined && { history }) }),
-      ...(fileParts.length === 0 && { answerText: typedText }),
+      ...(!hasFiles && { answerText: typedText }),
     };
 
     const options: SlackSendOptions & StartsNewAddressOption = startsSession

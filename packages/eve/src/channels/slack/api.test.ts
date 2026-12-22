@@ -10,6 +10,7 @@ import {
   fetchSlackThreadWindow,
   callSlackApi,
   resolveSlackBotToken,
+  slackThreadMessage,
   type SlackBotTokenContext,
 } from "#channels/slack/api.js";
 import { resolveSlackTransportOptions } from "#channels/slack/transport.js";
@@ -507,6 +508,56 @@ describe("fetchSlackFileInfo", () => {
     });
 
     await expect(fetchSlackFileInfo(thread, "F123ABC456")).rejects.toThrow("file_not_found");
+  });
+});
+
+describe("slackThreadMessage", () => {
+  it("reads a table an app posted into the message text", () => {
+    const message = slackThreadMessage(
+      {
+        ts: "1.2",
+        bot_id: "B_STATUS",
+        app_id: "A_STATUS",
+        text: "Latency",
+        blocks: [
+          {
+            type: "table",
+            rows: [
+              [
+                { type: "raw_text", text: "Region" },
+                { type: "raw_text", text: "p95" },
+              ],
+              [
+                { type: "raw_text", text: "fra1" },
+                { type: "raw_text", text: "412 ms" },
+              ],
+              [
+                { type: "raw_text", text: "iad1" },
+                { type: "raw_text", text: "88 ms" },
+              ],
+            ],
+          },
+        ],
+      },
+      { threadTs: "1.0", botUserId: "U_BOT", appId: "A_BOT" },
+    );
+
+    expect(message).toMatchObject({
+      text: "Region | p95\nfra1 | 412 ms\niad1 | 88 ms",
+      botId: "B_STATUS",
+      threadTs: "1.0",
+      ts: "1.2",
+      isMe: false,
+    });
+  });
+
+  it("marks the receiving app's own messages", () => {
+    expect(
+      slackThreadMessage(
+        { ts: "1.1", app_id: "A_BOT", text: "Done." },
+        { threadTs: "1.0", appId: "A_BOT" },
+      ).isMe,
+    ).toBe(true);
   });
 });
 

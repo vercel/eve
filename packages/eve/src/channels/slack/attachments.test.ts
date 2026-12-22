@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildSlackTurnMessage,
-  collectInboundFileParts,
   collectSlackFileParts,
+  loadSlackTurnFiles,
+  selectSlackFileParts,
   createSlackFetchFile,
 } from "#channels/slack/attachments.js";
 import type { SlackAttachment } from "#channels/slack/inbound.js";
@@ -351,7 +352,7 @@ describe("createSlackFetchFile", () => {
   });
 });
 
-describe("collectInboundFileParts", () => {
+describe("loadSlackTurnFiles and selectSlackFileParts", () => {
   const mentionWithFile = {
     attachments: makeAttachments([
       {
@@ -386,11 +387,19 @@ describe("collectInboundFileParts", () => {
     return { refresh: input.refresh, recentMessages: messages } as never;
   }
 
-  function collect(
-    input: Omit<Parameters<typeof collectInboundFileParts>[0], "botUserId" | "isMentioned"> &
-      Partial<Parameters<typeof collectInboundFileParts>[0]>,
+  async function collect(
+    input: Omit<Parameters<typeof loadSlackTurnFiles>[0], "isMentioned"> & {
+      readonly botUserId?: string;
+      readonly isMentioned?: boolean;
+    },
   ) {
-    return collectInboundFileParts({ botUserId: "UBOT", isMentioned: true, ...input });
+    const loaded = { botUserId: "UBOT", isMentioned: true, ...input };
+    const files = await loadSlackTurnFiles(loaded);
+    return selectSlackFileParts({
+      ...loaded,
+      mention: { ...loaded.mention, attachments: files.attachments },
+      recentMessages: files.recentMessages,
+    });
   }
 
   function slackFile(id: string, extra: Record<string, unknown> = {}) {

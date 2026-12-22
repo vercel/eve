@@ -86,6 +86,7 @@ export {
   resolveSlackBotToken,
   slackCodeChannelContinuationToken,
   slackContinuationToken,
+  slackThreadMessage,
   type SlackPostInput,
   type SlackPostedMessage,
   type SlackBotTokenContext,

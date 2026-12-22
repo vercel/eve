@@ -68,7 +68,8 @@ describe("slackModelTurn", () => {
       },
     });
 
-    expect(input).toEqual({
+    expect(input.content).toBe(input.message);
+    expect(input).toMatchObject({
       message: [
         "<slack_message>",
         "<sender>",
@@ -208,7 +209,10 @@ describe("slackModelTurn", () => {
         message: message("Now"),
         thread: { messages: [], startsSession: true },
       }),
-    ).toEqual({ message: expect.stringMatching(/^<slack_message>\n/u) });
+    ).toEqual({
+      message: expect.stringMatching(/^<slack_message>\n/u),
+      content: expect.stringMatching(/^<slack_message>\n/u),
+    });
   });
 
   it("starts a new session from the earlier thread messages", () => {
@@ -350,5 +354,123 @@ describe("slackModelTurn", () => {
         message: { channelId: "C01", text: "Hi", threadTs: "1.0", ts: "1.1" },
       }).message,
     ).toContain("<sender>\ntype: unknown\n</sender>");
+  });
+});
+
+describe("slackModelTurn files", () => {
+  const png = (id: string, name: string) => ({
+    id,
+    mimetype: "image/png",
+    name,
+    url_private: `https://files.slack.com/files-pri/T01-${id}/${name}`,
+  });
+
+  function recent(
+    entries: readonly { text: string; ts: string; isMe?: boolean; files?: unknown[] }[],
+  ) {
+    return entries.map((entry) => ({
+      isMe: entry.isMe ?? false,
+      raw: entry.files === undefined ? {} : { files: entry.files },
+      text: entry.text,
+      ts: entry.ts,
+    }));
+  }
+
+  it("sends the message's own files after its text", () => {
+    const turn = slackModelTurn({
+      isMentioned: false,
+      message: {
+        ...message(""),
+        attachments: [
+          {
+            id: "F1",
+            type: "image",
+            url: "https://files.slack.com/files-pri/T01-F1/screenshot.png",
+            name: "screenshot.png",
+            mimeType: "image/png",
+            size: undefined,
+          },
+        ],
+      },
+    });
+
+    expect(turn.content).toEqual([
+      { type: "text", text: turn.message },
+      {
+        type: "file",
+        mediaType: "image/png",
+        filename: "screenshot.png",
+        data: new URL("https://files.slack.com/files-pri/T01-F1/screenshot.png"),
+      },
+    ]);
+  });
+
+  it("sends files posted earlier in the thread with a mention that has none", () => {
+    const turn = slackModelTurn({
+      botUserId: "U_BOT",
+      isMentioned: true,
+      message: { ...message("<@U_BOT> what does the chart say?"), threadTs: "1.0", ts: "1.4" },
+      thread: {
+        messages: [],
+        startsSession: false,
+        recentMessages: recent([
+          { text: "<@U_BOT> earlier question", ts: "1.0", files: [png("F0", "old.png")] },
+          { text: "", ts: "1.1", files: [png("F1", "chart.png")] },
+          { text: "Done.", ts: "1.2", isMe: true, files: [png("F2", "mine.png")] },
+          { text: "the tail looks worse", ts: "1.3" },
+          { text: "<@U_BOT> what does the chart say?", ts: "1.4" },
+        ]),
+      },
+    });
+
+    expect(turn.content).toEqual([
+      { type: "text", text: turn.message },
+      {
+        type: "file",
+        mediaType: "image/png",
+        filename: "chart.png",
+        data: new URL("https://files.slack.com/files-pri/T01-F1/chart.png"),
+      },
+    ]);
+  });
+
+  it("sends no earlier files with a message that doesn't mention the app", () => {
+    const turn = slackModelTurn({
+      botUserId: "U_BOT",
+      isMentioned: false,
+      message: { ...message("what does the chart say?"), threadTs: "1.0", ts: "1.2" },
+      thread: {
+        messages: [],
+        startsSession: false,
+        recentMessages: recent([
+          { text: "", ts: "1.1", files: [png("F1", "chart.png")] },
+          { text: "what does the chart say?", ts: "1.2" },
+        ]),
+      },
+    });
+
+    expect(turn.content).toBe(turn.message);
+  });
+
+  it("sends no files when the upload policy disables uploads", () => {
+    const turn = slackModelTurn({
+      isMentioned: false,
+      message: {
+        ...message("see attached"),
+        attachments: [
+          {
+            id: "F1",
+            type: "image",
+            url: "https://files.slack.com/files-pri/T01-F1/screenshot.png",
+            name: "screenshot.png",
+            mimeType: "image/png",
+            size: undefined,
+          },
+        ],
+      },
+      uploadPolicy: "disabled",
+    });
+
+    expect(turn.content).toBe(turn.message);
   });
 });

@@ -155,5 +155,6 @@
   "slackChannel",
   "slackCodeChannelContinuationToken",
   "slackContinuationToken",
-  "slackModelTurn"
+  "slackModelTurn",
+  "slackThreadMessage"
 ]

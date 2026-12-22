@@ -703,9 +703,10 @@ export function buildSlackBinding(input: {
 
   function parseThreadWindow(window: readonly Record<string, unknown>[]): SlackThreadMessage[] {
     return window.map((raw) =>
-      parseThreadMessage(raw, currentThreadTs, {
+      slackThreadMessage(raw, {
         appId: input.appId,
         botUserId: input.botUserId,
+        threadTs: currentThreadTs,
       }),
     );
   }
@@ -1028,24 +1029,32 @@ function normalizeFileData(data: FileUpload["data"]): SlackFileUpload["data"] {
   return data;
 }
 
-function parseThreadMessage(
+/**
+ * Reads one message, as Slack's `conversations.replies` returns it, the way eve's Slack channel
+ * reads a thread. The text comes from the message's Block Kit blocks and legacy attachments when
+ * its top-level `text` is empty or a short fallback, such as for a table an app posted.
+ */
+export function slackThreadMessage(
   raw: Record<string, unknown>,
-  threadRootTs: string,
-  identity: {
-    readonly appId: string | undefined;
-    readonly botUserId: string | undefined;
+  options: {
+    /** The thread's root ts, for a message without `thread_ts`. */
+    readonly threadTs: string;
+    /** Slack user id of the receiving app; its messages are `isMe`. */
+    readonly botUserId?: string | undefined;
+    /** Slack app id of the receiving app; its messages are `isMe`. */
+    readonly appId?: string | undefined;
   },
 ): SlackThreadMessage {
   const topLevelText = typeof raw.text === "string" ? raw.text : "";
   const text = resolveSlackInboundMrkdwn(topLevelText, raw);
   const ts = typeof raw.ts === "string" ? raw.ts : "";
-  const threadTs = typeof raw.thread_ts === "string" ? raw.thread_ts : threadRootTs;
+  const threadTs = typeof raw.thread_ts === "string" ? raw.thread_ts : options.threadTs;
   const user = typeof raw.user === "string" ? raw.user : undefined;
   const botId = typeof raw.bot_id === "string" ? raw.bot_id : undefined;
   const appId = typeof raw.app_id === "string" ? raw.app_id : undefined;
   const isMe =
-    (identity.botUserId !== undefined && user === identity.botUserId) ||
-    (identity.appId !== undefined && appId === identity.appId);
+    (options.botUserId !== undefined && user === options.botUserId) ||
+    (options.appId !== undefined && appId === options.appId);
   return {
     text,
     markdown: slackMrkdwnToGfm(text),

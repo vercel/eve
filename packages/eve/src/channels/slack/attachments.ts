@@ -98,36 +98,72 @@ async function resolveStubAttachments(
   return resolved.flat();
 }
 
-export async function collectInboundFileParts(input: {
+/** The files of one inbound message, and the thread messages eve looks back in for more. */
+export interface SlackTurnFiles {
+  readonly attachments: readonly SlackAttachment[];
+  readonly recentMessages: readonly SlackThreadMessage[];
+}
+
+/**
+ * Loads what {@link selectSlackFileParts} needs from Slack: the mention's attachments with stubs
+ * filled from files.info, and the thread's recent messages when eve has to look back for files.
+ */
+export async function loadSlackTurnFiles(input: {
   readonly mention: Pick<SlackMessage, "attachments" | "threadTs" | "ts">;
   readonly thread: SlackThread;
   readonly policy: UploadPolicy;
   readonly isMentioned: boolean;
-  readonly botUserId: string | undefined;
   readonly fetchThreadWindow?: (
     latest: string,
     size: number,
   ) => Promise<readonly SlackThreadMessage[] | undefined>;
   readonly fetchFileInfo?: (fileId: string) => Promise<Record<string, unknown> | undefined>;
-}): Promise<MessageFilePart[]> {
-  const fromMention = collectSlackFileParts(
-    await resolveStubAttachments(input.mention.attachments, input.policy, input.fetchFileInfo),
+}): Promise<SlackTurnFiles> {
+  const attachments = await resolveStubAttachments(
+    input.mention.attachments,
     input.policy,
+    input.fetchFileInfo,
   );
-  if (fromMention.length > 0 || !input.isMentioned) return fromMention;
-  if (isUploadsDisabled(input.policy)) return [];
-  if (input.mention.threadTs === input.mention.ts) return [];
+  const noLookBack = { attachments, recentMessages: [] };
+  if (collectSlackFileParts(attachments, input.policy).length > 0 || !input.isMentioned) {
+    return noLookBack;
+  }
+  if (isUploadsDisabled(input.policy)) return noLookBack;
+  if (input.mention.threadTs === input.mention.ts) return noLookBack;
 
   if (input.thread.recentMessages.length === 0) {
     try {
       await input.thread.refresh();
     } catch (error) {
       log.warn("slack thread refresh failed for attachment collection", { error });
-      return [];
+      return noLookBack;
     }
   }
 
-  const recent = await withTrigger(input);
+  return { attachments, recentMessages: await withTrigger(input) };
+}
+
+/**
+ * The file parts eve's Slack channel sends with an inbound message: the message's own files, or,
+ * when it mentions the app in a thread and has none, the files of up to 10 earlier messages back
+ * to the previous mention of the app, skipping the app's own messages.
+ */
+export function selectSlackFileParts(input: {
+  readonly mention: { readonly attachments: readonly SlackAttachment[] } & Pick<
+    SlackMessage,
+    "threadTs" | "ts"
+  >;
+  readonly recentMessages: readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text" | "ts">[];
+  readonly policy: UploadPolicy;
+  readonly isMentioned: boolean;
+  readonly botUserId: string | undefined;
+}): MessageFilePart[] {
+  const fromMention = collectSlackFileParts(input.mention.attachments, input.policy);
+  if (fromMention.length > 0 || !input.isMentioned) return fromMention;
+  if (isUploadsDisabled(input.policy)) return [];
+  if (input.mention.threadTs === input.mention.ts) return [];
+
+  const recent = input.recentMessages;
   const trigger = recent.findIndex((message) => message.ts === input.mention.ts);
   if (trigger === -1) return [];
   const earlier = recent.slice(Math.max(0, trigger - THREAD_LOOKBACK_MESSAGES), trigger);

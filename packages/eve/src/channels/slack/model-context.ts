@@ -1,9 +1,17 @@
 import { createContextTagNeutralizer } from "#channel/context-block.js";
+import { mergeUploadPolicy, type UploadPolicyInput } from "#channel/upload-policy.js";
 import type { SlackThreadMessage } from "#channels/slack/api.js";
-import type { SlackAuthor, SlackMessage, SlackMessageEdit } from "#channels/slack/inbound.js";
+import { buildSlackTurnMessage, selectSlackFileParts } from "#channels/slack/attachments.js";
+import type {
+  SlackAttachment,
+  SlackAuthor,
+  SlackMessage,
+  SlackMessageEdit,
+} from "#channels/slack/inbound.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import type { SlackUserInfo } from "#channels/slack/user-info.js";
 import { diffLines } from "#shared/line-diff.js";
+import type { MessageContent } from "#shared/message-content.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 
 interface SlackModelMessageInput {
@@ -90,6 +98,8 @@ export type SlackModelTurnOptions = {
         | (Pick<SlackAuthor, "userId"> &
             Partial<Pick<SlackAuthor, "displayName" | "email" | "fullName">>)
         | undefined;
+      /** Files attached to the message, with the URLs Slack gives them. */
+      readonly attachments?: readonly SlackAttachment[] | undefined;
     };
   /** Slack user id of the receiving app. */
   readonly botUserId?: string | undefined;
@@ -97,6 +107,8 @@ export type SlackModelTurnOptions = {
   readonly isMentioned: boolean;
   /** The `guidance` from the message hook's result. */
   readonly guidance?: string | undefined;
+  /** The channel's `uploadPolicy`, which decides which files go into `content`. */
+  readonly uploadPolicy?: UploadPolicyInput | undefined;
 } & (
   | {
       readonly edit?: undefined;
@@ -118,6 +130,15 @@ export type SlackModelTurnOptions = {
              * before its own block.
              */
             readonly startsSession: boolean;
+            /**
+             * The thread's recent messages through the inbound message, as
+             * {@link SlackThread.recentMessages} holds them. When the message mentions the app and
+             * has no files, eve sends the files of up to 10 messages before it, back to the
+             * previous mention of the app.
+             */
+            readonly recentMessages?:
+              | readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text" | "ts">[]
+              | undefined;
           }
         | undefined;
       /**
@@ -127,7 +148,7 @@ export type SlackModelTurnOptions = {
       readonly history?: readonly SessionHistoryMessage[] | undefined;
     }
   | {
-      /** The edit. eve adds neither thread context nor history to an edit. */
+      /** The edit. eve adds no thread context, history, or files to an edit. */
       readonly edit: Pick<SlackMessageEdit, "editedTs"> &
         Partial<Pick<SlackMessageEdit, "previousText">>;
       readonly thread?: undefined;
@@ -141,6 +162,11 @@ type SlackModelThreadMessage = NonNullable<SlackModelTurnOptions["thread"]>["mes
 export interface SlackModelTurn {
   /** The turn's message text, ending with the `<slack_message>` or `<slack_message_edit>` block. */
   readonly message: string;
+  /**
+   * What the channel sends: `message`, followed by file parts for the files eve sends with it.
+   * A file part's `data` is the file's Slack URL, which the channel downloads with its bot token.
+   */
+  readonly content: MessageContent;
   /** History the new session starts from. */
   readonly history?: readonly SessionHistoryMessage[];
 }
@@ -150,13 +176,20 @@ export interface SlackModelTurn {
  * Slack. The Slack channel builds every inbound message with this function, so a test or eval
  * can send an agent the same input over another channel.
  *
- * The result leaves out the message's attached files and the hook's `context`, which the Slack
- * channel sends beside the message.
+ * The result leaves out the hook's `context`, which the Slack channel sends beside the message.
  */
 export function slackModelTurn(input: SlackModelTurnOptions): SlackModelTurn {
   if (input.edit !== undefined) {
-    return { message: formatSlackModelMessage(inboundEditModelMessage(input, input.edit)) };
+    const message = formatSlackModelMessage(inboundEditModelMessage(input, input.edit));
+    return { message, content: message };
   }
+  const files = selectSlackFileParts({
+    botUserId: input.botUserId,
+    isMentioned: input.isMentioned,
+    mention: { ...input.message, attachments: input.message.attachments ?? [] },
+    policy: mergeUploadPolicy(input.uploadPolicy),
+    recentMessages: input.thread?.recentMessages ?? [],
+  });
 
   const attributed = formatSlackModelMessage(inboundModelMessage(input));
   const priorMessages = input.thread?.messages ?? [];
@@ -164,13 +197,20 @@ export function slackModelTurn(input: SlackModelTurnOptions): SlackModelTurn {
   const seedsHistory =
     priorMessages.length > 0 && input.history === undefined && input.thread?.startsSession === true;
   if (seedsHistory) {
-    return { message: attributed, history: threadSessionHistory(priorMessages, users) };
+    return {
+      message: attributed,
+      content: buildSlackTurnMessage(attributed, files),
+      history: threadSessionHistory(priorMessages, users),
+    };
   }
   const message =
     priorMessages.length === 0
       ? attributed
       : `${formatThreadContext(priorMessages, users)}\n\n${attributed}`;
-  return input.history === undefined ? { message } : { message, history: input.history };
+  const content = buildSlackTurnMessage(message, files);
+  return input.history === undefined
+    ? { message, content }
+    : { message, content, history: input.history };
 }
 
 function inboundModelMessage(input: SlackModelTurnOptions): SlackModelMessageInput {
