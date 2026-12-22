@@ -79,7 +79,8 @@ export function createEveCoreHost(): CoreHost {
       normalizeProviderToolHistory,
       webSearchProvider: {
         resolveWebSearchBackend,
-        resolveWebSearchProviderTool: (backend) => resolveWebSearchProviderTool(backend as never),
+        resolveWebSearchProviderTool: (backend, selection) =>
+          resolveWebSearchProviderTool(backend as never, selection),
       },
     },
     telemetry: {

@@ -16,7 +16,7 @@ import { isBrandedInstructionsEntry } from "#shared/instructions-definition.js";
 import {
   authoredEvaluate,
   digestOf,
-  dynamicSlotLayer,
+  dynamicLayer,
   mergeAnnouncements,
 } from "#definitions/cached-slot.js";
 import {
@@ -138,7 +138,7 @@ export function dynamicInstructionsLayer(
 ): HarnessLayer {
   const id = `instructions:${resolver.slug}`;
   const evaluate = authoredEvaluate(resolver.evaluate);
-  return dynamicSlotLayer(
+  return dynamicLayer(
     { id, label: resolver.logicalPath },
     async (evaluation) => ({ value: instructionOf(resolver, await evaluate(evaluation)) }),
     {

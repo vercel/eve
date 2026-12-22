@@ -351,6 +351,8 @@ export interface SlackHandle {
   readonly threadTs: string;
   /** Whether the session serves a Slack code channel. */
   readonly codeChannel: boolean;
+  /** Slack workspace id where the app is installed, when known. */
+  readonly installationTeamId?: string;
   /** Slack team id, when the inbound event carried one. */
   readonly teamId: string | undefined;
 
@@ -384,6 +386,8 @@ export interface SlackHandle {
  * workspace identity and the raw Web API escape hatch.
  */
 export interface SlackWorkspaceHandle {
+  /** Slack workspace id where the app is installed, when known. */
+  readonly installationTeamId?: string;
   /** Slack team id carried by the Events API envelope, when present. */
   readonly teamId: string | undefined;
 
@@ -401,6 +405,7 @@ export function buildSlackWorkspaceHandle(input: {
   readonly teamId: string | undefined;
 }): SlackWorkspaceHandle {
   return {
+    installationTeamId: input.installationTeamId,
     teamId: input.teamId,
     request: createSlackRequester(input.api, input.botToken, { teamId: input.installationTeamId }),
   };
@@ -926,6 +931,7 @@ export function buildSlackBinding(input: {
       return currentThreadTs;
     },
     codeChannel,
+    installationTeamId: input.installationTeamId,
     teamId: input.teamId,
     request,
     uploadFiles,

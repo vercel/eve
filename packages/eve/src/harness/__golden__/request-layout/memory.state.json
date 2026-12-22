@@ -74,7 +74,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "vJgO2-K3ACRpQj5AbMtyI3"
+      "shape": "cps8-iW_xsc-d66gPsuhzP"
     },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
@@ -118,6 +118,11 @@
               "id": "eve-test/layout"
             }
           }
+        },
+        "tool::team": {
+          "digest": "dCNOmK_nSY-12vHzasLXis",
+          "since": 1,
+          "value": null
         }
       }
     },
@@ -164,18 +169,18 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0006297229219143577,
+          "estimateRatio": 0.0006277463904582549,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 3,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
               "promptMessageCount": 3,
-              "requestEnvelopeTokens": 1513
+              "requestEnvelopeTokens": 1518
             }
           },
           "recentRewrite": true,
-          "requestEnvelopeTokens": 1513
+          "requestEnvelopeTokens": 1518
         },
         "continuationToken": "http:layout-memory",
         "sandboxState": {
@@ -215,7 +220,8 @@
                     }
                   ],
                   "source": {
-                    "channel": "channel:http"
+                    "channel": "channel:http",
+                    "channelName": "http"
                   },
                   "startedAt": "<time>",
                   "status": "settled",

@@ -178,6 +178,7 @@ export function recordErrorOnSpan(span: Span, error: unknown): void {
 
 export const eveLoggingTelemetrySink: TelemetryHost = {
   inspectError: inspectErrorDetail,
+  redactsErrorContent: () => currentCapture()?.recordOutputs === false,
   recordErrorOnActiveSpan(message, fields) {
     const span = trace.getActiveSpan();
     if (span === undefined) return;

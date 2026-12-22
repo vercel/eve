@@ -8,8 +8,10 @@ import type {
   InstrumentationModelCallCompletedEvent,
   InstrumentationModelCallStartedEvent,
   InstrumentationOperationRef,
+  InstrumentationProviderToolCall,
   InstrumentationCallRequestedEvent,
 } from "#instrumentation/lifecycle.js";
+import { isObject } from "#shared/guards.js";
 import {
   attemptIdempotencyKey,
   modelCallIdempotencyKey,
@@ -245,6 +247,44 @@ function toModelCallStarted(
   });
 }
 
+function extractTimeToFirstResponseMs(
+  operationId: string | undefined,
+  source: TelemetryEvent<"onLanguageModelCallEnd">,
+): number | undefined {
+  const perf = (
+    source as {
+      readonly performance?: {
+        readonly responseTimeMs?: unknown;
+        readonly timeToFirstOutputMs?: unknown;
+      };
+    }
+  ).performance;
+  if (perf === undefined) return undefined;
+  const raw =
+    operationId === "ai.streamText"
+      ? perf.timeToFirstOutputMs
+      : operationId === "ai.generateText"
+        ? perf.responseTimeMs
+        : undefined;
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined;
+}
+
+function extractProviderToolCalls(
+  content: readonly unknown[],
+): readonly InstrumentationProviderToolCall[] | undefined {
+  const seen = new Map<string, InstrumentationProviderToolCall>();
+  for (const part of content) {
+    if (!isObject(part) || part.providerExecuted !== true) continue;
+    const type = part.type;
+    if (type !== "tool-call" && type !== "tool-result" && type !== "tool-error") continue;
+    const callId = part.toolCallId;
+    const toolName = part.toolName;
+    if (typeof callId !== "string" || typeof toolName !== "string") continue;
+    if (!seen.has(callId)) seen.set(callId, Object.freeze({ callId, toolName }));
+  }
+  return seen.size > 0 ? Object.freeze([...seen.values()]) : undefined;
+}
+
 function toModelCallCompleted(
   state: AttemptState,
   idempotencyKey: string,
@@ -252,6 +292,8 @@ function toModelCallCompleted(
   content: readonly unknown[],
   providerMetadata: Readonly<Record<string, unknown>> | undefined,
 ): InstrumentationModelCallCompletedEvent {
+  const providerToolCalls = extractProviderToolCalls(content);
+  const timeToFirstResponseMs = extractTimeToFirstResponseMs(state.operation?.operationId, source);
   return Object.freeze({
     outcome: "completed",
     content: state.capturesOutputs
@@ -263,11 +305,13 @@ function toModelCallCompleted(
         : state.capturesOutputs
           ? providerMetadata
           : structuralProviderMetadata(providerMetadata),
+    ...(providerToolCalls !== undefined && { providerToolCalls }),
     finishReason: source.finishReason,
     idempotencyKey,
     responseModelId: source.modelId,
     responseId: source.responseId,
     scope: state.scope,
+    ...(timeToFirstResponseMs !== undefined && { timeToFirstResponseMs }),
     type: "model.call.settled",
     usage: Object.freeze(modelUsage(source.usage)),
   });

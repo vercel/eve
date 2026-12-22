@@ -1,4 +1,18 @@
 import { isObject } from "#shared/guards.js";
+import type { WebSearchProviderOptions } from "#shared/web-search-exa.js";
+
+export type {
+  WebSearchExaCategory,
+  WebSearchExaContentsOptions,
+  WebSearchExaExtrasOptions,
+  WebSearchExaHighlightsOptions,
+  WebSearchExaOptions,
+  WebSearchExaTextOptions,
+  WebSearchExaTextSection,
+  WebSearchExaTextVerbosity,
+  WebSearchExaType,
+  WebSearchProviderOptions,
+} from "#shared/web-search-exa.js";
 
 /** Web search providers that AI Gateway runs for any Gateway model. */
 export const WEB_SEARCH_FALLBACK_PROVIDERS = ["exa", "parallel", "browserbase", "tako"] as const;
@@ -23,9 +37,13 @@ export interface WebSearchSelection {
   readonly provider: WebSearchProvider;
   /** Used when `provider` can't serve the model; without it, that model gets no `web_search`. */
   readonly fallback?: WebSearchFallbackProvider;
+  /** Per-provider options forwarded to the matching search backend when it runs. */
+  readonly providerOptions?: WebSearchProviderOptions;
 }
 
 export const WEB_SEARCH_TOOL_KIND = "eve:web-search-tool";
+
+export const WEB_SEARCH_TOOL_BRAND: symbol = Symbol.for("eve:web-search-tool-brand");
 
 /**
  * Provider-managed web search configuration.
@@ -38,6 +56,8 @@ export interface WebSearchToolDefinition {
   readonly kind: typeof WEB_SEARCH_TOOL_KIND;
   readonly provider: WebSearchProvider;
   readonly fallback?: WebSearchFallbackProvider;
+  /** Per-provider options forwarded to the matching search backend when it runs. */
+  readonly providerOptions?: WebSearchProviderOptions;
 }
 
 export const WEB_SEARCH_TOOL_NAME = "web_search";
@@ -49,6 +69,10 @@ export function isWebSearchToolDefinition(value: unknown): value is WebSearchToo
   return isObject(value) && value.kind === WEB_SEARCH_TOOL_KIND;
 }
 
+export function isBrandedWebSearchTool(value: unknown): value is WebSearchToolDefinition {
+  return isWebSearchToolDefinition(value) && Reflect.get(value, WEB_SEARCH_TOOL_BRAND) === true;
+}
+
 export function assertWebSearchToolName(name: string): void {
   if (name !== WEB_SEARCH_TOOL_NAME) {
     throw new Error(
@@ -57,60 +81,65 @@ export function assertWebSearchToolName(name: string): void {
   }
 }
 
-function readOneOf<const T extends string>(
-  value: unknown,
-  allowed: readonly T[],
-  field: string,
-  message: string,
-): T {
-  if (typeof value !== "string") {
-    throw new Error(`${message} Expected a string, got ${typeof value}.`);
-  }
-  if (!(allowed as readonly string[]).includes(value)) {
-    throw new Error(`${message} Expected "${field}" to be one of: ${allowed.join(", ")}.`);
-  }
-  return value as T;
-}
-
 export function validateWebSearchSelection(value: unknown, message: string): WebSearchSelection {
-  if (!isObject(value)) {
-    throw new Error(`${message} Expected an object.`);
+  function fail(detail: string): never {
+    throw new Error(`${message} ${detail}`);
   }
-  if (value.deferred !== undefined) {
-    throw new Error(
-      `${message} Provider tools can't be deferred: the provider has to see their definition. Remove "deferred".`,
+  function oneOf<const T extends string>(
+    candidate: unknown,
+    allowed: readonly T[],
+    field: string,
+  ): T {
+    if (typeof candidate !== "string") fail(`Expected a string, got ${typeof candidate}.`);
+    if (!(allowed as readonly string[]).includes(candidate)) {
+      fail(`Expected "${field}" to be one of: ${allowed.join(", ")}.`);
+    }
+    return candidate as T;
+  }
+  if (!isObject(value)) fail("Expected an object.");
+  const { deferred, fallback, provider: rawProvider, providerOptions } = value;
+  if (deferred !== undefined) {
+    fail(
+      'Provider tools can\'t be deferred: the provider has to see their definition. Remove "deferred".',
     );
   }
   for (const key of Object.keys(value)) {
-    if (key !== "fallback" && key !== "kind" && key !== "provider") {
-      throw new Error(`${message} Unknown key "${key}".`);
+    if (key !== "fallback" && key !== "kind" && key !== "provider" && key !== "providerOptions") {
+      fail(`Unknown key "${key}".`);
     }
   }
-  const provider = readOneOf(value.provider, WEB_SEARCH_PROVIDERS, "provider", message);
-  if (value.fallback === undefined) {
-    return { provider };
+  const provider = oneOf(rawProvider, WEB_SEARCH_PROVIDERS, "provider");
+  const selection: {
+    fallback?: WebSearchFallbackProvider;
+    provider: WebSearchProvider;
+    providerOptions?: WebSearchProviderOptions;
+  } = { provider };
+  if (fallback !== undefined) {
+    if (provider !== "native") {
+      fail(
+        `"fallback" applies only to provider "native"; provider "${provider}" serves every AI Gateway model.`,
+      );
+    }
+    selection.fallback = oneOf(fallback, WEB_SEARCH_FALLBACK_PROVIDERS, "fallback");
   }
-  if (provider !== "native") {
-    throw new Error(
-      `${message} "fallback" applies only to provider "native"; provider "${provider}" serves every AI Gateway model.`,
-    );
+  if (providerOptions !== undefined) {
+    if (!isObject(providerOptions)) fail('Expected "providerOptions" to be an object.');
+    if (Object.keys(providerOptions).length > 0) {
+      selection.providerOptions = providerOptions as WebSearchProviderOptions;
+    }
   }
-  const fallback = readOneOf(value.fallback, WEB_SEARCH_FALLBACK_PROVIDERS, "fallback", message);
-  return { fallback, provider: "native" };
+  return selection;
 }
 
 export function resolveWebSearchActivityLabel(input: unknown): string {
-  if (input === null || typeof input !== "object") return "Search";
-  const record = input as Record<string, unknown>;
-  const action = record.action;
-  const providerAction =
-    action !== null && typeof action === "object" ? (action as Record<string, unknown>) : undefined;
+  if (!isObject(input)) return "Search";
+  const providerAction = isObject(input.action) ? input.action : undefined;
   const queries = providerAction?.queries;
   const providerDetail = Array.isArray(queries)
     ? queries.find((query) => typeof query === "string")
     : (providerAction?.query ?? providerAction?.url ?? providerAction?.pattern);
   const raw =
-    record.query ?? record.objective ?? record.search_query ?? record.searchQuery ?? providerDetail;
+    input.query ?? input.objective ?? input.search_query ?? input.searchQuery ?? providerDetail;
   if (typeof raw !== "string" && typeof raw !== "number") return "Search";
   const detail = String(raw).trim();
   return detail === "" ? "Search" : `Search ${detail}`;

@@ -1,7 +1,7 @@
 import type { CallState } from "#protocol/session-projection/ui-selectors.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import type { CapabilityKind } from "#protocol/session-events/families/call.js";
-import type { ErrorInfo } from "#protocol/session-events/envelope.js";
+import type { ErrorInfo, JsonObject } from "#protocol/session-events/envelope.js";
 import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 
 /**
@@ -36,6 +36,8 @@ export interface EveMessageMetadata {
   readonly result?: unknown;
   readonly status?: "complete" | "failed" | "streaming" | "submitted";
   readonly turnId?: string;
+  /** Durable per-turn metadata attached when this message's turn started. */
+  readonly turnMetadata?: JsonObject;
 }
 
 /** One renderable custom data part of an {@link EveMessage}, discriminated by `kind`. */

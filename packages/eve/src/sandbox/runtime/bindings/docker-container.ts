@@ -19,7 +19,6 @@ export async function startDockerContainer(input: {
   readonly image: string;
   readonly initialNetworkPolicy: DockerSandboxNetworkPolicy;
   readonly options: ResolvedDockerSandboxOptions;
-  readonly resourcesPath?: string;
   readonly role: "session" | "template-build";
   readonly tags?: Readonly<Record<string, string>>;
 }): Promise<void> {
@@ -43,13 +42,6 @@ export async function startDockerContainer(input: {
   if (input.initialNetworkPolicy === "deny-all") {
     args.push("--network", "none");
   }
-  if (input.resourcesPath !== undefined) {
-    args.push(
-      "--mount",
-      `type=bind,src=${input.resourcesPath},dst=${DOCKER_RESOURCES_MOUNT_PATH},readonly`,
-    );
-  }
-
   args.push(
     "--workdir",
     WORKSPACE_ROOT,
@@ -62,6 +54,74 @@ export async function startDockerContainer(input: {
   expectDockerSuccess(
     await input.cli.run(args),
     `start sandbox container "${input.containerName}" from "${input.image}"`,
+  );
+}
+
+export async function copyDockerResources(
+  cli: DockerCli,
+  containerIdentity: string,
+  resourcesPath: string,
+): Promise<void> {
+  expectDockerSuccess(
+    await cli.run([
+      "exec",
+      "--user",
+      "root",
+      containerIdentity,
+      "/bin/sh",
+      "-c",
+      `mkdir -p ${DOCKER_RESOURCES_MOUNT_PATH} && chmod a+rx /eve ${DOCKER_RESOURCES_MOUNT_PATH}`,
+    ]),
+    `create "${DOCKER_RESOURCES_MOUNT_PATH}" in container "${containerIdentity}"`,
+  );
+  expectDockerSuccess(
+    await cli.run([
+      "cp",
+      `${resourcesPath}/.`,
+      `${containerIdentity}:${DOCKER_RESOURCES_MOUNT_PATH}`,
+    ]),
+    `copy sandbox resources into container "${containerIdentity}"`,
+  );
+  const defaultUser = await cli.run([
+    "exec",
+    containerIdentity,
+    "/bin/sh",
+    "-c",
+    'printf "%s:%s" "$(id -u)" "$(id -g)"',
+  ]);
+  const owner = defaultUser.exitCode === 0 ? defaultUser.stdout.trim() : "";
+  if (/^\d+:\d+$/u.test(owner) && owner !== "0:0") {
+    expectDockerSuccess(
+      await cli.run([
+        "exec",
+        "--user",
+        "root",
+        containerIdentity,
+        "chown",
+        "-Rh",
+        owner,
+        DOCKER_RESOURCES_MOUNT_PATH,
+      ]),
+      `set ownership of "${DOCKER_RESOURCES_MOUNT_PATH}" in container "${containerIdentity}"`,
+    );
+  }
+}
+
+export async function removeDockerResources(
+  cli: DockerCli,
+  containerIdentity: string,
+): Promise<void> {
+  expectDockerSuccess(
+    await cli.run([
+      "exec",
+      "--user",
+      "root",
+      containerIdentity,
+      "rm",
+      "-rf",
+      DOCKER_RESOURCES_MOUNT_PATH,
+    ]),
+    `remove "${DOCKER_RESOURCES_MOUNT_PATH}" from container "${containerIdentity}"`,
   );
 }
 

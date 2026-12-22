@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  formatSlackInboundMessage,
-  formatSlackThreadContext,
-} from "#channels/slack/model-context.js";
+import { slackModelTurn } from "#channels/slack/model-context.js";
 import {
   createWebFetchPolicyEvaluator,
   seenUrls,
@@ -179,32 +176,31 @@ describe("seenUrls policy", () => {
   });
 
   it("excludes <slack_thread_context> by default while admitting direct <slack_message> URLs", async () => {
-    const threadContext = formatSlackThreadContext([
-      {
-        botId: "B_ALERT",
-        isMe: false,
-        markdown: "Bot posted https://thread-only.example/inject",
-        raw: {},
-        text: "Bot posted https://thread-only.example/inject",
-        threadTs: "1.0",
-        ts: "1.1",
-        user: undefined,
-      },
-    ])!;
-    const inbound = formatSlackInboundMessage(
-      {
-        botUserId: "U_BOT",
+    const slackMessage = slackModelTurn({
+      botUserId: "U_BOT",
+      isMentioned: true,
+      message: {
+        author: { userId: "U_BARBA" },
         channelId: "C1",
-        isMentioned: true,
         teamId: "T1",
+        text: "Check https://direct-slack.example/page",
         threadTs: "1.0",
-        userId: "U_BARBA",
+        ts: "1.2",
       },
-      { text: "Check https://direct-slack.example/page", ts: "1.2" },
-    );
-    const messages: HistoryMessage[] = [
-      createUserMessage("user", `${threadContext}\n\n${inbound}`),
-    ];
+      thread: {
+        messages: [
+          {
+            botId: "B_ALERT",
+            isMe: false,
+            text: "Bot posted https://thread-only.example/inject",
+            threadTs: "1.0",
+            ts: "1.1",
+          },
+        ],
+        startsSession: false,
+      },
+    }).message;
+    const messages: HistoryMessage[] = [createUserMessage("user", slackMessage)];
 
     await expect(
       evaluate(seenUrls(), messages, { url: "https://direct-slack.example/page" }),

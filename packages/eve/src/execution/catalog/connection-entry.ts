@@ -312,6 +312,7 @@ async function executeWithDeadline(
     return await client.executeTool(toolName, input, {
       abortSignal: turn === undefined ? deadline.signal : AbortSignal.any([turn, deadline.signal]),
       callId: options.toolCallId,
+      ...(options.onProgress !== undefined && { onProgress: options.onProgress }),
     });
   } catch (error) {
     if (!deadline.signal.aborted || turn?.aborted === true) throw error;

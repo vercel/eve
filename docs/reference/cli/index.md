@@ -17,7 +17,7 @@ The `eve` CLI scaffolds, runs, inspects, and deploys agents. Run it from the app
 | `eve dev`                                      | Start the local development server and terminal UI     |
 | `eve remote connect --url <url>`               | Open the terminal UI or print one remote response      |
 | `eve remote info --url <url>`                  | Inspect an existing agent                              |
-| `eve acp [url]`                                | Serve a local or existing agent through ACP over stdio |
+| `eve acp [--url <url>]`                        | Serve a local or existing agent through ACP over stdio |
 | `eve info`                                     | Inspect the local application                          |
 | `eve set model [model] [--reasoning <effort>]` | Change model and reasoning settings                    |
 | `eve build` / `eve start`                      | Build or serve the application                         |
@@ -28,6 +28,8 @@ The `eve` CLI scaffolds, runs, inspects, and deploys agents. Run it from the app
 | `eve add [item]` / `eve registry <command>`    | Install and browse registry items                      |
 | `eve extension <command>`                      | Create and build extension packages                    |
 | `eve telemetry <command>`                      | Manage CLI telemetry collection                        |
+
+In an `agents/` workspace, workspace-aware commands (`eve dev`, `eve acp`, `eve info`, `eve start`, `eve set model`, `eve logs`, `eve traces`, `eve eval`, and `eve add`) accept `--agent <name>` to select one agent. Without it, a multi-agent workspace prompts in an interactive terminal and requires `--agent <name>` in non-interactive mode. `--agent` cannot be combined with a remote `--url` target.
 
 ## CLI telemetry
 
@@ -41,13 +43,13 @@ eve init [target] [--model <provider/model-id>] [--reasoning <effort>] [--non-in
 
 Creates a new agent app or adds an agent to an existing app. It always installs dependencies, and initializes Git in new directories.
 
-| Target                                                                                                     | What happens                                                                                                           |
-| ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `eve init my-agent`                                                                                        | Creates an agent project in `my-agent/`                                                                                |
-| `eve init` or `eve init .` in an empty directory                                                           | Creates an agent project in the current directory                                                                      |
-| `eve init` or `eve init .` in a directory with files other than environment metadata and no `package.json` | Refuses to overwrite the directory. Pass a new or empty target, such as `eve init my-agent`                            |
-| `eve init` or `eve init .` in an existing project                                                          | Adds `agent/` plus missing `eve`, `ai`, and `zod` dependencies. Requires `package.json` and no existing `agent/` files |
-| `eve init path/to/app`                                                                                     | Adds an agent to the existing package at `path/to/app`                                                                 |
+| Target                                                                                                     | What happens                                                                                                                              |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `eve init my-agent`                                                                                        | Creates an agent project in `my-agent/`                                                                                                   |
+| `eve init` or `eve init .` in an empty directory                                                           | Creates an agent project in the current directory                                                                                         |
+| `eve init` or `eve init .` in a directory with files other than environment metadata and no `package.json` | Refuses to overwrite the directory. Pass a new or empty target, such as `eve init my-agent`                                               |
+| `eve init` or `eve init .` in an existing project                                                          | Adds `agent/` plus missing `eve`, `ai`, `zod`, and `@vercel/connect` dependencies. Requires `package.json` and no existing `agent/` files |
+| `eve init path/to/app`                                                                                     | Adds an agent to the existing package at `path/to/app`                                                                                    |
 
 In non-interactive environments, an empty current directory (or one with only environment metadata) needs no target argument. A directory with other files and no `package.json` requires a new or empty target, such as `eve init my-agent`. A nested path such as `eve init apps/my-agent` creates missing parent directories.
 
@@ -114,22 +116,22 @@ The command validates and edits like `/model` in the dev TUI, and doesn't config
 eve add extension/agent-browser
 eve add channel/linear
 eve add channel/slack --skip-install
+eve add channel/slack --skip-setup
 eve add https://example.com/r/my-extension.json --overwrite
 eve registry add @acme=https://example.com/r/{name}.json
-eve registry search browser
-eve registry search browser --limit 5
-eve registry search browser --registry @acme
-eve registry view @acme/my-extension
+eve registry list [--registry <source>] [--json]
+eve registry search browser [--limit <count>] [--registry <source>] [--json]
+eve registry view @acme/my-extension [--json]
 eve add @acme/my-extension
 ```
 
-`eve add` asks before running an official item's declared setup, and runs multiple flows in declaration order. Interactive Vercel-backed setup signs in and creates or links a project when needed. `--yes` accepts detected or recommended answers.
+`eve add` asks before running an official item's declared setup, and runs multiple flows in declaration order. Interactive Vercel-backed setup signs in and creates or links a project when needed. `-y, --yes` accepts detected or recommended answers, `-o, --overwrite` replaces existing files, and `--skip-setup` installs files without running the item's setup flow.
 
 Coding agents should run `eve add <item> --non-interactive --yes`. This mode never prompts. When a setup decision is missing, the final NDJSON event includes a stable question key and a continuation command. Add the answer to that command as a repeatable `--answer 'key=<JSON value>'` option, which takes precedence over `--yes`. Follow a reported `eve link` prerequisite before retrying Vercel Connect setup. Don't put secrets in answers; use the integration's documented environment variable or secret store.
 
 When setup is skipped, cancelled, or needs more input, eve prints or returns an `eve add <item> --skip-install` continuation. It reruns the item's setup flows without reinstalling registry files.
 
-`eve registry add` records sources in `package.json#registries`. `eve registry list` shows the official catalog and all configured sources. `eve registry search` also searches [skills.sh](https://skills.sh) as `@skills`, and groups results by source with each source's result count. Search returns up to 10 matches per source; pass `--limit <count>` for 1 to 100. Pass `--registry` to list or search one URL or namespace. Official and other universal items with explicit file targets don't need shadcn project configuration.
+`eve registry add` records sources in `package.json#registries`. `eve registry list` shows the official catalog and all configured sources. `eve registry search` also searches [skills.sh](https://skills.sh) as `@skills`, and groups results by source with each source's result count. Search returns up to 10 matches per source; pass `--limit <count>` for 1 to 100. Pass `-r, --registry <source>` to list or search one URL or namespace, and `--json` on `list`, `search`, or `view` for machine-readable output. Official and other universal items with explicit file targets don't need shadcn project configuration.
 
 [eve info, eve build, and eve start Commands](./_parts/cli/build-inspect-start.md "eve:include")
 
@@ -149,11 +151,11 @@ For CI or an agent, pass `--non-interactive` and `--project`. Like `vercel link`
 ## `eve deploy`
 
 ```bash
-eve deploy
-eve deploy --non-interactive --yes [--project <name-or-id>] [--team <team-id-or-slug>]
+eve deploy [--no-trace-sampling]
+eve deploy --non-interactive --yes [--project <name-or-id>] [--team <team-id-or-slug>] [--no-trace-sampling]
 ```
 
-Deploys the agent to Vercel production (`vercel deploy --prod`), installing dependencies first and pulling environment variables after. A linked project deploys with or without a TTY. In a terminal, an unlinked project signs in to Vercel if needed and runs the `eve link` pickers.
+Deploys the agent to Vercel production (`vercel deploy --prod`), installing dependencies first and pulling environment variables after. A linked project deploys with or without a TTY. In a terminal, an unlinked project signs in to Vercel if needed and runs the `eve link` pickers. Pass `--no-trace-sampling` to skip enabling 100% Vercel trace sampling for a new project.
 
 For CI or an agent, pass `--non-interactive --yes`; `--yes` confirms the production deployment. `--project` links that Vercel project and pulls its environment before deploying, and `--team` works as in `eve link`. Without `--project`, the directory must already be linked. This mode never opens a picker, browser, or login flow.
 

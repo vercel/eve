@@ -19,7 +19,8 @@ export function buildRouteTool(
     "~standard": {
       ...base["~standard"],
       validate: async (value: unknown) => {
-        const res = await base["~standard"].validate(value);
+        const normalized = route.normalizeInput !== undefined ? route.normalizeInput(value) : value;
+        const res = await base["~standard"].validate(normalized);
         if (res.issues !== undefined) return res;
         const target = route.target(res.value, routeCtx);
         if ("issue" in target) return { issues: [{ message: target.issue, path: [target.path] }] };

@@ -1,9 +1,8 @@
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
-import type { CallResolver, ResolvedCall, ToolCallLike } from "#harness/types.js";
+import type { CallResolver, ToolCallLike } from "#harness/types.js";
 import type { Route } from "#shared/step-catalog.js";
-import type { ToolExecuteOptions } from "#tools/definition.js";
 
 export function historyCallNames(messages: readonly ModelMessage[]): ReadonlyMap<string, string> {
   const names = new Map<string, string>();
@@ -14,15 +13,6 @@ export function historyCallNames(messages: readonly ModelMessage[]): ReadonlyMap
     }
   }
   return names;
-}
-
-export function runEntryCall(
-  resolved: ResolvedCall<ToolCallLike>,
-  options: ToolExecuteOptions,
-): unknown {
-  const { call, definition } = resolved;
-  if (definition.execute === undefined) throw new Error(`"${call.toolName}" cannot run.`);
-  return definition.execute(call.input, options);
 }
 
 type StepFields = { readonly [K in keyof Required<HarnessStepResult>]: HarnessStepResult[K] };

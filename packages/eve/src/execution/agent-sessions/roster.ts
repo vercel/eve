@@ -1,6 +1,6 @@
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { ownerReference } from "#execution/agent-sessions/owner.js";
-import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import {
   type DynamicSubagentSelections,
   remoteAgentNames,

@@ -25,13 +25,18 @@ import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
 import { createChunkedKvBlobStore, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { encryptedBlobStore, encryptedStorage } from "#hosts/storage/encryption.js";
-import type { PlatformPubSub } from "#hosts/storage/postgres-pubsub.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import { createKvRuntimeBlobBackend } from "./attachments.js";
 import { toCoreAgentInput } from "./blueprint.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
 import { registerSessionStrategy, type RuntimeBackend, type StrategyInit } from "./internal.js";
+
+export interface PlatformPubSub {
+  publish(sessionId: string): Promise<void>;
+  subscribe(sessionId: string, onNotify: () => void): () => void;
+  close?(): Promise<void>;
+}
 import {
   agentIdentity,
   createAgentRuntimeCache,

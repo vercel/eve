@@ -39,9 +39,9 @@ import {
 } from "#shared/harness-definition.js";
 import {
   assertWebSearchToolName,
+  isBrandedWebSearchTool,
   isWebSearchToolDefinition,
   resolveWebSearchActivityLabel,
-  validateWebSearchSelection,
   WEB_SEARCH_TOOL_DESCRIPTION,
   type WebSearchSelection,
   type WebSearchToolDefinition,
@@ -432,9 +432,8 @@ export function webSearchHarnessToolDefinition(
     behavior: {
       availability: [],
       handling: {
-        ...(selection.fallback !== undefined && { fallback: selection.fallback }),
         kind: "provider-tool",
-        provider: selection.provider,
+        ...selection,
       },
     },
     description: WEB_SEARCH_TOOL_DESCRIPTION,
@@ -455,14 +454,18 @@ export function coreToolDefinition(
     | WebSearchToolDefinition,
 ): HarnessToolDefinition {
   if (isWebSearchToolDefinition(def)) {
-    const selection = validateWebSearchSelection(def, `Harness tool "${name}":`);
+    if (!isBrandedWebSearchTool(def)) {
+      throw new Error(`Harness tool "${name}" must be created with webSearch().`);
+    }
+    const selection: WebSearchSelection = {
+      ...(def.fallback !== undefined && { fallback: def.fallback }),
+      provider: def.provider,
+      ...(def.providerOptions !== undefined && { providerOptions: def.providerOptions }),
+    };
     return webSearchHarnessToolDefinition(name, selection, {
       version: declarationVersionFor({
         description: WEB_SEARCH_TOOL_DESCRIPTION,
-        inputSchema: {
-          fallback: selection.fallback ?? null,
-          provider: selection.provider,
-        },
+        inputSchema: JSON.parse(JSON.stringify({ fallback: null, ...selection })) as JsonValue,
         name,
       }),
     });

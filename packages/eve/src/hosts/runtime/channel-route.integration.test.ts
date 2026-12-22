@@ -1,4 +1,5 @@
 import { sessionTables } from "#protocol/session-projection/session-view.js";
+import { createHmac } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { createChannelRoute as createNextChannelRoute } from "#framework/adapters/next/runtime.js";
+import { slackChannel } from "#channels/slack/slackChannel.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler } from "#hosts/runtime/channel-route.js";
@@ -302,7 +303,7 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       { channels: { slack: singleRouteChannel }, storage: vercel({ dataDir }) },
     );
 
-    const { POST: POSTHandler } = createNextChannelRoute(rt, "slack", {
+    const POSTHandler = createChannelHandler(rt, "slack", {
       waitUntil: (p) => tasks.push(p),
     });
 
@@ -1094,10 +1095,10 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
     );
 
     const pumpTasks: Promise<unknown>[] = [];
-    const { OPTIONS, POST: nextPost } = createNextChannelRoute(rt, "slack-priv", {
+    const nextPost = createChannelHandler(rt, "slack-priv", {
       waitUntil: (p) => pumpTasks.push(p),
     });
-    const preflight = await OPTIONS(
+    const preflight = await nextPost(
       new Request("https://app.test/msg", {
         headers: {
           "access-control-request-method": "POST",
@@ -1838,6 +1839,115 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         triggeringUserId: "U_BOB",
       });
     } finally {
+      await rt.close();
+    }
+  });
+
+  it("clears oversized deferred Slack pendingThreadContext before metadata size validation", async () => {
+    const signingSecret = "test-signing-secret";
+    const threadTs = "1700000000.000001";
+    const bigA = "a".repeat(35_000);
+    const bigB = "b".repeat(35_000);
+    let threadReplies: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (request: string | URL | Request) => {
+        const url = String(request);
+        if (url.includes("conversations.replies")) {
+          return Response.json({ messages: threadReplies, ok: true });
+        }
+        if (url.includes("conversations.info")) {
+          return Response.json({ channel: { is_private: false }, ok: true });
+        }
+        return Response.json({ ok: true, ts: "1700000099.000001" });
+      });
+
+    const scripted = createScriptedModel(["First reply.", "Second reply."]);
+    const slack = slackChannel({
+      credentials: { botToken: "xoxb-test", signingSecret },
+      onAppMention: () => ({ auth: null }),
+      onMessage: () => ({ auth: null }),
+      threadContext: { since: "last-agent-reply" },
+    });
+    const rt = await createAgent(
+      {
+        instructions: "Reply briefly.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      },
+      {
+        channels: { slack },
+        storage: memory(),
+      },
+    );
+    const tasks: Promise<unknown>[] = [];
+    const handler = createChannelHandler(rt, "slack", {
+      waitUntil: (promise) => tasks.push(promise),
+    });
+    const signSlackRequest = (body: string) => {
+      const timestamp = String(Math.floor(Date.now() / 1000));
+      const signature = `v0=${createHmac("sha256", signingSecret)
+        .update(`v0:${timestamp}:${body}`)
+        .digest("hex")}`;
+      return new Request("https://eve.local/eve/v1/slack", {
+        body,
+        headers: {
+          "content-type": "application/json",
+          "x-slack-request-timestamp": timestamp,
+          "x-slack-signature": signature,
+        },
+        method: "POST",
+      });
+    };
+
+    try {
+      const m1 = { text: "<@U_BOT> start", thread_ts: threadTs, ts: threadTs, user: "U_ALICE" };
+      threadReplies = [m1];
+      const firstRes = await handler(
+        signSlackRequest(
+          JSON.stringify({
+            api_app_id: "A01",
+            authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+            event: { ...m1, channel: "C01", type: "app_mention" },
+            event_id: "EvBig1",
+            team_id: "T01",
+            type: "event_callback",
+          }),
+        ),
+      );
+      expect(firstRes.status).toBe(200);
+      await Promise.all(tasks.splice(0));
+
+      const m2 = { text: bigA, thread_ts: threadTs, ts: "1700000000.000002", user: "U_BOB" };
+      const m3 = { text: bigB, thread_ts: threadTs, ts: "1700000000.000003", user: "U_BOB" };
+      const m4 = {
+        text: "<@U_BOT> follow up",
+        thread_ts: threadTs,
+        ts: "1700000000.000004",
+        user: "U_ALICE",
+      };
+      threadReplies = [m1, m2, m3, m4];
+      const secondRes = await handler(
+        signSlackRequest(
+          JSON.stringify({
+            api_app_id: "A01",
+            authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+            event: { ...m4, channel: "C01", type: "app_mention" },
+            event_id: "EvBig2",
+            team_id: "T01",
+            type: "event_callback",
+          }),
+        ),
+      );
+      expect(secondRes.status).toBe(200);
+      await Promise.all(tasks.splice(0));
+
+      expect(scripted.calls).toHaveLength(2);
+      const secondRequestText = JSON.stringify(scripted.calls[1]);
+      expect(secondRequestText).toContain("<slack_thread_context>");
+      expect(secondRequestText).toContain("follow up");
+    } finally {
+      fetchSpy.mockRestore();
       await rt.close();
     }
   });

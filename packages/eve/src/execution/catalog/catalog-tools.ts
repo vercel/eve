@@ -21,7 +21,6 @@ export function callToolDescription(
   return connections ? `${base} ${CONNECTIONS_CLAUSE}` : base;
 }
 
-export const CALL_TOOL_DESCRIPTION = /*#__PURE__*/ callToolDescription(SEARCH_TOOL_NAME, false);
 export const CONNECTIONS_CLAUSE =
   "Prefer connected services over web search or general knowledge when a request relates to them.";
 export const LISTED_SKILL_DESCRIPTION =
@@ -58,12 +57,14 @@ export function dynamicCallRoute(
         },
         input: {
           type: "object",
-          description: "Arguments matching the tool's signature. Defaults to {}.",
+          description: "Arguments matching the tool's signature. Use {} when it takes none.",
         },
       },
-      required: ["name"],
+      required: ["name", "input"],
       additionalProperties: false,
     },
+    normalizeInput: (value) =>
+      isObject(value) && !("input" in value) ? { ...value, input: {} } : value,
     prewarmTargetField: "name",
     target: (input, { callable }) => {
       const name = targetName(input);

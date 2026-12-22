@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { Client, SessionStore } from "#client/index.js";
-import { createQueueRoute, createRouteHandler } from "#framework/adapters/next/runtime.js";
 import { memory } from "#hosts/runtime/fenced-strategy.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
@@ -139,7 +138,7 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     await runtime.close();
   });
 
-  it("wires createRouteHandler and createQueueRoute cleanly", async () => {
+  it("wires createFetchHandler and createQueueHandler cleanly", async () => {
     const runtime = createAgent(
       {
         instructions: "Echo.",
@@ -149,13 +148,13 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
       { storage: vercel({ dataDir: mktemp("eve-next-world-") }) },
     );
 
-    const { DELETE, GET, POST } = createRouteHandler(runtime, { public: true });
-    const { POST: queuePost } = createQueueRoute(runtime);
+    const handle = createFetchHandler(runtime, { public: true });
+    const queuePost = createQueueHandler(runtime);
 
-    const healthRes = await GET(new Request("https://eve.local/api/agent/eve/v1/health"));
+    const healthRes = await handle(new Request("https://eve.local/api/agent/eve/v1/health"));
     expect(healthRes.status).toBe(200);
 
-    const sendRes = await POST(
+    const sendRes = await handle(
       new Request("https://eve.local/api/agent/eve/v1/session/next-1", {
         body: JSON.stringify({ message: "Hello Next" }),
         headers: { "content-type": "application/json" },
@@ -169,7 +168,7 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     };
     expect(receipt.sessionId).toBe("next-1");
 
-    const cancelRes = await POST(
+    const cancelRes = await handle(
       new Request("https://eve.local/api/agent/eve/v1/session/next-1/cancel", {
         body: JSON.stringify({}),
         headers: { "content-type": "application/json" },
@@ -178,7 +177,7 @@ describe("createFetchHandler auth, controls, queue handler, and Next wrappers", 
     );
     expect(cancelRes.status).toBe(202);
 
-    const deleteRes = await DELETE(
+    const deleteRes = await handle(
       new Request("https://eve.local/api/agent/eve/v1/session/next-1", { method: "DELETE" }),
     );
     expect(deleteRes.status).toBe(202);

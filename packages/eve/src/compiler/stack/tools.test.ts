@@ -9,7 +9,13 @@ import {
   definitionSession,
 } from "./stack.fixtures.js";
 import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
+import { contextStorage } from "#context/container.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
+import {
+  runWorkflowProgramExecute,
+  runWorkflowProgramTask,
+} from "#hosts/workflow/dynamic-workflow/tool.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { captureLogRecords } from "#testing/log-records.js";
@@ -21,12 +27,13 @@ import { defineTool } from "#tools/definition.js";
 import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
+import { workflow } from "#public/tools/workflow.js";
+import { noReply } from "#tools/provided/no-reply.js";
 import { bash } from "#tools/provided/bash.js";
 import { WEB_SEARCH_TOOL_DESCRIPTION, webSearch } from "#tools/provided/web-search.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
-import { stepDraft } from "#definitions/harness/stack.js";
-import { contextStorage } from "#context/container.js";
+import { resolveStep } from "#definitions/harness/stack.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { nativeCatalog } from "#testing/catalog-fixtures.js";
 
@@ -156,6 +163,186 @@ describe("dynamic tools", () => {
       workflowId: "workflow//./tools/deploy//deploy",
     });
   });
+
+  it("compiles eve's built-in workflow({ mode: 'execute', tools: true }) from defineDynamic() and omits it on null", async () => {
+    let enabled = true;
+    const { ctx, harness } = definitionSession({
+      tools: [
+        {
+          evaluate: () =>
+            enabled
+              ? workflow({
+                  exclude: ["secret_lookup"],
+                  maxSubagents: 6,
+                  mode: "execute",
+                  tools: true,
+                })
+              : null,
+          slug: "workflow",
+        },
+        {
+          evaluate: () => ({
+            echo: defineTool({
+              description: "Echo text.",
+              execute: async () => ({ echoed: "ok" }),
+              inputSchema: { properties: { text: { type: "string" } }, type: "object" },
+              outputSchema: { properties: { echoed: { type: "string" } }, type: "object" },
+            }),
+            secret_lookup: defineTool({
+              description: "Read secret.",
+              execute: async () => ({ secret: "x" }),
+              inputSchema: {},
+              outputSchema: { properties: { secret: { type: "string" } }, type: "object" },
+            }),
+          }),
+          slug: "helpers",
+        },
+      ],
+    });
+    await beforeModelCall(ctx);
+
+    const offered = await dynamicTools(ctx);
+    const program = offered.find(({ name }) => name === "workflow");
+    expect(program).toMatchObject({
+      frameworkTool: true,
+      name: "workflow",
+      workflowProgram: {
+        exclude: ["secret_lookup"],
+        maxSubagents: 6,
+        tools: true,
+      },
+    });
+    expect(program?.execute).toBeUndefined();
+    expect(program?.workflowId).toBeUndefined();
+    expect(registrationOf(program!)).toMatchObject({
+      kind: "durable",
+      mode: "full",
+      program: {
+        exclude: ["secret_lookup"],
+        maxSubagents: 6,
+        tools: true,
+      },
+    });
+
+    const catalog = await nativeCatalog({
+      agentTools: new Map(),
+      ctx,
+      endsTurn: false,
+      harness,
+      session: { rootSessionId: "root-session" },
+    });
+    expect(catalog.advertised.get("workflow")).toBeDefined();
+    expect(catalog.describe(catalog.advertised.get("echo")!)).toContain(
+      "In workflow programs, tools.echo(input) resolves to:",
+    );
+    expect(catalog.describe(catalog.advertised.get("secret_lookup")!)).not.toContain(
+      "In workflow programs",
+    );
+
+    forgetSessionLive(ctx.get(SessionIdKey)!);
+    const { draft: metadataDraft } = await contextStorage.run(ctx, () =>
+      resolveStep(
+        {
+          config: { harness },
+          ctx,
+          finalReplyOnly: false,
+          session: { history: [], rootSessionId: "root-session", state: {} } as never,
+        },
+        { metadataOnly: true },
+      ),
+    );
+    const metadataTable = await contextStorage.run(ctx, () => metadataDraft.tools());
+    expect(metadataTable.entries.get("workflow")?.definition).toMatchObject({
+      frameworkTool: true,
+      workflowProgram: {
+        exclude: ["secret_lookup"],
+        maxSubagents: 6,
+        tools: true,
+      },
+    });
+
+    enabled = false;
+    await beforeModelCall(ctx);
+    expect((await dynamicTools(ctx)).map(({ name }) => name)).toEqual(["echo", "secret_lookup"]);
+    const disabledCatalog = await nativeCatalog({
+      agentTools: new Map(),
+      ctx,
+      endsTurn: false,
+      harness,
+      session: { rootSessionId: "root-session" },
+    });
+    expect(disabledCatalog.advertised.get("workflow")).toBeUndefined();
+    expect(disabledCatalog.describe(disabledCatalog.advertised.get("echo")!)).not.toContain(
+      "In workflow programs",
+    );
+  });
+
+  it.each([
+    [
+      "execute",
+      runWorkflowProgramExecute,
+      () => workflow({ maxSubagents: 4, mode: "execute" }),
+      4,
+      false,
+    ],
+    ["task", runWorkflowProgramTask, () => workflow({ maxSubagents: 3, mode: "task" }), 3, true],
+  ] as const)(
+    "compiles eve's built-in workflow({ mode: %j }) from defineDynamic() with workflowId, executeInput, and metadata",
+    async (entryPoint, fn, createTool, maxSubagents, expectsTaskTools) => {
+      const workflowId = `workflow//eve-test//dynamic-${entryPoint}`;
+      const previous = Object.getOwnPropertyDescriptor(fn, "workflowId");
+      Object.defineProperty(fn, "workflowId", {
+        configurable: true,
+        value: workflowId,
+        writable: true,
+      });
+      try {
+        const { ctx, harness } = definitionSession({
+          tools: [{ evaluate: createTool, slug: "workflow" }],
+        });
+        await beforeModelCall(ctx);
+
+        const [compiled] = await dynamicTools(ctx);
+        expect(compiled).toMatchObject({
+          behavior: {
+            handling: {
+              kind: "dispatch",
+              target: {
+                entryPoint,
+                kind: "workflow-tool-call",
+                workflowId,
+              },
+            },
+          },
+          execute: undefined,
+          frameworkTool: true,
+          name: "workflow",
+          workflowId,
+          workflowProgram: { maxSubagents },
+        });
+        expect(compiled?.executeInput?.({ js: "return 42;" })).toEqual({
+          js: "return 42;",
+          maxSubagents,
+        });
+
+        const catalog = await nativeCatalog({
+          agentTools: new Map(),
+          ctx,
+          endsTurn: false,
+          harness,
+          session: { rootSessionId: "root-session" },
+        });
+        expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(expectsTaskTools);
+        expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(expectsTaskTools);
+      } finally {
+        if (previous === undefined) {
+          Reflect.deleteProperty(fn, "workflowId");
+        } else {
+          Object.defineProperty(fn, "workflowId", previous);
+        }
+      }
+    },
+  );
 
   it("takes a name a dynamic connection gives up in the same call", async () => {
     let moved = false;
@@ -489,14 +676,29 @@ describe("dynamic tools", () => {
     expect(typedMap).toBeDefined();
 
     let provider: "parallel" | "exa" | "native" = "exa";
+    let exaMaxCharacters = 200;
     let evaluations = 0;
     const { ctx, harness } = definitionSession({
       tools: [
         {
           evaluate: () => {
             evaluations += 1;
-            return provider === "native"
-              ? { web_search: webSearch({ fallback: "parallel", provider: "native" }) }
+            if (provider === "native") {
+              return {
+                web_search: webSearch({
+                  fallback: "exa",
+                  provider: "native",
+                  providerOptions: { exa: { numResults: 4 } },
+                }),
+              };
+            }
+            return provider === "exa"
+              ? webSearch({
+                  provider: "exa",
+                  providerOptions: {
+                    exa: { contents: { highlights: { maxCharacters: exaMaxCharacters } } },
+                  },
+                })
               : webSearch({ provider });
           },
           slug: "web_search",
@@ -509,7 +711,11 @@ describe("dynamic tools", () => {
     expect(exaTool).toMatchObject({
       behavior: {
         availability: [],
-        handling: { kind: "provider-tool", provider: "exa" },
+        handling: {
+          kind: "provider-tool",
+          provider: "exa",
+          providerOptions: { exa: { contents: { highlights: { maxCharacters: 200 } } } },
+        },
       },
       description: WEB_SEARCH_TOOL_DESCRIPTION,
       frameworkTool: true,
@@ -518,6 +724,16 @@ describe("dynamic tools", () => {
     expect(exaTool!.label && exaTool!.label.start?.({ query: "eve" })).toBe("Search eve");
     const exaVersion = exaTool!.version;
 
+    exaMaxCharacters = 500;
+    await beforeModelCall(ctx);
+    const [updatedExaTool] = await dynamicTools(ctx);
+    expect(updatedExaTool?.behavior?.handling).toEqual({
+      kind: "provider-tool",
+      provider: "exa",
+      providerOptions: { exa: { contents: { highlights: { maxCharacters: 500 } } } },
+    });
+    expect(updatedExaTool?.version).not.toBe(exaVersion);
+
     provider = "parallel";
     await beforeModelCall(ctx);
     const [parallelTool] = await dynamicTools(ctx);
@@ -525,29 +741,27 @@ describe("dynamic tools", () => {
       kind: "provider-tool",
       provider: "parallel",
     });
-    expect(parallelTool?.version).not.toBe(exaVersion);
+    expect(parallelTool?.version).not.toBe(updatedExaTool?.version);
 
     provider = "native";
     await beforeModelCall(ctx);
     const [nativeTool] = await dynamicTools(ctx);
     expect(nativeTool?.behavior?.handling).toEqual({
-      fallback: "parallel",
+      fallback: "exa",
       kind: "provider-tool",
       provider: "native",
+      providerOptions: { exa: { numResults: 4 } },
     });
 
     const evalsBeforeMetadata = evaluations;
-    forgetSessionLive(ctx.get(SessionIdKey)!);
-    const draft = await contextStorage.run(ctx, () =>
-      stepDraft(
+    const { draft } = await contextStorage.run(ctx, () =>
+      resolveStep(
         {
           config: { harness },
           ctx,
           finalReplyOnly: false,
           session: { history: [], rootSessionId: undefined, state: {} } as never,
         },
-        undefined,
-        undefined,
         { metadataOnly: true },
       ),
     );
@@ -556,7 +770,12 @@ describe("dynamic tools", () => {
     expect(table.entries.get("web_search")?.definition).toMatchObject({
       behavior: {
         availability: [],
-        handling: { fallback: "parallel", kind: "provider-tool", provider: "native" },
+        handling: {
+          fallback: "exa",
+          kind: "provider-tool",
+          provider: "native",
+          providerOptions: { exa: { numResults: 4 } },
+        },
       },
       description: WEB_SEARCH_TOOL_DESCRIPTION,
       frameworkTool: true,
@@ -598,21 +817,79 @@ describe("dynamic tools", () => {
     );
 
     const harness = defineHarness({
-      tools: { web_search: webSearch({ provider: "exa" }) },
+      tools: {
+        web_search: webSearch({ provider: "exa", providerOptions: { exa: { numResults: 5 } } }),
+      },
     });
     expect(harness.layers[0]?.tools?.web_search).toMatchObject({
       kind: "eve:web-search-tool",
       provider: "exa",
+      providerOptions: { exa: { numResults: 5 } },
     });
-    expect(coreToolDefinition("web_search", webSearch({ provider: "exa" }))).toMatchObject({
+    const exaDefaultDef = coreToolDefinition("web_search", webSearch({ provider: "exa" }));
+    const exaConfiguredDef = coreToolDefinition(
+      "web_search",
+      webSearch({ provider: "exa", providerOptions: { exa: { numResults: 5 } } }),
+    );
+    expect(exaConfiguredDef).toMatchObject({
       behavior: {
         availability: [],
-        handling: { kind: "provider-tool", provider: "exa" },
+        handling: {
+          kind: "provider-tool",
+          provider: "exa",
+          providerOptions: { exa: { numResults: 5 } },
+        },
       },
       description: WEB_SEARCH_TOOL_DESCRIPTION,
       frameworkTool: true,
       name: "web_search",
     });
+    expect(exaConfiguredDef.version).not.toBe(exaDefaultDef.version);
+
+    const forgedWebSearch: ReturnType<typeof webSearch> = {
+      kind: "eve:web-search-tool",
+      provider: "exa",
+      providerOptions: { exa: { numResults: 0 } },
+    };
+    expect(() => defineHarness({ tools: { web_search: forgedWebSearch } })).toThrow(
+      'Harness layer "tools.web_search" must be a defineTool() or webSearch() definition.',
+    );
+    expect(() => coreToolDefinition("web_search", forgedWebSearch)).toThrow(
+      'Harness tool "web_search" must be created with webSearch().',
+    );
+    expect(() =>
+      defineHarness({
+        tools: {
+          web_search: {
+            ...webSearch({ provider: "exa" }),
+            providerOptions: { exa: { numResults: 0 } },
+          },
+        },
+      }),
+    ).toThrow('Harness layer "tools.web_search" must be a defineTool() or webSearch() definition.');
+    expect(() =>
+      webSearch({ provider: "exa", providerOptions: { exa: { numResults: 0 } } }),
+    ).toThrow('Expected "providerOptions.exa.numResults" to be between 1 and 100');
+  });
+
+  it("propagates interactionOnly for dynamic interaction-only tools", async () => {
+    const { ctx } = definitionSession({
+      tools: [
+        {
+          evaluate: () =>
+            defineTool({
+              description: "End without replying dynamically.",
+              execute: noReply.execute,
+              inputSchema: noReply.inputSchema,
+            }),
+          slug: "no_reply_dyn",
+        },
+      ],
+    });
+    await beforeModelCall(ctx);
+    const resolved = await dynamicTools(ctx);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.interactionOnly).toBe(true);
   });
 });
 

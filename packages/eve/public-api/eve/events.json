@@ -215,6 +215,8 @@
   "interaction",
   "interactions",
   "isCompleted",
+  "isConnectionEventDelivery",
+  "isSubscriptionDelivery",
   "isTerminal",
   "latestData",
   "nextPrompt",

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { startsReplyTurn } from "#channel/reply-turn.js";
 import { taskCards, type TaskCard } from "#channel/task-card.js";
+import { truncate as truncateText } from "#channel/text.js";
 import { contentPhase } from "#protocol/session-events/catalog.js";
 import { callTurn, openInteractions } from "#protocol/session-projection/selectors.js";
 import {
@@ -21,7 +22,12 @@ import { slackThreadTsParam } from "#channels/slack/code-channel.js";
 import { truncateMessageText } from "#channels/slack/limits.js";
 import type { SlackCardMessage, SlackStatusChain } from "#channels/slack/renderers.js";
 import { checkThreadRootGone } from "#channels/slack/reply-delivery.js";
-import { refreshStatusBehindTurn, restoreStatus } from "#channels/slack/thread-status.js";
+import {
+  isTypingCleared,
+  refreshStatusBehindTurn,
+  restoreStatus,
+  statusWritesSettled,
+} from "#channels/slack/thread-status.js";
 import type {
   SlackChannelInternalEvents,
   SlackChannelState,
@@ -246,7 +252,9 @@ function blockerLine(card: RenderCard, asked: InteractionRow): string {
       ? (request.signIn?.displayName ?? request.signIn?.name ?? request.prompt)
       : request.prompt;
   const label = text === undefined ? "" : normalizePresentationText(text);
-  return label === "" ? waitingOn : `${waitingOn}: ${label.slice(0, MAX_BLOCKER_LABEL_LENGTH)}`;
+  return label === ""
+    ? waitingOn
+    : `${waitingOn}: ${truncateText(label, MAX_BLOCKER_LABEL_LENGTH, "")}`;
 }
 
 function waitingText(kind: InteractionRow["request"]["kind"] | undefined): string {
@@ -285,9 +293,11 @@ function richText(line: string): BlockKitBlock {
 
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
-  const cut = text.slice(0, max - 1);
+  const cut = truncateText(text, max, "");
   const space = cut.lastIndexOf(" ");
-  return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+  const bounded =
+    space > max / 2 ? cut.slice(0, space) : truncateText(text, Math.max(0, max - 1), "");
+  return `${bounded.trimEnd()}…`;
 }
 
 function slackTaskId(id: string): string {
@@ -363,14 +373,24 @@ export function withTaskCards(
             suppressedTurnIds.add(fact.scope.turnId);
           }
         }
-        if (status !== undefined && hasWorkFact) {
+        const typingCleared = isTypingCleared(channel.state);
+        if (typingCleared || (status !== undefined && hasWorkFact)) {
           for (const turnId of factTurnIds) {
             if (suppressedTurnIds.has(turnId)) continue;
             if (tables.turns[turnId]?.status !== "running") continue;
             const waitState = waiting(tables, turnId)?.on;
             if (waitState === "interaction") continue;
             if (reply(tables, turnId).length > 0 && waitState !== "work") continue;
-            refreshStatusBehindTurn(ctx, status, turnId);
+            if (typingCleared) {
+              await statusWritesSettled(channel);
+              if (!isTypingCleared(channel.state)) continue;
+              await restoreStatus(
+                channel,
+                status === undefined ? undefined : { resolve: status, turnId, view },
+              );
+            } else if (status !== undefined) {
+              refreshStatusBehindTurn(ctx, status, turnId);
+            }
           }
         }
       }

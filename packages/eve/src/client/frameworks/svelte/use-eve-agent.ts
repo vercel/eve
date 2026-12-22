@@ -9,6 +9,7 @@ import {
   attachSessionStore,
   detachSessionStore,
   SessionStore,
+  type ReplaceSessionOptions,
   type SessionStoreCallbacks,
   type SessionStoreInit,
   type SessionStoreSnapshot,
@@ -20,13 +21,15 @@ import type { ClientSession } from "#client/session.js";
 import type {
   ClientAuth,
   ClientCredentialsPolicy,
+  ClientRedirectPolicy,
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
+  SessionSnapshot,
   ClientSessionState,
 } from "#client/types.js";
 
-export type { PrepareSend };
+export type { PrepareSend, ReplaceSessionOptions, SessionSnapshot };
 
 /**
  * Outstanding work this binding has observed or still owes. Failures are reported separately in
@@ -81,6 +84,14 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
   readonly prewarm: () => Promise<void>;
   /** Clear all state and start a new session. */
   readonly newSession: () => void;
+  /**
+   * Atomically replaces the bound session in place without remounting the component.
+   * Stops any local stream, hydrates `snapshot`, and optionally resumes from its cursor.
+   */
+  readonly replaceSession: (
+    snapshot: SessionSnapshot,
+    options?: ReplaceSessionOptions,
+  ) => Promise<void>;
   /** Retires the server-side session; call newSession() to prepare a fresh conversation. */
   readonly end: () => Promise<Delivery>;
   readonly clear: () => Promise<Delivery>;
@@ -133,6 +144,10 @@ export interface UseEveAgentOptions<
   readonly headers?: HeadersValue;
   /** Fetch credentials mode for agent requests, including stream reconnects. */
   readonly credentials?: ClientCredentialsPolicy;
+  /** Redirect policy for agent requests, including stream reconnects. Defaults to `"error"`. */
+  readonly redirect?: ClientRedirectPolicy;
+  /** Stable operation identifier for idempotent session creation on authenticated requests. */
+  readonly operationId?: string;
   /**
    * Base URL for eve client requests. Do not combine with `agent`. Empty targets same-origin eve routes
    * such as `/eve/v1/...`; a same-origin prefix like `/api` routes through an
@@ -176,10 +191,12 @@ export interface UseEveAgentOptions<
 class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAgentReturn<TData> {
   #snapshot: SessionStoreSnapshot<TData>;
   readonly #store: SessionStore<TData>;
+  readonly #onCancelMountResume: () => void;
   readonly #subscribe: () => void;
 
-  constructor(store: SessionStore<TData>) {
+  constructor(store: SessionStore<TData>, onCancelMountResume: () => void) {
     this.#store = store;
+    this.#onCancelMountResume = onCancelMountResume;
     this.#snapshot = store.snapshot;
     this.#subscribe = createSubscriber((update) => {
       if (!("window" in globalThis)) return;
@@ -238,7 +255,14 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
   };
 
   newSession = (): void => {
+    this.#onCancelMountResume();
     this.#store.newSession();
+  };
+  replaceSession = (snapshot: SessionSnapshot, options?: ReplaceSessionOptions): Promise<void> => {
+    const previous = this.#store.snapshot;
+    const result = this.#store.replaceSession(snapshot, options);
+    if (this.#store.snapshot !== previous) this.#onCancelMountResume();
+    return result;
   };
   end = (): Promise<Delivery> => this.#store.end();
   clear = (): Promise<Delivery> => this.#store.clear();
@@ -285,6 +309,8 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     auth: options.auth,
     credentials: options.credentials,
     headers: options.headers,
+    redirect: options.redirect,
+    operationId: options.operationId,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
     fetch: options.fetch,
     initialEvents: options.initialEvents,
@@ -304,12 +330,15 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     onSessionChange: options.onSessionChange,
     prepareSend: options.prepareSend,
   });
+  let mountResumeCancelled = false;
   if ("window" in globalThis)
     onMount(() => {
       attachSessionStore(store);
-      if (options.resume) void store.resume().catch(() => {});
+      if (options.resume && !mountResumeCancelled) void store.resume().catch(() => {});
       return () => detachSessionStore(store);
     });
 
-  return new SvelteEveAgent<TData>(store);
+  return new SvelteEveAgent<TData>(store, () => {
+    mountResumeCancelled = true;
+  });
 }

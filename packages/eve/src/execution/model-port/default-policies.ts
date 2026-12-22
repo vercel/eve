@@ -34,6 +34,7 @@ import {
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 
 const DEFAULT_MAX_EMPTY_RESPONSE_RETRIES = 3;
+const DEFAULT_MAX_LENGTH_EMPTY_RESPONSE_RETRIES = 1;
 const NO_REPEAT_NOTICE =
   "Do not repeat writes or other side effects that already completed. Do not mention this notice.";
 const EMPTY_RESPONSE_NUDGE = `Your previous reply was empty and was not delivered. Continue the current user request. Reuse completed results when they satisfy the request. If existing results are stale or insufficient, use the appropriate read tools to get fresh results. ${NO_REPEAT_NOTICE}`;
@@ -97,6 +98,7 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
       );
       let disabledNote: string | undefined;
       let nudgeAttempt = 0;
+      let consecutiveLengthRetries = 0;
       let nudge: EmptyResponseNudge | undefined;
 
       for (;;) {
@@ -105,11 +107,22 @@ export const defaultRecoveryHarness: Harness = /*#__PURE__*/ defineHarness([
         } catch (error) {
           const emptyInfo = readEmptyResponseInfo(error);
           if (emptyInfo !== undefined) {
+            if (emptyInfo.finishReason === "length") {
+              if (consecutiveLengthRetries >= DEFAULT_MAX_LENGTH_EMPTY_RESPONSE_RETRIES) {
+                throw error;
+              }
+              consecutiveLengthRetries += 1;
+            } else {
+              consecutiveLengthRetries = 0;
+            }
             if (nudgeAttempt >= DEFAULT_MAX_EMPTY_RESPONSE_RETRIES) throw error;
             nudgeAttempt += 1;
             log.warn("empty model response; reissuing the model call", {
               attempt: nudgeAttempt,
               finishReason: emptyInfo.finishReason,
+              ...(emptyInfo.truncatedToolNames?.length && {
+                truncatedToolNames: emptyInfo.truncatedToolNames,
+              }),
               ...logIds(ctx),
             });
             nudge = createEmptyResponseNudge(emptyInfo, ctx.request.messages);
@@ -238,22 +251,29 @@ function buildTurnRecoveryOverride(
 }
 
 function createEmptyResponseNudge(
-  info: { readonly finishReason?: string; readonly reasoningTail?: string },
+  info: {
+    readonly finishReason?: string;
+    readonly reasoningTail?: string;
+    readonly truncatedToolNames?: readonly string[];
+  },
   messages: readonly EveModelMessage[],
 ): EmptyResponseNudge {
   const tail = info.reasoningTail?.trim();
+  const truncatedTools = (info.truncatedToolNames ?? []).filter((name) => name.trim().length > 0);
   const isLength = info.finishReason === "length";
-  const text = !tail
-    ? EMPTY_RESPONSE_NUDGE
-    : `${
-        isLength
-          ? "Your previous step hit the output length limit while reasoning before emitting a tool call or reply."
-          : "Your previous reply had reasoning but no message and no tool call, so nothing was delivered."
-      } Where your reasoning left off:\n${tail}\n${
-        isLength
-          ? "Take your next concrete tool call or give your final answer immediately without repeating your earlier analysis."
-          : "Act on it now with a tool call or final answer."
-      } ${NO_REPEAT_NOTICE}`;
+  let text: string;
+  if (isLength && truncatedTools.length > 0) {
+    const toolList = truncatedTools.join(", ");
+    text = `Your previous step hit the single-step output length limit while generating a tool call (${toolList}), so that call was truncated and not executed. Split the work into smaller modular files or write a compact skeleton first and append incrementally in smaller tool calls. ${NO_REPEAT_NOTICE}`;
+  } else if (isLength && tail) {
+    text = `Your previous step hit the single-step output length limit while reasoning before emitting a tool call or reply. Where your reasoning left off:\n${tail}\nTake your next concrete tool call or give your final answer immediately without repeating your earlier analysis, and split large writes into smaller steps. ${NO_REPEAT_NOTICE}`;
+  } else if (isLength) {
+    text = `Your previous step hit the single-step output length limit before emitting a tool call or reply. Keep your reasoning concise and split any large writes or outputs into smaller incremental steps. ${NO_REPEAT_NOTICE}`;
+  } else if (tail) {
+    text = `Your previous reply had reasoning but no message and no tool call, so nothing was delivered. Where your reasoning left off:\n${tail}\nAct on it now with a tool call or final answer. ${NO_REPEAT_NOTICE}`;
+  } else {
+    text = EMPTY_RESPONSE_NUDGE;
+  }
   const reasoning = isLength ? ("low" as const) : undefined;
   return awaitsProviderToolResult(messages)
     ? { instruction: text, ...(reasoning !== undefined && { reasoning }) }
@@ -263,18 +283,27 @@ function createEmptyResponseNudge(
       };
 }
 
-function readEmptyResponseInfo(
-  error: unknown,
-): { readonly finishReason?: string; readonly reasoningTail?: string } | undefined {
+function readEmptyResponseInfo(error: unknown):
+  | {
+      readonly finishReason?: string;
+      readonly reasoningTail?: string;
+      readonly truncatedToolNames?: readonly string[];
+    }
+  | undefined {
   if (isModelCallError(error) && error.reason.kind === "empty_response") {
     const raw = error.cause instanceof EmptyModelResponseError ? error.cause : undefined;
     return {
       finishReason: error.reason.finishReason ?? raw?.finishReason,
       reasoningTail: raw?.reasoningTail,
+      truncatedToolNames: raw?.truncatedToolNames,
     };
   }
   if (error instanceof EmptyModelResponseError) {
-    return { finishReason: error.finishReason, reasoningTail: error.reasoningTail };
+    return {
+      finishReason: error.finishReason,
+      reasoningTail: error.reasoningTail,
+      truncatedToolNames: error.truncatedToolNames,
+    };
   }
   return undefined;
 }

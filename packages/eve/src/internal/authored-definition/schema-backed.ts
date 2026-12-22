@@ -10,12 +10,9 @@ import { isInProcessCompile } from "#internal/in-process-compile-scope.js";
 import { withTaskIdSchema } from "#execution/tasks/task-id-input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { getStandardSchemaProperties, readJsonSchemaEmitter } from "#shared/schema-emission.js";
-import { isDisabledToolSentinel } from "#tools/definition.js";
-import {
-  isWebSearchToolDefinition,
-  validateWebSearchSelection,
-  type WebSearchSelection,
-} from "#shared/web-search.js";
+import { isDisabledToolSentinel, normalizeToolMetadata } from "#tools/definition.js";
+import { isWebSearchToolDefinition, type WebSearchSelection } from "#shared/web-search.js";
+import { validateWebSearchSelectionWithOptions } from "#shared/web-search-exa.js";
 import {
   expectBoolean,
   expectFunction,
@@ -76,7 +73,10 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     return { kind: "disabled" };
   }
   if (isWebSearchToolDefinition(value)) {
-    return { kind: "web-search-tool", selection: validateWebSearchSelection(value, message) };
+    return {
+      kind: "web-search-tool",
+      selection: validateWebSearchSelectionWithOptions(value, message),
+    };
   }
 
   const record = expectObjectRecord(value, message);
@@ -106,6 +106,7 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
   expectOnlyKnownKeys(
     record,
     [
+      "annotations",
       "availableInSubagents",
       "deferred",
       "endsTurn",
@@ -116,11 +117,13 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
       "inputSchema",
       "approval",
       "outputSchema",
+      "title",
       "toModelOutput",
       ...(workflow === undefined ? [] : [workflow.entryPoint]),
     ],
     message,
   );
+  const metadata = normalizeToolMetadata(record.title, record.annotations, message);
   const normalizedInputSource =
     record.inputSchema === undefined
       ? undefined
@@ -137,6 +140,7 @@ export function normalizeToolDefinition(value: unknown, message: string): Normal
     expectFunction(record.execute, message);
   }
   const definition: MutableNormalizedAuthoredTool = {
+    ...metadata,
     availableInSubagents:
       record.availableInSubagents === undefined
         ? undefined

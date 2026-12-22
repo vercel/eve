@@ -21,10 +21,11 @@ import type { SessionAuthContext, TurnPolicy } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { EveAttachmentError } from "#attachments/errors.js";
-import { assertWithinLimit } from "#attachments/limited-read.js";
+import { assertWithinLimit, overLimit } from "#attachments/limited-read.js";
+import { truncate as truncateText } from "#channel/text.js";
 import { createLogger } from "#context/logging.js";
 import type { RequestSettlement } from "#channel/interaction-prompts.js";
-import type { FetchFileResult } from "#shared/channel-definition.js";
+import type { FetchFileFunction, FetchFileResult } from "#shared/channel-definition.js";
 import type { Interaction } from "#channel/interaction-prompts.js";
 import { type Answer, parseAnswers, type StrictAnswers } from "#shared/input.js";
 import type {
@@ -44,13 +45,15 @@ import {
   decodeInputAction,
   renderInteractions,
   renderRetiredInputRequest,
+  resolveCardActionAnswer,
+  type SettledCardRequest,
 } from "#channels/chat-sdk/input-actions.js";
 import {
   reportUndeliveredReply,
   type UndeliveredReplyState,
   withUndeliveredReplyNote,
 } from "#channel/undelivered-reply.js";
-import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
+import { mergeUploadPolicy, type UploadPolicyInput } from "#channel/upload-policy.js";
 import {
   applyStreamDelta,
   closeActiveTextStream,
@@ -77,6 +80,7 @@ const DEFAULT_ROUTE = "/eve/v1";
 const DEFAULT_INPUT_ACTION_PREFIX = "eve_input:";
 const DEFAULT_STREAMING_EDIT_INTERVAL_MS = 1_000;
 const MAX_TYPING_STATUS = 80;
+const SETTLED_INPUT_CARDS_MAX = 50;
 const SURFACE_NAME = "this chat";
 
 type ChatSdkAdapters = Record<string, Adapter>;
@@ -252,6 +256,13 @@ export interface ChatSdkChannelConfig<
    * used when `streaming` is enabled and the adapter supports editing.
    */
   readonly streamingEditIntervalMs?: number;
+  /**
+   * Custom file fetcher for non-Chat-SDK file URLs. Runs when a URL is not a
+   * Chat SDK attachment reference.
+   */
+  readonly fetchFile?: FetchFileFunction;
+  /** Upload policy limiting inbound attachment size and allowed media types. */
+  readonly uploadPolicy?: UploadPolicyInput;
 }
 
 /** Concrete channel value returned on `bridge.channel`. */
@@ -322,7 +333,12 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
   };
 
   bot.onAction(async (event: ActionEvent) => {
-    const response = decodeInputAction(event.actionId, inputActionPrefix, event.value);
+    const response = decodeInputAction(
+      event.actionId,
+      inputActionPrefix,
+      event.value,
+      event.messageId,
+    );
     if (!response) return;
     const { thread } = event;
     if (!thread) {
@@ -354,6 +370,9 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     ]);
   });
 
+  const uploadPolicy = mergeUploadPolicy(config.uploadPolicy);
+  const maxBytes = uploadPolicy === "disabled" ? 0 : uploadPolicy.maxBytes;
+
   const channel = defineChannel<
     ChatSdkChannelState,
     ChatSdkChannelContext<TAdapters>,
@@ -361,7 +380,12 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
     ChatSdkInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
-    fetchFile: (url) => fetchAttachment(bot, url),
+    uploadPolicy: config.uploadPolicy,
+    fetchFile: async (url, context) => {
+      const attachment = await fetchAttachment(bot, url, maxBytes);
+      if (attachment !== null) return attachment;
+      return config.fetchFile ? await config.fetchFile(url, context) : null;
+    },
     state: initialState(),
     ...chatSdkInstrumentation,
     context(state) {
@@ -418,7 +442,18 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
       const answer = resolveInputAnswer(channel.state, payload);
       if (answer !== undefined)
         return { answers: parseAnswers([answer]), context: payload.context };
-      return withUndeliveredReplyNote(channel.state, payload, SURFACE_NAME);
+      const answers = payload.answers?.map((pressed) =>
+        resolveCardActionAnswer(
+          channel.state.pendingInputCards,
+          pressed,
+          settledInputCardsOf(channel.state),
+        ),
+      );
+      return withUndeliveredReplyNote(
+        channel.state,
+        answers === undefined ? payload : { ...payload, answers: parseAnswers(answers) },
+        SURFACE_NAME,
+      );
     },
     events: mergedEvents,
   });
@@ -445,7 +480,7 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
   async function showPrompt(channel: EventChannel, request: Interaction) {
     if (!channel.thread) return false;
     const posted = await channel.thread.post(renderInteractions([request], inputActionPrefix));
-    if (!posted.id) return;
+    if (!posted.id) return false;
     channel.state.pendingInputCards = {
       ...channel.state.pendingInputCards,
       [posted.id]: { requests: [request], resolved: {} },
@@ -470,11 +505,22 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
         ),
       };
       const { [messageId]: _, ...rest } = channel.state.pendingInputCards ?? {};
-      channel.state.pendingInputCards = card.requests.every(
+      const allResolved = card.requests.every(
         (request) => resolved[request.interactionId] !== undefined,
-      )
+      );
+      channel.state.pendingInputCards = allResolved
         ? rest
         : { ...rest, [messageId]: { requests: card.requests, resolved } };
+      if (allResolved) {
+        const settled = Object.entries({
+          ...settledInputCardsOf(channel.state),
+          [messageId]: card.requests.map((request) => ({
+            interactionId: request.interactionId,
+            optionIds: (request.request.options ?? []).map((option) => option.id),
+          })),
+        }).slice(-SETTLED_INPUT_CARDS_MAX);
+        (channel.state as ChatSdkInternalState).settledInputCards = Object.fromEntries(settled);
+      }
       await editChatSdkMessage({
         message: renderInteractions(
           card.requests,
@@ -607,7 +653,7 @@ function firstNonEmptyLine(text: string): string | undefined {
 }
 
 function truncate(text: string, max = MAX_TYPING_STATUS): string {
-  return text.length <= max ? text : `${text.slice(0, max - 1)}\u2026`;
+  return truncateText(text, max, "\u2026");
 }
 
 async function bridgeSend<TAdapters extends ChatSdkAdapters>(
@@ -667,6 +713,16 @@ function recordLatestMessage(
   const message = payload.state?.thread?.currentMessage;
   if (message === undefined || message.author.isMe) return;
   state.latestMessageId = message.id;
+}
+
+interface ChatSdkInternalState extends ChatSdkChannelState {
+  settledInputCards?: Record<string, readonly SettledCardRequest[]>;
+}
+
+function settledInputCardsOf(
+  state: ChatSdkChannelState,
+): Record<string, readonly SettledCardRequest[]> | undefined {
+  return (state as ChatSdkInternalState).settledInputCards;
 }
 
 interface ChatSdkDeliveryState extends ChatSdkChannelState {
@@ -734,6 +790,7 @@ function initialState(): ChatSdkChannelState {
 async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
   bot: Chat<TAdapters>,
   url: string,
+  maxBytes: number,
 ): Promise<FetchFileResult | null> {
   const ref = parseChatSdkFileRef(new URL(url));
   if (ref === null) return null;
@@ -745,6 +802,10 @@ async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
       kind: "resolver-threw",
       message: `the ${ref.adapter} adapter can't download it after the webhook returns.`,
     });
+  }
+  const declaredSize = rehydrated.size ?? ref.attachment.size;
+  if (declaredSize !== undefined && declaredSize > maxBytes) {
+    throw overLimit(maxBytes, "chat-sdk");
   }
   let data: Buffer | ArrayBuffer;
   try {
@@ -759,7 +820,7 @@ async function fetchAttachment<TAdapters extends ChatSdkAdapters>(
     });
   }
   const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data);
-  assertWithinLimit(bytes, DEFAULT_UPLOAD_POLICY.maxBytes, "chat-sdk");
+  assertWithinLimit(bytes, maxBytes, "chat-sdk");
   return { bytes, mediaType: ref.attachment.mimeType };
 }
 

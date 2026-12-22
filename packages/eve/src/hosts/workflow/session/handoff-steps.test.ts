@@ -215,6 +215,21 @@ describe("prepareSuccessorStep", () => {
     await expect(validate(createCheckpoint())).resolves.toEqual({ kind: "valid" });
   });
 
+  it("accepts a sandbox record whose provider changed between deployments", async () => {
+    deserializeContextMock.mockResolvedValue(contextWithAgent().context);
+    readDurableSessionMock.mockReturnValue({
+      sandboxState: {
+        session: {
+          providerName: "default",
+          state: { sandboxName: "eve-sbx-default-old", version: 3 },
+          stateProtocolVersion: 1,
+        },
+      },
+    });
+
+    await expect(validate(createCheckpoint())).resolves.toEqual({ kind: "valid" });
+  });
+
   it("rejects an incompatible workflow tool run with the current checkpoint version", async () => {
     deserializeContextMock.mockResolvedValue(contextWithAgent().context);
     readDurableSessionMock.mockReturnValue({

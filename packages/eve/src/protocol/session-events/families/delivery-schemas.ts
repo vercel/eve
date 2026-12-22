@@ -27,6 +27,7 @@ const deliverySource = conforming<DeliverySource>()(
   z.union([
     z.object({
       channel: z.string(),
+      channelName: z.string().optional(),
       scheduleId: z.string().optional(),
       hook: z.string().optional(),
     }),
@@ -88,6 +89,7 @@ export const deliverySchemas = {
     conforming<DeliveryAdmittedData>()(
       z.object({
         deliveryId: id,
+        metadata: jsonObject.optional(),
         principal: principal.optional(),
         reply: z.literal(true).optional(),
         source: deliverySource.optional(),

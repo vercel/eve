@@ -865,4 +865,80 @@ describe("createAiSdkHookBridge", () => {
       ]),
     );
   });
+
+  it("projects timeToFirstResponseMs and content-free providerToolCalls even when output capture is disabled", async () => {
+    const settled: InstrumentationModelCallCompletedEvent[] = [];
+    const hooks = createInstrumentationHooks([
+      {
+        events: {
+          "model.call.settled": (event) => {
+            if (event.outcome === "completed") settled.push(event);
+          },
+        },
+        name: "metadata-only",
+        tracePolicy: () => ({ emit: true, recordInputs: false, recordOutputs: false }),
+      },
+    ]);
+    const bridge = createAiSdkHookBridge(scope, hooks);
+
+    bridge.onStart?.({
+      modelId: "gpt-5",
+      operationId: "ai.streamText",
+      provider: "openai",
+    } as never);
+    await Reflect.apply(bridge.onLanguageModelCallStart!, bridge, [
+      { callId: "c-stream", messages: [], modelId: "gpt-5", provider: "openai" },
+    ]);
+    await Reflect.apply(bridge.onLanguageModelCallEnd!, bridge, [
+      {
+        callId: "c-stream",
+        content: [
+          {
+            input: { query: "sensitive query" },
+            providerExecuted: true,
+            toolCallId: "ws-1",
+            toolName: "web_search",
+            type: "tool-call",
+          },
+          {
+            output: { results: ["secret"] },
+            providerExecuted: true,
+            toolCallId: "ws-1",
+            toolName: "web_search",
+            type: "tool-result",
+          },
+        ],
+        finishReason: "stop",
+        modelId: "gpt-5",
+        performance: { responseTimeMs: 900, timeToFirstOutputMs: 123 },
+        usage: { inputTokens: 10, outputTokens: 20 },
+      },
+    ]);
+
+    expect(settled).toHaveLength(1);
+    expect(settled[0]?.content).toBeUndefined();
+    expect(settled[0]?.timeToFirstResponseMs).toBe(123);
+    expect(settled[0]?.providerToolCalls).toEqual([{ callId: "ws-1", toolName: "web_search" }]);
+
+    bridge.onStart?.({
+      modelId: "gpt-5",
+      operationId: "ai.generateText",
+      provider: "openai",
+    } as never);
+    await Reflect.apply(bridge.onLanguageModelCallStart!, bridge, [
+      { callId: "c-gen", messages: [], modelId: "gpt-5", provider: "openai" },
+    ]);
+    await Reflect.apply(bridge.onLanguageModelCallEnd!, bridge, [
+      {
+        callId: "c-gen",
+        content: [],
+        finishReason: "stop",
+        modelId: "gpt-5",
+        performance: { responseTimeMs: 456, timeToFirstOutputMs: 99 },
+        usage: { inputTokens: 10, outputTokens: 20 },
+      },
+    ]);
+    expect(settled[1]?.timeToFirstResponseMs).toBe(456);
+    expect(settled[1]?.providerToolCalls).toBeUndefined();
+  });
 });

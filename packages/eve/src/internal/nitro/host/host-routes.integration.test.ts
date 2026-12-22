@@ -19,7 +19,7 @@ import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
 import type { WorkflowBacklogModules } from "#internal/nitro/routes/workflow-backlog.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
-import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/workflow-build/flow-route.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#protocol/routes.js";
 
 const routeModules = vi.hoisted(() => ({
   dispatchChannelRequest: vi.fn(

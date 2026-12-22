@@ -10,10 +10,3 @@ export interface InterruptedOutput {
 export function toInterruptibleModelOutput(output: object): ToolModelOutput {
   return toInterruptibleToolModelOutput(output);
 }
-
-export const INTERRUPTED_OUTPUT_SCHEMA = {
-  type: "object",
-  properties: { interrupted: { type: "boolean", const: true } },
-  required: ["interrupted"],
-  additionalProperties: false,
-} as const;

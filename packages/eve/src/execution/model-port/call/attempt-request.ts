@@ -15,6 +15,7 @@ import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
+import { deepEqual } from "#shared/deep-equal.js";
 import type {
   HarnessAnnouncementInput,
   HarnessRequest,
@@ -83,6 +84,8 @@ export async function shapeAttemptRequest(
   let providerOptions = prepared.providerOptions;
   let reasoning = override.reasoning;
   let maxOutputTokens = override.maxOutputTokens;
+  let toolChoice = override.toolChoice;
+  let timeout = override.timeout;
   let pendingRequest: RequestMessages | undefined;
   let requestShaped = false;
   let shapedRequest: HarnessRequest | undefined;
@@ -107,6 +110,8 @@ export async function shapeAttemptRequest(
       promptCache: override.promptCache,
       providerOptions,
       reasoning: override.reasoning,
+      timeout: override.timeout,
+      toolChoice: override.toolChoice,
       tools: bottomTools,
     });
     const [shaped, renderer] = await runShapedRequest(
@@ -143,6 +148,8 @@ export async function shapeAttemptRequest(
       reasoning = shaped.reasoning;
       maxOutputTokens = shaped.maxOutputTokens;
       requestHeaders = shaped.headers;
+      toolChoice = shaped.toolChoice;
+      timeout = shaped.timeout;
     }
   }
   messages ??= await materializeAttempt(
@@ -200,27 +207,36 @@ export async function shapeAttemptRequest(
         });
         if (before.length || after.length) {
           const out = [...messages];
-          const findTurn = (t?: HarnessModelMessage) => {
-            if (!t) return -1;
+          const findTurn = (t: HarnessModelMessage) => {
             const text = messageTextOf(t.content);
             return out.findLastIndex(
               (m) =>
                 m.role === t.role &&
                 (m.content === t.content ||
-                  (text !== undefined && messageTextOf(m.content) === text)),
+                  (text !== undefined
+                    ? messageTextOf(m.content) === text
+                    : deepEqual(m.content, t.content))),
             );
           };
-          const firstIdx = findTurn(turnMessages[0]);
+          let firstIdx = -1;
+          let lastIdx = -1;
+          for (const t of turnMessages) {
+            const idx = findTurn(t);
+            if (idx === -1) continue;
+            if (firstIdx === -1 || idx < firstIdx) firstIdx = idx;
+            if (idx > lastIdx) lastIdx = idx;
+          }
+          let minAt = 0;
+          while (minAt < out.length && out[minAt]!.role === "system") minAt += 1;
           if (after.length) {
-            const lastIdx = findTurn(turnMessages.at(-1));
             out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...after);
           }
           if (before.length) {
             let at = !turnMessages.length
               ? out.length - after.length
               : firstIdx === -1
-                ? Math.max(0, out.length - turnMessages.length - after.length)
-                : firstIdx;
+                ? Math.max(minAt, out.length - turnMessages.length - after.length)
+                : Math.max(minAt, firstIdx);
             const persistedInstructions = new Set<string>();
             for (const h of request.history) {
               if (
@@ -233,7 +249,7 @@ export async function shapeAttemptRequest(
               }
             }
             while (
-              at > 0 &&
+              at > minAt &&
               out[at - 1]!.role === "user" &&
               "kind" in out[at - 1]! &&
               (out[at - 1] as { readonly kind?: string }).kind === "context.instruction"
@@ -250,7 +266,7 @@ export async function shapeAttemptRequest(
             }
             out.splice(at, 0, ...before);
           }
-          messages = out;
+          messages = prepareNativeRequest(nativeCompaction, profile, out, providerOptions).messages;
         }
         pendingRequest = { ...request, history: next.record, historyState: next.historyState };
       }
@@ -291,5 +307,7 @@ export async function shapeAttemptRequest(
     disablePromptCaching,
     requestHeaders,
     toolMessages,
+    toolChoice,
+    timeout,
   ] as const;
 }

@@ -6,11 +6,10 @@ import { createLogger, logError } from "#context/logging.js";
 import { partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
-  evaluateStepValues,
   hasStage,
+  resolveStep,
   runCallStage,
   stepCatalogFromTable,
-  stepDraft,
   stepMessages,
   type CallAttemptMeta,
   type CallAttemptRequest,
@@ -297,7 +296,7 @@ export async function runModelStep(
       historyState: runtime.ctx.get(HistoryStateKey) ?? {},
       record: prompt.messages,
     };
-    draft = await stepDraft(stepSourceOf(runtime, store), call);
+    ({ draft } = await resolveStep(stepSourceOf(runtime, store), { call }));
     const table = await draft.tools();
     const subagent = store.session().rootSessionId !== undefined;
     draftTools = toPublicTools(table, subagent);
@@ -515,14 +514,14 @@ export async function runModelStep(
             projectedMessages = projectPrompt(prompt);
             throwIfTurnAborted(runtime.config.abortSignal);
             try {
-              await evaluateStepValues(
-                stepSourceOf(runtime, store),
-                {
+              await resolveStep(stepSourceOf(runtime, store), {
+                evaluate: {
                   abortSignal: runtime.config.abortSignal,
                   conversation: validateHarnessModelMessages(withClientContext(prompt)),
                 },
-                { evaluateTurnContext: false, keepModel: true },
-              );
+                evaluateTurnContext: false,
+                keepModel: true,
+              });
             } catch (error) {
               failCompaction(error);
             }
@@ -674,6 +673,8 @@ export async function runModelStep(
       disablePromptCaching,
       requestHeaders,
       toolMessages,
+      effectiveToolChoice,
+      effectiveTimeout,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -731,7 +732,11 @@ export async function runModelStep(
       () => modelCallId,
       () =>
         streamModelAttempt(
-          { reasoning: effectiveReasoning },
+          definedFields({
+            reasoning: effectiveReasoning,
+            timeout: effectiveTimeout,
+            toolChoice: effectiveToolChoice,
+          }),
           definedFields<Parameters<typeof streamModelAttempt>[1]>({
             abortSignal: generation.signal,
             headers: mergeRequestHeaders(headers, requestHeaders),
@@ -778,6 +783,7 @@ export async function runModelStep(
                   profile: effectiveProfile,
                   promptCache: disablePromptCaching ? ("none" as const) : undefined,
                   providerOptions: effectiveProviderOptions,
+                  reasoning: effectiveReasoning,
                   session,
                   suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
                 }),

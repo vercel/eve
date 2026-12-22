@@ -81,10 +81,11 @@ function wrapProgram(code: string, hostNamespace: string, prelude: string | unde
     `const formatError = (error) => ({ message: error instanceof Error ? error.message : text(error), name: error instanceof Error ? error.name : "", stack: error instanceof Error ? String(error.stack ?? "") : "" });`,
     `return [Object.freeze({ debug: log, error: log, info: log, log, warn: log }), () => logs.slice(), formatError];`,
     `})();`,
-    `const __bridge = (kind, payload) => ${hostNamespace}[kind](JSON.stringify(payload)).then(JSON.parse);`,
+    `const __inflight = new Set();`,
+    `const __bridge = (kind, payload) => { const p = ${hostNamespace}[kind](JSON.stringify(payload)).then(JSON.parse); __inflight.add(p); const done = () => { __inflight.delete(p); }; p.then(done, done); return p; };`,
   ].join(" ");
   const header = prelude ? `${base} ${prelude}` : base;
-  return `${header} try { const __value = await (async () => {${code}\n})(); return JSON.stringify({ ok: true, value: __value === undefined ? null : __value, logs: __readLogs() }); } catch (__error) { return JSON.stringify({ ok: false, error: __formatError(__error), logs: __readLogs() }); }`;
+  return `${header} try { const __value = await (async () => {${code}\n})(); return JSON.stringify({ ok: true, value: __value === undefined ? null : __value, logs: __readLogs() }); } catch (__error) { if (__inflight.size > 0) await Promise.allSettled([...__inflight]); return JSON.stringify({ ok: false, error: __formatError(__error), logs: __readLogs() }); }`;
 }
 
 export async function runProgramSandbox(

@@ -2,14 +2,11 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, it } from "vitest";
 
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { createPostgresStorage } from "#hosts/storage/postgres-storage.js";
 import { describeSessionStorageContract } from "#testing/contracts/session-storage.js";
-import { createPglitePool } from "#testing/pglite-pool.js";
 
 describeSessionStorageContract({
   create: async () => ({ storage: createMemoryStorage() }),
@@ -32,23 +29,6 @@ describeSessionStorageContract({
     };
   },
   name: "SQLite (file)",
-});
-
-describeSessionStorageContract({
-  create: async () => {
-    const db = new PGlite();
-    await db.waitReady;
-    const pool = createPglitePool(db);
-    return {
-      cleanup: async () => {
-        await pool.end();
-        await db.close();
-      },
-      reopen: async () => createPostgresStorage(pool),
-      storage: createPostgresStorage(pool),
-    };
-  },
-  name: "Postgres (PGlite)",
 });
 
 describe("SQLite file permissions", () => {

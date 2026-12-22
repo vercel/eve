@@ -29,7 +29,7 @@ import type {
   TokenResult,
 } from "#shared/connection-types.js";
 import { ALICE, BOB, gate } from "#testing/core-session.js";
-import { catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { connectionsLayer } from "#compiler/stack/connections.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
@@ -104,7 +104,7 @@ function createSetup(sessionId: string, onOpen?: () => void) {
         agent: { model: { id: "m" } },
         extraLayers: [
           ...stackOf([{ harness: createRuntimeDirectoryHarness(), label: "eve.directory" }]).layers,
-          catalogFloorLayer,
+          catalogFloorLayerFor(),
           connectionsLayer,
         ],
         handleEvent: async (pub) => void foldPublication(ctx, pub),
