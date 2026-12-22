@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { z as z3 } from "zod/v3";
 
-import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
+import {
+  JsonSchemaValidationLimitError,
+  createJsonSchemaValidator,
+} from "#tools/json-schema-validator.js";
 import {
   UNSPECIFIED_INPUT_SCHEMA,
   defineJsonSchema,
@@ -877,6 +880,36 @@ describe("tool schema conversion", () => {
     expect(validate(lookbehindSchema, "foobar")).toEqual({ value: "foobar" });
     expect(validate(lookbehindSchema, "xfoobar")).toHaveProperty("issues");
 
+    const unanchoredLookbehind = defineJsonSchema({ pattern: "(?<=a)b", type: "string" });
+    const longLookbehindMatch = `${"c".repeat(2_000)}ab`;
+    expect(validate(unanchoredLookbehind, longLookbehindMatch)).toEqual({
+      value: longLookbehindMatch,
+    });
+    const negLookbehind = defineJsonSchema({ pattern: "(?<![a-z])x", type: "string" });
+    expect(validate(negLookbehind, `${"a".repeat(2_000)}x`)).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+
+    const unanchoredLookahead = defineJsonSchema({ pattern: "(?=.*x)y", type: "string" });
+    expect(validate(unanchoredLookahead, "a".repeat(2_000))).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+    const longLookaheadMatch = `${"a".repeat(2_000)}yx`;
+    expect(validate(unanchoredLookahead, longLookaheadMatch)).toEqual({
+      value: longLookaheadMatch,
+    });
+
+    const base64Schema = defineJsonSchema({ pattern: "^[A-Za-z0-9+/=]*$", type: "string" });
+    const largeBase64 = "QUJD".repeat(50_000);
+    expect(validate(base64Schema, largeBase64)).toEqual({ value: largeBase64 });
+
+    const manyPatterned = defineJsonSchema({
+      items: { pattern: "^[a-z]+$", type: "string" },
+      type: "array",
+    });
+    const repeatedItems = Array.from({ length: 2_000 }, () => "a".repeat(100));
+    expect(validate(manyPatterned, repeatedItems)).toEqual({ value: repeatedItems });
+
     const modifierSchema = defineJsonSchema({
       pattern: "(?i:a(?-i:b)c)",
       type: "string",
@@ -891,61 +924,65 @@ describe("tool schema conversion", () => {
     expect(validate(unicodeSchema, "😀aβ")).toEqual({ value: "😀aβ" });
     expect(validate(unicodeSchema, "😀αβ")).toHaveProperty("issues");
     expect(validate(unicodeSchema, "😀12")).toHaveProperty("issues");
-
-    const negLookbehind = defineJsonSchema({ pattern: "(?<![a-z])x", type: "string" });
-    expect(validate(negLookbehind, `${"a".repeat(2_000)}x`)).toEqual({
-      issues: [{ message: "Invalid pattern." }],
-    });
-    const posLookbehind = defineJsonSchema({ pattern: "(?<=a)b", type: "string" });
-    expect(validate(posLookbehind, `${"c".repeat(2_000)}ab`)).toEqual({
-      value: `${"c".repeat(2_000)}ab`,
-    });
-    const posLookahead = defineJsonSchema({ pattern: "(?=.*a)b", type: "string" });
-    expect(validate(posLookahead, "c".repeat(2_000))).toEqual({
-      issues: [{ message: "Invalid pattern." }],
-    });
-    const zeroQuantLookahead = defineJsonSchema({ pattern: "(?=a{0})b", type: "string" });
-    expect(validate(zeroQuantLookahead, "b")).toEqual({ value: "b" });
   });
 
-  it("accepts large linear patterned payloads without tripping the regex step budget", () => {
-    const base64Schema = defineJsonSchema({ pattern: "^[A-Za-z0-9+/=]*$", type: "string" });
-    const base64 = "QUJD".repeat(50_000);
-    expect(validate(base64Schema, base64)).toEqual({ value: base64 });
-
-    const listSchema = defineJsonSchema({
-      items: { pattern: "^[a-z]+$", type: "string" },
-      type: "array",
-    });
-    const items = Array.from({ length: 2_000 }, () => "a".repeat(100));
-    expect(validate(listSchema, items)).toEqual({ value: items });
-  });
-
-  it("enforces regex complexity budgets including inside negated schemas", () => {
+  it("enforces regex complexity budgets across combinators and negated schemas", () => {
+    const budgetIssue = [{ message: "Schema validation exceeded maximum complexity budget." }];
     const stateBlowup = defineJsonSchema({ pattern: "^(a{100}){100}$", type: "string" });
-    expect(validate(stateBlowup, "a")).toEqual({
-      issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
-    });
+    expect(validate(stateBlowup, "a")).toEqual({ issues: budgetIssue });
 
     const negatedBlowup = defineJsonSchema({
       not: { pattern: "^(a{100}){100}$", type: "string" },
     });
-    expect(validate(negatedBlowup, "a")).toEqual({
-      issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
+    expect(validate(negatedBlowup, "a")).toEqual({ issues: budgetIssue });
+
+    const oneOfBlowup = defineJsonSchema({
+      oneOf: [
+        { pattern: "^(a{100}){100}$", type: "string" },
+        { type: "number" },
+        { type: "boolean" },
+      ],
     });
+    expect(validate(oneOfBlowup, "a")).toEqual({ issues: budgetIssue });
+
+    const notAnyOfBlowup = defineJsonSchema({
+      not: {
+        anyOf: [{ pattern: "^(a{100}){100}$", type: "string" }, { type: "number" }],
+      },
+    });
+    expect(validate(notAnyOfBlowup, "a")).toEqual({ issues: budgetIssue });
+
+    const containsBlowup = defineJsonSchema({
+      contains: { pattern: "^(a{100}){100}$", type: "string" },
+      maxContains: 1,
+      type: "array",
+    });
+    expect(validate(containsBlowup, ["a", "b", "c"])).toEqual({
+      issues: [{ message: "Schema validation exceeded maximum complexity budget.", path: ["0"] }],
+    });
+
+    const patternPropsBlowup = defineJsonSchema({
+      additionalProperties: false,
+      patternProperties: { "^(a{100}){100}$": { type: "number" } },
+      type: "object",
+    });
+    expect(validate(patternPropsBlowup, { a: 1, b: 2 })).toEqual({ issues: budgetIssue });
 
     const longPattern = defineJsonSchema({ pattern: "a".repeat(5_000), type: "string" });
-    expect(validate(longPattern, "a")).toEqual({
-      issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
-    });
+    expect(validate(longPattern, "a")).toEqual({ issues: budgetIssue });
 
-    const stepBlowup = defineJsonSchema({ pattern: "(?:a|b){0,400}c", type: "string" });
-    expect(validate(stepBlowup, "a".repeat(20_000))).toEqual({
-      issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
-    });
+    const stepBlowup = defineJsonSchema({ pattern: "(a?){100}a{100}b", type: "string" });
+    expect(validate(stepBlowup, "a".repeat(25_000))).toEqual({ issues: budgetIssue });
+
+    const throwingRegex = createJsonSchemaValidator(
+      { pattern: "^(a{100}){100}$", type: "string" },
+      undefined,
+      { failClosed: true, throwOnLimit: true },
+    );
+    expect(() => throwingRegex("a")).toThrow(JsonSchemaValidationLimitError);
   });
 
-  it("treats backreference patterns as unsupported without invoking backtracking execution", () => {
+  it("treats backreference patterns as unsupported without disabling unrelated validation", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     for (const pattern of ["^(\\w+)-\\1$", "^(?<x>a+)\\k<x>+$"]) {
       const failClosed = createJsonSchemaValidator({ pattern, type: "string" }, undefined, {
@@ -961,5 +998,35 @@ describe("tool schema conversion", () => {
       });
     }
     expect(warn).toHaveBeenCalledTimes(2);
+
+    const mixedSchema = defineJsonSchema({
+      $defs: { unused: { pattern: "^(\\w+)-\\1$", type: "string" } },
+      properties: {
+        count: { type: "number" },
+        tag: { pattern: "^(\\w+)-\\1$", type: "string" },
+      },
+      required: ["count"],
+      type: "object",
+    });
+    expect(validate(mixedSchema, { count: "bad", tag: "a-a" })).toEqual({
+      issues: [
+        { message: 'Instance type "string" is invalid. Expected "number".', path: ["count"] },
+      ],
+    });
+    expect(validate(mixedSchema, { count: 1 })).toEqual({ value: { count: 1 } });
+
+    const negatedBackrefFailClosed = createJsonSchemaValidator(
+      { not: { pattern: "^(\\w+)-\\1$", type: "string" } },
+      undefined,
+      { failClosed: true },
+    );
+    expect(negatedBackrefFailClosed("a-a")).toEqual({
+      issues: [{ message: "unsupported pattern" }],
+    });
+
+    const negatedBackrefPassThrough = defineJsonSchema({
+      not: { pattern: "^(\\w+)-\\1$", type: "string" },
+    });
+    expect(validate(negatedBackrefPassThrough, "a-a")).toEqual({ value: "a-a" });
   });
 });

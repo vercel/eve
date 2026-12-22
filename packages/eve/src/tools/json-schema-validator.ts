@@ -32,6 +32,8 @@ const MAX_DEPTH = 64;
 const MAX_ISSUES = 32;
 const BUDGET_ERROR = "Schema validation exceeded maximum complexity budget.";
 const DEPTH_ERROR = `Value exceeds maximum validation depth (${MAX_DEPTH}).`;
+const INVALID_PATTERN = "invalid pattern";
+const UNSUPPORTED_PATTERN = "unsupported pattern";
 
 function codePointLength(value: string): number {
   let count = 0;
@@ -61,6 +63,8 @@ const stringify = JSON.stringify;
 const isNum = (v: unknown): v is number => typeof v === "number";
 const isStr = (v: unknown): v is string => typeof v === "string";
 
+type CachedPattern = CompiledRegex | "unsupported";
+
 export class JsonSchemaValidationLimitError extends Error {}
 
 export function createJsonSchemaValidator(
@@ -73,17 +77,20 @@ export function createJsonSchemaValidator(
   },
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
   const { applyDefaults: fill = true, failClosed = false, throwOnLimit = false } = options ?? {};
-  const compiledPatterns = new Map<string, CompiledRegex>();
+  const compiledPatterns = new Map<string, CachedPattern>();
   let schemaChecked = false;
   let schemaError: string | null = null;
   let warned = false;
-  const passThrough = (value: unknown, reason: string) => {
+  const warnOnce = (reason: string): void => {
     if (!warned) {
       warned = true;
       console.warn(
         `[eve] Tool schema cannot validate values locally; passing them through unvalidated: ${reason}`,
       );
     }
+  };
+  const passThrough = (value: unknown, reason: string) => {
+    warnOnce(reason);
     return { value };
   };
 
@@ -100,7 +107,7 @@ export function createJsonSchemaValidator(
 
     let issues: StandardSchemaV1.Issue[];
     try {
-      issues = validateRoot(schema, value, compiledPatterns, throwOnLimit);
+      issues = validateRoot(schema, value, compiledPatterns, throwOnLimit, failClosed, warnOnce);
     } catch (error) {
       if (throwOnLimit && error instanceof JsonSchemaValidationLimitError) throw error;
       return failSchema(value, toErrorMessage(error));
@@ -121,7 +128,7 @@ function validateSchema(
   root: JsonObject,
   schema: unknown,
   seen: Set<object>,
-  compiledPatterns: Map<string, CompiledRegex>,
+  compiledPatterns: Map<string, CachedPattern>,
   resource: JsonObject = root,
 ): string | undefined {
   if (typeof schema === "boolean") return undefined;
@@ -139,9 +146,8 @@ function validateSchema(
   }
   if (values !== undefined && !isArr(values)) return "invalid enum";
   if (required !== undefined && !isStringArray(required)) return "invalid required";
-  if (pattern !== undefined) {
-    const res = getCompiledPattern(pattern, compiledPatterns);
-    if (isStr(res)) return res;
+  if (pattern !== undefined && getCompiledPattern(pattern, compiledPatterns) === INVALID_PATTERN) {
+    return INVALID_PATTERN;
   }
 
   const checkSub = (sub: unknown): string | undefined =>
@@ -175,9 +181,11 @@ function validateSchema(
     if (map === undefined) continue;
     if (!isObject(map)) return `invalid ${key}`;
     for (const [k, sub] of Object.entries(map)) {
-      if (key === "patternProperties") {
-        const res = getCompiledPattern(k, compiledPatterns);
-        if (isStr(res)) return res;
+      if (
+        key === "patternProperties" &&
+        getCompiledPattern(k, compiledPatterns) === INVALID_PATTERN
+      ) {
+        return INVALID_PATTERN;
       }
       if (key === "dependencies" && isArr(sub)) {
         if (!isStringArray(sub)) return "invalid dependencies";
@@ -207,13 +215,13 @@ function isStringArray(value: unknown): value is readonly string[] {
 
 function getCompiledPattern(
   value: unknown,
-  compiledPatterns: Map<string, CompiledRegex>,
-): CompiledRegex | string {
-  if (!isStr(value)) return "invalid pattern";
+  compiledPatterns: Map<string, CachedPattern>,
+): CachedPattern | typeof INVALID_PATTERN {
+  if (!isStr(value)) return INVALID_PATTERN;
   const existing = compiledPatterns.get(value);
   if (existing !== undefined) return existing;
   const result = compileBoundedRegex(value);
-  if (result === "invalid" || result === "unsupported") return `${result} pattern`;
+  if (result === "invalid") return INVALID_PATTERN;
   compiledPatterns.set(value, result);
   return result;
 }
@@ -248,8 +256,10 @@ function matchesType(type: unknown, value: unknown): boolean {
 function validateRoot(
   root: JsonObject,
   rootValue: unknown,
-  compiledPatterns: Map<string, CompiledRegex>,
+  compiledPatterns: Map<string, CachedPattern>,
   throwOnLimit = false,
+  failClosed = false,
+  warnOnce?: (reason: string) => void,
 ): StandardSchemaV1.Issue[] {
   const push = (out: StandardSchemaV1.Issue[], path: readonly string[], message: string): void => {
     if (out.length >= MAX_ISSUES) return;
@@ -268,6 +278,7 @@ function validateRoot(
   };
 
   let truncatedPath: readonly string[] | undefined;
+  let probeDepth = 0;
 
   const probe = (
     schema: unknown,
@@ -278,10 +289,13 @@ function validateRoot(
     evaluated?: Set<number | string>,
     collected?: StandardSchemaV1.Issue[],
   ): boolean => {
+    if (stopReason !== undefined) return false;
     const out: StandardSchemaV1.Issue[] = [];
     const child = evaluated && new Set<number | string>();
+    probeDepth += 1;
     visit(schema, value, path, out, depth, child, resource);
-    if (out.length > 0) {
+    probeDepth -= 1;
+    if (stopReason !== undefined || out.length > 0) {
       if (collected !== undefined && collected.length === 0) {
         for (const issue of out) if (collected.length < MAX_ISSUES) collected.push(issue);
       }
@@ -317,6 +331,7 @@ function validateRoot(
     evaluated?: Set<number | string>,
   ): void => {
     for (const key of Object.keys(obj)) {
+      if (stopReason !== undefined || out.length >= MAX_ISSUES) return;
       if (skip.has(key)) continue;
       evaluated?.add(key);
       if (sub === false) push(out, path, `Unrecognized key: ${stringify(key)}`);
@@ -328,7 +343,7 @@ function validateRoot(
   const MAX_TOTAL_VISITS = 100_000;
   let visits = 0;
   let branchVisits = 0;
-  let budgetExceeded = false;
+  let stopReason: string | undefined;
   const regexBudget: RegexBudget = [0];
 
   const hitLimit = (
@@ -342,7 +357,7 @@ function validateRoot(
   };
 
   const exceedBudget = (path: readonly string[], out: StandardSchemaV1.Issue[]): void => {
-    budgetExceeded = true;
+    stopReason ??= BUDGET_ERROR;
     hitLimit(path, out, BUDGET_ERROR);
   };
 
@@ -351,9 +366,21 @@ function validateRoot(
     text: string,
     path: readonly string[],
     out: StandardSchemaV1.Issue[],
+    strict: boolean,
   ): boolean | undefined => {
     const compiled = getCompiledPattern(source, compiledPatterns);
-    if (isStr(compiled)) throw new Error(compiled);
+    if (compiled === INVALID_PATTERN) throw new Error(compiled);
+    if (compiled === "unsupported") {
+      if (failClosed) {
+        stopReason ??= UNSUPPORTED_PATTERN;
+        truncatedPath ??= path;
+        push(out, path, UNSUPPORTED_PATTERN);
+        return undefined;
+      }
+      if (strict) throw new Error(UNSUPPORTED_PATTERN);
+      warnOnce?.(UNSUPPORTED_PATTERN);
+      return true;
+    }
     const ok = testBoundedRegex(compiled, text, regexBudget);
     if (ok === undefined) exceedBudget(path, out);
     return ok;
@@ -369,7 +396,7 @@ function validateRoot(
     resource: JsonObject = root,
     fromBranch = false,
   ): void => {
-    if (budgetExceeded || out.length >= MAX_ISSUES) return;
+    if (stopReason !== undefined || out.length >= MAX_ISSUES) return;
     visits += 1;
     if (fromBranch) branchVisits += 1;
     if (branchVisits > MAX_BRANCH_VISITS || visits > MAX_TOTAL_VISITS) {
@@ -414,8 +441,10 @@ function validateRoot(
         let count = 0;
         const branchIssues: StandardSchemaV1.Issue[] = [];
         for (const sub of branches) {
+          if (stopReason !== undefined) return;
           if (subProbe(sub, evaluated, branchIssues)) count += 1;
         }
+        if (stopReason !== undefined) return;
         if (exactOne ? count !== 1 : count === 0) {
           if (count === 0 && branchIssues.length > 0) {
             for (const issue of branchIssues) if (out.length < MAX_ISSUES) out.push(issue);
@@ -468,7 +497,10 @@ function validateRoot(
           if (isNum(current.minLength) || isNum(current.maxLength)) {
             checkBounds(codePointLength(value), current.minLength, current.maxLength, path, out);
           }
-          if (isStr(current.pattern) && matchPattern(current.pattern, value, path, out) === false) {
+          if (
+            isStr(current.pattern) &&
+            matchPattern(current.pattern, value, path, out, probeDepth > 0) === false
+          ) {
             push(out, path, `Invalid pattern.`);
           }
         }
@@ -497,11 +529,13 @@ function validateRoot(
           if (current.contains !== undefined) {
             let matches = 0;
             for (let i = 0; i < value.length; i += 1) {
+              if (stopReason !== undefined) return;
               if (probe(current.contains, value[i], [...path, String(i)], depth + 1, resource)) {
                 matches += 1;
                 evaluated?.add(i);
               }
             }
+            if (stopReason !== undefined) return;
             checkBounds(
               matches,
               isNum(current.minContains) ? current.minContains : 1,
@@ -528,18 +562,19 @@ function validateRoot(
             visitChild(sub, value[key], key);
           };
           for (const key of keys) {
-            if (budgetExceeded || out.length >= MAX_ISSUES) break;
+            if (stopReason !== undefined || out.length >= MAX_ISSUES) break;
             if (propertyNames !== undefined) visitChild(propertyNames, key, key);
             if (props !== undefined && hasOwn(props, key)) visitProp(props[key], key);
             if (patternEntries !== undefined) {
               for (const [source, sub] of patternEntries) {
-                if (budgetExceeded || out.length >= MAX_ISSUES) break;
-                const ok = matchPattern(source, key, path, out);
+                if (stopReason !== undefined || out.length >= MAX_ISSUES) break;
+                const ok = matchPattern(source, key, path, out, true);
                 if (ok === undefined) break;
                 if (ok) visitProp(sub, key);
               }
             }
           }
+          if (stopReason !== undefined) return;
           if (additionalProperties !== undefined) {
             checkExtra(additionalProperties, value, matched, path, out, depth, resource, evaluated);
           }
@@ -550,6 +585,7 @@ function validateRoot(
           ]) {
             if (!isObject(depMap)) continue;
             for (const [key, dep] of Object.entries(depMap)) {
+              if (stopReason !== undefined) return;
               if (!hasOwn(value, key)) continue;
               if (isArr(dep)) checkRequired(value, dep, path, out);
               else visitSame(dep);
@@ -565,11 +601,14 @@ function validateRoot(
           push(out, path, "Disallowed schema.");
         }
         if (current.if !== undefined) {
-          const branch = subProbe(current.if, evaluated) ? current.then : current.else;
+          const matched = subProbe(current.if, evaluated);
+          if (stopReason !== undefined) return;
+          const branch = matched ? current.then : current.else;
           if (branch !== undefined) visitSame(branch);
         }
       }
 
+      if (stopReason !== undefined) return;
       const resolved = isStr(current.$ref)
         ? resolveLocalRefWithResource(root, current.$ref, resource)
         : undefined;
@@ -579,6 +618,7 @@ function validateRoot(
         }
         if (isArr(value) && unevaluatedItems !== undefined) {
           for (let i = 0; i < value.length; i += 1) {
+            if (stopReason !== undefined) return;
             if (evaluated.has(i)) continue;
             evaluated.add(i);
             visitChild(unevaluatedItems, value[i], i);
@@ -612,8 +652,11 @@ function validateRoot(
 
   const issues: StandardSchemaV1.Issue[] = [];
   visit(root, rootValue, [], issues, 0);
-  if (truncatedPath !== undefined && issues.length === 0) {
-    push(issues, truncatedPath, budgetExceeded ? BUDGET_ERROR : DEPTH_ERROR);
+  if (stopReason !== undefined) {
+    if (!issues.some((i) => i.message === stopReason))
+      push(issues, truncatedPath ?? [], stopReason);
+  } else if (truncatedPath !== undefined && issues.length === 0) {
+    push(issues, truncatedPath, DEPTH_ERROR);
   }
   return issues;
 }
