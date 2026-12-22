@@ -374,10 +374,10 @@ export function resolveCoreHost(host: CoreHost): ResolvedCoreHost {
   };
 }
 
-const hostState = eveGlobal<{ active: CoreHost; resolved?: ResolvedCoreHost }>(
-  `eve.core-host-state${CORE_HOST_REALM}`,
-  () => ({ active: {} }),
-);
+const hostState = eveGlobal(`eve.core-host-state${CORE_HOST_REALM}`, () => ({
+  active: {} as CoreHost,
+  resolved: resolveCoreHost({}),
+}));
 
 export function mergeCoreHost(base: CoreHost | undefined, patch: Partial<CoreHost>): CoreHost {
   const out: Record<string, unknown> = {};
@@ -424,6 +424,6 @@ export function resolvedCoreHost(ctx?: Pick<ContextReader, "get">): ResolvedCore
   return (
     ctx?.get(CoreHostKey) ??
     contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ??
-    (hostState.resolved ??= resolveCoreHost(hostState.active))
+    hostState.resolved
   );
 }

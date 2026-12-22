@@ -2,11 +2,16 @@ import type { LanguageModel } from "ai";
 
 import type { Approval } from "#approval/definition.js";
 import type { StepLifecyclePort } from "#context/core-host.js";
-import { DynamicSubagentAgentConfigKey } from "#context/bare-keys.js";
-import type { AgentIdentity } from "#context/keys.js";
-import { section, SECTION_ORDER, stackOf } from "#definitions/harness/stack-assembly.js";
-import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
-import { coreToolDefinition } from "#definitions/harness/tool-definition.js";
+import { DynamicSubagentAgentConfigKey, type AgentIdentity } from "#context/keys.js";
+import { coreToolDefinition } from "#definitions/harness/context.js";
+import {
+  section,
+  SECTION_ORDER,
+  stackOf,
+  type HarnessLayer,
+  type HarnessStack,
+  type ToolEntry,
+} from "#definitions/harness/stack.js";
 import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";

@@ -7,7 +7,6 @@ import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
   getStandardSchemaProperties,
-  readJsonSchemaEmitter,
   type SchemaDirection,
   type SchemaResult,
   type ToolSchemaSource,
@@ -53,11 +52,15 @@ export function serializeModelInputSchema<T extends ToolSchemaSource | null | un
 
 export function isToolSchema(value: unknown): value is ToolSchema {
   const properties = getStandardSchemaProperties(value);
+  if (properties === undefined) return false;
+
+  const jsonSchema = properties.jsonSchema;
   return (
-    properties !== undefined &&
     typeof properties.validate === "function" &&
-    readJsonSchemaEmitter(properties, "input") !== undefined &&
-    readJsonSchemaEmitter(properties, "output") !== undefined
+    typeof jsonSchema === "object" &&
+    jsonSchema !== null &&
+    typeof (jsonSchema as Record<string, unknown>).input === "function" &&
+    typeof (jsonSchema as Record<string, unknown>).output === "function"
   );
 }
 
@@ -96,7 +99,7 @@ export function defineJsonSchema<T = unknown>(
   return toolSchema;
 }
 
-const plainJsonSchemas = /*#__PURE__*/ new WeakSet<object>();
+const plainJsonSchemas = new WeakSet<object>();
 
 export function isPlainJsonSchema(schema: object): boolean {
   return plainJsonSchemas.has(schema);
@@ -115,11 +118,11 @@ export const UNSPECIFIED_INPUT_SCHEMA: ToolSchema = {
   },
 };
 
-const AI_SDK_SCHEMA = /*#__PURE__*/ Symbol.for("vercel.ai.schema");
+const AI_SDK_SCHEMA = Symbol.for("vercel.ai.schema");
 
 const modelSchemaCache: Record<SchemaDirection, WeakMap<object, Schema>> = {
-  input: /*#__PURE__*/ new WeakMap(),
-  output: /*#__PURE__*/ new WeakMap(),
+  input: new WeakMap(),
+  output: new WeakMap(),
 };
 
 export function toModelSchema(schema: FlexibleSchema, direction: SchemaDirection): FlexibleSchema;
@@ -214,17 +217,23 @@ function toSchema(
   direction: SchemaDirection,
 ): ToolSchema | null | undefined {
   if (source === null || source === undefined) return source;
-  return isToolSchema(source) ? source : defineJsonSchema(emitJsonSchema(source, direction));
+  if (isToolSchema(source)) return source;
+  return defineJsonSchema(toJsonObject(source, direction));
 }
 
 function serializeSchema(
   source: ToolSchemaSource | null | undefined,
   direction: SchemaDirection,
 ): JsonObject | null | undefined {
-  return source === null || source === undefined ? source : emitJsonSchema(source, direction);
+  if (source === null || source === undefined) return source;
+  return toJsonObject(source, direction);
 }
 
-export const PORTABLE_BUILTIN_TOOL = /*#__PURE__*/ Symbol.for("eve.portable-builtin-tool");
+function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): JsonObject {
+  return emitJsonSchema(source, direction);
+}
+
+export const PORTABLE_BUILTIN_TOOL = Symbol.for("eve.portable-builtin-tool");
 
 export const ASK_QUESTION_TOOL_DESCRIPTION =
   'Ask the user a question and wait for the answer. Use this only when you cannot make good progress without the user\'s input: to choose between materially different approaches, fill in a missing requirement, or confirm something risky or irreversible. Do not ask for information you can find with your other tools, and do not ask the user to confirm routine steps.\n\nUsage:\n- Ask one focused question that includes the context needed to answer it.\n- For a decision, offer 2-3 mutually exclusive options. Put the option you recommend first and end its label with "(Recommended)".\n- Do not add an "Other" option; the user can always type their own answer.\n- The result\'s `answer` is the chosen option\'s label or the user\'s own words.\n- If the question stopped early because a new message arrived, respond to that message instead.\n- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.';

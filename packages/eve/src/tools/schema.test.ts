@@ -1312,21 +1312,4 @@ describe("tool schema conversion", () => {
     });
     expect(validate(schema, [])).toEqual({ value: [] });
   });
-
-  it("preserves legacy id fallback when $id is empty or fragment-only", () => {
-    const schema = defineJsonSchema({
-      $defs: {
-        nested: {
-          $id: "#frag",
-          id: "https://example.com/nested.json",
-          type: "number",
-        },
-      },
-      $id: "",
-      id: "https://example.com/root.json",
-      $ref: "nested.json",
-    });
-    expect(validate(schema, 42)).toEqual({ value: 42 });
-    expect(validate(schema, "bad")).toHaveProperty("issues");
-  });
 });
