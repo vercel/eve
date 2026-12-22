@@ -411,7 +411,10 @@ async function runApproved(
           )
         : await executeGroup(runtime.ctx);
     };
-    if (hasNativeAsyncContext) {
+    const hasDetachedGroup = groups.some(
+      ({ parked }) => detachedOwnerOfBatch(view().turn, parked) !== undefined,
+    );
+    if (hasNativeAsyncContext || !hasDetachedGroup) {
       ran = await Promise.allSettled(groups.map(runGroup));
     } else {
       ran = [];
