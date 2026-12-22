@@ -1071,7 +1071,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       auth,
       ...(authSnapshot !== undefined && { authSnapshot }),
       callId,
-      ...(canBackground && { canBackground: true }),
+      canBackground,
       ...(clearedBy !== undefined && { clearedBy }),
       entryPoint,
       ...(executeInput !== undefined && { executeInput }),
@@ -1087,7 +1087,6 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     };
     return {
       callId,
-      ...(canBackground && { canBackground: true }),
       kind: WORKFLOW_TOOL_CONTINUATION_KIND,
       onSteer: entryPoint === "execute" ? "cancel" : "keep",
       state: packJsonRecord(state),
@@ -1117,7 +1116,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
           m.from.runId === state.runId,
       );
       if (hasOutcome) {
-        const { waiting: _waiting, ...runnable } = summary;
+        const { canBackground: _bg, waiting: _waiting, ...runnable } = summary;
         summaries.push({ ...runnable, onSteer: "keep" });
       } else {
         summaries.push(summary);

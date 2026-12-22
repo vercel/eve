@@ -120,7 +120,12 @@ export function createBashTool(
     Object.assign(
       defineResumableTool<
         BashToolInput,
-        { readonly deadlineMs?: number; readonly directory: string; readonly pid: number },
+        {
+          readonly deadlineMs?: number;
+          readonly directory: string;
+          readonly pid: number;
+          readonly yieldDeadlineMs?: number;
+        },
         BashToolOutput
       >({
         canBackground: true,
@@ -137,7 +142,7 @@ export function createBashTool(
         onDetach: (state, ctx) => {
           const nowMs = ctx.now();
           const deadlineMs = state.deadlineMs ?? nowMs + MAX_BASH_TASK_MS;
-          const nextState = state.deadlineMs === undefined ? { ...state, deadlineMs } : state;
+          const nextState = { deadlineMs, directory: state.directory, pid: state.pid };
           const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\nStill running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`;
           return {
             receipt,
@@ -162,13 +167,29 @@ export function createBashTool(
               isError: true,
             };
           }
+          if (state.yieldDeadlineMs !== undefined && nowMs >= state.yieldDeadlineMs) {
+            const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\nStill running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`;
+            return {
+              detach: {
+                receipt,
+                state: { deadlineMs, directory: state.directory, pid: state.pid },
+                wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
+              },
+            };
+          }
+          const nextWake = Math.min(
+            nowMs + 5_000,
+            deadlineMs,
+            ...(state.yieldDeadlineMs !== undefined ? [state.yieldDeadlineMs] : []),
+          );
           return {
             state: state.deadlineMs === undefined ? { ...state, deadlineMs } : state,
-            wait: { wakeAt: Math.min(nowMs + 5_000, deadlineMs) },
+            wait: { wakeAt: nextWake },
           };
         },
         start: async (input, ctx) => {
           const bashInput = input as BashInput;
+          const startedAtMs = ctx.now();
           const onTimeout =
             bashInput.timeout !== undefined &&
             Number.isFinite(bashInput.timeout) &&
@@ -187,9 +208,15 @@ export function createBashTool(
           const nowMs = ctx.now();
           const deadlineMs = nowMs + MAX_BASH_TASK_MS;
           if (result.yieldedBySignal === true) {
+            const yieldDeadlineMs = Math.min(startedAtMs + waitSeconds * 1_000, deadlineMs);
             return {
-              state: { deadlineMs, directory: result.outputDirectory, pid: result.pid },
-              wait: { wakeAt: Math.min(nowMs + 2_000, deadlineMs) },
+              state: {
+                deadlineMs,
+                directory: result.outputDirectory,
+                pid: result.pid,
+                yieldDeadlineMs,
+              },
+              wait: { wakeAt: Math.min(nowMs + 2_000, yieldDeadlineMs) },
             };
           }
           return {

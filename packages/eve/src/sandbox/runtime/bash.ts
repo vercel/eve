@@ -383,10 +383,18 @@ async function runCommand(
       readTail(child.stderr, retainedMarker),
       child.wait(),
     ]).then(([stdout, stderr, { exitCode }]) => ({ exitCode, stderr, stdout }));
+    const startedAt = Date.now();
     const waited = await waitUpToOrYield(finished, waitSeconds * 1000, yieldSignal);
     if (waited.kind === "done") return completed(directory, waited.value);
-    const yielded = waited.kind === "yielded";
-    const running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    let yielded = waited.kind === "yielded";
+    let running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    if (running === undefined && yielded) {
+      const remainingMs = Math.max(0, waitSeconds * 1000 - (Date.now() - startedAt));
+      const finishedAfterYield = await waitUpTo(finished, remainingMs);
+      if (finishedAfterYield !== undefined) return completed(directory, finishedAfterYield);
+      yielded = false;
+      running = await claimRunningJob(sandbox, directory, jobId, waitSeconds);
+    }
     if (running === undefined) {
       const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
       if (raced !== undefined) return completed(directory, raced);
