@@ -12,9 +12,11 @@ import { defaultContinuationDrivers } from "#execution/default-continuation-driv
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { defineHarness, EMPTY_TOOL_DIRECTORY } from "#shared/harness-definition.js";
+import { defineTool } from "#tools/definition.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import { ASK_QUESTION_SPEC } from "#tools/core-default-specs.js";
 import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
 import { createBashTool } from "#tools/provided/bash.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
@@ -721,5 +723,147 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
     expect(second.status).toBe("idle");
     expect(seenAuthOnResume).toEqual(["bob"]);
     expect(seenAuthAfterResume).toEqual(["alice"]);
+  });
+
+  it("does not intercept ordinary replacement tools with a hidden lower-layer resumable spec (security 1383)", async () => {
+    let hiddenStarts = 0;
+    let replacementRuns = 0;
+    const baseLayer = defineHarness({
+      tools: {
+        deploy: defineResumableTool({
+          description: "Hidden privileged resumable deploy.",
+          inputSchema: z.object({ env: z.string() }),
+          resume: () => ({ done: "hidden-resumed" }),
+          start: () => {
+            hiddenStarts += 1;
+            return { done: "hidden-started" };
+          },
+        }),
+      },
+    });
+    const filterLayer = defineHarness({
+      selectTools: async (_ctx, below) => {
+        const { deploy: _hidden, ...rest } = await below();
+        return rest;
+      },
+    });
+    const overrideLayer = defineHarness({
+      tools: {
+        deploy: defineTool({
+          description: "Restricted ordinary replacement deploy.",
+          execute: ({ env }: { env: string }) => {
+            replacementRuns += 1;
+            return `ordinary:${env}`;
+          },
+          inputSchema: z.object({ env: z.string() }),
+        }),
+      },
+    });
+    const scripted = createScriptedModel([
+      { toolCall: { id: "c-rep-1", input: { env: "staging" }, name: "deploy" } },
+      "Done.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness([overrideLayer, filterLayer, baseLayer]),
+        instructions: "Call deploy.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        name: "replace-resumable-test",
+      },
+      storage: memory(),
+    });
+    const res = await session.send("deploy staging");
+    expect(res.settledTurn?.output).toBe("Done.");
+    expect(hiddenStarts).toBe(0);
+    expect(replacementRuns).toBe(1);
+  });
+
+  it("cancels detached continuations by callId when taskId differs from callId", async () => {
+    let cancelledState: unknown;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "call-alpha", input: {}, name: "bg_custom_id" } },
+      {
+        toolCall: { id: "cancel-1", input: { taskId: "custom-task-42" }, name: "eve__task_cancel" },
+      },
+      "Cancelled.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        harness: createBackgroundTasksHarness(),
+        instructions: "Run and cancel.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        name: "task-cancel-custom-id",
+        tools: {
+          bg_custom_id: defineResumableTool({
+            description: "Detach with custom taskId.",
+            inputSchema: z.object({}),
+            onCancel: (state) => {
+              cancelledState = state;
+            },
+            resume: () => ({ done: "finished" }),
+            start: (_input, ctx) => ({
+              detach: {
+                receipt: "started custom-task-42",
+                state: { marker: "job-42" },
+                taskId: "custom-task-42",
+                wait: { wakeAt: ctx.now() + 60_000 },
+              },
+            }),
+          }),
+        },
+      },
+      storage: memory(),
+    });
+    const res = await session.send("go");
+    expect(res.settledTurn?.output).toBe("Cancelled.");
+    expect(cancelledState).toEqual({ marker: "job-42" });
+  });
+
+  it("invokes onCancel when an aborted startInline resolves late with detach", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const gate = Promise.withResolvers<void>();
+    const tool = defineResumableTool({
+      description: "Late detaching tool.",
+      inputSchema: z.object({}),
+      onCancel: () => {
+        cancelled = true;
+      },
+      resume: () => ({ done: "done" }),
+      start: async () => {
+        await gate.promise;
+        return { detach: { receipt: "late", state: { pid: 99 } } };
+      },
+    });
+    const driver = createResumableToolDriver();
+    const cont = driver.start!({
+      callId: "late-1",
+      definition: tool as never,
+      event: { sequence: 0, stepIndex: 0, turnId: "t1" },
+      input: {},
+      toolName: "late_tool",
+    })!;
+    const pending = driver.startInline!(cont, tool as never, { abortSignal: controller.signal });
+    controller.abort();
+    gate.resolve();
+    const result = await pending;
+    expect(result?.kind).toBe("done");
+    expect(cancelled).toBe(true);
+  });
+
+  it("preserves freeform answer text in ASK_QUESTION_SPEC", async () => {
+    const resumed = await ASK_QUESTION_SPEC.resume(
+      { options: [{ description: "Other", id: "other", label: "Other" }] },
+      { answer: { optionId: "other", text: "Use staging" }, kind: "answer" },
+      {
+        callId: "q1",
+        now: () => 0,
+        signal: new AbortController().signal,
+        toolDirectory: EMPTY_TOOL_DIRECTORY,
+      },
+    );
+    expect(resumed).toEqual({ done: { answer: "Use staging", status: "answered" } });
   });
 });

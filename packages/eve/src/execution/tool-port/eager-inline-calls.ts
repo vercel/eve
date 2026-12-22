@@ -89,6 +89,7 @@ function isEagerEligible(
 ): definition is RunnableTool {
   return (
     isRunnableTool(definition) &&
+    definition.registration?.kind !== "durable" &&
     (definition.endsTurn === undefined || definition.endsTurn === false)
   );
 }
