@@ -131,6 +131,7 @@ export type StaticAgentConfigFacts = Omit<
   "approval" | "compaction" | "dynamicModel" | "experimental" | "limits" | "model" | "source"
 > & {
   readonly compaction: {
+    readonly dynamicModel?: true;
     readonly model?: InternalAgentModelDefinition;
     readonly thresholdPercent?: number;
   };
@@ -896,6 +897,12 @@ export function resolveAgentConfig(
   let experimentalHarness: NonNullable<ResolvedAgentDefinition["experimental"]>["harness"];
   let liveModelId: string | undefined;
   let compactionLiveModelId: string | undefined;
+  let dynamicCompaction:
+    | Pick<
+        NonNullable<ResolvedAgentDefinition["compaction"]>,
+        "dynamicModel" | "dynamicModelProviderOptions"
+      >
+    | undefined;
   let dynamicModelDef: PublicAgentDynamicModelDefinition | undefined;
   let limits: ResolvedAgentDefinition["limits"] =
     facts.limits === undefined ? undefined : { ...facts.limits };
@@ -913,9 +920,22 @@ export function resolveAgentConfig(
     if (facts.model?.source !== undefined) liveModelId = toLive(authored.model);
     if (facts.compaction.model?.source !== undefined)
       compactionLiveModelId = toLive(authored.compaction?.model);
+    if (facts.compaction.dynamicModel === true && isDynamicSentinel(authored.compaction?.model)) {
+      dynamicCompaction = {
+        dynamicModel: authored.compaction.model,
+        dynamicModelProviderOptions: authored.modelOptions?.providerOptions,
+      };
+    }
     if (facts.dynamicModel !== undefined && isDynamicModelDefinition(authored.model))
       dynamicModelDef = authored.model;
     if (authored.limits !== undefined) limits = { ...authored.limits };
+  }
+
+  if (facts.compaction.dynamicModel === true && dynamicCompaction === undefined) {
+    throw new ResolveAgentError(
+      `Expected agent config "${facts.source.logicalPath}" to export a dynamic "compaction.model". Rebuild the agent.`,
+      { logicalPath: facts.source.logicalPath },
+    );
   }
 
   const withLive = (m: InternalAgentModelDefinition, liveId?: string) => ({
@@ -939,6 +959,7 @@ export function resolveAgentConfig(
     ...(approval !== undefined && { approval }),
     ...(facts.build !== undefined && { build: facts.build }),
     compaction: {
+      ...dynamicCompaction,
       ...(facts.compaction.model !== undefined && {
         model: withLive(facts.compaction.model, compactionLiveModelId),
       }),

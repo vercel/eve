@@ -334,10 +334,10 @@ export async function decideHistory(
     if (overflow === true) throw new CompactionOverLimitError(OVERFLOW_UNCOMPACTED_MESSAGE);
     return undefined;
   }
-  const compactionChoice = once(() =>
+  const pickChoice = (mode: "evaluate" | "read") =>
     chooseModel(stack, ctx, {
       container: ctx,
-      mode: "evaluate",
+      mode,
       where: {
         history: before,
         model: {
@@ -347,8 +347,9 @@ export async function decideHistory(
         },
         signal: config.abortSignal,
       },
-    }),
-  );
+    });
+  const compactionChoice = once(() => pickChoice("evaluate"));
+  const readChoice = once(() => pickChoice("read"));
   const cachedPrefixes = new Map<LanguageModel, Promise<RequestPrefix>>();
   const requestOf = (model: LanguageModel): Promise<RequestPrefix> => {
     if (fixedRequest !== undefined) return Promise.resolve(fixedRequest);
@@ -374,7 +375,12 @@ export async function decideHistory(
     callFailures.forEach(throwIfSessionStreamDead);
     await change.open();
     await runBeforeCompactionCalls(ctx);
-    const defaultChoice = await compactionChoice();
+    const defaultChoice =
+      request.model === undefined
+        ? await compactionChoice()
+        : typeof request.model === "string"
+          ? await readChoice()
+          : undefined;
     const executor =
       executors.get(request.model) ??
       createDirectModelCaller(runtime, store, {
@@ -466,22 +472,22 @@ export async function decideHistory(
       (isSameTurnModel(choice.model) || !isDefinedModel(choice.model)));
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
   const identity = once(async () => {
-    if (betweenTurns !== true) {
+    const choice = betweenTurns === true ? await readChoice() : undefined;
+    if (choice === undefined) {
       return {
         ...(await turnIdentity()),
         isNativeEnabled: async () => allowsNative(await compactionChoice()),
       };
     }
-    const choice = await compactionChoice();
     const allowNative = allowsNative(choice);
-    if (choice?.model !== undefined && !isSameTurnModel(choice.model)) {
+    if (choice.model !== undefined && !isSameTurnModel(choice.model)) {
       return isDefinedModel(choice.model)
         ? { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" }
         : { allowNative, ...modelIdentity(choice.model) };
     }
     return allowNative
       ? { allowNative: true, ...(await turnIdentity()) }
-      : { allowNative: false, modelId: choice!.reference.id, provider: "compaction.model" };
+      : { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" };
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
     if (initialSnapshot !== undefined) return initialSnapshot;

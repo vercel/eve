@@ -7,16 +7,17 @@ import * as mockAdapter from "#runtime/agent/mock-model/mock-model-adapter.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/approval-resume.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
-import { startTestSession } from "#testing/test-session-hosts.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
-import { textCompaction } from "#public/experimental/compaction/index.js";
+import { textCompaction } from "#public/experimental/harness/index.js";
 
 function isSummaryRequest(prompt: LanguageModelV4Prompt): boolean {
   return JSON.stringify(prompt).includes("CONTEXT CHECKPOINT COMPACTION");
@@ -85,7 +86,7 @@ async function compactOnce(
     agent: {
       definition: defineAgent({
         ...(options.strategyModel === true && {
-          experimental: { compaction: textCompaction({ model: strategyModel }) },
+          experimental: { harness: textCompaction({ model: strategyModel }) },
         }),
         compaction: {
           model: defineDynamic((ctx) => {
@@ -121,17 +122,19 @@ async function compactOnce(
   });
   const continuationToken = "http:compaction-model";
   await runtime.run(async () => {
-    const run = await startTestSession("in-process", {
-      input: { message: "Hello." },
-      kind: "initial",
-      ownerDeploymentId: "dpl_inline",
-      serializedContext: buildSerializedContext({
-        auth: { ...ALICE },
-        channelKind: "http",
-        continuationToken,
-      }),
+    const local = createLocalRuntime({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
     try {
+      await local.startEntry({
+        input: { message: "Hello." },
+        kind: "initial",
+        serializedContext: buildSerializedContext({
+          auth: { ...ALICE },
+          channelKind: "http",
+          continuationToken,
+        }),
+      });
       await until(log, "turn:settled");
       log.push("compact:requested");
       await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
@@ -142,7 +145,7 @@ async function compactOnce(
       await until(log, "delivery:compact:applied", "delivery:compact:failed");
       expect(log).toContain("context:completed");
     } finally {
-      await run.cancel().catch(() => {});
+      await local.dispose().catch(() => {});
     }
   });
   return log;
@@ -236,17 +239,19 @@ describe("a dynamic compaction model", () => {
     });
     const continuationToken = "http:compaction-model-null-native";
     await runtime.run(async () => {
-      const run = await startTestSession("in-process", {
-        input: { message: "Hello." },
-        kind: "initial",
-        ownerDeploymentId: "dpl_inline",
-        serializedContext: buildSerializedContext({
-          auth: { ...ALICE },
-          channelKind: "http",
-          continuationToken,
-        }),
+      const local = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
       try {
+        await local.startEntry({
+          input: { message: "Hello." },
+          kind: "initial",
+          serializedContext: buildSerializedContext({
+            auth: { ...ALICE },
+            channelKind: "http",
+            continuationToken,
+          }),
+        });
         await until(log, "turn:settled");
         await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
           auth: ALICE,
@@ -256,7 +261,7 @@ describe("a dynamic compaction model", () => {
         await until(log, "delivery:compact:applied", "delivery:compact:failed");
         expect(log).toContain("context:completed");
       } finally {
-        await run.cancel().catch(() => {});
+        await local.dispose().catch(() => {});
       }
     });
 
@@ -276,7 +281,7 @@ describe("a dynamic compaction model", () => {
         agent: {
           definition: defineAgent({
             compaction: { model: gatewayId },
-            experimental: { compaction: textCompaction({ model: gatewayId }) },
+            experimental: { harness: textCompaction({ model: gatewayId }) },
             model: gatewayId,
             modelContextWindowTokens: 200_000,
             modelOptions: { providerOptions: { gateway: { zeroDataRetention: true } } },
@@ -298,17 +303,19 @@ describe("a dynamic compaction model", () => {
       });
       const continuationToken = "http:compaction-model-static-zdr";
       await runtime.run(async () => {
-        const run = await startTestSession("in-process", {
-          input: { message: "Hello." },
-          kind: "initial",
-          ownerDeploymentId: "dpl_inline",
-          serializedContext: buildSerializedContext({
-            auth: { ...ALICE },
-            channelKind: "http",
-            continuationToken,
-          }),
+        const local = createLocalRuntime({
+          compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
         });
         try {
+          await local.startEntry({
+            input: { message: "Hello." },
+            kind: "initial",
+            serializedContext: buildSerializedContext({
+              auth: { ...ALICE },
+              channelKind: "http",
+              continuationToken,
+            }),
+          });
           await until(log, "turn:settled");
           await resumeRoutedHook(sessionInboxHookToken(continuationToken), {
             auth: ALICE,
@@ -317,7 +324,7 @@ describe("a dynamic compaction model", () => {
           });
           await until(log, "delivery:compact:applied", "delivery:compact:failed");
         } finally {
-          await run.cancel().catch(() => {});
+          await local.dispose().catch(() => {});
         }
       });
 

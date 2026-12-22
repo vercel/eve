@@ -30,10 +30,11 @@ import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
 import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition.js";
 import { CompactionOverflowError } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import type {
-  Harness,
-  HarnessCompactContext,
-  HarnessCompactionStrategy,
+import {
+  defineHarness,
+  type Harness,
+  type HarnessCompactContext,
+  type HarnessCompactionStrategy,
 } from "#shared/harness-definition.js";
 import { filterEventsByType } from "#testing/events.js";
 import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
@@ -2029,6 +2030,49 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     expect(turnModel.doStreamCalls).toHaveLength(0);
     expect(compactionModel.doStreamCalls).toHaveLength(2);
     expect(explicitModel.doStreamCalls).toHaveLength(1);
+  });
+
+  it("honors defineHarness({ model }) overrides when resolving between-turn compaction identity", async () => {
+    const turnModel = new MockLanguageModelV4({
+      doStream: async () => summaryStream(),
+      modelId: "gpt-5.4",
+      provider: "openai.responses",
+    });
+    const compactionModel = new MockLanguageModelV4({
+      doStream: async () => summaryStream(),
+      modelId: "compaction-model",
+    });
+    const seen: { readonly modelId: string; readonly hasNative: boolean }[] = [];
+    const strategy: HarnessCompactionStrategy = async (ctx) => {
+      seen.push({
+        hasNative: ctx.native !== undefined,
+        modelId: ctx.model.id,
+      });
+      return undefined;
+    };
+
+    await contextStorage.run(new ContextContainer(), () =>
+      createBareStepRunner({
+        agent: {
+          compactionModel: { id: "compaction-model", sourceField: "compaction.model" },
+          compactionStrategy: strategy,
+          model: { id: "openai/gpt-5.4" },
+        },
+        compactOnly: true,
+        handleEvent: foldingHandler(async () => {}),
+        harness: [
+          defineHarness({
+            model: (modelCtx, below) =>
+              modelCtx.purpose === "compaction" ? modelCtx.turnModel!.id : below(),
+          }),
+        ],
+        resolveModel: async (reference) =>
+          reference.id === "compaction-model" ? compactionModel : turnModel,
+        tools: new Map(),
+      })(sessionOf("override", COMPACT_HISTORY), {}),
+    );
+
+    expect(seen).toEqual([{ hasNative: false, modelId: "openai/gpt-5.4" }]);
   });
 
   it("runs the built-in summary once however many times the strategy calls below()", async () => {
