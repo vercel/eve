@@ -16,7 +16,11 @@ import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineSkill, defineDynamic as defineDynamicSkill } from "#definitions/authoring/skill.js";
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { defineMemory, defineMemoryProvider } from "#memory/index.js";
-import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
+import {
+  defineSandboxProvider,
+  type SandboxConnection,
+  type SandboxUsage,
+} from "#sandbox/provider.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
@@ -32,7 +36,10 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
-function createInMemorySandboxFixture(options?: { readonly idleTimeoutMs?: number }) {
+function createInMemorySandboxFixture(options?: {
+  readonly idleTimeoutMs?: number;
+  readonly onSessionEndUsage?: (instanceId: string) => SandboxUsage | void;
+}) {
   const instances = new Map<string, Map<string, Uint8Array>>();
   const starts: string[] = [];
   const resumes: string[] = [];
@@ -120,6 +127,7 @@ function createInMemorySandboxFixture(options?: { readonly idleTimeoutMs?: numbe
         if (state?.instanceId) {
           ended.push(state.instanceId);
           instances.delete(state.instanceId);
+          return options?.onSessionEndUsage?.(state.instanceId);
         }
       },
       async prepare() {
@@ -1169,6 +1177,128 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
       expect(alphaPrompts[1]).toContain("MEMORY:");
     } finally {
       await rt.close();
+    }
+  });
+
+  it("publishes sandbox.stopped before session.ended on inline createAgent for both session.end() and ctx.end()", async () => {
+    const endUsage = (instanceId: string): SandboxUsage => ({
+      activeCpuMs: 150,
+      durationMs: 5_000,
+      providerSessionId: `run_${instanceId}`,
+    });
+    const controlFixture = createInMemorySandboxFixture({ onSessionEndUsage: endUsage });
+    const controlHookEvents: unknown[] = [];
+    let controlStep = 0;
+    const rtControl = createAgent(
+      {
+        hooks: [
+          defineHook({
+            events: {
+              "sandbox.stopped"(event) {
+                controlHookEvents.push(event.data);
+              },
+            },
+          }),
+        ],
+        instructions: "Use sandbox tools.",
+        model: createScriptedModel(() => {
+          controlStep += 1;
+          if (controlStep === 1) {
+            return {
+              toolCall: {
+                id: "w-end-1",
+                input: { content: "hi\n", filePath: "notes.txt" },
+                name: "write_file",
+              },
+            };
+          }
+          return "Wrote notes.txt.";
+        }).model,
+        modelContextWindowTokens: 128_000,
+        sandbox: controlFixture.environment,
+      },
+      { storage: memory() },
+    );
+
+    const hookFixture = createInMemorySandboxFixture({ onSessionEndUsage: endUsage });
+    const hookEndEvents: unknown[] = [];
+    let hookStep = 0;
+    const rtHook = createAgent(
+      {
+        hooks: [
+          defineHook({
+            events: {
+              "sandbox.stopped"(event) {
+                hookEndEvents.push(event.data);
+              },
+              "turn.settled"(_event, ctx) {
+                ctx.end("done");
+              },
+            },
+          }),
+        ],
+        instructions: "Use sandbox tools.",
+        model: createScriptedModel(() => {
+          hookStep += 1;
+          if (hookStep === 1) {
+            return {
+              toolCall: {
+                id: "w-end-2",
+                input: { content: "hi\n", filePath: "notes.txt" },
+                name: "write_file",
+              },
+            };
+          }
+          return "Done.";
+        }).model,
+        modelContextWindowTokens: 128_000,
+        sandbox: hookFixture.environment,
+      },
+      { storage: memory() },
+    );
+
+    try {
+      await (await rtControl.session("sb-inline-end").send("Write notes")).result();
+      await (await rtControl.session("sb-inline-end").end()).result();
+      const controlSnap = await rtControl.session("sb-inline-end").snapshot();
+      const controlStoppedIdx = controlSnap.events.findIndex((ev) => ev.type === "sandbox.stopped");
+      const controlEndedIdx = controlSnap.events.findIndex((ev) => ev.type === "session.ended");
+      expect(controlStoppedIdx).toBeGreaterThan(-1);
+      expect(controlEndedIdx).toBeGreaterThan(controlStoppedIdx);
+      expect(controlSnap.events[controlStoppedIdx]).toMatchObject({
+        data: {
+          provider: "in-memory-test",
+          reason: "session-end",
+          usage: endUsage("sb_1"),
+        },
+        type: "sandbox.stopped",
+      });
+      expect(controlHookEvents).toEqual([
+        { provider: "in-memory-test", reason: "session-end", usage: endUsage("sb_1") },
+      ]);
+      expect(controlFixture.ended).toEqual(["sb_1"]);
+
+      await (await rtHook.session("sb-inline-ctx-end").send("Write and end")).result();
+      const hookSnap = await rtHook.session("sb-inline-ctx-end").snapshot();
+      const hookStoppedIdx = hookSnap.events.findIndex((ev) => ev.type === "sandbox.stopped");
+      const hookEndedIdx = hookSnap.events.findIndex((ev) => ev.type === "session.ended");
+      expect(hookStoppedIdx).toBeGreaterThan(-1);
+      expect(hookEndedIdx).toBeGreaterThan(hookStoppedIdx);
+      expect(hookSnap.events[hookStoppedIdx]).toMatchObject({
+        data: {
+          provider: "in-memory-test",
+          reason: "session-end",
+          usage: endUsage("sb_1"),
+        },
+        type: "sandbox.stopped",
+      });
+      expect(hookEndEvents).toEqual([
+        { provider: "in-memory-test", reason: "session-end", usage: endUsage("sb_1") },
+      ]);
+      expect(hookFixture.ended).toEqual(["sb_1"]);
+    } finally {
+      await rtControl.close();
+      await rtHook.close();
     }
   });
 });

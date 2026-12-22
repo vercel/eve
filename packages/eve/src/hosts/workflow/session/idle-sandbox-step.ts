@@ -83,6 +83,7 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
   }
   let serializedContext = input.serializedContext;
   let sessionState = input.sessionState;
+  let publishedStopped = false;
   if (
     stopped !== undefined &&
     input.sessionWritable !== undefined &&
@@ -99,6 +100,7 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
       );
       serializedContext = published.serializedContext;
       sessionState = published.sessionState;
+      publishedStopped = true;
     } catch (error) {
       log.warn("failed to record sandbox usage after idle stop", {
         error,
@@ -108,12 +110,11 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
   }
   const latest = readDurableSession(sessionState);
   const cleared = clearSandboxRunning(latest.sandboxState);
-  const nextSandboxState =
-    stopped !== undefined
-      ? recordReportedSandboxSession(cleared, stopped.usage.providerSessionId)
-      : stopCompleted
-        ? recordPendingSandboxStopReason(cleared, "idle")
-        : cleared;
+  const nextSandboxState = publishedStopped
+    ? recordReportedSandboxSession(cleared, stopped?.usage.providerSessionId)
+    : stopCompleted
+      ? recordPendingSandboxStopReason(cleared, "idle")
+      : cleared;
   return {
     serializedContext,
     sessionState: replaceDurableSessionSnapshot({

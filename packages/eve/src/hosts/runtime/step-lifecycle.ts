@@ -273,19 +273,20 @@ export function createRuntimeStepLifecycle(
         "failed to stop an idle inline sandbox; provider timeout still applies",
       );
       const stopped = result.ok ? result.value : undefined;
-      if (stopped !== undefined) {
+      const canPublishStopped =
+        stopped !== undefined && currentProjection(ctx).view.session.status === "open";
+      if (canPublishStopped) {
         const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
         pending.push(stopped);
         ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
       }
       stoppedIdleInStep = true;
       const withoutRunning = clearSandboxRunning(target.sandboxState);
-      const cleared =
-        stopped !== undefined
-          ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
-          : result.ok
-            ? recordPendingSandboxStopReason(withoutRunning, "idle")
-            : withoutRunning;
+      const cleared = canPublishStopped
+        ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
+        : result.ok
+          ? recordPendingSandboxStopReason(withoutRunning, "idle")
+          : withoutRunning;
       ctx.set(PersistedSandboxStateKey, cleared ?? null);
       ctx.delete(SandboxIdleDeadlineKey);
       return { ...target, sandboxState: cleared };
@@ -375,7 +376,14 @@ export function createRuntimeStepLifecycle(
         try {
           const current = await sandboxCreated.value.captureState();
           if (current.session !== null && isRetiredSandboxSessionState(current.session)) return;
-          await ctx.get(SandboxTerminalCleanupKey)?.(reason === "failed" ? "failed" : "completed");
+          const stopped = await ctx.get(SandboxTerminalCleanupKey)?.(
+            reason === "failed" ? "failed" : "completed",
+          );
+          if (stopped !== undefined && stopped.length > 0) {
+            const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
+            pending.push(...stopped);
+            ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
+          }
           await syncSandboxState();
         } finally {
           if (trackedSandboxKey !== undefined) {

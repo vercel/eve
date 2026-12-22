@@ -287,6 +287,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     let currentHistory: readonly import("ai").ModelMessage[] = input.session.history;
     let lifecycleScope: StepLifecycleScope | undefined;
+    let wasEnded = false;
+    let endedLifecycleRan = false;
+    const runLifecycleOnEnd = async (reason: "completed" | "failed" | "cancelled") => {
+      if (endedLifecycleRan || wasEnded || lifecycleScope?.onEnd === undefined) return;
+      endedLifecycleRan = true;
+      await lifecycleScope.onEnd(reason);
+    };
 
     const flushPendingData = async (messages?: readonly import("ai").ModelMessage[]) => {
       const pendingData = ctx.get(PendingDataPublicationsKey);
@@ -326,6 +333,11 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       messages?: readonly import("ai").ModelMessage[],
     ) => {
       if (messages !== undefined) currentHistory = messages;
+      const incoming = Array.isArray(publication) ? publication : [publication];
+      const sessionEnded = incoming.find((event) => event.type === "session.ended");
+      if (sessionEnded !== undefined) {
+        await runLifecycleOnEnd(sessionEnded.data.outcome === "failed" ? "failed" : "completed");
+      }
       await flushPendingData(messages);
       const materialized = foldPublication(ctx, publication);
       await input.onEvent?.(materialized, messages);
@@ -562,7 +574,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         recordAnswerResponders(ctx, proj.view, effectiveInput.answers!, explicitResponder ?? null);
       }
 
-      const wasEnded = beforeView.session.status === "ended";
+      wasEnded = beforeView.session.status === "ended";
       const incomingAuthCallbacks = effectiveInput?.authorizationCallbacks;
       const authStep = hostPorts.auth?.authorization?.consumeCallbacks?.({
         ctx,
@@ -831,7 +843,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         await runBody();
         authStep?.cleanup?.();
         if (lifecycleScope !== undefined && !wasEnded && isEnded()) {
-          await lifecycleScope.onEnd?.("completed");
+          await runLifecycleOnEnd("completed");
         }
         if (lifecycleScope !== undefined) {
           if (lifecycleScope.commit !== undefined) {
