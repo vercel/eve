@@ -436,4 +436,26 @@ export default defineSandbox(() => environment.open());
       matching(addedTexts(2), `${workspace}/z/AGENTS.md is also in the workspace`),
     ).toHaveLength(1);
   });
+
+  it("keeps pre-existing checkouts excluded after branch switches or AGENTS.md edits until replaced", async () => {
+    const { agentRoot, upstream, workspace } = await setup();
+    await createExisting(workspace, ["a1"]);
+    await createRepository(join(upstream, "plain"), { "README.md": "Plain.\n" });
+    await createRepository(join(upstream, "zulu"), { "AGENTS.md": "ZULU_RULE\n" });
+    await createRepository(join(upstream, "fresh"), { "AGENTS.md": "FRESH_RULE\n" });
+
+    const { addedTexts, userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/plain`,
+      `cd a1 && git checkout -q -b feature && echo EDITED >> AGENTS.md`,
+      `git clone file://${upstream}/plain plain2`,
+      `git clone file://${upstream}/zulu`,
+      `rm -rf a1 && git clone file://${upstream}/fresh a1`,
+    ]);
+
+    expect(matching(userTexts(4), "EXISTING_a1")).toEqual([]);
+    expect(matching(userTexts(4), "EDITED")).toEqual([]);
+    expect(matching(addedTexts(5), "ZULU_RULE")).toHaveLength(1);
+    expect(matching(addedTexts(5), `${workspace}/a1/AGENTS.md`)).toEqual([]);
+    expect(matching(addedTexts(6), "FRESH_RULE")).toHaveLength(1);
+  });
 });
