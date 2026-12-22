@@ -48,12 +48,12 @@ const turn = await t.target.attach(sessions[0].id).nextTurn();
 Tool stubs don't cover the channel's own platform calls, such as posting the reply. The app answers
 those, for example by pointing the channel's `api.apiBaseUrl` at a simulated workspace.
 
+Telling a dropped event apart from a hook that failed is a separate gap: it applies to every eval
+that sends a channel event, with or without stubs, and isn't part of this proposal.
+
 ## Questions
 
 1. Should this route land with the Phase 2 eval control plane, or first on the existing stub grant
    (`allowToolStubs`) for non-production deployments?
 2. Does running a channel route in-process and awaiting its `waitUntil` work fit every channel, or
    only those whose route handler eve owns?
-
-Telling a dropped event apart from a hook that failed is a separate gap: it applies to every eval
-that sends a channel event, with or without stubs, and isn't part of this proposal.
