@@ -234,6 +234,8 @@ export async function createDirectModelCaller(
           droppedWebSearch,
         );
         if (
+          (baseTarget.reference.requireGatewayZeroDataRetention === true ||
+            active.reference.requireGatewayZeroDataRetention === true) &&
           !active.profile.gateway &&
           (resolvedOpts?.gateway as { readonly zeroDataRetention?: unknown } | undefined)
             ?.zeroDataRetention === true

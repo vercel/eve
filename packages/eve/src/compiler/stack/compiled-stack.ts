@@ -26,12 +26,14 @@ import type {
 } from "#tools/agent-models.js";
 import { authoredEvaluate, dynamicLayer, evaluateDynamic } from "#definitions/cached-slot.js";
 import {
+  DefinitionFailedError,
   DynamicModelSelectionError,
   givenModel,
   type HarnessLayer,
   type InternalLayerRun,
   type ModelChoice,
 } from "#definitions/harness/stack.js";
+import { isTurnCancellation } from "#harness/turn-cancellation.js";
 export {
   assembleAgentPlanLayers,
   buildAgentStack,
@@ -256,9 +258,9 @@ export function dynamicCompactionModelLayer(bundle: CompiledBundle): HarnessLaye
       if (run.where.model?.purpose !== "compaction" || run.mode === "read") return await below();
       const turn = run.where.model.turnModel;
       const turnLiveModel = run.where.model.turnLiveModel;
-      const kept = await evaluateDynamic(run, spec, async (evaluation) => {
-        let choice: ModelChoice;
-        try {
+      let kept: Awaited<ReturnType<typeof evaluateDynamic>>;
+      try {
+        kept = await evaluateDynamic(run, spec, async (evaluation) => {
           const result = await choose(evaluation);
           if (result == null) {
             if (turn === undefined) return { value: null };
@@ -273,6 +275,7 @@ export function dynamicCompactionModelLayer(bundle: CompiledBundle): HarnessLaye
                   ...turn.providerOptions,
                   gateway: { ...turnGateway, zeroDataRetention: true },
                 },
+                requireGatewayZeroDataRetention: true,
               }),
               sourceField: "compaction.model",
             };
@@ -284,46 +287,55 @@ export function dynamicCompactionModelLayer(bundle: CompiledBundle): HarnessLaye
               },
             };
           }
-          ({ choice } = await resolveEveDynamicModel(
-            result as PublicAgentDynamicModelResult,
-            bundle,
-          ));
-        } catch {
-          throw new Error(
-            'Could not select a compaction model. Check the authored "compaction.model" function.',
-          );
+          let choice: ModelChoice;
+          try {
+            ({ choice } = await resolveEveDynamicModel(
+              result as PublicAgentDynamicModelResult,
+              bundle,
+            ));
+          } catch (error) {
+            throw new DynamicModelSelectionError(error);
+          }
+          if (choice.reference.credentialed === true) {
+            throw new Error(
+              'A dynamic "compaction.model" cannot return a defineModel value; a separate summary model cannot open a sign-in.',
+            );
+          }
+          const selected = choice.reference.providerOptions;
+          const gatewayDefaults = turn?.providerOptions?.gateway;
+          const gateway = defaults?.gateway;
+          const providerOptions = {
+            ...defaults,
+            ...selected,
+            ...((gatewayDefaults !== undefined || gateway !== undefined) && {
+              gateway: {
+                ...gatewayDefaults,
+                ...gateway,
+                ...selected?.gateway,
+                ...((gatewayDefaults?.zeroDataRetention === true ||
+                  gateway?.zeroDataRetention === true) && { zeroDataRetention: true }),
+              },
+            }),
+          };
+          const reference: RuntimeModelReference = {
+            ...choice.reference,
+            ...(Object.keys(providerOptions).length > 0 && { providerOptions }),
+            requireGatewayZeroDataRetention: true,
+            sourceField: "compaction.model",
+          };
+          return {
+            value: null,
+            live: { ...choice, reference },
+          };
+        });
+      } catch (error) {
+        if (isTurnCancellation(error) || run.where.signal?.aborted === true) {
+          throw error instanceof DefinitionFailedError && error.cause !== undefined
+            ? error.cause
+            : error;
         }
-        if (choice.reference.credentialed === true) {
-          throw new Error(
-            'A dynamic "compaction.model" cannot return a defineModel value; a separate summary model cannot open a sign-in.',
-          );
-        }
-        const selected = choice.reference.providerOptions;
-        const gatewayDefaults = turn?.providerOptions?.gateway;
-        const gateway = defaults?.gateway;
-        const providerOptions = {
-          ...defaults,
-          ...selected,
-          ...((gatewayDefaults !== undefined || gateway !== undefined) && {
-            gateway: {
-              ...gatewayDefaults,
-              ...gateway,
-              ...selected?.gateway,
-              ...((gatewayDefaults?.zeroDataRetention === true ||
-                gateway?.zeroDataRetention === true) && { zeroDataRetention: true }),
-            },
-          }),
-        };
-        const reference: RuntimeModelReference = {
-          ...choice.reference,
-          ...(Object.keys(providerOptions).length > 0 && { providerOptions }),
-          sourceField: "compaction.model",
-        };
-        return {
-          value: null,
-          live: { ...choice, reference },
-        };
-      });
+        throw error;
+      }
       return (kept?.live as ModelChoice | undefined) ?? (await below());
     },
   };

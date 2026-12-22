@@ -1355,6 +1355,113 @@ describe("between-turn compaction with dynamic models", () => {
     expect(nullRun.result.session.history[0]).toMatchObject({ kind: "context.compaction" });
     expect(JSON.stringify(nullRun.result.session.history)).not.toContain("openai.compaction");
   });
+
+  it("enforces Gateway zero-data-retention only on dynamic compaction.model selections, leaving static and turn-model compaction unchanged", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const zdrOptions = { gateway: { zeroDataRetention: true } };
+
+    const directTurnModel = markMockModel(
+      mockModel(async () => summaryStream(), {
+        modelId: "claude-sonnet-4.6",
+        provider: "anthropic",
+      }),
+    );
+    const turnOnlyEvents: SessionEvent[] = [];
+    const turnOnlyResult = await contextStorage.run(new ContextContainer(), () =>
+      createBareStepRunner({
+        agent: {
+          model: {
+            contextWindowTokens: 200_000,
+            id: "anthropic/claude-sonnet-4.6",
+            providerOptions: zdrOptions,
+          },
+        },
+        compactOnly: true,
+        handleEvent: foldingHandler(async (event) => void turnOnlyEvents.push(event)),
+        resolveModel: async () => directTurnModel,
+        tools: new Map(),
+      })(sessionOf("zdr-direct-turn", COMPACT_HISTORY), {}),
+    );
+    expect(filterEventsByType(turnOnlyEvents, "context.settled")).toMatchObject([
+      { data: { kind: "compaction", outcome: "completed" } },
+    ]);
+    expect(turnOnlyResult.session.history[0]).toMatchObject({ kind: "context.compaction" });
+
+    const directStaticModel = markMockModel(
+      mockModel(async () => summaryStream(), {
+        modelId: "claude-haiku-4.5",
+        provider: "anthropic",
+      }),
+    );
+    const staticEvents: SessionEvent[] = [];
+    const staticResult = await contextStorage.run(new ContextContainer(), () =>
+      createBareStepRunner({
+        agent: {
+          compactionModel: {
+            contextWindowTokens: 200_000,
+            id: "anthropic/claude-haiku-4.5",
+            providerOptions: zdrOptions,
+            sourceField: "compaction.model",
+          },
+          model: {
+            contextWindowTokens: 200_000,
+            id: "anthropic/claude-sonnet-4.6",
+            providerOptions: zdrOptions,
+          },
+        },
+        compactOnly: true,
+        handleEvent: foldingHandler(async (event) => void staticEvents.push(event)),
+        resolveModel: async (ref) =>
+          ref.sourceField === "compaction.model" ? directStaticModel : directTurnModel,
+        tools: new Map(),
+      })(sessionOf("zdr-direct-static", COMPACT_HISTORY), {}),
+    );
+    expect(filterEventsByType(staticEvents, "context.settled")).toMatchObject([
+      { data: { kind: "compaction", outcome: "completed" } },
+    ]);
+    expect(staticResult.session.history[0]).toMatchObject({ kind: "context.compaction" });
+
+    const gatewayTurnModel = markMockModel(
+      mockModel(async () => summaryStream(), {
+        modelId: "anthropic/claude-sonnet-4.6",
+        provider: "gateway",
+      }),
+    );
+    const dynamicDirectModel = markMockModel(
+      mockModel(async () => summaryStream(), {
+        modelId: "claude-haiku-4.5",
+        provider: "anthropic",
+      }),
+    );
+    const dynamicHarness = await dynamicModelStack({
+      dynamicCompactionModel: defineDynamic(() => ({
+        model: dynamicDirectModel,
+        modelContextWindowTokens: 200_000,
+      })),
+      model: defineDynamicModel(() => ({
+        model: gatewayTurnModel,
+        modelContextWindowTokens: 200_000,
+        modelOptions: { providerOptions: zdrOptions },
+      })),
+    });
+
+    const dynamicRun = await compactDynamicModel({
+      harness: dynamicHarness,
+      resolveModel: async () => gatewayTurnModel,
+      sessionId: "zdr-dynamic-direct-rejected",
+    });
+    expect(filterEventsByType(dynamicRun.events, "context.settled")).toMatchObject([
+      {
+        data: {
+          error: { message: "Use AI Gateway for zero-data-retention compaction." },
+          kind: "compaction",
+          outcome: "failed",
+        },
+      },
+    ]);
+    expect(dynamicDirectModel.doStreamCalls).toHaveLength(0);
+    expect(dynamicRun.result.session.history).toEqual(COMPACT_HISTORY);
+  });
 });
 
 describe("an authored compaction strategy", () => {

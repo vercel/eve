@@ -89,6 +89,7 @@ export type RuntimeModelReference = Readonly<
   InternalAgentModelDefinition & {
     liveModelId?: string;
     reasoning?: AgentReasoningDefinition;
+    requireGatewayZeroDataRetention?: true;
     sourceNodeId?: string;
   }
 >;
