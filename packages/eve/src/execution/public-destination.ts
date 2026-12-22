@@ -522,20 +522,32 @@ function buildRequestHeaders(
   body: string | undefined,
 ): Record<string, string> {
   const headers: Record<string, string> = {};
+  let hasAccept = false;
   let hasAcceptEncoding = false;
   let hasContentLength = false;
+  let hasUserAgent = false;
 
   if (input !== undefined) {
     for (const [key, value] of Object.entries(input)) {
       headers[key] = value;
       const lower = key.toLowerCase();
+      if (lower === "accept") hasAccept = true;
       if (lower === "accept-encoding") hasAcceptEncoding = true;
       if (lower === "content-length") hasContentLength = true;
+      if (lower === "user-agent") hasUserAgent = true;
     }
+  }
+
+  if (!hasAccept) {
+    headers.accept = "*/*";
   }
 
   if (!hasAcceptEncoding) {
     headers["accept-encoding"] = "gzip, deflate, br";
+  }
+
+  if (!hasUserAgent) {
+    headers["user-agent"] = "node";
   }
 
   if (body !== undefined && !hasContentLength) {

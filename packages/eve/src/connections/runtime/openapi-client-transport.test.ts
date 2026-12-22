@@ -268,6 +268,60 @@ describe("OpenApiConnectionClient resolved-address validation", () => {
     });
   });
 
+  it("sends default Accept and User-Agent headers on spec-derived operations without overriding caller headers", async () => {
+    queueLookup([{ address: "93.184.216.34", family: 4 }]);
+    queueLookup([{ address: "93.184.216.35", family: 4 }]);
+    queueHttpsResponse({
+      body: JSON.stringify(VALID_SPEC),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ ok: true }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+
+    const defaultClient = new OpenApiConnectionClient(makeConnection());
+    await defaultClient.executeTool("listItems", {}, EXECUTE_OPTIONS);
+
+    expect(networkMocks.requestOptions[1]?.headers).toMatchObject({
+      accept: "*/*",
+      "accept-encoding": "gzip, deflate, br",
+      "user-agent": "node",
+    });
+
+    queueLookup([{ address: "93.184.216.34", family: 4 }]);
+    queueLookup([{ address: "93.184.216.35", family: 4 }]);
+    queueHttpsResponse({
+      body: JSON.stringify(VALID_SPEC),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ ok: true }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+
+    const customClient = new OpenApiConnectionClient(
+      makeConnection({
+        headers: {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "custom-agent/1.0",
+        },
+      }),
+    );
+    await customClient.executeTool("listItems", {}, EXECUTE_OPTIONS);
+
+    expect(networkMocks.requestOptions[3]?.headers).toMatchObject({
+      Accept: "application/vnd.github+json",
+      "User-Agent": "custom-agent/1.0",
+    });
+    expect(networkMocks.requestOptions[3]?.headers).not.toHaveProperty("accept");
+    expect(networkMocks.requestOptions[3]?.headers).not.toHaveProperty("user-agent");
+  });
+
   it("blocks a cross-origin redirect from bouncing back to an explicitly private initial spec origin", async () => {
     queueLookup([{ address: "93.184.216.34", family: 4 }]);
     queueHttpsResponse({
