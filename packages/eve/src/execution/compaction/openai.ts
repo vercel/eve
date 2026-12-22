@@ -32,6 +32,15 @@ function holdsRecord(message: ModelMessage): boolean {
   );
 }
 
+function isStandaloneRecord(message: ModelMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    Array.isArray(message.content) &&
+    message.content.length > 0 &&
+    message.content.every(isRecordPart)
+  );
+}
+
 function lastRecordIndex(messages: readonly ModelMessage[]): number {
   return messages.findLastIndex(holdsRecord);
 }
@@ -62,6 +71,7 @@ export const openaiNativeCompaction: NativeCompactionProfile = createNativeCompa
   gatewayOnlyError: (configured) =>
     `OpenAI compaction, a compaction request or a stored record, only works on OpenAI, and this agent's gateway.only (${configured.join(", ")}) excludes openai, so eve did not send the history.`,
   gatewayVendor: "openai",
+  isStandaloneRecord,
   isTrigger: (providerOptions) => providerOptions?.openai?.compactionTrigger === true,
   recordAt: lastRecordIndex,
   triggerOptions: () => ({ openai: { compactionTrigger: true } }),

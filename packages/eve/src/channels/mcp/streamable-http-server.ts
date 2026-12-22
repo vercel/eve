@@ -1,11 +1,14 @@
 import { context as otelContext } from "@opentelemetry/api";
 import {
   createMcpHandler,
+  isInitializeRequest,
+  isJSONRPCRequest,
   McpServer,
   ProtocolError,
   ProtocolErrorCode,
   ResourceNotFoundError,
   type CacheHint,
+  type JSONRPCRequest,
   type McpServerOptions,
   type StandardSchemaWithJSON,
   type ToolAnnotations,
@@ -40,6 +43,7 @@ const CACHE_HINTED_METHODS = [
 
 interface McpToolDefinition<TInputSchema extends StandardSchemaWithJSON = StandardSchemaWithJSON> {
   readonly name: string;
+  readonly title?: string;
   readonly description?: string;
   readonly annotations?: McpToolAnnotations;
   readonly meta?: McpJsonObject;
@@ -180,11 +184,12 @@ export function defineMcpTool<
         description?: string;
         inputSchema: StandardSchemaWithJSON;
         outputSchema?: StandardSchemaWithJSON;
+        title?: string;
       } = {
         inputSchema: advertiseOnly(input.definition.inputSchema),
       };
       if (input.definition.annotations !== undefined) {
-        config.annotations = input.definition.annotations;
+        config.annotations = { ...input.definition.annotations };
       }
       if (input.definition.description !== undefined) {
         config.description = input.definition.description;
@@ -194,6 +199,9 @@ export function defineMcpTool<
       }
       if (input.definition.outputSchema !== undefined) {
         config.outputSchema = input.definition.outputSchema;
+      }
+      if (input.definition.title !== undefined) {
+        config.title = input.definition.title;
       }
       type RegisteredToolResult = Awaited<ReturnType<Parameters<typeof server.registerTool>[2]>>;
       server.registerTool(input.definition.name, config, async (value, context) => {
@@ -264,8 +272,9 @@ function formatInputError(name: string, issues: readonly StandardSchemaIssue[]):
 interface McpStreamableHttpServerOptions {
   readonly name: string;
   readonly version: string;
-  readonly instructions?: string;
+  readonly instructions?: string | (() => string | undefined | Promise<string | undefined>);
   readonly tools?: readonly McpServerTool[];
+  readonly publishedTools?: () => Promise<readonly McpServerTool[]>;
   readonly features?: readonly McpServerFeature[];
   authenticate(request: Request): Promise<SessionAuthContext | null | Response>;
 }
@@ -282,17 +291,59 @@ export function createMcpStreamableHttpServer(
     const auth = await options.authenticate(request);
     if (auth instanceof Response) return auth;
 
-    const handler = createMcpHandler(() => createServer(options, tools, auth), {
-      legacy: "stateless",
-      maxRequestBodySize: MCP_REQUEST_BODY_MAX_BYTES,
-    });
-    if (request.method.toUpperCase() !== "POST") return await handler.fetch(request);
-
-    const inspected = await readJsonBody(request, MCP_REQUEST_BODY_MAX_BYTES);
-    if (inspected.kind === "too-large") return requestBodyTooLargeResponse();
-    if (inspected.kind === "invalid-json") return invalidJsonResponse();
-    if (inspected.kind === "empty") return await handler.fetch(request);
-    const parsedBody = inspected.value;
+    const inspected =
+      request.method.toUpperCase() === "POST"
+        ? await readJsonBody(request, MCP_REQUEST_BODY_MAX_BYTES)
+        : undefined;
+    if (inspected?.kind === "too-large") return requestBodyTooLargeResponse();
+    if (inspected?.kind === "invalid-json") return invalidJsonResponse();
+    const parsedBody = inspected?.kind === "json" ? inspected.value : undefined;
+    const handler = createMcpHandler(
+      async ({ era }) => {
+        const { instructions, publishedTools } = options;
+        const text =
+          typeof instructions !== "function"
+            ? instructions
+            : requestsServerInstructions(parsedBody, era)
+              ? await instructions()
+              : undefined;
+        let resolvedTools = tools;
+        let publishedToolsError: ProtocolError | undefined;
+        if (
+          publishedTools !== undefined &&
+          requestsPublishedTools(parsedBody, tools, era, request)
+        ) {
+          try {
+            const extra = await publishedTools();
+            const merged = new Map(tools);
+            for (const tool of extra) {
+              if (merged.has(tool.name)) {
+                throw new Error("MCP tool names must be unique.");
+              }
+              merged.set(tool.name, tool);
+            }
+            resolvedTools = merged;
+          } catch (error) {
+            if (error instanceof ProtocolError) {
+              publishedToolsError = error;
+            } else {
+              throw error;
+            }
+          }
+        }
+        return createServer(options, resolvedTools, auth, text, {
+          dynamicToolCall:
+            publishedToolsError !== undefined &&
+            jsonRpcRequestsOf(parsedBody, era).some((message) => isDynamicToolCall(message, tools)),
+          error: publishedToolsError,
+        });
+      },
+      {
+        legacy: "stateless",
+        maxRequestBodySize: MCP_REQUEST_BODY_MAX_BYTES,
+      },
+    );
+    if (inspected?.kind !== "json") return await handler.fetch(request);
 
     const preflightFailure = await preflightModernRequest(request, parsedBody);
     if (preflightFailure !== undefined) return preflightFailure;
@@ -302,6 +353,49 @@ export function createMcpStreamableHttpServer(
       () => handler.fetch(request, { parsedBody }),
     );
   };
+}
+
+function requestsServerInstructions(body: unknown, era: "legacy" | "modern"): boolean {
+  if (era === "legacy") {
+    return Array.isArray(body) ? body.some(isInitializeRequest) : isInitializeRequest(body);
+  }
+  return isJSONRPCRequest(body) && body.method === "server/discover";
+}
+
+function acceptsLegacyStreamableHttp(request: Request): boolean {
+  const accept = request.headers.get("accept")?.toLowerCase() ?? "";
+  const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
+  return (
+    accept.includes("application/json") &&
+    accept.includes("text/event-stream") &&
+    contentType.includes("application/json")
+  );
+}
+
+function jsonRpcRequestsOf(body: unknown, era: "legacy" | "modern"): readonly JSONRPCRequest[] {
+  const messages = era === "legacy" && Array.isArray(body) ? body : [body];
+  return messages.filter(isJSONRPCRequest);
+}
+
+function isDynamicToolCall(
+  message: JSONRPCRequest,
+  staticTools: ReadonlyMap<string, McpServerTool>,
+): boolean {
+  if (message.method !== "tools/call") return false;
+  const name = message.params?.name;
+  return typeof name !== "string" || !staticTools.has(name);
+}
+
+function requestsPublishedTools(
+  body: unknown,
+  staticTools: ReadonlyMap<string, McpServerTool>,
+  era: "legacy" | "modern",
+  request: Request,
+): boolean {
+  if (era === "legacy" && !acceptsLegacyStreamableHttp(request)) return false;
+  return jsonRpcRequestsOf(body, era).some(
+    (message) => message.method === "tools/list" || isDynamicToolCall(message, staticTools),
+  );
 }
 
 async function preflightModernRequest(
@@ -421,13 +515,20 @@ function readJsonRpcRequestId(body: unknown): string | number | null {
 function createServer(
   options: Pick<
     McpStreamableHttpServerOptions,
-    "features" | "instructions" | "name" | "tools" | "version"
+    "features" | "instructions" | "name" | "publishedTools" | "tools" | "version"
   >,
   tools: ReadonlyMap<string, McpServerTool>,
   auth: SessionAuthContext | null,
+  instructions: string | undefined,
+  publishedToolsFailure?: {
+    readonly dynamicToolCall: boolean;
+    readonly error: ProtocolError | undefined;
+  },
 ): McpServer {
   const capabilities: Record<string, McpJsonObject> =
-    options.tools === undefined ? {} : { tools: { listChanged: false } };
+    options.tools === undefined && options.publishedTools === undefined
+      ? {}
+      : { tools: { listChanged: false } };
   for (const feature of options.features ?? []) {
     for (const [key, value] of Object.entries(feature.capabilities)) {
       capabilities[key] = { ...capabilities[key], ...(value as McpJsonObject) };
@@ -435,15 +536,31 @@ function createServer(
   }
   const serverOptions: { -readonly [K in keyof McpServerOptions]: McpServerOptions[K] } = {
     cacheHints: Object.fromEntries(
-      CACHE_HINTED_METHODS.map((method) => [method, MCP_LIST_CACHE_HINT]),
+      CACHE_HINTED_METHODS.map((method) => [
+        method,
+        method === "server/discover" && typeof options.instructions === "function"
+          ? { ...MCP_LIST_CACHE_HINT, ttlMs: 0 }
+          : MCP_LIST_CACHE_HINT,
+      ]),
     ),
     capabilities,
     maxToolInputElements: 10_000,
   };
-  if (options.instructions !== undefined) serverOptions.instructions = options.instructions;
+  if (instructions !== undefined) serverOptions.instructions = instructions;
   const server = new McpServer({ name: options.name, version: options.version }, serverOptions);
 
   for (const tool of tools.values()) tool.register(server, auth);
+  if (publishedToolsFailure?.error !== undefined) {
+    const failure = publishedToolsFailure.error;
+    server.server.setRequestHandler("tools/list", () => {
+      throw failure;
+    });
+    if (publishedToolsFailure.dynamicToolCall) {
+      server.server.setRequestHandler("tools/call", () => {
+        throw failure;
+      });
+    }
+  }
   const resourceProviders: McpResourceProvider[] = [];
   for (const feature of options.features ?? []) {
     feature.register?.(server);
