@@ -891,6 +891,7 @@ export function createResumableToolDriver(
               cur.onSteer !== "keep" &&
               rt.config.steeringSignal && { steeringSignal: rt.config.steeringSignal }),
             ...(!detached &&
+              spec.onDetach !== undefined &&
               (cur.canBackground === true || spec.canBackground === true) &&
               hasSteerWorkStage(rt.config.harness) &&
               rt.config.steeringSignal && { yieldSignal: rt.config.steeringSignal }),
@@ -1076,8 +1077,9 @@ export function createResumableToolDriver(
         return undefined;
       const effectiveSpec = Object.hasOwn(specs, toolName) ? specs[toolName] : spec;
       const canBackground =
-        effectiveSpec?.canBackground === true ||
-        (reg?.kind === "durable" && reg.canBackground === true);
+        effectiveSpec?.onDetach !== undefined &&
+        (effectiveSpec.canBackground === true ||
+          (reg?.kind === "durable" && reg.canBackground === true));
       const authSnapshot = packAuthSnapshot(authSnapshotOf(ctx));
       const state = {
         ...(authSnapshot !== undefined && { authSnapshot }),
@@ -1108,6 +1110,7 @@ export function createResumableToolDriver(
       if (!base || !spec) return { continuation: c, kind: "continuation" };
       const canBackground =
         !c.detached &&
+        spec.onDetach !== undefined &&
         (c.canBackground === true ||
           spec.canBackground === true ||
           (reg?.kind === "durable" && reg.canBackground === true));

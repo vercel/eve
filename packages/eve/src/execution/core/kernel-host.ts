@@ -221,19 +221,25 @@ async function driveKernel(
     const isCrossPrincipal = principalOf(incomingAuth) !== principalOf(turnCallerAuth);
     let workingTaskCount = workingTaskIdsOf(runtime, store).length;
     for (const c of foreground) {
-      if (Object.hasOwn(actions, c.callId)) continue;
+      if (Object.hasOwn(actions, c.callId)) {
+        if (actions[c.callId] === "background") workingTaskCount += 1;
+        continue;
+      }
       const defaultAction: "keep" | "cancel" = c.onSteer === "keep" ? "keep" : "cancel";
       const toolName =
         view.turn.batches.find((b) => Object.hasOwn(b.work, c.callId))?.work[c.callId]?.call
           .toolName ??
         c.task?.toolName ??
         c.kind;
+      const canBackground =
+        c.canBackground === true &&
+        runtime.config.continuations?.find((entry) => entry.kind === c.kind)?.detach !== undefined;
       const decision = hasHook
         ? await evaluateSteerWork(
             runtime.config.harness,
             {
               callId: c.callId,
-              canBackground: c.canBackground === true,
+              canBackground,
               ...(c.startedAtMs !== undefined && {
                 elapsedMs: Math.max(0, nowMs - c.startedAtMs),
               }),
@@ -250,7 +256,7 @@ async function driveKernel(
         actions[c.callId] = decision;
       } else {
         const fallback = typeof decision === "object" ? decision.fallback : defaultAction;
-        if (c.canBackground === true && workingTaskCount < MAX_WORKING_TASKS) {
+        if (canBackground && workingTaskCount < MAX_WORKING_TASKS) {
           actions[c.callId] = "background";
           workingTaskCount += 1;
         } else {

@@ -124,6 +124,9 @@ export function createBashTool(
           readonly deadlineMs?: number;
           readonly directory: string;
           readonly pid: number;
+          readonly previewStderr?: string;
+          readonly previewStdout?: string;
+          readonly waitSeconds?: number;
           readonly yieldDeadlineMs?: number;
         },
         BashToolOutput
@@ -143,7 +146,14 @@ export function createBashTool(
           const nowMs = ctx.now();
           const deadlineMs = state.deadlineMs ?? nowMs + MAX_BASH_TASK_MS;
           const nextState = { deadlineMs, directory: state.directory, pid: state.pid };
-          const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\nStill running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`;
+          const streams = [
+            state.previewStdout ?? "",
+            state.previewStderr ? `[stderr]\n${state.previewStderr}` : "",
+          ]
+            .filter((stream) => stream.length > 0)
+            .map((stream) => (stream.endsWith("\n") ? stream : `${stream}\n`))
+            .join("\n");
+          const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${streams}Still running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`;
           return {
             receipt,
             state: nextState,
@@ -168,7 +178,19 @@ export function createBashTool(
             };
           }
           if (state.yieldDeadlineMs !== undefined && nowMs >= state.yieldDeadlineMs) {
-            const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\nStill running (pid ${state.pid}, output in ${state.directory}). Stop it with ${TASK_CANCEL_TOOL_NAME} if it appears hung.`;
+            const preview = formatBashPromotionPreview(
+              {
+                message: "",
+                outputDirectory: state.directory,
+                pid: state.pid,
+                status: "running",
+                stderr: state.previewStderr ?? "",
+                stdout: state.previewStdout ?? "",
+                truncated: false,
+              },
+              state.waitSeconds ?? yieldSeconds,
+            );
+            const receipt = `${renderTaskReceipt({ id: ctx.callId, resumable: false, tool: "bash" })}\n${preview}`;
             return {
               detach: {
                 receipt,
@@ -214,6 +236,9 @@ export function createBashTool(
                 deadlineMs,
                 directory: result.outputDirectory,
                 pid: result.pid,
+                ...(result.stderr.length > 0 && { previewStderr: result.stderr }),
+                ...(result.stdout.length > 0 && { previewStdout: result.stdout }),
+                waitSeconds,
                 yieldDeadlineMs,
               },
               wait: { wakeAt: Math.min(nowMs + 2_000, yieldDeadlineMs) },
