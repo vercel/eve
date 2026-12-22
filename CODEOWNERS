@@ -52,7 +52,7 @@ bun.lock* @vercel/eve
 /packages/eve/src/client/errors.ts @vercel/eve
 /packages/eve/src/evals/**/index.ts @vercel/eve
 /packages/eve/src/internal/portable/index.ts @vercel/eve
-/packages/eve/src/runtime/compiled-artifacts-override.ts @vercel/eve
+/packages/eve/src/compiler/resolve/compiled-artifacts-override.ts @vercel/eve
 /packages/eve/src/backcompat/v26/legacy-events.ts @vercel/eve
 /packages/eve/src/extensions/*/sandbox.ts @vercel/eve
 /packages/eve/src/extensions/*/tools.ts @vercel/eve

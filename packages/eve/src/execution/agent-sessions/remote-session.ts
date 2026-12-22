@@ -26,8 +26,8 @@ import type { SessionAuth } from "#context/keys.js";
 import { turnCapabilities } from "#context/session-schedule.js";
 import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
-import type { RemoteAgentCredentials } from "#runtime/subagents/dynamic-remote-agent-config.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { RemoteAgentCredentials } from "#subagents/dynamic-remote-agent-config.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 
 export async function startRemoteSession(
   input: SessionStart<RemoteStartTarget>,

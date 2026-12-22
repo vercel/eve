@@ -8,7 +8,7 @@ import {
 import { collectHostTracedDependencies } from "#internal/host-traced-dependencies.js";
 import { resolveInstrumentationLayout } from "#internal/instrumentation-layout.js";
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
 
 interface PreparedAuthoredRuntimeInstrumentation {

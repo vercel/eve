@@ -41,7 +41,7 @@ import {
 } from "#internal/nitro/host/prepare-application-host.js";
 import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { runVercelBuildPrewarm } from "#internal/nitro/host/vercel-build-prewarm.js";
-import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
 import type {
   ApplicationBuildOptions,
   PreparedApplicationHost,
@@ -51,7 +51,7 @@ import { toErrorMessage } from "#shared/errors.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
 import { resolveEveServicePrefixByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
 import { parseVercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";

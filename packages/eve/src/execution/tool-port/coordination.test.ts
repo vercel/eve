@@ -15,7 +15,7 @@ import { emptySessionView } from "#protocol/session-projection/fold.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { toolOutput } from "#tools/model-output-builders.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
+import type { PreparedRuntimeDelegationTool } from "#execution/session/prepared-runtime-tool.js";
 
 describe("createRuntimeActionRequestFromToolCall", () => {
   it.each(["subagent", "remote"] as const)(

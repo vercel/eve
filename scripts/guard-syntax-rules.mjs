@@ -466,7 +466,7 @@ const SANDBOX_PROVIDER_DIRS = [
   "packages/eve/src/sandbox/providers/",
 ];
 const SANDBOX_CORE_IMPORT_RE =
-  /^#(?:sandbox\/(?:provider|state)|sandbox\/runtime\/(?:active-connections|session|logging-session)|execution\/tool-session\/.+|runtime\/sandbox\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
+  /^#(?:sandbox\/(?:provider|state|development-lazy-prewarm|ensure|prepared-artifacts|prewarm|registry)|sandbox\/runtime\/(?:active-connections|session|logging-session)|execution\/tool-session\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
 const SANDBOX_CORE_IMPORT_EXEMPTIONS = new Map([
   ["packages/eve/src/sandbox/providers/default.ts", new Set(["#sandbox/state.js"])],
 ]);
@@ -1295,7 +1295,7 @@ const EXTENDED_LEAF_EXEMPTIONS = [
     (from === "compiler/stack/compiled-agent.ts" || from === "execution/session/turn-step.ts") &&
     target === "#memory/definition.js",
   (from, target) =>
-    (from === "internal/authored-definition/memory.ts" || from === "runtime/types.ts") &&
+    (from === "internal/authored-definition/memory.ts" || from === "compiler/types.ts") &&
     target === "#memory/index.js",
   (from, target) =>
     (from === "internal/nitro/host/build-application.ts" ||
@@ -1366,7 +1366,7 @@ export function checkDomainImports(file, violations) {
     if (
       from.startsWith("harness/") &&
       !imp.isTypeOnly &&
-      /^#(?:execution|internal|runtime|hosts)\//.test(target)
+      /^#(?:execution|internal|hosts)\//.test(target)
     ) {
       rule = 83;
     }
@@ -1384,14 +1384,7 @@ export function checkDomainImports(file, violations) {
     ) {
       rule = 86;
     }
-    if (
-      (from.startsWith("discover/") || from.startsWith("runtime/")) &&
-      target.startsWith("#compiler/") &&
-      !(
-        from === "runtime/sessions/compiled-session-agent.ts" &&
-        target === "#compiler/stack/compiled-agent.js"
-      )
-    ) {
+    if (from.startsWith("discover/") && target.startsWith("#compiler/")) {
       rule = 88;
     }
     if (

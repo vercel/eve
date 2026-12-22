@@ -9,10 +9,7 @@ import {
   type SandboxSelector,
 } from "#context/sandbox-environment.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import {
-  createRuntimeSandboxRegistry,
-  type RuntimeSandboxRegistry,
-} from "#runtime/sandbox/registry.js";
+import { createRuntimeSandboxRegistry, type RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { createSandboxProviderFiles } from "#sandbox/runtime/provider-files.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";

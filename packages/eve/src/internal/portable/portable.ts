@@ -11,10 +11,10 @@ import {
 } from "#internal/portable/portable-guard.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { prepareAuthoredRuntimeModules } from "#internal/authored-runtime-modules.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { resolveRuntimeCompilerArtifactPaths } from "#compiler/resolve/bundled-artifacts.js";
 import { copyJustBashSandboxTemplates } from "#internal/just-bash-template-staging.js";
-import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
 
 type PrewarmAppSandboxesInput = Parameters<typeof prewarmAppSandboxes>[0];
 

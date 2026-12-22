@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { decideWithTracing } from "#instrumentation/decide.js";
 import { recordUsage } from "#harness/usage-sink.js";
 import { extractGatewayCostUsd } from "#execution/model-port/call/usage.js";

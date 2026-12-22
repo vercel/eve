@@ -91,7 +91,7 @@ export {
 export {
   createWorkspaceHarness,
   type WorkspaceHarnessOptions,
-} from "#compiler/stack/instructions.js";
+} from "#execution/instructions/layer.js";
 export type {
   Route,
   RouteContext,

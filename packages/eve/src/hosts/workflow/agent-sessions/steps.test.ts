@@ -52,7 +52,7 @@ vi.mock("#hosts/workflow/session-inbox/resume.js", async (importOriginal) => ({
   resolveSessionInbox: mocks.resolveSessionInbox,
   resumeSessionStartHook: mocks.resumeSessionStartHook,
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
+vi.mock("#execution/session/compiled-agent-cache.js", () => ({
   getCompiledRuntimeAgentBundle: async () => mocks.bundle,
 }));
 vi.mock("#execution/agent-sessions/target.js", () => {

@@ -13,7 +13,7 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
 import { defineModel } from "#models/definition.js";
 import { agent } from "#public/tools/agent.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
 import { compactionModelLayer, parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
@@ -517,7 +517,7 @@ describe("chooseModel with purpose: compaction", () => {
   });
 
   it("refreshes model-dependent defineDynamic instructions and tools on below({ model }) fallback without clobbering primary cached slots", async () => {
-    const { dynamicInstructionsLayer } = await import("#compiler/stack/instructions.js");
+    const { dynamicInstructionsLayer } = await import("#execution/instructions/layer.js");
     const { toolsLayer } = await import("#compiler/stack/tools.js");
     const { defineInstructions } = await import("#definitions/authoring/instructions.js");
     const { createBareStepRunner } = await import("#testing/bare-core-session.js");

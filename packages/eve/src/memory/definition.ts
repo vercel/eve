@@ -17,9 +17,9 @@ import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger } from "#context/logging.js";
 import { defaultNamespace, type MemoryScope, type MemoryTurnContext } from "#memory/index.js";
 import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
-import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
-import type { ResolvedMemoryDefinition } from "#runtime/types.js";
+import { compiledBundleOf, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
+import type { ResolvedMemoryDefinition } from "#compiler/types.js";
 import { trackPrincipalScope } from "#context/principal-scope.js";
 import {
   createMemoryScope,

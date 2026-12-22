@@ -1,7 +1,7 @@
 import type { AgentToolSpec } from "#compiler/agent-graph/spec.js";
 import { type TestRuntime, createTestRuntime } from "#testing/app-harness.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedToolDefinition } from "#runtime/types.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { ResolvedToolDefinition } from "#compiler/types.js";
 import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
 import {
   type WorkflowExecuteToolDefinition,

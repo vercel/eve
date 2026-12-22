@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AlsContext } from "#context/container.js";
 import { createScheduleProviderContext } from "#schedules/runtime/dispatch-occurrence.js";
-import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { requireCompiledBundle } from "#execution/session/runtime-context-keys.js";
 import type { Runtime } from "#channel/types.js";
 import {
   activeSessionRuntime,

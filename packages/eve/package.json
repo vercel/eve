@@ -53,7 +53,7 @@
     "./dist/src/instrumentation/tracing/eve/agent-otel-provider.js",
     "./dist/src/internal/package-imports-hook.js",
     "./dist/src/models/auth/transport.js",
-    "./dist/src/runtime/register-eve-host.js",
+    "./dist/src/hosts/register-eve-host.js",
     "./src/attachments/sandbox-ref-cache.ts",
     "./src/cli/dev/console-records-preload.ts",
     "./src/hosts/workflow/runtime/builtins.ts",
@@ -61,7 +61,7 @@
     "./src/instrumentation/tracing/eve/agent-otel-provider.ts",
     "./src/internal/package-imports-hook.ts",
     "./src/models/auth/transport.ts",
-    "./src/runtime/register-eve-host.ts",
+    "./src/hosts/register-eve-host.ts",
     "./src/setup/build.ts",
     "./src/testing/**"
   ],
@@ -741,10 +741,10 @@
       "default": "./dist/src/public/internal/channels.js"
     },
     "./internal/compiled-artifacts-override": {
-      "eve-source": "./dist/src/runtime/compiled-artifacts-override.js",
-      "types": "./dist/src/runtime/compiled-artifacts-override.d.ts",
-      "import": "./dist/src/runtime/compiled-artifacts-override.js",
-      "default": "./dist/src/runtime/compiled-artifacts-override.js"
+      "eve-source": "./dist/src/compiler/resolve/compiled-artifacts-override.js",
+      "types": "./dist/src/compiler/resolve/compiled-artifacts-override.d.ts",
+      "import": "./dist/src/compiler/resolve/compiled-artifacts-override.js",
+      "default": "./dist/src/compiler/resolve/compiled-artifacts-override.js"
     },
     "./internal/git": {
       "eve-source": "./dist/src/public/internal/git.js",

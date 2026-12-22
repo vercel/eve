@@ -1,8 +1,8 @@
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 import { createScheduleRegistrations } from "#schedules/runtime/register.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import type { ResolvedScheduleDefinition } from "#runtime/types.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+import type { ResolvedScheduleDefinition } from "#compiler/types.js";
 
 interface LoadResolvedCompiledSchedulesInput {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;

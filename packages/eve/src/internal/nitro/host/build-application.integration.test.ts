@@ -129,7 +129,7 @@ vi.mock("./vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: runVercelBuildPrewarmMock,
 }));
 
-vi.mock("#runtime/sandbox/prewarm.js", () => ({
+vi.mock("#sandbox/prewarm.js", () => ({
   prewarmAppSandboxes: prewarmAppSandboxesMock,
 }));
 

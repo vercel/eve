@@ -2,8 +2,8 @@ import { resolveKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import { IncompatibleStateLayoutError } from "#context/serialize.js";
 import { mountedStateKeyName } from "#definitions/authoring/state.js";
-import { loadHostMetadata } from "#runtime/loaders/bundled-artifacts.js";
-import type { CompiledBundle } from "#runtime/sessions/session-agent-key.js";
+import { loadHostMetadata } from "#compiler/resolve/bundled-artifacts.js";
+import type { CompiledBundle } from "#execution/session/session-agent-key.js";
 
 const AGENT_FIELDS: ReadonlySet<string> = new Set([
   BUNDLE_CONTEXT_KEY_NAME,

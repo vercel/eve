@@ -11,7 +11,7 @@ import {
   openInteractions,
 } from "#protocol/session-projection/public-view.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 import type { Delivery } from "#shared/delivery.js";
 import { parseAnswers } from "#shared/input.js";
 import type {

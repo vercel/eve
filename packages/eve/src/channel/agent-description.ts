@@ -5,14 +5,14 @@ import {
   type SkillFileSource,
   SkillReadError,
 } from "#channel/skill-files.js";
-import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#runtime/cache-key.js";
+import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#compiler/resolve/cache-key.js";
 import {
   getRuntimeCompiledArtifactsCacheKey,
   type RuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import { getActiveRuntimeSession } from "#runtime/sessions/runtime-session.js";
-import type { ResolvedAgent } from "#runtime/types.js";
+} from "#compiler/resolve/compiled-artifacts-source.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+import { getActiveRuntimeSession } from "#execution/session/runtime-session.js";
+import type { ResolvedAgent } from "#compiler/types.js";
 import type { JsonObject } from "#shared/json.js";
 import { normalizeSkillPackage } from "#sandbox/skill-package.js";
 import type { ToolAnnotations } from "#tools/definition.js";

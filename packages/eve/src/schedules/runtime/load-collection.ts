@@ -1,6 +1,6 @@
 import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
-import { declared } from "#runtime/types.js";
+import type { AgentNodeBundle } from "#compiler/resolve/graph.js";
+import { declared } from "#compiler/types.js";
 
 export class ScheduleCollectionNotDeployedError extends Error {}
 

@@ -6,12 +6,12 @@ import {
   loadDescribedAgent,
 } from "#channel/agent-description.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { withBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { withBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
 import {
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
-} from "#runtime/sessions/runtime-session.js";
+} from "#execution/session/runtime-session.js";
 import { defineTool, defineWorkflowTool, type ToolAnnotations } from "#public/tools/index.js";
 import { toInputSchema, toOutputSchema } from "#tools/schema.js";
 

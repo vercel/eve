@@ -9,17 +9,17 @@ import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
   type RuntimeCompiledArtifactsSource,
-} from "../../src/runtime/compiled-artifacts-source.js";
+} from "../../src/compiler/resolve/compiled-artifacts-source.js";
 import {
   installBundledCompiledArtifacts,
   LoadAgentEntryError,
   loadBundledAgentEntry,
-} from "../../src/runtime/loaders/bundled-artifacts.js";
+} from "../../src/compiler/resolve/bundled-artifacts.js";
 import {
   createRuntimeSession,
   withRuntimeSession,
-} from "../../src/runtime/sessions/runtime-session.js";
-import type { ResolvedAgent } from "../../src/runtime/types.js";
+} from "../../src/execution/session/runtime-session.js";
+import type { ResolvedAgent } from "../../src/compiler/types.js";
 import {
   BUNDLE_FORMAT_VERSION,
   IncompatibleBundleFormatError,

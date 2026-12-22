@@ -22,8 +22,8 @@ import {
   deriveMemorySlot,
   resolveAgentConfig,
   type StaticAgentConfigFacts,
-} from "#runtime/resolve-resources.js";
-import type { ResolvedAgentDefinition, ResolvedScheduleCollection } from "#runtime/types.js";
+} from "#compiler/resolve/resources.js";
+import type { ResolvedAgentDefinition, ResolvedScheduleCollection } from "#compiler/types.js";
 import {
   isDynamicModelDefinition,
   type AgentPromptCacheDefinition,

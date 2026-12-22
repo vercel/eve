@@ -7,9 +7,9 @@ import {
   type NitroArtifactsConfig,
 } from "#internal/nitro/routes/runtime-artifacts.js";
 import { schedulesDisabledReason } from "#schedules/internal/disabled.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
 import { loadResolvedCompiledScheduleByTaskName } from "#schedules/runtime/resolve-schedule.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
 
 const log = createLogger("schedule.dispatch");
 let loggedSchedulesDisabled = false;

@@ -9,8 +9,8 @@ import {
 import { mergeCoreHost } from "#context/core-host.js";
 import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
 import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
-import { createEveCoreHost } from "#runtime/register-eve-host.js";
-import { assertDynamicSubagentConfigSelected } from "#runtime/subagents/dynamic-agent-config.js";
+import { createEveCoreHost } from "#hosts/register-eve-host.js";
+import { assertDynamicSubagentConfigSelected } from "#subagents/dynamic-agent-config.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
 import { channelOf } from "#definitions/frame.js";
 import { bindTurnCallerContext } from "#hosts/workflow/subagents/parent-notification.js";
@@ -53,9 +53,9 @@ import {
   TaskOutputObserverKey,
   SteeredByKey,
 } from "#context/keys.js";
-import { ChannelKey, requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey, requireCompiledBundle } from "#execution/session/runtime-context-keys.js";
 import { sessionAgent } from "#definitions/agent.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import { bindSessionInstrumentation } from "#instrumentation/runtime.js";
 import { RuntimeActionSettlementTimesKey } from "#execution/runtime-action-settlement-state.js";
 import { readPendingHistory, withoutPendingHistory } from "#execution/session/pending-history.js";

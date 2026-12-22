@@ -8,8 +8,8 @@ import {
 import { createLogger, logError } from "#context/logging.js";
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import { connectionEventDestination } from "#runtime/subscriptions/path.js";
+import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+import { connectionEventDestination } from "#execution/subscriptions/path.js";
 import { installedDurableHost, installedSubscriptionOwners } from "#execution/hosts.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue } from "#shared/json.js";

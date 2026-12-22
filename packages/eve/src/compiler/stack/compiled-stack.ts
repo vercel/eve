@@ -3,15 +3,15 @@ import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { dynamicEvaluate, type DynamicModelContext } from "#dynamic/definition.js";
 import { approvalsLayer } from "#embed/core-agent.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#models/bootstrap.js";
 import {
   loadDynamicRuntimeModelDefinition,
   resolveRuntimeModelSelection,
   shouldMockAuthoredRuntimeModels,
   type RuntimeModelSelectionDefaults,
-} from "#runtime/agent/resolve-model.js";
-import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import type { SessionAgentSettings } from "#runtime/sessions/session-agent.js";
+} from "#models/resolve-model.js";
+import { compiledBundleOf, type CompiledBundle } from "#execution/session/session-agent-key.js";
+import type { SessionAgentSettings } from "#execution/session/session-agent.js";
 import type {
   AgentReasoningDefinition,
   AgentWorkflowRetentionDefinition,

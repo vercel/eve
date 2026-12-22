@@ -12,15 +12,15 @@ import {
 import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
-import { resolveOpenAgentModel } from "#runtime/agent/gateway-model-resolution.js";
+import { resolveOpenAgentModel } from "#models/gateway-model-resolution.js";
 import {
   InvalidRuntimeModelSelectionError,
   resolveRuntimeModelSelection,
-} from "#runtime/agent/resolve-model.js";
+} from "#models/resolve-model.js";
 import {
   type CompiledBundle,
   resolveSessionAgent,
-} from "#runtime/sessions/runtime-context-keys.js";
+} from "#execution/session/runtime-context-keys.js";
 import type { RuntimeAgentDispatchRequest } from "#shared/action-types.js";
 import {
   EXPLICIT_REASONING_LEVELS,
@@ -35,7 +35,7 @@ import type {
 } from "#tools/workflow-definition.js";
 import type { AgentToolModelsConfig } from "#tools/agent-models.js";
 import { selectionModel } from "#models/options.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
+import type { RuntimeModelReference } from "#models/bootstrap.js";
 
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
 

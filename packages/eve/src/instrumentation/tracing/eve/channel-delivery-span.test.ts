@@ -9,7 +9,7 @@ import { createLogger } from "#context/logging.js";
 import { eventTracing } from "#testing/event-tracing.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
-import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { type CompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
 const reply = {
   data: { kind: "text", partId: "part_0", phase: "reply", value: "It's sunny in Oslo." },

@@ -269,8 +269,8 @@
  *   rule 82 — All `public/**` and UI framework entries only re-export from their
  *             owning domain, and internal production code outside the Rule 44/45
  *             public-contract domains does not import `#public/*`.
- *   rule 83 — `harness/` stays below the runtime/host layers: its value imports
- *             cannot reach `execution/`, `internal/`, `runtime/`, or `hosts/`.
+ *   rule 83 — `harness/` stays below the execution/host layers: its value imports
+ *             cannot reach `execution/`, `internal/`, or `hosts/`.
  *   rule 84 — Peer host isolation: `hosts/workflow/` cannot import `hosts/local/`
  *             or `hosts/fenced/`, and `hosts/fenced/` cannot import
  *             `hosts/workflow/`, `hosts/local/`, or `embed/`.
@@ -284,9 +284,8 @@
  *   rule 87 — Extended leaf isolation: `acp/`, `source-change/`, `setup/`,
  *             `memory/`, and `framework/` are leaf domains reachable only from
  *             their declared callers and exact allowlisted integration edges.
- *   rule 88 — `discover -> runtime -> compiler` DAG: production code in
- *             `discover/` and `runtime/` cannot import `#compiler/` (except the
- *             single lazy `compiled-session-agent.ts` bridge).
+ *   rule 88 — `discover -> compiler` DAG: production code in `discover/` cannot
+ *             import `#compiler/`.
  *   rule 89 — `execution/core/` directional guard: value imports inside
  *             `execution/core/` cannot reach `hosts/workflow/`, `internal/`,
  *             `cli/`, `setup/`, `channels/`, `sandbox/`, or `execution/session/`.

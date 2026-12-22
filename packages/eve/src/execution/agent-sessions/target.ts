@@ -4,11 +4,11 @@ import { NonRetryableError } from "#shared/run-errors.js";
 
 import { createLogger } from "#context/logging.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
-import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
+import { findStaticAgentTarget } from "#subagents/registry.js";
+import type { CompiledBundle } from "#execution/session/runtime-context-keys.js";
+import type { PreparedRuntimeDelegationTool } from "#execution/session/prepared-runtime-tool.js";
+import type { DynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config.js";
+import type { DynamicRemoteAgentConfig } from "#subagents/dynamic-remote-agent-config.js";
 import type {
   RuntimeAgentDispatchRequest,
   RuntimeRemoteAgentDispatchRequest,

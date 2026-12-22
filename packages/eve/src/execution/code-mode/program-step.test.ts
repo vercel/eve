@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import type { CoreAgentInput, CoreSubagentDefinition } from "#embed/core-agent.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { createSkillsHarness, createSkillsSearchSource } from "#execution/skills/harness.js";

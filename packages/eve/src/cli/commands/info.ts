@@ -1,7 +1,7 @@
 import { type CliRow, createCliTheme, renderCliSection } from "#cli/ui/output.js";
 import type { HostSubagentMetadata } from "#shared/host-metadata.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import type { ResolvedInstructionsDefinition, ResolvedToolDefinition } from "#runtime/types.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
+import type { ResolvedInstructionsDefinition, ResolvedToolDefinition } from "#compiler/types.js";
 import { type ApplicationInspection, inspectApplication } from "#services/inspect-application.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { JsonObject } from "#shared/json.js";

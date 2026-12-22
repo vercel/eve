@@ -23,7 +23,7 @@ import {
 } from "#harness/authorization.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { consumeAuthorizationCallbacks } from "#runtime/auth-ports.js";
+import { consumeAuthorizationCallbacks } from "#connections/auth-ports.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineHarness } from "#shared/harness-definition.js";

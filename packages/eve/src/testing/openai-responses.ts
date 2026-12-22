@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { createOpenAI } from "@ai-sdk/openai";
 import { jsonSchema, type LanguageModel } from "ai";
 

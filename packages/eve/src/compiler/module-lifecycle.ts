@@ -7,7 +7,7 @@ import type {
   CompiledModuleBinding,
   ProgrammaticModuleNamespace,
 } from "#compiler/source-graph.js";
-import type { ResolvedAgentDefinition } from "#runtime/types.js";
+import type { ResolvedAgentDefinition } from "#compiler/types.js";
 
 export class NodeModuleEvaluationContext {
   #bindings: Readonly<Record<string, AgentModuleBinding>> = {};

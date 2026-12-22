@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { buildExternalResourcesSnapshot } from "#internal/external-resources.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 
 function makeGraph(
   nodes: ReadonlyArray<

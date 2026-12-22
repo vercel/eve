@@ -12,8 +12,8 @@ import {
   type DynamicContext,
   type DynamicModelContext,
 } from "#dynamic/definition.js";
-import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { DynamicDefinitionKind, ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { RuntimeModelReference } from "#models/bootstrap.js";
+import type { DynamicDefinitionKind, ResolvedConnectionDefinition } from "#compiler/types.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { authoredEvaluate, dynamicLayer } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
@@ -43,9 +43,9 @@ import {
   staticModelLayer,
 } from "#compiler/stack/compiled-stack.js";
 import { connectionLayerFor } from "#compiler/stack/connections.js";
-import { dynamicInstructionsLayer } from "#compiler/stack/instructions.js";
-import { createSkillFileSync, skillLayer } from "#compiler/stack/skills.js";
-import { subagentLayerFor } from "#compiler/stack/subagents.js";
+import { dynamicInstructionsLayer } from "#execution/instructions/layer.js";
+import { createSkillFileSync, skillLayer } from "#execution/skills/layer.js";
+import { subagentLayerFor } from "#execution/subagents/layer.js";
 import { staticToolsLayer, toolLayerFor } from "#compiler/stack/tools.js";
 import type { PublicAgentDynamicModelResult } from "#shared/agent-definition.js";
 import { parseJsonValue } from "#shared/json.js";

@@ -25,11 +25,11 @@ import type { AgentSourceManifest } from "#discover/manifest.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { ModelMetadata } from "#internal/model-catalog.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { ResolvedAgentGraphBundle } from "#compiler/resolve/graph.js";
 import {
   resolveRuntimeCompilerArtifactPaths as resolveCompilerArtifactPaths,
   type RuntimeCompilerArtifactPaths as CompilerArtifactPaths,
-} from "#runtime/loaders/bundled-artifacts.js";
+} from "#compiler/resolve/bundled-artifacts.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 

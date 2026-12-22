@@ -2,17 +2,17 @@
 import { expect, it, vi } from "vitest";
 import { emitGitHubWebhook } from "#channels/github/subscriptions.js";
 import { githubChannel } from "#channels/github/githubChannel.js";
-import { createAgentNodeBundle } from "#runtime/graph.js";
+import { createAgentNodeBundle } from "#compiler/resolve/graph.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import { readEventCatalog } from "#runtime/subscriptions/event-definitions.js";
+import { readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { registerInProcessSubscriptions } from "#execution/hosts.js";
 import { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { createEmitChannelEventFn } from "#runtime/subscriptions/emit.js";
-import { offeredSubscriptions, subscribeToChannel } from "#runtime/subscriptions/tools.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { createEmitChannelEventFn } from "#execution/subscriptions/emit.js";
+import { offeredSubscriptions, subscribeToChannel } from "#execution/subscriptions/tools.js";
 import type { ChannelOnEvent } from "#shared/channel-subscriptions.js";
 
 it("resolves a commit once for all watchers and stops resolving when the last PR merges", async () => {
