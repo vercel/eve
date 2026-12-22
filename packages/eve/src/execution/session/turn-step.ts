@@ -509,6 +509,14 @@ async function runSessionStepBody(
     if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
+    const openQuestionIds = new Set(
+      openRequests(storedProjection(durableSession.state).view)
+        .filter((row) => row.request.kind === "question")
+        .map((row) => row.interactionId),
+    );
+    const hasQuestionAnswers =
+      answers !== undefined &&
+      (answers.answers ?? []).some((answer) => openQuestionIds.has(answer.interactionId));
     const postPrincipal = resolvePostDeliverPrincipal({
       currentAuth: ctx.get(AuthKey),
       deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
@@ -516,6 +524,7 @@ async function runSessionStepBody(
       deliverySteeredBy: delivery?.steeredBy,
       hadInitiator,
       hasAnswers: answers !== undefined,
+      hasQuestionAnswers,
       hasDelivery: delivery !== undefined,
       ignoredActiveDelivery,
       preserveAuthAttributes: delivery?.preserveAuthAttributes,
