@@ -49,12 +49,11 @@ export function markSandboxRunning<Session extends { readonly sandboxState?: San
   idleTimeoutMs: number | undefined,
 ): Session {
   if (idleTimeoutMs === undefined) return session;
-  const { lastReportedSessionId, pendingStopReason } = session.sandboxState ?? {};
+  const { lastReportedSessionId } = session.sandboxState ?? {};
   return {
     ...session,
     sandboxState: {
       ...(lastReportedSessionId !== undefined && { lastReportedSessionId }),
-      ...(pendingStopReason !== undefined && { pendingStopReason }),
       running: { idleTimeoutMs },
       session: session.sandboxState?.session ?? null,
     },

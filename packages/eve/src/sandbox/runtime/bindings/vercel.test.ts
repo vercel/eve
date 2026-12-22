@@ -1432,6 +1432,95 @@ describe("createVercelSandbox", () => {
       expect(fake.sandboxModule.Sandbox.get).toHaveBeenCalledTimes(1);
       expect(sandbox.delete).toHaveBeenCalledTimes(1);
     });
+
+    it("distinguishes already-stopped runs from live runs during onSessionEnd when reportStoppedUsage is supplied", async () => {
+      const { fake, start } = session();
+      const { state } = await start();
+      const sandbox = fake.sandboxes.get(state.sandboxName)!;
+      const implementation = createVercelImplementation({
+        createOptions: { projectId: "prj_1", teamId: "team_1", token: "tok_1" },
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      });
+
+      const liveUsagePayload = {
+        activeCpuDurationMs: 140,
+        duration: 6_000,
+        id: "sbx_live",
+        memory: 2048,
+        region: "iad1",
+        status: "stopped" as const,
+        vcpus: 1,
+      };
+      sandbox.status = "running";
+      sandbox.stop.mockResolvedValueOnce(liveUsagePayload);
+      const liveReported: unknown[] = [];
+      const liveResult = await implementation.onSessionEnd(
+        {
+          kind: "session",
+          reportStoppedUsage: (usage, reason) => liveReported.push({ reason, usage }),
+          resolveProjectPath: (path) => path,
+          session: {
+            auth: { current: null, initiator: null },
+            id: "session-key",
+            turn: { id: "turn_1", sequence: 1 },
+          },
+          storagePath: "/tmp/test-app-root",
+        },
+        state,
+        { reason: "completed" },
+      );
+      expect(liveResult).toEqual({
+        activeCpuMs: 140,
+        durationMs: 6_000,
+        memoryMb: 2048,
+        providerSessionId: "sbx_live",
+        region: "iad1",
+        vcpus: 1,
+      });
+      expect(liveReported).toEqual([]);
+
+      const priorSandbox = createMockSandbox({ name: state.sandboxName, status: "stopped" });
+      priorSandbox.currentSession = vi.fn(() => ({
+        activeCpuUsageMs: 95,
+        duration: 4_500,
+        memory: 2048,
+        region: "iad1",
+        sessionId: "sbx_prior_stopped",
+        status: "stopped" as const,
+        vcpus: 1,
+      })) as never;
+      fake.seedTemplate(state.sandboxName, priorSandbox);
+      const priorReported: unknown[] = [];
+      const priorResult = await implementation.onSessionEnd(
+        {
+          kind: "session",
+          reportStoppedUsage: (usage, reason) => priorReported.push({ reason, usage }),
+          resolveProjectPath: (path) => path,
+          session: {
+            auth: { current: null, initiator: null },
+            id: "session-key",
+            turn: { id: "turn_2", sequence: 2 },
+          },
+          storagePath: "/tmp/test-app-root",
+        },
+        state,
+        { reason: "completed" },
+      );
+      expect(priorResult).toBeUndefined();
+      expect(priorReported).toEqual([
+        {
+          reason: undefined,
+          usage: {
+            activeCpuMs: 95,
+            durationMs: 4_500,
+            memoryMb: 2048,
+            providerSessionId: "sbx_prior_stopped",
+            region: "iad1",
+            vcpus: 1,
+          },
+        },
+      ]);
+    });
   });
 
   describe("tool sessions", () => {

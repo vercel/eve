@@ -137,6 +137,7 @@ export function createVercelSandbox(
         return await retryVercelRateLimit(async () => {
           return await deleteNamedVercelSandbox({
             createOptions,
+            reportStoppedUsage: context.reportStoppedUsage,
             sandboxModule: await loadSandboxModule(),
             sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
             signal,

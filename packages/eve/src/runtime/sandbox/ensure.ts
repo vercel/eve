@@ -236,7 +236,11 @@ export async function ensureSandboxAccess(
     input.pool?.pool.discardSession({ ownerNodeId, provider, sessionId: input.sessionId });
   }
 
-  function providerContext(turnId: string, resolvedProviderName?: string): SandboxSessionContext {
+  function providerContext(
+    turnId: string,
+    resolvedProviderName?: string,
+    onReported?: (data: SandboxStoppedData) => void,
+  ): SandboxSessionContext {
     const activeSession =
       contextStorage.getStore() === undefined
         ? {
@@ -249,7 +253,13 @@ export async function ensureSandboxAccess(
       kind: isToolSessionId(input.sessionId) ? "tool-session" : "session",
       ...(resolvedProviderName !== undefined && {
         reportStoppedUsage: (usage: SandboxUsage, reason?: SandboxStopReason) => {
-          emitUsage(resolvedProviderName, reason ?? pendingStopReason ?? "stopped", usage);
+          const resolvedReason = reason ?? pendingStopReason ?? "stopped";
+          if (onReported !== undefined) {
+            const data = acceptUsage(resolvedProviderName, resolvedReason, usage);
+            if (data !== undefined) onReported(data);
+          } else {
+            emitUsage(resolvedProviderName, resolvedReason, usage);
+          }
         },
       }),
       resolveProjectPath: (path) => resolve(appRoot, path),
@@ -320,7 +330,6 @@ export async function ensureSandboxAccess(
       const started = await openSandbox(
         provider,
         resolved?.providerName ?? provider.providerName,
-        context,
         result.connection,
         result.state,
       );
@@ -330,6 +339,7 @@ export async function ensureSandboxAccess(
         state: result.state,
         stateProtocolVersion: provider.stateProtocolVersion,
       };
+      pendingStopReason = undefined;
       input.pool?.pool.remember(poolKey(provider, persisted), result.connection);
       return started;
     };
@@ -364,12 +374,15 @@ export async function ensureSandboxAccess(
     const resumeContext = providerContext("sandbox-initialization", effectiveProviderName);
     const cached = reusePooled ? input.pool?.pool.reopen(poolKey(provider, persisted)) : undefined;
     if (cached !== undefined) {
-      opening = openSandbox(provider, effectiveProviderName, resumeContext, cached, state).catch(
-        (error: unknown) => {
+      opening = openSandbox(provider, effectiveProviderName, cached, state)
+        .then((started) => {
+          pendingStopReason = undefined;
+          return started;
+        })
+        .catch((error: unknown) => {
           opening = undefined;
           throw error;
-        },
-      );
+        });
     } else {
       if (!reusePooled) discardPooled(provider);
       const artifact = await loadArtifact(provider);
@@ -377,13 +390,8 @@ export async function ensureSandboxAccess(
       opening = provider.implementation
         .resume(resumeContext, artifact, state)
         .then(async (connection) => {
-          const started = await openSandbox(
-            provider,
-            effectiveProviderName,
-            resumeContext,
-            connection,
-            state,
-          );
+          const started = await openSandbox(provider, effectiveProviderName, connection, state);
+          pendingStopReason = undefined;
           input.pool?.pool.remember(poolKey(provider, sessionState), connection);
           return started;
         })
@@ -426,6 +434,7 @@ export async function ensureSandboxAccess(
         });
         emitSandboxLifecycle({ kind: "recreated", sessionId: input.sessionId });
         persisted = null;
+        pendingStopReason = undefined;
       }
     }
 
@@ -534,6 +543,7 @@ export async function ensureSandboxAccess(
     untrackActiveSandboxConnection({ providerName, sessionId: input.sessionId });
     persisted = null;
     running = false;
+    pendingStopReason = undefined;
   }
 
   async function recordedProviderForState(
@@ -602,10 +612,14 @@ export async function ensureSandboxAccess(
       const provider = getSandboxEnvironmentRuntime(activeDefinition().environment);
       discardPooled(provider);
       const recorded = await recordedProvider(provider);
+      const effectiveProviderName = recorded?.providerName ?? provider.providerName;
+      let reportedPrior: SandboxStoppedData | undefined;
       let usage: SandboxUsage | void;
       try {
         usage = await recorded?.implementation.onSessionEnd(
-          providerContext("sandbox-cleanup"),
+          providerContext("sandbox-cleanup", effectiveProviderName, (data) => {
+            reportedPrior ??= data;
+          }),
           recorded.state,
           {
             reason,
@@ -618,12 +632,9 @@ export async function ensureSandboxAccess(
           sessionId: input.sessionId,
         });
       }
+      const accepted = acceptUsage(effectiveProviderName, "session-end", usage) ?? reportedPrior;
       forgetSandbox(provider.providerName);
-      return acceptUsage(
-        recorded?.providerName ?? provider.providerName,
-        pendingStopReason ?? "session-end",
-        usage,
-      );
+      return accepted;
     },
     async get() {
       await preparations;
@@ -710,12 +721,13 @@ export async function ensureSandboxAccess(
             signal,
           },
         );
+        running = false;
         const accepted = acceptUsage(
           recorded?.providerName ?? idle.provider.providerName,
           "idle",
           usage,
         );
-        if (accepted === undefined && !isNonEmptySandboxUsage(usage)) {
+        if (canReportUsage && accepted === undefined && !isNonEmptySandboxUsage(usage)) {
           pendingStopReason = "idle";
         }
         return accepted;
@@ -728,7 +740,6 @@ export async function ensureSandboxAccess(
   async function openSandbox(
     provider: SandboxProviderRuntime,
     effectiveProviderName: string,
-    context: SandboxSessionContext,
     connection: SandboxConnection<object>,
     state: SandboxJson,
   ): Promise<OpenedSandbox> {
@@ -761,10 +772,14 @@ export async function ensureSandboxAccess(
         } finally {
           let usage: SandboxUsage | void;
           try {
-            usage = await provider.implementation.onSessionEnd(context, state, {
-              signal: options?.signal,
-              reason: "deleted",
-            });
+            usage = await provider.implementation.onSessionEnd(
+              providerContext("sandbox-cleanup", effectiveProviderName),
+              state,
+              {
+                signal: options?.signal,
+                reason: "deleted",
+              },
+            );
           } finally {
             emitSandboxLifecycle({
               kind: "stopped",
@@ -773,6 +788,7 @@ export async function ensureSandboxAccess(
             });
           }
           emitUsage(effectiveProviderName, "deleted", usage);
+          pendingStopReason = undefined;
         }
       },
       providerName: provider.providerName,
@@ -791,7 +807,7 @@ export async function ensureSandboxAccess(
           await close();
         }
         const emitted = emitUsage(effectiveProviderName, "requested", usage);
-        if (emitted === undefined && !isNonEmptySandboxUsage(usage)) {
+        if (canReportUsage && emitted === undefined && !isNonEmptySandboxUsage(usage)) {
           pendingStopReason = "requested";
         }
       },

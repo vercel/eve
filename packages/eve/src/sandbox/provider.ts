@@ -87,8 +87,9 @@ export interface SandboxSessionContext {
   /** Resolves a path relative to the app's project root on the host. */
   resolveProjectPath(path: string): string;
   /**
-   * Reports raw usage for a prior run that stopped outside an explicit stop call, such as a
-   * provider timeout discovered during `resume()`. Providers that don't track usage can ignore it.
+   * Reports raw usage for a prior run that was already stopped outside the current call, such as a
+   * prior stop observed during `resume()` or `onSessionEnd()`. Providers that don't track usage can
+   * ignore it.
    */
   reportStoppedUsage?(usage: SandboxUsage, reason?: SandboxStopReason): void;
 }

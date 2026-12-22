@@ -64,12 +64,14 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
 }> {
   const durable = readDurableSession(input.sessionState);
   let stopped: SandboxStoppedData | undefined;
+  let stopCompleted = false;
   try {
     const ctx = await deserializeContext(input.serializedContext);
     await withContextScope(ctx, hydrateDurableSession(durable), async (session) => {
       const access = ctx.get(SandboxKey) as EnsuredSandboxAccess | undefined;
       if (access !== undefined) {
         stopped = await withinIdleStopTimeout((signal) => access.stopIdle({ signal }));
+        stopCompleted = true;
       }
       return { result: undefined, session };
     });
@@ -109,7 +111,9 @@ async function stopIdleSessionSandbox(input: IdleSandboxInput): Promise<{
   const nextSandboxState =
     stopped !== undefined
       ? recordReportedSandboxSession(cleared, stopped.usage.providerSessionId)
-      : recordPendingSandboxStopReason(cleared, "idle");
+      : stopCompleted
+        ? recordPendingSandboxStopReason(cleared, "idle")
+        : cleared;
   return {
     serializedContext,
     sessionState: replaceDurableSessionSnapshot({

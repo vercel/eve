@@ -8,6 +8,7 @@ import type {
 
 const DEFAULT_USAGE_POLL_INTERVAL_MS = 1_000;
 const DEFAULT_USAGE_MAX_ATTEMPTS = 5;
+const DEFAULT_USAGE_MAX_WAIT_MS = 5_000;
 
 interface VercelSessionUsageLike {
   readonly id?: unknown;
@@ -138,6 +139,7 @@ function sessionIdOf(sandbox: VercelSandbox, stopResult?: unknown): string | und
 export interface ReadVercelStoppedSessionUsageInput {
   readonly createOptions: VercelCreateOptions;
   readonly maxAttempts?: number;
+  readonly maxWaitMs?: number;
   readonly pollIntervalMs?: number;
   readonly sandbox: VercelSandbox;
   readonly sandboxModule: VercelModule;
@@ -155,53 +157,76 @@ export async function readVercelStoppedSessionUsage(
   const expectedSessionId = sessionIdOf(input.sandbox, input.stopResult);
   const maxAttempts = input.maxAttempts ?? DEFAULT_USAGE_MAX_ATTEMPTS;
   const pollIntervalMs = input.pollIntervalMs ?? DEFAULT_USAGE_POLL_INTERVAL_MS;
-  const lookupOptions =
-    input.signal === undefined
-      ? input.createOptions
-      : { ...input.createOptions, signal: input.signal };
+  const maxWaitMs = input.maxWaitMs ?? DEFAULT_USAGE_MAX_WAIT_MS;
+  if (maxWaitMs <= 0 || input.signal?.aborted === true) return undefined;
 
-  const isAborted = (): boolean => input.signal?.aborted === true;
-
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (isAborted()) return undefined;
-    try {
-      await waitMs(pollIntervalMs, input.signal);
-    } catch {
-      return undefined;
-    }
-    if (isAborted()) return undefined;
-    let fresh: VercelSandbox | null;
-    try {
-      fresh = await getNamedVercelSandbox({
-        createOptions: lookupOptions,
-        sandboxModule: input.sandboxModule,
-        sandboxName: input.sandbox.name,
-      });
-    } catch {
-      return undefined;
-    }
-    if (fresh === null) return undefined;
-    const freshSessionId = sessionIdOf(fresh);
-    if (
-      expectedSessionId !== undefined &&
-      freshSessionId !== undefined &&
-      freshSessionId !== expectedSessionId
-    ) {
-      return undefined;
-    }
-    const usage = extractVercelSessionUsage(fresh);
-    if (usage !== undefined) return usage;
-    const status = sessionOf(fresh)?.status ?? fresh.status;
-    if (
-      status === "failed" ||
-      status === "aborted" ||
-      status === "running" ||
-      status === "pending"
-    ) {
-      return undefined;
-    }
+  const deadline = Date.now() + maxWaitMs;
+  const deadlineController = new AbortController();
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  if (Number.isFinite(maxWaitMs)) {
+    deadlineTimer = setTimeout(() => {
+      deadlineController.abort(new Error("Vercel sandbox usage poll deadline elapsed."));
+    }, maxWaitMs);
+    deadlineTimer.unref?.();
   }
-  return undefined;
+  const pollSignal =
+    input.signal === undefined
+      ? deadlineController.signal
+      : AbortSignal.any([input.signal, deadlineController.signal]);
+  const lookupOptions = { ...input.createOptions, signal: pollSignal };
+  const isAborted = (): boolean => pollSignal.aborted;
+
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      const remainingBeforeWait = deadline - Date.now();
+      if (
+        isAborted() ||
+        remainingBeforeWait <= 0 ||
+        (pollIntervalMs > 0 && remainingBeforeWait <= pollIntervalMs)
+      ) {
+        return undefined;
+      }
+      try {
+        await waitMs(pollIntervalMs, pollSignal);
+      } catch {
+        return undefined;
+      }
+      if (isAborted() || deadline - Date.now() <= 0) return undefined;
+      let fresh: VercelSandbox | null;
+      try {
+        fresh = await getNamedVercelSandbox({
+          createOptions: lookupOptions,
+          sandboxModule: input.sandboxModule,
+          sandboxName: input.sandbox.name,
+        });
+      } catch {
+        return undefined;
+      }
+      if (fresh === null) return undefined;
+      const freshSessionId = sessionIdOf(fresh);
+      if (
+        expectedSessionId !== undefined &&
+        freshSessionId !== undefined &&
+        freshSessionId !== expectedSessionId
+      ) {
+        return undefined;
+      }
+      const usage = extractVercelSessionUsage(fresh);
+      if (usage !== undefined) return usage;
+      const status = sessionOf(fresh)?.status ?? fresh.status;
+      if (
+        status === "failed" ||
+        status === "aborted" ||
+        status === "running" ||
+        status === "pending"
+      ) {
+        return undefined;
+      }
+    }
+    return undefined;
+  } finally {
+    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+  }
 }
 
 async function waitMs(ms: number, signal?: AbortSignal): Promise<void> {

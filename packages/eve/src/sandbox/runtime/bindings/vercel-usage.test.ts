@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   extractVercelSessionUsage,
@@ -197,4 +197,72 @@ describe("vercel sandbox usage reader", () => {
     });
     expect(extractVercelSessionUsage(sandbox)).toBeUndefined();
   });
+
+  it("bounds total wall-clock elapsed time across sleep and slow lookups", async () => {
+    vi.useFakeTimers();
+    const slowGet = vi.fn(
+      async ({ signal }: { readonly signal?: AbortSignal }) =>
+        await new Promise<VercelSandbox>((resolve, reject) => {
+          const timer = setTimeout(
+            () => resolve(mockSandbox({ sessionId: "sbx_1", status: "stopping" })),
+            2_000,
+          );
+          signal?.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        }),
+    );
+
+    const pending = readVercelStoppedSessionUsage({
+      createOptions: { projectId: "prj_1", teamId: "team_1", token: "tok_1" },
+      maxAttempts: 5,
+      maxWaitMs: 5_000,
+      pollIntervalMs: 1_000,
+      sandbox: mockSandbox({ sessionId: "sbx_1", status: "stopping" }),
+      sandboxModule: mockModule(slowGet),
+    });
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(pending).resolves.toBeUndefined();
+    expect(slowGet).toHaveBeenCalledTimes(2);
+    expect(slowGet.mock.calls[1]?.[0]?.signal?.aborted).toBe(true);
+  });
+
+  it("aborts a hanging lookup when maxWaitMs elapses", async () => {
+    vi.useFakeTimers();
+    let seenSignal: AbortSignal | undefined;
+    const hangingGet = vi.fn(
+      ({ signal }: { readonly signal?: AbortSignal }) =>
+        new Promise<VercelSandbox>((_resolve, reject) => {
+          seenSignal = signal;
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+
+    const pending = readVercelStoppedSessionUsage({
+      createOptions: { projectId: "prj_1", teamId: "team_1", token: "tok_1" },
+      maxAttempts: 5,
+      maxWaitMs: 5_000,
+      pollIntervalMs: 1_000,
+      sandbox: mockSandbox({ sessionId: "sbx_1", status: "stopping" }),
+      sandboxModule: mockModule(hangingGet),
+    });
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hangingGet).toHaveBeenCalledTimes(1);
+    expect(seenSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(4_000);
+    await expect(pending).resolves.toBeUndefined();
+    expect(seenSignal?.aborted).toBe(true);
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });

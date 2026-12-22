@@ -101,7 +101,7 @@ async function stopIdleSafe<T>(
   stopIdle: (opts: { readonly signal: AbortSignal }) => Promise<T>,
   sessionId: string | undefined,
   message: string,
-): Promise<T | undefined> {
+): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false }> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_r, reject) => {
@@ -115,10 +115,13 @@ async function stopIdleSafe<T>(
     timer.unref?.();
   });
   try {
-    return await Promise.race([stopIdle({ signal: controller.signal }), timedOut]);
+    return {
+      ok: true,
+      value: await Promise.race([stopIdle({ signal: controller.signal }), timedOut]),
+    };
   } catch (error) {
     lifecycleLog.warn(message, { error, sessionId });
-    return undefined;
+    return { ok: false };
   } finally {
     clearTimeout(timer);
   }
@@ -264,11 +267,12 @@ export function createRuntimeStepLifecycle(
     let stoppedIdleInStep = false;
     const stopSandboxIdleNow = async (target: typeof hydratedSession) => {
       if (!ensuredSandbox) return target;
-      const stopped = await stopIdleSafe(
+      const result = await stopIdleSafe(
         (opts) => ensuredSandbox.stopIdle(opts),
         activeSessionId,
         "failed to stop an idle inline sandbox; provider timeout still applies",
       );
+      const stopped = result.ok ? result.value : undefined;
       if (stopped !== undefined) {
         const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
         pending.push(stopped);
@@ -279,7 +283,9 @@ export function createRuntimeStepLifecycle(
       const cleared =
         stopped !== undefined
           ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
-          : recordPendingSandboxStopReason(withoutRunning, "idle");
+          : result.ok
+            ? recordPendingSandboxStopReason(withoutRunning, "idle")
+            : withoutRunning;
       ctx.set(PersistedSandboxStateKey, cleared ?? null);
       ctx.delete(SandboxIdleDeadlineKey);
       return { ...target, sandboxState: cleared };

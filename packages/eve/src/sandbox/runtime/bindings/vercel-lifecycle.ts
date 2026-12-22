@@ -1,4 +1,4 @@
-import type { SandboxUsage } from "#public/sandbox/provider.js";
+import type { SandboxSessionContext, SandboxUsage } from "#public/sandbox/provider.js";
 import {
   getVercelSandboxFetch,
   resolveVercelSandboxCredentials,
@@ -17,6 +17,7 @@ import type {
 
 export async function deleteNamedVercelSandbox(input: {
   readonly createOptions: VercelCreateOptions;
+  readonly reportStoppedUsage?: SandboxSessionContext["reportStoppedUsage"];
   readonly sandboxModule: VercelModule;
   readonly sandboxName: string;
   readonly signal?: AbortSignal;
@@ -36,7 +37,14 @@ export async function deleteNamedVercelSandbox(input: {
       const stopResult = await stopVercelSandbox(sandbox, input.signal);
       usage = extractVercelSessionUsage(sandbox, stopResult);
     } else {
-      usage = extractVercelSessionUsage(sandbox);
+      const priorUsage = extractVercelSessionUsage(sandbox);
+      if (priorUsage !== undefined) {
+        if (input.reportStoppedUsage !== undefined) {
+          input.reportStoppedUsage(priorUsage);
+        } else {
+          usage = priorUsage;
+        }
+      }
     }
     await sandbox.delete({ deleteOrphanSnapshots: true, signal: input.signal });
   } catch (error) {
