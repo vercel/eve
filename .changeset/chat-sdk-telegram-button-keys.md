@@ -2,4 +2,6 @@
 "eve": patch
 ---
 
-Post approval and question cards on Telegram through `chatSdkChannel`. Buttons now carry a short key that eve resolves from the posted card, so they fit Telegram's 64-byte callback data now that approval ids are UUIDs.
+Post approval and question cards on Telegram through `chatSdkChannel` by encoding short card button keys that fit within Telegram's 64-byte callback data limit.
+
+Button presses now resolve against the posted card in channel state instead of embedding full UUID interaction IDs in callback data. Thanks @Mahmoud-Qassem for reporting this in #8139.

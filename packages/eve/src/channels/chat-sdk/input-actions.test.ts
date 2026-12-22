@@ -9,7 +9,6 @@ import {
 
 const TELEGRAM_CALLBACK_DATA_LIMIT_BYTES = 64;
 
-// As `@chat-adapter/shared` encodes a button for Telegram.
 function encodeCallbackData(actionId: string, value: string | undefined): string {
   return `chat:${JSON.stringify(value === undefined ? { a: actionId } : { a: actionId, v: value })}`;
 }
@@ -22,7 +21,8 @@ function buttons(node: unknown): Array<{ id: string; value?: string }> {
   return (record.children ?? []).flatMap(buttons);
 }
 
-const approval = {
+const approval: Interaction = {
+  call: { callId: "call_1", input: {}, name: "needs_approval" },
   interactionId: "e216a297-6d46-43dc-9274-d84e9c0e8371",
   request: {
     kind: "approval",
@@ -32,7 +32,10 @@ const approval = {
       { id: "deny", label: "Deny" },
     ],
   },
-} as unknown as Interaction;
+  status: "open",
+  stepIndex: 0,
+  turnId: "turn_0",
+};
 
 describe("renderInteractions", () => {
   it("fits every button of a UUID approval card in Telegram's 64-byte callback data", () => {
@@ -56,6 +59,14 @@ describe("renderInteractions", () => {
     if (pressed === null) throw new Error("Expected the press to decode.");
 
     expect(resolveCardActionAnswer({ "message-1": { requests: [approval] } }, pressed)).toEqual({
+      interactionId: approval.interactionId,
+      optionId: "deny",
+    });
+    expect(
+      resolveCardActionAnswer({}, pressed, {
+        "message-1": [{ interactionId: approval.interactionId, optionIds: ["approve", "deny"] }],
+      }),
+    ).toEqual({
       interactionId: approval.interactionId,
       optionId: "deny",
     });

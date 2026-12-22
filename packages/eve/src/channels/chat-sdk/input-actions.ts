@@ -7,8 +7,6 @@ import { Actions, Button, Card, CardText } from "chat";
 
 const FREEFORM_HINT = "Reply with your answer.";
 
-// Telegram caps callback data at 64 bytes, so buttons carry a `<request>.<option>` key
-// that the pressed card in `pendingInputCards` resolves.
 const CARD_ACTION_KEY = /^(\d+)\.(\d+)$/u;
 
 const CARD_ACTION_ANSWER_PREFIX = "chat_sdk_card:";
@@ -114,18 +112,32 @@ export function decodeInputAction(
   }
 }
 
+export interface SettledCardRequest {
+  readonly interactionId: string;
+  readonly optionIds: readonly string[];
+}
+
 export function resolveCardActionAnswer(
   cards: Readonly<Record<string, { readonly requests: readonly Interaction[] }>> | undefined,
   answer: Answer,
+  settledCards?: Readonly<Record<string, readonly SettledCardRequest[]>>,
 ): Answer {
   if (!answer.interactionId.startsWith(CARD_ACTION_ANSWER_PREFIX)) return answer;
   const rest = answer.interactionId.slice(CARD_ACTION_ANSWER_PREFIX.length);
   const separator = rest.indexOf(":");
   const key = CARD_ACTION_KEY.exec(rest.slice(0, separator));
   if (separator <= 0 || key === null) return answer;
-  const request = cards?.[rest.slice(separator + 1)]?.requests[Number(key[1])];
-  const option = request?.request.options?.[Number(key[2])];
-  return request === undefined || option === undefined
+  const messageId = rest.slice(separator + 1);
+  const requestIndex = Number(key[1]);
+  const optionIndex = Number(key[2]);
+  const request = cards?.[messageId]?.requests[requestIndex];
+  const option = request?.request.options?.[optionIndex];
+  if (request !== undefined && option !== undefined) {
+    return { interactionId: request.interactionId, optionId: option.id };
+  }
+  const settled = settledCards?.[messageId]?.[requestIndex];
+  const settledOptionId = settled?.optionIds[optionIndex];
+  return settled === undefined || settledOptionId === undefined
     ? answer
-    : { interactionId: request.interactionId, optionId: option.id };
+    : { interactionId: settled.interactionId, optionId: settledOptionId };
 }
