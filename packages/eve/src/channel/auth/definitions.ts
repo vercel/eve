@@ -33,6 +33,7 @@ import {
   type RuntimeIpAllowList,
 } from "#channel/ip-allow-list.js";
 import { HttpError } from "#channel/http-error.js";
+import type { TokenValue } from "#client/types.js";
 import { isLoopbackHostname } from "#shared/network-address.js";
 
 const vercelOidcLog = createLogger("auth.vercel-oidc");
@@ -1085,14 +1086,28 @@ export interface HttpBasicAuthOptions {
 }
 
 /**
+ * Credentials accepted by {@link httpBasic}. `password` is a
+ * {@link TokenValue}: a string, or a function read on each request so a
+ * channel file can defer reading a secret until the server handles a request.
+ */
+export interface HttpBasicAuthCredentials {
+  readonly username: string;
+  readonly password: TokenValue;
+}
+
+/**
  * Returns an {@link AuthFn} that verifies HTTP Basic credentials via
  * {@link verifyHttpBasic}. Declares a `Basic` {@link withAuthChallenges}
  * challenge so a {@link routeAuth} 401 advertises `WWW-Authenticate: Basic`
  * (with `realm` first, when given, then `charset="UTF-8"`) instead of the
  * `Bearer` fallback.
+ *
+ * A `password` function is awaited on each request. If it throws, rejects,
+ * or returns a value without non-whitespace content, the request is refused
+ * and the misconfiguration is logged once, without the error or the value.
  */
 export function httpBasic(
-  credentials: HttpBasicCredentials,
+  credentials: HttpBasicAuthCredentials,
   options?: HttpBasicAuthOptions,
 ): AuthFn<Request> {
   const parameters: Record<string, string> = {
@@ -1100,19 +1115,28 @@ export function httpBasic(
     charset: "UTF-8",
   };
   let reportedMisconfiguration = false;
+  const refuseMisconfigured = (): null => {
+    if (!reportedMisconfiguration) {
+      reportedMisconfiguration = true;
+      httpBasicLog.error(
+        "httpBasic is misconfigured: set both username and password to strings with non-whitespace content. HTTP Basic authentication is disabled until both are configured.",
+      );
+    }
+    return null;
+  };
+  const verify = (request: Request, password: unknown): SessionAuthContext | null => {
+    const resolved = { username: credentials?.username, password } as HttpBasicCredentials;
+    if (!isHttpBasicStrategyConfigured(resolved)) return refuseMisconfigured();
+    const result = verifyHttpBasic(request.headers.get("authorization"), resolved);
+    return result.ok ? result.sessionAuth : null;
+  };
   return withAuthChallenges(
     (request) => {
-      if (!isHttpBasicStrategyConfigured(credentials)) {
-        if (!reportedMisconfiguration) {
-          reportedMisconfiguration = true;
-          httpBasicLog.error(
-            "httpBasic is misconfigured: set both username and password to strings with non-whitespace content. HTTP Basic authentication is disabled until both are configured.",
-          );
-        }
-        return null;
-      }
-      const result = verifyHttpBasic(request.headers.get("authorization"), credentials);
-      return result.ok ? result.sessionAuth : null;
+      const password = credentials?.password;
+      if (typeof password !== "function") return verify(request, password);
+      return Promise.resolve()
+        .then(password)
+        .then((value) => verify(request, value), refuseMisconfigured);
     },
     [
       {
