@@ -59,7 +59,10 @@ type SchemaConvert = SchemaConverter["convert"];
 
 type BaseUrlTransport =
   | { readonly kind: "explicit" }
-  | { readonly kind: "private-spec-origin" }
+  | {
+      readonly kind: "configured";
+      readonly pinnedAddresses?: ConfiguredDestinationRequestInit["pinnedAddresses"];
+    }
   | { readonly kind: "public"; readonly allowLoopback: boolean };
 
 interface OpenApiToolCache {
@@ -173,10 +176,12 @@ export class OpenApiConnectionClient implements ConnectionClient {
   }
 
   async #buildTools(closeSignal: AbortSignal): Promise<OpenApiToolCache> {
-    const { allowPrivateBaseUrl, document } = await this.#loadDocument(closeSignal);
+    const { allowPrivateBaseUrl, document, pinnedAddresses } =
+      await this.#loadDocument(closeSignal);
     const { baseUrl, transport: baseUrlTransport } = this.#resolveBaseUrl(
       document,
       allowPrivateBaseUrl,
+      pinnedAddresses,
     );
     const operations = this.#extractOperations(document);
 
@@ -219,6 +224,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
   #resolveBaseUrl(
     document: Record<string, unknown>,
     allowPrivateSpecOrigin: boolean,
+    pinnedSpecAddresses: ConfiguredDestinationRequestInit["pinnedAddresses"],
   ): { readonly baseUrl: string; readonly transport: BaseUrlTransport } {
     const explicit = this.#connection.url;
     const hasExplicit = typeof explicit === "string" && explicit.trim().length > 0;
@@ -236,15 +242,20 @@ export class OpenApiConnectionClient implements ConnectionClient {
       specUrl !== null && baseParsed !== null && baseParsed.origin === specUrl.origin;
     const allowLoopback =
       hasExplicit || specIsInline || (specUrl !== null && isLoopbackHostname(specUrl.hostname));
-    const allowPrivateHosts = hasExplicit || (sameOriginAsSpec && allowPrivateSpecOrigin);
+    const allowPrivateHosts =
+      hasExplicit || specIsInline || (sameOriginAsSpec && allowPrivateSpecOrigin);
     assertSecureUrl(baseUrl, this.#connection.connectionName, "base", {
       allowLoopback,
       allowPrivateHosts,
     });
     const transport: BaseUrlTransport = hasExplicit
       ? { kind: "explicit" }
-      : sameOriginAsSpec && allowPrivateSpecOrigin
-        ? { kind: "private-spec-origin" }
+      : specIsInline || (sameOriginAsSpec && allowPrivateSpecOrigin)
+        ? {
+            kind: "configured",
+            ...(sameOriginAsSpec &&
+              pinnedSpecAddresses !== undefined && { pinnedAddresses: pinnedSpecAddresses }),
+          }
         : { kind: "public", allowLoopback };
     return { baseUrl, transport };
   }
@@ -252,6 +263,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
   async #loadDocument(closeSignal: AbortSignal): Promise<{
     readonly allowPrivateBaseUrl: boolean;
     readonly document: Record<string, unknown>;
+    readonly pinnedAddresses?: ConfiguredDestinationRequestInit["pinnedAddresses"];
   }> {
     const spec = this.#connection.spec;
     if (spec === undefined) {
@@ -261,7 +273,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     }
 
     if (typeof spec !== "string") {
-      return { allowPrivateBaseUrl: false, document: spec };
+      return { allowPrivateBaseUrl: true, document: spec };
     }
 
     const sanitizedSpec = formatSanitizedUrl(spec);
@@ -272,7 +284,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     const allowLoopbackRedirects = isLoopbackHostname(initialUrl.hostname);
     const signal = AbortSignal.any([closeSignal, AbortSignal.timeout(SPEC_FETCH_TIMEOUT_MS)]);
 
-    const { allowPrivateBaseUrl, response } = await fetchSpecDocument(
+    const { allowPrivateBaseUrl, pinnedAddresses, response } = await fetchSpecDocument(
       initialUrl,
       this.#connection.connectionName,
       signal,
@@ -313,7 +325,11 @@ export class OpenApiConnectionClient implements ConnectionClient {
         `OpenAPI connection "${this.#connection.connectionName}" spec at "${sanitizedSpec}" is not an OpenAPI document object.`,
       );
     }
-    return { allowPrivateBaseUrl, document: parsed };
+    return {
+      allowPrivateBaseUrl,
+      document: parsed,
+      ...(pinnedAddresses !== undefined && { pinnedAddresses }),
+    };
   }
 
   #extractOperations(document: Record<string, unknown>): OpenApiOperation[] {
@@ -603,7 +619,11 @@ async function fetchSpecDocument(
   connectionName: string,
   signal: AbortSignal,
   allowLoopback: boolean,
-): Promise<{ readonly allowPrivateBaseUrl: boolean; readonly response: Response }> {
+): Promise<{
+  readonly allowPrivateBaseUrl: boolean;
+  readonly pinnedAddresses?: ConfiguredDestinationRequestInit["pinnedAddresses"];
+  readonly response: Response;
+}> {
   let current = initialUrl;
   let sameOriginChain = true;
   let initialIsPrivate = isBlockedDestinationHost(initialUrl.hostname, { allowLoopback });
@@ -661,8 +681,11 @@ async function fetchSpecDocument(
     }
     const location = response.headers.get("location");
     if (!REDIRECT_STATUSES.has(response.status) || location === null) {
+      const allowPrivateBaseUrl = sameOriginChain && initialIsPrivate;
       return {
-        allowPrivateBaseUrl: sameOriginChain && initialIsPrivate,
+        allowPrivateBaseUrl,
+        ...(allowPrivateBaseUrl &&
+          pinnedInitialAddresses !== undefined && { pinnedAddresses: pinnedInitialAddresses }),
         response,
       };
     }
@@ -702,11 +725,24 @@ async function fetchWithinOrigin(
 ): Promise<{ readonly response: Response; readonly location?: string }> {
   let current = url;
   let request = init;
+  let pinnedAddresses = transport.kind === "configured" ? transport.pinnedAddresses : undefined;
   for (let redirects = 0; ; redirects++) {
-    const response =
-      transport.kind === "explicit"
-        ? await fetch(current, { ...request, redirect: "manual" })
-        : await fetchOperationDestination(current, request, connectionName, transport);
+    let response: Response;
+    if (transport.kind === "explicit") {
+      response = await fetch(current, { ...request, redirect: "manual" });
+    } else {
+      const result = await fetchOperationDestination(
+        current,
+        request,
+        connectionName,
+        transport,
+        pinnedAddresses,
+      );
+      response = result.response;
+      if (pinnedAddresses === undefined && result.resolvedAddresses.length > 0) {
+        pinnedAddresses = result.resolvedAddresses;
+      }
+    }
     const location = response.headers.get("location");
     if (!REDIRECT_STATUSES.has(response.status) || location === null) {
       return { response };
@@ -740,24 +776,35 @@ async function fetchOperationDestination(
   init: OperationRequestInit,
   connectionName: string,
   transport: Exclude<BaseUrlTransport, { readonly kind: "explicit" }>,
-): Promise<Response> {
+  pinnedAddresses: ConfiguredDestinationRequestInit["pinnedAddresses"],
+): Promise<{
+  readonly resolvedAddresses: NonNullable<ConfiguredDestinationRequestInit["pinnedAddresses"]>;
+  readonly response: Response;
+}> {
   const requestInit = {
     ...(init.body !== undefined && { body: init.body }),
     headers: init.headers,
     maxResponseSize: MAX_RESPONSE_BYTES,
     method: init.method,
+    preserveRedirectBody: true,
     redirect: "manual" as const,
     ...(init.signal !== undefined && { signal: init.signal }),
   };
   try {
-    if (transport.kind === "private-spec-origin") {
-      return (await requestConfiguredDestination(url, requestInit)).response;
+    if (transport.kind === "configured") {
+      return await requestConfiguredDestination(url, {
+        ...requestInit,
+        ...(pinnedAddresses !== undefined && { pinnedAddresses }),
+      });
     }
-    return await requestPublicDestination(
-      url,
-      { allowLoopback: transport.allowLoopback },
-      requestInit,
-    );
+    return {
+      resolvedAddresses: [],
+      response: await requestPublicDestination(
+        url,
+        { allowLoopback: transport.allowLoopback },
+        requestInit,
+      ),
+    };
   } catch (error) {
     if (error instanceof UnsafeDestinationError) {
       throw new Error(

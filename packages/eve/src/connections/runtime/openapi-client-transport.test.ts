@@ -169,7 +169,7 @@ describe("OpenApiConnectionClient resolved-address validation", () => {
     expect(networkMocks.socketAddresses).toEqual([[{ address: "93.184.216.34", family: 4 }]]);
   });
 
-  it("pins resolved addresses on same-origin redirects for an explicitly configured private DNS spec host", async () => {
+  it("pins resolved addresses across spec redirects, operations, and operation redirects for an explicitly configured private DNS spec host", async () => {
     const relativeSpec = {
       ...VALID_SPEC,
       servers: [{ url: "/api" }],
@@ -185,18 +185,87 @@ describe("OpenApiConnectionClient resolved-address validation", () => {
       headers: { "content-type": "application/json" },
       status: 200,
     });
+    queueHttpsResponse({
+      headers: { location: "/api/v2/items" },
+      status: 308,
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ items: ["ok"] }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
 
     const client = new OpenApiConnectionClient(
       makeConnection({ spec: "https://internal.corp.example/openapi", url: "" }),
     );
-    const metadata = await client.getToolMetadata();
+    const result = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
 
-    expect(metadata.map((tool) => tool.name)).toEqual(["listItems"]);
+    expect(result).toEqual({ status: 200, statusText: "", body: { items: ["ok"] } });
     expect(networkMocks.lookup).toHaveBeenCalledTimes(1);
     expect(networkMocks.socketAddresses).toEqual([
       [{ address: "10.1.2.3", family: 4 }],
       [{ address: "10.1.2.3", family: 4 }],
+      [{ address: "10.1.2.3", family: 4 }],
+      [{ address: "10.1.2.3", family: 4 }],
     ]);
+  });
+
+  it("allows inline specs targeting private DNS servers without baseUrl and pins same-origin operation redirects", async () => {
+    const inlinePrivateSpec = {
+      ...VALID_SPEC,
+      servers: [{ url: "https://api.internal.example.com" }],
+    };
+    queueLookup([{ address: "10.0.0.5", family: 4 }]);
+    queueLookup([{ address: "169.254.169.254", family: 4 }]);
+    queueHttpsResponse({
+      headers: { location: "/v2/items" },
+      status: 308,
+    });
+    queueHttpsResponse({
+      body: JSON.stringify({ ok: true }),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({ spec: inlinePrivateSpec, url: "" }),
+    );
+    const result = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
+
+    expect(result).toEqual({ status: 200, statusText: "", body: { ok: true } });
+    expect(networkMocks.lookup).toHaveBeenCalledTimes(1);
+    expect(networkMocks.socketAddresses).toEqual([
+      [{ address: "10.0.0.5", family: 4 }],
+      [{ address: "10.0.0.5", family: 4 }],
+    ]);
+  });
+
+  it("preserves cross-origin 3xx response bodies on spec-derived base URLs", async () => {
+    queueLookup([{ address: "93.184.216.34", family: 4 }]);
+    queueLookup([{ address: "93.184.216.35", family: 4 }]);
+    queueHttpsResponse({
+      body: JSON.stringify(VALID_SPEC),
+      headers: { "content-type": "application/json" },
+      status: 200,
+    });
+    queueHttpsResponse({
+      body: "moved",
+      headers: {
+        "content-type": "text/plain",
+        location: "https://storage.example.net/archive.tar.gz",
+      },
+      status: 302,
+    });
+
+    const client = new OpenApiConnectionClient(makeConnection());
+    const result = await client.executeTool("listItems", {}, EXECUTE_OPTIONS);
+
+    expect(result).toEqual({
+      status: 302,
+      statusText: "",
+      body: "moved",
+      location: "https://storage.example.net/archive.tar.gz",
+    });
   });
 
   it("blocks a cross-origin redirect from bouncing back to an explicitly private initial spec origin", async () => {
