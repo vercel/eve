@@ -168,6 +168,69 @@ describe("supported tool stub constraints", () => {
     ).toBe("error");
   });
 
+  it("fails closed with an error instead of falling through to real execution on unsupported patterns", () => {
+    for (const [id, pattern, value] of [
+      ["backref", "^(\\w+)-\\1$", "abc-abc"],
+      ["compile-capped", "^[a-z]{1,2048}$", "abc"],
+    ] as const) {
+      const playback = new StubPlayback([
+        {
+          id,
+          tool: "lookup",
+          match: { value: { type: "string", pattern } },
+          outcome: { response: "matched" },
+        },
+      ]);
+      const result = playback.call({ callId: id, tool: "lookup", input: { value } });
+      expect(result.kind).toBe("error");
+      if (result.kind === "error") {
+        expect(result.error).toContain(id);
+        expect(result.error).toContain("unsupported pattern");
+      }
+    }
+
+    const negated = new StubPlayback([
+      {
+        id: "neg-capped",
+        tool: "lookup",
+        match: { value: { not: { type: "string", pattern: "^[a-z]{1,2048}$" } } },
+        outcome: { response: "matched" },
+      },
+    ]);
+    expect(negated.call({ callId: "neg", tool: "lookup", input: { value: "abc" } }).kind).toBe(
+      "error",
+    );
+
+    const scoped = new StubPlayback([
+      {
+        id: "scoped-backref",
+        tool: "lookup",
+        match: { value: { type: "string", pattern: "^(\\w+)-\\1$" }, mode: { const: "batch" } },
+        outcome: { response: "matched" },
+      },
+      {
+        id: "fallback",
+        tool: "lookup",
+        match: {},
+        outcome: { response: "fallback" },
+      },
+    ]);
+    expect(
+      scoped.call({
+        callId: "other-mode",
+        tool: "lookup",
+        input: { value: "abc-abc", mode: "single" },
+      }),
+    ).toMatchObject({ kind: "stub", ruleId: "fallback" });
+    expect(
+      scoped.call({
+        callId: "matching-mode",
+        tool: "lookup",
+        input: { value: "abc-abc", mode: "batch" },
+      }).kind,
+    ).toBe("error");
+  });
+
   it("persists matcher exhaustion errors as session failures in the in-process stub host", async () => {
     const toolStubs = createInProcessToolStubs();
     const scope = {
@@ -223,6 +286,10 @@ const invalid: JsonObject[] = [
   { maxLength: 0.5 },
   { pattern: 1 },
   { pattern: "[" },
+  { pattern: "^(\\w+)-\\1$" },
+  { pattern: "^[a-z]{1,2048}$" },
+  { pattern: "^.{0,5000}$" },
+  { propertyNames: { pattern: "^(\\w+)-\\1$" } },
   { minItems: -1 },
   { maxItems: 0.5 },
   { uniqueItems: true },

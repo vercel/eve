@@ -88,15 +88,16 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
     const parseAlt = (curFlags: number, curDepth: number): Frag => {
       if (curDepth > MAX_REGEX_DEPTH) throw UNSUPPORTED_ERR;
       let acc = parseSeq(curFlags, curDepth);
+      if (pos >= len || source[pos] !== "|") return acc;
+      const exits = acc[0] === -1 ? [] : [...acc[1]];
       while (pos < len && source[pos] === "|") {
         pos += 1;
         const right = parseSeq(curFlags, curDepth);
         const s = emit(OP_SPLIT, acc[0], right[0]);
-        acc = [
-          s,
-          [...(acc[0] === -1 ? [s * 2] : acc[1]), ...(right[0] === -1 ? [s * 2 + 1] : right[1])],
-          acc[2] && right[2],
-        ];
+        if (acc[0] === -1) exits.push(s * 2);
+        if (right[0] === -1) exits.push(s * 2 + 1);
+        else exits.push(...right[1]);
+        acc = [s, exits, acc[2] && right[2]];
       }
       return acc;
     };
@@ -124,7 +125,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
           if (max === 0 || atom[0] === -1) {
             atom = EMPTY_FRAG;
           } else {
-            if (min > MAX_NFA_STATES || (max !== Infinity && max > MAX_NFA_STATES)) {
+            if (min > MAX_NFA_STATES || (hi && max > MAX_NFA_STATES)) {
               throw UNSUPPORTED_ERR;
             }
             let used = false;

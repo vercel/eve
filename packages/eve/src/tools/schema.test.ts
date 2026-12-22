@@ -999,6 +999,7 @@ describe("tool schema conversion", () => {
       "^[a-z0-9]{1,2048}$",
       "^.{0,5000}$",
       "^(a{100}){100}$",
+      `^a{0,${"9".repeat(310)}}$`,
       "a".repeat(5_000),
     ];
     for (const pattern of unsupportedPatterns) {
@@ -1009,26 +1010,141 @@ describe("tool schema conversion", () => {
         issues: [{ message: "unsupported pattern" }],
       });
 
+      const throwOnLimit = createJsonSchemaValidator({ pattern, type: "string" }, undefined, {
+        failClosed: true,
+        throwOnLimit: true,
+      });
+      expect(() => throwOnLimit("abc")).toThrow(JsonSchemaValidationLimitError);
+
       const passThroughSchema = defineJsonSchema({ pattern, type: "string" });
       expect(validate(passThroughSchema, "abc")).toEqual({ value: "abc" });
     }
     expect(warn).toHaveBeenCalledTimes(unsupportedPatterns.length);
 
+    const capped = "^[a-z0-9]{1,2048}$";
+    const countIssue = {
+      issues: [
+        { message: 'Instance type "string" is invalid. Expected "number".', path: ["count"] },
+      ],
+    };
+    const base = {
+      properties: { count: { type: "number" } },
+      required: ["count"],
+      type: "object",
+    };
+
     const mixedSchema = defineJsonSchema({
       $defs: { unused: { pattern: "^(\\w+)-\\1$", type: "string" } },
       properties: {
         count: { type: "number" },
-        tag: { pattern: "^[a-z0-9]{1,2048}$", type: "string" },
+        tag: { pattern: capped, type: "string" },
       },
       required: ["count"],
       type: "object",
     });
-    expect(validate(mixedSchema, { count: "bad", tag: "abc" })).toEqual({
-      issues: [
-        { message: 'Instance type "string" is invalid. Expected "number".', path: ["count"] },
+    expect(validate(mixedSchema, { count: "bad", tag: "abc" })).toEqual(countIssue);
+    expect(validate(mixedSchema, { count: 1 })).toEqual({ value: { count: 1 } });
+
+    const nullableAnyOf = defineJsonSchema({
+      ...base,
+      properties: {
+        ...base.properties,
+        tag: { anyOf: [{ pattern: capped, type: "string" }, { type: "null" }] },
+      },
+    });
+    expect(validate(nullableAnyOf, { count: "bad", tag: "abc" })).toEqual(countIssue);
+    expect(validate(nullableAnyOf, { count: 1, tag: "abc" })).toEqual({
+      value: { count: 1, tag: "abc" },
+    });
+    expect(validate(nullableAnyOf, { count: 1, tag: null })).toEqual({
+      value: { count: 1, tag: null },
+    });
+    expect(validate(nullableAnyOf, { count: 1, tag: 123 })).toHaveProperty("issues");
+
+    const oneOfSchema = defineJsonSchema({
+      ...base,
+      properties: {
+        ...base.properties,
+        tag: { oneOf: [{ pattern: capped, type: "string" }, { type: "null" }] },
+      },
+    });
+    expect(validate(oneOfSchema, { count: "bad", tag: "abc" })).toEqual(countIssue);
+    expect(validate(oneOfSchema, { count: 1, tag: 123 })).toHaveProperty("issues");
+
+    const overlappingOneOf = defineJsonSchema({
+      oneOf: [
+        { pattern: capped, type: "string" },
+        { pattern: "^[0-9]+$", type: "string" },
       ],
     });
-    expect(validate(mixedSchema, { count: 1 })).toEqual({ value: { count: 1 } });
+    expect(validate(overlappingOneOf, "123")).toEqual({ value: "123" });
+
+    const definiteDoubleOneOf = defineJsonSchema({
+      oneOf: [
+        { type: "string" },
+        { minLength: 1, type: "string" },
+        { pattern: capped, type: "string" },
+      ],
+    });
+    expect(validate(definiteDoubleOneOf, "abc")).toEqual({
+      issues: [{ message: "Must match exactly one schema." }],
+    });
+
+    const patternPropsSchema = defineJsonSchema({
+      ...base,
+      additionalProperties: false,
+      patternProperties: { [capped]: { type: "string" }, "^x-": { type: "number" } },
+    });
+    expect(validate(patternPropsSchema, { count: "bad" })).toEqual(countIssue);
+    expect(validate(patternPropsSchema, { count: 1, extra: "ok" })).toEqual({
+      value: { count: 1, extra: "ok" },
+    });
+    expect(validate(patternPropsSchema, { count: 1, "x-n": "bad" })).toEqual({
+      issues: [{ message: 'Instance type "string" is invalid. Expected "number".', path: ["x-n"] }],
+    });
+
+    const notWithSibling = defineJsonSchema({
+      ...base,
+      properties: {
+        ...base.properties,
+        tag: { not: { pattern: capped, type: "string" } },
+      },
+    });
+    expect(validate(notWithSibling, { count: "bad", tag: "abc" })).toEqual(countIssue);
+    expect(validate(notWithSibling, { count: 1, tag: "abc" })).toEqual({
+      value: { count: 1, tag: "abc" },
+    });
+
+    const definiteNotAnyOf = defineJsonSchema({
+      not: { anyOf: [{ pattern: capped, type: "string" }, { type: "string" }] },
+    });
+    expect(validate(definiteNotAnyOf, "abc")).toEqual({
+      issues: [{ message: "Disallowed schema." }],
+    });
+
+    const conditionalSchema = defineJsonSchema({
+      ...base,
+      else: { properties: { flag: { type: "number" } } },
+      if: { properties: { tag: { pattern: capped, type: "string" } } },
+      // eslint-disable-next-line unicorn/no-thenable -- `then` is a JSON Schema keyword here
+      then: { properties: { flag: { type: "boolean" } } },
+    });
+    expect(validate(conditionalSchema, { count: "bad", flag: "x", tag: "abc" })).toEqual(
+      countIssue,
+    );
+    expect(validate(conditionalSchema, { count: 1, flag: "x", tag: "abc" })).toEqual({
+      value: { count: 1, flag: "x", tag: "abc" },
+    });
+
+    const containsSchema = defineJsonSchema({
+      ...base,
+      properties: {
+        ...base.properties,
+        list: { contains: { pattern: capped, type: "string" }, type: "array" },
+      },
+    });
+    expect(validate(containsSchema, { count: "bad", list: ["abc"] })).toEqual(countIssue);
+    expect(validate(containsSchema, { count: 1, list: [1, 2] })).toHaveProperty("issues");
 
     const negatedUnsupportedFailClosed = createJsonSchemaValidator(
       { not: { pattern: "^(a{100}){100}$", type: "string" } },
@@ -1038,6 +1154,13 @@ describe("tool schema conversion", () => {
     expect(negatedUnsupportedFailClosed("a")).toEqual({
       issues: [{ message: "unsupported pattern" }],
     });
+
+    const negatedUnsupportedThrowing = createJsonSchemaValidator(
+      { not: { pattern: capped, type: "string" } },
+      undefined,
+      { failClosed: true, throwOnLimit: true },
+    );
+    expect(() => negatedUnsupportedThrowing("abc")).toThrow(JsonSchemaValidationLimitError);
 
     const negatedUnsupportedPassThrough = defineJsonSchema({
       not: { pattern: "^(\\w+)-\\1$", type: "string" },
