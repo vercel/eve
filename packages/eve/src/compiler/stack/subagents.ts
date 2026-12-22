@@ -135,7 +135,7 @@ export function readDynamicSubagentSelections(
 ): Readonly<Record<string, Selection>> {
   const includeBindings = options?.includeBindings !== false;
   const selections: Record<string, Selection> = {};
-  for (const { id, slot } of slotsOf(ctx, "subagent")) {
+  for (const { id, live, slot } of slotsOf(ctx, "subagent")) {
     const selection = slot.value as Selection | null;
     if (selection === null) continue;
     const nodeId = id.slice("subagent:".length);
@@ -157,7 +157,7 @@ export function readDynamicSubagentSelections(
       const baseBinding = bindingOf(ctx, nodeId);
       const messages =
         harness.needsMessages === true
-          ? ((Array.isArray(slot.live) ? (slot.live as readonly ModelMessage[]) : undefined) ??
+          ? ((Array.isArray(live) ? (live as readonly ModelMessage[]) : undefined) ??
             appliedSession<HarnessSession>(ctx)?.history ??
             [])
           : undefined;
