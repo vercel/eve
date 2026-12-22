@@ -125,9 +125,7 @@ async function deliverSlackEvent(
   const signature = `v0=${createHmac("sha256", signingSecret)
     .update(`v0:${timestamp}:${body}`)
     .digest("hex")}`;
-  const resolved = agent.compiled?.graph.root.channels.find(
-    (candidate) => candidate.name === "slack",
-  );
+  const resolved = agent.channels?.().find((candidate) => candidate.name === "slack");
   if (resolved?.adapter === undefined || !isCompiledChannel(slack)) {
     throw new Error("Expected the resolved Slack channel.");
   }

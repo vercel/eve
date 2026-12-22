@@ -198,8 +198,7 @@ export async function startInProcessDev(
   });
 
   const readAgentInfo = async (): Promise<AgentInfoResult | undefined> => {
-    const compiled = watched.agent.compiled;
-    if (compiled === undefined) return undefined;
+    if (watched.agent.config === undefined) return undefined;
     try {
       const { createAgentInfoPayload } = await import("#internal/nitro/routes/info.js");
       return await createAgentInfoPayload({
@@ -625,12 +624,10 @@ export function createInProcessDevelopmentServer(
               { PollingQueueClient },
               { createScheduleCollectionConsumer },
               { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
-              { declared },
             ] = await Promise.all([
               import("@vercel/queue"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#schedules/internal/consumer-route.js"),
-              import("#compiler/types.js"),
             ]);
             assertOpen();
             const endpoint = new URL(queueBaseUrl);
@@ -652,12 +649,15 @@ export function createInProcessDevelopmentServer(
             let pollerTimer: ReturnType<typeof setTimeout> | undefined;
             const pollOnce = async () => {
               try {
-                const bundle = dev.watched.agent.compiled;
-                if (!closedPoller && bundle !== undefined) {
-                  const scheduleCollections = declared(bundle.resolvedAgent, "schedules").map(
-                    (c) => ({ providerKind: c.definition.provider.kind }),
-                  );
-                  const agentName = bundle.resolvedAgent.config?.name;
+                const current = dev.watched.agent;
+                if (!closedPoller && current.config !== undefined) {
+                  const { resolveInlineScheduleCollections } =
+                    await import("#schedules/tools/layers.js");
+                  const scheduleCollections = resolveInlineScheduleCollections(
+                    current.config.schedules,
+                    current.name ?? current.id,
+                  ).map((c) => ({ providerKind: c.definition.provider.kind }));
+                  const agentName = current.name ?? current.config.name;
                   if (
                     agentName !== undefined &&
                     hasVercelScheduleCollections({ scheduleCollections })

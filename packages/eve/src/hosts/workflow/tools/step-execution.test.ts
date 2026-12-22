@@ -21,7 +21,7 @@ import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { ensureSandboxAccess } from "#sandbox/ensure.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 
@@ -45,12 +45,18 @@ const bundle = vi.hoisted(() => ({
   loadedFrom: [] as unknown[],
   registry: undefined as RuntimeSandboxRegistry | undefined,
 }));
-vi.mock("#execution/session/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: async (input: { compiledArtifactsSource: unknown }) => {
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: async (input: { compiledArtifactsSource: unknown }) => {
     bundle.loadedFrom.push(input.compiledArtifactsSource);
     return {
-      compiledArtifactsSource: input.compiledArtifactsSource,
-      graph: { root: { nodeId: "__root__", sandboxRegistry: bundle.registry } },
+      id: "test-agent",
+      nodeId: undefined,
+      sandbox: async () => ({
+        registry: bundle.registry,
+        template: { compiledArtifactsSource: input.compiledArtifactsSource },
+      }),
+      source: input.compiledArtifactsSource,
     };
   },
 }));

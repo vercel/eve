@@ -1,5 +1,4 @@
 import type { RuntimeAdapterRegistry } from "#channel/registry.js";
-import type { AgentNodeBundle } from "#compiler/resolve/graph-types.js";
 import type {
   SessionAgent,
   SessionAgentReference,
@@ -20,7 +19,14 @@ export interface SessionAgentInput {
   readonly roster: SessionAgent["roster"];
   readonly sandbox: SessionAgent["sandbox"];
   readonly connections: SessionAgent["connections"];
-  readonly compiled?: AgentNodeBundle;
+  readonly appRoot?: SessionAgent["appRoot"];
+  readonly channels?: SessionAgent["channels"];
+  readonly config?: SessionAgent["config"];
+  readonly configResolver?: SessionAgent["configResolver"];
+  readonly hostMetadata?: SessionAgent["hostMetadata"];
+  readonly modelMetadata?: SessionAgent["modelMetadata"];
+  readonly resolveModel?: SessionAgent["resolveModel"];
+  readonly source?: SessionAgent["source"];
 }
 
 export function createSessionAgent(input: SessionAgentInput): SessionAgent {
@@ -29,9 +35,16 @@ export function createSessionAgent(input: SessionAgentInput): SessionAgent {
   let harness: Promise<HarnessStack> | undefined;
   return {
     adapters: input.adapters,
-    ...(input.compiled !== undefined && { compiled: input.compiled }),
+    ...(input.appRoot !== undefined && { appRoot: input.appRoot }),
+    ...(input.channels !== undefined && { channels: input.channels }),
+    ...(input.config !== undefined && { config: input.config }),
+    ...(input.configResolver !== undefined && { configResolver: input.configResolver }),
     connections: input.connections,
     delegates: input.delegates,
+    ...(input.hostMetadata !== undefined && { hostMetadata: input.hostMetadata }),
+    ...(input.modelMetadata !== undefined && { modelMetadata: input.modelMetadata }),
+    ...(input.resolveModel !== undefined && { resolveModel: input.resolveModel }),
+    ...(input.source !== undefined && { source: input.source }),
     harness: () => {
       if (harness === undefined) {
         const building = input.harness();

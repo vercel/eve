@@ -1,0 +1,201 @@
+import { describe, expect, it } from "vitest";
+
+import { assembleNodeConfig } from "#compiler/assemble-agent-config.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
+
+describe("sessionAgentFromConfig subagent inheritance and in-process delegation", () => {
+  it("propagates root limits.sessionUsage to durable subagent sessions resolved by nodeId", () => {
+    const rootLimit = ({ total }: { readonly total: { readonly inputTokens: number } }) =>
+      total.inputTokens >= 1_000;
+    const rootConfig = {
+      id: "root-agent",
+      limits: { sessionUsage: rootLimit },
+      model: "openai/gpt-5.4",
+      name: "root-agent",
+      subagents: {
+        worker: {
+          description: "Background worker.",
+          instructions: "Do work.",
+          model: "openai/gpt-5.4",
+          subagents: {
+            leaf: {
+              description: "Nested leaf.",
+              instructions: "Finish leaf work.",
+              model: "openai/gpt-5.4",
+            },
+          },
+        },
+      },
+    } as const;
+
+    const worker = sessionAgentFromConfig(rootConfig, {
+      compiledArtifactsSource: { appRoot: "/virtual/app", kind: "disk" },
+      nodeId: "subagents/worker",
+    });
+    expect(worker.settings.limits?.sessionUsage).toBe(rootLimit);
+
+    const leaf = sessionAgentFromConfig(rootConfig, {
+      compiledArtifactsSource: { appRoot: "/virtual/app", kind: "disk" },
+      nodeId: "subagents/worker::subagents/leaf",
+    });
+    expect(leaf.settings.limits?.sessionUsage).toBe(rootLimit);
+  });
+
+  it("resolves in-process subagent childRuntime without double-lookup errors", async () => {
+    const root = sessionAgentFromConfig({
+      id: "root-agent",
+      instructions: "root",
+      model: "openai/gpt-5.4",
+      name: "root-agent",
+      subagents: {
+        helper: {
+          description: "Helps.",
+          instructions: "child",
+          model: "openai/gpt-5.4",
+        },
+      },
+    });
+
+    const childRuntime = await root.roster({}).childRuntime(
+      {
+        action: {
+          callId: "call-1",
+          description: "Helps.",
+          input: {},
+          kind: "subagent-call",
+          name: "helper",
+          nodeId: "subagents/helper",
+          subagentName: "helper",
+        },
+        kind: "local",
+        source: { description: "Helps.", type: "local" },
+      },
+      {},
+    );
+    expect(childRuntime).toBeDefined();
+  });
+
+  it("preserves root-only restrictions, workflowId, and endsTurn on compiled workflow tools", async () => {
+    const compiledFn = Object.assign(async () => ({ ok: true }), {
+      workflowId: "workflow//./agent/tools/deploy//execute",
+    });
+    const coreInput = toServerCoreAgentInput(
+      {
+        model: "openai/gpt-5.4",
+        tools: {
+          root_workflow: defineWorkflowTool({
+            availableInSubagents: false,
+            description: "Root-only compiled workflow tool.",
+            endsTurn: true,
+            execute: compiledFn,
+            inputSchema: { properties: {}, type: "object" },
+          }),
+        },
+      },
+      "root-agent",
+    );
+    const layer = coreInput.postLayers?.find((l) => l.id === "inline:root-agent:web-search");
+    expect(layer).toBeDefined();
+    const resolved = await layer!.resolveTools!({} as never, async () => ({
+      connections: [],
+      entries: new Map(),
+      skills: new Map(),
+    }));
+    const def = resolved.entries.get("root_workflow")?.definition;
+    expect(def?.workflowId).toBe("workflow//./agent/tools/deploy//execute");
+    expect(def?.availableInSubagents).toBe(false);
+    expect(def?.rootOnly).toBe(true);
+    expect(def?.behavior?.availability).toEqual(["root-session"]);
+    expect(def?.endsTurn).toBe(true);
+  });
+
+  it("preserves compaction.modelContextWindowTokens through assembly, settings, and model lowering", async () => {
+    const assembled = assembleNodeConfig(
+      {
+        channels: {},
+        configSourceId: "agent.ts",
+        connections: {},
+        hooks: {},
+        instructions: [],
+        memory: {},
+        name: "compact-agent",
+        schedules: {},
+        skills: {},
+        subagents: {},
+        tools: {},
+      },
+      new Map([
+        [
+          "agent.ts",
+          {
+            default: {
+              compaction: {
+                model: "custom/compact-model",
+                modelContextWindowTokens: 32_000,
+                threshold: 75,
+              },
+              model: "openai/gpt-5.4",
+            },
+          },
+        ],
+      ]),
+      {},
+      new Map(),
+    );
+    expect(assembled.compaction).toEqual({
+      model: "custom/compact-model",
+      modelContextWindowTokens: 32_000,
+      threshold: 75,
+    });
+
+    const agent = sessionAgentFromConfig(assembled);
+    expect(agent.settings.compaction?.model).toEqual({
+      contextWindowTokens: 32_000,
+      id: "custom/compact-model",
+    });
+    expect(agent.settings.compaction?.thresholdPercent).toBe(75);
+
+    const coreInput = toServerCoreAgentInput(assembled, "compact-agent");
+    expect(coreInput.compaction?.model).toEqual({
+      contextWindowTokens: 32_000,
+      id: "custom/compact-model",
+    });
+    const core = createCoreAgent(coreInput);
+    const compactionLayer = core.harness.layers.find((l) => l.id === "eve.model.compaction");
+    expect(compactionLayer).toBeDefined();
+    const resolved = await compactionLayer!.resolveModel!(
+      { where: { model: { purpose: "compaction" } } } as never,
+      async () => ({ reference: { id: "fallback" } }),
+    );
+    expect(resolved?.reference).toEqual({
+      contextWindowTokens: 32_000,
+      id: "custom/compact-model",
+    });
+
+    const sdkCompactionModel = createScriptedModel(["Compact summary"]).model;
+    const sdkCoreInput = toServerCoreAgentInput(
+      {
+        compaction: {
+          model: sdkCompactionModel,
+          modelContextWindowTokens: 48_000,
+          threshold: 80,
+        },
+        model: "openai/gpt-5.4",
+      },
+      "sdk-compact-agent",
+    );
+    expect(sdkCoreInput.compaction?.model).toBeUndefined();
+    const sdkCore = createCoreAgent(sdkCoreInput);
+    const sdkCompactionLayer = sdkCore.harness.layers.find((l) => l.id === "eve.model.compaction");
+    const sdkResolved = await sdkCompactionLayer!.resolveModel!(
+      { where: { model: { purpose: "compaction" } } } as never,
+      async () => ({ reference: { id: "fallback" } }),
+    );
+    expect(sdkResolved?.model).toBe(sdkCompactionModel);
+    expect(sdkResolved?.reference.contextWindowTokens).toBe(48_000);
+  });
+});

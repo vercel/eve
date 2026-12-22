@@ -15,8 +15,8 @@ import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-r
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { type MockSandbox, mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { withBundledCompiledArtifacts } from "#compiler/resolve/bundled-artifacts.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { withBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";

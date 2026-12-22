@@ -1,7 +1,7 @@
 import { adoptLegacyStateLayout } from "#backcompat/state-layout/adopt-legacy-state-layout.js";
 import { type AlsContext, ContextContainer } from "#context/container.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { AgentIdentityKey } from "#context/keys.js";
+import { AgentIdentityKey, DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import {
   assertCompatibleStateLayout,
   deserializeValidatedCoreEntries,
@@ -17,6 +17,8 @@ import {
   writeAgentReference,
 } from "#execution/session/session-agent-key.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
+import { configuredModelIdOf } from "#models/options.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
 
 export { IncompatibleStateLayoutError };
 
@@ -51,12 +53,23 @@ export async function deserializeContext(
   assertCompatibleStateLayout(data);
   const reference = readAgentReference(data);
   if (reference !== undefined) {
-    const agent = await resolveSessionAgent(reference);
-    if (agent.compiled !== undefined && data[STATE_LAYOUT_KEY] === undefined) {
-      data = await adoptLegacyStateLayout(data, agent.compiled);
+    const rawDynamicConfig = data[DynamicSubagentAgentConfigKey.name];
+    const dynamicSubagentAgentConfig =
+      typeof rawDynamicConfig === "object" && rawDynamicConfig !== null
+        ? (rawDynamicConfig as DynamicSubagentAgentConfig)
+        : undefined;
+    const agent = await resolveSessionAgent(
+      reference,
+      dynamicSubagentAgentConfig !== undefined ? { dynamicSubagentAgentConfig } : undefined,
+    );
+    if (
+      (agent.hostMetadata !== undefined || agent.source !== undefined) &&
+      data[STATE_LAYOUT_KEY] === undefined
+    ) {
+      data = await adoptLegacyStateLayout(data, agent);
     }
     ctx.set(SessionAgentKey, agent);
-    const defaultModelId = agent.compiled?.turnAgent?.model?.id;
+    const defaultModelId = configuredModelIdOf(agent.config?.model);
     ctx.setVirtualContext(AgentIdentityKey, {
       ...(defaultModelId !== undefined && { defaultModelId }),
       id: agent.id,

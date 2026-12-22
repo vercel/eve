@@ -7,6 +7,9 @@ import { defineDynamic, dynamicEvaluate } from "#dynamic/definition.js";
 import { createModelMetadata, type ModelMetadata } from "#internal/model-catalog.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { agent } from "#public/tools/agent.js";
+import { BOOTSTRAP_RUNTIME_MODEL_ID } from "#models/bootstrap.js";
+import { resolveBootstrapRuntimeModel } from "#models/bootstrap-model.js";
+import { createMockAuthoredRuntimeModel } from "#models/mock-model/mock-model-adapter.js";
 import {
   InvalidRuntimeModelSelectionError,
   loadDynamicRuntimeModelDefinition,
@@ -14,6 +17,7 @@ import {
   resolveRuntimeModelReference,
   resolveRuntimeModelSelection,
 } from "#models/resolve-model.js";
+import { TEST_DEFAULT_MODEL_ID } from "#testing/app-harness.js";
 
 const DYNAMIC_MODEL_SOURCE = {
   logicalPath: "agent.ts",
@@ -157,6 +161,22 @@ describe("dynamic runtime model resolution", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the bootstrap sentinel separate from the default authored runtime model and switches mock vs provider path by NODE_ENV", async () => {
+    expect(BOOTSTRAP_RUNTIME_MODEL_ID).not.toBe(TEST_DEFAULT_MODEL_ID);
+    expect(resolveBootstrapRuntimeModel({ id: TEST_DEFAULT_MODEL_ID })).toBeNull();
+
+    const reference = { id: TEST_DEFAULT_MODEL_ID } as const;
+    vi.stubEnv("NODE_ENV", "test");
+    expect(await resolveRuntimeModelReference(reference)).toBe(
+      createMockAuthoredRuntimeModel(reference),
+    );
+
+    vi.stubEnv("NODE_ENV", "development");
+    expect(await resolveRuntimeModelReference(reference)).not.toBe(
+      createMockAuthoredRuntimeModel(reference),
+    );
   });
 
   it("does not resolve a source-free eve mock model without the test seam", async () => {

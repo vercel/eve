@@ -313,10 +313,6 @@ async function buildRouteArgs(input: {
 
   const inProcessGraph =
     config.kind === "development" && config.inProcess !== undefined ? config.inProcess : undefined;
-  const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
-  const hasPureMemorySkills =
-    inProcessSource?.kind === "memory" &&
-    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
   let agentDescriptionPromise:
     | Promise<{
         readonly args: AgentDescriptionRouteArgs;
@@ -326,16 +322,15 @@ async function buildRouteArgs(input: {
   const loadAgentDescription = () =>
     (agentDescriptionPromise ??= import("#channel/agent-description.js")
       .then(({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
-        hasPureMemorySkills
+        inProcessGraph !== undefined
           ? createResolvedAgentDescriptionRouteArgs(() => {
-              const current = inProcessGraph!.getAgent();
-              if (current.compiled === undefined) {
-                throw new Error(
-                  "In-process development agent is missing a compiled runtime bundle.",
-                );
+              const current = inProcessGraph.getAgent();
+              if (current.config === undefined) {
+                throw new Error("In-process development agent is missing its AgentConfig.");
               }
               return {
-                agent: current.compiled.resolvedAgent,
+                compiledArtifactsSource: current.source,
+                config: current.config,
                 fallbackName: current.name ?? current.id,
               };
             })

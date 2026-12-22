@@ -4,7 +4,7 @@ import { buildBaseToolContext } from "#context/build-base-tool-context.js";
 import { contextStorage } from "#context/container.js";
 import { hostOf } from "#context/core-host.js";
 import type { ContextReader } from "#context/key.js";
-import { PendingDataPublicationsKey } from "#context/keys.js";
+import { PendingDataPublicationsKey, ToolChannelKey } from "#context/keys.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { declarationVersionFor, overrideDeclarationVersion } from "#definitions/memo-version.js";
 import {
@@ -516,6 +516,7 @@ export function coreToolDefinition(
     "agentApprovalIncluded",
     "approval",
     "availableInSubagents",
+    "behavior",
     "deferred",
     "endsTurn",
     "frameworkAction",
@@ -569,16 +570,17 @@ export function coreToolDefinition(
         ...(options.approval !== undefined && { responder: options.approval.responder }),
         scope: name,
       });
+      const toolChannel = store?.get(ToolChannelKey);
       const invoke = () =>
         execute(toolInput, {
           ...base,
           ...(toolAuth?.approval !== undefined && { approval: toolAuth.approval }),
-          channel: { kind: "unknown", metadata: {} },
+          channel: toolChannel?.channel ?? { kind: "unknown", metadata: {} },
           emitData,
           getToken: toolAuth?.getToken ?? (async () => deny("OAuth token")()),
           messages: options.messages,
           requireAuth: toolAuth?.requireAuth ?? deny("OAuth authorization"),
-          to: deny("channel messaging"),
+          to: toolChannel?.to ?? deny("channel messaging"),
         } as ToolContext);
       const result = toolAuth?.run ? toolAuth.run(invoke) : invoke();
       if (typeof (result as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] === "function") {

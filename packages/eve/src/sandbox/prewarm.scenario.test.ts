@@ -3,12 +3,12 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { compileAgentInWorkspace } from "#compiler/compile-agent.js";
+import { buildStaticManifestInWorkspace } from "#compiler/build-manifest.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
 import type { SandboxPrepareContext } from "#sandbox/provider.js";
 import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -42,7 +42,7 @@ describe("prewarmAppSandboxes", () => {
       ].join("\n"),
     );
     const compilerAppRoot = join(appRoot, ".eve", "builds", "isolated", "compiler");
-    const compiled = await compileAgentInWorkspace({
+    const compiled = await buildStaticManifestInWorkspace({
       artifactLocations: {
         publishedRoot: join(compilerAppRoot, ".eve"),
         writeRoot: join(compilerAppRoot, ".eve"),
@@ -52,11 +52,12 @@ describe("prewarmAppSandboxes", () => {
     const dockerfilePaths: string[] = [];
 
     await prewarmAppSandboxes({
+      agentConfig: compiled.result.agentConfig,
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(compilerAppRoot, {
         sandboxAppRoot: appRoot,
       }),
-      loadAgentGraph: async () => compiled.compileResult.graph,
+      hostMetadata: compiled.result.hostMetadata,
       dispatch: async ({ context }) => {
         await context.files.read("Dockerfile");
         dockerfilePaths.push(join(agentRoot, "sandbox", "Dockerfile"));
@@ -90,7 +91,7 @@ describe("prewarmAppSandboxes", () => {
 
     const appRoot = await createScenarioAppRoot();
     const compilerAppRoot = join(appRoot, ".eve", "builds", "isolated", "compiler");
-    const compiled = await compileAgentInWorkspace({
+    const compiled = await buildStaticManifestInWorkspace({
       artifactLocations: {
         publishedRoot: join(compilerAppRoot, ".eve"),
         writeRoot: join(compilerAppRoot, ".eve"),
@@ -100,11 +101,12 @@ describe("prewarmAppSandboxes", () => {
     const events = createPrewarmEvents();
 
     await prewarmAppSandboxes({
+      agentConfig: compiled.result.agentConfig,
       appRoot,
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(compilerAppRoot, {
         sandboxAppRoot: appRoot,
       }),
-      loadAgentGraph: async () => compiled.compileResult.graph,
+      hostMetadata: compiled.result.hostMetadata,
       dispatch: createRecordingDispatch(events),
     });
 

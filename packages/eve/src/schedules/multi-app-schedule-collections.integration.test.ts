@@ -3,19 +3,19 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { schedules as scheduleClient } from "#public/schedules/index.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { compileAgent } from "#compiler/compile-agent.js";
-import { getResolvedRuntimeAgentNode } from "#compiler/resolve/graph.js";
+import { buildStaticManifest } from "#compiler/build-manifest.js";
+import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
-import type { RuntimeDiskCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#execution/session/compiled-agent-cache.js";
+import {
+  resolveSessionAgentFromSource,
+  type RuntimeDiskCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
-import { declared } from "#compiler/types.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
@@ -82,7 +82,7 @@ async function installSharedPackage(root: string): Promise<void> {
 
 const loadSource = (source: RuntimeDiskCompiledArtifactsSource) =>
   withRuntimeSession(createRuntimeSession("multi-app-schedules"), () =>
-    getCompiledRuntimeAgentBundle({ compiledArtifactsSource: source }),
+    resolveSessionAgentFromSource({ compiledArtifactsSource: source }),
   );
 
 const load = (appRoot: string) => loadSource({ appRoot, kind: "disk" });
@@ -95,10 +95,11 @@ describe("schedule collections of several apps compiled in one process", () => {
     });
 
     const crons = async (bot: string) => {
-      const { graph } = await compileAgent({ startPath: join(root, "bots", bot) });
-      return declared(getResolvedRuntimeAgentNode(graph).agent, "schedules").find(
-        ({ name }) => name === "crons",
-      )!.definition;
+      const { agentConfig } = await buildStaticManifest({ startPath: join(root, "bots", bot) });
+      return resolveInlineScheduleCollections(
+        agentConfig.schedules,
+        agentConfig.name ?? "agent",
+      ).find(({ name }) => name === "crons")!.definition;
     };
     const first = await crons("bot-a");
     const second = await crons("bot-b");
@@ -115,13 +116,15 @@ describe("schedule collections of several apps compiled in one process", () => {
     });
     await installSharedPackage(root);
 
-    await compileAgent({ startPath: join(root, "bots/bot-c") });
-    await compileAgent({ startPath: join(root, "bots/bot-d") });
+    await buildStaticManifest({ startPath: join(root, "bots/bot-c") });
+    await buildStaticManifest({ startPath: join(root, "bots/bot-d") });
 
     const definitionOf = async (bot: string) => {
-      const bundle = await load(join(root, "bots", bot));
-      return declared(bundle.resolvedAgent, "schedules").find(({ name }) => name === "wake")!
-        .definition;
+      const agent = await load(join(root, "bots", bot));
+      return resolveInlineScheduleCollections(
+        agent.config?.schedules,
+        agent.config?.name ?? "agent",
+      ).find(({ name }) => name === "wake")!.definition;
     };
     const definition = await definitionOf("bot-c");
     expect(await definitionOf("bot-d")).toBe(definition);
@@ -144,7 +147,7 @@ describe("schedule collections of several apps compiled in one process", () => {
     });
     await installSharedPackage(root);
 
-    await expect(compileAgent({ startPath: join(root, "bots/bot-e") })).rejects.toThrow(
+    await expect(buildStaticManifest({ startPath: join(root, "bots/bot-e") })).rejects.toThrow(
       "Schedule collection source identity does not match its compiled module.",
     );
   });
@@ -155,8 +158,8 @@ describe("schedule collections of several apps compiled in one process", () => {
       ...botFiles("builder", { wake: reexport }),
     });
     await installSharedPackage(root);
-    await compileAgent({ startPath: join(root, "bots/shared-service") });
-    await compileAgent({ startPath: join(root, "bots/builder") });
+    await buildStaticManifest({ startPath: join(root, "bots/shared-service") });
+    await buildStaticManifest({ startPath: join(root, "bots/builder") });
     const host: RuntimeDiskCompiledArtifactsSource = {
       appRoot: join(root, "bots/shared-service"),
       kind: "disk",
@@ -167,13 +170,16 @@ describe("schedule collections of several apps compiled in one process", () => {
     };
 
     const namespaceOf = async (source: RuntimeDiskCompiledArtifactsSource) => {
-      const bundle = await loadSource(source);
-      const wake = declared(bundle.resolvedAgent, "schedules").find(({ name }) => name === "wake")!;
+      const agent = await loadSource(source);
+      const wake = resolveInlineScheduleCollections(
+        agent.config?.schedules,
+        agent.config?.name ?? "agent",
+      ).find(({ name }) => name === "wake")!;
       const provider = wake.definition.provider;
       const create = vi.spyOn(provider, "create");
       const runtime = await createTestRuntime();
       await runtime.runAsSession(undefined, async (ctx) => {
-        ctx.setVirtualContext(SessionAgentKey, fromCompiledBundle(bundle));
+        ctx.setVirtualContext(SessionAgentKey, agent);
         loadContext().set(AuthKey, alice);
         await (
           await scheduleClient(wake.definition as never)

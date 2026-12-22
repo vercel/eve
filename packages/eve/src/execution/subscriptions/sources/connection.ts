@@ -12,7 +12,7 @@ import {
   resolveConnectionPrincipalFromAuth,
 } from "#connections/runtime/principal.js";
 import { readHttpStatus } from "#shared/error-status.js";
-import { requireCompiledBundle } from "#execution/session/runtime-context-keys.js";
+import { resolveSubscriptionTarget } from "#execution/subscriptions/runtime-target.js";
 import { connectionEventDestination } from "#execution/subscriptions/path.js";
 import {
   type ConnectionSubscriptionSource,
@@ -30,7 +30,7 @@ function connectionOf(binding: SubscriptionBinding): ConnectionSubscriptionSourc
 
 export function resolveConnectionBinding(ctx: AlsContext, binding: SubscriptionBinding) {
   const source = connectionOf(binding);
-  const connection = requireCompiledBundle(ctx).resolvedAgent.connections.find(
+  const connection = resolveSubscriptionTarget(ctx).connections.find(
     (candidate) => candidate.connectionName === source.name,
   );
   const events = connection?.experimental_events;
@@ -132,7 +132,7 @@ export const connectionSource: SubscriptionSourceRuntime = {
     if (resolved === undefined) return;
     const { source, connection } = resolved;
     if ("event" in delivery && delivery.event.name !== source.request.name) return;
-    const bundle = requireCompiledBundle(ctx);
+    const target = resolveSubscriptionTarget(ctx);
     const { callbacks } = resolved.events;
     const operation =
       "event" in delivery ? "onEvent" : delivery.control.type === "gap" ? "onGap" : "onTerminated";
@@ -149,7 +149,8 @@ export const connectionSource: SubscriptionSourceRuntime = {
       async (reference) => {
         if (
           installedInProcessRuntime() === undefined &&
-          bundle.compiledArtifactsSource.kind === "memory"
+          (target.compiledArtifactsSource === undefined ||
+            target.compiledArtifactsSource.kind === "memory")
         ) {
           throw new Error(
             `Connection subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
@@ -169,7 +170,7 @@ export const connectionSource: SubscriptionSourceRuntime = {
           },
           attachSession: createAttachSessionFn(
             activeSessionRuntime({
-              compiledArtifactsSource: bundle.compiledArtifactsSource,
+              compiledArtifactsSource: target.compiledArtifactsSource,
               createRuntime,
             }),
             {

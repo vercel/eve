@@ -1,8 +1,19 @@
 import type { ChannelAdapter } from "#channel/adapter.js";
-import { seedChannelState } from "#channel/adapter.js";
+import { snapshotValue } from "#shared/value-delta.js";
 
 export interface RuntimeAdapterRegistry {
   readonly adaptersByKind: ReadonlyMap<string, ChannelAdapter>;
+}
+
+export function getAdapterKind(adapter: ChannelAdapter): string {
+  return adapter.kind;
+}
+
+export function seedChannelState(
+  seed: Record<string, unknown> | undefined,
+  state: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  return { ...structuredClone(seed), ...snapshotValue(state) };
 }
 
 export function deserializeRuntimeAdapter(

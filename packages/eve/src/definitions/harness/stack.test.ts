@@ -5,7 +5,6 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
-import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -45,10 +44,10 @@ import { defineRouteTool } from "#execution/catalog/route-tool.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { harnessContext } from "#definitions/harness/context.js";
 import {
-  catalogBundle,
   connectionRegistry,
   connectionTool,
   fakeConnection,
+  catalogAgent,
   inlineTool,
   nativeCatalog,
   toolMap,
@@ -979,17 +978,18 @@ describe("fromPublicTools and mergeProvidedTools", () => {
         principalType: "user",
       });
       ctx.set(SessionIdKey, "harness-connections-session");
-      const bundle = catalogBundle({
+      const agent = catalogAgent({
         connections: [linear.definition, github.definition],
+        harness,
       });
-      ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+      ctx.set(SessionAgentKey, agent);
       ctx.set(ConnectionRegistryKey, connectionRegistry([linear, github]));
       enterSessionProjection(ctx, undefined);
       const catalog = await nativeCatalog({
         agentTools: toolMap(inlineTool("read"), inlineTool("deferred_note", { deferred: true })),
         ctx,
         endsTurn: true,
-        harness: buildAgentStack({ ...(await agentContentsOf(bundle)), harness }),
+        harness: await agent.harness(),
         session: {},
       });
       return { catalog, run: <T>(fn: () => T) => contextStorage.run(ctx, fn) };

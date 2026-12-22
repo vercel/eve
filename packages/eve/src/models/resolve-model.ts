@@ -16,6 +16,7 @@ import type { RuntimeDynamicModelReference, RuntimeModelReference } from "#model
 import { resolveBootstrapRuntimeModel } from "#models/bootstrap-model.js";
 import { type DefinedModel, isDefinedModel } from "#models/definition.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
+export { formatLanguageModelGatewayId, isMockModel };
 import { selectionModel } from "#models/options.js";
 import {
   type AgentModelOptionsDefinition,

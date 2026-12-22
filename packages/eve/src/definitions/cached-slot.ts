@@ -1,6 +1,6 @@
 import type { ModelMessage } from "ai";
 
-import { getAdapterKind } from "#channel/adapter.js";
+import { getAdapterKind } from "#channel/deserialize-adapter.js";
 import { buildCallbackContext, sandboxOf } from "#context/build-callback-context.js";
 import type { AlsContext, ContextContainer } from "#context/container.js";
 import { ContextKey, type ContextReader } from "#context/key.js";
@@ -46,7 +46,7 @@ import type { CatalogSkill } from "#execution/catalog/skills.js";
 import { announcementDigest, type Announcement } from "#harness/announcements.js";
 import { withUsageInEffect } from "#harness/usage-sink.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
-import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/channel-key.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { eveGlobal } from "#shared/eve-global.js";

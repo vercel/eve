@@ -6,9 +6,11 @@ import {
   acquireRecoveryLease,
   startPublicationJournalHeartbeat,
 } from "#internal/application/output-publication-lock.js";
-import type { RuntimeDiskCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import {
+  resolveRuntimeCompilerArtifactPaths,
+  type RuntimeDiskCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { loadSandboxPreparedArtifact } from "#sandbox/prepared-artifacts.js";
-import { resolveRuntimeCompilerArtifactPaths } from "#compiler/resolve/bundled-artifacts.js";
 import { prewarmAppSandboxes } from "./prewarm.js";
 
 const PREPARATION_WAIT_TIMEOUT_MS = 10 * 60 * 1000;

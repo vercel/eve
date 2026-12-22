@@ -32,11 +32,13 @@ vi.mock("#execution/hosts.js", () => ({
   }),
 }));
 const servedAgent = vi.hoisted(() => ({ id: undefined as string | undefined }));
-vi.mock("#execution/session/runtime-context-keys.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#execution/session/runtime-context-keys.js")>()),
-  requireCompiledBundle: () => ({
-    bundle: true,
+vi.mock("#execution/subscriptions/runtime-target.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/subscriptions/runtime-target.js")>()),
+  resolveSubscriptionTarget: () => ({
+    agentId: servedAgent.id,
+    channels: [],
     compiledArtifactsSource: { kind: "bundled", agentId: servedAgent.id },
+    connections: [],
   }),
 }));
 

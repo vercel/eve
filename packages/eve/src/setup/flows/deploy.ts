@@ -1,4 +1,5 @@
-import { inspectApplication } from "#services/inspect-application.js";
+import { classifyModelRouting, inspectApplication } from "#services/inspect-application.js";
+import { isDynamicModelDefinition } from "#shared/agent-definition.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
 
 import { interactiveAsker, withAnswers } from "../ask.js";
@@ -62,7 +63,14 @@ export async function runDeployFlow(input: {
 
   try {
     const application = await deps.inspectApplication(appRoot);
-    const routing = application.compiledState?.graph.root.agent.config?.modelRouting;
+    const cfg = application.compiledState?.agentConfig;
+    const routing =
+      cfg !== undefined &&
+      cfg.model !== undefined &&
+      typeof cfg.model !== "function" &&
+      !isDynamicModelDefinition(cfg.model)
+        ? classifyModelRouting(cfg.model as never, cfg.modelOptions?.providerOptions)
+        : undefined;
     if (isChatGptModelRouting(routing)) {
       return { kind: "local-model" };
     }

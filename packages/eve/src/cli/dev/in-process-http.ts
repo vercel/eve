@@ -16,6 +16,7 @@ import {
   resolveDevelopmentClientAddress,
   stampDevelopmentClientAddress,
 } from "#internal/http/dev-client-address.js";
+import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
 import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
 import type { DevelopmentNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
@@ -205,10 +206,10 @@ export async function startInProcessHttpServer(
     }
 
     const resolveAppRoot = (): string => {
-      const compiled = getAgent().compiled;
+      const agent = getAgent();
       if (options.appRoot !== undefined) return options.appRoot;
-      if (compiled?.agentGraph !== undefined) return compiled.agentGraph.appRoot;
-      const source = compiled?.compiledArtifactsSource;
+      if (agent.appRoot !== undefined) return agent.appRoot;
+      const source = agent.source;
       return source?.kind === "disk" || source?.kind === "memory"
         ? (source.sandboxAppRoot ?? source.appRoot)
         : process.cwd();
@@ -227,21 +228,44 @@ export async function startInProcessHttpServer(
     let buildingState: Promise<MountedRouterState> | undefined;
 
     const buildRouterState = async (currentAgent: SessionAgent): Promise<MountedRouterState> => {
-      const compiled = currentAgent.compiled;
-      if (compiled === undefined) {
-        throw new Error("In-process HTTP server requires a compiled agent bundle.");
+      if (currentAgent.config === undefined) {
+        throw new Error("In-process HTTP server requires an AgentConfig.");
       }
-      const source = compiled.compiledArtifactsSource;
+      const source = currentAgent.source;
       const hostMetadata =
-        compiled.hostMetadata ??
-        (await (
-          await import("#compiler/resolve/bundled-artifacts.js")
-        ).loadHostMetadata({ compiledArtifactsSource: source }));
-      const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
+        currentAgent.hostMetadata ??
+        (source !== undefined
+          ? await (
+              await import("#execution/session/runtime-artifacts-source.js")
+            ).loadHostMetadata({ compiledArtifactsSource: source })
+          : undefined);
+      const rootNodeMeta = hostMetadata?.nodes[ROOT_COMPILED_AGENT_NODE_ID];
+      const channelRoutes =
+        rootNodeMeta?.channelRoutes ??
+        createCompiledChannelRoutePlan({
+          channels: (
+            await (
+              await import("#compiler/default-channels.js")
+            ).resolveInProcessHttpChannels(currentAgent)
+          ).map((ch) => ({
+            ...(ch.adapter?.kind !== undefined && { adapterKind: ch.adapter.kind }),
+            ...(ch.cors !== undefined && { cors: ch.cors }),
+            exportName: ch.exportName ?? "default",
+            kind: "channel" as const,
+            ...(ch.manifest !== undefined && { manifest: ch.manifest }),
+            logicalPath: ch.logicalPath,
+            method: ch.method,
+            name: ch.name,
+            sourceId: ch.sourceId,
+            sourceKind: "module" as const,
+            urlPath: ch.urlPath,
+          })),
+          nodeId: ROOT_COMPILED_AGENT_NODE_ID,
+        });
       const artifactsConfig = resolveArtifactsConfig();
       const routeTable = createHostRouteTable({
-        channelRoutes: rootNodeMeta.channelRoutes,
-        graph: compiled.graph,
+        agentConfig: currentAgent.config,
+        channelRoutes,
         mode: "development",
         scheduleRegistrations: [],
         vercel: false,

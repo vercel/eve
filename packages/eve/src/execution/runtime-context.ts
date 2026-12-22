@@ -35,6 +35,7 @@ import { readConversationId } from "#context/conversation-identity.js";
 import { buildConversationContext } from "#channel/conversation-context.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { configuredModelIdOf } from "#models/options.js";
 
 export function buildRunContext(input: {
   readonly agent: SessionAgent;
@@ -49,7 +50,7 @@ export function buildRunContext(input: {
   if (conversationId !== undefined) ctx.set(ConversationIdKey, conversationId);
 
   ctx.set(SessionAgentKey, agent);
-  const defaultModelId = agent.compiled?.turnAgent?.model?.id;
+  const defaultModelId = configuredModelIdOf(agent.config?.model);
   ctx.setVirtualContext(AgentIdentityKey, {
     ...(defaultModelId !== undefined && { defaultModelId }),
     id: agent.id,

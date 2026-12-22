@@ -1,4 +1,4 @@
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { HeldReference, SessionAgentReference } from "#execution/session/session-agent.js";
 
 export interface AgentSessionBundle {

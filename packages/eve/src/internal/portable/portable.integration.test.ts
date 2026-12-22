@@ -11,10 +11,12 @@ import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { resolveRuntimeCompiledArtifactsVersionedCacheKey } from "#compiler/resolve/cache-key.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { loadBundledAgentEntry } from "#compiler/resolve/bundled-artifacts.js";
-import { loadCompileMetadata } from "#compiler/resolve/compile-metadata.js";
+import {
+  createDiskRuntimeCompiledArtifactsSource,
+  loadCompileMetadata,
+  loadStaticAgentEntry,
+  resolveRuntimeCompiledArtifactsVersionedCacheKey,
+} from "#execution/session/runtime-artifacts-source.js";
 import { loadSandboxPreparedArtifactsManifest } from "#sandbox/prepared-artifacts.js";
 import { resolveLocalProviderTemplateRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
 import { textStreamResult } from "#testing/scripted-model.js";
@@ -289,7 +291,7 @@ export default defineSandbox(async () => environment.open());
       entryPath,
       entry.replace(/const bundleFormatVersion = \d+;/u, "const bundleFormatVersion = 99;"),
     );
-    await expect(loadBundledAgentEntry({ compiledArtifactsSource: source })).rejects.toBeInstanceOf(
+    await expect(loadStaticAgentEntry({ compiledArtifactsSource: source })).rejects.toBeInstanceOf(
       IncompatibleBundleFormatError,
     );
   });

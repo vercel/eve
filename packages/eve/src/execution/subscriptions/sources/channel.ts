@@ -9,9 +9,9 @@ import {
 } from "#execution/hosts.js";
 import { workflowRuns } from "#hosts/runtime/workflow-host.js";
 import {
-  requireCompiledBundle,
-  type CompiledBundle,
-} from "#execution/session/runtime-context-keys.js";
+  resolveSubscriptionTarget,
+  type SubscriptionRuntimeTarget,
+} from "#execution/subscriptions/runtime-target.js";
 import type {
   ChannelSubscriptionSource,
   SubscriptionBinding,
@@ -26,9 +26,8 @@ function channelOf(binding: SubscriptionBinding): ChannelSubscriptionSource {
   return binding.source;
 }
 
-function onEventOf(bundle: CompiledBundle, source: ChannelSubscriptionSource) {
-  return bundle.resolvedAgent.channels.find((channel) => channel.name === source.name)?.definition
-    ?.onEvent;
+function onEventOf(target: SubscriptionRuntimeTarget, source: ChannelSubscriptionSource) {
+  return target.channels.find((channel) => channel.name === source.name)?.definition?.onEvent;
 }
 
 function subscriptionOf(binding: SubscriptionBinding): ChannelSubscription {
@@ -64,8 +63,8 @@ export const channelSource: SubscriptionSourceRuntime = {
 
   async deliver({ ctx, binding, event }) {
     const source = channelOf(binding);
-    const bundle = requireCompiledBundle(ctx);
-    const onEvent = onEventOf(bundle, source);
+    const target = resolveSubscriptionTarget(ctx);
+    const onEvent = onEventOf(target, source);
     if (onEvent === undefined) return;
     const channelEvent: ChannelEvent = {
       id: event.id,
@@ -86,7 +85,8 @@ export const channelSource: SubscriptionSourceRuntime = {
       );
     if (
       installedInProcessRuntime() === undefined &&
-      bundle.compiledArtifactsSource.kind === "memory"
+      (target.compiledArtifactsSource === undefined ||
+        target.compiledArtifactsSource.kind === "memory")
     ) {
       throw new Error(
         `Channel subscription "${source.name}" requires an active in-process runtime for memory-backed agents.`,
@@ -98,7 +98,7 @@ export const channelSource: SubscriptionSourceRuntime = {
         : undefined;
     const attach = createAttachSessionFn(
       activeSessionRuntime({
-        compiledArtifactsSource: bundle.compiledArtifactsSource,
+        compiledArtifactsSource: target.compiledArtifactsSource,
         createRuntime,
       }),
       {

@@ -6,8 +6,9 @@ import {
   resolveCurrentWorkflowDeploymentId,
   startWorkflowOnCurrentDeployment,
 } from "#hosts/workflow/runtime/workflow-runtime.js";
-import type { RuntimeCompiledArtifactsSource } from "#compiler/resolve/compiled-artifacts-source.js";
-import { type CompiledBundle, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";
 import { indexedActiveKeys } from "#hosts/workflow/subscriptions/key-index.js";
 import { findOwnerHook, resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import {
@@ -29,11 +30,12 @@ import {
 
 export async function bindingContext(
   binding: Pick<SubscriptionBinding, "auth" | "sessionId" | "traceSeed">,
-  bundle: CompiledBundle,
+  target: SubscriptionRuntimeTarget,
 ): Promise<Record<string, unknown>> {
   const ctx = new ContextContainer({ localDevRequest: undefined });
-  const { compiledSessionAgent } = await import("#execution/session/compiled-session-agent.js");
-  ctx.set(SessionAgentKey, await compiledSessionAgent(bundle));
+  if (target.sessionAgent !== undefined) {
+    ctx.set(SessionAgentKey, target.sessionAgent);
+  }
   ctx.set(AuthKey, binding.auth);
   if (binding.traceSeed !== undefined) ctx.set(SessionTraceSeedKey, binding.traceSeed);
   ctx.set(SessionIdKey, binding.sessionId);
@@ -42,13 +44,13 @@ export async function bindingContext(
 
 export async function startSubscriptionOwner(
   binding: SubscriptionBinding,
-  bundle: CompiledBundle,
+  target: SubscriptionRuntimeTarget,
   signal?: AbortSignal,
 ): Promise<OpenedSubscription | undefined> {
   const run = await startWorkflowOnCurrentDeployment(subscriptionWorkflowReference, [
     {
       binding,
-      serializedContext: await bindingContext(binding, bundle),
+      serializedContext: await bindingContext(binding, target),
     },
   ]);
   let outcome = await readPublishedOutcome<SubscriptionOutcome>(

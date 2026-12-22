@@ -1,7 +1,7 @@
 import type { PreparedRuntimeTool } from "#execution/session/prepared-runtime-tool.js";
-import type { ResolvedAgent, ResolvedAgentDefinition } from "#compiler/types.js";
 import type { WorkspaceRuntimeSpec } from "#sandbox/workspace-types.js";
 import type {
+  AgentReasoningDefinition,
   PublicAgentDynamicModelDefinition,
   RuntimeModelReference,
 } from "#shared/agent-definition.js";
@@ -21,7 +21,7 @@ interface RuntimeTurnAgentBase {
   readonly id: string;
   readonly compactionModel?: RuntimeModelReference;
   readonly nodeId?: string;
-  readonly reasoning?: ResolvedAgentDefinition["reasoning"];
+  readonly reasoning?: AgentReasoningDefinition;
   readonly tools: readonly PreparedRuntimeTool[];
   readonly workspaceSpec: WorkspaceRuntimeSpec;
 }
@@ -47,30 +47,3 @@ export type RuntimeTurnAgent = RuntimeTurnAgentBase &
 
 export const BOOTSTRAP_RUNTIME_SYSTEM_PROMPT =
   "You are the eve bootstrap agent. Be concise, stay grounded in the current conversation, and do not assume tools are available unless the runtime provides them.";
-
-export function createResolvedRuntimeTurnAgent(input: {
-  readonly agent: ResolvedAgent;
-  readonly id?: string;
-  readonly nodeId?: string;
-  readonly tools: readonly PreparedRuntimeTool[];
-}): RuntimeTurnAgent {
-  const agent = input.agent;
-  const config = agent.config;
-  const id = input.id ?? config?.name;
-  if (id === undefined) {
-    throw new Error("Expected a path-derived agent id while resolving agent resources.");
-  }
-  const base: RuntimeTurnAgentBase = {
-    id,
-    compactionModel: config?.compaction?.model,
-    nodeId: input.nodeId,
-    reasoning: config?.reasoning,
-    tools: [...input.tools],
-    workspaceSpec: agent.workspaceSpec,
-  };
-
-  if (config === undefined) return { ...base, configResolver: true };
-  return config.dynamicModel === undefined
-    ? { ...base, model: config.model }
-    : { ...base, dynamicModel: config.dynamicModel };
-}
