@@ -242,6 +242,26 @@ export function settleApprovals(
       }),
     );
   };
+  const preservedOwners =
+    input.preserveBatchOwners && input.preserveBatchOwners.size > 0
+      ? (() => {
+          const expanded = new Set(input.preserveBatchOwners);
+          let grew = true;
+          while (grew) {
+            grew = false;
+            for (const batch of view.turn.batches) {
+              if (batch.owner === undefined || !expanded.has(batch.owner)) continue;
+              for (const callId of Object.keys(batch.work)) {
+                if (!expanded.has(callId)) {
+                  expanded.add(callId);
+                  grew = true;
+                }
+              }
+            }
+          }
+          return expanded;
+        })()
+      : undefined;
   const batches = view.turn.batches.map((batch) => {
     const pending = pendingApprovals(view, batch).filter(
       (request) => tables.interactions[request.interactionId] !== undefined,
@@ -250,7 +270,7 @@ export function settleApprovals(
     const complete = pending.every((request) => answerOf(request) !== undefined);
     const preserved =
       isDetachedOwnedBatch(view.turn, batch) ||
-      (batch.owner !== undefined && input.preserveBatchOwners?.has(batch.owner) === true);
+      (batch.owner !== undefined && preservedOwners?.has(batch.owner) === true);
     if ((!input.steer || preserved) && !complete) return batch;
     answered ||= complete;
     let next = batch;
