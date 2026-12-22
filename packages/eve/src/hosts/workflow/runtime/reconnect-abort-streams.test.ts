@@ -4,7 +4,7 @@ import {
   cancelAbortReaders,
   dehydrateStepArguments,
   hydrateStepArguments,
-} from "#compiled/@workflow/core/serialization.js";
+} from "@workflow/core/serialization";
 import {
   closeWorkflowWorld,
   installWorkflowWorld,

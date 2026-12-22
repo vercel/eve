@@ -4,6 +4,7 @@ import { Card, CardText } from "#channels/slack/cards.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import {
   buildSlackBinding,
+  buildSlackWorkspaceHandle,
   createSlackThreadCache,
   fetchSlackFileInfo,
   fetchSlackThreadWindow,
@@ -1724,5 +1725,25 @@ describe("api transport options", () => {
         operation: "auth.test",
       }),
     ).rejects.toThrow(/api\.apiBaseUrl must be an absolute http or https URL/);
+  });
+
+  it("exposes installationTeamId on SlackHandle and SlackWorkspaceHandle", () => {
+    const binding = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C1",
+      installationTeamId: "T_INSTALL",
+      teamId: "T_USER",
+      threadTs: "1700000000.000001",
+    });
+    expect(binding.slack.installationTeamId).toBe("T_INSTALL");
+    expect(binding.slack.teamId).toBe("T_USER");
+
+    const workspace = buildSlackWorkspaceHandle({
+      botToken: "xoxb-test",
+      installationTeamId: "T_INSTALL",
+      teamId: "T_USER",
+    });
+    expect(workspace.installationTeamId).toBe("T_INSTALL");
+    expect(workspace.teamId).toBe("T_USER");
   });
 });

@@ -1,11 +1,7 @@
 import type { H3Event } from "nitro";
 import { getRouterParams, handleCors, type CorsOptions } from "nitro/h3";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import {
-  context as otelContext,
-  trace as otelTrace,
-  type SpanContext,
-} from "#compiled/@opentelemetry/api/index.js";
+import { context as otelContext, trace as otelTrace, type SpanContext } from "@opentelemetry/api";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
@@ -413,8 +409,8 @@ export async function resolveAcceptedDeploymentId(
   if (config.kind === "development") {
     return undefined;
   }
-  const { getWorld } = await import("#hosts/workflow/world.js");
-  return validateDeploymentId(await (await getWorld()).getDeploymentId());
+  const { workflowRuns } = await import("#hosts/runtime/workflow-host.js");
+  return validateDeploymentId(await workflowRuns.getWorldDeploymentId());
 }
 
 function validateDeploymentId(deploymentId: string): string {

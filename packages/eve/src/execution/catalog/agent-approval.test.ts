@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
 import { SessionKey } from "#context/keys.js";
-import { resolveAgentApproval } from "#approval/agent.js";
+import { resolveAgentApproval } from "#runtime/agent/resolve-approval.js";
 import { decideApproval } from "#harness/tools.js";
 import {
   catalogContext,

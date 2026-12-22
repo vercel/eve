@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { EveModelMessage } from "#shared/eve-message.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { deserializeValidatedCoreEntries } from "#context/serialize.js";
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
 import { EmptyModelResponseError } from "#execution/model-port/call/errors.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { defaultCoreHarness } from "#execution/core/default-harness.js";
+import { createModelCallError } from "#shared/model-error.js";
 import {
   defineHarness,
   type HarnessCompactionCallContext,
@@ -51,6 +53,7 @@ function makeTurnCallCtx(
     request: makeRequest(request),
     rewriteHistory: () => {},
     sessionId: "sess-policy",
+    step: 0,
     turnId: "turn-policy",
     ...rest,
   };
@@ -68,15 +71,24 @@ function makeCompactionCallCtx(
     purpose: "compaction",
     request: makeRequest(request),
     sessionId: "sess-policy",
+    step: 0,
     turnId: "turn-policy",
     ...rest,
   };
 }
 
-const DEFAULT_STACK = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
+const DEFAULT_STACK = stackOf([{ harness: defaultCoreHarness, label: "eve" }]);
 const MENU_TOOLS: Readonly<Record<string, HarnessTool>> = {
-  lookup: { deferred: false, description: "Look up a record.", name: "lookup" },
-  web_search: { deferred: false, description: "Search the web.", name: "web_search" },
+  lookup: {
+    description: "Look up a record.",
+    name: "lookup",
+    visibility: "direct",
+  },
+  web_search: {
+    description: "Search the web.",
+    name: "web_search",
+    visibility: "direct",
+  },
 };
 
 const inContext = <T>(ctx: ContextContainer, fn: () => Promise<T>) => contextStorage.run(ctx, fn);
@@ -86,6 +98,26 @@ function instructionTexts(instructions: HarnessRequest["instructions"] | undefin
 }
 
 describe("policy-as-harness default model-call layers", () => {
+  it("registers recovery state keys on import so cold-start deserialization retains persisted caps and disabled tools", async () => {
+    const ctx = await deserializeValidatedCoreEntries({
+      "eve/max-output-tokens": { "anthropic/claude-sonnet-4": 4096 },
+      "eve/unsupported-provider-tools": { "anthropic/claude-sonnet-4": ["web_search"] },
+    });
+    const keys = [...ctx.entries()].map(([key]) => key.name);
+    expect(keys).toContain("eve/max-output-tokens");
+    expect(keys).toContain("eve/unsupported-provider-tools");
+
+    const req = await inContext(ctx, () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (shaped) => shaped,
+      ),
+    );
+    expect(req.maxOutputTokens).toBe(4096);
+    expect(Object.keys(req.tools ?? {})).toEqual(["lookup"]);
+  });
+
   it("degradeImages strips inline images and rewrites turn history, and omits history rewrite during compaction", async () => {
     const imageMessages: EveModelMessage[] = [
       {
@@ -138,7 +170,7 @@ describe("policy-as-harness default model-call layers", () => {
     expect(JSON.stringify(compactionReq.messages)).toContain("Omitted image");
   });
 
-  it("lets a user defineHarness({ call }) layer intercept image errors before defaultEveHarness", async () => {
+  it("lets a user defineHarness({ call }) layer intercept image errors before defaultCoreHarness", async () => {
     const custom = defineHarness({
       async call(ctx, below) {
         try {
@@ -154,7 +186,7 @@ describe("policy-as-harness default model-call layers", () => {
       },
     });
     const stack = stackOf([
-      { harness: defaultEveHarness, label: "eve" },
+      { harness: defaultCoreHarness, label: "eve" },
       { harness: custom, label: "user" },
     ]);
     let calls = 0;
@@ -183,7 +215,7 @@ describe("policy-as-harness default model-call layers", () => {
     });
     const stack = stackOf([
       { harness: fallback, label: "user" },
-      { harness: defaultEveHarness, label: "eve" },
+      { harness: defaultCoreHarness, label: "eve" },
     ]);
 
     const seenModels: (string | undefined)[] = [];
@@ -505,10 +537,11 @@ describe("policy-as-harness default model-call layers", () => {
   });
 
   it("drops all default recovery and discretionary sizing layers under extends: false", async () => {
-    const stack = stackOf([
-      { harness: defineHarness({ extends: false }), label: "user" },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
-    ]);
+    const stack = stackOf(
+      [{ harness: defaultCoreHarness, implicit: true, label: "eve" }],
+      undefined,
+      { replaceDefaults: true },
+    );
     const cap = await inContext(new ContextContainer(), () =>
       runCallStage(stack, makeTurnCallCtx(), async (req) => req.maxOutputTokens),
     );
@@ -525,5 +558,128 @@ describe("policy-as-harness default model-call layers", () => {
       ),
     ).rejects.toBe(rejected);
     expect(calls).toBe(1);
+  });
+
+  it("recovers from semantic ModelErrorReason facts without inspecting raw provider bodies", async () => {
+    let toolAttempts = 0;
+    const toolReq = await inContext(new ContextContainer(), () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { tools: MENU_TOOLS } }),
+        async (req) => {
+          if (++toolAttempts === 1) {
+            throw createModelCallError({
+              message: "Tool unsupported",
+              reason: { kind: "request_rejected", status: 400, unsupportedTools: ["web_search"] },
+              retryable: false,
+            });
+          }
+          return req;
+        },
+      ),
+    );
+    expect(toolAttempts).toBe(2);
+    expect(Object.keys(toolReq.tools ?? {})).toEqual(["lookup"]);
+
+    let imageAttempts = 0;
+    const imageMessages: EveModelMessage[] = [
+      {
+        content: [
+          { text: "check", type: "text" },
+          { mediaType: "image/png", source: { data: "abc", kind: "base64" }, type: "file" },
+        ],
+        role: "user",
+      },
+    ];
+    const imageReq = await inContext(new ContextContainer(), () =>
+      runCallStage(
+        DEFAULT_STACK,
+        makeTurnCallCtx({ request: { messages: imageMessages } }),
+        async (req) => {
+          if (++imageAttempts === 1) {
+            throw createModelCallError({
+              message: "Image rejected",
+              reason: { imageRejected: true, kind: "request_rejected", status: 400 },
+              retryable: false,
+            });
+          }
+          return req;
+        },
+      ),
+    );
+    expect(imageAttempts).toBe(2);
+    expect(JSON.stringify(imageReq.messages)).toContain("Omitted image");
+
+    let capAttempts = 0;
+    const cap = await inContext(new ContextContainer(), () =>
+      runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
+        if (++capAttempts === 1) {
+          throw createModelCallError({
+            message: "Too many tokens",
+            reason: { kind: "request_rejected", maxOutputTokensLimit: 4096, status: 400 },
+            retryable: false,
+          });
+        }
+        return req.maxOutputTokens;
+      }),
+    );
+    expect(capAttempts).toBe(2);
+    expect(cap).toBe(4096);
+  });
+
+  it("handles all three finishReason=length empty-response branches and caps consecutive length retries at 1", async () => {
+    const truncatedAttempts: HarnessRequest[] = [];
+    const truncatedErr = new EmptyModelResponseError({
+      finishReason: "length",
+      truncatedToolNames: ["write_file"],
+    });
+    expect(truncatedErr.message).toContain("output length limit while streaming write_file");
+    const wrappedTruncated = createModelCallError({
+      cause: truncatedErr,
+      message: truncatedErr.message,
+      reason: { finishReason: "length", kind: "empty_response" },
+      retryable: true,
+    });
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
+          truncatedAttempts.push(req);
+          throw wrappedTruncated;
+        }),
+      ),
+    ).rejects.toBe(wrappedTruncated);
+    expect(truncatedAttempts).toHaveLength(2);
+    expect(truncatedAttempts[1]?.reasoning).toBe("low");
+    const truncatedNudge = String(truncatedAttempts[1]?.messages.at(-1)?.content);
+    expect(truncatedNudge).toContain("write_file");
+    expect(truncatedNudge).toContain("single-step output length limit");
+    expect(truncatedNudge).toContain("smaller modular files");
+
+    const hiddenAttempts: HarnessRequest[] = [];
+    const hiddenErr = new EmptyModelResponseError({ finishReason: "length" });
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
+          hiddenAttempts.push(req);
+          throw hiddenErr;
+        }),
+      ),
+    ).rejects.toBe(hiddenErr);
+    expect(hiddenAttempts).toHaveLength(2);
+    expect(hiddenAttempts[1]?.reasoning).toBe("low");
+    const hiddenNudge = String(hiddenAttempts[1]?.messages.at(-1)?.content);
+    expect(hiddenNudge).toContain("single-step output length limit before emitting a tool call");
+
+    let nonLengthAttempts = 0;
+    const nonLengthErr = new EmptyModelResponseError({ finishReason: "stop" });
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async () => {
+          nonLengthAttempts += 1;
+          throw nonLengthErr;
+        }),
+      ),
+    ).rejects.toBe(nonLengthErr);
+    expect(nonLengthAttempts).toBe(4);
   });
 });

@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const VercelProjectLinkSchema = z.object({
   projectId: z.string().min(1),

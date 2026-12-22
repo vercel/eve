@@ -1,7 +1,7 @@
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { positiveUsageOf } from "#embed/core-subagents.js";
@@ -9,9 +9,8 @@ import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { defineState } from "#definitions/authoring/state.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
@@ -188,10 +187,16 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const events: string[] = [];
     for await (const event of runtime.stream("s-ext-budget", { follow: false })) {
       events.push(
-        event.type === "delivery.settled" ? `${event.type}:${event.data.outcome}` : event.type,
+        event.type === "delivery.settled" ||
+          event.type === "turn.settled" ||
+          event.type === "session.ended"
+          ? `${event.type}:${event.data.outcome}`
+          : event.type,
       );
     }
     expect(events).toContain("delivery.settled:failed");
+    expect(events).toContain("turn.settled:failed");
+    expect(events).toContain("session.ended:failed");
   });
 
   it("blocks unkeyed WorldActor runtimes from streaming or queueing into keyed sessions", async () => {
@@ -285,8 +290,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
           {
             toolCall: {
               id: "sub-1",
-              input: { prompt: "Try admin tool", target: "worker" },
-              name: "agent",
+              input: { prompt: "Try admin tool" },
+              name: "worker",
             },
           },
           "Done delegating.",
@@ -332,8 +337,8 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             return {
               toolCall: {
                 id: "bg-1",
-                input: { background: true, prompt: "Spend tokens", target: "spender" },
-                name: "agent",
+                input: { background: true, prompt: "Spend tokens" },
+                name: "spender",
               },
             };
           }
@@ -378,10 +383,16 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const events: string[] = [];
     for await (const event of runtime.stream("s-bg-budget", { follow: false })) {
       events.push(
-        event.type === "delivery.settled" ? `${event.type}:${event.data.outcome}` : event.type,
+        event.type === "delivery.settled" ||
+          event.type === "turn.settled" ||
+          event.type === "session.ended"
+          ? `${event.type}:${event.data.outcome}`
+          : event.type,
       );
     }
     expect(events).toContain("delivery.settled:failed");
+    expect(events).toContain("turn.settled:failed");
+    expect(events).toContain("session.ended:failed");
   });
 
   it("fails closed in lines() when a differently keyed reader races run creation before first checkpoint", async () => {
@@ -719,14 +730,14 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
         },
       },
     };
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Echo.",
         model: createScriptedModel(["Fast reply."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: vercel({ world: countedWorld }),
-    });
+      },
+      { storage: vercel({ world: countedWorld }) },
+    );
     try {
       const delivery = await rt.session("s-world-cold-rpc").send("Hi");
       const seen: string[] = [];
@@ -1324,15 +1335,15 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     };
     const child = hold();
     const parent = hold();
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Run background child and wait.",
         model: createScriptedModel([
           {
             toolCall: {
               id: "bg-1",
-              input: { background: true, prompt: "Run child", target: "worker" },
-              name: "agent",
+              input: { background: true, prompt: "Run child" },
+              name: "worker",
             },
           },
           { toolCall: { id: "hold-1", input: {}, name: "hold" } },
@@ -1340,7 +1351,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
         ]).model,
         modelContextWindowTokens: 128_000,
         subagents: {
-          worker: defineAgent({
+          worker: {
             instructions: "Hold in background.",
             model: createScriptedModel([
               { toolCall: { id: "child-hold", input: {}, name: "child_hold" } },
@@ -1348,12 +1359,12 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             ]).model,
             modelContextWindowTokens: 128_000,
             tools: { child_hold: child.tool },
-          }),
+          },
         },
         tools: { hold: parent.tool },
-      }),
-      sessions: vercel({ world }),
-    });
+      },
+      { storage: vercel({ world }) },
+    );
     const session = rt.session("sess-world-target-cancel");
     const delivery = await session.send("Start");
     try {

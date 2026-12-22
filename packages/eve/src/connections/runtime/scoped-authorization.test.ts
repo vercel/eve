@@ -16,6 +16,7 @@ import { readCachedToken } from "#connections/runtime/authorization-tokens.js";
 import {
   createAuthorizationExecution,
   evictScopedToken,
+  refetchScopedToken,
   resolveAuthorizationCallbackUrl,
   resolveScopedToken,
   type ScopedAuthorization,
@@ -558,5 +559,44 @@ describe("resolveScopedToken", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+
+  it("coalesces concurrent refetchScopedToken calls for the same rejected token onto one refresh flight", async () => {
+    const refreshDeferred = Promise.withResolvers<TokenResult>();
+    const evict = vi.fn(async () => {});
+    const getToken = vi
+      .fn<() => Promise<TokenResult>>()
+      .mockResolvedValueOnce({ token: "tok_expired" })
+      .mockReturnValueOnce(refreshDeferred.promise);
+    const ctx = new ContextContainer();
+    const input: ScopedAuthorization = {
+      authorization: { evict, getToken, principalType: "app" },
+      connection: { url: "https://mcp.example.com" },
+      scope: "linear",
+    };
+
+    await contextStorage.run(ctx, async () => {
+      const initial = await resolveScopedToken(input);
+      expect(initial.token).toBe("tok_expired");
+
+      const retryA = refetchScopedToken(input, "tok_expired");
+      const retryB = refetchScopedToken(input, "tok_expired");
+      const retryC = refetchScopedToken(input, "tok_expired");
+
+      refreshDeferred.resolve({ token: "tok_rotated" });
+      const results = await Promise.all([retryA, retryB, retryC]);
+      expect(results.map((result) => result.token)).toEqual([
+        "tok_rotated",
+        "tok_rotated",
+        "tok_rotated",
+      ]);
+
+      const lateRetry = await refetchScopedToken(input, "tok_expired");
+      expect(lateRetry.token).toBe("tok_rotated");
+      expect(readCachedToken(ctx, "linear", "app")).toEqual({ token: "tok_rotated" });
+    });
+
+    expect(evict).toHaveBeenCalledTimes(1);
+    expect(getToken).toHaveBeenCalledTimes(2);
   });
 });

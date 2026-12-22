@@ -5,6 +5,8 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 
 import type { AlsContext } from "#context/container.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { LockQueue } from "#execution/tool-port/tool-scheduling.js";
+import type { ToolCallScheduleDirective } from "#shared/harness-definition.js";
 import {
   executeCalls,
   type CallBatch,
@@ -21,9 +23,10 @@ import type {
   StepCoordinates,
 } from "#harness/session-machine/view.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { definedFields } from "#shared/objects.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
+import type { PromotedTaskCall } from "#harness/types.js";
 
 export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 
@@ -99,7 +102,9 @@ export async function runApprovedCalls(input: {
   readonly publish: HandleEventFn;
   readonly abortSignal: AbortSignal | undefined;
   readonly telemetry?: TelemetryOptions;
+  readonly lockQueue?: LockQueue;
   readonly responderOf?: (approval: ApprovedCall) => SessionAuthContext | undefined;
+  readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
 }): Promise<
@@ -121,22 +126,24 @@ export async function runApprovedCalls(input: {
           reportSignIns(approval, invoked ? failure : undefined),
       };
     }),
-    {
+    definedFields({
       abortSignal: input.abortSignal,
       allowTaskPromotion: input.allowTaskPromotion === true,
       approvalMemory: input.approvalMemory,
-      ...(input.beforeToolStart !== undefined && { beforeToolStart: input.beforeToolStart }),
-      ...(input.continuations !== undefined && { continuations: input.continuations }),
+      beforeToolStart: input.beforeToolStart,
+      continuations: input.continuations,
       ctx: input.ctx,
-      ...(input.event !== undefined && { event: input.event }),
-      ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
+      event: input.event,
+      excludedTools: input.excludedTools,
       messages: input.messages,
-      mode: "recheck",
+      mode: "recheck" as const,
       publish: input.publish,
+      ...(input.lockQueue !== undefined && { lockQueue: input.lockQueue }),
+      ...(input.schedule !== undefined && { schedule: input.schedule }),
       telemetry: input.telemetry,
       tools: input.tools,
       view: input.view,
-    },
+    }),
   );
   return {
     approvals: batch.asks,

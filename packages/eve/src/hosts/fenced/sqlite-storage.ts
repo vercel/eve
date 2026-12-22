@@ -1,17 +1,33 @@
+import { chmodSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+
+function restrictSqlitePermissions(filename: string): void {
+  if (process.platform === "win32" || filename === ":memory:" || filename.startsWith("file:")) {
+    return;
+  }
+  for (const target of [filename, `${filename}-wal`, `${filename}-shm`]) {
+    try {
+      chmodSync(target, 0o600);
+    } catch {
+      continue;
+    }
+  }
+}
 
 export function createSqliteStorage(filename: string): SessionStorage {
   const db = new DatabaseSync(filename);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS eve_kv (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
       version INTEGER NOT NULL
     );
   `);
+  restrictSqlitePermissions(filename);
 
   const stmtGet = db.prepare("SELECT value, version FROM eve_kv WHERE key = ?");
   const stmtInsert = db.prepare(

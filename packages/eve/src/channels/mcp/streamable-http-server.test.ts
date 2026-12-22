@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
-import {
-  fromJsonSchema,
-  type StandardSchemaIssue,
-} from "#compiled/@modelcontextprotocol/server/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
+import { fromMcpJsonSchema } from "#channels/mcp/published-tools.js";
+import { z } from "zod";
+
+type StandardSchemaIssue = StandardSchemaV1.Issue;
 import {
   createMcpStreamableHttpServer,
   defineMcpTool,
@@ -406,7 +406,7 @@ describe("stateless MCP Streamable HTTP server", () => {
       properties: { values: { type: "array", items: { type: "string", format: "email" } } },
     };
     if ($schema !== undefined) jsonSchema.$schema = $schema;
-    const schema = fromJsonSchema(jsonSchema);
+    const schema = fromMcpJsonSchema(jsonSchema);
     const valid = { values: ["user@example.com"] };
     expect(await schema["~standard"].validate(valid)).toEqual({ value: valid });
     const invalid = await schema["~standard"].validate({ values: ["invalid", "invalid"] });
@@ -417,7 +417,7 @@ describe("stateless MCP Streamable HTTP server", () => {
 
   it("bounds a full batch of invalid union-array calls without dispatching tools", async () => {
     const call = vi.fn(async () => ({ content: [] }));
-    const schema = fromJsonSchema({
+    const schema = fromMcpJsonSchema({
       type: "object",
       required: ["xs"],
       properties: {

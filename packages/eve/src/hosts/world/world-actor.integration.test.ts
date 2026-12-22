@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import type { World } from "#compiled/@workflow/world/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { World } from "@workflow/world";
+import { z } from "zod";
 import { defineState } from "#definitions/authoring/state.js";
 import { mockModel } from "#evals/mock-model.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";

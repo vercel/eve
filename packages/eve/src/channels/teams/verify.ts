@@ -1,10 +1,20 @@
-import type { JWTPayload } from "#compiled/jose/index.js";
-import { importJWK, jwtVerify } from "#compiled/jose/index.js";
+import { importJWK, jwtVerify } from "jose";
 
 import { createLogger } from "#context/logging.js";
 import { readVerifiedWebhookBody } from "#channel/webhook-verify.js";
 import { resolveTeamsAppId, type TeamsAppId, type TeamsFetch } from "#channels/teams/api.js";
 import { isObject } from "#shared/guards.js";
+
+export interface TeamsJwtPayload {
+  iss?: string;
+  sub?: string;
+  aud?: string | readonly string[];
+  jti?: string;
+  nbf?: number;
+  exp?: number;
+  iat?: number;
+  [propName: string]: unknown;
+}
 
 const log = createLogger("teams.verify");
 
@@ -84,7 +94,7 @@ export async function verifyTeamsRequest(
 export async function verifyTeamsJwt(
   token: string,
   options: TeamsJwtVerifyOptions,
-): Promise<JWTPayload> {
+): Promise<TeamsJwtPayload> {
   const appId = await resolveTeamsAppId(options.appId);
   const apiFetch = options.fetch ?? fetch;
 

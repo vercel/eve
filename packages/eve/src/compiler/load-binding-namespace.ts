@@ -116,7 +116,3 @@ export function createCompiledBindingNamespaceLoader(input: {
 
   return load;
 }
-
-export function resolveExtensionBindingMountId(binding: AgentModuleBinding): string | undefined {
-  return binding.owner.kind === "extension" ? binding.owner.mountId : undefined;
-}

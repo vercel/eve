@@ -1,12 +1,10 @@
 import type { ModelMessage } from "ai";
 
 import type { NativeCompactionProfile } from "#execution/model-port/model-profile.js";
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { belowThreshold, thresholdTokens } from "#execution/compaction/strategies/budget.js";
-import {
-  type CompactionCallResult,
-  type CompactionContext,
-  copyCompactionInternals,
-} from "#shared/compaction-strategy.js";
+import type { HarnessCompactContext } from "#shared/harness-definition.js";
+import type { JsonObject } from "#shared/json.js";
 
 const CONTINUATION: ModelMessage = { role: "user", content: "Continue." };
 
@@ -22,42 +20,60 @@ export function stripAssistantParts<Message extends ModelMessage>(
   });
 }
 
+function leadingSystemCount(messages: readonly ModelMessage[]): number {
+  let head = 0;
+  while (head < messages.length && messages[head]!.role === "system") head += 1;
+  return head;
+}
+
+function recordFirst<Message>(messages: readonly Message[], head: number, at: number): Message[] {
+  if (at <= head) return [...messages];
+  return [
+    ...messages.slice(0, head),
+    messages[at]!,
+    ...messages.slice(head, at),
+    ...messages.slice(at + 1),
+  ];
+}
+
 function keepNativeRecord(
   recordAt: (messages: readonly ModelMessage[]) => number,
 ): NativeCompactionProfile["keepRecord"] {
   return (summarize) => async (ctx) => {
-    const at = recordAt(ctx.history);
+    const at = recordAt(toAiSdkMessages(ctx.history));
     if (at === -1) return await summarize(ctx);
     const kept = ctx.history.slice(0, at + 1);
     const rest = ctx.history.slice(at + 1);
     if (rest.length === 0) return undefined;
     const keptTokens = ctx.estimate(kept);
-    const summarized = await summarize(
-      copyCompactionInternals(ctx, {
-        ...ctx,
-        fixedTokens: ctx.fixedTokens + keptTokens,
-        history: rest,
-        tokens: Math.max(0, ctx.tokens - keptTokens),
-      } satisfies CompactionContext),
-    );
+    const summarized = await summarize({
+      ...ctx,
+      fixedTokens: ctx.fixedTokens + keptTokens,
+      history: rest,
+      tokens: Math.max(0, ctx.tokens - keptTokens),
+    });
     return summarized === undefined ? undefined : [...kept, ...summarized];
   };
 }
 
 export function createNativeCompactionProfile(spec: {
-  readonly assertReply: (ctx: CompactionContext, result: CompactionCallResult) => void;
+  readonly assertReply: (
+    ctx: HarnessCompactContext,
+    result: { readonly finishReason: string; readonly messages: readonly ModelMessage[] },
+  ) => void;
   readonly gatewayOnlyError: (configured: readonly unknown[]) => string;
   readonly gatewayVendor: string;
+  readonly isStandaloneRecord: (message: ModelMessage) => boolean;
   readonly isTrigger: NativeCompactionProfile["isTrigger"];
   readonly recordAt: (messages: readonly ModelMessage[]) => number;
-  readonly triggerOptions: () => Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  readonly triggerOptions: () => Readonly<Record<string, JsonObject>>;
 }): NativeCompactionProfile {
   return {
     compact: async (ctx, fraction) => {
       if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
         return undefined;
       }
-      const at = spec.recordAt(ctx.history);
+      const at = spec.recordAt(toAiSdkMessages(ctx.history));
       if (at !== -1 && ctx.history.slice(at + 1).every((message) => message.role === "user")) {
         return undefined;
       }
@@ -69,7 +85,10 @@ export function createNativeCompactionProfile(spec: {
         providerOptions: spec.triggerOptions(),
         tools: "turn",
       });
-      spec.assertReply(ctx, result);
+      spec.assertReply(ctx, {
+        finishReason: result.finishReason,
+        messages: toAiSdkMessages(result.messages),
+      });
       return [...result.messages, ...ctx.history.slice(firstTrailing)];
     },
     isTrigger: spec.isTrigger,
@@ -83,11 +102,22 @@ export function createNativeCompactionProfile(spec: {
       if (gateway && Array.isArray(configured) && !configured.includes(spec.gatewayVendor)) {
         throw new Error(spec.gatewayOnlyError(configured));
       }
+      const head = leadingSystemCount(messages);
+      const canRelocate =
+        at >= head &&
+        spec.isStandaloneRecord(messages[at]!) &&
+        messages.slice(head, at).every((message) => message.role === "user");
+      const prepared = !canRelocate
+        ? [...messages]
+        : recordFirst(
+            messages[at + 1]?.role === "user"
+              ? messages
+              : [...messages.slice(0, at + 1), CONTINUATION, ...messages.slice(at + 1)],
+            head,
+            at,
+          );
       return {
-        messages:
-          at === -1 || messages[at + 1]?.role === "user"
-            ? [...messages]
-            : [...messages.slice(0, at + 1), CONTINUATION, ...messages.slice(at + 1)],
+        messages: prepared,
         providerOptions: gateway
           ? {
               ...providerOptions,

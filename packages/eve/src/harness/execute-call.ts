@@ -1,9 +1,8 @@
 import type { ModelMessage, TextStreamPart, ToolSet } from "ai";
 
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
-import type { CallResolver, ResolvedCall, ToolCallLike } from "#harness/types.js";
-import { CALL_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import type { ToolExecuteOptions } from "#tools/definition.js";
+import type { CallResolver, ToolCallLike } from "#harness/types.js";
+import type { Route } from "#shared/step-catalog.js";
 
 export function historyCallNames(messages: readonly ModelMessage[]): ReadonlyMap<string, string> {
   const names = new Map<string, string>();
@@ -14,15 +13,6 @@ export function historyCallNames(messages: readonly ModelMessage[]): ReadonlyMap
     }
   }
   return names;
-}
-
-export function runEntryCall(
-  resolved: ResolvedCall<ToolCallLike>,
-  options: ToolExecuteOptions,
-): unknown {
-  const { call, definition } = resolved;
-  if (definition.execute === undefined) throw new Error(`"${call.toolName}" cannot run.`);
-  return definition.execute(call.input, options);
 }
 
 type StepFields = { readonly [K in keyof Required<HarnessStepResult>]: HarnessStepResult[K] };
@@ -98,44 +88,38 @@ export async function* toEntryStream(
   stream: AsyncIterable<TextStreamPart<ToolSet>>,
   resolve: CallResolver,
   onToolInputTarget?: (toolName: string) => void,
+  routes?: ReadonlyMap<string, Route>,
 ): AsyncIterable<TextStreamPart<ToolSet>> {
-  const executeInputs = new Set<string>();
-  const catalogInputBuffers = new Map<string, string>();
+  const routed = new Map<string, { buf: string; field?: string }>();
   for await (const part of stream) {
     if (part.type === "tool-input-start") {
-      if (part.toolName === CALL_TOOL_NAME || part.toolName === SKILL_TOOL_NAME) {
-        executeInputs.add(part.id);
-        if (part.toolName === CALL_TOOL_NAME && onToolInputTarget !== undefined) {
-          catalogInputBuffers.set(part.id, "");
+      const route = routes?.get(part.toolName);
+      if (route !== undefined) {
+        routed.set(part.id, {
+          buf: "",
+          ...(onToolInputTarget !== undefined &&
+            route.prewarmTargetField !== undefined && { field: route.prewarmTargetField }),
+        });
+        continue;
+      }
+      if (part.providerExecuted !== true) onToolInputTarget?.(part.toolName);
+    }
+    if (part.type === "tool-input-delta") {
+      const entry = routed.get(part.id);
+      if (entry !== undefined) {
+        if (entry.field !== undefined && entry.buf.length < MAX_PREWARM_INPUT_BUFFER_CHARS) {
+          entry.buf += part.delta.slice(0, MAX_PREWARM_INPUT_BUFFER_CHARS - entry.buf.length);
+          const targetName = extractTopLevelStringField(entry.buf, entry.field);
+          if (targetName !== undefined) {
+            entry.field = undefined;
+            onToolInputTarget?.(targetName);
+          }
         }
         continue;
       }
-      if (part.providerExecuted !== true) {
-        onToolInputTarget?.(part.toolName);
-      }
     }
-    if (part.type === "tool-input-delta" && executeInputs.has(part.id)) {
-      const existing = catalogInputBuffers.get(part.id);
-      if (existing !== undefined && existing.length < MAX_PREWARM_INPUT_BUFFER_CHARS) {
-        const next =
-          existing + part.delta.slice(0, MAX_PREWARM_INPUT_BUFFER_CHARS - existing.length);
-        const targetName = extractTopLevelStringField(next, "name");
-        if (targetName !== undefined) {
-          catalogInputBuffers.delete(part.id);
-          onToolInputTarget?.(targetName);
-        } else {
-          catalogInputBuffers.set(part.id, next);
-        }
-      }
-      continue;
-    }
-    if (part.type === "tool-input-end" && executeInputs.delete(part.id)) {
-      catalogInputBuffers.delete(part.id);
-      continue;
-    }
-    if (part.type === "tool-call") {
-      catalogInputBuffers.delete(part.toolCallId);
-    }
+    if (part.type === "tool-input-end" && routed.delete(part.id)) continue;
+    if (part.type === "tool-call") routed.delete(part.toolCallId);
     yield toEntryPart(part, resolve);
   }
 }

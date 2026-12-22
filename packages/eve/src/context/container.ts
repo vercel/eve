@@ -347,6 +347,24 @@ export function isActiveContext(ctx: AlsContext): boolean {
   return storage.getStore()?.context === ctx;
 }
 
+export function activeAlsContext(): AlsContext | undefined {
+  return contextStorage.getStore();
+}
+
+export function readActiveContextKey<T>(key: ContextKey<T>): T | undefined {
+  return contextStorage.getStore()?.get(key);
+}
+
+export function updateActiveVirtualContext<T>(
+  key: ContextKey<T>,
+  updater: (current: T | undefined) => T,
+): void {
+  const store = contextStorage.getStore();
+  if (store !== undefined) {
+    store.setVirtualContext(key, updater(store.get(key)));
+  }
+}
+
 export function runWithIsolatedAsyncContext<T>(
   fn: () => Promise<T>,
   options?: IsolatedAsyncContextOptions,

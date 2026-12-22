@@ -7,6 +7,11 @@ export interface InProcessWorkflowShim {
     readonly token?: string;
   }) => unknown;
   readonly sleep: (duration: number | string | Date) => Promise<void>;
+  readonly lock: (
+    key: string,
+    options: { readonly concurrency?: number; readonly lease?: string | number } | undefined,
+    createLostError: (key: string, fencingToken: number, leaseExpiresAt: Date) => Error,
+  ) => Promise<unknown>;
   readonly getWorkflowMetadata: () => {
     readonly url: string;
     readonly workflowName: string;

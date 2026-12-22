@@ -7,11 +7,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  createAgentRun,
-  otelTelemetry,
-  type AgentRun,
-} from "#compiled/@vercel/agent-runs/index.js";
+import { createAgentRun, otelTelemetry, type AgentRun } from "@vercel/agent-runs";
 import {
   createAgentMemoryInstrumentation,
   recordMemoryToolStore,

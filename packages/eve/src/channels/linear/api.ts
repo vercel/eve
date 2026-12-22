@@ -226,6 +226,7 @@ export async function updateLinearAgentSession(input: {
   return { success: data.agentSessionUpdate?.success === true };
 }
 
+/** Opens a new Linear Agent Session attached to a Linear issue. */
 export async function createLinearAgentSessionOnIssue(input: {
   readonly api?: LinearApiOptions;
   readonly credentials?: LinearChannelCredentials;
@@ -265,6 +266,7 @@ export async function createLinearAgentSessionOnIssue(input: {
   return normalizeAgentSessionRecord(data.agentSessionCreateOnIssue?.agentSession);
 }
 
+/** Opens a new Linear Agent Session attached to a Linear comment. */
 export async function createLinearAgentSessionOnComment(input: {
   readonly api?: LinearApiOptions;
   readonly credentials?: LinearChannelCredentials;

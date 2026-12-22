@@ -1,3 +1,4 @@
+import { registrationOf } from "#execution/core/tool-registration.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   SEARCH_TOOL_NAME,
@@ -52,10 +53,15 @@ export function programEntry(
 }
 
 export function callableByName(definition: HarnessToolDefinition): boolean {
+  const reg = registrationOf(definition);
   return (
     definition.deferred === true ||
     (eveNamespaceReservation(definition.name) === undefined &&
-      (definition.execute !== undefined || definition.workflowId !== undefined))
+      (definition.execute !== undefined ||
+        definition.workflowId !== undefined ||
+        definition.workflowProgram !== undefined ||
+        reg?.kind === "durable" ||
+        reg?.kind === "delegate"))
   );
 }
 

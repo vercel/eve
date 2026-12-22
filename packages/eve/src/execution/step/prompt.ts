@@ -1,7 +1,7 @@
-import { stepCatalog, type StepSource } from "#definitions/harness/stack.js";
-import { appendTaskContext } from "#execution/core/background-tasks.js";
+import { hasStage, stepCatalog, type StepSource } from "#definitions/harness/stack.js";
 import { TaskOutputObserverKey } from "#context/keys.js";
 import { changeHistory } from "#harness/session-machine/history.js";
+import { projectModelOutput } from "#execution/tool-port/project-tool-output.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
@@ -20,6 +20,7 @@ import {
   getTurnClientContextState,
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
+import type { HostPorts, ResolvedCoreHost } from "#context/core-host.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { TurnInput } from "./intake.js";
 
@@ -30,7 +31,11 @@ export interface Prompt {
   clientContext: ClientContext | undefined;
 }
 
-type PromptStepSource = StepSource & { readonly session: HarnessSession };
+type PromptStepSource = StepSource & {
+  readonly config: StepSource["config"] & { readonly hostPorts?: HostPorts };
+  readonly hostPorts?: ResolvedCoreHost;
+  readonly session: HarnessSession;
+};
 
 async function settleHistory(
   step: PromptStepSource,
@@ -55,12 +60,28 @@ async function settleHistory(
     turn = { ...turn, storedClientContext };
     session = setTurnClientContextState(session, storedClientContext);
   }
-  if (!hasUnansweredToolCall(messages)) {
+  const backgroundTasks =
+    step.hostPorts?.host.backgroundTasks ?? step.config.hostPorts?.host?.backgroundTasks;
+  if (!hasUnansweredToolCall(messages) && backgroundTasks !== undefined) {
     const observeOutput = step.ctx.get(TaskOutputObserverKey);
-    const taskContext = await appendTaskContext({
+    const taskContext = await backgroundTasks.appendContext({
       messages,
       observeOutput,
       outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
+      ...(hasStage(step.config.harness, "toolResult") && {
+        projectOutput: async (input) =>
+          (
+            await projectModelOutput(
+              {
+                ctx: step.ctx,
+                history: messages,
+                stack: step.config.harness,
+                view: step.view?.().projection.view,
+              },
+              { ...input, withStorage: false },
+            )
+          ).output,
+      }),
       session,
       tools: () => stepCatalog(step),
     });
@@ -187,8 +208,7 @@ export function withClientContext(
 function isAnnouncement(message: HarnessModelMessage): boolean {
   return (
     message.role === "user" &&
-    (message.kind === "context.state" || message.kind === "context.instruction") &&
-    turnAnchorOf(message) === undefined
+    (message.kind === "context.state" || message.kind === "context.instruction")
   );
 }
 

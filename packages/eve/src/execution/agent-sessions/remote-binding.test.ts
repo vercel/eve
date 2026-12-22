@@ -13,8 +13,8 @@ vi.mock("#execution/agent-sessions/remote.js", async (importOriginal) => ({
   continueRemoteAgentSession: async (input: unknown) => continueRemoteAgentSession(input),
 }));
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   getStepMetadata: () => ({ attempt: 1, stepId: "step_0" }),
   getWorkflowMetadata: () => ({ workflowRunId: "run_0" }),
 }));

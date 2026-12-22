@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { assertBundleFormatVersion } from "#shared/bundle-format.js";
 import {
   COMPILE_METADATA_KIND,

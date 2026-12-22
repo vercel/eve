@@ -58,9 +58,40 @@ export type BoardClaimAuthorize = (
   request: BoardClaimAuthorizeRequest,
 ) => boolean | Promise<boolean>;
 
+/** Operation passed to {@link BoardChannelsAuthorize}. */
+export type BoardChannelsAuthorizeAction = "create_channel" | "add_channel_users";
+
+/** Context passed to `authorizeChannels` before creating a board channel with `create_channel` or granting people access to channels with `add_channel_users`. */
+export interface BoardChannelsAuthorizeRequest {
+  /** Which operation is being requested. */
+  readonly action: BoardChannelsAuthorizeAction;
+  /** The session's current caller, or `null` when the session has none. */
+  readonly auth: SessionAuthContext | null;
+  /** The board identifier: a configured board key, a discovered board ID (`brd_…`), or `"default"` for a pinned single-board mount. */
+  readonly board: string;
+  /** The board's display or configured name, when known. */
+  readonly boardName?: string;
+  /** The board's configured team, when set. */
+  readonly team?: string;
+  /** For `"create_channel"`, the channel to create. */
+  readonly channel?: string;
+  /** For `"add_channel_users"`, the channel patterns the grant covers. */
+  readonly patterns?: readonly string[];
+}
+
+/**
+ * Decides whether the current caller may create a board channel with `create_channel` or grant
+ * people access to channels with `add_channel_users`. Both act with the deployment's own board
+ * authority. Return `true` to allow the operation; any other value denies it.
+ */
+export type BoardChannelsAuthorize = (
+  request: BoardChannelsAuthorizeRequest,
+) => boolean | Promise<boolean>;
+
 /** Every board tool name gated by `authorizeTool` (excludes eve's `no_reply` control tool). */
 export const BOARD_TOOL_NAMES = [
   "actors",
+  "add_channel_users",
   "assign_task",
   "block_task",
   "boards",
@@ -68,6 +99,7 @@ export const BOARD_TOOL_NAMES = [
   "channels",
   "claim_task",
   "complete_task",
+  "create_channel",
   "create_task",
   "download",
   "fail_task",

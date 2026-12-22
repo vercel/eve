@@ -22,6 +22,7 @@
   "Occurrence",
   "OffloadContentOptions",
   "SessionFrame",
+  "ToolAnnotations",
   "ToolAnswer",
   "ToolAskOptions",
   "ToolAuthOptions",

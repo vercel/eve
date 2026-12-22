@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { resolveEvePackageVersion } from "#instrumentation/setup-context.js";
 import { installedDurableHost } from "#execution/hosts.js";
 import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";
@@ -11,7 +12,7 @@ import { connectionSubscriptionId } from "#runtime/subscriptions/keys.js";
 import type {
   Experimental_MCPEventDefinition as EventDefinition,
   Experimental_MCPEvents as MCPEvents,
-} from "#compiled/@ai-sdk/mcp/index.js";
+} from "@ai-sdk/mcp";
 import { contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionTraceSeedKey } from "#context/keys.js";
 import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -129,7 +130,9 @@ export class ConnectionEventActions {
   ): Promise<T> {
     this.scope(options);
     let client: Awaited<ReturnType<typeof createMCPClient>> | undefined;
+    const version = resolveEvePackageVersion();
     const config = {
+      clientName: "eve",
       transport: {
         type: "http" as const,
         fetch: createMcpTraceFetch({
@@ -141,8 +144,9 @@ export class ConnectionEventActions {
         headers: await this.headers(),
       },
       protocolVersionDiscovery: this.connection.protocolVersionDiscovery,
+      version,
     };
-    const { createMCPClient } = await import("#compiled/@ai-sdk/mcp/index.js");
+    const { createMCPClient } = await import("@ai-sdk/mcp");
     client = await createMCPClient(config);
     try {
       return await run(client.experimental_events);

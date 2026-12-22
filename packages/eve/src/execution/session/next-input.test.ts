@@ -13,8 +13,8 @@ import type {
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { pendingContinuation } from "#definitions/continuation.js";
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),
 }));
 vi.mock("#execution/session/ingest-delivery.js", () => ({
@@ -213,7 +213,7 @@ describe("nextTurnDelivery", () => {
     });
   });
 
-  it("batches one principal's adjacent queued deliveries with their latest claims", async () => {
+  it("batches one principal's adjacent queued deliveries only when their full auth contexts match", async () => {
     const auth: SessionAuthContext = {
       attributes: { scopes: ["read"], team: "support" },
       authenticator: "slack",
@@ -222,17 +222,19 @@ describe("nextTurnDelivery", () => {
       principalType: "user",
       subject: "bob-subject",
     };
+    const sameAuth = { ...auth, attributes: { scopes: ["read"], team: "support" } };
     const refreshed = { ...auth, attributes: { scopes: ["read", "write"], team: "support" } };
     const first = authenticatedDelivery("first", auth);
-    const second = authenticatedDelivery("second", refreshed);
-    const input = batchingInputFor([first, second]);
+    const second = authenticatedDelivery("second", sameAuth);
+    const third = authenticatedDelivery("third", refreshed);
+    const input = batchingInputFor([first, second, third]);
 
     const next = await nextTurnDelivery(input);
 
     expect(next).toMatchObject({
       kind: "turn",
       delivery: {
-        auth: refreshed,
+        auth: sameAuth,
         payloads: [...first.payloads, ...second.payloads],
         deliveryMetadata: [
           first.deliveryMetadata![0],
@@ -240,7 +242,15 @@ describe("nextTurnDelivery", () => {
         ],
       },
     });
-    expect(input.queue.pendingCount).toBe(0);
+    expect(input.queue.pendingCount).toBe(1);
+    const separate = await nextTurnDelivery(input);
+    expect(separate).toMatchObject({
+      kind: "turn",
+      delivery: {
+        auth: refreshed,
+        payloads: third.payloads,
+      },
+    });
   });
 
   it("hands the next turn a queued follow-up together with its superseded-task note", async () => {

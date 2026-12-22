@@ -1,5 +1,5 @@
 import { instrumentationScope } from "#instrumentation/scope.js";
-import { context as otelContext, type Context } from "#compiled/@opentelemetry/api/index.js";
+import { context as otelContext, type Context } from "@opentelemetry/api";
 
 import type { InvokeToolResult } from "#channel/invoke-tool.js";
 import type { SessionAuthContext } from "#channel/types.js";
@@ -15,16 +15,8 @@ import { resolveInstrumentationEnvironment } from "#internal/application/dev-env
 import { createLogger, formatError } from "#context/logging.js";
 import { applyLiveDeliveryAudienceCeiling } from "#shared/trace-policy.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
-import {
-  otelTelemetry,
-  type Attributes,
-  type SpanWriter,
-} from "#compiled/@vercel/agent-runs/index.js";
-import {
-  contentAttribute,
-  mcpLifecycle,
-  withErrorContent,
-} from "#compiled/@vercel/agent-runs/otel.js";
+import { otelTelemetry, type Attributes, type SpanWriter } from "@vercel/agent-runs";
+import { contentAttribute, mcpLifecycle, withErrorContent } from "@vercel/agent-runs/otel";
 import {
   DIRECT_TOOL_CALL_ATTRIBUTE,
   DIRECT_TOOL_CALL_VALUE,

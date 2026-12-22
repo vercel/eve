@@ -42,9 +42,11 @@ import {
 } from "../extension/lib/tools/messages.ts";
 import { createWatch, DEFAULT_WATCH_CHANNEL } from "../extension/lib/watches.ts";
 import {
+  defineBoardAddChannelUsersTool,
   defineBoardBlockTaskTool,
   defineBoardClaimTaskTool,
   defineBoardCompleteTaskTool,
+  defineBoardCreateChannelTool,
   defineBoardFailTaskTool,
 } from "../extension/lib/tools.ts";
 import {
@@ -2778,4 +2780,95 @@ test("a resolver's replacement text keeps the post's attachments", async () => {
     ["text", "file"],
   );
   assert.equal(message[0].text, "rewritten");
+});
+
+test("the channel tools run in a tenant session under the board's authorizeChannels, the tenant's own grants, and the tenant's team", async () => {
+  const teams = await startTeamBoards([
+    { id: "brd_a1", name: "A", team: "team_x" },
+    { id: "brd_b1", name: "B", team: "team_y" },
+  ]);
+  const a = teams.byId.get("brd_a1")!;
+  const b = teams.byId.get("brd_b1")!;
+  const asked: string[] = [];
+  const settings = (
+    channels: (request: { board: string; team?: string; action: string }) => boolean,
+  ): BoardSettings => ({
+    authorizeChannels: async (request) => {
+      asked.push(`${request.action}:${request.board}:${request.team}`);
+      return channels(request);
+    },
+    multiTenant: {
+      accept: () => true,
+      session: (session) =>
+        session.profile === "julian-claude"
+          ? {
+              board: session.board ?? undefined,
+              can: { "ops/": "all" },
+              profile: "julian-claude",
+              team: session.team ?? undefined,
+            }
+          : null,
+    },
+    profile: "svc",
+  });
+  const metadata = {
+    board: "brd_a1",
+    boardProfile: "julian-claude",
+    boardTeam: "team_x",
+    boardThread: null,
+  };
+  const channels = async (board: typeof a) =>
+    (await board.as("alice", "/channels")).channels.map(
+      (channel: { path: string }) => channel.path,
+    );
+  const run = (tool: unknown, input: unknown, callId: string) =>
+    runTool(tool, input, { callId, channelKind: "channel:slack", metadata });
+
+  const allowing = settings(() => true);
+  const created = await run(
+    defineBoardCreateChannelTool(() => allowing),
+    { path: "ops/new" },
+    "tc1",
+  );
+  assert.deepEqual(created, { created: true, ok: true, path: "ops/new" });
+  assert.deepEqual(asked, ["create_channel:brd_a1:team_x"]);
+  assert.ok((await channels(a)).includes("ops/new"));
+  assert.ok(!(await channels(b)).includes("ops/new"));
+
+  const granted = await run(
+    defineBoardAddChannelUsersTool(() => allowing),
+    { can: { "ops/": ["read", "post"] }, principals: [{ kind: "user", userId: "bob" }] },
+    "tc2",
+  );
+  assert.equal(granted.ok, true, JSON.stringify(granted));
+
+  const outside = await run(
+    defineBoardCreateChannelTool(() => allowing),
+    { path: "other/new" },
+    "tc5",
+  );
+  assert.equal(outside.ok, false);
+  assert.equal(outside.error.status, 403);
+  assert.ok(!(await channels(a)).includes("other/new"));
+
+  const denying = settings(() => false);
+  await assert.rejects(
+    run(
+      defineBoardCreateChannelTool(() => denying),
+      { path: "ops/denied" },
+      "tc3",
+    ),
+    /not authorized to create board channels/u,
+  );
+  assert.ok(!(await channels(a)).includes("ops/denied"));
+
+  const unguarded = { ...allowing, authorizeChannels: undefined };
+  await assert.rejects(
+    run(
+      defineBoardCreateChannelTool(() => unguarded),
+      { path: "ops/open" },
+      "tc4",
+    ),
+    /needs an `authorizeChannels` callback/u,
+  );
 });

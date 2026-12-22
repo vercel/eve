@@ -42,7 +42,6 @@ const integrations: Record<string, readonly string[]> = {
   "eve/channels/photon": ["chat"],
   "eve/sandbox/just-bash": ["just-bash"],
   "eve/experimental/sandbox/just-bash": ["just-bash"],
-  "eve/instrumentation/otel": ["@opentelemetry/api"],
 };
 const entries = Object.entries(manifest.exports)
   .filter(
@@ -64,6 +63,10 @@ const groups = [
 ];
 
 const sessionConsumer = `
+import { createAgent, type AgentConfig } from "eve/experimental/agent";
+import { createAgent as createBrowserAgent } from "eve/experimental/agent/browser";
+import { indexedDb, kv, vercel, type SessionStorage } from "eve/experimental/agent/storage";
+import type { DeliveryResult } from "eve/sessions";
 import { Client, SessionStore } from "eve/client";
 import type { SessionStoreSnapshot } from "eve/client";
 import { emptySessionView, foldEvents, calls } from "eve/events";
@@ -72,11 +75,50 @@ import type { Delivery, SessionReader } from "eve/sessions";
 import { sessions as serverSessions, type PrewarmSessionResult, type SessionEndOptions } from "eve/server";
 import type { ChannelContext } from "eve/channels";
 import { z } from "zod";
+import { defineAgent, type AgentWorkflowVmDefinition } from "eve";
 import { createHook, sleep, createWebhook, FatalError, RetryableError, getWorkflowMetadata, getStepMetadata } from "eve/workflow";
-import { rateLimit, RateLimitMaxWaitError, type RateLimitOptions } from "eve/experimental/workflow";
+import {
+  lock,
+  LockConcurrencyTooHighError,
+  LockFailedError,
+  LockLostError,
+  LockWaitlistFullError,
+  rateLimit,
+  RateLimitMaxWaitError,
+  type LockOptions,
+  type LockReleaseResult,
+  type LockSlot,
+  type RateLimitOptions,
+} from "eve/experimental/workflow";
 import { start, getRun, resumeHook, type WorkflowRun } from "eve/workflow/api";
 import { eveChannel, eveVercelOidc, type EveAuthFn } from "eve/channels/eve";
 import { vercelOidc } from "eve/channels/auth";
+const inline = { model: "example/model", tools: {} } satisfies AgentConfig;
+// @ts-expect-error Filesystem agents must still declare their tools on disk.
+defineAgent(inline);
+// @ts-expect-error An embedded agent must have a real definition or loader.
+createAgent(42);
+// @ts-expect-error A resolver must return an agent, not an arbitrary value.
+createAgent(async () => false);
+// @ts-expect-error Browser agents cannot install server hooks.
+createBrowserAgent({ model: "example/model", hooks: [] });
+// @ts-expect-error Channel registration requires a server.
+createBrowserAgent(inline, { channels: {} });
+createBrowserAgent(inline, { storage: indexedDb("demo") });
+declare const adapter: SessionStorage;
+createAgent(inline, { storage: kv(adapter) });
+// @ts-expect-error Empty encryption settings must not silently allow plaintext.
+kv(adapter, { encryption: {} });
+// @ts-expect-error Inline execution has no filesystem build settings.
+createAgent({ model: "example/model", build: {} });
+const embedded = createAgent(async (sessionId) => ({ ...inline, instructions: sessionId }), { storage: vercel() });
+async function runEmbedded() {
+  const result: DeliveryResult<{ ok: boolean }> = await embedded.run("hello", {
+    outputSchema: z.object({ ok: z.boolean() }), sessionId: "s", deliveryId: "d",
+  });
+  const reply: string | undefined = result.reply;
+  await embedded.close();
+}
 const stubAuth: EveAuthFn = eveVercelOidc({
   subjects: [{ subject: "owner:acme:project:eval-runner:environment:production", allowToolStubs: true }],
 });
@@ -102,6 +144,26 @@ async function durable() {
       void _at;
     }
   }
+  const vmMode: AgentWorkflowVmDefinition = "quickjs";
+  defineAgent({ model: "openai/gpt-5.4", experimental: { workflow: { vm: vmMode } } });
+  const lockOptions: LockOptions = { concurrency: 2, lease: "10m" };
+  try {
+    const slot: LockSlot = await lock("approval", lockOptions);
+    const releaseResult: LockReleaseResult = await slot.release();
+    void releaseResult.released;
+    void releaseResult.leaseExpired;
+  } catch (error) {
+    if (LockLostError.is(error)) {
+      const _token: number = error.fencingToken;
+      void _token;
+    } else if (LockWaitlistFullError.is(error) || LockFailedError.is(error)) {
+      void error.key;
+    } else if (LockConcurrencyTooHighError.is(error)) {
+      void error.maxConcurrency;
+    }
+  }
+  // @ts-expect-error Reserved key opt-in is internal to Workflow SDK libraries.
+  await lock("approval", { allowReservedKey: true });
   await sleep("1s");
   return answer.approved;
 }
@@ -194,32 +256,41 @@ function version(name: string): string {
   );
 }
 
+async function setupPackedConsumer(prefix: string, depNames: readonly string[]): Promise<string> {
+  const app = await temporary(prefix);
+  const tarball = process.env.EVE_SCENARIO_EVE_TARBALL_PATH;
+  if (!tarball) throw new Error("Scenario setup did not pack eve.");
+  const dependencies = Object.fromEntries(depNames.map((name) => [name, version(name)]));
+  await writeFile(
+    join(app, "package.json"),
+    JSON.stringify({
+      private: true,
+      type: "module",
+      dependencies: { eve: `file:${tarball}`, ...dependencies },
+    }),
+  );
+  await writeFile(
+    join(app, "pnpm-workspace.yaml"),
+    "autoInstallPeers: false\nvirtualStoreType: project\n",
+  );
+  await runPnpmCommand({
+    args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
+    cwd: app,
+  });
+  return app;
+}
+
 describe("packed public declarations", () => {
   it.each(groups)(
     "typechecks $name with strict library checks and no workspace links",
     async (group) => {
-      const app = await temporary("eve-packed-public-types-");
-      const tarball = process.env.EVE_SCENARIO_EVE_TARBALL_PATH;
-      if (!tarball) throw new Error("Scenario setup did not pack eve.");
-      const dependencies = Object.fromEntries(
-        ["ai", "zod", "@types/node", "@types/json-schema", ...group.peers].map((name) => [
-          name,
-          version(name),
-        ]),
-      );
-      await writeFile(
-        join(app, "package.json"),
-        JSON.stringify({
-          private: true,
-          type: "module",
-          dependencies: { eve: `file:${tarball}`, ...dependencies },
-        }),
-      );
-      await writeFile(join(app, "pnpm-workspace.yaml"), "autoInstallPeers: false\n");
-      await runPnpmCommand({
-        args: ["install", "--ignore-scripts", "--config.minimum-release-age=0"],
-        cwd: app,
-      });
+      const app = await setupPackedConsumer("eve-packed-public-types-", [
+        "ai",
+        "zod",
+        "@types/node",
+        "@types/json-schema",
+        ...group.peers,
+      ]);
       await writeFile(
         join(app, "consumer.ts"),
         group.entries
@@ -259,6 +330,84 @@ describe("packed public declarations", () => {
         );
       }
       if (group.name === "core") {
+        await writeFile(
+          join(app, "cross-entrypoint.ts"),
+          `
+import { createAgent, createFetchHandler } from "eve/experimental/agent";
+import { memory } from "eve/experimental/agent/storage";
+import { defineHarness } from "eve/experimental/harness";
+import { createTranscriptBlockState, reduceTranscriptBlocks, turns } from "eve/events";
+import { webSearch } from "eve/tools/web_search";
+
+const harness = defineHarness({
+  next: () => ({ cancel: "policy-stop" }),
+  request: async (ctx, below) => {
+    const meta = ctx.turn?.metadata;
+    void meta;
+    const req = await below();
+    return {
+      ...req,
+      headers: req.headers === undefined ? undefined : { ...req.headers, "x-check": "1" },
+    };
+  },
+});
+
+const agent = createAgent(
+  {
+    harness,
+    instructions: "Cross-entrypoint consumer check.",
+    model: "openai/gpt-5.4",
+    tools: { search: webSearch({ provider: "exa" }) },
+  },
+  { storage: memory() },
+);
+
+export const handler = createFetchHandler(agent, {
+  authorize: () => ({ id: "alice" }),
+  beforeSend: (input) => ({ metadata: { ...input.metadata, seen: true } }),
+  canAccessSession: () => true,
+  onSessionCreated: async () => undefined,
+  transformChildEvent: (line) => line,
+});
+
+export async function checkSnapshot(sessionId: string) {
+  const snap = await agent.session(sessionId).snapshot();
+  const allTurns = turns(snap.view);
+  const blocks = snap.events.reduce(reduceTranscriptBlocks, createTranscriptBlockState());
+  return { allTurns, blocks };
+}
+`,
+        );
+        await writeFile(
+          join(app, "tsconfig.exact.json"),
+          JSON.stringify({
+            compilerOptions: {
+              exactOptionalPropertyTypes: true,
+              lib: ["ES2024", "DOM", "DOM.Iterable"],
+              module: "NodeNext",
+              moduleResolution: "NodeNext",
+              noEmit: true,
+              skipDefaultLibCheck: true,
+              skipLibCheck: true,
+              strict: true,
+              target: "ES2024",
+              types: ["node"],
+            },
+            include: ["cross-entrypoint.ts"],
+          }),
+        );
+        try {
+          await execute(
+            process.execPath,
+            [join(root, "node_modules/typescript/bin/tsc"), "-p", join(app, "tsconfig.exact.json")],
+            { cwd: app, maxBuffer: 2 * 1024 * 1024 },
+          );
+        } catch (error) {
+          throw new Error(
+            `cross-entrypoint exactOptionalPropertyTypes:\n${(error as { stdout?: string }).stdout ?? String(error)}`,
+            { cause: error },
+          );
+        }
         await execute(
           process.execPath,
           [
@@ -295,4 +444,238 @@ describe("packed public declarations", () => {
     },
     180_000,
   );
+
+  it("typechecks and loads core, browser client, Slack, and OTel in a clean consumer with no zod, @opentelemetry/api, or chat installed", async () => {
+    const app = await setupPackedConsumer("eve-packed-clean-consumer-", [
+      "ai",
+      "@types/node",
+      "@types/json-schema",
+    ]);
+    await writeFile(
+      join(app, "consumer.ts"),
+      [
+        'import type * as Eve from "eve";',
+        'import type * as Client from "eve/client";',
+        'import type * as ClientErrors from "eve/client/errors";',
+        'import type * as Events from "eve/events";',
+        'import type * as Extension from "eve/extension";',
+        'import type * as CodeExtension from "eve/extensions/code";',
+        'import type * as GitExtension from "eve/extensions/git";',
+        'import type * as CustomSkillsExtension from "eve/experimental/extensions/custom-skills";',
+        'import type * as A2a from "eve/channels/a2a";',
+        'import type * as Slack from "eve/channels/slack";',
+        'import type * as Otel from "eve/instrumentation/otel";',
+        "export type Verified = [typeof Eve, typeof Client, typeof ClientErrors, typeof Events, typeof Extension, typeof CodeExtension, typeof GitExtension, typeof CustomSkillsExtension, typeof A2a, typeof Slack, typeof Otel];",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(app, "standard-schema-consumer.ts"),
+      `
+import { defineAgent } from "eve";
+import type { Client, SessionStore } from "eve/client";
+import { createAgent } from "eve/experimental/agent";
+import { memory } from "eve/experimental/agent/storage";
+import { defineExtension, type MountedExtension } from "eve/extension";
+import code from "eve/extensions/code";
+import git from "eve/extensions/git";
+import customSkills from "eve/experimental/extensions/custom-skills";
+import { defineDynamicSchedules } from "eve/schedules";
+import { inMemoryScheduleProvider } from "eve/schedules/testing";
+import type { DeliveryResult } from "eve/sessions";
+import { defineTool } from "eve/tools";
+
+interface PlainStandardSchema<TInput, TOutput = TInput> {
+  readonly "~standard": {
+    readonly version: 1;
+    readonly vendor: "plain-test";
+    readonly types?: {
+      readonly input: TInput;
+      readonly output: TOutput;
+    };
+    readonly validate: (
+      value: unknown,
+    ) =>
+      | { readonly value: TOutput; readonly issues?: undefined }
+      | { readonly issues: ReadonlyArray<{ readonly message: string; readonly path?: ReadonlyArray<PropertyKey> }> };
+    readonly jsonSchema: {
+      readonly input: (options: { readonly target: string }) => Record<string, unknown>;
+      readonly output: (options: { readonly target: string }) => Record<string, unknown>;
+    };
+  };
+}
+
+declare function plainSchema<TInput, TOutput = TInput>(): PlainStandardSchema<TInput, TOutput>;
+
+const searchInputSchema = plainSchema<
+  { readonly query: string; readonly limit?: number },
+  { readonly query: string; readonly limit: number }
+>();
+const searchOutputSchema = plainSchema<{ readonly matches: readonly string[] }>();
+
+export const searchTool = defineTool({
+  description: "Search without zod.",
+  inputSchema: searchInputSchema,
+  outputSchema: searchOutputSchema,
+  label: {
+    start(input) {
+      const query: string = input.query;
+      const limit: number = input.limit;
+      // @ts-expect-error limit is inferred as number from Standard Schema output
+      const badLimit: string = input.limit;
+      void badLimit;
+      return \`\${query}:\${limit}\`;
+    },
+  },
+  approval: ({ toolInput }) => ((toolInput?.limit ?? 0) > 50 ? "user-approval" : "approved"),
+  execute: async (input) => {
+    const query: string = input.query;
+    const limit: number = input.limit;
+    return { matches: [\`\${query}#\${limit}\`] };
+  },
+});
+
+const extensionConfigSchema = plainSchema<
+  { readonly apiKey: string; readonly retries?: number },
+  { readonly apiKey: string; readonly retries: number }
+>();
+
+export const plainExtension = defineExtension({ config: extensionConfigSchema });
+export const mountedPlain: MountedExtension = plainExtension({ apiKey: "sk-plain" });
+// @ts-expect-error apiKey is required by the non-Zod Standard Schema input type
+plainExtension({});
+const plainRetries: number = plainExtension.config.retries;
+// @ts-expect-error retries is inferred as number from the Standard Schema output type
+const badRetries: string = plainExtension.config.retries;
+void plainRetries;
+void badRetries;
+
+export const mountedBuiltins: readonly MountedExtension[] = [code({}), git({}), customSkills({})];
+
+export const filesystemAgent = defineAgent({ model: "openai/gpt-5.4" });
+
+const structuredOutputSchema = plainSchema<{ readonly summary: string; readonly score: number }>();
+
+const embeddedAgent = createAgent({ model: "openai/gpt-5.4" }, { storage: memory() });
+export async function runStructured(client: Client, store: SessionStore) {
+  const embedded: DeliveryResult<{ readonly summary: string; readonly score: number }> =
+    await embeddedAgent.run("summarize", { outputSchema: structuredOutputSchema });
+  const score: number | undefined = embedded.data?.score;
+  // @ts-expect-error score is inferred as number from StandardJSONSchemaV1
+  const badScore: string | undefined = embedded.data?.score;
+  const fromClient = await (
+    await client.sessions.attach("s").send("summarize", { outputSchema: structuredOutputSchema })
+  ).result();
+  const fromStore = await (
+    await store.send({ message: "summarize", outputSchema: structuredOutputSchema })
+  ).result();
+  const a: string | undefined = fromClient.data?.summary;
+  const b: number | undefined = fromStore.data?.score;
+  void score;
+  void badScore;
+  void a;
+  void b;
+}
+
+const schedulePayloadSchema = plainSchema<
+  { readonly task: string; readonly priority?: number },
+  { readonly task: string; readonly priority: number }
+>();
+
+export const directSchedule = defineDynamicSchedules({
+  provider: inMemoryScheduleProvider(),
+  inputSchema: schedulePayloadSchema,
+  auth: ({ payload }) => {
+    const task: string = payload.task;
+    const priority: number = payload.priority;
+    // @ts-expect-error priority is inferred as number from Standard Schema output
+    const badPriority: string = payload.priority;
+    void task;
+    void priority;
+    void badPriority;
+    return null;
+  },
+  run: async ({ payload }) => {
+    const priority: number = payload.priority;
+    void priority;
+  },
+});
+
+export const preparedSchedule = defineDynamicSchedules({
+  provider: inMemoryScheduleProvider(),
+  inputSchema: schedulePayloadSchema,
+  preparePayload: (payload) => ({
+    label: \`\${payload.task}@\${payload.priority}\`,
+    priority: payload.priority,
+  }),
+  approval: {
+    create: ({ payload }) => {
+      const label: string = payload.label;
+      void label;
+      return "user-approval";
+    },
+  },
+  auth: () => null,
+  run: async ({ payload }) => {
+    const label: string = payload.label;
+    // @ts-expect-error prepared payload label is string, not number
+    const badLabel: number = payload.label;
+    void label;
+    void badLabel;
+  },
+});
+`,
+    );
+    await writeFile(
+      join(app, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          skipLibCheck: false,
+          skipDefaultLibCheck: true,
+          noEmit: true,
+          types: ["node"],
+          target: "ES2024",
+          module: "NodeNext",
+          lib: ["ES2024", "DOM", "DOM.Iterable"],
+        },
+        include: ["consumer.ts", "standard-schema-consumer.ts"],
+      }),
+    );
+    try {
+      await execute(process.execPath, [join(root, "node_modules/typescript/bin/tsc"), "-p", app], {
+        maxBuffer: 2 * 1024 * 1024,
+      });
+    } catch (error) {
+      throw new Error(
+        `clean consumer without zod:\n${(error as { stdout?: string }).stdout ?? String(error)}`,
+        { cause: error },
+      );
+    }
+    await execute(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        [
+          'import assert from "node:assert/strict";',
+          'const slack = await import("eve/channels/slack");',
+          'assert.equal(typeof slack.slackChannel, "function");',
+          'const client = await import("eve/client");',
+          'assert.equal(typeof client.Client, "function");',
+          'const { defineExtension } = await import("eve/extension");',
+          'const { defineTool } = await import("eve/tools");',
+          'const { defineDynamicSchedules } = await import("eve/schedules");',
+          'const { inMemoryScheduleProvider } = await import("eve/schedules/testing");',
+          'const ext = defineExtension({ config: { "~standard": { version: 1, vendor: "plain", validate: (v) => ({ value: { retries: (v && typeof v === "object" && "retries" in v ? v.retries : 2) } }) } } });',
+          "ext({});",
+          "assert.deepEqual(ext.config, { retries: 2 });",
+          'const tool = defineTool({ description: "ok", inputSchema: { "~standard": { version: 1, vendor: "plain", validate: (v) => ({ value: v }), jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) } } }, execute: async () => ({ ok: true }) });',
+          'assert.equal(tool.description, "ok");',
+          'const sched = defineDynamicSchedules({ provider: inMemoryScheduleProvider(), inputSchema: { "~standard": { version: 1, vendor: "plain", validate: (v) => ({ value: v }), jsonSchema: { input: () => ({ type: "object" }), output: () => ({ type: "object" }) } } }, auth: () => null, run: async () => {} });',
+          'assert.equal(sched.provider.kind, "in-memory");',
+        ].join("\n"),
+      ],
+      { cwd: app },
+    );
+  }, 180_000);
 });

@@ -54,7 +54,3 @@ export function readTaskPromotionCancel(promotion: TaskPromotion): TaskPromotion
   const callback = Reflect.get(promotion, TASK_PROMOTION_CANCEL);
   return typeof callback === "function" ? (callback as TaskPromotionCancel) : undefined;
 }
-
-export async function cancelPromotedTasks(tasks: readonly PromotedTaskCall[]): Promise<void> {
-  await Promise.allSettled(tasks.map((task) => task.onCancel?.()));
-}

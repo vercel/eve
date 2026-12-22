@@ -13,14 +13,7 @@ describe("onVendoredDependencyLog", () => {
     ["a dependency module id", { id: "/app/node_modules/dep/index.js" }],
     ["a dependency source location", { loc: { file: "/repo/node_modules/fixture/index.js" } }],
     ["a Windows dependency path", { id: "C:\\app\\node_modules\\dep\\index.js" }],
-    [
-      "eve's generated vendor modules",
-      { ids: ["/repo/packages/eve/.generated/compiled/js-yaml/index.js"] },
-    ],
-    [
-      "eve's published vendor modules",
-      { id: "/app/node_modules/eve/dist/src/compiled/js-yaml/index.js" },
-    ],
+    ["eve's published vendor modules", { id: "/app/node_modules/eve/dist/vendor/js-yaml.js" }],
   ])("drops a warning raised only by %s", (_, log) => {
     expect(forwardedLogs("warn", { message: "dependency detail", ...log })).toEqual([]);
   });
@@ -30,17 +23,14 @@ describe("onVendoredDependencyLog", () => {
     [
       "a module that only resembles a vendor path",
       "warn",
-      { ids: ["/app/agent/compiled/tool.ts", "/app/node_modules_backup/index.js"] },
+      { ids: ["/app/agent/vendor/tool.ts", "/app/node_modules_backup/index.js"] },
     ],
     [
       "authored code alongside a dependency",
       "warn",
       {
         id: "/app/agent/tools/evaluate.ts",
-        ids: [
-          "/app/agent/tools/evaluate.ts",
-          "/app/node_modules/eve/dist/src/compiled/vendor/index.js",
-        ],
+        ids: ["/app/agent/tools/evaluate.ts", "/app/node_modules/eve/dist/vendor/js-yaml.js"],
       },
     ],
     ["a module-less warning", "warn", { message: "unresolved entry" }],

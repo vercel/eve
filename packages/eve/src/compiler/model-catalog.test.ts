@@ -8,12 +8,12 @@ import {
   createCompiledRuntimeModelCatalogLoader,
   resolveCompiledRuntimeModelCatalogCachePath,
 } from "#compiler/model-catalog.js";
+import type { CatalogModel } from "#internal/model-catalog.js";
 import {
   catalogModelProviderSchema,
   catalogModelSchema,
   modelCatalogResponseSchema,
-  type CatalogModel,
-} from "#internal/model-catalog.js";
+} from "#internal/model-catalog-schemas.js";
 
 const MOCK_MODELS: CatalogModel[] = [
   {

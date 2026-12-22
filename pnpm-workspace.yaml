@@ -70,7 +70,7 @@ catalog:
   "@vercel/connect": "2.9.2"
   "@vercel/otel": "2.3.0"
   "@vercel/sandbox": "4.0.0"
-  "@workflow/world-postgres": "5.8.0"
+  "@workflow/world-postgres": "5.9.0"
   ai: "^7.1.4"
   better-auth: "1.7.21"
   marked: "18.2.0"
@@ -97,9 +97,8 @@ overrides:
   "tar@<7.5.24": "7.5.24"
   "ws@>=7.0.0 <7.5.14": "7.5.14"
   "ws@>=8.0.0 <8.23.0": "8.23.1"
-  # eve ships one vendored Zod (packages/eve/scripts/vendor-compiled/zod.mjs).
-  # @vercel/cli-config, which @vercel/oidc uses, pins its own Zod 4 release,
-  # and the vendor build fails on a second copy.
+  # @vercel/cli-config, which @vercel/oidc uses, pins its own Zod 4 release;
+  # align it to the workspace Zod catalog version.
   "@vercel/cli-config>zod": "catalog:"
   # Third-party packages such as @vercel/connect and capable-kit peer on eve.
   # Without an override, pnpm can resolve those peers to a published eve from
@@ -111,6 +110,10 @@ overrides:
   "@mongodb-js/zstd:optional": "-"
   "cbor-extract:optional": "-"
   "node-liblzma:optional": "-"
+
+patchedDependencies:
+  "@ai-sdk/mcp@2.0.114": patches/@ai-sdk__mcp@2.0.114.patch
+  "@workflow/core@5.13.2": patches/@workflow__core@5.13.2.patch
 
 minimumReleaseAge: 2880 # 2 days
 
@@ -124,3 +127,4 @@ minimumReleaseAgeExclude:
   - nitro
   - typescript
   - "@typescript/*"
+  - "mixpart@0.0.7"

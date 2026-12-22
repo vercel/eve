@@ -315,6 +315,31 @@ export interface BoardClient {
   held(claim: BoardClaim): BoardHeldTask;
   createTask(channel: string, task: BoardNewTask): Promise<BoardMessage>;
   assignTask(taskId: string, actor: string | null): Promise<BoardMessage>;
+  createChannel(
+    path: string,
+    options?: { readonly private?: boolean },
+  ): Promise<{ readonly path: string; readonly created: boolean }>;
+  createGrants(
+    grants: readonly BoardGrantInput[],
+    options?: { readonly lockMeOut?: boolean },
+  ): Promise<readonly BoardGrant[]>;
+}
+
+export type BoardGrantPrincipal =
+  | { readonly kind: "user"; readonly email?: string; readonly userId?: string }
+  | { readonly kind: "project"; readonly project: string; readonly environments?: string[] }
+  | { readonly kind: "app"; readonly app: string }
+  | { readonly kind: "all-users" }
+  | { readonly kind: "everyone" };
+
+export interface BoardGrantInput {
+  readonly principals: readonly BoardGrantPrincipal[];
+  readonly can: Readonly<Record<string, "all" | "none" | readonly BoardPermission[]>>;
+}
+
+export interface BoardGrant {
+  readonly id: string;
+  readonly can: Readonly<Record<string, "all" | readonly string[]>>;
 }
 
 /** Which board the agent reads and writes, and as whom. */
@@ -758,6 +783,23 @@ export function createBoardClient(
       return messageOf(created.task);
     },
     assignTask: async (taskId, actor) => messageOf(await handle.tasks.assign(taskId, actor)),
+    async createChannel(path, options = {}) {
+      const { channel, created } = await handle.createChannel(
+        path,
+        options.private === true ? { private: true } : {},
+      );
+      return { created, path: channel.path };
+    },
+    async createGrants(grants, options = {}) {
+      const { grants: written } = await handle.createGrants(
+        grants.map((grant) => ({
+          can: { ...grant.can },
+          principals: [...grant.principals],
+        })),
+        options.lockMeOut === true ? { lockMeOut: true } : {},
+      );
+      return written.map((grant) => ({ can: grant.can, id: grant.id }));
+    },
   };
 }
 

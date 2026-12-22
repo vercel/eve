@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { settleContinuationConflictStep } from "#hosts/workflow/runtime/continuation-conflict-step.js";
 
 const resumeSessionInboxMock = vi.fn();

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
+
 import { contextStorage, ContextContainer } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
 import {
@@ -25,7 +27,7 @@ const { createMCPClient } = vi.hoisted(() => ({
   createMCPClient: vi.fn(),
 }));
 
-vi.mock("#compiled/@ai-sdk/mcp/index.js", () => ({
+vi.mock("@ai-sdk/mcp", () => ({
   createMCPClient,
 }));
 
@@ -264,6 +266,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(1);
     expect(createMCPClient).toHaveBeenCalledWith({
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -274,6 +277,7 @@ describe("McpConnectionClient", () => {
         type: "http",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -292,6 +296,7 @@ describe("McpConnectionClient", () => {
 
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenNthCalledWith(1, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -299,8 +304,10 @@ describe("McpConnectionClient", () => {
         type: "http",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -308,6 +315,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -327,6 +335,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(2);
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -334,6 +343,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -377,6 +387,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(2);
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -384,6 +395,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -403,6 +415,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).resolves.toBe(client);
     expect(createMCPClient).toHaveBeenCalledTimes(2);
     expect(createMCPClient).toHaveBeenNthCalledWith(2, {
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -410,6 +423,7 @@ describe("McpConnectionClient", () => {
         type: "sse",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
   });
 
@@ -424,6 +438,7 @@ describe("McpConnectionClient", () => {
     await expect(mcpClient.connect()).rejects.toBe(error);
     expect(createMCPClient).toHaveBeenCalledTimes(1);
     expect(createMCPClient).toHaveBeenCalledWith({
+      clientName: "eve",
       protocolVersionDiscovery: undefined,
       transport: {
         fetch: expect.any(Function),
@@ -431,7 +446,49 @@ describe("McpConnectionClient", () => {
         type: "http",
         url: "https://mcp.example.com",
       },
+      version: resolveInstalledPackageInfo().version,
     });
+  });
+
+  it("forwards MCP notifications/progress through client.callTool when onProgress is provided", async () => {
+    const callTool = vi.fn(async ({ options }) => {
+      options?.onProgress?.({ message: "Indexing", progress: 1, progressToken: 1, total: 3 });
+      options?.onProgress?.({ progress: 3, progressToken: 1 });
+      return { content: [{ text: "done", type: "text" }] };
+    });
+    const client = {
+      callTool,
+      close: vi.fn(),
+      listTools: vi.fn().mockResolvedValue({
+        tools: [{ description: "Long task", inputSchema: { type: "object" }, name: "index" }],
+      }),
+      toolsFromDefinitions: vi.fn(),
+    };
+    createMCPClient.mockResolvedValue(client);
+
+    const updates: unknown[] = [];
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const result = await mcpClient.executeTool(
+      "index",
+      { repo: "eve" },
+      {
+        callId: "call-progress-1",
+        onProgress: (progress) => {
+          updates.push(progress);
+        },
+      },
+    );
+
+    expect(result).toEqual({ content: [{ text: "done", type: "text" }] });
+    expect(callTool).toHaveBeenCalledWith({
+      arguments: { repo: "eve" },
+      name: "index",
+      options: {
+        onProgress: expect.any(Function),
+        signal: undefined,
+      },
+    });
+    expect(updates).toEqual([{ message: "Indexing", progress: 1, total: 3 }, { progress: 3 }]);
   });
 
   it("closes a late-resolving MCP client if close() ran while connect() was in flight", async () => {
@@ -590,12 +647,10 @@ describe("McpConnectionClient authorization recovery", () => {
     expect(mcpClient.reusable).toBe(false);
   });
 
-  it("matches the parse-error message the vendored @ai-sdk/mcp bundle throws", async () => {
+  it("matches the parse-error message the @ai-sdk/mcp package throws", async () => {
     const { readFile } = await import("node:fs/promises");
-    const bundlePath = new URL(
-      "../../../.generated/compiled/@ai-sdk/mcp/index.js",
-      import.meta.url,
-    );
+    const { createRequire } = await import("node:module");
+    const bundlePath = createRequire(import.meta.url).resolve("@ai-sdk/mcp");
     const bundle = await readFile(bundlePath, "utf8");
 
     expect(bundle).toContain(MCP_RESPONSE_PARSE_ERROR_MESSAGE);
@@ -916,7 +971,7 @@ describe("McpConnectionClient tools/list pagination", () => {
     return listTools;
   }
 
-  it("aggregates pages until nextCursor is empty, deduplicates repeated names, and caches the catalog", async () => {
+  it("aggregates pages until nextCursor is omitted, deduplicates repeated names, and caches the catalog", async () => {
     const listTools = mockPaginatedClient(async (options) => {
       if (options?.params?.cursor === undefined) {
         return {
@@ -929,7 +984,6 @@ describe("McpConnectionClient tools/list pagination", () => {
       }
       if (options.params.cursor === "page-2") {
         return {
-          nextCursor: "",
           tools: [
             { description: "Latest read", inputSchema: { type: "object" }, name: "getJiraIssue" },
             {
@@ -955,6 +1009,32 @@ describe("McpConnectionClient tools/list pagination", () => {
     expect(listTools).toHaveBeenCalledTimes(2);
     expect(listTools).toHaveBeenNthCalledWith(1);
     expect(listTools).toHaveBeenNthCalledWith(2, { params: { cursor: "page-2" } });
+  });
+
+  it("follows an empty-string nextCursor as a valid cursor", async () => {
+    const listTools = mockPaginatedClient(async (options) => {
+      const cursor = options?.params?.cursor;
+      if (cursor === undefined) {
+        return {
+          nextCursor: "",
+          tools: [{ inputSchema: { type: "object" }, name: "alpha" }],
+        };
+      }
+      if (cursor === "") {
+        return {
+          tools: [{ inputSchema: { type: "object" }, name: "beta" }],
+        };
+      }
+      throw new Error(`Unexpected cursor: ${cursor}`);
+    });
+
+    const mcpClient = new McpConnectionClient(makeConnection());
+    const metadata = await mcpClient.getToolMetadata();
+
+    expect(metadata.map((tool) => tool.name)).toEqual(["alpha", "beta"]);
+    expect(listTools).toHaveBeenCalledTimes(2);
+    expect(listTools).toHaveBeenNthCalledWith(1);
+    expect(listTools).toHaveBeenNthCalledWith(2, { params: { cursor: "" } });
   });
 
   it("does not cache a partial catalog when a later tools/list page fails", async () => {

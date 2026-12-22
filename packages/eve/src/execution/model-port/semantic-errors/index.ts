@@ -4,13 +4,10 @@ import {
   type SemanticErrorSummary,
 } from "./rule.js";
 import { extractErrorSignals, type ErrorSignals } from "./signals.js";
-import { MODEL_PROVIDER_RULES } from "./rules/model-provider.js";
-import { SYSTEM_RULES } from "./rules/system.js";
 
 export { extractErrorSignals, type ErrorLink, type ErrorSignals } from "./signals.js";
 export type { LinkPredicate, SemanticErrorRule, SemanticErrorSummary } from "./rule.js";
 
-const CORE_RULES: readonly SemanticErrorRule[] = [...MODEL_PROVIDER_RULES, ...SYSTEM_RULES];
 const DOMAIN_RULES: SemanticErrorRule[] = [];
 
 export function registerSemanticErrorRules(rules: readonly SemanticErrorRule[]): () => void {
@@ -25,10 +22,7 @@ export function registerSemanticErrorRules(rules: readonly SemanticErrorRule[]):
 }
 
 export function summarizeKnownErrorSignals(signals: ErrorSignals): SemanticErrorSummary | null {
-  return (
-    evaluateSemanticErrorRules(DOMAIN_RULES, signals) ??
-    evaluateSemanticErrorRules(CORE_RULES, signals)
-  );
+  return evaluateSemanticErrorRules(DOMAIN_RULES, signals);
 }
 
 export function summarizeKnownError(error: unknown): SemanticErrorSummary | null {

@@ -5,10 +5,13 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import type { HarnessCallContext, HarnessCallOverrides } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
-import { EmptyModelResponseError, toModelCallError } from "./errors.js";
+import { EmptyModelResponseError, toModelCallError as rawToModelCallError } from "./errors.js";
+import { eveModelErrorsPort } from "./gateway-errors.js";
+
+const toModelCallError = (error: unknown) => rawToModelCallError(error, eveModelErrorsPort);
 
 vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#shared/wait-with-signal.js")>()),
@@ -23,9 +26,10 @@ const session: HarnessCallContext = {
   request: { instructions: [], messages: [], tools: {} },
   rewriteHistory: () => {},
   sessionId: "session-alice",
+  step: 0,
   turnId: "turn-1",
 };
-const stack = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
+const stack = stackOf([{ harness: defaultCoreHarness, label: "eve" }]);
 const busy = () => Object.assign(new Error("The provider is busy."), { isRetryable: true });
 const inContext = <T>(fn: () => Promise<T>) => contextStorage.run(new ContextContainer(), fn);
 
@@ -90,7 +94,11 @@ describe("default retry call layer", () => {
       }),
     );
     const tools = {
-      web_search: { deferred: false, description: "Search the web.", name: "web_search" },
+      web_search: {
+        description: "Search the web.",
+        name: "web_search",
+        visibility: "direct" as const,
+      },
     };
     const ctx = { ...session, request: { ...session.request, tools } };
     const menus: HarnessCallOverrides["tools"][] = [];

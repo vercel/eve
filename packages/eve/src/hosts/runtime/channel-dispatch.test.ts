@@ -21,7 +21,7 @@ describe("channel dispatch reliability", () => {
     const registry = createRuntimeChannelRegistry({});
     expect(() => registry.require("deleted-channel", "s1")).toThrow(ChannelNotRegisteredError);
     expect(() => registry.require("deleted-channel", "s1")).toThrow(
-      /is not registered on this EveRuntime for session "s1"/,
+      /is not registered on this agent for session "s1"/,
     );
   });
 

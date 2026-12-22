@@ -6,7 +6,7 @@ vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getWorld: async () => ({ runs: { get: mocks.run }, getDeploymentId: async () => "new" }),
   resolveRunEncryptionKey: mocks.encryption,
 }));
-vi.mock("#compiled/@workflow/core/serialization.js", () => ({
+vi.mock("@workflow/core/serialization", () => ({
   hydrateWorkflowArguments: mocks.hydrate,
 }));
 const session = {

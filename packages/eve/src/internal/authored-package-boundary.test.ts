@@ -83,7 +83,7 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     });
   });
 
-  it("externalizes #compiled imports to the eve/internal/compiled export in a portable build", async () => {
+  it("externalizes framework contract imports to frozen v1 eve/internal/compiled exports in a portable build", async () => {
     const plugin = createGenerationPackageBoundaryPlugin({
       externalDependencies: [],
       packageRoot: join(PACKAGE_ROOT, "test/consumer-app"),
@@ -94,9 +94,14 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     };
     const importer = join(PACKAGE_ROOT, "dist/src/self-modification/extension/config-schema.js");
 
-    await expect(
-      resolveThrough(plugin, resolve, "#compiled/zod/index.js", importer),
-    ).resolves.toEqual({ external: true, id: "eve/internal/compiled/zod/index.js" });
+    await expect(resolveThrough(plugin, resolve, "zod", importer)).resolves.toEqual({
+      external: true,
+      id: "eve/internal/compiled/zod/index.js",
+    });
+    await expect(resolveThrough(plugin, resolve, "@opentelemetry/api", importer)).resolves.toEqual({
+      external: true,
+      id: "eve/internal/compiled/@opentelemetry/api/index.js",
+    });
     await expect(resolveThrough(plugin, resolve, "#shared/git.js", importer)).rejects.toThrow(
       /Cannot compile a portable bundle/,
     );

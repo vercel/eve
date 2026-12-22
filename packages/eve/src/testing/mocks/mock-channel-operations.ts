@@ -6,7 +6,7 @@ import type {
   ChannelSendOptions,
   ChannelSource,
 } from "#channel/channel-operations.js";
-import { type Answer, answerSchema } from "#shared/input.js";
+import { parseAnswers, type Answer } from "#shared/input.js";
 
 export type ObservedChannelDelivery<TState> =
   | (ChannelSendOptions<TState> & { readonly message: MessageContent })
@@ -32,7 +32,7 @@ export function mockChannelContext<TState = undefined>(
         async respond(answers, options) {
           return (await observeDelivery(continuationToken, {
             ...options,
-            answers: answerSchema.array().parse(answers),
+            answers: parseAnswers(answers),
           })) as never;
         },
         async cancel() {

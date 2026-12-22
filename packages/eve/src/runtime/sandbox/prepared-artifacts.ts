@@ -6,10 +6,10 @@ import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts
 import { resolveRuntimeCompilerArtifactPaths } from "#runtime/loaders/bundled-artifacts.js";
 import {
   createSandboxPreparedArtifactsManifest,
-  sandboxPreparedArtifactsManifestSchema,
   type SandboxPreparedArtifactEntry,
   type SandboxPreparedArtifactsManifest,
 } from "#shared/sandbox-prepared-artifacts.js";
+import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts-schemas.js";
 import type { SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
 
 export async function writeSandboxPreparedArtifactsManifest(input: {
