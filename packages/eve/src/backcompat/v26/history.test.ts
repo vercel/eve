@@ -8,7 +8,7 @@ import {
   KITCHEN_SINK,
   PENDING_APPROVAL,
   STEER_AND_CANCEL,
-} from "#backcompat/v26/history.fixtures.js";
+} from "#testing/v26-history.fixtures.js";
 import {
   convertLegacyEvents,
   createV26HistoryReader,

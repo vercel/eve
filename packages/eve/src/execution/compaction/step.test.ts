@@ -2549,4 +2549,52 @@ describe("compaction start lifecycle events", () => {
     ]);
     expect(issues).toEqual([]);
   });
+
+  it("preserves own __proto__ properties in tool-result payloads cloned into compaction ctx.history", async () => {
+    const payload = JSON.parse('{"__proto__":null,"ok":true}') as Record<string, unknown>;
+    let observed: Record<string, unknown> | undefined;
+    await createBareStepRunner({
+      agent: {
+        compactionStrategy: async (ctx) => {
+          const toolMessage = ctx.history.find((entry) => entry.role === "tool");
+          if (toolMessage !== undefined && Array.isArray(toolMessage.content)) {
+            const part = toolMessage.content[0];
+            if (part?.type === "tool-result") {
+              observed = part.output as Record<string, unknown>;
+            }
+          }
+          return undefined;
+        },
+        model: { contextWindowTokens: 200_000, id: "step-model" },
+      },
+      resolveModel: async () => mockModel(vi.fn(async () => answer())),
+      tools: new Map(),
+    })(
+      sessionOf("proto-clone", [
+        { content: "Hi", kind: "user", role: "user" },
+        {
+          content: [{ input: {}, toolCallId: "c1", toolName: "inspect", type: "tool-call" }],
+          role: "assistant",
+        },
+        {
+          content: [
+            {
+              output: { type: "json", value: payload as never },
+              toolCallId: "c1",
+              toolName: "inspect",
+              type: "tool-result",
+            },
+          ],
+          role: "tool",
+        },
+      ]),
+      { message: "Continue." },
+    );
+
+    expect(observed).toBeDefined();
+    expect(Object.hasOwn(observed!, "__proto__")).toBe(true);
+    expect(observed!["__proto__"]).toBeNull();
+    expect(Object.getPrototypeOf(observed!)).toBe(Object.prototype);
+    expect(observed!.ok).toBe(true);
+  });
 });

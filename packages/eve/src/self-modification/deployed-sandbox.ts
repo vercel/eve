@@ -38,7 +38,9 @@ export function defineDeployedSelfModificationSandbox(
       if (sandbox.setNetworkPolicy === undefined) {
         throw new Error("Production self-modification requires mutable sandbox network policy.");
       }
-      const capableSandbox = { ...sandbox, setNetworkPolicy: sandbox.setNetworkPolicy };
+      const capableSandbox = sandbox as typeof sandbox & {
+        readonly setNetworkPolicy: NonNullable<typeof sandbox.setNetworkPolicy>;
+      };
       const token = await createGitHubCredentialProvider(deployed.credentials).resolve({
         capability: "checkout",
         repository: deployed.repository,
