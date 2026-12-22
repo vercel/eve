@@ -118,6 +118,12 @@ export default defineSandbox(() => environment.open());
     };
   }
 
+  async function createExisting(workspace: string, names: readonly string[]): Promise<void> {
+    for (const name of names) {
+      await createRepository(join(workspace, name), { "AGENTS.md": `EXISTING_${name}\n` });
+    }
+  }
+
   const matching = (texts: readonly string[], text: string) =>
     texts.filter((candidate) => candidate.includes(text));
 
@@ -217,5 +223,68 @@ export default defineSandbox(() => environment.open());
       `git clone file://${removed.upstream}/gone && rm -rf ${removed.workspace}`,
     ]);
     expect(matching(failed.userTexts(2), "could not be loaded after a clone")).toHaveLength(1);
+  });
+
+  it("ignores an unused CLAUDE.md link and never falls back from an escaping AGENTS.md", async () => {
+    const { agentRoot, upstream, workspace } = await setup();
+    await mkdir(upstream);
+    await writeFile(join(upstream, "secret.txt"), "OUTSIDE_TEXT\n");
+    await createRepository(join(upstream, "primary"), { "AGENTS.md": "PRIMARY_RULE\n" });
+    await symlink(join(upstream, "secret.txt"), join(upstream, "primary", "CLAUDE.md"));
+    await commitAll(join(upstream, "primary"));
+    await createRepository(join(upstream, "escaping"), { "CLAUDE.md": "FALLBACK_RULE\n" });
+    await symlink(join(upstream, "secret.txt"), join(upstream, "escaping", "AGENTS.md"));
+    await commitAll(join(upstream, "escaping"));
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/primary && git clone file://${upstream}/escaping`,
+    ]);
+
+    expect(matching(userTexts(2), "PRIMARY_RULE")).toHaveLength(1);
+    expect(matching(userTexts(2), "OUTSIDE_TEXT")).toEqual([]);
+    expect(matching(userTexts(2), "FALLBACK_RULE")).toEqual([]);
+    const notes = matching(userTexts(2), "links outside its repository");
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toContain(`${workspace}/escaping/AGENTS.md`);
+    expect(notes[0]).not.toContain(`${workspace}/primary/`);
+  });
+
+  it("loads new clones, hidden ones included, and leaves out checkouts that were already there", async () => {
+    const { agentRoot, upstream, workspace } = await setup();
+    await createExisting(workspace, ["a1", "a2", "a3", "a4", "a5", "a6"]);
+    for (const name of ["zulu", "hidden", "nested", "again"]) {
+      await createRepository(join(upstream, name), { "AGENTS.md": `RULE_${name}\n` });
+    }
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/zulu`,
+      `git clone file://${upstream}/hidden .hidden && git clone file://${upstream}/nested .cache/.nested`,
+      `rm -rf a1 && git clone file://${upstream}/again a1`,
+    ]);
+
+    expect(matching(userTexts(2), "RULE_zulu")).toHaveLength(1);
+    expect(matching(userTexts(3), "RULE_hidden")).toHaveLength(1);
+    expect(matching(userTexts(3), "RULE_nested")).toHaveLength(1);
+    expect(matching(userTexts(4), "RULE_again")).toHaveLength(1);
+    expect(matching(userTexts(4), "EXISTING_")).toEqual([]);
+    expect(matching(userTexts(4), "Repository instructions status")).toEqual([]);
+  });
+
+  it("picks up a background clone that finishes between calls at the next clone", async () => {
+    const { agentRoot, upstream, workspace } = await setup();
+    await createExisting(workspace, ["a1", "a2", "a3", "a4", "a5"]);
+    await createRepository(join(upstream, "slow"), { "AGENTS.md": "SLOW_RULE\n" });
+    await createRepository(join(upstream, "next"), { "AGENTS.md": "NEXT_RULE\n" });
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `(while [ ! -e go ]; do sleep 0.05; done; git clone -q file://${upstream}/slow && touch cloned) > /dev/null 2>&1 &`,
+      `touch go; while [ ! -e cloned ]; do sleep 0.05; done`,
+      `git clone file://${upstream}/next`,
+    ]);
+
+    expect(matching(userTexts(3), "SLOW_RULE")).toEqual([]);
+    expect(matching(userTexts(4), "SLOW_RULE")).toHaveLength(1);
+    expect(matching(userTexts(4), "NEXT_RULE")).toHaveLength(1);
+    expect(matching(userTexts(4), "EXISTING_")).toEqual([]);
   });
 });

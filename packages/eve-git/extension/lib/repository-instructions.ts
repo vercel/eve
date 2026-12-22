@@ -14,6 +14,7 @@ const MAX_NOTES = 20;
 type InstructionsSandbox = Pick<SandboxSession, "resolvePath" | "run">;
 
 interface RepositoryInstructions {
+  readonly existingCheckouts: readonly string[] | null;
   readonly files: readonly ProjectInstructionsFile[];
   readonly notes: readonly string[];
   readonly settledRoots: readonly string[];
@@ -21,10 +22,11 @@ interface RepositoryInstructions {
 
 const repositoryInstructions = defineState<RepositoryInstructions>(
   "git.repository-instructions",
-  () => ({ files: [], notes: [], settledRoots: [] }),
+  () => ({ existingCheckouts: null, files: [], notes: [], settledRoots: [] }),
 );
 
 interface Checkout {
+  readonly id: string;
   readonly root: string;
   readonly escapes: string | null;
 }
@@ -33,16 +35,19 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
   const result = await sandbox.run({
     command: [
       `w=$(realpath -- ${shellQuote(sandbox.resolvePath(""))}) || exit 1`,
-      `for g in "$w"/*/.git "$w"/*/*/.git; do`,
-      `  [ -e "$g" ] || continue`,
-      `  r=\${g%/.git}`,
-      `  escapes=`,
-      `  for n in AGENTS.md CLAUDE.md; do`,
-      `    [ -f "$r/$n" ] || continue`,
-      `    t=$(realpath -- "$r/$n") || exit 1`,
-      `    case "$t" in "$r"/*) ;; *) escapes="$r/$n" ;; esac`,
+      `for d in "$w"/* "$w"/.[!.]* "$w"/..?*; do`,
+      `  for r in "$d" "$d"/* "$d"/.[!.]* "$d"/..?*; do`,
+      `    [ -e "$r/.git" ] || continue`,
+      `    created=$(head -n 1 "$r/.git/logs/HEAD" 2>/dev/null | cksum)`,
+      `    escapes=`,
+      `    for n in AGENTS.md CLAUDE.md; do`,
+      `      [ -f "$r/$n" ] && [ -s "$r/$n" ] || continue`,
+      `      t=$(realpath -- "$r/$n") || exit 1`,
+      `      case "$t" in "$r"/*) ;; *) escapes="$r/$n" ;; esac`,
+      `      break`,
+      `    done`,
+      `    printf '%s\\0%s\\0%s\\0' "$r" "$created" "$escapes"`,
       `  done`,
-      `  printf '%s\\0%s\\0' "$r" "$escapes"`,
       `done`,
     ].join("\n"),
   });
@@ -51,65 +56,111 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
   }
   const fields = result.stdout.split("\0");
   const checkouts: Checkout[] = [];
-  for (let i = 0; i + 1 < fields.length; i += 2) {
-    checkouts.push({ escapes: fields[i + 1] || null, root: fields[i]! });
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    const root = fields[i]!;
+    checkouts.push({ escapes: fields[i + 2] || null, id: `${root}\n${fields[i + 1]}`, root });
   }
   return checkouts;
+}
+
+function addNote(state: RepositoryInstructions, note: string): RepositoryInstructions {
+  return state.notes.includes(note)
+    ? state
+    : { ...state, notes: [...state.notes, note].slice(-MAX_NOTES) };
+}
+
+function failureNote(subject: string, error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  return `${subject}: ${detail}. Read the repository's AGENTS.md before you plan or work in it.`;
+}
+
+function settle(state: RepositoryInstructions, root: string, note?: string) {
+  const settled = { ...state, settledRoots: [...state.settledRoots, root] };
+  return note === undefined ? settled : addNote(settled, note);
+}
+
+function addFile(
+  state: RepositoryInstructions,
+  root: string,
+  file: ProjectInstructionsFile,
+): RepositoryInstructions {
+  const same = state.files.find((loaded) => loaded.content === file.content);
+  if (same !== undefined) {
+    return settle(
+      state,
+      root,
+      `${file.path} has the same content as ${same.path}, which is loaded.`,
+    );
+  }
+  const files = [...state.files, file];
+  const totalBytes = files.reduce((total, { content }) => total + Buffer.byteLength(content), 0);
+  if (files.length > MAX_REPOSITORIES || totalBytes > MAX_TOTAL_BYTES) {
+    return settle(
+      state,
+      root,
+      `${file.path} was not loaded because the limit for repository instructions was reached. Read it before you plan or work in that repository.`,
+    );
+  }
+  return settle({ ...state, files }, root);
+}
+
+export async function recordExistingCheckouts(
+  getSandbox: () => Promise<InstructionsSandbox>,
+): Promise<void> {
+  if (repositoryInstructions.get().existingCheckouts !== null) return;
+  let existingCheckouts: readonly string[] = [];
+  let note: string | undefined;
+  try {
+    existingCheckouts = (await listCheckouts(await getSandbox())).map(({ id }) => id);
+  } catch (error) {
+    note = failureNote("Existing repositories could not be listed before a clone", error);
+  }
+  repositoryInstructions.update((state) => {
+    if (state.existingCheckouts !== null) return state;
+    const recorded = { ...state, existingCheckouts };
+    return note === undefined ? recorded : addNote(recorded, note);
+  });
 }
 
 export async function loadClonedRepositoryInstructions(
   getSandbox: () => Promise<InstructionsSandbox>,
 ): Promise<void> {
-  let { files, notes, settledRoots } = repositoryInstructions.get();
-  const settle = (root: string, note?: string) => {
-    settledRoots = [...settledRoots, root];
-    if (note !== undefined) notes = [...notes, note].slice(-MAX_NOTES);
-  };
-  const fail = (subject: string, error: unknown) => {
-    const detail = error instanceof Error ? error.message : String(error);
-    const note = `${subject} could not be loaded after a clone: ${detail}. Read the repository's AGENTS.md before you plan or work in it.`;
-    if (!notes.includes(note)) notes = [...notes, note].slice(-MAX_NOTES);
-  };
+  const update = (
+    root: string,
+    change: (state: RepositoryInstructions) => RepositoryInstructions,
+  ) =>
+    repositoryInstructions.update((state) =>
+      state.settledRoots.includes(root) ? state : change(state),
+    );
   try {
     const sandbox = await getSandbox();
-    for (const { escapes, root } of await listCheckouts(sandbox)) {
-      if (settledRoots.includes(root)) continue;
+    const { existingCheckouts, settledRoots } = repositoryInstructions.get();
+    for (const { escapes, id, root } of await listCheckouts(sandbox)) {
+      if (existingCheckouts?.includes(id) || settledRoots.includes(root)) continue;
       if (escapes !== null) {
-        settle(root, `${escapes} was not loaded because it links outside its repository.`);
+        update(root, (state) =>
+          settle(state, root, `${escapes} was not loaded because it links outside its repository.`),
+        );
         continue;
       }
-      let file: ProjectInstructionsFile | null;
       try {
-        file = await readProjectInstructions({
+        const file = await readProjectInstructions({
           resolvePath: (name) => posix.join(root, name),
           run: (options) => sandbox.run(options),
         });
+        if (file !== null) update(root, (state) => addFile(state, root, file));
       } catch (error) {
-        fail(`Instructions in ${root}`, error);
-        continue;
-      }
-      if (file === null) continue;
-      const same = files.find((loaded) => loaded.content === file.content);
-      const totalBytes = [...files, file].reduce(
-        (total, { content }) => total + Buffer.byteLength(content),
-        0,
-      );
-      if (same !== undefined) {
-        settle(root, `${file.path} has the same content as ${same.path}, which is loaded.`);
-      } else if (files.length >= MAX_REPOSITORIES || totalBytes > MAX_TOTAL_BYTES) {
-        settle(
-          root,
-          `${file.path} was not loaded because the limit for repository instructions was reached. Read it before you plan or work in that repository.`,
+        const note = failureNote(
+          `Instructions in ${root} could not be loaded after a clone`,
+          error,
         );
-      } else {
-        files = [...files, file];
-        settle(root);
+        update(root, (state) => addNote(state, note));
       }
     }
   } catch (error) {
-    fail("Repository instructions", error);
+    const note = failureNote("Repository instructions could not be loaded after a clone", error);
+    repositoryInstructions.update((state) => addNote(state, note));
   }
-  repositoryInstructions.update(() => ({ files, notes, settledRoots }));
 }
 
 export function clonedRepositoryInstructions(index: number) {

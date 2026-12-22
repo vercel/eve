@@ -80,7 +80,7 @@ The extension reads `AGENTS.md` from the workspace root, or `CLAUDE.md` when the
 
 The extension reads the file once per session, with one sandbox command at the start of the first turn, which starts the session's sandbox. Later edits to the file reach the model only when it reads the file itself. If the read fails, the turn continues without project instructions, and the next model call tries again. For other directories, the extension's instructions tell the model to read the nearest `AGENTS.md` or `CLAUDE.md` before working there.
 
-With `eve/extensions/git` mounted, cloning a repository into the workspace, or up to two folders deep, adds that repository's `AGENTS.md` or `CLAUDE.md` to the next model call. eve labels the file as repository guidance that cannot override your agent's instructions, but treat it as untrusted text. Up to five files and 128 KiB join a session. eve lists the path of any file it leaves out.
+With `eve/extensions/git` mounted, cloning a repository into the workspace, or up to two folders deep, adds that repository's `AGENTS.md` or `CLAUDE.md` to the next model call. Repositories that were there before the session's first clone are left out. eve labels the file as repository guidance that cannot override your agent's instructions, but treat it as untrusted text. Up to five files and 128 KiB join a session. eve lists the path of any file it leaves out.
 
 [Publish with the Git Extension (Broker, Authorize, and Attribution)](./_parts/code-extension/git-publishing.mdx "eve:include")
 

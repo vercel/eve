@@ -1,16 +1,26 @@
 import { call } from "eve/events";
-import { defineHook } from "eve/hooks";
+import { defineHook, type HookContext } from "eve/hooks";
 
-import { loadClonedRepositoryInstructions } from "../lib/repository-instructions.ts";
+import {
+  loadClonedRepositoryInstructions,
+  recordExistingCheckouts,
+} from "../lib/repository-instructions.ts";
+
+function cloneCall(view: HookContext["view"], callId: string) {
+  const current = call(view, callId);
+  if (current?.kind !== "tool" || !/^(?:bash|gh|.+__gh)$/u.test(current.name)) return undefined;
+  const { command } = (current.input ?? {}) as { readonly command?: unknown };
+  return typeof command === "string" && /\bclone\b/u.test(command) ? current : undefined;
+}
 
 export default defineHook({
   events: {
+    async "call.started"(event, ctx) {
+      if (cloneCall(ctx.view, event.data.callId) === undefined) return;
+      await recordExistingCheckouts(() => ctx.getSandbox());
+    },
     async "call.settled"(event, ctx) {
-      const settled = call(ctx.view, event.data.callId);
-      if (settled?.kind !== "tool" || settled.state !== "completed") return;
-      if (!/^(?:bash|gh|.+__gh)$/u.test(settled.name)) return;
-      const { command } = (settled.input ?? {}) as { readonly command?: unknown };
-      if (typeof command !== "string" || !/\bclone\b/u.test(command)) return;
+      if (cloneCall(ctx.view, event.data.callId)?.state !== "completed") return;
       await loadClonedRepositoryInstructions(() => ctx.getSandbox());
     },
   },
