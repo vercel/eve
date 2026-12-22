@@ -315,6 +315,15 @@ export async function detachResumableContinuation(
       started: rec.started === true,
     },
   );
+  const projectedReceipt = await cd.projectContinuationOutput(
+    rt,
+    store,
+    callId,
+    rec.toolName,
+    def,
+    detached.receipt,
+    false,
+  );
   await store.apply(saveContinuations(store.view(), [packed]));
   await store.apply(
     settleBatchCalls(
@@ -323,7 +332,7 @@ export async function detachResumableContinuation(
         results: [
           {
             part: {
-              output: { type: "text", value: detached.receipt },
+              output: projectedReceipt,
               toolCallId: callId,
               toolName: rec.toolName,
               type: "tool-result",

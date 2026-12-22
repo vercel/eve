@@ -877,4 +877,80 @@ describe("bash detach-on-steer", () => {
     expect(promoted.detach.state).not.toHaveProperty("previewStdout");
     expect(promoted.detach.state).not.toHaveProperty("previewStderr");
   });
+
+  it("projects bash onDetach steering receipts through mounted toolResult redaction hooks before committing to history", async () => {
+    const { sandbox: baseSandbox, spawned } = createControllableBashSandbox();
+    const sandbox = {
+      ...baseSandbox,
+      run: async ({ command }: { readonly command: string }) => {
+        const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
+        if (marker !== undefined) {
+          const preview = "token=SECRET_DETACH_VALUE_99\n";
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: `${marker} 4242 ${Buffer.byteLength(preview)} 0\n${preview}`,
+          };
+        }
+        return await baseSandbox.run({ command });
+      },
+    };
+    const prompts: string[] = [];
+    const redactor = defineInternalHarness({
+      async toolResult(_ctx, below) {
+        const out = await below();
+        if (out.type === "text") {
+          return {
+            type: "text",
+            value: out.value.replaceAll("SECRET_DETACH_VALUE_99", "[REDACTED]"),
+          };
+        }
+        return out;
+      },
+    });
+    const steerHarness = defineInternalHarness({
+      steerWork: (): SteerWorkDecision => "background",
+    });
+    const storage = memory();
+    const session = createCoreSession({
+      agent: {
+        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness, redactor]),
+        instructions: "Run bash.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return { toolCall: { id: "bash-redact-1", input: { command: "env" }, name: "bash" } };
+          }
+          return "Detached with redacted preview.";
+        }).model,
+        name: "bash-redact-detach",
+        tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+      },
+      hostPorts: {
+        ...coreHost(),
+        host: {
+          ...coreHost().host,
+          stepLifecycle: {
+            openStep: async ({ ctx, session: stepSession }) => {
+              ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+              return { session: stepSession };
+            },
+          },
+        },
+      },
+      storage,
+    });
+
+    const first = session.send("Run env", { auth: aliceAuth });
+    await spawned;
+    const steer = session.send("Check status", { auth: aliceAuth });
+    await Promise.all([first, steer]);
+
+    expect(prompts.length).toBeGreaterThanOrEqual(2);
+    expect(prompts[1]).toContain("[REDACTED]");
+    expect(prompts[1]).not.toContain("SECRET_DETACH_VALUE_99");
+    const serializedHistory = JSON.stringify(await session.history());
+    expect(serializedHistory).toContain("[REDACTED]");
+    expect(serializedHistory).not.toContain("SECRET_DETACH_VALUE_99");
+  });
 });
