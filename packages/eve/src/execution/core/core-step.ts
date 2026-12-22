@@ -873,7 +873,16 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           if (lifecycleScope.commit !== undefined) {
             slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
           }
-          await flushPendingData(currentHistory);
+          const hasPendingAfterCommit =
+            (ctx.get(PendingDataPublicationsKey)?.length ?? 0) > 0 ||
+            (ctx.get(PendingSandboxStoppedKey)?.length ?? 0) > 0;
+          if (hasPendingAfterCommit) {
+            await flushPendingData(currentHistory);
+            if (lifecycleScope.commit !== undefined) {
+              slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
+            }
+            await flushPendingData(currentHistory);
+          }
           slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
         }

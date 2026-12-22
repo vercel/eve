@@ -321,7 +321,6 @@ export function createRuntimeStepLifecycle(
     }
 
     let computedIdleWakeAt: number | undefined;
-    let stoppedIdleInStep = false;
     const stopSandboxIdleNow = async (target: typeof hydratedSession) => {
       if (!ensuredSandbox) return target;
       const result = await stopIdleSafe(
@@ -337,7 +336,6 @@ export function createRuntimeStepLifecycle(
         pending.push(stopped);
         ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
       }
-      stoppedIdleInStep = true;
       const withoutRunning = clearSandboxRunning(target.sandboxState);
       const cleared = canPublishStopped
         ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
@@ -378,9 +376,6 @@ export function createRuntimeStepLifecycle(
         let committed = nextSession;
         if (sandboxCreated && sandboxProvider.commit) {
           committed = await sandboxProvider.commit(sandboxCreated.value, committed);
-          if (stoppedIdleInStep && sandboxCreated.value.peek?.() === null) {
-            committed = { ...committed, sandboxState: clearSandboxRunning(committed.sandboxState) };
-          }
           ctx.set(PersistedSandboxStateKey, committed.sandboxState ?? null);
         }
         if (ensuredSandbox) {
@@ -471,6 +466,7 @@ export function createRuntimeStepLifecycle(
           }
           await syncSandboxState();
         } finally {
+          ctx.delete(SandboxKey);
           if (trackedSandboxKey !== undefined) {
             clearIdleTimer(trackedSandboxKey);
             const entry = trackedSandboxes.get(trackedSandboxKey);
