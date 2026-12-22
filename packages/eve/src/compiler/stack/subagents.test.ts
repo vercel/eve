@@ -321,7 +321,6 @@ describe("a dynamic subagent that runs its parent's model", () => {
           harness: {
             binding: { messages: [] },
             kind: "resolver",
-            needsMessages: true,
           },
         },
       },
@@ -332,7 +331,7 @@ describe("a dynamic subagent that runs its parent's model", () => {
       "subagents/coder"
     ];
     expect(withoutBinding).toMatchObject({
-      agentConfig: { experimental: { harness: { kind: "resolver", needsMessages: true } } },
+      agentConfig: { experimental: { harness: { kind: "resolver", messages: [] } } },
     });
     expect(
       withoutBinding?.kind === "subagent" &&

@@ -175,7 +175,7 @@ describe("normalizeDynamicSubagentAgentConfig", () => {
 
     const rebuilt = await resolveDynamicSubagentHarness({
       bundle: bundle as never,
-      harness: { binding: binding as never, kind: "resolver", needsMessages: true },
+      harness: { binding: binding as never, kind: "resolver" },
     });
     expect(rebuilt).toBe(customHarness);
     expect(isHarness(rebuilt)).toBe(true);

@@ -4,7 +4,7 @@ import type { ContextReader } from "#context/key.js";
 import { AgentIdentityKey, SessionIdKey } from "#context/keys.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { compiledBundleOf } from "#runtime/sessions/runtime-context-keys.js";
-import type { JsonValue } from "#shared/json.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import { sessionFrameOf } from "./frame.js";
 import { effectiveModelId } from "./harness/stack.js";
 import { readDynamicMemos } from "./cached-slot.js";
@@ -15,6 +15,7 @@ export interface DynamicRemoteBinding {
   readonly conversation?: SessionFrame["conversation"];
   readonly model?: string;
   readonly messages?: readonly ModelMessage[];
+  readonly outputSchema?: JsonObject;
   readonly at: string;
   readonly position: number;
   readonly memos: Readonly<Record<string, JsonValue>>;
@@ -34,6 +35,9 @@ export function bindingOf(ctx: ContextReader, nodeId: string): DynamicRemoteBind
     }),
     memos: readDynamicMemos(ctx, `subagent:${nodeId}`) ?? {},
     ...(model !== undefined && { model }),
+    ...(frame.turn?.outputSchema !== undefined && {
+      outputSchema: structuredClone(frame.turn.outputSchema),
+    }),
     position: Math.max(0, sessionTables(frame.view).position - 1),
     session: {
       auth: structuredClone(frame.session.auth),

@@ -6,8 +6,6 @@ import type { ContextReader } from "#context/key.js";
 import type { DurableDynamicSubagentSelection } from "#execution/agent-sessions/target.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { appliedSession } from "#harness/session-machine/current.js";
-import type { HarnessSession } from "#harness/types.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import {
   compiledBundleOf,
@@ -101,17 +99,14 @@ export function subagentLayerFor(
                     ...selection.agentConfig.experimental,
                     harness: {
                       ...selection.agentConfig.experimental.harness,
-                      needsMessages: true as const,
+                      messages: parseJsonValue(JSON.parse(JSON.stringify(messages))),
                     },
                   },
                 },
               }
             : selection;
         const value = parseJsonValue(JSON.parse(JSON.stringify(finalSelection)));
-        if (credentials !== undefined) return { live: credentials, value };
-        return messages !== undefined && finalSelection !== selection
-          ? { live: messages, value }
-          : { value };
+        return credentials === undefined ? { value } : { live: credentials, value };
       },
       tools: (lower, kept, run) => {
         const tool = subagentTool(run.container, id, kept?.value ?? null);
@@ -135,7 +130,7 @@ export function readDynamicSubagentSelections(
 ): Readonly<Record<string, Selection>> {
   const includeBindings = options?.includeBindings !== false;
   const selections: Record<string, Selection> = {};
-  for (const { id, live, slot } of slotsOf(ctx, "subagent")) {
+  for (const { id, slot } of slotsOf(ctx, "subagent")) {
     const selection = slot.value as Selection | null;
     if (selection === null) continue;
     const nodeId = id.slice("subagent:".length);
@@ -155,15 +150,13 @@ export function readDynamicSubagentSelections(
       harness.kind === "resolver"
     ) {
       const baseBinding = bindingOf(ctx, nodeId);
-      const messages =
-        harness.needsMessages === true
-          ? ((Array.isArray(live) ? (live as readonly ModelMessage[]) : undefined) ??
-            appliedSession<HarnessSession>(ctx)?.history ??
-            [])
-          : undefined;
       const binding = parseJsonValue(
         JSON.parse(
-          JSON.stringify(messages !== undefined ? { ...baseBinding, messages } : baseBinding),
+          JSON.stringify(
+            harness.messages !== undefined
+              ? { ...baseBinding, messages: harness.messages }
+              : baseBinding,
+          ),
         ),
       );
       selections[nodeId] = {
@@ -172,11 +165,7 @@ export function readDynamicSubagentSelections(
           ...selection.agentConfig,
           experimental: {
             ...selection.agentConfig.experimental,
-            harness: {
-              binding,
-              kind: "resolver",
-              ...(harness.needsMessages === true && { needsMessages: true }),
-            },
+            harness: { binding, kind: "resolver" },
           },
         },
       };

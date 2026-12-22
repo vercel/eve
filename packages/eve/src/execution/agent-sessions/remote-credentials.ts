@@ -37,7 +37,7 @@ export async function evaluateBoundDynamicSubagent(input: {
     now: new Date(binding.at),
     ...(parentSessionId !== undefined && { parentSessionId }),
     session: binding.session,
-    turn: latestTurn(view),
+    turn: latestTurn(view, binding.outputSchema),
     view: snapshotOf(view),
   };
   const context: DynamicContext = {

@@ -16,7 +16,7 @@ export interface DynamicSubagentMaxStepsHarnessSpec {
 export type DynamicSubagentHarnessConfig =
   | false
   | DynamicSubagentMaxStepsHarnessSpec
-  | { readonly kind: "resolver"; readonly binding?: JsonValue; readonly needsMessages?: true };
+  | { readonly kind: "resolver"; readonly binding?: JsonValue; readonly messages?: JsonValue };
 
 export interface DynamicSubagentExperimentalConfig {
   readonly eagerToolExecution?: boolean;
