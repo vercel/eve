@@ -152,6 +152,7 @@ export async function readSessionActiveTurn(sessionId: string): Promise<ActiveTu
       async readLines(startIndex, tailIndex) {
         if (startIndex > tailIndex) return [];
         let history: V26HistoryReader | undefined;
+        let fallbackV26TurnId: string | undefined;
         const lines: StoredLine[] = [];
         const reader = readSessionRecords(sessionId, startIndex).getReader();
         try {
@@ -159,9 +160,9 @@ export async function readSessionActiveTurn(sessionId: string): Promise<ActiveTu
           while (position <= tailIndex) {
             const { done, value } = await reader.read();
             if (done) break;
-            if (history === undefined && isV26Line(value)) {
+            const v26 = isV26Line(value);
+            if (history === undefined && v26) {
               history = createV26HistoryReader();
-              if (position > 0) await readV26Prefix(history, sessionId, position, undefined);
             }
             const line =
               history === undefined
@@ -169,12 +170,46 @@ export async function readSessionActiveTurn(sessionId: string): Promise<ActiveTu
                   ? value
                   : undefined
                 : history.read(value, position);
-            if (line !== undefined) lines.push(line);
+            if (line !== undefined) {
+              lines.push(line);
+              fallbackV26TurnId = undefined;
+            } else if (v26) {
+              const record = value as {
+                readonly data?: Record<string, unknown>;
+                readonly type?: unknown;
+              };
+              const type = record.type;
+              if (
+                type === "turn.completed" ||
+                type === "turn.cancelled" ||
+                type === "turn.failed" ||
+                type === "session.completed" ||
+                type === "session.failed"
+              ) {
+                fallbackV26TurnId = undefined;
+              } else if (
+                typeof record.data?.turnId === "string" &&
+                type !== "session.started" &&
+                type !== "session.waiting" &&
+                type !== "context.cleared"
+              ) {
+                fallbackV26TurnId = record.data.turnId;
+              }
+            }
             position += 1;
           }
         } finally {
           await reader.cancel().catch(() => {});
           reader.releaseLock();
+        }
+        if (lines.length === 0 && fallbackV26TurnId !== undefined) {
+          lines.push({
+            progress: {
+              data: { delta: "", partId: "v26_tail" },
+              scope: { turnId: fallbackV26TurnId },
+              type: "content.delta",
+            },
+          });
         }
         return lines;
       },

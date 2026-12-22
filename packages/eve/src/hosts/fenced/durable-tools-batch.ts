@@ -118,6 +118,7 @@ export function brandResumableTool<
     start !== undefined && resume !== undefined
       ? {
           ...(canBackground !== undefined && { canBackground }),
+          ...(detaches && { detaches }),
           ...(onCancel && { onCancel }),
           ...(onDetach && { onDetach }),
           resume,
