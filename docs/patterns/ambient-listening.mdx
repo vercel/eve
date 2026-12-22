@@ -300,7 +300,10 @@ export default slackChannel({
       return { auth };
     }
 
-    if (message.threadTs === message.ts && !ctx.edit) return null;
+    if (ctx.edit) {
+      return { auth, status: "deferred", guidance: THREAD_GUIDANCE };
+    }
+    if (message.threadTs === message.ts) return null;
 
     const active = await ctx.activeTurn();
     if (active === undefined) return null;
