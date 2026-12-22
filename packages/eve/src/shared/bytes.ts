@@ -1,6 +1,6 @@
 import { nodeBuffer } from "#shared/node-runtime.js";
 
-const encoder = /*#__PURE__*/ new TextEncoder();
+const encoder = new TextEncoder();
 
 export function utf8ByteLength(value: string): number {
   return nodeBuffer ? nodeBuffer.byteLength(value, "utf8") : encoder.encode(value).byteLength;

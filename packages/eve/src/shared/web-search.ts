@@ -21,7 +21,7 @@ export const WEB_SEARCH_FALLBACK_PROVIDERS = ["exa", "parallel", "browserbase", 
  * Web search providers available through Vercel AI Gateway. `native` is the model vendor's own
  * hosted search, which only some vendors' models have.
  */
-export const WEB_SEARCH_PROVIDERS = ["exa", "parallel", "browserbase", "tako", "native"] as const;
+export const WEB_SEARCH_PROVIDERS = [...WEB_SEARCH_FALLBACK_PROVIDERS, "native"] as const;
 
 /** A web search provider an agent can select, one of {@link WEB_SEARCH_PROVIDERS}. */
 export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];

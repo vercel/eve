@@ -940,16 +940,78 @@ describe("tool schema conversion", () => {
     ).toEqual({
       issues: [{ message: "Invalid pattern." }],
     });
+
+    const largeAllowlist = defineJsonSchema({ pattern: "^[a-z0-9]{1,2048}$", type: "string" });
+    expect(validate(largeAllowlist, "abc")).toEqual({ value: "abc" });
+    expect(validate(largeAllowlist, "a".repeat(2_048))).toEqual({ value: "a".repeat(2_048) });
+    expect(validate(largeAllowlist, "a".repeat(2_049))).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+    expect(validate(largeAllowlist, "../forbidden!")).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+
+    const largeAny = defineJsonSchema({ pattern: "^.{0,5000}$", type: "string" });
+    expect(validate(largeAny, "abc")).toEqual({ value: "abc" });
+    expect(validate(largeAny, "😀".repeat(5_000))).toEqual({ value: "😀".repeat(5_000) });
+    expect(validate(largeAny, "😀".repeat(5_001))).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+
+    const minOnlyLarge = defineJsonSchema({ pattern: "^[a-z]{2048,}$", type: "string" });
+    expect(validate(minOnlyLarge, "a".repeat(2_047))).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+    expect(validate(minOnlyLarge, "a".repeat(2_048))).toEqual({ value: "a".repeat(2_048) });
+
+    const overlappingRepeat = defineJsonSchema({
+      pattern: "^(?:a{2}|a{4})a{3,5}b$",
+      type: "string",
+    });
+    expect(validate(overlappingRepeat, "aaaaaaaab")).toEqual({ value: "aaaaaaaab" });
+    expect(validate(overlappingRepeat, "aaaaaaaaaab")).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+
+    const reversedRepeatLookahead = defineJsonSchema({
+      pattern: "(?=[a-z]{2,4}$)abc",
+      type: "string",
+    });
+    expect(validate(reversedRepeatLookahead, "123abc")).toEqual({ value: "123abc" });
+    expect(validate(reversedRepeatLookahead, "123abcde")).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+
+    const repeatedLookahead = defineJsonSchema({
+      pattern: "^(?:(?=.*x)a){50}x$",
+      type: "string",
+    });
+    expect(validate(repeatedLookahead, `${"a".repeat(50)}x`)).toEqual({
+      value: `${"a".repeat(50)}x`,
+    });
+    expect(validate(repeatedLookahead, "a".repeat(51))).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+
+    const cachedLookahead = defineJsonSchema({
+      pattern: "(?:(?=.*x)a){200}",
+      type: "string",
+    });
+    const longNoX = "a".repeat(10_000);
+    expect(validate(cachedLookahead, longNoX)).toEqual({
+      issues: [{ message: "Invalid pattern." }],
+    });
+    expect(validate(cachedLookahead, `${longNoX}x`)).toEqual({ value: `${longNoX}x` });
   });
 
   it("enforces compile-time and runtime regex complexity budgets across combinators and negated schemas", () => {
     const budgetIssue = [{ message: "Schema validation exceeded maximum complexity budget." }];
-    const stepPattern = "(a?){100}a{100}b";
+    const stepPattern = "(a?){120}a{120}b";
     const heavy = "a".repeat(25_000);
     const compileLimitedPatterns = [
-      "^[a-z0-9]{1,2048}$",
-      "^.{0,5000}$",
-      "^(a{100}){100}$",
+      "^(ab){1,2048}$",
+      "^.{0,100000}$",
+      "^(ab|cd){1,1500}$",
       `^a{0,${"9".repeat(310)}}$`,
       "a".repeat(5_000),
       `${"(".repeat(70)}a${")".repeat(70)}`,
@@ -967,7 +1029,7 @@ describe("tool schema conversion", () => {
       expect(() => throwing("abc")).toThrow(JsonSchemaValidationLimitError);
     }
 
-    const cappedAllowlist = "^[a-z0-9]{1,2048}$";
+    const cappedAllowlist = "^(ab){1,2048}$";
     expect(
       validate(
         defineJsonSchema({ not: { pattern: cappedAllowlist, type: "string" } }),
@@ -1080,7 +1142,7 @@ describe("tool schema conversion", () => {
     };
 
     const mixedSchema = defineJsonSchema({
-      $defs: { unused: { pattern: "^[a-z0-9]{1,2048}$", type: "string" } },
+      $defs: { unused: { pattern: "^(ab){1,2048}$", type: "string" } },
       properties: {
         count: { type: "number" },
         tag: { pattern: backref, type: "string" },
@@ -1182,6 +1244,35 @@ describe("tool schema conversion", () => {
       value: { count: 1, flag: "x", tag: "a-a" },
     });
 
+    const conditionalUnevaluatedProps = defineJsonSchema({
+      else: { properties: { foo: { type: "number" } } },
+      if: { properties: { tag: { pattern: backref, type: "string" } } },
+      properties: { tag: { type: "string" } },
+      // eslint-disable-next-line unicorn/no-thenable -- `then` is a JSON Schema keyword here
+      then: { properties: { foo: { type: "number" } } },
+      type: "object",
+      unevaluatedProperties: false,
+    });
+    expect(validate(conditionalUnevaluatedProps, { foo: 1, tag: "a-a" })).toEqual({
+      value: { foo: 1, tag: "a-a" },
+    });
+    expect(validate(conditionalUnevaluatedProps, { extra: 2, foo: 1, tag: "a-a" })).toEqual({
+      issues: [{ message: 'Unrecognized key: "extra"' }],
+    });
+
+    const conditionalUnevaluatedItems = defineJsonSchema({
+      else: { prefixItems: [{ type: "string" }, { type: "number" }] },
+      if: { prefixItems: [{ pattern: backref, type: "string" }] },
+      // eslint-disable-next-line unicorn/no-thenable -- `then` is a JSON Schema keyword here
+      then: { prefixItems: [{ type: "string" }, { type: "number" }] },
+      type: "array",
+      unevaluatedItems: false,
+    });
+    expect(validate(conditionalUnevaluatedItems, ["a-a", 1])).toEqual({ value: ["a-a", 1] });
+    expect(validate(conditionalUnevaluatedItems, ["a-a", 1, "extra"])).toEqual({
+      issues: [{ message: "Disallowed value.", path: ["2"] }],
+    });
+
     const containsSchema = defineJsonSchema({
       ...base,
       properties: {
@@ -1220,22 +1311,5 @@ describe("tool schema conversion", () => {
       type: "array",
     });
     expect(validate(schema, [])).toEqual({ value: [] });
-  });
-
-  it("preserves legacy id fallback when $id is empty or fragment-only", () => {
-    const schema = defineJsonSchema({
-      $defs: {
-        nested: {
-          $id: "#frag",
-          id: "https://example.com/nested.json",
-          type: "number",
-        },
-      },
-      $id: "",
-      id: "https://example.com/root.json",
-      $ref: "nested.json",
-    });
-    expect(validate(schema, 42)).toEqual({ value: 42 });
-    expect(validate(schema, "bad")).toHaveProperty("issues");
   });
 });

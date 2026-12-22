@@ -52,11 +52,8 @@ export const INLINE_IMAGE_MEDIA_TYPES: ReadonlySet<string> = /*#__PURE__*/ new S
 ]);
 
 const VERIFIABLE_MEDIA_TYPES: ReadonlySet<string> = /*#__PURE__*/ new Set([
-  "image/gif",
-  "image/jpeg",
+  ...INLINE_IMAGE_MEDIA_TYPES,
   "image/jpg",
-  "image/png",
-  "image/webp",
   PDF_MEDIA_TYPE,
 ]);
 

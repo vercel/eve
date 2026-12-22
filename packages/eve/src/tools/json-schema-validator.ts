@@ -11,22 +11,13 @@ import {
 } from "#tools/json-schema-regex.js";
 import {
   followRefs,
-  resourceIdOf,
   resolveLocalRefWithResource,
   SUBSCHEMA_KEYWORDS,
   SUBSCHEMA_LIST_KEYWORDS,
   SUBSCHEMA_MAP_KEYWORDS,
 } from "#tools/json-schema-refs.js";
 
-const JSON_TYPES = /*#__PURE__*/ new Set([
-  "array",
-  "boolean",
-  "integer",
-  "null",
-  "number",
-  "object",
-  "string",
-]);
+const JSON_TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
 const MAX_DEPTH = 64;
 const MAX_ISSUES = 32;
 const BUDGET_ERROR = "Schema validation exceeded maximum complexity budget.";
@@ -443,8 +434,15 @@ export function createJsonSchemaValidator(
             if (current.if !== undefined) {
               const res = subProbe(current.if, evaluated);
               if (stopReason !== undefined) return;
-              if (res === 2) hadUnknown = true;
-              else {
+              if (res === 2) {
+                hadUnknown = true;
+                if (evaluated !== undefined) {
+                  if (current.then !== undefined) subProbe(current.then, evaluated);
+                  if (stopReason !== undefined) return;
+                  if (current.else !== undefined) subProbe(current.else, evaluated);
+                  if (stopReason !== undefined) return;
+                }
+              } else {
                 const branch = res === 1 ? current.then : current.else;
                 if (branch !== undefined) visitSame(branch);
               }
@@ -509,7 +507,9 @@ export function createJsonSchemaValidator(
 }
 
 function schemaResourceOf(schema: Record<string, unknown>, current: JsonObject): JsonObject {
-  return resourceIdOf(schema) ? (schema as JsonObject) : current;
+  const id =
+    typeof schema.$id === "string" ? schema.$id : typeof schema.id === "string" ? schema.id : "";
+  return id.length > 0 && !id.startsWith("#") ? (schema as JsonObject) : current;
 }
 
 function validateSchema(

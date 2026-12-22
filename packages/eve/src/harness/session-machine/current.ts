@@ -22,11 +22,11 @@ export function checkFoldedLine(view: PublicSessionView, line: StoredLine, posit
   checkStreamLineIfRegistered(view, line, position);
 }
 
-const liveProjections = /*#__PURE__*/ eveGlobal(
+const liveProjections = eveGlobal(
   "eve.session-machine.live-projections",
   () => new WeakMap<ContextReader, { projection: SessionProjection }>(),
 );
-const appliedSessions = /*#__PURE__*/ eveGlobal(
+const appliedSessions = eveGlobal(
   "eve.session-machine.applied-sessions",
   () => new WeakMap<ContextReader, HarnessSessionBase>(),
 );

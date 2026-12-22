@@ -171,7 +171,7 @@ describe("supported tool stub constraints", () => {
   it("fails closed with an error instead of falling through to real execution on unsupported or over-limit patterns", () => {
     for (const [id, pattern, value, expectedError] of [
       ["backref", "^(\\w+)-\\1$", "abc-abc", "unsupported pattern"],
-      ["compile-capped", "^[a-z]{1,2048}$", "abc", "complexity budget"],
+      ["compile-capped", "^(ab){1,2048}$", "abc", "complexity budget"],
     ] as const) {
       const playback = new StubPlayback([
         {
@@ -193,7 +193,7 @@ describe("supported tool stub constraints", () => {
       {
         id: "neg-capped",
         tool: "lookup",
-        match: { value: { not: { type: "string", pattern: "^[a-z]{1,2048}$" } } },
+        match: { value: { not: { type: "string", pattern: "^(ab){1,2048}$" } } },
         outcome: { response: "matched" },
       },
     ]);
@@ -287,8 +287,8 @@ const invalid: JsonObject[] = [
   { pattern: 1 },
   { pattern: "[" },
   { pattern: "^(\\w+)-\\1$" },
-  { pattern: "^[a-z]{1,2048}$" },
-  { pattern: "^.{0,5000}$" },
+  { pattern: "^(ab){1,2048}$" },
+  { pattern: "^.{0,100000}$" },
   { propertyNames: { pattern: "^(\\w+)-\\1$" } },
   { minItems: -1 },
   { maxItems: 0.5 },
