@@ -98,16 +98,11 @@ async function resolveStubAttachments(
   return resolved.flat();
 }
 
-/** The files of one inbound message, and the thread messages eve looks back in for more. */
 export interface SlackTurnFiles {
   readonly attachments: readonly SlackAttachment[];
   readonly recentMessages: readonly SlackThreadMessage[];
 }
 
-/**
- * Loads what {@link selectSlackFileParts} needs from Slack: the mention's attachments with stubs
- * filled from files.info, and the thread's recent messages when eve has to look back for files.
- */
 export async function loadSlackTurnFiles(input: {
   readonly mention: Pick<SlackMessage, "attachments" | "threadTs" | "ts">;
   readonly thread: SlackThread;
@@ -143,11 +138,6 @@ export async function loadSlackTurnFiles(input: {
   return { attachments, recentMessages: await withTrigger(input) };
 }
 
-/**
- * The file parts eve's Slack channel sends with an inbound message: the message's own files, or,
- * when it mentions the app in a thread and has none, the files of up to 10 earlier messages back
- * to the previous mention of the app, skipping the app's own messages.
- */
 export function selectSlackFileParts(input: {
   readonly mention: { readonly attachments: readonly SlackAttachment[] } & Pick<
     SlackMessage,
