@@ -2450,6 +2450,67 @@ describe("SessionExecution checkpoints", () => {
     releaseInbox();
     await expect(running).resolves.toMatchObject({ kind: "done", output: "ok" });
   });
+
+  it("waits on native continuation wakeAt even when historical idle Workflow task records exist in the task table", async () => {
+    const { table, taskId } = workingResearchTask();
+    const settledTable = settleTaskCalls(table, {
+      callIds: ["research-call"],
+      outcome: { output: "done", status: "completed" },
+      taskId,
+    }).table;
+    const historicalTable = {
+      ...settledTable,
+      tasks: settledTable.tasks.map((record) => ({ ...record, results: [] })),
+    };
+    const historicalState = stateWithTasks(historicalTable);
+    const wakeGates: Array<() => void> = [];
+    const wakeAt = Date.now() + 60_000;
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      until: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            wakeGates.push(resolve);
+          }),
+      ),
+    };
+    const inbox: SessionInbox = {
+      ...idleInbox(),
+      hasPending: () => false,
+      whenPending: () => new Promise<void>(() => {}),
+    };
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async () => ({
+          action: "paused",
+          on: "tasks",
+          serializedContext: {},
+          sessionState: historicalState,
+          taskIds: ["native-bash-task"],
+          wakeAt,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "woke-on-timer",
+          serializedContext: input.serializedContext,
+          sessionState: historicalState,
+        })),
+      );
+
+    const running = createExecution({ host, inbox, sessionState: historicalState }).runTurn(
+      undefined,
+    );
+
+    await vi.waitFor(() => expect(wakeGates).toHaveLength(1));
+    expect(vi.mocked(turnStep)).toHaveBeenCalledTimes(1);
+
+    wakeGates[0]!();
+    await expect(running).resolves.toMatchObject({ kind: "done", output: "woke-on-timer" });
+    expect(vi.mocked(turnStep)).toHaveBeenCalledTimes(2);
+  });
 });
 
 const PUBLISHED = "test.published";

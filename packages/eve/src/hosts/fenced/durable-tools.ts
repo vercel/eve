@@ -1,6 +1,17 @@
 import { boundSandboxOf, boundSessionsOf } from "#context/build-callback-context.js";
 import type { AlsContext } from "#context/container.js";
-import { AuthKey, InitiatorAuthKey, SessionKey, SteeredByKey } from "#context/keys.js";
+import {
+  AuthKey,
+  CapabilitiesKey,
+  InitiatorAuthKey,
+  SessionKey,
+  SteeredByKey,
+} from "#context/keys.js";
+import {
+  isUnattendedTurn,
+  readSessionSchedule,
+  turnCapabilities,
+} from "#context/session-schedule.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import * as cd from "#execution/core/continuation-driver.js";
@@ -120,6 +131,14 @@ function assertJournalLimit(state: JsonObject, maxBytes: number): void {
   if (serialized.length * 3 <= maxBytes) return;
   const bytes = textEncoder.encode(serialized).byteLength;
   if (bytes > maxBytes) throw new DurableJournalLimitError(bytes, maxBytes);
+}
+
+function canRequestInput(rt: StepRuntime): boolean {
+  const schedule = readSessionSchedule(rt.ctx);
+  if (isUnattendedTurn(schedule)) return false;
+  const capabilities = rt.config.capabilities ?? rt.ctx.get(CapabilitiesKey);
+  if (capabilities === undefined) return true;
+  return turnCapabilities(capabilities, schedule).requestInput === true;
 }
 
 const tablesOf = (store: SessionStore) => store.view().projection.view;
@@ -781,6 +800,12 @@ export function createResumableToolDriver(
               rec = { ...rec, pending: { hook: wait.hook } };
               return (await persist({ hookTokens: [wait.hook] }), park());
             } else if ("ask" in wait) {
+              if (!canRequestInput(rt)) {
+                tr = await runTr(
+                  spec.resume(rec.state, { answer: { unavailable: true }, kind: "answer" }, tCtx),
+                );
+                continue;
+              }
               const idx = rec.askCount ?? 0;
               const askId = `${rec.turnId ?? "turn"}:${callId}:ask:${idx}`;
               if (!tablesOf(store).interactions[askId]) {

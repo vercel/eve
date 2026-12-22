@@ -872,4 +872,48 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
       ignoreGoneTarget(Promise.reject(new HookNotFoundError("tok-1"))),
     ).resolves.toBeUndefined();
   });
+
+  it("returns unavailable without opening an interaction when capabilities.requestInput is false", async () => {
+    const seenToolResults: unknown[] = [];
+    const scripted = createScriptedModel([
+      {
+        toolCall: {
+          id: "ask-disabled-1",
+          input: {
+            options: [
+              { description: "Blue", label: "blue" },
+              { description: "Green", label: "green" },
+            ],
+            question: "Pick a color",
+          },
+          name: "ask_question",
+        },
+      },
+      (options) => {
+        seenToolResults.push(options.prompt);
+        return "Handled unavailable ask.";
+      },
+    ]);
+
+    const core = createCoreAgent({
+      instructions: "Helper.",
+      model: scripted.model,
+      modelContextWindowTokens: 128_000,
+      name: "no-input-agent",
+      tools: {
+        ask_question: DEFAULT_ASK_QUESTION,
+      },
+    });
+    const runtime = createFencedActorRuntime({
+      ...core,
+      capabilities: { requestInput: false },
+      storage: createMemoryStorage(),
+    });
+
+    const settled = await runtime.deliver("sess-no-input-1", { message: "Start" });
+    expect(settled.status).toBe("idle");
+    expect(settled.openInteractionIds).toEqual([]);
+    expect(settled.settledTurn?.output).toBe("Handled unavailable ask.");
+    expect(JSON.stringify(seenToolResults)).toContain("unavailable");
+  });
 });

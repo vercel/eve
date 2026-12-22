@@ -20,7 +20,7 @@ import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.
 import { renderTaskWaitResult } from "#execution/tasks/render.js";
 import { answerTaskCancel, cancelWorkingTasks } from "#execution/session/task-steps.js";
 import { sessionTaskTable, sessionTaskWaitResult } from "#execution/tasks/session.js";
-import { taskPauseWake } from "#execution/tasks/table.js";
+import { taskPauseWake, tasksWithResults, workingTasks } from "#execution/tasks/table.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
@@ -366,7 +366,11 @@ export class SessionExecution {
       }
       if (paused.on === "tasks") {
         const table = sessionTaskTable(this.input.cursor);
-        if (table.tasks.length > 0 || continuationTimer === undefined) {
+        if (
+          workingTasks(table).length > 0 ||
+          tasksWithResults(table).length > 0 ||
+          continuationTimer === undefined
+        ) {
           const wake = taskPauseWake(table, interrupted);
           if (wake !== undefined) {
             const input = this.withSteering(turn, {});
