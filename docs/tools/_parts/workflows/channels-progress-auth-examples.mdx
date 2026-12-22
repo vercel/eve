@@ -78,9 +78,10 @@ See [yield and return](/docs/tools#yield-and-return) for the final-output rules.
 
 `ctx.abortSignal` aborts when the call is cancelled by `session.cancel()`. For a task, it also aborts
 on `eve__task_cancel`, a failed turn, or the end of the session. For an `execute` call, a steering
-message aborts it too; see [Stop early for a new message](#stop-early-for-a-new-message). The signal
-survives replay, and a step that receives it sees the abort. Pass it into the steps that should
-stop, and clean up in `try/finally`:
+message aborts it when the call has an open `ctx.ask()` prompt or when a harness overrides
+`steerWork` to `"cancel"`; see [Stop early for a new message](#stop-early-for-a-new-message). The
+signal survives replay, and a step that receives it sees the abort. Pass it into the steps that
+should stop, and clean up in `try/finally`:
 
 ```ts
 async execute({ projectId }, ctx) {
@@ -104,12 +105,28 @@ stop.
 ## Stop early for a new message
 
 A steering message is one sent with `turnPolicy: "steer"` (the default) that answers no open
-question. It aborts the `ctx.abortSignal` of each `execute` call the turn waits on. A message that
-answers a question never stops a call, and steering never touches a
-[task](#run-calls-as-tasks-task).
+question. By default (`defaultSteeringHarness`), steering detaches a running `execute` call into a
+background task rather than aborting it. The detached call keeps its original auth snapshot and
+finishes in the background, while the model reads the new message immediately and can stop the work
+with `eve__task_cancel`. If the `execute` call has an open `ctx.ask()` prompt, steering aborts
+`ctx.abortSignal` and withdraws the question instead. A message that answers a question never steers
+a call, and steering never touches a [task](#run-calls-as-tasks-task).
 
-Steering does not cancel the call or end the turn. The call ends with what the body returns, and the
-model reads the new message after the step's workflow tool calls finish:
+To interrupt all foreground `execute` calls immediately via `ctx.abortSignal` when a steering
+message arrives, mount `steerWork: () => "cancel"` in your agent's
+[harness](/docs/experimental/harness):
+
+```ts
+import { defineHarness } from "eve/experimental/harness";
+
+export const cancelOnSteer = defineHarness({
+  steerWork: () => "cancel",
+});
+```
+
+When steering aborts `ctx.abortSignal` (on an open `ctx.ask()` prompt or with
+`steerWork: () => "cancel"`), it does not cancel the turn. The call ends with what the body returns,
+and the model reads the new message after the step's workflow tool calls finish:
 
 - **Questions:** an open `ctx.ask` question is withdrawn and resolves as `cancelled`, unless a
   person's answer reached the session first.
@@ -118,9 +135,9 @@ model reads the new message after the step's workflow tool calls finish:
 - **Paused bodies:** a body paused on a hook or a `sleep` doesn't see the signal, and it keeps the
   turn waiting until it finishes.
 
-The body doesn't need to tell a steering message from a cancel: stop and return what you have.
-After a cancel, eve discards the result. The provided `sleep` tool races its timer against the
-signal:
+A body checking `ctx.abortSignal` handles `eve__task_cancel`, `session.cancel()`, open `ctx.ask()`
+steering, and `steerWork: () => "cancel"` the same way: stop and return what you have. After a
+cancel, eve discards the result. The provided `sleep` tool races its timer against the signal:
 
 ```ts
 import { sleep } from "eve/workflow";
@@ -136,8 +153,8 @@ async execute(input, ctx) {
 }
 ```
 
-To keep a question or long work going while the conversation continues, define
-[`task`](#run-calls-as-tasks-task) instead of `execute`.
+To always return a task receipt immediately on call start—including when the call opens `ctx.ask()`
+questions—define [`task`](#run-calls-as-tasks-task) instead of `execute`.
 
 ## Authorize inside a step
 
