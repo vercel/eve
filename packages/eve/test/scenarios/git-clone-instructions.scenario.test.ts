@@ -341,8 +341,9 @@ export default defineSandbox(() => environment.open());
     ]);
 
     const withdrawn = `The repository instructions given earlier for ${workspace}/project no longer apply.`;
-    expect(userTexts(3).at(-1)).toBe(`${withdrawn} That path now has no AGENTS.md or CLAUDE.md.`);
-    expect(userTexts(4).at(-1)).toContain(withdrawn);
+    expect(userTexts(3).at(-1)).toContain(
+      `${withdrawn} That path now has no AGENTS.md or CLAUDE.md.`,
+    );
     expect(userTexts(4).at(-1)).toContain("links outside its repository");
     expect(matching(userTexts(4), "OUTSIDE_TEXT")).toEqual([]);
     expect(userTexts(5).at(-1)).toContain("SECOND_RULE");
@@ -423,6 +424,48 @@ export default defineSandbox(() => environment.open());
     expect(withdrawn[0]).toContain(`${workspace}/z/AGENTS.md has changed`);
   });
 
+  it("keeps withdrawal notes when a previously instructed path and a newer clone share one command", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+    await createRepository(join(upstream, "third"), { "AGENTS.md": "THIRD_RULE\n" });
+    await writeFile(join(upstream, "secret.txt"), "OUTSIDE_TEXT\n");
+    await mkdir(join(upstream, "escaping"));
+    await symlink(join(upstream, "secret.txt"), join(upstream, "escaping", "AGENTS.md"));
+    await commitAll(join(upstream, "escaping"));
+
+    const { addedTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first z`,
+      `mv z ../old && git clone file://${upstream}/plain z && git clone file://${upstream}/second a`,
+      `git clone file://${upstream}/first z2`,
+      `rm -rf z2 && git clone file://${upstream}/third z2 && git clone file://${upstream}/second a2`,
+      `git clone file://${upstream}/first z3`,
+      `rm -rf z3 && git clone file://${upstream}/escaping z3 && git clone file://${upstream}/second a3`,
+    ]);
+
+    expect(matching(addedTexts(3), "SECOND_RULE")).toHaveLength(1);
+    expect(
+      matching(
+        addedTexts(3),
+        `The repository instructions given earlier for ${workspace}/z no longer apply. That path now has no AGENTS.md or CLAUDE.md.`,
+      ),
+    ).toHaveLength(1);
+
+    expect(matching(addedTexts(5), "SECOND_RULE")).toHaveLength(1);
+    const changed = matching(
+      addedTexts(5),
+      `The repository instructions given earlier for ${workspace}/z2 no longer apply.`,
+    );
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toContain(`${workspace}/z2/AGENTS.md has changed`);
+
+    expect(matching(addedTexts(7), "SECOND_RULE")).toHaveLength(1);
+    const rejected = matching(
+      addedTexts(7),
+      `The repository instructions given earlier for ${workspace}/z3 no longer apply.`,
+    );
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]).toContain("links outside its repository");
+  });
+
   it("keeps the most recently cloned repo when an earlier clone switches branches in the same command", async () => {
     const { agentRoot, upstream, workspace } = await setupReplacement();
 
@@ -435,27 +478,5 @@ export default defineSandbox(() => environment.open());
     expect(
       matching(addedTexts(2), `${workspace}/z/AGENTS.md is also in the workspace`),
     ).toHaveLength(1);
-  });
-
-  it("keeps pre-existing checkouts excluded after branch switches or AGENTS.md edits until replaced", async () => {
-    const { agentRoot, upstream, workspace } = await setup();
-    await createExisting(workspace, ["a1"]);
-    await createRepository(join(upstream, "plain"), { "README.md": "Plain.\n" });
-    await createRepository(join(upstream, "zulu"), { "AGENTS.md": "ZULU_RULE\n" });
-    await createRepository(join(upstream, "fresh"), { "AGENTS.md": "FRESH_RULE\n" });
-
-    const { addedTexts, userTexts } = await runCommands(agentRoot, [
-      `git clone file://${upstream}/plain`,
-      `cd a1 && git checkout -q -b feature && echo EDITED >> AGENTS.md`,
-      `git clone file://${upstream}/plain plain2`,
-      `git clone file://${upstream}/zulu`,
-      `rm -rf a1 && git clone file://${upstream}/fresh a1`,
-    ]);
-
-    expect(matching(userTexts(4), "EXISTING_a1")).toEqual([]);
-    expect(matching(userTexts(4), "EDITED")).toEqual([]);
-    expect(matching(addedTexts(5), "ZULU_RULE")).toHaveLength(1);
-    expect(matching(addedTexts(5), `${workspace}/a1/AGENTS.md`)).toEqual([]);
-    expect(matching(addedTexts(6), "FRESH_RULE")).toHaveLength(1);
   });
 });

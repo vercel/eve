@@ -11,11 +11,6 @@ const MAX_NOTES = 20;
 
 type InstructionsSandbox = Pick<SandboxSession, "resolvePath" | "run">;
 
-interface ExistingCheckout {
-  readonly identity: string;
-  readonly root: string;
-}
-
 interface SeenCheckout {
   readonly id: string;
   readonly root: string;
@@ -25,7 +20,7 @@ interface InstructionSlot {
   readonly id: string;
   readonly root: string;
   readonly created: string;
-  readonly file: ProjectInstructionsFile | null;
+  readonly file: ProjectInstructionsFile;
   readonly notice: string | null;
 }
 
@@ -35,24 +30,27 @@ interface RepositoryNote {
 }
 
 interface RepositoryInstructions {
-  readonly existing: readonly ExistingCheckout[] | null;
   readonly instructed: readonly string[];
   readonly notes: readonly RepositoryNote[];
-  readonly seen: readonly SeenCheckout[];
+  readonly seen: readonly SeenCheckout[] | null;
   readonly slot: InstructionSlot | null;
 }
 
 const repositoryInstructions = defineState<RepositoryInstructions>(
   "git.repository-instructions",
-  () => ({ existing: null, instructed: [], notes: [], seen: [], slot: null }),
+  () => ({ instructed: [], notes: [], seen: null, slot: null }),
 );
 
 interface Checkout {
   readonly id: string;
-  readonly identity: string;
   readonly root: string;
   readonly created: string;
   readonly escapes: string | null;
+}
+
+interface ScanSnapshot {
+  readonly initialInstructed: ReadonlySet<string>;
+  readonly initialSlotId: string | null;
 }
 
 async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Checkout[]> {
@@ -72,7 +70,7 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
       `      case "$t" in "$r"/*) rules="$n $(cksum < "$t" 2>/dev/null || echo unreadable)" ;; *) escapes="$r/$n" rules="$n escapes" ;; esac`,
       `      break`,
       `    done`,
-      `    printf '%s\\0%s\\0%s\\0%s\\0%s\\0' "$r" "$created" "$rules" "$escapes" "$birth"`,
+      `    printf '%s\\0%s\\0%s\\0%s\\0' "$r" "$created $rules" "$escapes" "$birth"`,
       `  done`,
       `done`,
     ].join("\n"),
@@ -82,16 +80,12 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
   }
   const fields = result.stdout.split("\0");
   const checkouts: Checkout[] = [];
-  for (let i = 0; i + 4 < fields.length; i += 5) {
+  for (let i = 0; i + 3 < fields.length; i += 4) {
     const root = fields[i]!;
-    const createdRef = fields[i + 1] ?? "";
-    const rules = fields[i + 2] ?? "";
-    const birth = fields[i + 4] ?? "0";
     checkouts.push({
-      created: birth,
-      escapes: fields[i + 3] || null,
-      id: `${root}\n${createdRef} ${rules}`,
-      identity: `${createdRef}\n${birth}`,
+      created: fields[i + 3] ?? "0",
+      escapes: fields[i + 2] || null,
+      id: `${root}\n${fields[i + 1]}`,
       root,
     });
   }
@@ -117,29 +111,26 @@ function otherRepositoryNote(path: string): string {
   return `${path} is also in the workspace. Read it before you plan or work in that repository.`;
 }
 
-function isCurrent(state: RepositoryInstructions, { id, identity, root }: Checkout): boolean {
-  if (
-    (state.existing ?? []).some(
-      (checkout) => checkout.root === root && checkout.identity === identity,
-    )
-  ) {
-    return true;
-  }
-  if (state.slot?.root === root) return state.slot.id === id && state.slot.file !== null;
-  return state.seen.some((checkout) => checkout.id === id);
+function changedWithdrawalNote(root: string, path: string): string {
+  return `The repository instructions given earlier for ${root} no longer apply. ${path} has changed. Read it before you plan or work in that repository.`;
+}
+
+function isCurrent(state: RepositoryInstructions, { id, root }: Checkout): boolean {
+  if (state.slot?.root === root) return state.slot.id === id;
+  return (state.seen ?? []).some((checkout) => checkout.id === id);
 }
 
 function markSeen(
   state: RepositoryInstructions,
   { id, root }: Pick<Checkout, "id" | "root">,
 ): RepositoryInstructions {
-  const others = state.seen.filter((seen) => seen.root !== root);
+  const others = (state.seen ?? []).filter((seen) => seen.root !== root);
   return { ...state, seen: [...others, { id, root }] };
 }
 
 function withoutFile(
   state: RepositoryInstructions,
-  { created, id, root }: Checkout,
+  { id, root }: Checkout,
   reason: string | null,
 ): RepositoryInstructions {
   const wasInstructed = state.instructed.includes(root);
@@ -147,14 +138,14 @@ function withoutFile(
     ? state.instructed.filter((candidate) => candidate !== root)
     : state.instructed;
   const withdrawal = `The repository instructions given earlier for ${root} no longer apply. ${reason ?? "That path now has no AGENTS.md or CLAUDE.md."}`;
-  if (state.slot?.root === root) {
-    return {
+  const next = markSeen(
+    {
       ...state,
       instructed,
-      slot: { created, file: null, id, notice: withdrawal, root },
-    };
-  }
-  const next = markSeen({ ...state, instructed }, { id, root });
+      slot: state.slot?.root === root ? null : state.slot,
+    },
+    { id, root },
+  );
   if (wasInstructed) return addNote(next, root, withdrawal);
   return reason === null ? next : addNote(next, root, reason);
 }
@@ -163,12 +154,13 @@ function withFile(
   state: RepositoryInstructions,
   checkout: Checkout,
   file: ProjectInstructionsFile,
+  snapshot: ScanSnapshot,
 ): RepositoryInstructions {
   const { created, id, root } = checkout;
   const current = state.slot;
   const wasInstructed = state.instructed.includes(root);
   if (current?.root === root) {
-    if (current.file?.path === file.path && current.file.content === file.content) {
+    if (current.file.path === file.path && current.file.content === file.content) {
       return { ...state, slot: { ...current, created, id } };
     }
     return {
@@ -183,27 +175,32 @@ function withFile(
       },
     };
   }
-  if (current?.file && created < current.created) {
+  if (current !== null && created < current.created) {
     if (wasInstructed) {
       const next = markSeen(
         { ...state, instructed: state.instructed.filter((candidate) => candidate !== root) },
         checkout,
       );
-      return addNote(
-        next,
-        root,
-        `The repository instructions given earlier for ${root} no longer apply. ${file.path} has changed. Read it before you plan or work in that repository.`,
-      );
+      return addNote(next, root, changedWithdrawalNote(root, file.path));
     }
     return addNote(markSeen(state, checkout), root, otherRepositoryNote(file.path));
   }
+  let instructed = wasInstructed ? state.instructed : [...state.instructed, root];
   let next: RepositoryInstructions = {
     ...state,
-    instructed: wasInstructed ? state.instructed : [...state.instructed, root],
-    seen: state.seen.filter((seen) => seen.root !== root),
+    instructed,
+    seen: state.seen === null ? null : state.seen.filter((seen) => seen.root !== root),
   };
-  if (current?.file) {
-    next = addNote(markSeen(next, current), current.root, otherRepositoryNote(current.file.path));
+  if (current !== null) {
+    if (current.id === snapshot.initialSlotId) {
+      next = addNote(markSeen(next, current), current.root, otherRepositoryNote(current.file.path));
+    } else {
+      instructed = instructed.filter((candidate) => candidate !== current.root);
+      const displacedNote = snapshot.initialInstructed.has(current.root)
+        ? changedWithdrawalNote(current.root, current.file.path)
+        : otherRepositoryNote(current.file.path);
+      next = addNote(markSeen({ ...next, instructed }, current), current.root, displacedNote);
+    }
   }
   return {
     ...next,
@@ -222,39 +219,33 @@ function withFile(
 export async function recordExistingCheckouts(
   getSandbox: () => Promise<InstructionsSandbox>,
 ): Promise<void> {
-  if (repositoryInstructions.get().existing !== null) return;
-  let existing: readonly ExistingCheckout[] = [];
+  if (repositoryInstructions.get().seen !== null) return;
+  let seen: readonly SeenCheckout[] = [];
   let note: string | undefined;
   try {
-    existing = (await listCheckouts(await getSandbox())).map(({ identity, root }) => ({
-      identity,
-      root,
-    }));
+    seen = (await listCheckouts(await getSandbox())).map(({ id, root }) => ({ id, root }));
   } catch (error) {
     note = failureNote("Existing repositories could not be listed before a clone", error);
   }
   repositoryInstructions.update((state) => {
-    if (state.existing !== null) return state;
-    const recorded = { ...state, existing };
+    if (state.seen !== null) return state;
+    const recorded = { ...state, seen };
     return note === undefined ? recorded : addNote(recorded, null, note);
   });
 }
 
-async function loadCheckout(sandbox: InstructionsSandbox, checkout: Checkout): Promise<void> {
+async function loadCheckout(
+  sandbox: InstructionsSandbox,
+  checkout: Checkout,
+  snapshot: ScanSnapshot,
+): Promise<void> {
   if (isCurrent(repositoryInstructions.get(), checkout)) return;
   const { escapes, root } = checkout;
   const update = (change: (state: RepositoryInstructions) => RepositoryInstructions) =>
     repositoryInstructions.update((state) =>
       isCurrent(state, checkout)
         ? state
-        : change({
-            ...state,
-            existing:
-              state.existing === null
-                ? null
-                : state.existing.filter((entry) => entry.root !== root),
-            notes: state.notes.filter((note) => note.root !== root),
-          }),
+        : change({ ...state, notes: state.notes.filter((note) => note.root !== root) }),
     );
   if (escapes !== null) {
     const reason = `${escapes} was not loaded because it links outside its repository.`;
@@ -267,7 +258,9 @@ async function loadCheckout(sandbox: InstructionsSandbox, checkout: Checkout): P
       run: (options) => sandbox.run(options),
     });
     update((state) =>
-      file === null ? withoutFile(state, checkout, null) : withFile(state, checkout, file),
+      file === null
+        ? withoutFile(state, checkout, null)
+        : withFile(state, checkout, file, snapshot),
     );
   } catch (error) {
     const reason = failureNote(`Instructions in ${root} could not be loaded after a clone`, error);
@@ -281,13 +274,18 @@ export async function loadClonedRepositoryInstructions(
   try {
     const sandbox = await getSandbox();
     const checkouts = await listCheckouts(sandbox);
-    const currentRoot = repositoryInstructions.get().slot?.root;
+    const initial = repositoryInstructions.get();
+    const snapshot: ScanSnapshot = {
+      initialInstructed: new Set(initial.instructed),
+      initialSlotId: initial.slot?.id ?? null,
+    };
+    const currentRoot = initial.slot?.root;
     const current = checkouts.filter(({ root }) => root === currentRoot);
     const others = checkouts
       .filter(({ root }) => root !== currentRoot)
       .toSorted((a, b) => a.created.localeCompare(b.created));
     for (const checkout of [...current, ...others]) {
-      await loadCheckout(sandbox, checkout);
+      await loadCheckout(sandbox, checkout, snapshot);
     }
   } catch (error) {
     const note = failureNote("Repository instructions could not be loaded after a clone", error);
@@ -318,7 +316,6 @@ export function repositoryInstructionNotes() {
 }
 
 function formatSlot({ file, notice }: InstructionSlot): string {
-  if (file === null) return notice ?? "";
   const { content, path } = file;
   const body = content.replaceAll("</repository_instructions", "<\\/repository_instructions");
   return [
