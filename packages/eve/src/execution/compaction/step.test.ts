@@ -11,7 +11,7 @@ import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { dynamicEntriesOf } from "#definitions/cached-slot.js";
 import { resolveStep, type HarnessStack } from "#definitions/harness/stack.js";
-import type { DynamicContext } from "#dynamic/definition.js";
+import { defineDynamic, type DynamicContext } from "#dynamic/definition.js";
 import { withPromptMeasurement } from "#execution/compaction/engine.js";
 import * as compaction from "#execution/compaction/strategies/default-engine.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
@@ -27,7 +27,10 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { createCompactionHarness } from "#execution/compaction/strategies/default.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
-import type { PublicAgentDynamicModelDefinition } from "#shared/agent-definition.js";
+import type {
+  PublicAgentDynamicCompactionModelDefinition,
+  PublicAgentDynamicModelDefinition,
+} from "#shared/agent-definition.js";
 import { CompactionOverflowError } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import {
@@ -960,6 +963,8 @@ async function dynamicModelStack(input: {
     readonly kind: "instructions" | "tool";
     readonly slug: string;
   }[];
+  readonly dynamicCompactionModel?: PublicAgentDynamicCompactionModelDefinition;
+  readonly harness?: Harness;
   readonly model: PublicAgentDynamicModelDefinition;
 }): Promise<HarnessStack> {
   const sourceId = "agent.ts";
@@ -969,7 +974,14 @@ async function dynamicModelStack(input: {
       modelMetadata: async () => ({}),
       nodeId: "root",
       resolvedAgent: {
-        config: {},
+        config: {
+          ...(input.dynamicCompactionModel !== undefined && {
+            compaction: { dynamicModel: input.dynamicCompactionModel },
+          }),
+          ...(input.harness !== undefined && {
+            experimental: { harness: input.harness },
+          }),
+        },
         definitions: (input.definitions ?? []).map((definition) => {
           const path = `${definition.kind === "tool" ? "tools" : "instructions"}/${definition.slug}.ts`;
           return { ...definition, logicalPath: path, sourceId: path };
@@ -1146,6 +1158,202 @@ describe("between-turn compaction with dynamic models", () => {
     ]);
     expect(events.some((event) => event.type.startsWith("context."))).toBe(false);
     expect(result.session.history).toEqual(COMPACT_HISTORY);
+  });
+
+  function createNativeAndSummaryModels() {
+    const turnCalls: { readonly isNative: boolean; readonly isSummary: boolean }[] = [];
+    const summaryCalls: {
+      readonly custom?: unknown;
+      readonly isNative: boolean;
+      readonly isSummary: boolean;
+    }[] = [];
+    const nativeRecordStream = (): EdgeStreamResult =>
+      streamChunks([
+        { type: "stream-start", warnings: [] },
+        {
+          kind: "openai.compaction",
+          providerMetadata: { openai: { encryptedContent: "enc_native_record" } },
+          type: "custom",
+        },
+        finish("stop", 120, 8),
+      ]);
+    const makeTurnModel = () =>
+      markMockModel(
+        mockModel(
+          async ({ prompt, providerOptions }) => {
+            const isNative = providerOptions?.openai?.compactionTrigger === true;
+            turnCalls.push({ isNative, isSummary: isCompactionSystem(prompt) });
+            return isNative ? nativeRecordStream() : summaryStream();
+          },
+          { modelId: "gpt-5.4", provider: "openai.responses" },
+        ),
+      );
+    const makeAnthropicModel = () =>
+      markMockModel(
+        mockModel(
+          async ({ prompt, providerOptions }) => {
+            summaryCalls.push({
+              custom: providerOptions?.custom,
+              isNative: providerOptions?.openai?.compactionTrigger === true,
+              isSummary: isCompactionSystem(prompt),
+            });
+            return summaryStream();
+          },
+          { modelId: "claude-haiku-4.5", provider: "anthropic" },
+        ),
+      );
+    return { makeAnthropicModel, makeTurnModel, summaryCalls, turnCalls };
+  }
+
+  it("summarizes as text without triggering native compaction when defineHarness({ model }) adds modelOptions over a dynamic compaction.model", async () => {
+    const { makeAnthropicModel, makeTurnModel, summaryCalls, turnCalls } =
+      createNativeAndSummaryModels();
+    const optionsHarness = defineHarness({
+      model: async (modelCtx, below) => {
+        const lower = await below();
+        if (modelCtx.purpose !== "compaction" || lower === undefined) return lower;
+        const model =
+          typeof lower === "object" && lower !== null && "model" in lower ? lower.model : lower;
+        return {
+          model,
+          modelOptions: { providerOptions: { custom: { compacted: true } } },
+        };
+      },
+    });
+
+    const turnModelA = makeTurnModel();
+    const anthropicModel = makeAnthropicModel();
+    const anthropicHarness = await dynamicModelStack({
+      dynamicCompactionModel: defineDynamic(() => ({
+        model: anthropicModel,
+        modelContextWindowTokens: 200_000,
+      })),
+      harness: optionsHarness,
+      model: defineDynamicModel(() => ({
+        model: turnModelA,
+        modelContextWindowTokens: 200_000,
+      })),
+    });
+
+    const anthropicRun = await compactDynamicModel({
+      harness: anthropicHarness,
+      resolveModel: async () => turnModelA,
+      sessionId: "dynamic-compaction-harness-anthropic",
+    });
+
+    expect(turnCalls).toEqual([]);
+    expect(summaryCalls).toEqual([
+      { custom: { compacted: true }, isNative: false, isSummary: true },
+    ]);
+    expect(anthropicRun.result.session.history[0]).toMatchObject({ kind: "context.compaction" });
+
+    const turnModelB = makeTurnModel();
+    const nullHarness = await dynamicModelStack({
+      dynamicCompactionModel: defineDynamic(() => null),
+      harness: optionsHarness,
+      model: defineDynamicModel(() => ({
+        model: turnModelB,
+        modelContextWindowTokens: 200_000,
+      })),
+    });
+
+    const nullRun = await compactDynamicModel({
+      harness: nullHarness,
+      resolveModel: async () => turnModelB,
+      sessionId: "dynamic-compaction-harness-null",
+    });
+
+    expect(turnCalls).toEqual([{ isNative: false, isSummary: true }]);
+    expect(nullRun.result.session.history[0]).toMatchObject({ kind: "context.compaction" });
+    expect(JSON.stringify(nullRun.result.session.history)).not.toContain("openai.compaction");
+  });
+
+  it("rechecks evaluated dynamic compaction.model before allowing native compaction when a read-mode layer preserves the turn model", async () => {
+    const { makeAnthropicModel, makeTurnModel, summaryCalls, turnCalls } =
+      createNativeAndSummaryModels();
+    const withReadModeTurnLayer = (base: HarnessStack): HarnessStack => ({
+      ...base,
+      layers: [
+        {
+          id: "test.compaction-options",
+          label: "test#compaction-options",
+          async resolveModel(run, below) {
+            if (run.where.model?.purpose !== "compaction") return await below();
+            const lower = await below();
+            const baseChoice =
+              lower ??
+              (run.where.model.turnModel === undefined
+                ? undefined
+                : {
+                    ...(run.where.model.turnLiveModel !== undefined && {
+                      model: run.where.model.turnLiveModel,
+                    }),
+                    reference: run.where.model.turnModel,
+                  });
+            if (baseChoice === undefined) return undefined;
+            return {
+              ...baseChoice,
+              reference: {
+                ...baseChoice.reference,
+                providerOptions: {
+                  ...baseChoice.reference.providerOptions,
+                  custom: { compacted: true },
+                },
+              },
+            };
+          },
+        },
+        ...base.layers,
+      ],
+    });
+
+    const turnModelA = makeTurnModel();
+    const anthropicModel = makeAnthropicModel();
+    const anthropicHarness = withReadModeTurnLayer(
+      await dynamicModelStack({
+        dynamicCompactionModel: defineDynamic(() => ({
+          model: anthropicModel,
+          modelContextWindowTokens: 200_000,
+        })),
+        model: defineDynamicModel(() => ({
+          model: turnModelA,
+          modelContextWindowTokens: 200_000,
+        })),
+      }),
+    );
+
+    const anthropicRun = await compactDynamicModel({
+      harness: anthropicHarness,
+      resolveModel: async () => turnModelA,
+      sessionId: "dynamic-compaction-read-layer-anthropic",
+    });
+
+    expect(turnCalls).toEqual([]);
+    expect(summaryCalls).toEqual([
+      { custom: { compacted: true }, isNative: false, isSummary: true },
+    ]);
+    expect(anthropicRun.result.session.history[0]).toMatchObject({ kind: "context.compaction" });
+
+    const turnModelB = makeTurnModel();
+    const nullHarness = withReadModeTurnLayer(
+      await dynamicModelStack({
+        dynamicCompactionModel: defineDynamic(() => null),
+        model: defineDynamicModel(() => ({
+          model: turnModelB,
+          modelContextWindowTokens: 200_000,
+        })),
+      }),
+    );
+
+    const nullRun = await compactDynamicModel({
+      harness: nullHarness,
+      resolveModel: async () => turnModelB,
+      sessionId: "dynamic-compaction-read-layer-null",
+    });
+
+    expect(turnCalls).toEqual([{ isNative: false, isSummary: true }]);
+    expect(nullRun.result.session.history[0]).toMatchObject({ kind: "context.compaction" });
+    expect(JSON.stringify(nullRun.result.session.history)).not.toContain("openai.compaction");
   });
 });
 

@@ -471,22 +471,24 @@ export async function decideHistory(
       choice.reference.sourceField !== "compaction.model" &&
       (isSameTurnModel(choice.model) || !isDefinedModel(choice.model)));
   const turnIdentity = async () => modelIdentity((await turnModel()).model);
+  const isNativeEnabled = async () => allowsNative(await compactionChoice());
   const identity = once(async () => {
     const choice = betweenTurns === true ? await readChoice() : undefined;
     if (choice === undefined) {
-      return {
-        ...(await turnIdentity()),
-        isNativeEnabled: async () => allowsNative(await compactionChoice()),
-      };
+      return { ...(await turnIdentity()), isNativeEnabled };
     }
     const allowNative = allowsNative(choice);
     if (choice.model !== undefined && !isSameTurnModel(choice.model)) {
       return isDefinedModel(choice.model)
         ? { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" }
-        : { allowNative, ...modelIdentity(choice.model) };
+        : {
+            allowNative,
+            ...(allowNative && { isNativeEnabled }),
+            ...modelIdentity(choice.model),
+          };
     }
     return allowNative
-      ? { allowNative: true, ...(await turnIdentity()) }
+      ? { allowNative: true, isNativeEnabled, ...(await turnIdentity()) }
       : { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" };
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
