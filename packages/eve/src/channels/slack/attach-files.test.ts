@@ -403,6 +403,44 @@ describe("attachSlackFiles", () => {
       error: expect.stringContaining("outside the sandbox"),
     });
 
+    const lossyUtf8TargetSandbox = createFakeSandbox(
+      { "note.txt": "safe", "bad\uFFFDname": "leaked-outside-file" },
+      { stdoutOverride: () => "/workspace\0/workspace/bad\uFFFDname\0" },
+    );
+    await expect(
+      attachSlackFiles(
+        createChannelContext(
+          channel,
+          { channelId: "C01", threadTs: "1700000000.000100" },
+          lossyUtf8TargetSandbox,
+        ),
+        channel,
+        [{ path: "note.txt" }],
+      ),
+    ).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("outside the sandbox"),
+    });
+
+    const lossyUtf8RootSandbox = createFakeSandbox(
+      { "note.txt": "safe" },
+      { stdoutOverride: () => "/workspace\uFFFD\0/workspace\uFFFD/note.txt\0" },
+    );
+    await expect(
+      attachSlackFiles(
+        createChannelContext(
+          channel,
+          { channelId: "C01", threadTs: "1700000000.000100" },
+          lossyUtf8RootSandbox,
+        ),
+        channel,
+        [{ path: "note.txt" }],
+      ),
+    ).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("outside the sandbox"),
+    });
+
     await expect(attachSlackFiles(ctx, channel, [{ path: "subdir" }])).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("not a regular file"),

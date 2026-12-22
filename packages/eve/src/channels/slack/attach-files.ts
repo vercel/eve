@@ -246,6 +246,12 @@ function isStrictlyInsideRoot(resolved: string, root: string): boolean {
   return resolved.startsWith(prefix) && resolved.length > prefix.length;
 }
 
+function isLosslessCanonicalPath(path: string): boolean {
+  return (
+    path !== "/" && !path.includes("\uFFFD") && path.isWellFormed() && isCanonicalSandboxPath(path)
+  );
+}
+
 async function verifyCanonicalWorkspaceFile(
   sandbox: Pick<SandboxSession, "resolvePath" | "run">,
   resolvedPath: string,
@@ -255,7 +261,7 @@ async function verifyCanonicalWorkspaceFile(
   | { readonly status: "outside_workspace" | "not_regular_file" | "missing" }
 > {
   const root = posix.normalize(sandbox.resolvePath("."));
-  if (root === "/" || !isCanonicalSandboxPath(root)) {
+  if (!isLosslessCanonicalPath(root)) {
     return { status: "outside_workspace" };
   }
   const command = [
@@ -279,9 +285,8 @@ async function verifyCanonicalWorkspaceFile(
   if (
     !canonicalRoot ||
     !canonicalTarget ||
-    canonicalRoot === "/" ||
-    !isCanonicalSandboxPath(canonicalRoot) ||
-    !isCanonicalSandboxPath(canonicalTarget) ||
+    !isLosslessCanonicalPath(canonicalRoot) ||
+    !isLosslessCanonicalPath(canonicalTarget) ||
     !isStrictlyInsideRoot(canonicalTarget, canonicalRoot)
   ) {
     return { status: "outside_workspace" };
@@ -297,7 +302,11 @@ async function readWorkspaceFile(
 ): Promise<WorkspaceFileRead> {
   const root = posix.normalize(sandbox.resolvePath("."));
   const resolved = posix.normalize(sandbox.resolvePath(filePath));
-  if (root === "/" || !isCanonicalSandboxPath(root) || !isStrictlyInsideRoot(resolved, root)) {
+  if (
+    !isLosslessCanonicalPath(root) ||
+    !isLosslessCanonicalPath(resolved) ||
+    !isStrictlyInsideRoot(resolved, root)
+  ) {
     return { status: "outside_workspace" };
   }
 
