@@ -160,6 +160,7 @@ const noop: () => void = () => undefined;
 
 export interface SlackApiOptionsOverrides {
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 export function slackApiOptions(
@@ -176,6 +177,7 @@ export function slackApiOptions(
       overrides?.timeoutMs ?? DEFAULT_SLACK_API_TIMEOUT_MS,
       resolved?.apiBaseUrl ?? DEFAULT_SLACK_API_BASE_URL,
       store,
+      overrides?.signal,
     ),
     token,
   };
@@ -522,12 +524,16 @@ function wrapSlackApiFetch(
   timeoutMs: number,
   apiBaseUrl: string,
   store: RateLimitCooldownStore | undefined,
+  overrideSignal?: AbortSignal,
 ): SlackFetch {
   return async (target, init) => {
     const rawFetch = baseFetch ?? globalThis.fetch;
     const method = slackApiMethod(target, apiBaseUrl);
     const key = store === undefined ? undefined : cooldownKeyFor(method, target, init);
-    const callerSignals = collectCallerSignals(target, init);
+    const callerSignals = [
+      ...collectCallerSignals(target, init),
+      ...(overrideSignal !== undefined ? [overrideSignal] : []),
+    ];
     const combinedSignal = combineSignals(callerSignals);
     const canReplay = isBodyReplayable(target, init);
     let attempt = 0;
@@ -821,7 +827,7 @@ async function waitUntilTimestamp(untilMs: number, signal: AbortSignal | undefin
   }
 }
 
-function waitWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
+export function waitWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
