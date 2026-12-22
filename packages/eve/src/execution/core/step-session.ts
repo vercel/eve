@@ -37,7 +37,6 @@ import {
   turnPosition,
   type TurnPosition,
 } from "#harness/session-machine/view.js";
-import { approvalDeadline } from "#harness/hitl/view.js";
 import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type {
   Commit,
@@ -156,20 +155,14 @@ export function hasQueuedTurnInput(view: SessionView): boolean {
 }
 
 export function waitFactsOf(view: SessionView, state: HarnessSession["state"]): WaitFacts {
-  const requestDeadline = approvalDeadline(view);
   return {
     activeTurnId: activeTurnIdOf(view.projection),
     hasQueuedTurnInput: hasQueuedTurnInput(view),
     hasOtherPersonWait: view.signIns.length > 0,
     ownOpenRequestIds: ownOpenRequestIds(view),
-    ...(requestDeadline !== undefined && { requestDeadline }),
     taskCallIds: runtimeWait(state)?.callIds ?? [],
     tables: view.projection.view,
   };
-}
-
-export function nowOf(runtime: Pick<StepRuntime, "config">): number {
-  return runtime.config.now?.() ?? Date.now();
 }
 
 export function waitOf(
@@ -180,7 +173,7 @@ export function waitOf(
   const view = store.view();
   return sessionWait(
     { ...waitFactsOf(view, store.session().state), ...facts },
-    nowOf(runtime),
+    runtime.config.now?.() ?? Date.now(),
     inspectContinuations(runtime, store, activeTurnIdOf(view.projection)),
   );
 }

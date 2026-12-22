@@ -34,7 +34,6 @@ import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
 import { isModelSignInName } from "#models/definition.js";
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import {
-  nowOf,
   parkSession,
   stepSourceOf,
   type SessionStore,
@@ -60,7 +59,6 @@ import {
   clearQueuedInput,
   compactInput,
   dispatch,
-  expireApprovals,
   isEmptyInput,
   openLimit,
   queueInput,
@@ -137,7 +135,7 @@ export async function admitHumanInput(
   }
   const weighed = await weighResponders(store.view(), {
     ctx: runtime.ctx,
-    now: nowOf(runtime),
+    now: Date.now(),
     tools: () => toolsOf(runtime, store),
   });
   await store.apply(weighed);
@@ -188,7 +186,7 @@ export async function admitHumanInput(
   const answered: ResolvedStepInput | undefined = steer
     ? await withdrawSteeredSignIns(runtime, store, intakeResult.input)
     : intakeResult.input;
-  const check = checkResponders(store.view(), answered, nowOf(runtime), runtime.ctx);
+  const check = checkResponders(store.view(), answered, Date.now(), runtime.ctx);
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =
     input !== undefined &&
@@ -257,8 +255,6 @@ export async function settleHumanInput(
   const limit = settleLimit(store.view());
   if (limit.events.length > 0) await store.apply(limit);
   if (store.view().turn.batches.length > 0) await toolsOf(runtime, store);
-  const expired = expireApprovals(store.view(), nowOf(runtime));
-  if (expired.events.length > 0) await store.apply(expired);
   const settled = settleApprovals(store.view(), {
     steer: intake.steer,
   });

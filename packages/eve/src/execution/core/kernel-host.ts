@@ -14,7 +14,6 @@ import {
   createStepRuntimeAndStore,
   failTurnForEffect,
   hasQueuedTurnInput,
-  nowOf,
   openTurn,
   parkSession,
   type SessionStore,
@@ -24,13 +23,11 @@ import {
 import { GenerationSteering } from "#harness/generation-steering.js";
 import {
   compactInput,
-  expireApprovals,
   openDeferredApprovals,
   queueInput,
   turnInputOnly,
   withoutTurnInput,
 } from "#harness/hitl/index.js";
-import { approvalDeadline } from "#harness/hitl/view.js";
 import { eventsOf } from "#harness/publication.js";
 import type { Publish } from "#harness/session-machine/commit.js";
 import { saveProjection, stepProjection } from "#harness/session-machine/current.js";
@@ -104,7 +101,7 @@ export function createKernel(config: KernelConfig): StepFn {
       const executeStep = async (instrumentation?: StepInstrumentation) => {
         const current = instrumentation?.session ?? initialSession;
         const ctx: AlsContext = config.ctx;
-        const live = stepProjection(ctx, current.state, config.now);
+        const live = stepProjection(ctx, current.state);
         const generation = new GenerationSteering({
           abortSignal: config.abortSignal,
           outputStarted: turnPosition(live.read()).assistantOutputStarted,
@@ -180,7 +177,7 @@ async function driveKernel(
       blocked: waitOf(runtime, store, { hasQueuedTurnInput: hasQueued }).kind === "waiting",
       continuations: dueContinuations(
         inspectContinuations(runtime, store, activeTurnId),
-        nowOf(runtime),
+        runtime.config.now?.() ?? Date.now(),
       ),
       endingStepCommitted: committedEndingStep(view, ending),
       hasQueuedClientContext: hasEphemeralClientContext(view.turn.queued),
@@ -192,11 +189,7 @@ async function driveKernel(
   const idle = (): StepResult => ({ outcome: { kind: "idle" }, session: store.session() });
 
   const runtimeWork = await settleRuntimeWork(runtime, store, input);
-  if (runtimeWork === undefined) {
-    const expired = expireApprovals(store.view(), nowOf(runtime));
-    if (expired.events.length > 0) await store.apply(expired);
-    return approvalDeadline(store.view()) === undefined ? idle() : parkSession(runtime, store);
-  }
+  if (runtimeWork === undefined) return idle();
   await store.apply(openDeferredApprovals(store.view()));
   const intake = await admitHumanInput(runtime, store, runtimeWork.input, {
     takeQueued: !runtimeWork.waited,

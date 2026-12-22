@@ -960,9 +960,6 @@ export function approvalRequest(
   const input = resolveToolCallInputObject(call.input, { callId, toolName });
   const label = projectToolLabel(definition, "start", input) ?? displayTitle(toolName);
   const prompt = authoredApprovalPrompt(call, definition);
-  const approval = definition?.approval;
-  const expiresAfterMs =
-    approval !== undefined && typeof approval !== "function" ? approval.expiresAfterMs : undefined;
   return {
     call: {
       callId,
@@ -981,7 +978,6 @@ export function approvalRequest(
       ],
       prompt: prompt ?? `Approve ${label}?`,
     },
-    ...(expiresAfterMs !== undefined && { expiresAfterMs }),
   };
 }
 
