@@ -4,13 +4,18 @@ import type { ModelMessage, ToolCallPart } from "ai";
 
 import { approvalOpened } from "#harness/interaction-facts.js";
 import { saveTransition, sessionView, type Transition } from "#harness/session-machine/commit.js";
-import type { ApprovalAsk } from "#harness/session-machine/state.js";
+import { writeTurnState, type ApprovalAsk } from "#harness/session-machine/state.js";
 import { matchSignIns } from "#harness/session-machine/host-transitions.js";
 import { settle } from "#harness/session-machine/transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import { withParkedStep, withPublished } from "#testing/session-machine.js";
-import { askRecheckedApprovals, openDeferredApprovals, requireSignIn } from "./approvals.js";
+import {
+  askRecheckedApprovals,
+  openDeferredApprovals,
+  requireSignIn,
+  settleApprovals,
+} from "./approvals.js";
 
 const batchCall = (callId: string, toolName: string, input: unknown): ToolCallPart => ({
   input,
@@ -128,3 +133,67 @@ it.each([false, true])(
     expect(openDeferredApprovals(viewOf(session)).events).toEqual([]);
   },
 );
+
+it("expands preserveBatchOwners transitively so steering preserves descendant batch approvals under a detaching ancestor", () => {
+  const leafAsk = ask("leaf-gated");
+  let session = withPublished(BASE, [
+    { data: {}, type: "session.started" },
+    {
+      data: { cause: { policy: "system" }, follows: null, turnId: "turn_0" },
+      type: "turn.started",
+    },
+    { data: { owner: { turnId: "turn_0" }, runId: "run_0" }, type: "model.requested" },
+    {
+      data: {
+        callId: "leaf-gated",
+        capability: { kind: "tool", name: "leaf-gated" },
+        input: {},
+        owner: { runId: "run_0" },
+      },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "call.requested",
+    },
+    approvalOpened(leafAsk),
+  ]);
+  session = writeTurnState(session, {
+    batches: [
+      {
+        assistant: [],
+        key: { sequence: 0, stepIndex: 0, turnId: "turn_0" },
+        owner: "cm-root",
+        work: {
+          "mid-tool": {
+            call: { input: {}, toolName: "mid_tool" },
+            phase: {
+              driver: { kind: "builtin-durable", onSteer: "cancel", state: {}, version: 1 },
+              kind: "running_driver",
+            },
+          },
+        },
+      },
+      {
+        assistant: [],
+        key: { sequence: 0, stepIndex: 1, turnId: "turn_0" },
+        owner: "mid-tool",
+        work: {
+          "leaf-gated": {
+            call: leafAsk.call,
+            phase: {
+              approval: { interactionId: leafAsk.interactionId, request: leafAsk.request },
+              kind: "awaiting_approval",
+            },
+          },
+        },
+      },
+    ],
+    remembered: {},
+  });
+
+  const settled = settleApprovals(viewOf(session), {
+    preserveBatchOwners: new Set(["cm-root"]),
+    steer: true,
+  });
+  expect(settled.events).toEqual([]);
+  const leafBatch = settled.turn?.batches.find((b) => b.owner === "mid-tool");
+  expect(leafBatch?.work["leaf-gated"]?.phase.kind).toBe("awaiting_approval");
+});

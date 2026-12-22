@@ -358,8 +358,9 @@ export function startResumableContinuation(
     return undefined;
   const effectiveSpec = Object.hasOwn(helper.specs, toolName) ? helper.specs[toolName] : spec;
   const canBackground =
-    effectiveSpec?.canBackground === true ||
-    (reg?.kind === "durable" && reg.canBackground === true);
+    effectiveSpec?.onDetach !== undefined &&
+    (effectiveSpec.canBackground === true ||
+      (reg?.kind === "durable" && reg.canBackground === true));
   const authSnapshot = packAuthSnapshot(authSnapshotOf(ctx));
   const state = {
     ...(authSnapshot !== undefined && { authSnapshot }),
@@ -396,6 +397,7 @@ export async function startInlineResumableContinuation(
   if (!base || !spec) return { continuation: c, kind: "continuation" };
   const canBackground =
     !c.detached &&
+    spec.onDetach !== undefined &&
     (c.canBackground === true ||
       spec.canBackground === true ||
       (reg?.kind === "durable" && reg.canBackground === true));

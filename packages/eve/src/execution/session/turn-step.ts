@@ -944,7 +944,7 @@ function suspendedStatusKeepaliveFor(
   ctx: ContextContainer,
   result: DurableStepResult,
 ): SuspendedStatusKeepalive | undefined {
-  if (result.action !== "paused" || result.on !== "continuations") {
+  if (result.action !== "paused" || (result.on !== "continuations" && result.on !== "tasks")) {
     return undefined;
   }
   const adapter = ctx.get(ChannelKey);
