@@ -1039,7 +1039,7 @@ export function parseSlackThreadMessage(
   options: {
     /** The thread's root ts, for a message without `thread_ts`. */
     readonly threadTs: string;
-    /** Slack user id of the receiving app; its messages are `isMe`. Without it, none are. */
+    /** Slack user id of the receiving app; its messages are `isMe`. */
     readonly botUserId?: string | undefined;
     /** Slack app id of the receiving app; its messages are `isMe`. */
     readonly appId?: string | undefined;

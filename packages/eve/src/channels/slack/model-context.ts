@@ -110,7 +110,7 @@ export type SlackModelTurnOptions = {
   readonly isMentioned: boolean;
   /**
    * Whether Slack delivered the message as an `app_mention` event. Only then does the channel look
-   * back in `thread.lookBackMessages` for files.
+   * back in `thread.replies` for files.
    */
   readonly isAppMention?: boolean | undefined;
   /** The `guidance` from the message hook's result. */
@@ -140,13 +140,13 @@ export type SlackModelTurnOptions = {
             readonly startsSession: boolean;
             /**
              * Where the channel looks for files when an `app_mention` in a thread has none of its
-             * own: the thread messages before it, oldest first, read with
-             * `parseSlackThreadMessage()` from `conversations.replies` so their `raw` keeps Slack's
-             * `files`. eve sends the files of the last 10, back to the previous mention of the app,
-             * skipping the app's own messages.
+             * own: the thread's messages as `conversations.replies` returns them, oldest first and
+             * including the mention, each read with `parseSlackThreadMessage()` so its `raw` keeps
+             * Slack's `files`. eve sends the files of the last 10 messages before the mention, back
+             * to the previous mention of the app, skipping the app's own messages.
              */
-            readonly lookBackMessages?:
-              | readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text">[]
+            readonly replies?:
+              | readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text" | "ts">[]
               | undefined;
           }
         | undefined;
@@ -196,7 +196,7 @@ export function slackModelTurn(input: SlackModelTurnOptions): SlackModelTurn {
     attachments: input.message.attachments ?? [],
     botUserId: input.botUserId,
     isAppMention: input.isAppMention ?? false,
-    lookBackMessages: input.thread?.lookBackMessages ?? [],
+    replies: input.thread?.replies ?? [],
     mention: input.message,
     policy: mergeUploadPolicy(input.uploadPolicy),
   });

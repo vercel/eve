@@ -496,7 +496,7 @@ export async function deliverSlackMessage(input: {
         : undefined;
     const filesPromise: Promise<SlackTurnFiles> =
       edit !== undefined
-        ? Promise.resolve({ attachments: [], lookBackMessages: [] })
+        ? Promise.resolve({ attachments: [], replies: [] })
         : loadSlackTurnFiles({
             fetchFileInfo: (fileId) => fetchSlackFileInfo(thread, fileId),
             fetchThreadWindow: (latest, size) => fetchSlackThreadWindow(thread, latest, size),
@@ -560,7 +560,7 @@ export async function deliverSlackMessage(input: {
             history: input.result.history,
             thread: {
               messages: deferThreadContext ? [] : priorMessages,
-              lookBackMessages: files.lookBackMessages,
+              replies: files.replies,
               startsSession,
               users,
             },

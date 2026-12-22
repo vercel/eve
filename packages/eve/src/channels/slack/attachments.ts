@@ -98,7 +98,7 @@ async function resolveStubAttachments(
 
 export interface SlackTurnFiles {
   readonly attachments: readonly SlackAttachment[];
-  readonly lookBackMessages: readonly SlackThreadMessage[];
+  readonly replies: readonly SlackThreadMessage[];
 }
 
 export async function loadSlackTurnFiles(input: {
@@ -117,7 +117,7 @@ export async function loadSlackTurnFiles(input: {
     input.policy,
     input.fetchFileInfo,
   );
-  const noLookBack = { attachments, lookBackMessages: [] };
+  const noLookBack = { attachments, replies: [] };
   if (!looksBackForFiles(input) || hasAcceptedFile(attachments, input.policy)) return noLookBack;
 
   if (input.thread.recentMessages.length === 0) {
@@ -129,9 +129,7 @@ export async function loadSlackTurnFiles(input: {
     }
   }
 
-  const recent = await withTrigger(input);
-  const trigger = recent.findIndex((message) => message.ts === input.mention.ts);
-  return { attachments, lookBackMessages: trigger === -1 ? [] : recent.slice(0, trigger) };
+  return { attachments, replies: await withTrigger(input) };
 }
 
 function looksBackForFiles(input: {
@@ -149,7 +147,7 @@ function looksBackForFiles(input: {
 export function selectSlackFileParts(input: {
   readonly attachments: readonly SlackAttachment[];
   readonly mention: Pick<SlackMessage, "threadTs" | "ts">;
-  readonly lookBackMessages: readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text">[];
+  readonly replies: readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text" | "ts">[];
   readonly policy: UploadPolicy;
   readonly isAppMention: boolean;
   readonly botUserId: string | undefined;
@@ -157,9 +155,11 @@ export function selectSlackFileParts(input: {
   const fromMention = collectSlackFileParts(input.attachments, input.policy);
   if (fromMention.length > 0 || !looksBackForFiles(input)) return fromMention;
 
+  const trigger = input.replies.findIndex((message) => message.ts === input.mention.ts);
+  const before = trigger === -1 ? [] : input.replies.slice(0, trigger);
   const attachments: SlackAttachment[] = [];
   const seen = new Set<string>();
-  for (const message of input.lookBackMessages.slice(-THREAD_LOOKBACK_MESSAGES).toReversed()) {
+  for (const message of before.slice(-THREAD_LOOKBACK_MESSAGES).toReversed()) {
     if (message.isMe) continue;
     if (mentionsApp(message.text, input.botUserId)) break;
     const raw = message.raw as { files?: readonly Record<string, unknown>[] } | undefined;

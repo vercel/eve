@@ -365,11 +365,14 @@ describe("slackModelTurn files", () => {
     url_private: `https://files.slack.com/files-pri/T01-${id}/${name}`,
   });
 
-  function earlier(entries: readonly { text: string; isMe?: boolean; files?: unknown[] }[]) {
+  function replies(
+    entries: readonly { ts: string; text: string; isMe?: boolean; files?: unknown[] }[],
+  ) {
     return entries.map((entry) => ({
       isMe: entry.isMe ?? false,
       raw: entry.files === undefined ? {} : { files: entry.files },
       text: entry.text,
+      ts: entry.ts,
     }));
   }
 
@@ -402,7 +405,7 @@ describe("slackModelTurn files", () => {
     ]);
   });
 
-  it("sends files posted earlier in the thread with a mention that has none", () => {
+  it("sends files posted before a mention in the thread that has none", () => {
     const turn = slackModelTurn({
       botUserId: "U_BOT",
       isAppMention: true,
@@ -411,11 +414,13 @@ describe("slackModelTurn files", () => {
       thread: {
         messages: [],
         startsSession: false,
-        lookBackMessages: earlier([
-          { text: "<@U_BOT> earlier question", files: [png("F0", "old.png")] },
-          { text: "", files: [png("F1", "chart.png")] },
-          { text: "Done.", isMe: true, files: [png("F2", "mine.png")] },
-          { text: "the tail looks worse" },
+        replies: replies([
+          { ts: "1.0", text: "<@U_BOT> earlier question", files: [png("F0", "old.png")] },
+          { ts: "1.1", text: "", files: [png("F1", "chart.png")] },
+          { ts: "1.2", text: "Done.", isMe: true, files: [png("F2", "mine.png")] },
+          { ts: "1.3", text: "the tail looks worse" },
+          { ts: "1.4", text: "<@U_BOT> what does the chart say?" },
+          { ts: "1.5", text: "", files: [png("F3", "later.png")] },
         ]),
       },
     });
@@ -435,7 +440,10 @@ describe("slackModelTurn files", () => {
     const thread = {
       messages: [],
       startsSession: false,
-      lookBackMessages: earlier([{ text: "", files: [png("F1", "chart.png")] }]),
+      replies: replies([
+        { ts: "1.1", text: "", files: [png("F1", "chart.png")] },
+        { ts: "1.4", text: "<@U_BOT> what does the chart say?" },
+      ]),
     };
     const ask = (input: { isAppMention: boolean; threadTs: string }) =>
       slackModelTurn({
