@@ -691,4 +691,42 @@ describe("bindChannelSessionOperations.activeTurn", () => {
     expect(create).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
+
+  it("clears steeredBy when the original caller follows up after another principal steers", () => {
+    const lines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d1", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { deliveryId: "d2", principal: BOB_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { deliveryId: "d2", parts: [{ kind: "text", text: "wait" }], turnId: "turn_0" },
+          type: "delivery.consumed",
+        },
+      ]),
+    ];
+
+    expect(foldActiveTurnTail(lines, { startIndex: 0 }).snapshot.steeredBy).toEqual([
+      BOB_PRINCIPAL,
+    ]);
+
+    lines.push(
+      commit([
+        { data: { deliveryId: "d3", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: {
+            deliveryId: "d3",
+            parts: [{ kind: "text", text: "continue" }],
+            turnId: "turn_0",
+          },
+          type: "delivery.consumed",
+        },
+      ]),
+    );
+
+    expect(foldActiveTurnTail(lines, { startIndex: 0 }).snapshot.steeredBy).toBeUndefined();
+  });
 });

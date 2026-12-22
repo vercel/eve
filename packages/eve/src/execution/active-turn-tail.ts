@@ -2,11 +2,11 @@ import type { Principal, StoredLine } from "#protocol/session-events/envelope.js
 import type { Fact } from "#protocol/session-events/facts.js";
 import { isFactType } from "#protocol/session-events/catalog.js";
 import {
-  dedupeSteeredBy,
   IDLE_ACTIVE_TURN,
   nonEmptyLabel,
   normalizePrincipal,
   orderWaitKinds,
+  principalIdentityKey,
   waitKindOfInteraction,
   type ActiveTurnSnapshot,
   type ActiveTurnTaskSummary,
@@ -45,6 +45,29 @@ function factTurnId(fact: Fact): string | undefined {
     default:
       return undefined;
   }
+}
+
+function foldSteeredBy(
+  principals: readonly (Principal | null | undefined)[],
+  caller: Principal | null,
+): readonly Principal[] | undefined {
+  const callerKey = caller !== null ? principalIdentityKey(caller) : undefined;
+  const seen = new Set<string>();
+  const result: Principal[] = [];
+  for (const candidate of principals) {
+    const normalized = normalizePrincipal(candidate);
+    if (normalized === null) continue;
+    const key = principalIdentityKey(normalized);
+    if (key === callerKey) {
+      seen.clear();
+      result.length = 0;
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(normalized);
+  }
+  return result.length > 0 ? result : undefined;
 }
 
 export function foldActiveTurnTail(
@@ -295,7 +318,7 @@ export function foldActiveTurnTail(
   const steeredBy =
     caller === undefined
       ? undefined
-      : dedupeSteeredBy(
+      : foldSteeredBy(
           consumedDeliveries
             .filter(
               (entry) =>

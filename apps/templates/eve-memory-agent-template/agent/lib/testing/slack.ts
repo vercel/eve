@@ -114,6 +114,7 @@ export const inboundContext = ({
   slack,
   thread,
 }: InboundContextOptions = {}): SlackInboundMessageContext => ({
+  activeTurn: unsupported("active turn inspection"),
   cancel: unsupported("session cancellation"),
   clear: unsupported("session clearing"),
   compact: unsupported("session compaction"),
