@@ -26,11 +26,14 @@ function recordFirst<Message>(messages: readonly Message[], at: number): Message
 
 function keepNativeRecord(
   recordAt: (messages: readonly ModelMessage[]) => number,
+  blockFirst: boolean,
 ): NativeCompactionProfile["keepRecord"] {
   return (summarize) => async (ctx) => {
     const at = recordAt(toAiSdkMessages(ctx.history));
     if (at === -1) return await summarize(ctx);
-    const kept = recordFirst(ctx.history.slice(0, at + 1), at);
+    const kept = blockFirst
+      ? recordFirst(ctx.history.slice(0, at + 1), at)
+      : ctx.history.slice(0, at + 1);
     const rest = ctx.history.slice(at + 1);
     if (rest.length === 0) return undefined;
     const keptTokens = ctx.estimate(kept);
@@ -55,6 +58,7 @@ export function createNativeCompactionProfile(spec: {
   readonly recordAt: (messages: readonly ModelMessage[]) => number;
   readonly triggerOptions: () => Readonly<Record<string, JsonObject>>;
 }): NativeCompactionProfile {
+  const blockFirst = spec.gatewayVendor === "anthropic";
   return {
     compact: async (ctx, fraction) => {
       if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
@@ -79,7 +83,7 @@ export function createNativeCompactionProfile(spec: {
       return [...result.messages, ...ctx.history.slice(firstTrailing)];
     },
     isTrigger: spec.isTrigger,
-    keepRecord: keepNativeRecord(spec.recordAt),
+    keepRecord: keepNativeRecord(spec.recordAt, blockFirst),
     prepare: ({ gateway, messages, providerOptions }) => {
       const at = spec.recordAt(messages);
       if (at === -1 && !spec.isTrigger(providerOptions)) {
@@ -89,12 +93,12 @@ export function createNativeCompactionProfile(spec: {
       if (gateway && Array.isArray(configured) && !configured.includes(spec.gatewayVendor)) {
         throw new Error(spec.gatewayOnlyError(configured));
       }
-      const ordered = at === -1 ? [...messages] : recordFirst(messages, at);
+      const continued =
+        at === -1 || messages[at + 1]?.role === "user"
+          ? [...messages]
+          : [...messages.slice(0, at + 1), CONTINUATION, ...messages.slice(at + 1)];
       return {
-        messages:
-          at === -1 || ordered[1]?.role === "user"
-            ? ordered
-            : [ordered[0]!, CONTINUATION, ...ordered.slice(1)],
+        messages: at !== -1 && blockFirst ? recordFirst(continued, at) : continued,
         providerOptions: gateway
           ? {
               ...providerOptions,

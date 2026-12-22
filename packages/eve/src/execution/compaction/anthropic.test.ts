@@ -183,7 +183,25 @@ describe("anthropic native compaction", () => {
     expect(holdsAnthropicCompaction(prepared.messages[0])).toBe(true);
     expect(prepared.messages.slice(1)).toEqual([
       expect.objectContaining({ content: "Client context.", role: "user" }),
+      { content: "Continue.", role: "user" },
       after,
+    ]);
+  });
+
+  it("still sends Continue when client context alone precedes the compaction block", () => {
+    const messages = withClientContext({
+      clientContext: { insertionIndex: 0, messages: ["Client context."], turnId: "t1" },
+      messages: [signedBlock()],
+    });
+    const prepared = anthropicNativeCompaction.prepare({
+      gateway: false,
+      messages,
+      providerOptions: undefined,
+    });
+    expect(holdsAnthropicCompaction(prepared.messages[0])).toBe(true);
+    expect(prepared.messages.slice(1)).toEqual([
+      expect.objectContaining({ content: "Client context.", role: "user" }),
+      { content: "Continue.", role: "user" },
     ]);
   });
 
