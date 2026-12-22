@@ -766,19 +766,14 @@ export function createResumableToolDriver(
         maxBytes,
         rt.ctx,
       );
-      await cd.settleContinuationCall(
+      await cd.settleProjectedContinuationCall(
         rt,
         store,
         callId,
         rec.toolName,
-        { type: "text", value: detached.receipt },
-        undefined,
-        {
-          callId,
-          kind: "tool-result",
-          output: detached.receipt,
-          toolName: rec.toolName,
-        },
+        def,
+        detached.receipt,
+        false,
       );
       await store.apply(saveContinuations(store.view(), [packed]));
     },
