@@ -237,9 +237,9 @@ Pass the message your hook receives as `message`. With `messageContext.users`, e
 
 Pass the `guidance` and `history` your hook returns, and `thread` with the messages the channel's `threadContext` option loads. For an edit, pass the edit your `onMessageEdited` hook receives as `edit` and its `message` as `message`. The result leaves out the hook's `context`.
 
-To read a raw message from Slack's `conversations.replies` the way the channel reads a thread, use `slackThreadMessage(raw, { threadTs, botUserId })`. It turns Block Kit blocks and legacy attachments into the message text when the top-level `text` is empty or a short fallback, such as for a table an app posted.
+To read a raw message from Slack's `conversations.replies` the way the channel reads a thread, use `parseSlackThreadMessage(raw, { threadTs, botUserId })`. It turns Block Kit blocks and legacy attachments into the message text when the top-level `text` is empty or a short fallback, such as for a table an app posted.
 
-The result's `content` is what the channel sends: `message`, followed by a file part for each file eve sends with it. Those are the message's own `attachments`, or, when the message mentions the app in a thread and has none, the files of up to 10 earlier messages back to the previous mention of the app, read from `thread.recentMessages`. The channel looks back only for an `app_mention` event, so leave `recentMessages` out for a direct message. `uploadPolicy` filters them as the channel's option does. A file part's `data` is the file's Slack URL, which the channel downloads with its bot token, so an eval that sends `content` over another channel replaces each URL with the file's bytes:
+The result's `content` is what the channel sends: `message`, followed by a file part for each file eve sends with it. Those are the message's own `attachments`, each with its Slack URL, or, when it has none, the files of the last 10 `thread.lookBackMessages` back to the previous mention of the app. Read those messages from `conversations.replies` with `parseSlackThreadMessage()`, so they keep Slack's `files`. The channel looks back only for an `app_mention` event in a thread, so leave `lookBackMessages` out for any other message. `uploadPolicy` filters the files as the channel's option does. A file part's `data` is the file's Slack URL, which the channel downloads with its bot token, so an eval that sends `content` over another channel replaces each URL with that file's bytes:
 
 ```ts
 const { content } = slackModelTurn({ ...options, message: { ...message, attachments } });
@@ -247,7 +247,7 @@ const parts =
   typeof content === "string"
     ? content
     : content.map((part) =>
-        part.type === "file" ? { ...part, data: imageBytes.toString("base64") } : part,
+        part.type === "file" ? { ...part, data: fileBytes[part.filename!] } : part,
       );
 await t.send(parts);
 ```

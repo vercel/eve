@@ -388,18 +388,14 @@ describe("loadSlackTurnFiles and selectSlackFileParts", () => {
   }
 
   async function collect(
-    input: Omit<Parameters<typeof loadSlackTurnFiles>[0], "isMentioned"> & {
+    input: Omit<Parameters<typeof loadSlackTurnFiles>[0], "isAppMention"> & {
       readonly botUserId?: string;
       readonly isMentioned?: boolean;
     },
   ) {
-    const loaded = { botUserId: "UBOT", isMentioned: true, ...input };
-    const files = await loadSlackTurnFiles(loaded);
-    return selectSlackFileParts({
-      ...loaded,
-      mention: { ...loaded.mention, attachments: files.attachments },
-      recentMessages: files.recentMessages,
-    });
+    const { botUserId = "UBOT", isMentioned = true, ...load } = input;
+    const files = await loadSlackTurnFiles({ ...load, isAppMention: isMentioned });
+    return selectSlackFileParts({ ...files, botUserId, policy: input.policy });
   }
 
   function slackFile(id: string, extra: Record<string, unknown> = {}) {

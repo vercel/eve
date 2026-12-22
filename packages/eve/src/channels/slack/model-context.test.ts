@@ -365,14 +365,11 @@ describe("slackModelTurn files", () => {
     url_private: `https://files.slack.com/files-pri/T01-${id}/${name}`,
   });
 
-  function recent(
-    entries: readonly { text: string; ts: string; isMe?: boolean; files?: unknown[] }[],
-  ) {
+  function earlier(entries: readonly { text: string; isMe?: boolean; files?: unknown[] }[]) {
     return entries.map((entry) => ({
       isMe: entry.isMe ?? false,
       raw: entry.files === undefined ? {} : { files: entry.files },
       text: entry.text,
-      ts: entry.ts,
     }));
   }
 
@@ -413,12 +410,11 @@ describe("slackModelTurn files", () => {
       thread: {
         messages: [],
         startsSession: false,
-        recentMessages: recent([
-          { text: "<@U_BOT> earlier question", ts: "1.0", files: [png("F0", "old.png")] },
-          { text: "", ts: "1.1", files: [png("F1", "chart.png")] },
-          { text: "Done.", ts: "1.2", isMe: true, files: [png("F2", "mine.png")] },
-          { text: "the tail looks worse", ts: "1.3" },
-          { text: "<@U_BOT> what does the chart say?", ts: "1.4" },
+        lookBackMessages: earlier([
+          { text: "<@U_BOT> earlier question", files: [png("F0", "old.png")] },
+          { text: "", files: [png("F1", "chart.png")] },
+          { text: "Done.", isMe: true, files: [png("F2", "mine.png")] },
+          { text: "the tail looks worse" },
         ]),
       },
     });
@@ -432,24 +428,6 @@ describe("slackModelTurn files", () => {
         data: new URL("https://files.slack.com/files-pri/T01-F1/chart.png"),
       },
     ]);
-  });
-
-  it("sends no earlier files with a message that doesn't mention the app", () => {
-    const turn = slackModelTurn({
-      botUserId: "U_BOT",
-      isMentioned: false,
-      message: { ...message("what does the chart say?"), threadTs: "1.0", ts: "1.2" },
-      thread: {
-        messages: [],
-        startsSession: false,
-        recentMessages: recent([
-          { text: "", ts: "1.1", files: [png("F1", "chart.png")] },
-          { text: "what does the chart say?", ts: "1.2" },
-        ]),
-      },
-    });
-
-    expect(turn.content).toBe(turn.message);
   });
 
   it("sends no files when the upload policy disables uploads", () => {

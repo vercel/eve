@@ -10,7 +10,7 @@ import {
   fetchSlackThreadWindow,
   callSlackApi,
   resolveSlackBotToken,
-  slackThreadMessage,
+  parseSlackThreadMessage,
   type SlackBotTokenContext,
 } from "#channels/slack/api.js";
 import { resolveSlackTransportOptions } from "#channels/slack/transport.js";
@@ -511,9 +511,9 @@ describe("fetchSlackFileInfo", () => {
   });
 });
 
-describe("slackThreadMessage", () => {
+describe("parseSlackThreadMessage", () => {
   it("reads a table an app posted into the message text", () => {
-    const message = slackThreadMessage(
+    const message = parseSlackThreadMessage(
       {
         ts: "1.2",
         bot_id: "B_STATUS",
@@ -553,7 +553,7 @@ describe("slackThreadMessage", () => {
 
   it("marks the receiving app's own messages", () => {
     expect(
-      slackThreadMessage(
+      parseSlackThreadMessage(
         { ts: "1.1", app_id: "A_BOT", text: "Done." },
         { threadTs: "1.0", appId: "A_BOT" },
       ).isMe,

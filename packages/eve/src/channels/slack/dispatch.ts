@@ -496,11 +496,11 @@ export async function deliverSlackMessage(input: {
         : undefined;
     const filesPromise: Promise<SlackTurnFiles> =
       edit !== undefined
-        ? Promise.resolve({ attachments: [], recentMessages: [] })
+        ? Promise.resolve({ attachments: [], lookBackMessages: [] })
         : loadSlackTurnFiles({
             fetchFileInfo: (fileId) => fetchSlackFileInfo(thread, fileId),
             fetchThreadWindow: (latest, size) => fetchSlackThreadWindow(thread, latest, size),
-            isMentioned: input.kind === "app_mention",
+            isAppMention: input.kind === "app_mention",
             mention: rawMessage,
             thread,
             policy: input.uploadPolicy,
@@ -559,7 +559,7 @@ export async function deliverSlackMessage(input: {
             history: input.result.history,
             thread: {
               messages: deferThreadContext ? [] : priorMessages,
-              recentMessages: files.recentMessages,
+              lookBackMessages: files.lookBackMessages,
               startsSession,
               users,
             },

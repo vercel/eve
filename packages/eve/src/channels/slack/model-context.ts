@@ -98,7 +98,10 @@ export type SlackModelTurnOptions = {
         | (Pick<SlackAuthor, "userId"> &
             Partial<Pick<SlackAuthor, "displayName" | "email" | "fullName">>)
         | undefined;
-      /** Files attached to the message, with the URLs Slack gives them. */
+      /**
+       * Files attached to the message, each with the URL Slack gives it. The channel fills an
+       * id-only file from `files.info` first; a file without a URL is left out.
+       */
       readonly attachments?: readonly SlackAttachment[] | undefined;
     };
   /** Slack user id of the receiving app. */
@@ -131,14 +134,15 @@ export type SlackModelTurnOptions = {
              */
             readonly startsSession: boolean;
             /**
-             * The thread's recent messages through the inbound message, as
-             * {@link SlackThread.recentMessages} holds them. When the message mentions the app and
-             * has no files, eve sends the files of up to 10 messages before it, back to the
-             * previous mention of the app. The channel looks back only for an `app_mention` event,
-             * so leave them out for a direct message.
+             * Where the channel looks for files when the message has none of its own: the thread
+             * messages before it, oldest first, read with `parseSlackThreadMessage()` from
+             * `conversations.replies` so their `raw` keeps Slack's `files`. eve sends the files of
+             * the last 10, back to the previous mention of the app, skipping the app's own messages.
+             * The channel looks back only for an `app_mention` event in a thread, so leave them out
+             * for any other message.
              */
-            readonly recentMessages?:
-              | readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text" | "ts">[]
+            readonly lookBackMessages?:
+              | readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text">[]
               | undefined;
           }
         | undefined;
@@ -185,11 +189,10 @@ export function slackModelTurn(input: SlackModelTurnOptions): SlackModelTurn {
     return { message, content: message };
   }
   const files = selectSlackFileParts({
+    attachments: input.message.attachments ?? [],
     botUserId: input.botUserId,
-    isMentioned: input.isMentioned,
-    mention: { ...input.message, attachments: input.message.attachments ?? [] },
+    lookBackMessages: input.thread?.lookBackMessages ?? [],
     policy: mergeUploadPolicy(input.uploadPolicy),
-    recentMessages: input.thread?.recentMessages ?? [],
   });
 
   const attributed = formatSlackModelMessage(inboundModelMessage(input));

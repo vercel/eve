@@ -148,6 +148,7 @@
   "defineSlackRenderer",
   "loadThreadContextMessages",
   "openCodeChannel",
+  "parseSlackThreadMessage",
   "postCompletedSlackReply",
   "renderInteractionBlocks",
   "resolveSlackBotToken",
@@ -155,6 +156,5 @@
   "slackChannel",
   "slackCodeChannelContinuationToken",
   "slackContinuationToken",
-  "slackModelTurn",
-  "slackThreadMessage"
+  "slackModelTurn"
 ]

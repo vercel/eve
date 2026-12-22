@@ -39,42 +39,40 @@ export function collectSlackFileParts(
 ): MessageFilePart[] {
   const parts: MessageFilePart[] = [];
   for (const attachment of attachments ?? []) {
-    const part = toSlackFilePart(attachment, parts.length);
-    if (part === null) continue;
-
-    const violation = evaluateFilePart(part, policy);
-    if (violation !== null) {
-      log.warn(`dropped attachment — ${formatUploadPolicyViolation(violation)}`, {
-        name: attachment.name,
-      });
+    const result = toSlackFilePart(attachment, parts.length, policy);
+    if ("dropped" in result) {
+      log.warn(`dropped attachment — ${result.dropped}`, { name: attachment.name });
       continue;
     }
-    parts.push(part);
+    parts.push(result.part);
   }
   return parts;
 }
 
-function toSlackFilePart(attachment: SlackAttachment, index: number): MessageFilePart | null {
-  if (!attachment.url) {
-    log.warn("dropped attachment — no url available", {
-      name: attachment.name,
-    });
-    return null;
-  }
-  const url = URL.parse(attachment.url);
-  if (url === null) {
-    log.warn("dropped attachment — url is not valid", {
-      name: attachment.name,
-    });
-    return null;
-  }
+function hasAcceptedFile(attachments: readonly SlackAttachment[], policy: UploadPolicy): boolean {
+  return attachments.some(
+    (attachment, index) => "part" in toSlackFilePart(attachment, index, policy),
+  );
+}
 
-  return {
+function toSlackFilePart(
+  attachment: SlackAttachment,
+  index: number,
+  policy: UploadPolicy,
+): { readonly part: MessageFilePart } | { readonly dropped: string } {
+  if (!attachment.url) return { dropped: "no url available" };
+  const url = URL.parse(attachment.url);
+  if (url === null) return { dropped: "url is not valid" };
+
+  const part: MessageFilePart = {
     type: "file",
     mediaType: attachment.mimeType ?? "application/octet-stream",
     filename: attachment.name ?? `attachment-${index}`,
     data: url,
   };
+  const violation = evaluateFilePart(part, policy);
+  if (violation !== null) return { dropped: formatUploadPolicyViolation(violation) };
+  return { part };
 }
 
 async function resolveStubAttachments(
@@ -100,14 +98,14 @@ async function resolveStubAttachments(
 
 export interface SlackTurnFiles {
   readonly attachments: readonly SlackAttachment[];
-  readonly recentMessages: readonly SlackThreadMessage[];
+  readonly lookBackMessages: readonly SlackThreadMessage[];
 }
 
 export async function loadSlackTurnFiles(input: {
   readonly mention: Pick<SlackMessage, "attachments" | "threadTs" | "ts">;
   readonly thread: SlackThread;
   readonly policy: UploadPolicy;
-  readonly isMentioned: boolean;
+  readonly isAppMention: boolean;
   readonly fetchThreadWindow?: (
     latest: string,
     size: number,
@@ -119,12 +117,13 @@ export async function loadSlackTurnFiles(input: {
     input.policy,
     input.fetchFileInfo,
   );
-  const noLookBack = { attachments, recentMessages: [] };
-  if (collectSlackFileParts(attachments, input.policy).length > 0 || !input.isMentioned) {
-    return noLookBack;
-  }
-  if (isUploadsDisabled(input.policy)) return noLookBack;
-  if (input.mention.threadTs === input.mention.ts) return noLookBack;
+  const noLookBack = { attachments, lookBackMessages: [] };
+  const looksBack =
+    input.isAppMention &&
+    input.mention.threadTs !== input.mention.ts &&
+    !isUploadsDisabled(input.policy) &&
+    !hasAcceptedFile(attachments, input.policy);
+  if (!looksBack) return noLookBack;
 
   if (input.thread.recentMessages.length === 0) {
     try {
@@ -135,31 +134,23 @@ export async function loadSlackTurnFiles(input: {
     }
   }
 
-  return { attachments, recentMessages: await withTrigger(input) };
+  const recent = await withTrigger(input);
+  const trigger = recent.findIndex((message) => message.ts === input.mention.ts);
+  return { attachments, lookBackMessages: trigger === -1 ? [] : recent.slice(0, trigger) };
 }
 
 export function selectSlackFileParts(input: {
-  readonly mention: { readonly attachments: readonly SlackAttachment[] } & Pick<
-    SlackMessage,
-    "threadTs" | "ts"
-  >;
-  readonly recentMessages: readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text" | "ts">[];
+  readonly attachments: readonly SlackAttachment[];
+  readonly lookBackMessages: readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text">[];
   readonly policy: UploadPolicy;
-  readonly isMentioned: boolean;
   readonly botUserId: string | undefined;
 }): MessageFilePart[] {
-  const fromMention = collectSlackFileParts(input.mention.attachments, input.policy);
-  if (fromMention.length > 0 || !input.isMentioned) return fromMention;
-  if (isUploadsDisabled(input.policy)) return [];
-  if (input.mention.threadTs === input.mention.ts) return [];
+  const fromMention = collectSlackFileParts(input.attachments, input.policy);
+  if (fromMention.length > 0) return fromMention;
 
-  const recent = input.recentMessages;
-  const trigger = recent.findIndex((message) => message.ts === input.mention.ts);
-  if (trigger === -1) return [];
-  const earlier = recent.slice(Math.max(0, trigger - THREAD_LOOKBACK_MESSAGES), trigger);
   const attachments: SlackAttachment[] = [];
   const seen = new Set<string>();
-  for (const message of earlier.toReversed()) {
+  for (const message of input.lookBackMessages.slice(-THREAD_LOOKBACK_MESSAGES).toReversed()) {
     if (message.isMe) continue;
     if (mentionsApp(message.text, input.botUserId)) break;
     const raw = message.raw as { files?: readonly Record<string, unknown>[] } | undefined;

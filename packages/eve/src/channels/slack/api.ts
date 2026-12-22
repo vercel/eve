@@ -703,7 +703,7 @@ export function buildSlackBinding(input: {
 
   function parseThreadWindow(window: readonly Record<string, unknown>[]): SlackThreadMessage[] {
     return window.map((raw) =>
-      slackThreadMessage(raw, {
+      parseSlackThreadMessage(raw, {
         appId: input.appId,
         botUserId: input.botUserId,
         threadTs: currentThreadTs,
@@ -1034,7 +1034,7 @@ function normalizeFileData(data: FileUpload["data"]): SlackFileUpload["data"] {
  * reads a thread. The text comes from the message's Block Kit blocks and legacy attachments when
  * its top-level `text` is empty or a short fallback, such as for a table an app posted.
  */
-export function slackThreadMessage(
+export function parseSlackThreadMessage(
   raw: Record<string, unknown>,
   options: {
     /** The thread's root ts, for a message without `thread_ts`. */
