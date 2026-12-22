@@ -44,7 +44,6 @@ import {
   decodeInputAction,
   renderInteractions,
   renderRetiredInputRequest,
-  resolveCardActionAnswer,
 } from "#channels/chat-sdk/input-actions.js";
 import {
   reportUndeliveredReply,
@@ -78,7 +77,6 @@ const DEFAULT_ROUTE = "/eve/v1";
 const DEFAULT_INPUT_ACTION_PREFIX = "eve_input:";
 const DEFAULT_STREAMING_EDIT_INTERVAL_MS = 1_000;
 const MAX_TYPING_STATUS = 80;
-const SETTLED_INPUT_CARDS_MAX = 50;
 const SURFACE_NAME = "this chat";
 
 type ChatSdkAdapters = Record<string, Adapter>;
@@ -107,11 +105,6 @@ export interface ChatSdkChannelState
   namesByPrincipal?: Record<string, string>;
   /** @internal Posted input request cards, keyed by message id, until eve resolves every request on them. */
   pendingInputCards?: Record<string, ChatSdkPendingInputCard>;
-  /** @internal Recently settled input request cards, keyed by message id, so late presses on them still resolve. */
-  settledInputCards?: Record<
-    string,
-    readonly { readonly interactionId: string; readonly optionIds: readonly string[] }[]
-  >;
   /** Id of the latest message someone other than the bot sent in the thread. */
   latestMessageId?: string;
 }
@@ -329,12 +322,7 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
   };
 
   bot.onAction(async (event: ActionEvent) => {
-    const response = decodeInputAction(
-      event.actionId,
-      inputActionPrefix,
-      event.value,
-      event.messageId,
-    );
+    const response = decodeInputAction(event.actionId, inputActionPrefix, event.value);
     if (!response) return;
     const { thread } = event;
     if (!thread) {
@@ -430,18 +418,7 @@ export function chatSdkChannel<TAdapters extends ChatSdkAdapters>(
       const answer = resolveInputAnswer(channel.state, payload);
       if (answer !== undefined)
         return { answers: parseAnswers([answer]), context: payload.context };
-      const answers = payload.answers?.map((pressed) =>
-        resolveCardActionAnswer(
-          channel.state.pendingInputCards,
-          pressed,
-          channel.state.settledInputCards,
-        ),
-      );
-      return withUndeliveredReplyNote(
-        channel.state,
-        answers === undefined ? payload : { ...payload, answers: parseAnswers(answers) },
-        SURFACE_NAME,
-      );
+      return withUndeliveredReplyNote(channel.state, payload, SURFACE_NAME);
     },
     events: mergedEvents,
   });
@@ -493,22 +470,11 @@ function defaultEvents<TAdapters extends ChatSdkAdapters>(
         ),
       };
       const { [messageId]: _, ...rest } = channel.state.pendingInputCards ?? {};
-      const allResolved = card.requests.every(
+      channel.state.pendingInputCards = card.requests.every(
         (request) => resolved[request.interactionId] !== undefined,
-      );
-      channel.state.pendingInputCards = allResolved
+      )
         ? rest
         : { ...rest, [messageId]: { requests: card.requests, resolved } };
-      if (allResolved) {
-        const settled = Object.entries({
-          ...channel.state.settledInputCards,
-          [messageId]: card.requests.map((request) => ({
-            interactionId: request.interactionId,
-            optionIds: (request.request.options ?? []).map((option) => option.id),
-          })),
-        }).slice(-SETTLED_INPUT_CARDS_MAX);
-        channel.state.settledInputCards = Object.fromEntries(settled);
-      }
       await editChatSdkMessage({
         message: renderInteractions(
           card.requests,
