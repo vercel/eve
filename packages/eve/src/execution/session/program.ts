@@ -299,8 +299,10 @@ async function runSessionLoop(
     ...(unstarted.length > 0 && { settles: unstarted.splice(0) }),
   });
 
+  const MAX_IDLE_HOOK_REARMS = 1;
   let prewarmedSandbox: SandboxRunning | undefined;
   let idleWindow: Promise<void> | "attempted" | undefined;
+  let idleRearms = 0;
   const sandboxMayBeRunning = (): SandboxRunning | undefined =>
     readDurableSession(cursor.sessionState).sandboxState?.running ?? prewarmedSandbox;
   const sessionBusy = (): boolean =>
@@ -316,7 +318,10 @@ async function runSessionLoop(
         continue;
       }
       const running = sandboxMayBeRunning();
-      if (running === undefined) idleWindow = undefined;
+      if (running === undefined) {
+        idleWindow = undefined;
+        idleRearms = 0;
+      }
       if (running === undefined || idleWindow === "attempted" || sessionBusy()) return;
       if (inbox.awaitingHandover) {
         if (!(await beforeInbox(inbox.whenHandoverSettled()))) return;
@@ -328,11 +333,23 @@ async function runSessionLoop(
       }
       idleWindow = "attempted";
       prewarmedSandbox = undefined;
-      await cursor
-        .advance(({ serializedContext, sessionState }) =>
-          stopIdleSessionSandboxStep({ serializedContext, sessionState }),
-        )
-        .catch(() => undefined);
+      let stopped = false;
+      try {
+        await cursor.advance(({ serializedContext, sessionState, sessionWritable }) =>
+          stopIdleSessionSandboxStep({ serializedContext, sessionState, sessionWritable }),
+        );
+        stopped = true;
+      } catch {}
+      if (
+        stopped &&
+        idleRearms < MAX_IDLE_HOOK_REARMS &&
+        pendingSessionEnd(cursor.serializedContext) === undefined &&
+        sandboxMayBeRunning() !== undefined
+      ) {
+        idleRearms += 1;
+        idleWindow = undefined;
+        continue;
+      }
       return;
     }
   };
@@ -406,6 +423,7 @@ async function runSessionLoop(
     const control = turnControl;
     turnControl = undefined;
     idleWindow = undefined;
+    idleRearms = 0;
     progress.turnId =
       payload?.control === undefined
         ? turnCoordinates(storedProjection(cursor.sessionState.snapshot.session.state)).turnId

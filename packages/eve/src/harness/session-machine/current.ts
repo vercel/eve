@@ -10,6 +10,7 @@ import { checkStreamLineIfRegistered } from "#protocol/session-events/checker-ho
 import { commitOf } from "./commit.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { linesOf } from "#protocol/session-lines.js";
+import { copyView, foldLine } from "#protocol/session-projection/fold.js";
 import type { SessionView as PublicSessionView } from "#protocol/session-projection/tables.js";
 import { checksSessionEvents } from "#shared/dev-checks.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -123,6 +124,25 @@ export function stepProjection(
   return {
     read: () => currentProjection(ctx),
     record: (publication) => foldPublication(ctx, publication),
+  };
+}
+
+export function previewPublication(
+  ctx: ContextReader,
+  publication: SessionPublication,
+): { readonly publication: SessionPublication; readonly view: PublicSessionView } {
+  const live = liveProjections.get(ctx);
+  if (live === undefined) throw new Error("Session lifecycle requires an initialized projection.");
+  const events = cascade(live.projection.view, eventsOf(publication));
+  const view = copyView(live.projection.view);
+  let position = view.position;
+  for (const line of linesOf(events, new Date().toISOString())) {
+    if ("facts" in line) foldLine(view, line, position, { retention: "operational" });
+    position += 1;
+  }
+  return {
+    publication: Array.isArray(publication) ? commitOf(events) : publication,
+    view,
   };
 }
 

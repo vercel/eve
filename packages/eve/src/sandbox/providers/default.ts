@@ -131,7 +131,7 @@ export const DefaultSandbox: SandboxProvider<
       const inner = await provider(name);
       const innerState =
         recorded?.stateProtocolVersion === inner.stateProtocolVersion ? recorded.state : null;
-      return { implementation: inner.implementation, state: innerState };
+      return { implementation: inner.implementation, providerName: name, state: innerState };
     }
 
     const implementation: SandboxProviderImplementation<
@@ -142,11 +142,11 @@ export const DefaultSandbox: SandboxProvider<
     > = {
       async onSessionEnd(context, state, endOptions) {
         const inner = await recordedProvider(state, undefined);
-        await inner?.implementation.onSessionEnd(context, inner.state, endOptions);
+        return await inner?.implementation.onSessionEnd(context, inner.state, endOptions);
       },
       async onSessionIdle(context, state, idleOptions) {
         const inner = await recordedProvider(state, undefined);
-        await inner?.implementation.onSessionIdle?.(context, inner.state, idleOptions);
+        return await inner?.implementation.onSessionIdle?.(context, inner.state, idleOptions);
       },
       async prepare(context) {
         const name = await selectProvider();

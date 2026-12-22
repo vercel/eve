@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ContextContainer } from "#context/container.js";
+import {
+  PendingDataPublicationsKey,
+  PendingSandboxStoppedKey,
+  SessionIdKey,
+} from "#context/keys.js";
 import {
   installDurableHost,
   registerSessionLineStore,
@@ -7,10 +13,13 @@ import {
 } from "#execution/hosts.js";
 import {
   commitSessionStep,
+  openSessionEventPublisher,
   publishTerminalSessionEvent,
 } from "#execution/publish-session-events.js";
-import { transition } from "#harness/session-machine/commit.js";
+import { commitOf, transition } from "#harness/session-machine/commit.js";
+import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { workflowStorage } from "#hosts/runtime/workflow-host.js";
+import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
 import type { SessionLineStore } from "#shared/session-line-store.js";
 import { resetTestRealm } from "#testing/reset-test-realm.js";
 import { createTestSessionState } from "#testing/session-state.js";
@@ -168,5 +177,116 @@ describe("publishTerminalSessionEvent", () => {
       }),
     ).rejects.toThrow("workflow anchor check reached");
     expect(anchorSpy).toHaveBeenCalledWith("session_workflow_owned");
+  });
+});
+
+describe("openSessionEventPublisher sandbox.stopped reconciliation", () => {
+  it("reconciles orphaned trailing sandbox.stopped and data.emitted lines during step replay", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "session-replay");
+    ctx.set(ChannelKey, { kind: "http", state: {} } as never);
+    enterSessionProjection(ctx, undefined);
+
+    const { chunks, writable } = captureWritable();
+    const publisher = openSessionEventPublisher({
+      ctx,
+      origin: "own",
+      orphaned: [
+        {
+          line: {
+            at: "2026-10-09T00:00:00.000Z",
+            facts: [{ data: {}, type: "session.started" }],
+          },
+          position: 0,
+        },
+        {
+          line: {
+            at: "2026-10-09T00:00:01.000Z",
+            facts: [
+              {
+                data: {
+                  provider: "vercel",
+                  reason: "requested",
+                  usage: { activeCpuMs: 50, durationMs: 1_000, providerSessionId: "sbx_1" },
+                },
+                type: "sandbox.stopped",
+              },
+            ],
+          },
+          position: 1,
+        },
+        {
+          line: {
+            at: "2026-10-09T00:00:02.000Z",
+            facts: [
+              {
+                data: { kind: "summary", value: { ok: true } },
+                type: "data.emitted",
+              },
+            ],
+          },
+          position: 2,
+        },
+      ],
+      sessionWritable: writable,
+    });
+
+    await publisher.emit(commitOf([{ data: {}, type: "session.started" }]));
+    await publisher.emit(commitOf([{ data: { outcome: "completed" }, type: "session.ended" }]));
+    await publisher.release();
+
+    expect(chunks.join("")).toContain('"type":"session.ended"');
+    expect(chunks.join("")).not.toContain('"type":"sandbox.stopped"');
+  });
+
+  it("drains data emitted after sandbox.stopped publications in the same flush", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "session-drain");
+    ctx.set(ChannelKey, { kind: "http", state: {} } as never);
+    enterSessionProjection(ctx, undefined);
+
+    const { chunks, writable } = captureWritable();
+    const publisher = openSessionEventPublisher({
+      ctx,
+      origin: "own",
+      sessionWritable: writable,
+    });
+
+    await publisher.emit(commitOf([{ data: {}, type: "session.started" }]));
+    ctx.setVirtualContext(PendingSandboxStoppedKey, [
+      {
+        provider: "vercel",
+        reason: "requested",
+        usage: { activeCpuMs: 50, durationMs: 1_000, providerSessionId: "sbx_drain" },
+      },
+    ]);
+    ctx.setVirtualContext(PendingDataPublicationsKey, [{ data: { kind: "before", value: 1 } }]);
+
+    const originalSet = ctx.setVirtualContext.bind(ctx);
+    let queuedFromSandbox = false;
+    vi.spyOn(ctx, "setVirtualContext").mockImplementation(originalSet);
+    const emitSpy = publisher.emit;
+    const origWrite = chunks.push.bind(chunks);
+    chunks.push = ((...items: string[]) => {
+      const count = origWrite(...items);
+      if (!queuedFromSandbox && items.some((item) => item.includes('"type":"sandbox.stopped"'))) {
+        queuedFromSandbox = true;
+        const pending = ctx.get(PendingDataPublicationsKey) ?? [];
+        pending.push({ data: { kind: "from-sandbox-hook", value: 2 } });
+        originalSet(PendingDataPublicationsKey, pending);
+      }
+      return count;
+    }) as typeof chunks.push;
+
+    const written = await emitSpy(
+      commitOf([{ data: { kind: "trigger", value: 0 }, type: "data.emitted" }]),
+    );
+    await publisher.dispatcher.react(written);
+    await publisher.release();
+
+    const text = chunks.join("");
+    expect(text).toContain('"kind":"before"');
+    expect(text).toContain('"type":"sandbox.stopped"');
+    expect(text).toContain('"kind":"from-sandbox-hook"');
   });
 });

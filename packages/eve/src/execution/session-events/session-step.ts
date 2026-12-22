@@ -61,7 +61,7 @@ export interface PublishedSessionEvents {
 export async function publishSessionEvents(
   target: SessionStepState,
   publications: readonly SessionPublication[],
-  options?: { readonly canCancelTurn?: boolean },
+  options?: { readonly canCancelTurn?: boolean; readonly sandbox?: boolean },
 ): Promise<PublishedSessionEvents & { readonly cancelled: boolean }> {
   let cancelled = false;
   const published = await publishEventsFromStep(
@@ -73,6 +73,7 @@ export async function publishSessionEvents(
           cancelled = true;
         }
       : undefined,
+    options?.sandbox,
   );
   return { ...published, cancelled };
 }
@@ -82,6 +83,7 @@ async function publishEventsFromStep(
   origin: SessionEventOrigin,
   publications: readonly SessionPublication[],
   cancelTurn?: () => void,
+  sandbox?: boolean,
 ): Promise<PublishedSessionEvents> {
   const published = publications.filter((entry) => !Array.isArray(entry) || entry.length > 0);
   if (published.length === 0) {
@@ -92,6 +94,7 @@ async function publishEventsFromStep(
     await publishFromSessionStep(restored, {
       cancelTurn,
       origin,
+      ...(sandbox !== undefined && { sandbox }),
       async publish(emit) {
         for (const publication of published) await emit(publication);
       },
@@ -123,6 +126,7 @@ export interface SessionStepPublication<T, R, S extends HarnessSessionBase = Har
   readonly cancelTurn?: () => void;
   readonly origin: SessionEventOrigin;
   readonly inputSource?: string;
+  readonly sandbox?: boolean;
   publish(emit: HandleEventFn, session: S): Promise<T>;
   updateSession?(session: S, published: T): SessionUpdate<R, S>;
 }
@@ -216,7 +220,10 @@ async function publishInSessionScope<T>(
         await publisher.finish();
         return { result, session: enrichedSession };
       },
-      { drain: publisher.drain },
+      {
+        drain: publisher.drain,
+        ...(publication.sandbox !== undefined && { sandbox: publication.sandbox }),
+      },
     );
   } finally {
     await instrumentation?.flush();

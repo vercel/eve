@@ -7,6 +7,7 @@ import type { DeliveryFact } from "./families/delivery.js";
 import type { InteractionFact } from "./families/interaction.js";
 import type { ModelFact } from "./families/model.js";
 import type { ResponseFact } from "./families/response.js";
+import type { SandboxFact } from "./families/sandbox.js";
 import type { SessionFact } from "./families/session.js";
 import type { TaskFact } from "./families/task.js";
 import type { TurnFact } from "./families/turn.js";
@@ -26,6 +27,7 @@ export type Fact =
   | ChildFact
   | ContextFact
   | DataFact
+  | SandboxFact
   | UsageFact;
 
 /** A preview of a value a fact will complete. Never folded into the lifecycle tables. */

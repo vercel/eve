@@ -12,6 +12,7 @@ import type {
   SandboxProviderImplementation,
   SandboxSessionContext,
   SandboxSessionEndOptions,
+  SandboxUsage,
 } from "#sandbox/provider.js";
 import {
   getSandboxEnvironmentRuntime,
@@ -75,8 +76,8 @@ export function createSandboxEnvironmentHarness<
         readonly sandboxName: string;
         readonly state: State | null;
       } & Partial<SandboxSessionEndOptions>,
-    ): Promise<void> {
-      await implementation.onSessionEnd(
+    ): Promise<SandboxUsage | void> {
+      return await implementation.onSessionEnd(
         sessionContext(input.appRoot, input.sandboxName),
         input.state,
         {
@@ -90,13 +91,13 @@ export function createSandboxEnvironmentHarness<
       readonly sandboxName: string;
       readonly signal?: AbortSignal;
       readonly state: State | null;
-    }): Promise<void> {
+    }): Promise<SandboxUsage | void> {
       const recorded = await resolveRecordedSandboxProvider(
         runtime,
         input.state,
         async () => preparedArtifact,
       );
-      await recorded?.implementation.onSessionIdle?.(
+      return await recorded?.implementation.onSessionIdle?.(
         sessionContext(input.appRoot, input.sandboxName),
         recorded.state,
         { signal: input.signal },

@@ -1,3 +1,4 @@
+import type { SandboxStopReason } from "#protocol/session-events/families/sandbox.js";
 import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 import type { SandboxDeleteOptions, SandboxPreparedArtifact } from "#shared/sandbox-provider.js";
 
@@ -179,6 +180,8 @@ export interface SandboxRunning {
 export interface SandboxState {
   readonly session: SandboxSessionState | null;
   readonly running?: SandboxRunning;
+  readonly lastReportedSessionId?: string;
+  readonly pendingStopReason?: SandboxStopReason;
 }
 
 export type SandboxPreparation = (open: () => Promise<SandboxSession>) => Promise<void>;

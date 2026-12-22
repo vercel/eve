@@ -15,7 +15,7 @@ import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-err
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import { loadSandboxPreparedArtifact } from "#runtime/sandbox/prepared-artifacts.js";
-import type { SandboxState } from "#sandbox/state.js";
+import { markSandboxRunning, type SandboxState } from "#sandbox/state.js";
 
 vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => null),
@@ -659,6 +659,9 @@ describe("ensureSandboxAccess", () => {
       { reason: "expired" },
     );
     await expect(access.captureState()).resolves.toEqual({ session: null });
+    await expect(access.get()).resolves.toBeNull();
+    await expect(access.open()).resolves.toBeNull();
+    expect(value.start).toHaveBeenCalledOnce();
   });
 
   it("removes a sandbox a sharing child opened when the parent session ends without opening it", async () => {
@@ -888,5 +891,406 @@ describe("idle stop marker", () => {
     expect(result.stdout).toBe("fast-path-ok\n");
     expect(runFast).toHaveBeenCalledTimes(1);
     await access.release();
+  });
+
+  it("reports and deduplicates sandbox usage across stop, resume, idle, delete, and end", async () => {
+    const reported: unknown[] = [];
+    const idleUsage = {
+      activeCpuMs: 120,
+      durationMs: 5_000,
+      providerSessionId: "sbx_1",
+    };
+    const timeoutUsage = {
+      activeCpuMs: 240,
+      durationMs: 15_000,
+      providerSessionId: "sbx_2",
+    };
+    const stopUsage = {
+      activeCpuMs: 80,
+      durationMs: 2_000,
+      providerSessionId: "sbx_3",
+    };
+    const deleteUsage = {
+      activeCpuMs: 40,
+      durationMs: 1_000,
+      providerSessionId: "sbx_4",
+    };
+
+    let resumeCount = 0;
+    const provider = defineSandboxProvider({
+      name: "test-usage",
+      environment: () => ({
+        onSessionEnd: async (_ctx, _state, { reason }) =>
+          reason === "deleted" ? deleteUsage : idleUsage,
+        onSessionIdle: async () => idleUsage,
+        prepare: async () => null,
+        resume: async (ctx) => {
+          resumeCount += 1;
+          if (resumeCount === 1) {
+            ctx.reportStoppedUsage?.(idleUsage);
+            ctx.reportStoppedUsage?.(timeoutUsage);
+          }
+          return {
+            ...mockSandbox().connection,
+            stop: async () => stopUsage,
+          };
+        },
+        start: async () => ({
+          connection: {
+            ...mockSandbox().connection,
+            stop: async () => stopUsage,
+          },
+          state: { key: "session-usage" },
+        }),
+      }),
+    });
+    const environment = provider.environment({ idleTimeoutMs: 0 });
+    const selector = defineSandbox(async () => await environment.open());
+    const registry: RuntimeSandboxRegistry = {
+      sandbox: {
+        definition: {
+          environment,
+          kind: "independent",
+          logicalPath: "sandbox.ts",
+          revisionHash: "hash",
+          selector,
+          sourceId: "sandbox",
+          sourceKind: "module",
+        },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    };
+
+    const first = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => reported.push(data),
+      registry,
+      sessionId: "session-usage",
+      state: null,
+    });
+    await first.get();
+    const afterStart = await first.captureState();
+    const idleResult = await first.stopIdle({ signal: new AbortController().signal });
+    expect(idleResult).toEqual({
+      provider: "test-usage",
+      reason: "idle",
+      usage: idleUsage,
+    });
+    const afterIdle = await first.captureState();
+    expect(afterIdle.lastReportedSessionId).toBe("sbx_1");
+    await first.release();
+
+    const second = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => reported.push(data),
+      registry,
+      sessionId: "session-usage",
+      state: {
+        session: afterStart.session,
+        lastReportedSessionId: afterIdle.lastReportedSessionId,
+      },
+    });
+    await second.get();
+    expect(reported).toEqual([{ provider: "test-usage", reason: "stopped", usage: timeoutUsage }]);
+
+    await second.stop();
+    expect(reported).toEqual([
+      { provider: "test-usage", reason: "stopped", usage: timeoutUsage },
+      { provider: "test-usage", reason: "requested", usage: stopUsage },
+    ]);
+
+    await second.delete?.();
+    expect(reported).toEqual([
+      { provider: "test-usage", reason: "stopped", usage: timeoutUsage },
+      { provider: "test-usage", reason: "requested", usage: stopUsage },
+      { provider: "test-usage", reason: "deleted", usage: deleteUsage },
+    ]);
+    await second.release();
+
+    const deferredReported: unknown[] = [];
+    const deferredResume = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => deferredReported.push(data),
+      registry,
+      sessionId: "session-usage",
+      state: { pendingStopReason: "idle", session: afterStart.session },
+    });
+    resumeCount = 0;
+    await deferredResume.get();
+    expect(deferredReported).toEqual([
+      { provider: "test-usage", reason: "idle", usage: idleUsage },
+      { provider: "test-usage", reason: "stopped", usage: timeoutUsage },
+    ]);
+    const afterDeferred = await deferredResume.captureState();
+    expect(afterDeferred.pendingStopReason).toBeUndefined();
+    await deferredResume.release();
+
+    const shared = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => reported.push(data),
+      ownsSandbox: false,
+      registry,
+      sessionId: "session-usage",
+      state: afterStart,
+    });
+    await shared.get();
+    await shared.stop();
+    expect(reported).toHaveLength(3);
+    await shared.release();
+  });
+
+  it("clears pendingStopReason when a new run resumes without reporting and keeps session-end distinct from prior stops", async () => {
+    const newRunEndUsage = {
+      activeCpuMs: 90,
+      durationMs: 3_000,
+      providerSessionId: "sbx_run_2",
+    };
+    const timeoutUsage = {
+      activeCpuMs: 110,
+      durationMs: 4_000,
+      providerSessionId: "sbx_run_3",
+    };
+    const deferredIdleUsage = {
+      activeCpuMs: 65,
+      durationMs: 2_500,
+      providerSessionId: "sbx_run_4",
+    };
+    const noIdTimeoutUsage = {
+      activeCpuMs: 55,
+      durationMs: 1_500,
+    };
+
+    let resumeBehavior: "noop" | "report-timeout" | "report-no-id" = "noop";
+    let endBehavior: "stop-live" | "report-already-stopped" | "report-prior-and-stop-live" =
+      "stop-live";
+
+    const provider = defineSandboxProvider({
+      name: "test-pending-reason",
+      environment: () => ({
+        onSessionEnd: async (ctx) => {
+          if (endBehavior === "report-already-stopped") {
+            ctx.reportStoppedUsage?.(deferredIdleUsage);
+            return undefined;
+          }
+          if (endBehavior === "report-prior-and-stop-live") {
+            ctx.reportStoppedUsage?.(deferredIdleUsage);
+            ctx.reportStoppedUsage?.(timeoutUsage);
+            return newRunEndUsage;
+          }
+          return newRunEndUsage;
+        },
+        onSessionIdle: async () => undefined,
+        prepare: async () => null,
+        resume: async (ctx) => {
+          if (resumeBehavior === "report-timeout") {
+            ctx.reportStoppedUsage?.(timeoutUsage);
+          } else if (resumeBehavior === "report-no-id") {
+            ctx.reportStoppedUsage?.(noIdTimeoutUsage);
+          }
+          return {
+            ...mockSandbox().connection,
+            stop: async () => undefined,
+          };
+        },
+        start: async () => ({
+          connection: {
+            ...mockSandbox().connection,
+            stop: async () => undefined,
+          },
+          state: { key: "session-pending" },
+        }),
+      }),
+    });
+    const environment = provider.environment({ idleTimeoutMs: 0 });
+    const registry: RuntimeSandboxRegistry = {
+      sandbox: {
+        definition: {
+          environment,
+          kind: "independent",
+          logicalPath: "sandbox.ts",
+          revisionHash: "hash",
+          selector: defineSandbox(async () => await environment.open()),
+          sourceId: "sandbox",
+          sourceKind: "module",
+        },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    };
+
+    const first = await ensureSandboxAccess({
+      nodeId: "root",
+      registry,
+      sessionId: "session-pending",
+      state: null,
+    });
+    await first.get();
+    await first.stop();
+    const afterStopping = await first.captureState();
+    expect(afterStopping.pendingStopReason).toBe("requested");
+
+    await first.get();
+    const afterReopen = await first.captureState();
+    expect(afterReopen.pendingStopReason).toBeUndefined();
+
+    endBehavior = "stop-live";
+    await expect(first.end("completed")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "session-end",
+        usage: newRunEndUsage,
+      },
+    ]);
+    await first.release();
+
+    const timeoutReported: unknown[] = [];
+    const second = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => timeoutReported.push(data),
+      registry,
+      sessionId: "session-pending-timeout",
+      state: { pendingStopReason: "requested", session: afterStopping.session },
+    });
+    resumeBehavior = "noop";
+    await second.get();
+    const afterSecondResume = await second.captureState();
+    expect(afterSecondResume.pendingStopReason).toBeUndefined();
+    await second.release();
+
+    const third = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => timeoutReported.push(data),
+      registry,
+      sessionId: "session-pending-timeout",
+      state: afterSecondResume,
+    });
+    resumeBehavior = "report-timeout";
+    await third.get();
+    expect(timeoutReported).toEqual([
+      { provider: "test-pending-reason", reason: "stopped", usage: timeoutUsage },
+    ]);
+    await third.release();
+
+    const fourth = await ensureSandboxAccess({
+      nodeId: "root",
+      registry,
+      sessionId: "session-pending-idle-end",
+      state: { session: afterStopping.session },
+    });
+    await expect(
+      fourth.stopIdle({ signal: new AbortController().signal }),
+    ).resolves.toBeUndefined();
+    const afterIdleStop = await fourth.captureState();
+    expect(afterIdleStop.pendingStopReason).toBe("idle");
+    endBehavior = "report-already-stopped";
+    await expect(fourth.end("expired")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "idle",
+        usage: deferredIdleUsage,
+      },
+    ]);
+    await fourth.release();
+
+    const liveEndWithStalePending = await ensureSandboxAccess({
+      nodeId: "root",
+      registry,
+      sessionId: "session-pending-live-end",
+      state: { pendingStopReason: "idle", session: afterStopping.session },
+    });
+    endBehavior = "stop-live";
+    await expect(liveEndWithStalePending.end("completed")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "session-end",
+        usage: newRunEndUsage,
+      },
+    ]);
+    await liveEndWithStalePending.release();
+
+    const bothPriorAndLiveEnd = await ensureSandboxAccess({
+      nodeId: "root",
+      registry,
+      sessionId: "session-pending-both-end",
+      state: { pendingStopReason: "idle", session: afterStopping.session },
+    });
+    endBehavior = "report-prior-and-stop-live";
+    await expect(bothPriorAndLiveEnd.end("completed")).resolves.toEqual([
+      {
+        provider: "test-pending-reason",
+        reason: "idle",
+        usage: deferredIdleUsage,
+      },
+      {
+        provider: "test-pending-reason",
+        reason: "stopped",
+        usage: timeoutUsage,
+      },
+      {
+        provider: "test-pending-reason",
+        reason: "session-end",
+        usage: newRunEndUsage,
+      },
+    ]);
+    await bothPriorAndLiveEnd.release();
+
+    const noIdReported: unknown[] = [];
+    const noIdFirst = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => noIdReported.push(data),
+      registry,
+      sessionId: "session-pending-no-id",
+      state: { pendingStopReason: "requested", session: afterStopping.session },
+    });
+    resumeBehavior = "noop";
+    await noIdFirst.get();
+    const afterNoIdReopen = await noIdFirst.captureState();
+    await noIdFirst.release();
+
+    const noIdSecond = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => noIdReported.push(data),
+      registry,
+      sessionId: "session-pending-no-id",
+      state: afterNoIdReopen,
+    });
+    resumeBehavior = "report-no-id";
+    await noIdSecond.get();
+    expect(noIdReported).toEqual([
+      { provider: "test-pending-reason", reason: "stopped", usage: noIdTimeoutUsage },
+    ]);
+    await noIdSecond.release();
+
+    const markedRunning = markSandboxRunning(
+      {
+        sandboxState: {
+          lastReportedSessionId: "sbx_prev",
+          pendingStopReason: "idle",
+          session: afterStopping.session,
+        },
+      },
+      30_000,
+    );
+    expect(markedRunning.sandboxState).toEqual({
+      lastReportedSessionId: "sbx_prev",
+      pendingStopReason: "idle",
+      running: { idleTimeoutMs: 30_000 },
+      session: afterStopping.session,
+    });
+
+    const recoveredReported: unknown[] = [];
+    const recovered = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => recoveredReported.push(data),
+      registry,
+      sessionId: "session-pending-recovered",
+      state: markedRunning.sandboxState ?? null,
+    });
+    resumeBehavior = "report-timeout";
+    await recovered.get();
+    expect(recoveredReported).toEqual([
+      { provider: "test-pending-reason", reason: "idle", usage: timeoutUsage },
+    ]);
+    await expect(recovered.captureState()).resolves.not.toHaveProperty("pendingStopReason");
+    await recovered.release();
   });
 });

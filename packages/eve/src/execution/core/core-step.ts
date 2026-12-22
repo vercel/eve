@@ -15,6 +15,7 @@ import {
   LiveCacheScopeKey,
   ParentSessionKey,
   PendingDataPublicationsKey,
+  PendingSandboxStoppedKey,
   SessionIdKey,
   SessionKey,
   SessionPredecessorKey,
@@ -96,6 +97,7 @@ import {
   normalizeMessage,
   userContentOf,
 } from "#harness/messages.js";
+import { eventsOf } from "#harness/publication.js";
 import {
   applyTransition,
   dropClosedRecords,
@@ -107,10 +109,12 @@ import {
   currentProjection,
   enterSessionProjection,
   foldPublication,
+  previewPublication,
   recordAppliedSession,
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
+import { commitSandboxStoppedFact } from "#harness/session-machine/sandbox.js";
 import { admitDeliveries, endSession } from "#harness/session-machine/deliveries.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
@@ -285,15 +289,49 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     let currentHistory: readonly import("ai").ModelMessage[] = input.session.history;
     let lifecycleScope: StepLifecycleScope | undefined;
+    let wasEnded = false;
+    let endedLifecycleRan = false;
+    const runLifecycleOnEnd = async (reason: "completed" | "failed" | "cancelled") => {
+      if (endedLifecycleRan || wasEnded || lifecycleScope?.onEnd === undefined) return;
+      endedLifecycleRan = true;
+      await lifecycleScope.onEnd(reason);
+    };
 
     const flushPendingData = async (messages?: readonly import("ai").ModelMessage[]) => {
-      const pendingData = ctx.get(PendingDataPublicationsKey);
-      if (pendingData === undefined || pendingData.length === 0) return;
-      const queued = pendingData.splice(0);
-      if (currentProjection(ctx).view.session.status === "ended") return;
-      for (const { data, scope } of queued) {
-        const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
-        await input.onEvent?.(dataEvent, messages);
+      for (let round = 0; round < 16; round += 1) {
+        const pendingData = ctx.get(PendingDataPublicationsKey);
+        const hasData = pendingData !== undefined && pendingData.length > 0;
+        const pendingSandbox = ctx.get(PendingSandboxStoppedKey);
+        const hasSandbox = pendingSandbox !== undefined && pendingSandbox.length > 0;
+        if (!hasData && !hasSandbox) return;
+        if (hasData) {
+          const queued = pendingData.splice(0);
+          if (currentProjection(ctx).view.session.status !== "ended") {
+            for (const { data, scope } of queued) {
+              const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
+              await input.onEvent?.(dataEvent, messages);
+            }
+          }
+        }
+        if (hasSandbox) {
+          const queued = pendingSandbox.splice(0);
+          if (currentProjection(ctx).view.session.status === "open") {
+            for (const data of queued) {
+              const sandboxEvent = foldPublication(ctx, commitSandboxStoppedFact(data));
+              await input.onEvent?.(sandboxEvent, messages);
+              if (stepLifecycle?.onPublish !== undefined) {
+                await stepLifecycle.onPublish({
+                  abortSignal: effectiveAbortSignal,
+                  ctx,
+                  harness: stack,
+                  history: currentHistory,
+                  publication: sandboxEvent,
+                  view: currentProjection(ctx).view,
+                });
+              }
+            }
+          }
+        }
       }
     };
 
@@ -303,6 +341,27 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
     ) => {
       if (messages !== undefined) currentHistory = messages;
       await flushPendingData(messages);
+      const incoming = eventsOf(publication);
+      const sessionEnded = incoming.find((event) => event.type === "session.ended");
+      if (sessionEnded !== undefined && !wasEnded && !endedLifecycleRan) {
+        if (stepLifecycle?.onPublish !== undefined) {
+          const preview = previewPublication(ctx, publication);
+          await stepLifecycle.onPublish({
+            abortSignal: effectiveAbortSignal,
+            ctx,
+            harness: stack,
+            history: currentHistory,
+            publication: preview.publication,
+            view: preview.view,
+          });
+          await flushPendingData(messages);
+        }
+        await runLifecycleOnEnd(sessionEnded.data.outcome === "failed" ? "failed" : "completed");
+        await flushPendingData(messages);
+        const materialized = foldPublication(ctx, publication);
+        await input.onEvent?.(materialized, messages);
+        return;
+      }
       const materialized = foldPublication(ctx, publication);
       await input.onEvent?.(materialized, messages);
       if (stepLifecycle?.onPublish !== undefined) {
@@ -546,7 +605,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         recordAnswerResponders(ctx, proj.view, effectiveInput.answers!, explicitResponder ?? null);
       }
 
-      const wasEnded = beforeView.session.status === "ended";
+      wasEnded = beforeView.session.status === "ended";
       const incomingAuthCallbacks = effectiveInput?.authorizationCallbacks;
       const authStep = hostPorts.auth?.authorization?.consumeCallbacks?.({
         ctx,
@@ -815,12 +874,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         await runBody();
         authStep?.cleanup?.();
         if (lifecycleScope !== undefined && !wasEnded && isEnded()) {
-          await lifecycleScope.onEnd?.("completed");
+          await runLifecycleOnEnd("completed");
         }
         if (lifecycleScope !== undefined) {
+          await flushPendingData(currentHistory);
           if (lifecycleScope.commit !== undefined) {
             slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
           }
+          const hasPendingAfterCommit =
+            (ctx.get(PendingDataPublicationsKey)?.length ?? 0) > 0 ||
+            (ctx.get(PendingSandboxStoppedKey)?.length ?? 0) > 0;
+          if (hasPendingAfterCommit) {
+            await flushPendingData(currentHistory);
+            if (lifecycleScope.commit !== undefined) {
+              slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
+            }
+            await flushPendingData(currentHistory);
+          }
+          slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
         }
       } catch (error) {

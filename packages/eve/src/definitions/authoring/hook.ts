@@ -37,6 +37,7 @@ export const HOOK_CONTINUE_KEYS = {
   "response.admitted": false,
   "response.settled": false,
   "response.submitted": false,
+  "sandbox.stopped": false,
   "session.ended": false,
   "session.started": false,
   "task.ended": false,

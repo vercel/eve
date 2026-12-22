@@ -18,6 +18,7 @@ interface ContextScopeResult<T, S extends HarnessSessionBase> {
 
 interface ContextScopeOptions {
   readonly drain?: () => Promise<void>;
+  readonly sandbox?: boolean;
 }
 
 export async function withContextScope<T, S extends HarnessSessionBase>(
@@ -27,11 +28,15 @@ export async function withContextScope<T, S extends HarnessSessionBase>(
   options: ContextScopeOptions = {},
 ): Promise<ContextScopeResult<T, S>> {
   const createdProviders: FrameworkContextProvider<any>[] = [];
+  const providers =
+    options.sandbox === false
+      ? frameworkProviders.filter((provider) => provider !== sandboxProvider)
+      : frameworkProviders;
 
   ctx.clearVirtualContext();
 
   try {
-    for (const provider of frameworkProviders) {
+    for (const provider of providers) {
       const result = await provider.create(ctx, session);
       if (result !== undefined) {
         ctx.setVirtualContext(provider.key, result.value);

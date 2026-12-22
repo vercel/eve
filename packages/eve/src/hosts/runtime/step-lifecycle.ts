@@ -7,6 +7,7 @@ import {
   AgentIdentityKey,
   ChannelInstrumentationKey,
   ConnectionRegistryKey,
+  PendingSandboxStoppedKey,
   SandboxKey,
   SandboxTerminalCleanupKey,
   SessionIdKey,
@@ -30,6 +31,7 @@ import { eventsOf } from "#harness/publication.js";
 import { currentProjection } from "#harness/session-machine/current.js";
 import type { AuthorizationCallbackInput, SignInCompletions } from "#harness/types.js";
 import type { WrittenEvent } from "#protocol/session-event.js";
+import type { SandboxStoppedData } from "#protocol/session-events/families/sandbox.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
 import { consumeAuthorizationCallbacks, dropClosedSignInResults } from "#runtime/auth-ports.js";
@@ -41,6 +43,8 @@ import { sandboxConnectionPool } from "#sandbox/runtime/connection-pool.js";
 import {
   clearSandboxRunning,
   isRetiredSandboxSessionState,
+  recordPendingSandboxStopReason,
+  recordReportedSandboxSession,
   type SandboxState,
 } from "#sandbox/state.js";
 import { definedFields } from "#shared/objects.js";
@@ -94,11 +98,11 @@ function defaultEnvCallbackBaseUrl() {
     : undefined;
 }
 
-async function stopIdleSafe(
-  stopIdle: (opts: { readonly signal: AbortSignal }) => Promise<void>,
+async function stopIdleSafe<T>(
+  stopIdle: (opts: { readonly signal: AbortSignal }) => Promise<T>,
   sessionId: string | undefined,
   message: string,
-) {
+): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false }> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_r, reject) => {
@@ -112,9 +116,13 @@ async function stopIdleSafe(
     timer.unref?.();
   });
   try {
-    await Promise.race([stopIdle({ signal: controller.signal }), timedOut]);
+    return {
+      ok: true,
+      value: await Promise.race([stopIdle({ signal: controller.signal }), timedOut]),
+    };
   } catch (error) {
     lifecycleLog.warn(message, { error, sessionId });
+    return { ok: false };
   } finally {
     clearTimeout(timer);
   }
@@ -123,8 +131,14 @@ async function stopIdleSafe(
 export function createRuntimeStepLifecycle(
   options: RuntimeStepLifecycleOptions = {},
 ): RuntimeStepLifecycle {
+  type TimerIdleStopResult = {
+    readonly ok: boolean;
+    readonly stopped: SandboxStoppedData | undefined;
+  };
   const trackedSandboxes = new Map<string, TrackedSandboxSession>();
   const idleSandboxTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const sessionIdleTimerKeys = new Map<string, string>();
+  const pendingTimerIdleStops = new Map<string, Promise<TimerIdleStopResult>>();
   const sessionCallbackBaseUrls = new Map<string, string>();
   const explicitBaseUrl = options.callbackBaseUrl?.trim().replace(/\/+$/, "") || undefined;
 
@@ -135,6 +149,32 @@ export function createRuntimeStepLifecycle(
       clearTimeout(existing);
       idleSandboxTimers.delete(key);
     }
+  };
+
+  const clearSessionIdleTimer = (sessionId: string | undefined) => {
+    if (sessionId === undefined) return;
+    const key = sessionIdleTimerKeys.get(sessionId);
+    if (key !== undefined) {
+      clearIdleTimer(key);
+      sessionIdleTimerKeys.delete(sessionId);
+    }
+  };
+
+  const recordTimerIdleStop = (sessionId: string, pending: Promise<TimerIdleStopResult>) => {
+    if (
+      pendingTimerIdleStops.size >= MAX_TRACKED_ENTRIES &&
+      !pendingTimerIdleStops.has(sessionId)
+    ) {
+      const oldest = pendingTimerIdleStops.keys().next().value;
+      if (oldest !== undefined) pendingTimerIdleStops.delete(oldest);
+    }
+    pendingTimerIdleStops.set(sessionId, pending);
+  };
+
+  const takeTimerIdleStop = (sessionId: string): Promise<TimerIdleStopResult> | undefined => {
+    const entry = pendingTimerIdleStops.get(sessionId);
+    if (entry !== undefined) pendingTimerIdleStops.delete(sessionId);
+    return entry;
   };
 
   const openStepWith = async (
@@ -180,6 +220,30 @@ export function createRuntimeStepLifecycle(
       session.sandboxState !== undefined || persistedSandbox == null
         ? session
         : { ...session, sandboxState: persistedSandbox };
+
+    clearSessionIdleTimer(activeSessionId);
+    const pendingTimerStop =
+      activeSessionId === undefined ? undefined : takeTimerIdleStop(activeSessionId);
+    const timerIdleStop = pendingTimerStop === undefined ? undefined : await pendingTimerStop;
+    if (timerIdleStop !== undefined) {
+      const stopped = timerIdleStop.stopped;
+      const canPublishStopped =
+        stopped !== undefined && currentProjection(ctx).view.session.status === "open";
+      if (canPublishStopped) {
+        const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
+        pending.push(stopped);
+        ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
+      }
+      const withoutRunning = clearSandboxRunning(hydratedSession.sandboxState);
+      const cleared = canPublishStopped
+        ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
+        : timerIdleStop.ok
+          ? recordPendingSandboxStopReason(withoutRunning, "idle")
+          : withoutRunning;
+      hydratedSession = { ...hydratedSession, sandboxState: cleared };
+      ctx.set(PersistedSandboxStateKey, cleared ?? null);
+      ctx.delete(SandboxIdleDeadlineKey);
+    }
 
     let signInCompletions: SignInCompletions | undefined;
     let stepInput = input;
@@ -257,16 +321,27 @@ export function createRuntimeStepLifecycle(
     }
 
     let computedIdleWakeAt: number | undefined;
-    let stoppedIdleInStep = false;
     const stopSandboxIdleNow = async (target: typeof hydratedSession) => {
       if (!ensuredSandbox) return target;
-      await stopIdleSafe(
+      const result = await stopIdleSafe(
         (opts) => ensuredSandbox.stopIdle(opts),
         activeSessionId,
         "failed to stop an idle inline sandbox; provider timeout still applies",
       );
-      stoppedIdleInStep = true;
-      const cleared = clearSandboxRunning(target.sandboxState);
+      const stopped = result.ok ? result.value : undefined;
+      const canPublishStopped =
+        stopped !== undefined && currentProjection(ctx).view.session.status === "open";
+      if (canPublishStopped) {
+        const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
+        pending.push(stopped);
+        ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
+      }
+      const withoutRunning = clearSandboxRunning(target.sandboxState);
+      const cleared = canPublishStopped
+        ? recordReportedSandboxSession(withoutRunning, stopped.usage.providerSessionId)
+        : result.ok
+          ? recordPendingSandboxStopReason(withoutRunning, "idle")
+          : withoutRunning;
       ctx.set(PersistedSandboxStateKey, cleared ?? null);
       ctx.delete(SandboxIdleDeadlineKey);
       return { ...target, sandboxState: cleared };
@@ -301,9 +376,6 @@ export function createRuntimeStepLifecycle(
         let committed = nextSession;
         if (sandboxCreated && sandboxProvider.commit) {
           committed = await sandboxProvider.commit(sandboxCreated.value, committed);
-          if (stoppedIdleInStep) {
-            committed = { ...committed, sandboxState: clearSandboxRunning(committed.sandboxState) };
-          }
           ctx.set(PersistedSandboxStateKey, committed.sandboxState ?? null);
         }
         if (ensuredSandbox) {
@@ -329,14 +401,38 @@ export function createRuntimeStepLifecycle(
             ctx.set(SandboxIdleDeadlineKey, deadline);
             if (trackedSandboxKey !== undefined) {
               const key = trackedSandboxKey;
+              const timerSessionId = activeSessionId;
               clearIdleTimer(key);
+              if (timerSessionId !== undefined) {
+                if (
+                  sessionIdleTimerKeys.size >= MAX_TRACKED_ENTRIES &&
+                  !sessionIdleTimerKeys.has(timerSessionId)
+                ) {
+                  const oldest = sessionIdleTimerKeys.keys().next().value;
+                  if (oldest !== undefined) sessionIdleTimerKeys.delete(oldest);
+                }
+                sessionIdleTimerKeys.set(timerSessionId, key);
+              }
               const timer = setTimeout(() => {
                 idleSandboxTimers.delete(key);
-                void stopIdleSafe(
+                if (
+                  timerSessionId !== undefined &&
+                  sessionIdleTimerKeys.get(timerSessionId) === key
+                ) {
+                  sessionIdleTimerKeys.delete(timerSessionId);
+                }
+                const stopping = stopIdleSafe(
                   (opts) => ensuredSandbox.stopIdle(opts),
-                  activeSessionId,
+                  timerSessionId,
                   "failed to stop an idle inline sandbox on timer; provider timeout still applies",
-                );
+                ).then((result) => ({
+                  ok: result.ok,
+                  stopped: result.ok ? result.value : undefined,
+                }));
+                if (timerSessionId !== undefined) {
+                  recordTimerIdleStop(timerSessionId, stopping);
+                }
+                void stopping;
               }, idleTimeoutMs);
               timer.unref?.();
               idleSandboxTimers.set(key, timer);
@@ -351,14 +447,26 @@ export function createRuntimeStepLifecycle(
       },
       idleWakeAt: () => computedIdleWakeAt,
       async onEnd(reason) {
-        if (activeSessionId !== undefined) sessionCallbackBaseUrls.delete(activeSessionId);
+        if (activeSessionId !== undefined) {
+          clearSessionIdleTimer(activeSessionId);
+          sessionCallbackBaseUrls.delete(activeSessionId);
+          pendingTimerIdleStops.delete(activeSessionId);
+        }
         if (!sandboxCreated) return;
         try {
           const current = await sandboxCreated.value.captureState();
           if (current.session !== null && isRetiredSandboxSessionState(current.session)) return;
-          await ctx.get(SandboxTerminalCleanupKey)?.(reason === "failed" ? "failed" : "completed");
+          const stopped = await ctx.get(SandboxTerminalCleanupKey)?.(
+            reason === "failed" ? "failed" : "completed",
+          );
+          if (stopped !== undefined && stopped.length > 0) {
+            const pending = ctx.get(PendingSandboxStoppedKey) ?? [];
+            pending.push(...stopped);
+            ctx.setVirtualContext(PendingSandboxStoppedKey, pending);
+          }
           await syncSandboxState();
         } finally {
+          ctx.delete(SandboxKey);
           if (trackedSandboxKey !== undefined) {
             clearIdleTimer(trackedSandboxKey);
             const entry = trackedSandboxes.get(trackedSandboxKey);
@@ -416,6 +524,8 @@ export function createRuntimeStepLifecycle(
     async close() {
       for (const timer of idleSandboxTimers.values()) clearTimeout(timer);
       idleSandboxTimers.clear();
+      sessionIdleTimerKeys.clear();
+      pendingTimerIdleStops.clear();
       for (const entry of trackedSandboxes.values()) sandboxConnectionPool.discardSession(entry);
       trackedSandboxes.clear();
       sessionCallbackBaseUrls.clear();

@@ -12,6 +12,8 @@ export {
   type SandboxSessionContext,
   type SandboxSessionEndOptions,
   type SandboxSessionIdleOptions,
+  type SandboxStopReason,
+  type SandboxUsage,
   type WithPrepareOption,
 } from "#sandbox/provider.js";
 export type { SandboxDeleteOptions, SandboxProviderFiles } from "#shared/sandbox-provider.js";
