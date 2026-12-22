@@ -8,7 +8,14 @@ import {
   evaluationError,
   definitionSession,
 } from "./stack.fixtures.js";
-import { HistoryStateKey } from "#context/keys.js";
+import { HistoryStateKey, SessionIdKey } from "#context/keys.js";
+import { contextStorage } from "#context/container.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
+import {
+  runWorkflowProgramExecute,
+  runWorkflowProgramTask,
+} from "#hosts/workflow/dynamic-workflow/tool.js";
 import { keptAnnouncements } from "#harness/announcements.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { captureLogRecords } from "#testing/log-records.js";
@@ -20,13 +27,13 @@ import { defineTool } from "#tools/definition.js";
 import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { agent } from "#public/tools/agent.js";
+import { workflow } from "#public/tools/workflow.js";
 import { noReply } from "#tools/provided/no-reply.js";
 import { bash } from "#tools/provided/bash.js";
 import { WEB_SEARCH_TOOL_DESCRIPTION, webSearch } from "#tools/provided/web-search.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import { resolveStep } from "#definitions/harness/stack.js";
-import { contextStorage } from "#context/container.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { nativeCatalog } from "#testing/catalog-fixtures.js";
 
@@ -156,6 +163,185 @@ describe("dynamic tools", () => {
       workflowId: "workflow//./tools/deploy//deploy",
     });
   });
+
+  it("compiles eve's built-in workflow({ mode: 'execute', tools: true }) from defineDynamic() and omits it on null", async () => {
+    let enabled = true;
+    const { ctx, harness } = definitionSession({
+      tools: [
+        {
+          evaluate: () =>
+            enabled
+              ? workflow({
+                  exclude: ["secret_lookup"],
+                  maxSubagents: 6,
+                  mode: "execute",
+                  tools: true,
+                })
+              : null,
+          slug: "workflow",
+        },
+        {
+          evaluate: () => ({
+            echo: defineTool({
+              description: "Echo text.",
+              execute: async () => ({ echoed: "ok" }),
+              inputSchema: { properties: { text: { type: "string" } }, type: "object" },
+              outputSchema: { properties: { echoed: { type: "string" } }, type: "object" },
+            }),
+            secret_lookup: defineTool({
+              description: "Read secret.",
+              execute: async () => ({ secret: "x" }),
+              inputSchema: {},
+              outputSchema: { properties: { secret: { type: "string" } }, type: "object" },
+            }),
+          }),
+          slug: "helpers",
+        },
+      ],
+    });
+    await beforeModelCall(ctx);
+
+    const offered = await dynamicTools(ctx);
+    const program = offered.find(({ name }) => name === "workflow");
+    expect(program).toMatchObject({
+      frameworkTool: true,
+      name: "workflow",
+      workflowProgram: {
+        exclude: ["secret_lookup"],
+        maxSubagents: 6,
+        tools: true,
+      },
+    });
+    expect(program?.execute).toBeUndefined();
+    expect(program?.workflowId).toBeUndefined();
+    expect(registrationOf(program!)).toMatchObject({
+      kind: "durable",
+      program: {
+        exclude: ["secret_lookup"],
+        maxSubagents: 6,
+        tools: true,
+      },
+    });
+
+    const catalog = await nativeCatalog({
+      agentTools: new Map(),
+      ctx,
+      endsTurn: false,
+      harness,
+      session: { rootSessionId: "root-session" },
+    });
+    expect(catalog.advertised.get("workflow")).toBeDefined();
+    expect(catalog.describe(catalog.advertised.get("echo")!)).toContain(
+      "In workflow programs, tools.echo(input) resolves to:",
+    );
+    expect(catalog.describe(catalog.advertised.get("secret_lookup")!)).not.toContain(
+      "In workflow programs",
+    );
+
+    forgetSessionLive(ctx.get(SessionIdKey)!);
+    const { draft: metadataDraft } = await contextStorage.run(ctx, () =>
+      resolveStep(
+        {
+          config: { harness },
+          ctx,
+          finalReplyOnly: false,
+          session: { history: [], rootSessionId: "root-session", state: {} } as never,
+        },
+        { metadataOnly: true },
+      ),
+    );
+    const metadataTable = await contextStorage.run(ctx, () => metadataDraft.tools());
+    expect(metadataTable.entries.get("workflow")?.definition).toMatchObject({
+      frameworkTool: true,
+      workflowProgram: {
+        exclude: ["secret_lookup"],
+        maxSubagents: 6,
+        tools: true,
+      },
+    });
+
+    enabled = false;
+    await beforeModelCall(ctx);
+    expect((await dynamicTools(ctx)).map(({ name }) => name)).toEqual(["echo", "secret_lookup"]);
+    const disabledCatalog = await nativeCatalog({
+      agentTools: new Map(),
+      ctx,
+      endsTurn: false,
+      harness,
+      session: { rootSessionId: "root-session" },
+    });
+    expect(disabledCatalog.advertised.get("workflow")).toBeUndefined();
+    expect(disabledCatalog.describe(disabledCatalog.advertised.get("echo")!)).not.toContain(
+      "In workflow programs",
+    );
+  });
+
+  it.each([
+    [
+      "execute",
+      runWorkflowProgramExecute,
+      () => workflow({ maxSubagents: 4, mode: "execute" }),
+      4,
+      false,
+    ],
+    ["task", runWorkflowProgramTask, () => workflow({ maxSubagents: 3, mode: "task" }), 3, true],
+  ] as const)(
+    "compiles eve's built-in workflow({ mode: %j }) from defineDynamic() with workflowId, executeInput, and metadata",
+    async (entryPoint, fn, createTool, maxSubagents, expectsTaskTools) => {
+      const workflowId = `workflow//eve-test//dynamic-${entryPoint}`;
+      const previous = Object.getOwnPropertyDescriptor(fn, "workflowId");
+      Object.defineProperty(fn, "workflowId", {
+        configurable: true,
+        value: workflowId,
+        writable: true,
+      });
+      try {
+        const { ctx, harness } = definitionSession({
+          tools: [{ evaluate: createTool, slug: "workflow" }],
+        });
+        await beforeModelCall(ctx);
+
+        const [compiled] = await dynamicTools(ctx);
+        expect(compiled).toMatchObject({
+          behavior: {
+            handling: {
+              kind: "dispatch",
+              target: {
+                entryPoint,
+                kind: "workflow-tool-call",
+                workflowId,
+              },
+            },
+          },
+          execute: undefined,
+          frameworkTool: true,
+          name: "workflow",
+          workflowId,
+          workflowProgram: { maxSubagents },
+        });
+        expect(compiled?.executeInput?.({ js: "return 42;" })).toEqual({
+          js: "return 42;",
+          maxSubagents,
+        });
+
+        const catalog = await nativeCatalog({
+          agentTools: new Map(),
+          ctx,
+          endsTurn: false,
+          harness,
+          session: { rootSessionId: "root-session" },
+        });
+        expect(catalog.advertised.has(TASK_WAIT_TOOL_NAME)).toBe(expectsTaskTools);
+        expect(catalog.advertised.has(TASK_CANCEL_TOOL_NAME)).toBe(expectsTaskTools);
+      } finally {
+        if (previous === undefined) {
+          Reflect.deleteProperty(fn, "workflowId");
+        } else {
+          Object.defineProperty(fn, "workflowId", previous);
+        }
+      }
+    },
+  );
 
   it("takes a name a dynamic connection gives up in the same call", async () => {
     let moved = false;

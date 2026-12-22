@@ -1896,6 +1896,161 @@ describe("SessionStore with a follow predicate", () => {
     expect(cancelRejections).toEqual([]);
   });
 
+  it("replaces a bound session atomically in place without publishing an empty intermediate frame", async () => {
+    const server = agent();
+    const current = store({ followAgents: true });
+    attachSessionStore(current);
+
+    await current.send({ message: "First session question" });
+    server.append(testTurnFacts(0, "First session answer.", ["d_0"]));
+    await vi.waitFor(() => expect(current.snapshot.status).toBe("idle"));
+    expect(current.snapshot.session?.sessionId).toBe("session_1");
+
+    const observed: Array<{ sessionId: string | undefined; count: number; status: string }> = [];
+    const sessionChanges: Array<string | undefined> = [];
+    current.setCallbacks({
+      onSessionChange: (next) => sessionChanges.push(next?.sessionId),
+    });
+    current.subscribe(() =>
+      observed.push({
+        sessionId: current.snapshot.session?.sessionId,
+        count: current.snapshot.messages.length,
+        status: current.snapshot.status,
+      }),
+    );
+
+    const replacedEvents: SessionStreamEvent[] = linesOf(
+      testTurnFacts(0, "Second session answer.", ["d_old"]),
+      "2026-10-10T00:00:00.000Z",
+    ).flatMap((line, index) => eventsOfLine(line, index, "2026-10-10T00:00:00.000Z"));
+
+    await current.replaceSession({
+      session: { sessionId: "session_2", streamIndex: replacedEvents.length },
+      events: replacedEvents,
+    });
+
+    expect(observed).toEqual([{ sessionId: "session_2", count: 2, status: "idle" }]);
+    expect(sessionChanges).toEqual(["session_2"]);
+    expect(server.cancellations).toEqual([]);
+    expect(current.snapshot.events).toEqual(replacedEvents);
+    expect(current.snapshot.session?.sessionId).toBe("session_2");
+    expect(current.snapshot.messages.at(-1)?.parts).toMatchObject([
+      { type: "text", text: "Second session answer." },
+    ]);
+  });
+
+  it("aborts in-flight sends and fences stale callbacks when replaceSession swaps sessions", async () => {
+    let releaseOldSend!: () => void;
+    const server = agent(async () => {
+      await new Promise<void>((resolve) => {
+        releaseOldSend = resolve;
+      });
+    });
+    const current = store();
+    attachSessionStore(current);
+
+    const errors: Error[] = [];
+    current.setCallbacks({ onError: (error) => errors.push(error) });
+
+    const pendingSend = current.send({ message: "Stale message" }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(releaseOldSend).toBeDefined());
+
+    const replacedEvents: SessionStreamEvent[] = linesOf(
+      testTurnFacts(0, "Loaded session reply.", ["d_loaded"]),
+      "2026-10-10T00:00:00.000Z",
+    ).flatMap((line, index) => eventsOfLine(line, index, "2026-10-10T00:00:00.000Z"));
+
+    await current.replaceSession({
+      session: { sessionId: "session_loaded", streamIndex: replacedEvents.length },
+      events: replacedEvents,
+    });
+    releaseOldSend();
+
+    const rejected = await pendingSend;
+    expect(rejected).toBeInstanceOf(Error);
+    expect(errors).toEqual([]);
+    expect(server.cancellations).toEqual([]);
+    expect(current.snapshot.error).toBeUndefined();
+    expect(current.snapshot.session?.sessionId).toBe("session_loaded");
+    expect(current.snapshot.status).toBe("idle");
+  });
+
+  it("replays from the hydrated cursor when replaceSession is called with resume: true", async () => {
+    const server = agent();
+    server.append(testTurnFacts(0, "Replayed from server.", ["d_srv"]));
+    const current = store({ followWhile: () => false });
+    attachSessionStore(current);
+
+    const statuses: string[] = [];
+    current.subscribe(() => statuses.push(current.snapshot.status));
+
+    const resuming = current.replaceSession(
+      {
+        session: { sessionId: "session_replay", streamIndex: 0 },
+        events: [],
+      },
+      { resume: true },
+    );
+
+    expect(current.snapshot.status).toBe("resuming");
+    expect(current.snapshot.session?.sessionId).toBe("session_replay");
+    await resuming;
+
+    expect(statuses[0]).toBe("resuming");
+    expect(statuses.at(-1)).toBe("idle");
+    expect(current.snapshot.messages.at(-1)?.parts).toMatchObject([
+      { type: "text", text: "Replayed from server." },
+    ]);
+  });
+
+  it("rejects replaceSession without mutating state on externally bound sessions", async () => {
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const attached = client.sessions.attach("session_ext");
+    const current = store({ session: attached });
+
+    await expect(
+      current.replaceSession({
+        session: { sessionId: "session_other", streamIndex: 0 },
+        events: [],
+      }),
+    ).rejects.toThrow("replaceSession() requires a store backed by an eve Client.");
+
+    expect(current.snapshot.session?.sessionId).toBe("session_ext");
+  });
+
+  it("rejects invalid snapshot events asynchronously without tearing down the active session", async () => {
+    const server = agent();
+    const current = store();
+    attachSessionStore(current);
+
+    await current.send({ message: "Keep this session" });
+    server.append(testTurnFacts(0, "Original answer.", ["d_0"]));
+    await vi.waitFor(() => expect(current.snapshot.status).toBe("idle"));
+    const previousSnapshot = current.snapshot;
+
+    const badEvents: SessionStreamEvent[] = linesOf(
+      testTurnFacts(0, "Corrupt.", ["d_bad"]),
+      "2026-10-10T00:00:00.000Z",
+    ).flatMap((line, index) =>
+      eventsOfLine(line, index, "2026-10-10T00:00:00.000Z").map((event) => ({
+        ...event,
+        meta: { ...event.meta, next: -1 },
+      })),
+    );
+
+    const replacement = current.replaceSession({
+      session: { sessionId: "session_bad", streamIndex: 0 },
+      events: badEvents,
+    });
+    expect(replacement).toBeInstanceOf(Promise);
+    await expect(replacement).rejects.toThrow();
+    expect(current.snapshot).toBe(previousSnapshot);
+    expect(current.snapshot.session?.sessionId).toBe("session_1");
+    expect(current.snapshot.messages.at(-1)?.parts).toMatchObject([
+      { type: "text", text: "Original answer." },
+    ]);
+  });
+
   it("clears unconfirmed optimistic submissions and pending answers when observe() releases during an in-flight send", async () => {
     const postDeferred = Promise.withResolvers<Response>();
     let postSignal: AbortSignal | undefined;

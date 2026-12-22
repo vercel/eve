@@ -22,7 +22,12 @@ import { slackThreadTsParam } from "#channels/slack/code-channel.js";
 import { truncateMessageText } from "#channels/slack/limits.js";
 import type { SlackCardMessage, SlackStatusChain } from "#channels/slack/renderers.js";
 import { checkThreadRootGone } from "#channels/slack/reply-delivery.js";
-import { refreshStatusBehindTurn, restoreStatus } from "#channels/slack/thread-status.js";
+import {
+  isTypingCleared,
+  refreshStatusBehindTurn,
+  restoreStatus,
+  statusWritesSettled,
+} from "#channels/slack/thread-status.js";
 import type {
   SlackChannelInternalEvents,
   SlackChannelState,
@@ -368,14 +373,24 @@ export function withTaskCards(
             suppressedTurnIds.add(fact.scope.turnId);
           }
         }
-        if (status !== undefined && hasWorkFact) {
+        const typingCleared = isTypingCleared(channel.state);
+        if (typingCleared || (status !== undefined && hasWorkFact)) {
           for (const turnId of factTurnIds) {
             if (suppressedTurnIds.has(turnId)) continue;
             if (tables.turns[turnId]?.status !== "running") continue;
             const waitState = waiting(tables, turnId)?.on;
             if (waitState === "interaction") continue;
             if (reply(tables, turnId).length > 0 && waitState !== "work") continue;
-            refreshStatusBehindTurn(ctx, status, turnId);
+            if (typingCleared) {
+              await statusWritesSettled(channel);
+              if (!isTypingCleared(channel.state)) continue;
+              await restoreStatus(
+                channel,
+                status === undefined ? undefined : { resolve: status, turnId, view },
+              );
+            } else if (status !== undefined) {
+              refreshStatusBehindTurn(ctx, status, turnId);
+            }
           }
         }
       }

@@ -14,6 +14,8 @@
   "FollowedChild",
   "Interaction",
   "PrepareSend",
+  "ReplaceSessionOptions",
+  "SessionSnapshot",
   "UseEveAgentOptions",
   "UseEveAgentReturn",
   "UseEveAgentSnapshot",

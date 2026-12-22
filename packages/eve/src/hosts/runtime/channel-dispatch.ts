@@ -823,6 +823,7 @@ export function createActorChannelHost(
           const aliases = container.get(ContinuationHookTokensKey);
           if (aliases?.length) onContinuationAlias?.(sessionId, aliases);
         },
+        onSettle: () => adapter.settle?.(live.state),
         onClose: () => adapter.close?.(live.state),
       }),
       expectedDispatchedSeq: binding.dispatchedSeq,

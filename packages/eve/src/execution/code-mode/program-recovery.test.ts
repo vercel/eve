@@ -20,7 +20,8 @@ import {
 } from "#harness/session-machine/transitions.js";
 import { sessionStorageKey } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldReceivedEvent } from "#protocol/session-projection/fold.js";
@@ -29,7 +30,7 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 async function requestedCallIds(session: CoreTestSession): Promise<string[]> {
   return ofType(await session.readEvents(), "call.requested").map((event) => event.data.callId);

@@ -5,12 +5,13 @@ import { catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { codeModeTool } from "#execution/code-mode/harness.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { coreTestSession } from "#testing/core-session.js";
 import { defineTool } from "#tools/definition.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 describe("defineHarness stages with workflow programs", () => {
   it("blocks workflow programs from invoking a direct custom tool or search() removed by request", async () => {

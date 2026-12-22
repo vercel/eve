@@ -46,7 +46,11 @@ import {
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
 import type { WorkflowToolEntryPoint } from "#execution/core/tool-registration.js";
-import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
+import {
+  createWorkflowProgramExecuteInput,
+  readWorkflowProgramOptions,
+  type WorkflowProgramOptions,
+} from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
   digestOf,
@@ -156,10 +160,12 @@ export function toolsLayer(
                     readonly description?: string;
                     readonly endsTurn?: boolean;
                     readonly fallback?: WebSearchFallbackProvider;
+                    readonly frameworkTool?: boolean;
                     readonly name: string;
                     readonly provider?: WebSearchProvider;
                     readonly providerOptions?: WebSearchProviderOptions;
                     readonly startsTasks?: boolean;
+                    readonly workflowProgram?: WorkflowProgramOptions;
                   };
                   return [
                     info.name,
@@ -184,10 +190,14 @@ export function toolsLayer(
                               ...(info.deferred === true && { deferred: true }),
                               description: info.description ?? "",
                               ...(info.endsTurn === true && { endsTurn: true }),
+                              ...(info.frameworkTool === true && { frameworkTool: true }),
                               inputSchema: UNSPECIFIED_INPUT_SCHEMA,
                               name: info.name,
                               ...(info.startsTasks === true && { startsTasks: true }),
                               version: versionOf(decl),
+                              ...(info.workflowProgram !== undefined && {
+                                workflowProgram: info.workflowProgram,
+                              }),
                             },
                       source: id,
                     },
@@ -326,8 +336,13 @@ interface CompiledWorkflow {
   readonly workflowId: string;
 }
 
-function compiledWorkflow(source: ToolSource, name: string, entry: object): CompiledWorkflow {
-  if (isFrameworkTool(entry)) {
+function compiledWorkflow(
+  source: ToolSource,
+  name: string,
+  entry: object,
+  workflowProgram: WorkflowProgramOptions | undefined,
+): CompiledWorkflow {
+  if (isFrameworkTool(entry) && workflowProgram === undefined) {
     throw new Error(
       `The defineDynamic() in "${source.logicalPath}" returned eve's built-in workflow tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
     );
@@ -434,8 +449,8 @@ function liveTool(
     toModelOutput: entry.toModelOutput as HarnessToolDefinition["toModelOutput"],
   };
   const workflowProgram = readWorkflowProgramOptions(entry);
-  if (isWorkflowToolDefinition(entry)) {
-    const { entryPoint, workflowId } = compiledWorkflow(source, name, entry);
+  if (isWorkflowToolDefinition(entry) && workflowProgram?.tools !== true) {
+    const { entryPoint, workflowId } = compiledWorkflow(source, name, entry, workflowProgram);
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
@@ -452,6 +467,9 @@ function liveTool(
           },
         },
       },
+      ...(workflowProgram !== undefined && {
+        executeInput: (input) => createWorkflowProgramExecuteInput(workflowProgram, input),
+      }),
       workflowId,
     });
   }
@@ -493,7 +511,17 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
   if (tool.deferred === true) result.deferred = true;
   if (tool.endsTurn === true) result.endsTurn = true;
   if (tool.availableInSubagents === false) result.availableInSubagents = false;
+  if (tool.frameworkTool === true) result.frameworkTool = true;
   if (startsTasks(tool)) result.startsTasks = true;
+  if (tool.workflowProgram !== undefined) {
+    result.workflowProgram = {
+      maxSubagents: tool.workflowProgram.maxSubagents,
+      ...(tool.workflowProgram.tools === true && { tools: true }),
+      ...(tool.workflowProgram.exclude !== undefined && {
+        exclude: [...tool.workflowProgram.exclude],
+      }),
+    };
+  }
   if (tool.behavior?.handling?.kind === "provider-tool") {
     result.provider = tool.behavior.handling.provider;
     if (tool.behavior.handling.fallback !== undefined) {

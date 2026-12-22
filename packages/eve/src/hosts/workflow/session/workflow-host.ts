@@ -8,6 +8,7 @@ import type { SessionInboxHandle } from "#execution/session-inbox/inbox.js";
 import { SessionHandoff } from "#hosts/workflow/session/handoff.js";
 import type { SessionBoot, SessionHost } from "#execution/session/program.js";
 import { turnStep } from "#hosts/workflow/host/turn-step.js";
+import { refreshChannelStatusStep } from "#hosts/workflow/session/status-keepalive-step.js";
 import { workflowToolStubs } from "#hosts/workflow/host/tool-stubs.js";
 
 export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle): SessionHost {
@@ -26,6 +27,7 @@ export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle
     }),
     applyRunMessages: (input) => applyRunMessagesStep(input),
     cancelWork: (input) => cancelWorkflowWorkStep(input),
+    refreshChannelStatus: (input) => refreshChannelStatusStep(input),
     retireIdleTasks: (input) => retireIdleWorkflowTasksStep(input),
     runTurnStep: (input) => turnStep(input),
     until: (at) => sleep(new Date(at)),

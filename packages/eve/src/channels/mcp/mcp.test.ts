@@ -1,3 +1,5 @@
+import { context as otelContext, trace as otelTrace } from "@opentelemetry/api";
+import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { describe, expect, it, vi } from "vitest";
 
 import { deriveToolSessionId } from "#execution/tool-session/id.js";
@@ -14,11 +16,18 @@ import {
 } from "#channel/route-context.js";
 import { MCP_PROTOCOL_VERSION } from "#channels/mcp/streamable-http-server.js";
 import { ForbiddenError, none, oauthResource, withAuthChallenges } from "#channels/auth.js";
-import { mcpChannel, type McpChannelConfig } from "#channels/mcp/index.js";
+import {
+  mcpChannel,
+  type McpChannelConfig,
+  type McpInstructionsContext,
+  type McpToolsFilter,
+} from "#channels/mcp/index.js";
+import { captureLogRecords } from "#testing/log-records.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
 const MCP_LEGACY_PROTOCOL_VERSION = "2025-11-25";
+const handshakes = ["initialize", "server/discover"] as const;
 
 const principal: SessionAuthContext = {
   attributes: {},
@@ -44,19 +53,7 @@ describe("mcpChannel", () => {
     const postRoute = channel.routes[1]!;
     if (postRoute.transport === "websocket") throw new Error("expected HTTP route");
 
-    const initialize = await postRoute.handler(
-      mcpRequest({
-        id: 1,
-        jsonrpc: "2.0",
-        method: "initialize",
-        params: {
-          capabilities: {},
-          clientInfo: { name: "test-client", version: "0.0.0" },
-          protocolVersion: MCP_LEGACY_PROTOCOL_VERSION,
-        },
-      }),
-      routeArgs(),
-    );
+    const initialize = await postRoute.handler(handshakeRequest("initialize"), routeArgs());
     await expect(jsonRpcResponse(initialize)).resolves.toMatchObject({
       result: {
         instructions: expect.stringContaining("pollAfterMs"),
@@ -64,24 +61,7 @@ describe("mcpChannel", () => {
       },
     });
 
-    const discovered = await postRoute.handler(
-      mcpRequest(
-        {
-          id: "discover",
-          jsonrpc: "2.0",
-          method: "server/discover",
-          params: {
-            _meta: {
-              "io.modelcontextprotocol/clientCapabilities": {},
-              "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
-              "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-            },
-          },
-        },
-        { "mcp-method": "server/discover", "mcp-protocol-version": MCP_PROTOCOL_VERSION },
-      ),
-      routeArgs(),
-    );
+    const discovered = await postRoute.handler(handshakeRequest("server/discover"), routeArgs());
     const discovery = (await jsonRpcResponse(discovered)) as {
       result: { instructions: string };
     };
@@ -171,25 +151,273 @@ describe("mcpChannel", () => {
     });
   });
 
-  it("uses existing eve auth strategies directly", async () => {
-    const channel = mcpChannel({ auth: () => principal });
-    const route = channel.routes[1]!;
-    if (route.transport === "websocket") throw new Error("expected HTTP route");
+  describe.each(handshakes)("%s instructions", (method) => {
+    it.each<{ config: Partial<McpChannelConfig>; expected: string | RegExp | undefined }>([
+      { config: { agent: false, tools: true }, expected: "Use the lookup tool." },
+      {
+        config: { agent: true },
+        expected: /^Use the lookup tool\.\n\nEach invocation.*pollAfterMs/,
+      },
+      { config: { agent: true, instructionsMode: "replace" }, expected: "Use the lookup tool." },
+      {
+        config: { agent: true, instructions: undefined, instructionsMode: "replace" },
+        expected: undefined,
+      },
+      {
+        config: { agent: true, instructions: " \n\t ", instructionsMode: "replace" },
+        expected: undefined,
+      },
+      {
+        config: { agent: true, instructions: " \n\t " },
+        expected: /^Each invocation.*pollAfterMs/,
+      },
+      { config: { agent: false, tools: true, instructions: " \n\t " }, expected: undefined },
+    ])("composes custom instructions with $config", async ({ config, expected }) => {
+      const post = postMcp({ auth: none(), instructions: "  Use the lookup tool. \n", ...config });
+      const response = await post(handshakeRequest(method));
+      expect(response.status).toBe(200);
+      const body = (await jsonRpcResponse(response)) as {
+        result: { instructions?: string; ttlMs?: number };
+      };
+      expect(body.result.instructions).toEqual(
+        expected instanceof RegExp ? expect.stringMatching(expected) : expected,
+      );
+      if (method === "server/discover") {
+        expect(body.result.ttlMs).toBe(5 * 60 * 1000);
+      }
+    });
 
-    const response = await route.handler(
-      mcpRequest({
-        id: 1,
-        jsonrpc: "2.0",
-        method: "initialize",
-        params: {
-          capabilities: {},
-          clientInfo: { name: "test-client", version: "0.0.0" },
-          protocolVersion: MCP_LEGACY_PROTOCOL_VERSION,
+    it("resolves instructions only for an accepted handshake and uses the route caller", async () => {
+      const instructions = vi.fn(
+        async ({ auth }: McpInstructionsContext) => ` Guide for ${auth.principalId}. `,
+      );
+      const channel = mcpChannel({
+        agent: false,
+        auth: (request) => (request.headers.has("authorization") ? principal : null),
+        instructions,
+        tools: true,
+      });
+      const [getRoute, postRoute, deleteRoute] = channel.routes;
+      if (
+        !getRoute ||
+        !postRoute ||
+        !deleteRoute ||
+        getRoute.transport === "websocket" ||
+        postRoute.transport === "websocket" ||
+        deleteRoute.transport === "websocket"
+      ) {
+        throw new Error("expected HTTP routes");
+      }
+      const args = routeArgs(vi.fn(), {
+        describe: async () => ({ name: "compiled-agent", skills: [], tools: [] }),
+      });
+      const post = (request: Request) => postRoute.handler(request, args);
+      const headers = { authorization: "Bearer test" };
+      expect((await post(handshakeRequest(method))).status).toBe(401);
+      expect(
+        (await post(handshakeRequest(method, { ...headers, origin: "https://other.example" })))
+          .status,
+      ).toBe(403);
+      expect(
+        (
+          await getRoute.handler(
+            requestWithHost("https://agent.example/mcp", { headers, method: "GET" }),
+            args,
+          )
+        ).status,
+      ).toBe(405);
+      expect(
+        (
+          await deleteRoute.handler(
+            requestWithHost("https://agent.example/mcp", { headers, method: "DELETE" }),
+            args,
+          )
+        ).status,
+      ).toBe(405);
+      expect(
+        (
+          await post(
+            requestWithHost("https://agent.example/mcp", {
+              body: "{not-json",
+              headers: {
+                accept: "application/json, text/event-stream",
+                "content-type": "application/json",
+                ...headers,
+              },
+              method: "POST",
+            }),
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await post(
+            requestWithHost("https://agent.example/mcp", {
+              body: "x".repeat(1024 * 1024 + 1),
+              headers: {
+                accept: "application/json, text/event-stream",
+                "content-type": "application/json",
+                ...headers,
+              },
+              method: "POST",
+            }),
+          )
+        ).status,
+      ).toBe(413);
+      if (method === "server/discover") {
+        const missingHeader = mcpRequest(
+          {
+            id: 1,
+            jsonrpc: "2.0",
+            method,
+            params: {
+              _meta: {
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
+                "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+              },
+            },
+          },
+          headers,
+        );
+        expect((await post(missingHeader)).status).toBe(400);
+      }
+      const list = await post(mcpRequest({ id: 1, jsonrpc: "2.0", method: "tools/list" }, headers));
+      expect(list.status).toBe(200);
+      await jsonRpcResponse(list);
+      expect(instructions).not.toHaveBeenCalled();
+
+      const request = handshakeRequest(method, headers);
+      const response = await post(request);
+      expect(response.status).toBe(200);
+      await expect(jsonRpcResponse(response)).resolves.toMatchObject({
+        result: {
+          instructions: "Guide for user-1.",
+          ...(method === "server/discover" && { cacheScope: "private", ttlMs: 0 }),
         },
-      }),
-      routeArgs(),
+      });
+      expect(instructions).toHaveBeenCalledExactlyOnceWith({
+        auth: principal,
+        signal: request.signal,
+      });
+    });
+
+    it("handles resolvers returning undefined, whitespace, non-strings, async rejections, and client aborts", async () => {
+      for (const returned of [undefined, "  \n\t  "]) {
+        const post = postMcp({
+          agent: false,
+          auth: none(),
+          instructions: async () => returned,
+          tools: true,
+        });
+        expect(await readHandshake(post, handshakeRequest(method))).toBeUndefined();
+      }
+
+      const invalidLogs = captureLogRecords();
+      const nonStringPost = postMcp({
+        auth: none(),
+        instructions: (() => ({ trim: () => "spoofed" })) as never,
+      });
+      const nonStringResult = await readHandshake(nonStringPost, handshakeRequest(method));
+      expect(nonStringResult).toMatch(/^Each invocation.*pollAfterMs/);
+      expect(nonStringResult).not.toContain("spoofed");
+      expect(invalidLogs.records).toContainEqual(
+        expect.objectContaining({ level: "error", message: "MCP instructions resolver failed" }),
+      );
+
+      const asyncLogs = captureLogRecords();
+      const rejectingPost = postMcp({
+        auth: none(),
+        instructions: async () => {
+          throw new Error("async private error");
+        },
+      });
+      const rejectedResult = await readHandshake(rejectingPost, handshakeRequest(method));
+      expect(rejectedResult).toMatch(/^Each invocation.*pollAfterMs/);
+      expect(rejectedResult).not.toContain("async private error");
+      expect(asyncLogs.records).toContainEqual(
+        expect.objectContaining({ level: "error", message: "MCP instructions resolver failed" }),
+      );
+
+      const abortLogs = captureLogRecords();
+      const controller = new AbortController();
+      const abortedPost = postMcp({
+        auth: none(),
+        instructions: async ({ signal }) => {
+          controller.abort();
+          throw signal.reason ?? new DOMException("Aborted", "AbortError");
+        },
+      });
+      const base = handshakeRequest(method);
+      const abortedRequest = new Request(base.url, {
+        body: await base.text(),
+        headers: base.headers,
+        method: base.method,
+        signal: controller.signal,
+      });
+      const abortedResponse = await abortedPost(abortedRequest);
+      expect(abortedResponse.status).toBe(method === "server/discover" ? 499 : 200);
+      expect(abortLogs.records).not.toContainEqual(
+        expect.objectContaining({ level: "error", message: "MCP instructions resolver failed" }),
+      );
+    });
+
+    it.each(["append", "replace"] as const)(
+      "logs resolver failures and keeps the handshake working in %s mode",
+      async (instructionsMode) => {
+        const logs = captureLogRecords();
+        const post = postMcp({
+          auth: none(),
+          instructions: () => {
+            throw new Error("private resolver error");
+          },
+          instructionsMode,
+        });
+        const instructions = await readHandshake(post, handshakeRequest(method));
+        if (instructionsMode === "append") {
+          expect(instructions).toContain("pollAfterMs");
+          expect(instructions).not.toContain("private resolver error");
+        } else {
+          expect(instructions).toBeUndefined();
+        }
+        expect(logs.records).toContainEqual(
+          expect.objectContaining({ level: "error", message: "MCP instructions resolver failed" }),
+        );
+      },
+    );
+  });
+
+  it("resolves instructions for legacy JSON-RPC batch initialize requests", async () => {
+    const instructions = vi.fn(async () => "Batch guide.");
+    const post = postMcp({ agent: false, auth: none(), instructions, tools: true });
+    const response = await post(
+      mcpRequest([
+        {
+          id: 1,
+          jsonrpc: "2.0",
+          method: "initialize",
+          params: {
+            capabilities: {},
+            clientInfo: { name: "test-client", version: "0.0.0" },
+            protocolVersion: MCP_LEGACY_PROTOCOL_VERSION,
+          },
+        },
+      ]),
     );
     expect(response.status).toBe(200);
+    await expect(jsonRpcResponse(response)).resolves.toMatchObject({
+      result: { instructions: "Batch guide." },
+    });
+    expect(instructions).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects invalid instructions options at construction", () => {
+    expect(() => mcpChannel({ auth: none(), instructions: 42 as never })).toThrow(
+      new TypeError("mcpChannel instructions must be a string or a function."),
+    );
+    expect(() => mcpChannel({ auth: none(), instructionsMode: "invalid" as never })).toThrow(
+      new TypeError('mcpChannel instructionsMode must be "append" or "replace".'),
+    );
   });
 
   it("rejects cross-origin requests before running auth", async () => {
@@ -538,7 +766,7 @@ describe("mcpChannel tools", () => {
   };
 
   function serve(
-    options: { readonly agent?: boolean; readonly tools?: boolean },
+    options: Partial<McpChannelConfig>,
     invokeTool: InvokeToolFn = vi.fn(),
     tools: readonly AgentToolDescription[] = [shadow, lookup, note],
   ) {
@@ -549,10 +777,10 @@ describe("mcpChannel tools", () => {
       describe: async () => ({ name: "compiled-agent", skills: [], tools }),
       invokeTool,
     });
-    return async (method: string, params?: unknown) =>
+    return async (method: string, params?: unknown, headers?: Record<string, string>) =>
       (await jsonRpcResponse(
-        await post.handler(mcpRequest({ id: 1, jsonrpc: "2.0", method, params }), args),
-      )) as { result?: Record<string, any>; error?: { code: number } };
+        await post.handler(mcpRequest({ id: 1, jsonrpc: "2.0", method, params }, headers), args),
+      )) as { result?: Record<string, any>; error?: { code: number; message: string } };
   }
 
   it("lists the agent's tools after agent_*, and only them with agent: false", async () => {
@@ -590,6 +818,493 @@ describe("mcpChannel tools", () => {
     expect(() => mcpChannel({ agent: false, auth: none() })).toThrow(
       "mcpChannel publishes nothing with agent, tools, and skills all false. Enable one.",
     );
+  });
+
+  it.each([null, "lookup", [""], ["lookup", 1], Array(1)].map((include) => ({ include })))(
+    "rejects invalid tools.include at channel construction ($include)",
+    ({ include }) => {
+      expect(() => mcpChannel({ auth: none(), tools: { include: include as never } })).toThrow(
+        "mcpChannel tools.include must be an array of non-empty tool names.",
+      );
+    },
+  );
+
+  it("rejects non-function tools.filter at channel construction", () => {
+    expect(() => mcpChannel({ auth: none(), tools: { filter: "lookup" as never } })).toThrow(
+      new TypeError("mcpChannel tools.filter must be a function."),
+    );
+  });
+
+  it("publishes and invokes only tools in the static allowlist", async () => {
+    const invokeTool = vi.fn<InvokeToolFn>(async () => ({
+      modelOutput: { type: "text", value: "Shipped." },
+      output: { status: "shipped" },
+      outcome: "completed",
+    }));
+    const rpc = serve({ agent: false, tools: { include: ["lookup"] } }, invokeTool);
+    expect(
+      (await rpc("tools/list")).result?.tools.map((tool: { name: string }) => tool.name),
+    ).toEqual(["lookup"]);
+    const blocked = await rpc("tools/call", { arguments: {}, name: "note" });
+    const unknown = await serve({ agent: false, tools: true }, invokeTool, [lookup])("tools/call", {
+      arguments: {},
+      name: "note",
+    });
+    expect(blocked).toEqual(unknown);
+    expect(blocked.error).toEqual({ code: -32602, message: "Tool note not found" });
+    expect(invokeTool).not.toHaveBeenCalled();
+
+    const called = await rpc("tools/call", { arguments: { id: "7" }, name: "lookup" });
+    expect(called.result).toMatchObject({ structuredContent: { status: "shipped" } });
+    expect(invokeTool).toHaveBeenCalledExactlyOnceWith("lookup", { id: "7" }, expect.any(Object));
+  });
+
+  it("returns an empty tools list with an empty allowlist, empty filter result, and still invokes filter on empty candidates", async () => {
+    const rpc = serve({ agent: false, tools: { include: [] } });
+    expect((await rpc("tools/list")).result?.tools).toEqual([]);
+
+    const emptyFilter = vi.fn<McpToolsFilter>(() => []);
+    const withEmptyInclude = serve({ agent: false, tools: { filter: emptyFilter, include: [] } });
+    expect((await withEmptyInclude("tools/list")).result?.tools).toEqual([]);
+    expect(emptyFilter).toHaveBeenCalledExactlyOnceWith({
+      principal,
+      signal: expect.any(AbortSignal),
+      tools: [],
+    });
+
+    for (const returned of [[], new Set<string>()] as const) {
+      const hidden = serve({ agent: false, tools: { filter: () => returned } });
+      expect((await hidden("tools/list")).result?.tools).toEqual([]);
+    }
+  });
+
+  it("does not warn about a reserved tool name when include excludes it, and freezes descriptors passed to filter", async () => {
+    const logs = captureLogRecords();
+    const cancelShadow: AgentToolDescription = {
+      approval: false,
+      description: "Shadows agent_cancel.",
+      inputSchema: { type: "object" },
+      name: "agent_cancel",
+    };
+    const annotatedLookup: AgentToolDescription = {
+      ...lookup,
+      annotations: { readOnlyHint: true },
+    };
+    const filter = vi.fn<McpToolsFilter>(({ tools }) => {
+      expect(Object.isFrozen(tools)).toBe(true);
+      expect(Object.isFrozen(tools[0])).toBe(true);
+      expect(Object.isFrozen(tools[0]!.annotations)).toBe(true);
+      return tools.map((tool) => tool.name);
+    });
+    const rpc = serve({ tools: { filter, include: ["lookup"] } }, vi.fn(), [
+      cancelShadow,
+      annotatedLookup,
+      note,
+    ]);
+    expect(
+      (await rpc("tools/list")).result?.tools.map((tool: { name: string }) => tool.name),
+    ).toEqual(["agent_start", "agent_get", "agent_update", "agent_cancel", "lookup"]);
+    expect(logs.records).not.toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        message: expect.stringContaining('"agent_cancel"'),
+      }),
+    );
+  });
+
+  it("rechecks each caller's filter on list and call and keeps list cache hints private", async () => {
+    const invokeTool = vi.fn<InvokeToolFn>(async () => ({
+      modelOutput: { type: "text", value: "ok" },
+      output: "ok",
+      outcome: "completed",
+    }));
+    const rpc = serve(
+      {
+        agent: false,
+        auth: (request) => ({ ...principal, principalId: request.headers.get("x-caller")! }),
+        tools: {
+          filter: async ({ principal }) =>
+            principal.principalId === "alice" ? new Set(["note"]) : ["lookup"],
+        },
+      },
+      invokeTool,
+    );
+    const list = (caller: string) =>
+      rpc(
+        "tools/list",
+        {
+          _meta: {
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
+            "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+          },
+        },
+        {
+          "mcp-method": "tools/list",
+          "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+          "x-caller": caller,
+        },
+      );
+    for (const [caller, name] of [
+      ["alice", "note"],
+      ["bob", "lookup"],
+    ] as const) {
+      expect((await list(caller)).result).toMatchObject({
+        cacheScope: "private",
+        tools: [{ name }],
+        ttlMs: 5 * 60 * 1000,
+      });
+    }
+    const call = (caller: string) =>
+      rpc("tools/call", { arguments: {}, name: "note" }, { "x-caller": caller });
+    expect((await call("bob")).error).toEqual({ code: -32602, message: "Tool note not found" });
+    expect(invokeTool).not.toHaveBeenCalled();
+    expect((await call("alice")).result).toMatchObject({ content: [{ type: "text", text: "ok" }] });
+    expect(invokeTool).toHaveBeenCalledExactlyOnceWith(
+      "note",
+      {},
+      expect.objectContaining({
+        auth: expect.objectContaining({ principalId: "alice" }),
+      }),
+    );
+  });
+
+  it("passes only eligible allowlisted tools to the filter and keeps built-in tools unchanged", async () => {
+    const filter = vi.fn<McpToolsFilter>(() => ["note", "agent_start", "not-a-tool"]);
+    const rpc = serve({ tools: { include: ["agent_start", "lookup"], filter } });
+    expect(
+      (await rpc("tools/list")).result?.tools.map((tool: { name: string }) => tool.name),
+    ).toEqual(["agent_start", "agent_get", "agent_update", "agent_cancel"]);
+    expect(filter).toHaveBeenCalledExactlyOnceWith({
+      principal,
+      signal: expect.any(AbortSignal),
+      tools: [lookup],
+    });
+  });
+
+  it.each<[string, McpToolsFilter]>([
+    [
+      "throws synchronously",
+      () => {
+        throw new Error("sync private filter failure");
+      },
+    ],
+    [
+      "rejects",
+      async () => {
+        throw new Error("private filter failure");
+      },
+    ],
+    ["returns a non-collection", () => "private filter failure" as never],
+    ["returns a non-string array entry", () => ["lookup", 1] as never],
+    ["returns a non-string set entry", () => new Set(["lookup", 1]) as never],
+  ])("fails closed with the request id and logs when a filter %s", async (_label, filter) => {
+    const logs = captureLogRecords();
+    const invokeTool = vi.fn<InvokeToolFn>();
+    const rpc = serve({ agent: false, tools: { filter } }, invokeTool);
+    for (const response of [
+      await rpc("tools/list"),
+      await rpc("tools/call", { arguments: { id: "7" }, name: "lookup" }),
+    ]) {
+      expect(response).toEqual({
+        error: {
+          code: -32603,
+          message: expect.stringMatching(
+            /^The server could not select tools\. \(errorId: [\w-]+\)$/,
+          ),
+        },
+        id: 1,
+        jsonrpc: "2.0",
+      });
+    }
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({ level: "error", message: "MCP tool filter failed" }),
+    );
+    expect(invokeTool).not.toHaveBeenCalled();
+  });
+
+  it("evaluates tools.filter lazily only on tools/list and non-built-in tools/call, within request trace context", async () => {
+    const filter = vi.fn<McpToolsFilter>(async () => {
+      throw new Error("filter unavailable");
+    });
+    const channel = mcpChannel({
+      auth: () => principal,
+      resources: [
+        {
+          name: "Card",
+          read: () => "hello",
+          uri: "ui://app/card",
+        },
+      ],
+      skills: true,
+      tools: { filter },
+    });
+    const [getRoute, postRoute, deleteRoute] = channel.routes;
+    if (
+      !getRoute ||
+      !postRoute ||
+      !deleteRoute ||
+      getRoute.transport === "websocket" ||
+      postRoute.transport === "websocket" ||
+      deleteRoute.transport === "websocket"
+    ) {
+      throw new Error("expected HTTP routes");
+    }
+    const files: SkillFileSource = {
+      listDirectories: async () => [],
+      listFiles: async () => [{ path: "SKILL.md", size: 5 }],
+      readFile: async () => new TextEncoder().encode("Body\n"),
+    };
+    const args = attachSkillFileSource(
+      routeArgs(vi.fn(), {
+        describe: async () => ({
+          name: "compiled-agent",
+          skills: [{ description: "Runs the kennel.", name: "handbook" }],
+          tools: [lookup, note],
+        }),
+        invokeTool: vi.fn(),
+      }),
+      files,
+    );
+
+    expect(
+      (
+        await getRoute.handler(
+          requestWithHost("https://agent.example/mcp", { method: "GET" }),
+          args,
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (
+        await deleteRoute.handler(
+          requestWithHost("https://agent.example/mcp", { method: "DELETE" }),
+          args,
+        )
+      ).status,
+    ).toBe(405);
+    expect(
+      (
+        await postRoute.handler(
+          mcpRequest(
+            { id: "bad-accept", jsonrpc: "2.0", method: "tools/list" },
+            { accept: "text/plain" },
+          ),
+          args,
+        )
+      ).status,
+    ).toBe(406);
+
+    for (const request of [
+      handshakeRequest("initialize"),
+      handshakeRequest("server/discover"),
+      mcpRequest({ id: "ping-1", jsonrpc: "2.0", method: "ping" }),
+      mcpRequest({ id: "res-1", jsonrpc: "2.0", method: "resources/list" }),
+      mcpRequest({ id: "skill-1", jsonrpc: "2.0", method: "skills/list" }),
+      mcpRequest({
+        id: "builtin-1",
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { arguments: { invocationId: "" }, name: "agent_get" },
+      }),
+    ]) {
+      const response = await postRoute.handler(request, args);
+      expect(response.status).toBe(200);
+      const body = (await jsonRpcResponse(response)) as { error?: unknown; result?: unknown };
+      expect(body.error).toBeUndefined();
+      expect(body.result).toBeDefined();
+    }
+    expect(filter).not.toHaveBeenCalled();
+
+    const modernError = await postRoute.handler(
+      mcpRequest(
+        {
+          id: "list-req-9",
+          jsonrpc: "2.0",
+          method: "tools/list",
+          params: {
+            _meta: {
+              "io.modelcontextprotocol/clientCapabilities": {},
+              "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
+              "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+            },
+          },
+        },
+        { "mcp-method": "tools/list", "mcp-protocol-version": MCP_PROTOCOL_VERSION },
+      ),
+      args,
+    );
+    await expect(jsonRpcResponse(modernError)).resolves.toEqual({
+      error: {
+        code: -32603,
+        message: expect.stringMatching(/^The server could not select tools\. \(errorId: [\w-]+\)$/),
+      },
+      id: "list-req-9",
+      jsonrpc: "2.0",
+    });
+    expect(filter).toHaveBeenCalledTimes(1);
+
+    const mixedBatch = await postRoute.handler(
+      mcpRequest([
+        {
+          id: "batch-builtin",
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: { invocationId: "" }, name: "agent_get" },
+        },
+        { id: "batch-list", jsonrpc: "2.0", method: "tools/list" },
+      ]),
+      args,
+    );
+    expect(mixedBatch.status).toBe(200);
+    const batchEvents = (await mixedBatch.text())
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice("data: ".length)) as Record<string, unknown>);
+    expect(batchEvents).toContainEqual(
+      expect.objectContaining({ id: "batch-builtin", result: expect.any(Object) }),
+    );
+    expect(batchEvents).toContainEqual(
+      expect.objectContaining({
+        error: expect.objectContaining({ code: -32603 }),
+        id: "batch-list",
+      }),
+    );
+
+    const contextManager = new AsyncLocalStorageContextManager().enable();
+    otelContext.setGlobalContextManager(contextManager);
+    try {
+      let seenTraceId: string | undefined;
+      const tracedRpc = serve({
+        agent: false,
+        tools: {
+          filter: ({ tools }) => {
+            seenTraceId = otelTrace.getSpan(otelContext.active())?.spanContext().traceId;
+            return tools.map((tool) => tool.name);
+          },
+        },
+      });
+      const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+      const listed = await tracedRpc("tools/list", {
+        _meta: { traceparent: `00-${traceId}-00f067aa0ba902b7-01` },
+      });
+      expect(listed.error).toBeUndefined();
+      expect(seenTraceId).toBe(traceId);
+    } finally {
+      contextManager.disable();
+      otelContext.disable();
+    }
+  });
+
+  it("filters as the forwarded user, not the route caller or named initiator", async () => {
+    const alice = { ...principal, principalId: "alice" };
+    const bob = { ...principal, principalId: "bob" };
+    const forwarded = { ...alice, attributes: { "eve:forwarded-by": principal.principalId } };
+    const headers = {
+      "eve-forwarded-principal": Buffer.from(
+        JSON.stringify({ current: alice, initiator: bob }),
+      ).toString("base64url"),
+    };
+    const invokeTool = vi.fn<InvokeToolFn>(async () => ({
+      modelOutput: { type: "text", value: "ok" },
+      output: "ok",
+      outcome: "completed",
+    }));
+    const filter = vi.fn<McpToolsFilter>(({ principal }) =>
+      principal.principalId === "alice" ? ["note"] : [],
+    );
+    const rpc = serve(
+      {
+        agent: false,
+        tools: { filter },
+        trustedForwarders: (caller) => caller.principalId === principal.principalId,
+      },
+      invokeTool,
+    );
+    expect((await rpc("tools/list", undefined, headers)).result?.tools).toMatchObject([
+      { name: "note" },
+    ]);
+    expect(
+      (await rpc("tools/call", { arguments: { id: "7" }, name: "lookup" }, headers)).error,
+    ).toEqual({ code: -32602, message: "Tool lookup not found" });
+    expect(invokeTool).not.toHaveBeenCalled();
+    expect(
+      (await rpc("tools/call", { arguments: {}, name: "note" }, headers)).result,
+    ).toMatchObject({
+      content: [{ type: "text", text: "ok" }],
+    });
+    expect(filter.mock.calls.map(([context]) => context.principal)).toEqual([
+      forwarded,
+      forwarded,
+      forwarded,
+    ]);
+    expect(invokeTool).toHaveBeenCalledExactlyOnceWith(
+      "note",
+      {},
+      expect.objectContaining({ auth: forwarded }),
+    );
+  });
+
+  it("publishes MCP metadata when authored and omits it when unset", async () => {
+    const annotations = {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    };
+    const tools: readonly AgentToolDescription[] = [
+      { ...lookup, title: "Look up an order", annotations },
+      { ...note, annotations: { readOnlyHint: true } },
+      { ...note, name: "titled", title: "Only a title" },
+      { ...note, name: "plain" },
+    ];
+    const rpc = serve({ agent: false, tools: true }, vi.fn(), tools);
+
+    const { result } = await rpc("tools/list");
+    expect(result!.tools).toEqual([
+      expect.objectContaining({ name: "lookup", title: "Look up an order", annotations }),
+      expect.objectContaining({ name: "note", annotations: { readOnlyHint: true } }),
+      expect.objectContaining({ name: "titled", title: "Only a title" }),
+      expect.objectContaining({ name: "plain" }),
+    ]);
+    expect(result!.tools[1]).not.toHaveProperty("title");
+    expect(result!.tools[1].annotations).toEqual({ readOnlyHint: true });
+    expect(result!.tools[2]).not.toHaveProperty("annotations");
+    expect(result!.tools[3]).not.toHaveProperty("title");
+    expect(result!.tools[3]).not.toHaveProperty("annotations");
+
+    const channel = mcpChannel({ agent: false, auth: () => principal, tools: true });
+    const post = channel.routes[1]!;
+    if (post.transport === "websocket") throw new Error("expected HTTP route");
+    const modern = (await jsonRpcResponse(
+      await post.handler(
+        mcpRequest(
+          {
+            id: 2,
+            jsonrpc: "2.0",
+            method: "tools/list",
+            params: {
+              _meta: {
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "0.0.0" },
+                "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+              },
+            },
+          },
+          { "mcp-method": "tools/list", "mcp-protocol-version": MCP_PROTOCOL_VERSION },
+        ),
+        routeArgs(vi.fn(), {
+          describe: async () => ({ name: "compiled-agent", skills: [], tools }),
+          invokeTool: vi.fn(),
+        }),
+      ),
+    )) as { result?: { tools: Record<string, unknown>[] } };
+    expect(modern.result!.tools[0]).toMatchObject({
+      annotations,
+      name: "lookup",
+      title: "Look up an order",
+    });
+    expect(modern.result!.tools[1]!.annotations).toEqual({ readOnlyHint: true });
   });
 
   it("describes once per request, and serves skills only from the route's skill files", async () => {
@@ -1107,6 +1822,59 @@ function routeArgs(
     ),
     "mcp",
   );
+}
+
+function postMcp(config: McpChannelConfig) {
+  const route = mcpChannel(config).routes[1]!;
+  if (route.transport === "websocket") throw new Error("expected HTTP route");
+  const args = routeArgs(vi.fn(), {
+    describe: async () => ({ name: "compiled-agent", skills: [], tools: [] }),
+  });
+  return (request: Request) => route.handler(request, args);
+}
+
+function handshakeRequest(
+  method: (typeof handshakes)[number],
+  headers: Record<string, string> = {},
+) {
+  const clientInfo = { name: "test-client", version: "0.0.0" };
+  if (method === "initialize") {
+    return mcpRequest(
+      {
+        id: 1,
+        jsonrpc: "2.0",
+        method,
+        params: {
+          capabilities: {},
+          clientInfo,
+          protocolVersion: MCP_LEGACY_PROTOCOL_VERSION,
+        },
+      },
+      headers,
+    );
+  }
+  return mcpRequest(
+    {
+      id: 1,
+      jsonrpc: "2.0",
+      method,
+      params: {
+        _meta: {
+          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientInfo": clientInfo,
+          "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+        },
+      },
+    },
+    { "mcp-method": method, "mcp-protocol-version": MCP_PROTOCOL_VERSION, ...headers },
+  );
+}
+
+async function readHandshake(post: ReturnType<typeof postMcp>, request: Request) {
+  const response = await post(request);
+  expect(response.status).toBe(200);
+  const body = (await jsonRpcResponse(response)) as { result: { instructions?: string } };
+  return body.result.instructions;
 }
 
 function mcpRequest(body: unknown, headers: Record<string, string> = {}): Request {

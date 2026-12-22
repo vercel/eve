@@ -220,6 +220,7 @@ function createSessionEventDispatcher(input: {
     beforeEvent: (event) => forwardSessionInput(ctx, event, inputSource),
     invoke: (event, meta) => callAdapterEventHandler(adapter, event, { ...deliveryCtx, ...meta }),
     onAfterDeliver: saveChannelState,
+    onSettle: () => adapter.settle?.(adapterCtx.state),
     onClose: () => adapter.close?.(adapterCtx.state),
   });
 

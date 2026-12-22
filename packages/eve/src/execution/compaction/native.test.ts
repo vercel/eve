@@ -5,11 +5,19 @@ import { createGateway } from "ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { placeAnchored } from "#definitions/messages.js";
 import { createCompactionHarness } from "#execution/compaction/strategies/default.js";
 import { textCompaction } from "#execution/compaction/strategies/text.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateRequestEnvelope } from "#execution/model-port/request-envelope.js";
-import type { HarnessSession } from "#harness/types.js";
-import type { Harness, HarnessCompactionStrategy } from "#shared/harness-definition.js";
+import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import type { HarnessSession, HarnessStepInput, StepFn } from "#harness/types.js";
+import { attachClientContext } from "#shared/client-context.js";
+import {
+  defineHarness,
+  type Harness,
+  type HarnessCompactionStrategy,
+} from "#shared/harness-definition.js";
 import {
   INJECTED,
   type ResponsesBody,
@@ -94,10 +102,16 @@ const anthropicWithFetch = (
   }).messages(modelId);
 
 const asksAnthropicToCompact = (body: Record<string, unknown>) => body.compaction !== undefined;
-const anthropicBlocks = (body: Record<string, unknown>) =>
-  (body.messages as readonly { readonly content: readonly Record<string, unknown>[] }[]).flatMap(
-    (message) => message.content,
-  );
+const anthropicMessages = (body: Record<string, unknown>) =>
+  body.messages as readonly {
+    readonly content: readonly Record<string, unknown>[];
+    readonly role: string;
+  }[];
+async function sendTurn(kernel: StepFn, session: HarnessSession, input: HarnessStepInput) {
+  let stepped = await kernel(session, input);
+  while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
+  return stepped.session;
+}
 
 const googleWithFetch = (bodies: { contents: { parts: unknown[]; role: string }[] }[]) =>
   createGoogleGenerativeAI({
@@ -557,7 +571,9 @@ describe("default compaction on an Anthropic model", () => {
     expect(JSON.stringify(session.history)).toContain("SIGNED-STATE");
     const answered = bodies.filter((body) => !asksAnthropicToCompact(body));
     expect(answered.length).toBeGreaterThanOrEqual(1);
-    for (const body of answered) expect(anthropicBlocks(body)).toContainEqual(expectedBlock);
+    for (const body of answered) {
+      expect(anthropicMessages(body)[0]).toEqual({ content: [expectedBlock], role: "assistant" });
+    }
   });
 
   it("replays the signed block on a later turn after a reload", async () => {
@@ -569,7 +585,142 @@ describe("default compaction on an Anthropic model", () => {
     await run(() => turn(kernelFor(undefined, model, [], eager), reload(first), FOLLOW_UP));
 
     expect(bodies.length).toBeGreaterThan(0);
-    for (const body of bodies) expect(anthropicBlocks(body)).toContainEqual(expectedBlock);
+    for (const body of bodies) {
+      expect(anthropicMessages(body)[0]).toEqual({ content: [expectedBlock], role: "assistant" });
+    }
+  });
+
+  it("keeps the compaction block at messages[0] when a request-stage ctx.announce runs after proactive compaction of a multi-part or user-only turn", async () => {
+    const announceHarness = defineHarness({
+      request: async (ctx, below) => {
+        const req = await below();
+        ctx.announce({
+          initial: "",
+          key: "test.notice",
+          render: () => "ANNOUNCED-AFTER-COMPACTION",
+          value: "v1",
+        });
+        return req;
+      },
+    });
+
+    const multiPartBodies: Record<string, unknown>[] = [];
+    const multiPartModel = anthropicWithFetch(multiPartBodies, respond, "claude-sonnet-4-6");
+    await run(() =>
+      sendTurn(kernelFor(announceHarness, multiPartModel, [], eager), fresh(), {
+        message: [
+          { text: "Review the attached contract.", type: "text" },
+          { text: "Focus on clause 3.", type: "text" },
+        ],
+      }),
+    );
+
+    expect(multiPartBodies.filter(asksAnthropicToCompact)).toHaveLength(1);
+    const multiPartAnswered = multiPartBodies.filter((body) => !asksAnthropicToCompact(body));
+    expect(multiPartAnswered.length).toBeGreaterThanOrEqual(1);
+    for (const body of multiPartAnswered) {
+      const wire = anthropicMessages(body);
+      expect(wire[0]).toEqual({ content: [expectedBlock], role: "assistant" });
+      const after = JSON.stringify(wire.slice(1));
+      expect(after).toContain("ANNOUNCED-AFTER-COMPACTION");
+      expect(after).toContain("Review the attached contract.");
+      expect(after).toContain("Focus on clause 3.");
+      expect(after.indexOf("ANNOUNCED-AFTER-COMPACTION")).toBeLessThan(
+        after.indexOf("Review the attached contract."),
+      );
+    }
+
+    const userOnlyBodies: Record<string, unknown>[] = [];
+    const userOnlyModel = anthropicWithFetch(userOnlyBodies, respond, "claude-sonnet-4-6");
+    const userOnlySession: HarnessSession = {
+      ...fresh(),
+      history: [{ content: "Long user-only history. ".repeat(40), kind: "user", role: "user" }],
+    };
+    await run(() =>
+      sendTurn(kernelFor(announceHarness, userOnlyModel, [], eager), userOnlySession, {
+        context: ["Client context:\nPage /contracts"],
+        message: [
+          { text: "Part one.", type: "text" },
+          { text: "Part two.", type: "text" },
+        ],
+      }),
+    );
+
+    expect(userOnlyBodies.filter(asksAnthropicToCompact)).toHaveLength(1);
+    const userOnlyAnswered = userOnlyBodies.filter((body) => !asksAnthropicToCompact(body));
+    expect(userOnlyAnswered.length).toBeGreaterThanOrEqual(1);
+    for (const body of userOnlyAnswered) {
+      const wire = anthropicMessages(body);
+      expect(wire[0]).toEqual({ content: [expectedBlock], role: "assistant" });
+      const after = JSON.stringify(wire.slice(1));
+      expect(after).toContain("ANNOUNCED-AFTER-COMPACTION");
+      expect(after.match(/Continue\./g)).toHaveLength(1);
+    }
+  });
+
+  it("places recalled memory and client context after messages[0] on Anthropic native compaction", async () => {
+    const recalledHarness = defineHarness({
+      request: async (_ctx, below) => {
+        const req = await below();
+        const placed = placeAnchored(
+          toAiSdkMessages(req.messages) as readonly HarnessModelMessage[],
+          [
+            {
+              message: createFrameworkUserMessage(
+                "memory.load",
+                '<recalled_memory slot="team">\nAlice prefers short answers.\n</recalled_memory>',
+              ),
+              turnId: "turn_earlier",
+            },
+          ],
+        );
+        return { ...req, messages: fromAiSdkMessages(placed) };
+      },
+    });
+
+    const bodies: Record<string, unknown>[] = [];
+    const model = anthropicWithFetch(bodies, respond, "claude-sonnet-4-6");
+    const first = await run(() =>
+      sendTurn(
+        kernelFor(recalledHarness, model, [], eager),
+        fresh(),
+        attachClientContext({ message: ASK }, ["Client context:\nPage /billing"]),
+      ),
+    );
+
+    const firstAnswered = bodies.filter((body) => !asksAnthropicToCompact(body));
+    expect(firstAnswered.length).toBeGreaterThanOrEqual(1);
+    for (const body of firstAnswered) {
+      const wire = anthropicMessages(body);
+      expect(wire[0]).toEqual({ content: [expectedBlock], role: "assistant" });
+      const after = JSON.stringify(wire.slice(1));
+      expect(after).toContain("Alice prefers short answers.");
+      expect(after).toContain("Page /billing");
+      expect(after).toContain(ASK);
+    }
+
+    bodies.length = 0;
+    await run(() =>
+      sendTurn(
+        kernelFor(recalledHarness, model, [], eager),
+        reload(first),
+        attachClientContext({ message: FOLLOW_UP }, ["Client context:\nPage /invoices"]),
+      ),
+    );
+
+    expect(bodies.length).toBeGreaterThan(0);
+    for (const body of bodies) {
+      expect(anthropicMessages(body)[0]).toEqual({ content: [expectedBlock], role: "assistant" });
+    }
+    const secondAnswered = bodies.filter((body) => !asksAnthropicToCompact(body));
+    expect(secondAnswered.length).toBeGreaterThanOrEqual(1);
+    for (const body of secondAnswered) {
+      const wire = anthropicMessages(body);
+      const after = JSON.stringify(wire.slice(1));
+      expect(after).toContain("Alice prefers short answers.");
+      expect(after).toContain("Page /invoices");
+      expect(after).toContain(FOLLOW_UP);
+    }
   });
 
   it("summarizes as text when Anthropic answers the compaction request without a block", async () => {

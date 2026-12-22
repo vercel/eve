@@ -118,6 +118,74 @@ describe("openaiNativeCompaction.prepare", () => {
       prepare([record, ask] as ModelMessage[], { gateway: { only: ["anthropic"] } }, true),
     ).toThrow("excludes openai");
   });
+
+  it("moves a standalone record ahead of preceding user context with and without a trailing user message", () => {
+    const context: StoredHistoryMessage = {
+      content: "Recalled memory.",
+      kind: "memory.load",
+      role: "user",
+    };
+
+    expect(prepare([context, record, ask] as ModelMessage[]).messages).toEqual([
+      record,
+      context,
+      ask,
+    ]);
+    expect(prepare([context, record, toolCall, toolResult] as ModelMessage[]).messages).toEqual([
+      record,
+      context,
+      { content: "Continue.", role: "user" },
+      toolCall,
+      toolResult,
+    ]);
+    expect(prepare([context, record] as ModelMessage[]).messages).toEqual([
+      record,
+      context,
+      { content: "Continue.", role: "user" },
+    ]);
+  });
+
+  it("preserves leading system messages ahead of a relocated compaction record", () => {
+    const sys1: ModelMessage = { content: "System 1.", role: "system" };
+    const sys2: ModelMessage = { content: "System 2.", role: "system" };
+    const context: ModelMessage = { content: "Recalled memory.", role: "user" };
+
+    expect(
+      prepare([sys1, sys2, context, record as ModelMessage, ask as ModelMessage]).messages,
+    ).toEqual([sys1, sys2, record, context, ask]);
+    expect(prepare([sys1, context, record as ModelMessage]).messages).toEqual([
+      sys1,
+      record,
+      context,
+      { content: "Continue.", role: "user" },
+    ]);
+  });
+
+  it("does not rotate or split mixed compaction plus tool-call messages or histories with earlier non-user turns while still pinning gateway.only", () => {
+    const mixed: ModelMessage = {
+      content: [...record.content, ...toolCall.content],
+      role: "assistant",
+    } as ModelMessage;
+    const mixedHistory = [ask as ModelMessage, mixed, toolResult as ModelMessage];
+    const preparedMixed = prepare(mixedHistory, undefined, true);
+    expect(preparedMixed.messages).toEqual(mixedHistory);
+    expect(preparedMixed.providerOptions).toEqual({ gateway: { only: ["openai"] } });
+
+    const earlierTurns = [
+      ask as ModelMessage,
+      toolCall as ModelMessage,
+      toolResult as ModelMessage,
+      record as ModelMessage,
+    ];
+    const preparedEarlier = prepare(earlierTurns, undefined, true);
+    expect(preparedEarlier.messages).toEqual(earlierTurns);
+    expect(preparedEarlier.providerOptions).toEqual({ gateway: { only: ["openai"] } });
+
+    const twoRecords = [record as ModelMessage, ask as ModelMessage, record as ModelMessage];
+    const preparedTwo = prepare(twoRecords, undefined, true);
+    expect(preparedTwo.messages).toEqual(twoRecords);
+    expect(preparedTwo.providerOptions).toEqual({ gateway: { only: ["openai"] } });
+  });
 });
 
 describe("withoutOpenAICompaction", () => {
