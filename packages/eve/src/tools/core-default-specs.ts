@@ -29,9 +29,15 @@ export const ASK_QUESTION_SPEC: ResumableToolSpec<
     const a = event.kind === "answer" ? event.answer : undefined;
     if (!a || a.unavailable) return { done: { status: "unavailable" } };
     const chosen = options?.find((o) => (o.id ?? o.label) === a.optionId);
+    const answer =
+      a.optionId !== undefined
+        ? chosen !== undefined
+          ? (chosen.id ?? chosen.label)
+          : a.optionId
+        : (a.text ?? "");
     return {
       done: {
-        answer: a.text ?? (chosen !== undefined ? (chosen.id ?? chosen.label) : a.optionId) ?? "",
+        answer,
         status: "answered",
       },
     };

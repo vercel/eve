@@ -1,10 +1,11 @@
-import type { JSONValue, ToolResultPart } from "ai";
+import type { ToolResultPart } from "ai";
 
-import type { AlsContext } from "#context/container.js";
+import { ContextContainer, type AlsContext } from "#context/container.js";
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TaskOutputObserverKey } from "#context/keys.js";
 import { createLogger, logError } from "#context/logging.js";
 import { hasStage, stepCatalog } from "#definitions/harness/stack.js";
+import { captureAgentSessionContextFromContainer } from "#execution/agent-sessions/context.js";
 import {
   programAgentCallWorkflowReference,
   type ProgramAgentCallInput,
@@ -39,16 +40,16 @@ import {
 } from "#execution/tasks/render.js";
 import { entryPointOf, isAgentTool } from "#execution/tasks/tool-entry-point.js";
 import {
-  projectAndFinalizeToolOutput,
   projectModelOutput,
+  projectToolSettlement,
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
-import { asErrorModelOutput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   executeRunHookToken,
   generateTaskId,
   isAgentModelsWorkflowId,
+  isValidAuthSnapshot,
   MAX_WORKING_TASKS,
   packJsonRecord,
   parseWorkflowToolWake,
@@ -100,6 +101,8 @@ import { nextTaskHold } from "#kernel/session-state.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { TOO_MANY_TASKS_CODE, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
+import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
 import { toError } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -120,10 +123,44 @@ function authSnapshotOf(als: AlsContext | undefined): DetachedTaskAuthSnapshot |
   const steeredBy = als.get(SteeredByKey) as readonly JsonValue[] | undefined;
   if (current === null && initiator === null && !steeredBy?.length) return undefined;
   return {
+    current: structuredClone(current),
+    initiator: structuredClone(initiator),
+    ...(steeredBy?.length && { steeredBy: structuredClone([...steeredBy]) }),
+  };
+}
+
+function captureCallAuth(als: AlsContext | undefined): DetachedTaskAuthSnapshot {
+  const current = structuredClone((als?.get(AuthKey) ?? null) as JsonValue);
+  const initiator = structuredClone((als?.get(InitiatorAuthKey) ?? null) as JsonValue);
+  const steeredBy = als?.get(SteeredByKey) as readonly JsonValue[] | undefined;
+  return {
     current,
     initiator,
-    ...(steeredBy?.length && { steeredBy: [...steeredBy] }),
+    ...(steeredBy && steeredBy.length > 0 && { steeredBy: structuredClone([...steeredBy]) }),
   };
+}
+
+function captureCallAgentContext(
+  als: AlsContext | undefined,
+  store: SessionStore,
+  state: Pick<WorkflowToolStartingState, "callId" | "sequence" | "turnId">,
+): JsonObject | undefined {
+  if (
+    !(als instanceof ContextContainer) ||
+    als.get(SessionAgentKey) === undefined ||
+    als.get(ChannelKey) === undefined
+  ) {
+    return undefined;
+  }
+  return packJsonRecord(
+    captureAgentSessionContextFromContainer({
+      callId: state.callId,
+      ctx: als,
+      sequence: state.sequence,
+      session: store.session(),
+      turnId: state.turnId,
+    }),
+  );
 }
 
 function runRequestIds(session: Pick<HarnessSession, "state">, runId: string): string[] {
@@ -134,16 +171,6 @@ function runRequestIds(session: Pick<HarnessSession, "state">, runId: string): s
 
 function batchOwnerOf(store: SessionStore, callId: string): string | undefined {
   return store.view().turn.batches.find((batch) => Object.hasOwn(batch.work, callId))?.owner;
-}
-
-function toRawToolResultOutput(result: RuntimeToolResultActionResult): ToolResultPart["output"] {
-  if (typeof result.output === "string") {
-    return { type: result.isError === true ? "error-text" : "text", value: result.output };
-  }
-  return {
-    type: result.isError === true ? "error-json" : "json",
-    value: structuredClone(result.output) as JSONValue,
-  };
 }
 
 function deltaUsage(
@@ -224,20 +251,18 @@ async function projectExecuteOutput(
   store: SessionStore,
   result: RuntimeToolResultActionResult,
   definition: HarnessToolDefinition | undefined,
+  raw: boolean,
 ): Promise<ToolResultPart["output"]> {
-  const projected =
-    definition !== undefined
-      ? await toolCallModelOutput(runtime.ctx, definition, result.output, result.callId)
-      : typeof result.output === "string"
-        ? { type: "text" as const, value: result.output }
-        : { type: "json" as const, value: structuredClone(result.output) as JSONValue };
-  const raw = result.isError === true ? asErrorModelOutput(projected) : projected;
-  if (!runtime.config?.harness || !runtime.hostPorts) return raw;
-  return await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
-    authoredProjection: definition?.toModelOutput !== undefined,
+  return await projectToolSettlement({
     callId: result.callId,
+    ctx: runtime.ctx,
     definition,
-    output: raw,
+    isError: result.isError === true,
+    output: result.output,
+    projectErrorOutput: true,
+    raw,
+    scope:
+      runtime.config?.harness && runtime.hostPorts ? toolOutputScope(runtime, store) : undefined,
     toolName: result.toolName,
   });
 }
@@ -328,6 +353,7 @@ async function sendHeldCommands(
 ): Promise<void> {
   if (!port || !commands?.length) return;
   for (const command of commands) {
+    if (command.kind === "call" && !isValidAuthSnapshot(command.auth)) continue;
     await port.send(address, packJsonRecord(command));
   }
 }
@@ -361,9 +387,13 @@ async function handleForegroundWake(
           ([id, item]) => id !== state.callId && item.phase.kind !== "settled",
         ).length;
   const catalog = await getCatalog();
-  const output = inOwnedBatch
-    ? toRawToolResultOutput(result)
-    : await projectExecuteOutput(runtime, store, result, catalog.get(state.toolName));
+  const output = await projectExecuteOutput(
+    runtime,
+    store,
+    result,
+    catalog.get(state.toolName),
+    inOwnedBatch,
+  );
   const shouldEndTurn =
     batch !== undefined &&
     batch.owner === undefined &&
@@ -577,7 +607,7 @@ async function settleRefusal(
     store,
     entry.callId,
     entry.toolName,
-    { type: "error-json", value: output as JSONValue },
+    { type: "error-json", value: output as JsonValue },
     undefined,
     result,
   );
@@ -611,12 +641,13 @@ async function launchStartingBatch(
         output: error,
         toolName: state.toolName,
       });
+      const output = await projectExecuteOutput(runtime, store, result, undefined, true);
       await settleContinuationCall(
         runtime,
         store,
         state.callId,
         state.toolName,
-        toRawToolResultOutput(result),
+        output,
         undefined,
         result,
       );
@@ -758,7 +789,10 @@ async function launchStartingBatch(
         turnId: state.turnId,
       }),
     );
+    const agentContext = captureCallAgentContext(runtime.ctx, store, state);
     const command: WorkflowToolHeldCommand = {
+      ...(agentContext !== undefined && { agentContext }),
+      auth: captureCallAuth(runtime.ctx),
       callId: state.callId,
       ...(state.executeInput !== undefined && { executeInput: state.executeInput }),
       input: state.input,
@@ -927,15 +961,14 @@ async function launchStartingBatch(
         output: err,
         toolName: op.entry.toolName,
       });
-      const output =
-        op.kind === "execute" && !op.inOwnedBatch
-          ? await projectExecuteOutput(
-              runtime,
-              store,
-              failedResult,
-              (await getCatalog()).get(op.entry.toolName),
-            )
-          : toRawToolResultOutput(failedResult);
+      const raw = op.kind !== "execute" || op.inOwnedBatch;
+      const output = await projectExecuteOutput(
+        runtime,
+        store,
+        failedResult,
+        raw ? undefined : (await getCatalog()).get(op.entry.toolName),
+        raw,
+      );
       await settleContinuationCall(
         runtime,
         store,

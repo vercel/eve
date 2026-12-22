@@ -8,12 +8,11 @@ import { harnessContext } from "#definitions/harness/context.js";
 import {
   buildToolDirectory,
   EMPTY_TOOLS,
-  evaluateStepValues,
+  resolveStep,
   runProjectToolOutput,
   runRequestStage,
   stackOf,
   stepCatalogFromTable,
-  stepDraft,
   type HarnessLayer,
   type HarnessStack,
 } from "#definitions/harness/stack.js";
@@ -245,8 +244,8 @@ export async function testHarnessStage(
 
   return await contextStorage.run(ctx, async () => {
     if (input.stage === "instructions" || input.stage === "tools") {
-      await evaluateStepValues(step, { conversation: input.conversation ?? [] });
-      return await stepDraft(step);
+      return (await resolveStep(step, { evaluate: { conversation: input.conversation ?? [] } }))
+        .draft;
     }
     if (input.stage === "request") {
       const base = harnessContext(ctx, { history: [] });

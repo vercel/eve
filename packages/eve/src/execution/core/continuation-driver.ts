@@ -1,15 +1,13 @@
 import type { ToolResultPart } from "ai";
 
 import { ContextKey } from "#context/key.js";
-import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import { registrations } from "#execution/core/tool-registration.js";
+import type { SettledTaskWaitEntry } from "#execution/core/tool-registration.js";
 import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
 import {
-  projectAndFinalizeToolOutput,
+  projectToolSettlement,
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
-import { asErrorModelOutput, toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { queueInput } from "#harness/hitl/index.js";
 import {
@@ -36,7 +34,6 @@ import type {
 } from "#kernel/continuation.js";
 import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
@@ -109,31 +106,6 @@ export interface ContinuationDriver extends ContinuationTransitionHooks {
   ): readonly ContinuationSummary[];
   resume(runtime: StepRuntime, store: SessionStore, callId: string): Promise<StepResult>;
   cancel(runtime: StepRuntime, store: SessionStore, callId: string): Promise<void>;
-}
-
-export type StackContinuationBuilder = (
-  continuations: readonly ContinuationDriver[] | undefined,
-  harness: HarnessStack,
-  now?: () => number,
-) => readonly ContinuationDriver[] | undefined;
-
-export function withAttachedStackContinuations(
-  continuations: readonly ContinuationDriver[] | undefined,
-  harness: HarnessStack,
-  now?: () => number,
-): readonly ContinuationDriver[] | undefined {
-  let result = continuations;
-  let seen: Set<StackContinuationBuilder> | undefined;
-  const applyBuilder = (builder: StackContinuationBuilder | undefined) => {
-    if (builder === undefined || seen?.has(builder)) return;
-    (seen ??= new Set()).add(builder);
-    result = builder(result, harness, now);
-  };
-  for (const layer of harness.layers) applyBuilder(layer.continuationBuilder);
-  for (const { registration } of registrations(harness)) {
-    if (registration.kind !== "route") applyBuilder(registration.build);
-  }
-  return result;
 }
 
 export function inspectContinuations(
@@ -259,19 +231,19 @@ async function projectContinuationOutput(
   output: JsonValue,
   isError: boolean,
 ): Promise<ToolResultPart["output"]> {
-  const projected = definition
-    ? await toolCallModelOutput(runtime.ctx, definition, output, callId)
-    : { type: "json" as const, value: output };
-  const raw = isError ? asErrorModelOutput(projected) : projected;
-  return !toolName || !runtime.config?.harness || !runtime.hostPorts
-    ? raw
-    : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
-        authoredProjection: definition?.toModelOutput !== undefined,
-        callId,
-        definition,
-        output: raw,
-        toolName,
-      });
+  return await projectToolSettlement({
+    callId,
+    ctx: runtime.ctx,
+    definition,
+    isError,
+    output,
+    projectErrorOutput: true,
+    scope:
+      toolName && runtime.config?.harness && runtime.hostPorts
+        ? toolOutputScope(runtime, store)
+        : undefined,
+    toolName: toolName ?? callId,
+  });
 }
 
 export async function settleProjectedContinuationCall(
@@ -305,12 +277,7 @@ export async function settleProjectedContinuationCall(
   await settleContinuationCall(runtime, store, callId, toolName, out, usage, fact);
 }
 
-export interface SettledTaskWaitEntry {
-  readonly [key: string]: JsonValue;
-  readonly block: string;
-  readonly id: string;
-  readonly status: "completed" | "failed";
-}
+export type { SettledTaskWaitEntry };
 
 export function wakeTaskHoldIfActive(store: SessionStore): void {
   const cur = store.session();
@@ -330,28 +297,27 @@ export async function wakeTaskWaiterOrDeliverResult(
   const waiter = (store.view().turn.continuations ?? []).find(
     (c) =>
       !c.detached &&
-      c.kind === "detached-task-control" &&
       isObject(c.state) &&
-      c.state.toolName === TASK_WAIT_TOOL_NAME,
+      isObject(c.state.pending) &&
+      c.state.pending.tasks === true,
   );
-  if (waiter !== undefined) {
-    const existing: SettledTaskWaitEntry[] =
-      isObject(waiter.state) && Array.isArray(waiter.state.settledResults)
-        ? waiter.state.settledResults.filter(
-            (item): item is SettledTaskWaitEntry =>
-              isObject(item) &&
-              typeof item.id === "string" &&
-              typeof item.block === "string" &&
-              (item.status === "completed" || item.status === "failed"),
-          )
-        : [];
-    const settledResults = entry === undefined ? existing : [...existing, entry];
+  if (waiter !== undefined && isObject(waiter.state) && isObject(waiter.state.pending)) {
+    const existing: SettledTaskWaitEntry[] = Array.isArray(waiter.state.pending.settled)
+      ? waiter.state.pending.settled.filter(
+          (item): item is SettledTaskWaitEntry =>
+            isObject(item) &&
+            typeof item.id === "string" &&
+            typeof item.block === "string" &&
+            (item.status === "completed" || item.status === "failed"),
+        )
+      : [];
+    const settled = entry === undefined ? existing : [...existing, entry];
     const { waiting: _w, ...unparked } = waiter;
     await replaceContinuation(store, {
       ...unparked,
       state: {
-        ...(isObject(waiter.state) ? waiter.state : {}),
-        ...(settledResults.length > 0 && { settledResults }),
+        ...waiter.state,
+        pending: { ...waiter.state.pending, settled },
       },
     });
     return;

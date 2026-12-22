@@ -12,7 +12,6 @@ import {
 } from "#execution/tool-auth.js";
 import { programFields } from "#execution/code-mode/harness.js";
 import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
-import { withStackResumableBatchContinuation } from "#execution/code-mode/batch.js";
 import { startsTasks } from "#harness/execute-tool.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -51,7 +50,7 @@ import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
   digestOf,
-  dynamicSlotLayer,
+  dynamicLayer,
   entryVersions,
   mergeToolEntries,
   sessionConnectionNames,
@@ -141,7 +140,7 @@ export function toolsLayer(
 ): HarnessLayer {
   const id = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   return {
-    ...dynamicSlotLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
+    ...dynamicLayer({ id, label: source.logicalPath }, (evaluation) => evaluate(evaluation), {
       finalize: (raw, ctx) => contributeTools(source, raw, ctx, node),
       tools: (lower, kept, run) => {
         const declarations = Array.isArray(kept?.value) ? kept.value : [];
@@ -207,7 +206,6 @@ export function toolsLayer(
         return { ...lower, entries: mergeToolEntries(lower.entries, added) };
       },
     }),
-    continuationBuilder: withStackResumableBatchContinuation,
   };
 }
 

@@ -1,11 +1,7 @@
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import type { AlsContext } from "#context/container.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
-import {
-  ContinuationWakesKey,
-  inspectContinuations,
-  withAttachedStackContinuations,
-} from "#execution/core/continuation-driver.js";
+import { ContinuationWakesKey, inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
 import {
@@ -49,11 +45,7 @@ import {
   join,
   settle,
 } from "#harness/session-machine/transitions.js";
-import {
-  committedEndingStep,
-  endingStepKeys,
-  turnPosition,
-} from "#harness/session-machine/view.js";
+import { committedEndingStep, endingStepKeys } from "#harness/session-machine/view.js";
 import type {
   HarnessStepInput,
   KernelConfig,
@@ -97,20 +89,12 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
 }
 
 export function createKernel(inputConfig: KernelConfig): StepFn {
-  const attachedContinuations = withAttachedStackContinuations(
-    inputConfig.continuations,
-    inputConfig.harness,
-    inputConfig.now,
-  );
   const hitl = resolveHitlHandlers({
-    continuations: attachedContinuations,
+    continuations: inputConfig.continuations,
     harness: inputConfig.harness,
     hitl: inputConfig.hitl,
   });
-  const config: KernelConfig =
-    attachedContinuations === inputConfig.continuations && hitl === inputConfig.hitl
-      ? inputConfig
-      : { ...inputConfig, continuations: attachedContinuations, hitl };
+  const config: KernelConfig = hitl === inputConfig.hitl ? inputConfig : { ...inputConfig, hitl };
   const environment = config.environment ?? "unknown";
   const eveVersion = config.eveVersion ?? "0.0.0";
   config.instrumentation?.installAiSdkWarningLogger();
@@ -132,7 +116,6 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
         const live = stepProjection(ctx, current.state);
         const generation = new GenerationSteering({
           abortSignal: config.abortSignal,
-          outputStarted: turnPosition(live.read()).assistantOutputStarted,
           steeringSignal: config.steeringSignal,
         });
         let frameworkTools: ReadonlySet<string> = new Set();

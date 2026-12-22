@@ -14,6 +14,7 @@ import { isSteeringDelivery, type SteeringTurn } from "#kernel/admission.js";
 import {
   holdingDetachedTaskIds,
   type ContinuationWakePayload,
+  type DetachedTaskAuthSnapshot,
   type ToolContinuation,
 } from "#kernel/continuation.js";
 import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
@@ -49,10 +50,12 @@ export interface WorkflowToolTaskCallRef {
 
 export type WorkflowToolHeldCommand =
   | {
-      readonly kind: "call";
+      readonly agentContext?: JsonObject;
+      readonly auth: DetachedTaskAuthSnapshot;
       readonly callId: string;
       readonly executeInput?: JsonValue;
       readonly input: JsonObject;
+      readonly kind: "call";
       readonly sequence: number;
       readonly stepIndex: number;
       readonly turnId: string;
@@ -61,6 +64,19 @@ export type WorkflowToolHeldCommand =
       readonly kind: "cancel";
       readonly reason: string;
     };
+
+export function isValidAuthSnapshot(value: unknown): value is DetachedTaskAuthSnapshot {
+  if (!isObject(value)) return false;
+  if (value.current !== null && !isObject(value.current)) return false;
+  if (value.initiator !== null && !isObject(value.initiator)) return false;
+  if (
+    value.steeredBy !== undefined &&
+    (!Array.isArray(value.steeredBy) || !value.steeredBy.every(isObject))
+  ) {
+    return false;
+  }
+  return true;
+}
 
 export interface WorkflowToolStartingState {
   readonly phase: "starting";

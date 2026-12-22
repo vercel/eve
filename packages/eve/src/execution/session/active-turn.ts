@@ -213,19 +213,19 @@ export class ActiveTurn {
     const admits = runMessageBatchBudget();
     const taken: WorkflowToolWakeMessage[] = [];
     const kept: RuntimeEvent[] = [];
+    let blocked = false;
     for (const event of this.runtimeResults) {
-      if (
-        event !== "cancelled" &&
-        event.kind === "workflow" &&
-        isContinuationWakeMessage(event.message) &&
-        admits(event.message)
-      ) {
-        taken.push(event.message);
-      } else {
-        kept.push(event);
+      if (event !== "cancelled" && event.kind === "workflow") {
+        if (!blocked && isContinuationWakeMessage(event.message) && admits(event.message)) {
+          taken.push(event.message);
+          continue;
+        }
+        blocked = true;
       }
+      kept.push(event);
     }
     this.runtimeResults.splice(0, this.runtimeResults.length, ...kept);
+    if (blocked) return taken;
     return [...taken, ...takeLeadingContinuationWakeMessages(this.input.inbox, admits)];
   }
 

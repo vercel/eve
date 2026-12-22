@@ -8,7 +8,6 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { readTaskResults } from "#execution/tasks/render.js";
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
@@ -536,7 +535,7 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
       name: "wf-coexist",
       tools: { bash: createBashTool(), wf: wfTool },
     });
-    const drivers = withAttachedStackContinuations(defaultContinuationDrivers(), agent.harness);
+    const drivers = defaultContinuationDrivers();
     const durable = drivers?.find((d) => d.kind === "builtin-durable");
     expect(durable).toBeDefined();
     const claimed = durable!.start?.({

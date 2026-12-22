@@ -12,8 +12,8 @@ import { readChildSessionsState } from "#hosts/fenced/child-sessions.js";
 import { subagentsHarness } from "#embed/subagents-harness.js";
 import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
+  createResumableToolDriver,
   defineResumableTool,
-  withStackResumableContinuation,
 } from "#hosts/fenced/durable-tools.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { stackOf } from "#definitions/harness/stack.js";
@@ -997,9 +997,7 @@ describe("durable core subagents", () => {
         label: "subagents",
       },
     ]);
-    const driver = withStackResumableContinuation(undefined, stack).find(
-      (d) => d.kind === BUILTIN_DURABLE_CONTINUATION_KIND,
-    )!;
+    const driver = createResumableToolDriver();
     const def = stack.layers
       .flatMap((l) => [...(l.staticTools?.entries() ?? [])])
       .find(([k]) => k === "worker")?.[1].definition;

@@ -3,6 +3,7 @@ import type { AlsContext } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SessionKey, SteeredByKey } from "#context/keys.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
+import { durableBatchHooks } from "#execution/code-mode/batch.js";
 import * as cd from "#execution/core/continuation-driver.js";
 import { enforceDurableContinuationStepLimit } from "#execution/core/max-steps-harness.js";
 import {
@@ -13,9 +14,17 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import {
+  BUILTIN_DURABLE_CONTINUATION_KIND,
+  DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
+  DURABLE_CALL_CANCELLED,
+  DurableJournalLimitError,
+  readResumableContinuationState,
   registrationOf,
   registrations,
   withRegistration,
+  type DetachedTaskCancelResult,
+  type DetachedTasksPort,
+  type DetachedTasksSnapshot,
   type DurableBatchCallRecord,
   type DurableCancelProjection,
   type DurableRegistration,
@@ -26,9 +35,13 @@ import {
   type DurableToolPolicy,
   type DurableToolQuestion,
   type DurableToolRequest,
+  type ResumableContinuationRecord,
+  type ResumableStepEnv,
   type ResumableToolConfig,
   type ResumableToolContext,
   type ResumableToolSpec,
+  type ResumableWaitResult,
+  type SettledTaskWaitEntry,
   type ToolQuestion,
   type ToolTransition,
   type ToolWait,
@@ -37,7 +50,9 @@ import {
 import { raceAbort } from "#execution/tool-port/call-executor.js";
 import { approvedClearance } from "#harness/clearance.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
+import { anchorToTurn, createFrameworkUserMessage } from "#harness/messages.js";
 import { startCall } from "#harness/session-machine/calls.js";
+import { changeHistory } from "#harness/session-machine/history.js";
 import { decideApproval } from "#harness/tools.js";
 import {
   acceptAnswers,
@@ -52,68 +67,63 @@ import {
   throwIfSessionStreamDead,
 } from "#harness/session-stream-write-error.js";
 import { SessionLimitDeclinedError } from "#harness/turn-cancellation.js";
-import type { StepCoordinates, StepResult } from "#harness/types.js";
-import type {
-  ContinuationSteerPolicy,
-  ContinuationSummary,
-  ContinuationWait,
-  DetachedTaskAuthSnapshot,
-  DetachedTaskMeta,
-  DetachedTaskWaitingOn,
-  ToolContinuation,
+import type { StepResult } from "#harness/types.js";
+import {
+  earliestWakeAt,
+  type ContinuationSteerPolicy,
+  type ContinuationSummary,
+  type ContinuationWait,
+  type DetachedTaskAuthSnapshot,
+  type DetachedTaskMeta,
+  type DetachedTaskWaitingOn,
+  type ToolContinuation,
 } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import type { InteractionOpenedData } from "#protocol/session-events/families/interaction.js";
 import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
+import { taskRequestKindsFor } from "#protocol/session-projection/task-requests.js";
 import type { InteractionRow, ResponseRow } from "#protocol/session-projection/tables.js";
+import type { AwaitingTask } from "#protocol/task-calls.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import { EMPTY_TOOL_DIRECTORY, type ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { StepCatalog } from "#shared/step-catalog.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { ToolDefinition } from "#tools/definition.js";
 
-export type {
-  DurableBatchCallRecord,
-  DurableCancelProjection,
-  DurableToolAdmission,
-  DurableToolAskOutcome,
-  DurableToolCallBatchOptions,
-  DurableToolOutcome,
-  DurableToolPolicy,
-  DurableToolQuestion,
-  DurableToolRequest,
-  ResumableToolConfig,
-  ResumableToolContext,
-  ResumableToolSpec,
-  ToolQuestion,
-  ToolTransition,
-  ToolWait,
-  ToolWakeEvent,
+export {
+  BUILTIN_DURABLE_CONTINUATION_KIND,
+  DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
+  DURABLE_CALL_CANCELLED,
+  DurableJournalLimitError,
+  readResumableContinuationState,
+  type DurableBatchCallRecord,
+  type DurableCancelProjection,
+  type DurableToolAdmission,
+  type DurableToolAskOutcome,
+  type DurableToolCallBatchOptions,
+  type DurableToolOutcome,
+  type DurableToolPolicy,
+  type DurableToolQuestion,
+  type DurableToolRequest,
+  type ResumableContinuationRecord,
+  type ResumableStepEnv,
+  type ResumableToolConfig,
+  type ResumableToolContext,
+  type ResumableToolSpec,
+  type ResumableWaitResult,
+  type ToolQuestion,
+  type ToolTransition,
+  type ToolWait,
+  type ToolWakeEvent,
 };
-
-export const BUILTIN_DURABLE_CONTINUATION_KIND = "builtin-durable";
-export const DEFAULT_DURABLE_JOURNAL_MAX_BYTES = 16 * 1024 * 1024;
-export const DURABLE_CALL_CANCELLED = "The durable tool call was cancelled before it completed.";
 
 const KIND = BUILTIN_DURABLE_CONTINUATION_KIND;
 const AUTHORED_TOOL_KIND: unique symbol = /*#__PURE__*/ Symbol.for("eve.authored-source-kind");
 const textEncoder = new TextEncoder();
 const neverAborted = new AbortController().signal;
-
-export class DurableJournalLimitError extends Error {
-  readonly bytes: number;
-  readonly limit: number;
-  constructor(bytes: number, limit: number) {
-    super(`Durable tool journal exceeded ${String(limit)} bytes (${String(bytes)} bytes).`);
-    this.name = "DurableJournalLimitError";
-    this.bytes = bytes;
-    this.limit = limit;
-  }
-}
 
 function assertJournalLimit(state: JsonObject, maxBytes: number): void {
   const serialized = JSON.stringify(state);
@@ -142,7 +152,11 @@ export const answerOf = (row: ResponseRow) => ({
 export function inspectHooked(store: SessionStore, kind: string): ContinuationSummary[] {
   const tables = tablesOf(store);
   return cd.continuationsOfKind(store, kind).map((summary) => {
-    const ready = summary.waiting?.askIds?.some(
+    const legacyAskIds = summary.waiting?.hookTokens?.filter(
+      (id) => tables.interactions[id] !== undefined,
+    );
+    const askIds = [...(summary.waiting?.askIds ?? []), ...(legacyAskIds ?? [])];
+    const ready = askIds.some(
       (id) => tables.interactions[id]?.status !== "open" || standingAnswer(store, id) !== undefined,
     );
     if (ready !== true) return summary;
@@ -181,38 +195,6 @@ export const withdrawAsks = (
     ),
   );
 
-export type ResumableContinuationRecord = JsonObject & {
-  readonly askCount?: number;
-  readonly event?: { readonly [K in keyof StepCoordinates]: StepCoordinates[K] };
-  readonly excludedTools?: readonly string[];
-  readonly input: JsonValue;
-  readonly pending?: JsonObject;
-  readonly reentries?: number;
-  readonly round?: number;
-  readonly started?: boolean;
-  readonly state: JsonValue;
-  readonly toolName: string;
-  readonly turnId?: string;
-};
-
-export interface ResumableStepEnv {
-  readonly callId: string;
-  readonly catalog: StepCatalog | undefined;
-  readonly definition: HarnessToolDefinition | undefined;
-  readonly onSteer: ContinuationSteerPolicy;
-  readonly persist: (
-    w?: ContinuationWait,
-    patch?: Record<string, JsonValue | undefined>,
-  ) => Promise<void>;
-  readonly runtime: StepRuntime;
-  readonly state: ResumableContinuationRecord;
-  readonly store: SessionStore;
-}
-
-export type ResumableWaitResult =
-  | { readonly event: ToolWakeEvent; readonly kind: "event" }
-  | { readonly kind: "parked"; readonly stepResult: StepResult };
-
 export interface ResumableDriverOptions {
   readonly definitions?: Readonly<Record<string, HarnessToolDefinition>>;
   readonly extendContext?: (env: ResumableStepEnv) => Partial<ResumableToolContext>;
@@ -225,19 +207,8 @@ export interface ResumableDriverOptions {
   ) => readonly DurableBatchCallRecord[];
 }
 
-export const readResumableContinuationState = (
-  entry: ToolContinuation,
-): ResumableContinuationRecord | undefined => {
-  const s = entry.state;
-  return isObject(s) &&
-    typeof s.toolName === "string" &&
-    (s.turnId === undefined || typeof s.turnId === "string")
-    ? (s as ResumableContinuationRecord)
-    : undefined;
-};
-
 const isSimpleWakeWait = (wait: ToolWait): wait is { readonly wakeAt: number } =>
-  "wakeAt" in wait && !("child" in wait);
+  "wakeAt" in wait && !("child" in wait) && !("tasks" in wait);
 
 function continuationWaitOf(wait: ToolWait | undefined): ContinuationWait | undefined {
   if (!wait) return undefined;
@@ -245,7 +216,93 @@ function continuationWaitOf(wait: ToolWait | undefined): ContinuationWait | unde
     if (!Number.isFinite(wait.wakeAt)) throw new TypeError(`wakeAt must be finite: ${wait.wakeAt}`);
     return { wakeAt: wait.wakeAt };
   }
+  if ("tasks" in wait) {
+    if (wait.wakeAt !== undefined) {
+      if (!Number.isFinite(wait.wakeAt)) {
+        throw new TypeError(`wakeAt must be finite: ${wait.wakeAt}`);
+      }
+      return { wakeAt: wait.wakeAt };
+    }
+    return { hookTokens: ["detached-task-done"] };
+  }
   return "hook" in wait ? { hookTokens: [wait.hook] } : undefined;
+}
+
+function readSettledTaskEntries(raw: unknown): readonly SettledTaskWaitEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (entry): entry is SettledTaskWaitEntry =>
+      isObject(entry) &&
+      typeof entry.id === "string" &&
+      typeof entry.block === "string" &&
+      (entry.status === "completed" || entry.status === "failed"),
+  );
+}
+
+function boundTasksOf(
+  rt: StepRuntime,
+  store: SessionStore,
+  afterSettle: string[],
+  settled?: readonly SettledTaskWaitEntry[],
+): DetachedTasksPort {
+  return {
+    async cancel(taskId): Promise<DetachedTaskCancelResult | undefined> {
+      const detached = (store.view().turn.detached ?? []).filter(
+        (c) => c.task?.status !== "cancelled",
+      );
+      const target = detached.find((c) => (c.task?.taskId ?? c.callId) === taskId);
+      if (target !== undefined) {
+        const resumable = target.task?.resumable === true && target.task.taskKind !== "agent";
+        const tool = target.task?.toolName ?? target.kind;
+        if (target.task?.status === "idle") {
+          return { resumable, status: "already_finished", tool };
+        }
+        const owner = rt.config.continuations?.find((d) => d.kind === target.kind);
+        if (owner) await owner.cancel(rt, store, target.callId);
+        return { resumable, status: "cancelled", tool };
+      }
+      const recorded = store.view().projection.view.tasks[taskId];
+      if (recorded !== undefined) {
+        return { resumable: false, status: "already_finished", tool: recorded.name };
+      }
+      return undefined;
+    },
+    deliverResultsAfterSettle(blocks) {
+      for (const block of blocks) afterSettle.push(block);
+    },
+    ...(settled !== undefined && { settled }),
+    snapshot(): DetachedTasksSnapshot {
+      const active = (store.view().turn.detached ?? []).filter(
+        (entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled",
+      );
+      const ids = active.map((entry) => entry.task?.taskId ?? entry.callId);
+      const kinds = taskRequestKindsFor(store.view().projection.view, ids);
+      const awaiting: AwaitingTask[] = [];
+      const working: string[] = [];
+      for (const id of ids) {
+        const waitingOn = kinds.get(id);
+        if (waitingOn !== undefined && waitingOn.length > 0) awaiting.push({ id, waitingOn });
+        else working.push(id);
+      }
+      const nextWake = earliestWakeAt(active);
+      return {
+        awaiting,
+        ...(nextWake !== undefined && { earliestWakeAt: nextWake }),
+        working,
+      };
+    },
+  };
+}
+
+function flushAfterSettle(store: SessionStore, blocks: readonly string[]): void {
+  if (blocks.length === 0) return;
+  const turnId = activeTurnIdOf(store.view().projection);
+  const message = createFrameworkUserMessage("task.result", blocks.join("\n"));
+  store.setSession(
+    changeHistory(store.session(), {
+      append: [turnId === undefined ? message : anchorToTurn(message, turnId)],
+    }),
+  );
 }
 
 async function checkpointSession(rt: StepRuntime, store: SessionStore): Promise<void> {
@@ -413,8 +470,7 @@ function brandResumableTool<
   TOutput = JsonValue,
 >(
   config: ResumableToolConfig<TInput, TState, TOutput>,
-  build: NonNullable<DurableRegistration["build"]>,
-  extra?: Pick<DurableRegistration, "batch">,
+  extra?: Pick<DurableRegistration, "batch" | "tasks">,
 ): ToolDefinition<TInput, TOutput> {
   const {
     admission,
@@ -435,13 +491,13 @@ function brandResumableTool<
   const reg: DurableRegistration = {
     ...(admission && { admission }),
     ...(extra?.batch && { batch: true }),
-    build,
     ...(delegation && { delegation }),
     ...(detaches && { detaches }),
     kind: "durable",
     onSteer: onSteer ?? "cancel",
     ...(program && { program }),
     ...(spec && { spec }),
+    ...(extra?.tasks && { tasks: true }),
   };
   const body = {
     ...(fields as Partial<ToolDefinition<TInput, TOutput>>),
@@ -471,17 +527,77 @@ const isCancelProjection = (v: unknown): v is DurableCancelProjection =>
 const dropPending = ({ pending: _p, ...rest }: ResumableContinuationRecord) =>
   rest as ResumableContinuationRecord;
 
+const DRIVER_OPTION_KEYS = new Set([
+  "definitions",
+  "extendContext",
+  "maxJournalBytes",
+  "now",
+  "onWait",
+  "pendingCancelCalls",
+]);
+
+function isSpecMap(
+  value: Readonly<Record<string, ResumableToolSpec<any, any, any>>> | ResumableDriverOptions,
+): value is Readonly<Record<string, ResumableToolSpec<any, any, any>>> {
+  const entries = Object.entries(value);
+  if (entries.length === 0) return false;
+  if (entries.some(([key]) => !DRIVER_OPTION_KEYS.has(key))) return true;
+  return entries.some(
+    ([, item]) =>
+      isObject(item) && typeof item.start === "function" && typeof item.resume === "function",
+  );
+}
+
+function staticDurableDefinition(
+  stack: HarnessStack | undefined,
+  name: string,
+): HarnessToolDefinition | undefined {
+  if (stack === undefined) return undefined;
+  for (const entry of registrations(stack)) {
+    if (
+      entry.name === name &&
+      entry.registration.kind === "durable" &&
+      !entry.registration.external
+    ) {
+      return entry.definition;
+    }
+  }
+  return undefined;
+}
+
+export function createResumableToolDriver(options?: ResumableDriverOptions): cd.ContinuationDriver;
 export function createResumableToolDriver(
-  specs: Readonly<Record<string, ResumableToolSpec<any, any, any>>> = {},
-  options: ResumableDriverOptions = {},
+  specs: Readonly<Record<string, ResumableToolSpec<any, any, any>>>,
+  options?: ResumableDriverOptions,
+): cd.ContinuationDriver;
+export function createResumableToolDriver(
+  specsOrOptions:
+    | Readonly<Record<string, ResumableToolSpec<any, any, any>>>
+    | ResumableDriverOptions = {},
+  maybeOptions?: ResumableDriverOptions,
 ): cd.ContinuationDriver {
+  const specs: Readonly<Record<string, ResumableToolSpec<any, any, any>>> =
+    maybeOptions !== undefined || isSpecMap(specsOrOptions)
+      ? (specsOrOptions as Readonly<Record<string, ResumableToolSpec<any, any, any>>>)
+      : {};
+  const options: ResumableDriverOptions =
+    maybeOptions !== undefined
+      ? maybeOptions
+      : isSpecMap(specsOrOptions)
+        ? {}
+        : (specsOrOptions as ResumableDriverOptions);
   const {
     definitions: regDefs,
-    extendContext,
+    extendContext = durableBatchHooks.contextHelpers,
     maxJournalBytes: maxBytes = DEFAULT_DURABLE_JOURNAL_MAX_BYTES,
     now = () => Date.now(),
-    onWait,
-    pendingCancelCalls,
+    onWait = async (env, wait) => {
+      if (!("callTools" in wait)) {
+        throw new Error(`Unsupported wait kind for "${env.state.toolName}".`);
+      }
+      return await durableBatchHooks.runCallToolsBatch(env, wait);
+    },
+    pendingCancelCalls = durableBatchHooks.collectPendingCalls,
   } = options;
 
   const ctxOf = (
@@ -510,17 +626,22 @@ export function createResumableToolDriver(
       ? undefined
       : regDefs && Object.hasOwn(regDefs, name)
         ? regDefs[name]
-        : catalog?.resolve({ input, toolName: name })?.definition;
+        : (staticDurableDefinition(rt.config?.harness, name) ??
+          catalog?.resolve({ input, toolName: name })?.definition);
     return { catalog, def };
   };
 
   return {
     async cancel(rt, store, callId) {
+      await cd.cancelOwnedBatchDescendants(rt, store, callId, DURABLE_CALL_CANCELLED);
       const cur = cd.findContinuation(store, callId, KIND);
       const rec = cur && readResumableContinuationState(cur);
       const work = store.view().turn.batches.find((b) => callId in b.work)?.work[callId];
       const name = rec?.toolName ?? work?.call.toolName;
       const { def } = await loadDef(rt, store, name, rec?.input ?? work?.call.input ?? null);
+      if (cur && !cur.detached && rec) {
+        await durableBatchHooks.startParent(rt, store, callId, def, rec.input);
+      }
       const reg = def && registrationOf(def);
       const spec = name ? resumableSpecOf(specs, name, def) : undefined;
       const steer =
@@ -530,9 +651,13 @@ export function createResumableToolDriver(
         asksAbout(store, callId),
         steer ? SUPERSEDED_BY_MESSAGE : DURABLE_CALL_CANCELLED,
       );
+      const afterSettle: string[] = [];
+      const pendingSettled =
+        rec?.pending?.tasks === true ? readSettledTaskEntries(rec.pending.settled) : undefined;
       const extra = {
         pendingBatchCalls: rec && pendingCancelCalls?.(store, rec),
         steeringSignal: rt.config.steeringSignal,
+        tasks: boundTasksOf(rt, store, afterSettle, pendingSettled),
       };
       const out =
         spec?.onCancel && rec
@@ -554,8 +679,10 @@ export function createResumableToolDriver(
           : undefined;
       if (cur?.detached)
         return void (await store.apply(endContinuation(store.view(), callId, "cancelled")));
-      const settle = (v: JsonValue, err: boolean, u?: TokenUsage) =>
-        cd.settleProjectedContinuationCall(rt, store, callId, name, def, v, err, u);
+      const settle = async (v: JsonValue, err: boolean, u?: TokenUsage) => {
+        await cd.settleProjectedContinuationCall(rt, store, callId, name, def, v, err, u);
+        flushAfterSettle(store, afterSettle);
+      };
       if (out !== undefined) {
         return isCancelProjection(out)
           ? await settle(out.output, out.isError === true, out.usage)
@@ -568,10 +695,17 @@ export function createResumableToolDriver(
       });
     },
     inspect: (rt, store) => {
+      const owned = new Set(store.view().turn.batches.flatMap((b) => (b.owner ? [b.owner] : [])));
       const base = inspectHooked(store, KIND);
-      return rt.hostPorts?.host?.sessions?.inspectChildWaits?.(rt, store, base) ?? base;
+      const withChildren =
+        rt.hostPorts?.host?.sessions?.inspectChildWaits?.(rt, store, base) ?? base;
+      return withChildren.map((s) =>
+        owned.has(s.callId) ? { ...s, waiting: { hookTokens: [`batch:${s.callId}`] as const } } : s,
+      );
     },
     kind: KIND,
+    recoverInterrupted: durableBatchHooks.recoverInterrupted,
+    resumeBatch: durableBatchHooks.resumeBatch,
     async resume(rt, store, callId) {
       const cur = cd.findContinuation(store, callId, KIND);
       const init = cur && readResumableContinuationState(cur);
@@ -579,146 +713,151 @@ export function createResumableToolDriver(
       if (!cur || !init) return cont();
       let rec = init;
       const detached = cur.detached === true;
-      const { catalog: baseCat, def } = await loadDef(rt, store, rec.toolName, rec.input);
-      const settle = (v: JsonValue, err: boolean, u?: TokenUsage) =>
-        cd.settleProjectedContinuationCall(rt, store, callId, rec.toolName, def, v, err, u);
-      const finish = async (
-        v: JsonValue,
-        err: boolean,
-        raw?: boolean,
-        u?: TokenUsage,
-      ): Promise<StepResult> => {
-        await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
-        if (detached)
-          await cd.completeDetachedContinuation(rt, store, callId, rec.toolName, def, v, err);
-        else if (raw)
-          await cd.settleContinuationCall(
-            rt,
-            store,
-            callId,
-            rec.toolName,
-            { type: "error-text", value: String(v) },
-            u,
-          );
-        else await settle(v, err, u);
-        return cont();
-      };
-      const spec = resumableSpecOf(specs, rec.toolName, def);
-      if (!spec) return await finish(`Unknown durable tool "${rec.toolName}".`, true, true);
-      const catalog = rec.excludedTools?.length
-        ? baseCat?.narrow(new Set(rec.excludedTools))
-        : baseCat;
-      const { waiting: _w, ...unparked } = cur;
-      const persist = async (
-        waiting?: ContinuationWait,
-        patch?: Record<string, JsonValue | undefined>,
-      ) => {
-        if (patch) {
-          const next: Record<string, JsonValue> = { ...rec };
-          for (const [k, v] of Object.entries(patch)) {
-            if (v === undefined) delete next[k];
-            else next[k] = v;
+      return await withDetachedAuthSnapshot(rt.ctx, detached, cur.task?.authSnapshot, async () => {
+        const { catalog: baseCat, def } = await loadDef(rt, store, rec.toolName, rec.input);
+        const afterSettle: string[] = [];
+        const settle = (v: JsonValue, err: boolean, u?: TokenUsage) =>
+          cd.settleProjectedContinuationCall(rt, store, callId, rec.toolName, def, v, err, u);
+        const finish = async (
+          v: JsonValue,
+          err: boolean,
+          raw?: boolean,
+          u?: TokenUsage,
+        ): Promise<StepResult> => {
+          await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
+          if (detached)
+            await cd.completeDetachedContinuation(rt, store, callId, rec.toolName, def, v, err);
+          else if (raw)
+            await cd.settleContinuationCall(
+              rt,
+              store,
+              callId,
+              rec.toolName,
+              { type: "error-text", value: String(v) },
+              u,
+            );
+          else await settle(v, err, u);
+          flushAfterSettle(store, afterSettle);
+          return cont();
+        };
+        const spec = resumableSpecOf(specs, rec.toolName, def);
+        if (!spec) return await finish(`Unknown durable tool "${rec.toolName}".`, true, true);
+        const catalog = rec.excludedTools?.length
+          ? baseCat?.narrow(new Set(rec.excludedTools))
+          : baseCat;
+        const { waiting: _w, ...unparked } = cur;
+        const persist = async (
+          waiting?: ContinuationWait,
+          patch?: Record<string, JsonValue | undefined>,
+        ) => {
+          if (patch) {
+            const next: Record<string, JsonValue> = { ...rec };
+            for (const [k, v] of Object.entries(patch)) {
+              if (v === undefined) delete next[k];
+              else next[k] = v;
+            }
+            rec = next as ResumableContinuationRecord;
           }
-          rec = next as ResumableContinuationRecord;
-        }
-        assertJournalLimit(rec, maxBytes);
-        const nextTask =
-          unparked.task !== undefined
-            ? {
-                ...unparked.task,
-                ...(waitingOnOfContinuationWait(waiting) !== undefined && {
-                  waitingOn: waitingOnOfContinuationWait(waiting),
-                }),
-              }
-            : undefined;
-        await store.apply(
-          saveContinuations(store.view(), [
-            {
-              ...unparked,
-              ...(nextTask !== undefined && { task: nextTask }),
-              state: rec,
-              ...(waiting && { waiting }),
-            },
-          ]),
+          assertJournalLimit(rec, maxBytes);
+          const nextTask =
+            unparked.task !== undefined
+              ? {
+                  ...unparked.task,
+                  ...(waitingOnOfContinuationWait(waiting) !== undefined && {
+                    waitingOn: waitingOnOfContinuationWait(waiting),
+                  }),
+                }
+              : undefined;
+          await store.apply(
+            saveContinuations(store.view(), [
+              {
+                ...unparked,
+                ...(nextTask !== undefined && { task: nextTask }),
+                state: rec,
+                ...(waiting && { waiting }),
+              },
+            ]),
+          );
+          if (waiting === undefined) await checkpointSession(rt, store);
+        };
+        const env: ResumableStepEnv = {
+          callId,
+          catalog,
+          definition: def,
+          onSteer: cur.onSteer ?? "cancel",
+          persist,
+          runtime: rt,
+          get state() {
+            return rec;
+          },
+          store,
+        };
+        const tCtx = ctxOf(
+          callId,
+          rt.ctx,
+          rt.config.abortSignal,
+          catalog?.directory,
+          {
+            ...extendContext?.(env),
+            ...(!detached &&
+              cur.onSteer !== "keep" &&
+              rt.config.steeringSignal && { steeringSignal: rt.config.steeringSignal }),
+            tasks: boundTasksOf(rt, store, afterSettle),
+          },
+          { runtime: rt, store },
         );
-        if (waiting === undefined) await checkpointSession(rt, store);
-      };
-      const env: ResumableStepEnv = {
-        callId,
-        catalog,
-        definition: def,
-        onSteer: cur.onSteer ?? "cancel",
-        persist,
-        runtime: rt,
-        get state() {
-          return rec;
-        },
-        store,
-      };
-      const tCtx = ctxOf(
-        callId,
-        rt.ctx,
-        rt.config.abortSignal,
-        catalog?.directory,
-        {
-          ...extendContext?.(env),
-          ...(!detached &&
-            cur.onSteer !== "keep" &&
-            rt.config.steeringSignal && { steeringSignal: rt.config.steeringSignal }),
-        },
-        { runtime: rt, store },
-      );
-      const park = (wakeAt?: number): StepResult => {
-        if (detached && !store.view().turn.batches.length) {
-          const held = workingTaskIdsOf(rt, store);
-          if (held.length > 0 && nextTaskHold.read(store.session().state) !== undefined) {
+        const park = (wakeAt?: number): StepResult => {
+          if (detached && !store.view().turn.batches.length) {
+            const held = workingTaskIdsOf(rt, store);
+            if (held.length > 0 && nextTaskHold.read(store.session().state) !== undefined) {
+              return {
+                outcome: {
+                  kind: "waiting",
+                  hold: { kind: "tasks", taskIds: held },
+                  ...(wakeAt !== undefined && { wakeAt }),
+                },
+                session: store.session(),
+              };
+            }
             return {
               outcome: {
-                kind: "waiting",
-                hold: { kind: "tasks", taskIds: held },
-                ...(wakeAt !== undefined && { wakeAt }),
+                kind: activeTurnIdOf(store.view().projection) !== undefined ? "continue" : "idle",
               },
               session: store.session(),
             };
           }
-          return {
-            outcome: {
-              kind: activeTurnIdOf(store.view().projection) !== undefined ? "continue" : "idle",
-            },
-            session: store.session(),
-          };
-        }
-        return parkSession(rt, store, wakeAt);
-      };
-      const abortSig = rt.config.abortSignal;
-      const runTr = (
-        p: Promise<ToolTransition<JsonValue, JsonValue>> | ToolTransition<JsonValue, JsonValue>,
-      ) => raceAbort(Promise.resolve(p), abortSig);
-      const runAsk = async (
-        askId: string,
-        askCount?: number,
-      ): Promise<ToolTransition<JsonValue, JsonValue> | StepResult> => {
-        const ans = standingAnswer(store, askId);
-        if (!ans) {
-          const row = tablesOf(store).interactions[askId];
-          if (row && row.status !== "open")
-            throw new Error("The question was withdrawn before it was answered.");
-          if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
-          return (await persist({ askIds: [askId] }), park());
-        }
-        await settleAsks(store, [ans]);
-        rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
-        return await runTr(spec.resume(rec.state, { answer: answerOf(ans), kind: "answer" }, tCtx));
-      };
-      let doneResult:
-        | {
-            readonly err: boolean;
-            readonly raw?: boolean;
-            readonly u?: TokenUsage;
-            readonly v: JsonValue;
+          return parkSession(rt, store, wakeAt);
+        };
+        const abortSig = rt.config.abortSignal;
+        const runTr = (
+          p: Promise<ToolTransition<JsonValue, JsonValue>> | ToolTransition<JsonValue, JsonValue>,
+        ) => raceAbort(Promise.resolve(p), abortSig);
+        const runAsk = async (
+          askId: string,
+          askCount?: number,
+        ): Promise<ToolTransition<JsonValue, JsonValue> | StepResult> => {
+          const ans = standingAnswer(store, askId);
+          if (!ans) {
+            const row = tablesOf(store).interactions[askId];
+            if (row && row.status !== "open")
+              throw new Error("The question was withdrawn before it was answered.");
+            if (askCount !== undefined) rec = { ...rec, askCount, pending: { askId } };
+            return (await persist({ askIds: [askId] }), park());
           }
-        | undefined;
-      return await withDetachedAuthSnapshot(rt.ctx, detached, cur.task?.authSnapshot, async () => {
+          await settleAsks(store, [ans]);
+          rec = { ...dropPending(rec), ...(askCount !== undefined && { askCount }) };
+          return await runTr(
+            spec.resume(rec.state, { answer: answerOf(ans), kind: "answer" }, tCtx),
+          );
+        };
+        let doneResult:
+          | {
+              readonly err: boolean;
+              readonly raw?: boolean;
+              readonly u?: TokenUsage;
+              readonly v: JsonValue;
+            }
+          | undefined;
         try {
           if (!detached) {
             const reentries = (rec.reentries ?? 0) + 1;
@@ -739,6 +878,15 @@ export function createResumableToolDriver(
           } else if (p && "hook" in p) {
             rec = dropPending(rec);
             tr = await runTr(spec.resume(rec.state, { kind: "hook" }, tCtx));
+          } else if (p && p.tasks === true) {
+            const settled = readSettledTaskEntries(p.settled);
+            const wakeAt = cur.waiting?.wakeAt;
+            rec = dropPending(rec);
+            const ev: ToolWakeEvent =
+              settled.length === 0 && wakeAt !== undefined && wakeAt <= now()
+                ? { kind: "wake", now: now() }
+                : { kind: "tasks", settled };
+            tr = await runTr(spec.resume(rec.state, ev, tCtx));
           } else {
             const ev: ToolWakeEvent =
               cur.waiting?.wakeAt !== undefined ? { kind: "wake", now: now() } : { kind: "resume" };
@@ -767,6 +915,10 @@ export function createResumableToolDriver(
             if (isSimpleWakeWait(wait)) {
               const wake = continuationWaitOf(wait)!;
               if (wake.wakeAt! > now()) return (await persist(wake), park(wake.wakeAt));
+              return (await persist(wake), cont());
+            } else if ("tasks" in wait) {
+              const wake = continuationWaitOf(wait)!;
+              rec = { ...rec, pending: { settled: [], tasks: true } };
               return (await persist(wake), cont());
             } else if ("hook" in wait) {
               rec = { ...rec, pending: { hook: wait.hook } };
@@ -843,7 +995,7 @@ export function createResumableToolDriver(
       const base = readResumableContinuationState(c);
       const reg = def && registrationOf(def);
       const spec =
-        base && !(reg?.kind === "durable" && (reg.batch || reg.delegation))
+        base && !(reg?.kind === "durable" && (reg.batch || reg.delegation || reg.tasks))
           ? resumableSpecOf(specs, base.toolName, def)
           : undefined;
       if (!base || !spec) return { continuation: c, kind: "continuation" };
@@ -874,26 +1026,13 @@ export const defineResumableTool = <
   TOutput = JsonValue,
 >(
   config: ResumableToolConfig<TInput, TState, TOutput>,
-  extra?: Pick<DurableRegistration, "batch" | "build">,
-): ToolDefinition<TInput, TOutput> =>
-  brandResumableTool(config, extra?.build ?? withStackResumableContinuation, extra);
+  extra?: Pick<DurableRegistration, "batch" | "tasks">,
+): ToolDefinition<TInput, TOutput> => brandResumableTool(config, extra);
 
-export function withStackResumableContinuation(
-  continuations: readonly cd.ContinuationDriver[] | undefined,
-  stack: HarnessStack,
-  now?: () => number,
-  options?: Omit<ResumableDriverOptions, "now">,
-): readonly cd.ContinuationDriver[] {
-  const existing = continuations ?? [];
-  if (existing.some((d) => d.kind === KIND && (!options?.onWait || d.resumeBatch))) return existing;
-  const specs: Record<string, ResumableToolSpec> = {};
-  const definitions: Record<string, HarnessToolDefinition> = { ...options?.definitions };
-  for (const { definition, name, registration: reg } of registrations(stack)) {
-    if (reg.kind !== "durable" || reg.external || (reg.batch && !options?.onWait)) continue;
-    if (reg.spec && !Object.hasOwn(specs, name)) specs[name] = reg.spec;
-    if (!Object.hasOwn(definitions, name)) definitions[name] = definition;
-  }
-  if (!options?.onWait && !Object.keys(specs).length) return existing;
-  const driver = createResumableToolDriver(specs, { ...options, definitions, ...(now && { now }) });
-  return [...existing.filter((d) => d.kind !== KIND), driver];
-}
+export const defineBatchResumableTool = <
+  TInput = unknown,
+  TState extends JsonValue = JsonValue,
+  TOutput = JsonValue,
+>(
+  config: ResumableToolConfig<TInput, TState, TOutput>,
+): ToolDefinition<TInput, TOutput> => defineResumableTool(config, { batch: true });

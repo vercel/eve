@@ -1860,6 +1860,98 @@ describe("SessionExecution checkpoints", () => {
     });
     expect(cancelWorkflowWorkStep).not.toHaveBeenCalled();
   });
+
+  it("preserves FIFO order when a buffered continuation wake exceeds the batch budget", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const ref: WorkflowToolRunRef = {
+      callId: "research-call",
+      input: {},
+      runId: "research-run",
+      sequence: 0,
+      stepIndex: 0,
+      taskId,
+      toolName: "research",
+      turnId: "turn_0",
+    };
+    const started: WorkflowToolRunMessage = { from: ref, kind: "started" };
+    const oversizedReply: WorkflowToolRunMessage = {
+      callIds: ["research-call"],
+      from: ref,
+      kind: "reply",
+      output: "x".repeat(70_000),
+    };
+    const outcome: WorkflowToolRunMessage = {
+      from: ref,
+      kind: "outcome",
+      result: { output: "done", status: "completed" },
+    };
+    const inboxUsage: WorkflowToolRunMessage = {
+      from: ref,
+      kind: "usage",
+      usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 10, outputTokens: 5 },
+    };
+    const inboxPending: SessionInboxPayload[] = [inboxUsage];
+    const inbox: SessionInbox = {
+      ...idleInbox(),
+      drain: vi.fn().mockReturnValueOnce([started, oversizedReply, outcome]).mockReturnValue([]),
+      takeLeading: <T extends SessionInboxPayload>(
+        accepts: (payload: SessionInboxPayload) => payload is T,
+      ): T[] => {
+        const taken: T[] = [];
+        for (
+          let next = inboxPending[0];
+          next !== undefined && accepts(next);
+          next = inboxPending[0]
+        ) {
+          taken.push(next);
+          inboxPending.shift();
+        }
+        return taken;
+      },
+    };
+    const batches: string[][] = [];
+    const wakeKinds = (input: TurnStepInput) =>
+      (input.input?.continuationWakes ?? []).map((wake) =>
+        typeof wake.payload === "object" && wake.payload !== null && "kind" in wake.payload
+          ? String(wake.payload.kind)
+          : "",
+      );
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async () => ({
+          action: "continue",
+          serializedContext: {},
+          sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          batches.push(wakeKinds(input));
+          return { action: "continue", serializedContext: {}, sessionState };
+        }),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          batches.push(wakeKinds(input));
+          return { action: "continue", serializedContext: {}, sessionState };
+        }),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          batches.push(wakeKinds(input));
+          return { action: "done", output: "done", serializedContext: {}, sessionState: state("") };
+        }),
+      );
+
+    await expect(
+      createExecution({ inbox, sessionState }).runTurn({
+        delivery: { kind: "deliver", payloads: [{ message: "Run research." }] },
+      }),
+    ).resolves.toMatchObject({ kind: "done", output: "done" });
+
+    expect(batches).toEqual([["started"], ["reply"], ["outcome", "usage"]]);
+  });
 });
 
 const PUBLISHED = "test.published";

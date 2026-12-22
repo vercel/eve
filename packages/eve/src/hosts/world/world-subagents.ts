@@ -13,7 +13,6 @@ import {
   type CoreModelResolver,
   type CoreSubagentDefinition,
 } from "#embed/core-agent.js";
-import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import { LiveStepScopeKey } from "#execution/core/step-session.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
@@ -98,7 +97,6 @@ export function createWorldAgentRuntime(
   options: WorldAgentOptions,
 ): WorldAgentRuntime {
   const core = createCoreAgent(agent);
-  const continuations: ContinuationDriver[] = [...(options.continuations ?? [])];
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
   const { channelHost: _childChannelHost, ...subagentOptions } = options;
@@ -151,7 +149,7 @@ export function createWorldAgentRuntime(
     ...(core.actorName !== undefined && { actorName: core.actorName }),
     agentIdentity: core.agentIdentity,
     cacheScope: core.cacheScope,
-    continuations,
+    ...(options.continuations !== undefined && { continuations: options.continuations }),
     ...(core.defaultSettings !== undefined && { defaultSettings: core.defaultSettings }),
     ...(core.eagerToolExecution === true && { eagerToolExecution: true }),
     externalUsage,

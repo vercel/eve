@@ -11,12 +11,11 @@ import {
 } from "./stack.fixtures.js";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SandboxKey, SessionIdKey } from "#context/keys.js";
+import { SandboxKey } from "#context/keys.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
 import {
-  forgetSessionLive,
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
 } from "#definitions/cached-slot.js";
@@ -163,8 +162,6 @@ describe("dynamic skill files", () => {
 
     await step(ctx, first, () => installDefinitions(ctx, definitionHarnessOf(ctx)));
     expect(first.written).toEqual(PACKAGE);
-
-    forgetSessionLive(ctx.get(SessionIdKey)!);
     const next = sandbox("next");
     ctx.set(SandboxKey, next.access as never);
     await step(ctx, next, async () => {

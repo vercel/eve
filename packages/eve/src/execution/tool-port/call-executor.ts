@@ -1,3 +1,4 @@
+import { registrationOf } from "#execution/core/tool-registration.js";
 import {
   attachStepToolProvenance,
   StepToolProvenanceKey,
@@ -38,11 +39,8 @@ import {
   type InlineStartResult,
 } from "#execution/core/continuation-driver.js";
 import type { ToolContinuation } from "#kernel/continuation.js";
-import {
-  asErrorModelOutput,
-  skipProjectionOutputs,
-  toolCallModelOutput,
-} from "#execution/tool-port/tool-call-io.js";
+import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
+import { skipProjectionOutputs } from "#execution/tool-port/tool-call-io.js";
 import { isInvalidToolCall } from "#execution/tool-port/tool-call-input-errors.js";
 import {
   attachApprovalToolDirectory,
@@ -115,7 +113,8 @@ type CallTarget =
       readonly kind: "continuation";
       readonly continuation: ToolContinuation;
       readonly driver: ContinuationDriver;
-    };
+    }
+  | { readonly kind: "unsupported"; readonly message: string };
 
 function callTarget(
   drivers: readonly ContinuationDriver[] | undefined,
@@ -131,6 +130,19 @@ function callTarget(
       const continuation = driver.start?.(startInput);
       if (continuation !== undefined) return { continuation, driver, kind: "continuation" };
     }
+  }
+  const reg = registrationOf(definition);
+  if (reg?.kind === "durable") {
+    return {
+      kind: "unsupported",
+      message: `Tool "${start.toolName}" is a resumable tool and requires a host that registers the "builtin-durable" continuation driver.`,
+    };
+  }
+  if (typeof definition.workflowId === "string") {
+    return {
+      kind: "unsupported",
+      message: `Tool "${start.toolName}" is a workflow tool and requires a host that registers the "workflow-tool" continuation driver.`,
+    };
   }
   if (isRunnableTool(definition)) return { kind: "inline" };
   return undefined;
@@ -293,6 +305,9 @@ export async function executeToolCall(
       ...startBase,
       ...(resolved.clearedBy !== undefined && { clearedBy: resolved.clearedBy }),
     });
+    if (target?.kind === "unsupported") {
+      return await deniedOutcome(target.message, { failure: target.message });
+    }
     const canStartInline =
       target?.kind === "continuation" &&
       target.driver.startInline !== undefined &&
@@ -529,13 +544,17 @@ export async function runClearedToolCall(
       toolName,
       type: "tool-result",
     } as TypedToolResult<ToolSet>);
-    const modelOutput = inlineDoneError
-      ? asErrorModelOutput(await toolCallModelOutput(input.ctx, definition, output, callId))
-      : failed
-        ? { type: "error-text" as const, value: failure }
-        : inlineDetached
-          ? { type: "text" as const, value: String(output) }
-          : await toolCallModelOutput(input.ctx, definition, output, callId);
+    const modelOutput = inlineDetached
+      ? { type: "text" as const, value: String(output) }
+      : await projectToolSettlement({
+          callId,
+          ctx: input.ctx,
+          definition,
+          isError: failed,
+          output: failed && !inlineDoneError ? failure : output,
+          projectErrorOutput: inlineDoneError,
+          toolName,
+        });
     if (inlineDetached) skipProjectionOutputs.add(modelOutput);
     const skillLoad =
       !failed && modelOutput.type === "text" ? definition.skillLoad?.(args) : undefined;

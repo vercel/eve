@@ -11,8 +11,8 @@ import {
 } from "#context/keys.js";
 import {
   DefinitionFailedError,
-  evaluateStepValues,
   isDynamicModelSelectionError,
+  resolveStep,
   type StepSource,
 } from "#definitions/harness/stack.js";
 import { CoreHostKey, resolveCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
@@ -285,14 +285,13 @@ export async function prepareModelCall(
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
   try {
-    const turnContext = await evaluateStepValues(
-      stepSourceOf(runtime, store),
-      {
+    const { turnContext } = await resolveStep(stepSourceOf(runtime, store), {
+      evaluate: {
         abortSignal: runtime.config.abortSignal,
         conversation,
       },
-      { evaluateTurnContext: onTurnContext !== undefined },
-    );
+      evaluateTurnContext: onTurnContext !== undefined,
+    });
     onTurnContext?.(turnContext);
   } catch (error) {
     if (!(error instanceof DefinitionFailedError)) throw error;

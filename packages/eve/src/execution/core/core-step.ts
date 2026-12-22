@@ -67,10 +67,7 @@ import {
 } from "#context/serialize.js";
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import {
-  withAttachedStackContinuations,
-  type ContinuationDriver,
-} from "#execution/core/continuation-driver.js";
+import { type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   CoreHostKey,
   resolveCoreHost,
@@ -387,9 +384,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             await checkpoint(snapshot(session));
           };
 
-    const resolvedContinuations = withAttachedStackContinuations(continuations, stack, now);
     const hitl = resolveHitlHandlers({
-      continuations: resolvedContinuations,
+      continuations,
       harness: stack,
       hitl: input.hitl,
     });
@@ -397,7 +393,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       abortSignal: effectiveAbortSignal,
       capabilities,
       checkpoint: runCheckpoint,
-      continuations: resolvedContinuations,
+      continuations,
       ctx,
       defaultSettings,
       eagerToolExecution: eagerToolExecution === true,
