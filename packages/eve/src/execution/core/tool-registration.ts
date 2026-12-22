@@ -176,6 +176,7 @@ export interface ResumableToolSpec<
   TOutput = JsonValue,
 > {
   readonly canBackground?: boolean;
+  readonly detaches?: true;
   readonly onCancel?: (
     state: TState,
     ctx: ResumableToolContext,

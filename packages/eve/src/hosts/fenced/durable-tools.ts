@@ -524,6 +524,7 @@ function brandResumableTool<
     start !== undefined && resume !== undefined
       ? {
           ...(canBackground !== undefined && { canBackground }),
+          ...(detaches && { detaches }),
           ...(onCancel && { onCancel }),
           ...(onDetach && { onDetach }),
           resume,
@@ -947,10 +948,25 @@ export function createResumableToolDriver(
             }
           | undefined;
         try {
-          if (!detached) {
+          const defReg = def && registrationOf(def);
+          const isDetachingTimerPoll =
+            (spec.detaches === true || (defReg?.kind === "durable" && defReg.detaches === true)) &&
+            rec.started === true &&
+            rec.pending === undefined &&
+            rec.pendingBatch === undefined &&
+            rec.pendingBatchOutcomes === undefined &&
+            cur.waiting?.wakeAt !== undefined;
+          if (!detached && !isDetachingTimerPoll) {
             const reentries = (rec.reentries ?? 0) + 1;
             const limitError = enforceDurableContinuationStepLimit(rt.ctx, reentries);
-            if (limitError !== undefined) return await finish(limitError, true, true);
+            if (limitError !== undefined) {
+              if (rec.started === true && spec.onCancel !== undefined) {
+                try {
+                  await spec.onCancel(rec.state, tCtx);
+                } catch {}
+              }
+              return await finish(limitError, true, true);
+            }
             rec = { ...rec, reentries };
           }
           const p = rec.pending;
