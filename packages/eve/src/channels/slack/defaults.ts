@@ -80,7 +80,6 @@ interface StepStream {
 }
 const streamByState = new WeakMap<SlackChannelState, StepStream>();
 const liveByState = new WeakMap<SlackChannelState, LiveTurnStatus>();
-const turnsJustStarted = new WeakSet<SlackChannelState>();
 
 function liveStatus(state: SlackChannelState): LiveTurnStatus {
   let live = liveByState.get(state);
@@ -111,6 +110,7 @@ function queueStatus(
   status: SlackStatusChain | undefined,
   turnId: string,
   spec: () => { readonly text: string; readonly force?: boolean },
+  runId?: string | null,
 ): void {
   const rawSpec = status === undefined ? undefined : spec;
   const cached = {
@@ -132,6 +132,7 @@ function queueStatus(
     {
       bumpActivity: status === undefined,
       ...(rawSpec !== undefined && { rawSpec: readRaw }),
+      ...(runId !== undefined && { runId }),
     },
   );
 }
@@ -520,21 +521,29 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       if (turnId === undefined || waiting(sessionTables(ctx.view), turnId)?.on !== "work") return;
       const working = workingTaskNames(sessionTables(ctx.view), turnId);
       if (working.length > 0)
-        queueStatus(ctx, status, turnId, () => ({ text: waitingOnTasks(working) }));
+        queueStatus(
+          ctx,
+          status,
+          turnId,
+          () => ({ text: waitingOnTasks(working) }),
+          event.scope?.runId,
+        );
     },
 
     "model.started"(event, ctx) {
       const { channel } = ctx;
       const turnId = event.scope?.turnId;
       if (turnId === undefined) return;
-      const firstRun = turnsJustStarted.delete(channel.state);
       const pending = channel.state.pendingTaskResults;
       channel.state.pendingTaskResults = null;
       const results = pending?.turnId === turnId ? reviewingResults(pending.names) : undefined;
-      queueStatus(ctx, status, turnId, () => {
-        const text = results ?? threadDefaultText(channel) ?? THINKING_STATUS;
-        return { text, force: !firstRun || text !== THINKING_STATUS };
-      });
+      queueStatus(
+        ctx,
+        status,
+        turnId,
+        () => ({ text: results ?? threadDefaultText(channel) ?? THINKING_STATUS }),
+        null,
+      );
     },
 
     "turn.started"(event, ctx) {
@@ -544,7 +553,6 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       streamByState.delete(channel.state);
       liveStatus(channel.state).reset();
       if (startsReplyTurn(event, ctx.view)) return;
-      turnsJustStarted.add(channel.state);
       queueStatus(ctx, status, event.data.turnId, () => ({ text: THINKING_STATUS, force: true }));
     },
 
@@ -583,7 +591,7 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
         ) {
           touchStatusActivity(channel);
         }
-        queueStatus(ctx, status, turnId, () => ({ text }));
+        queueStatus(ctx, status, turnId, () => ({ text }), null);
         return;
       }
       if (!("runId" in owner)) return;
@@ -602,7 +610,7 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       ) {
         touchStatusActivity(channel);
       }
-      queueStatus(ctx, status, turnId, () => ({ text }));
+      queueStatus(ctx, status, turnId, () => ({ text }), owner.runId);
     },
 
     "call.started"(event, ctx) {
@@ -643,7 +651,13 @@ export function createDefaultSlackEvents(status?: SlackStatusChain): SlackChanne
       }
       if (data.label && !madeInsideCall(ctx.view, data.callId)) {
         const text = data.label;
-        queueStatus(ctx, status, turnId ?? ctx.session?.turn?.id ?? "", () => ({ text }));
+        queueStatus(
+          ctx,
+          status,
+          turnId ?? ctx.session?.turn?.id ?? "",
+          () => ({ text }),
+          event.scope?.runId ?? null,
+        );
       }
     },
 

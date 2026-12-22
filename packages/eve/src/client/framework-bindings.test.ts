@@ -7,6 +7,7 @@ import { createEffect, createRoot, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { effectScope } from "vue";
 
+import { Client } from "#client/client.js";
 import type { ConversationState } from "#client/conversation-state.js";
 import { testTurnFacts } from "#testing/events.js";
 import {
@@ -702,6 +703,98 @@ describe("the Solid binding", () => {
     await expect(sent).resolves.toMatchObject({ deliveryId: "d_0" });
     expect(binding.messages().map((message) => message.role)).toEqual(["user"]);
     dispose();
+  });
+
+  it("exposes replaceSession across React, Vue, Svelte, and Solid bindings", async () => {
+    vi.stubGlobal("window", {});
+    const events = linesOf(
+      testTurnFacts(0, "Switched reply.", ["d_switched"]),
+      "2026-10-10T00:00:00.000Z",
+    ).flatMap((line, index) => eventsOfLine(line, index, "2026-10-10T00:00:00.000Z"));
+    const snapshot = {
+      session: { sessionId: "session_switched", streamIndex: events.length },
+      events,
+    };
+
+    let reactBinding!: UseEveAgentReturn;
+    function Harness() {
+      reactBinding = useReactAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_initial", streamIndex: 0 },
+        resume: true,
+      });
+      return null;
+    }
+    let renderer!: ReturnType<typeof createRenderer>;
+    act(() => {
+      renderer = createRenderer(createElement(Harness));
+    });
+    expect(reactBinding.status).toBe("resuming");
+    await act(async () => {
+      await reactBinding.replaceSession(snapshot);
+    });
+    expect(reactBinding.session?.sessionId).toBe("session_switched");
+    expect(reactBinding.status).toBe("idle");
+    expect(reactBinding.messages).toHaveLength(2);
+    act(() => renderer.unmount());
+
+    const vueScope = effectScope();
+    const vueBinding = vueScope.run(() => useVueAgent({ baseUrl: "https://eve.test" }))!;
+    await vueBinding.replaceSession(snapshot);
+    expect(vueBinding.session.value?.sessionId).toBe("session_switched");
+    expect(vueBinding.messages.value).toHaveLength(2);
+    vueScope.stop();
+
+    let svelteSessionId: string | undefined;
+    const svelteBinding = useSvelteAgent({
+      baseUrl: "https://eve.test",
+      onSessionChange: (next) => {
+        svelteSessionId = next?.sessionId;
+      },
+    });
+    await svelteBinding.replaceSession(snapshot);
+    expect(svelteSessionId).toBe("session_switched");
+    for (const cleanup of mounts.splice(0)) cleanup();
+
+    const { binding: solidBinding, dispose: disposeSolid } = createRoot((dispose) => ({
+      binding: useSolidAgent({
+        baseUrl: "https://eve.test",
+        initialSession: { sessionId: "session_initial", streamIndex: 0 },
+        resume: true,
+      }),
+      dispose,
+    }));
+    await solidBinding.replaceSession(snapshot);
+    flush();
+    expect(solidBinding.session()?.sessionId).toBe("session_switched");
+    expect(solidBinding.status()).toBe("idle");
+    expect(solidBinding.messages()).toHaveLength(2);
+    disposeSolid();
+
+    const externalServer = agent();
+    externalServer.append(testTurnFacts(0, "External resumed reply.", ["d_ext"]));
+    const client = new Client({ baseUrl: "https://eve.test" });
+    const externalSession = client.sessions.attach("session_ext");
+    let externalBinding!: UseEveAgentReturn;
+    function ExternalHarness() {
+      externalBinding = useReactAgent({
+        session: externalSession,
+        resume: true,
+      });
+      return null;
+    }
+    let externalRenderer!: ReturnType<typeof createRenderer>;
+    act(() => {
+      externalRenderer = createRenderer(createElement(ExternalHarness));
+    });
+    expect(externalBinding.status).toBe("resuming");
+    await expect(externalBinding.replaceSession(snapshot)).rejects.toThrow(
+      "replaceSession() requires a store backed by an eve Client.",
+    );
+    expect(externalBinding.status).toBe("resuming");
+    await vi.waitFor(() => expect(externalBinding.messages).toHaveLength(2));
+    expect(externalBinding.session?.sessionId).toBe("session_ext");
+    act(() => externalRenderer.unmount());
   });
 
   it("forwards redirect and operationId from all 4 framework bindings", async () => {

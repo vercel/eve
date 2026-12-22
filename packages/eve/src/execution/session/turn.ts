@@ -363,8 +363,9 @@ export class SessionExecution {
         if (turn.awaitsPerson || keepaliveRefreshes >= keepalive.maxRefreshes) {
           keepaliveTimer = undefined;
         } else {
+          const first = keepaliveRefreshes === 0 ? keepalive.firstRefreshMs : undefined;
           keepaliveTimer ??= this.input.host
-            .until(Date.now() + keepalive.intervalMs)
+            .until(Date.now() + (first ?? keepalive.intervalMs))
             .then(() => STATUS_KEEPALIVE_TIMER_ID);
         }
       }
