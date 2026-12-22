@@ -26,14 +26,11 @@ function recordFirst<Message>(messages: readonly Message[], at: number): Message
 
 function keepNativeRecord(
   recordAt: (messages: readonly ModelMessage[]) => number,
-  blockFirst: boolean,
 ): NativeCompactionProfile["keepRecord"] {
   return (summarize) => async (ctx) => {
     const at = recordAt(toAiSdkMessages(ctx.history));
     if (at === -1) return await summarize(ctx);
-    const kept = blockFirst
-      ? recordFirst(ctx.history.slice(0, at + 1), at)
-      : ctx.history.slice(0, at + 1);
+    const kept = ctx.history.slice(0, at + 1);
     const rest = ctx.history.slice(at + 1);
     if (rest.length === 0) return undefined;
     const keptTokens = ctx.estimate(kept);
@@ -83,7 +80,7 @@ export function createNativeCompactionProfile(spec: {
       return [...result.messages, ...ctx.history.slice(firstTrailing)];
     },
     isTrigger: spec.isTrigger,
-    keepRecord: keepNativeRecord(spec.recordAt, blockFirst),
+    keepRecord: keepNativeRecord(spec.recordAt),
     prepare: ({ gateway, messages, providerOptions }) => {
       const at = spec.recordAt(messages);
       if (at === -1 && !spec.isTrigger(providerOptions)) {

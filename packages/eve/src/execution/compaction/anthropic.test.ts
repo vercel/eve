@@ -205,28 +205,6 @@ describe("anthropic native compaction", () => {
     ]);
   });
 
-  it("keeps messages that precede the compaction block after it", async () => {
-    const block = fromAiSdkMessages([signedBlock()])[0]!;
-    const context: EveModelMessage = {
-      content: "Client context.",
-      kind: "context.instruction",
-      role: "user",
-    };
-    const ctx = makeCtx({
-      history: [context, block, { content: "After.", kind: "user", role: "user" }],
-    });
-    const fallback = vi.fn(async (): Promise<EveModelMessage[]> => [
-      { content: "Text summary.", kind: "context.compaction", role: "user" },
-    ]);
-
-    const result = await anthropicNativeCompaction.keepRecord(fallback)(ctx);
-    expect(result).toEqual([
-      block,
-      context,
-      { content: "Text summary.", kind: "context.compaction", role: "user" },
-    ]);
-  });
-
   it("keeps an existing compaction block ahead of a fallback text summary", async () => {
     const block = fromAiSdkMessages([signedBlock()])[0]!;
     const ctx = makeCtx({
