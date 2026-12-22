@@ -28,14 +28,23 @@ import {
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
-import type { Scope } from "#protocol/session-events/envelope.js";
-import type { DataEmittedData } from "#protocol/session-events/families/data.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
-import type { SandboxAccess, SandboxSessionEndReason } from "#shared/sandbox-session.js";
+import type { SandboxSessionEndReason } from "#shared/sandbox-session.js";
 import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+
+export {
+  AuthKey,
+  DynamicSubagentAgentConfigKey,
+  LocalDevRequestKey,
+  OccurrenceIdKey,
+  PendingDataPublicationsKey,
+  SandboxKey,
+  ScheduleIdKey,
+  ScheduleInstanceKey,
+  SessionKey,
+} from "#context/bare-keys.js";
 
 export type {
   SessionAuthContext,
@@ -80,7 +89,6 @@ export interface AgentIdentity {
 }
 
 export const AgentIdentityKey = new ContextKey<AgentIdentity>("eve.agentIdentity");
-export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth");
 export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
 
 export const TaskOutputObserverKey = new ContextKey<TaskOutputObserver>("eve.taskOutputObserver");
@@ -100,12 +108,6 @@ export interface LocalDevRequestProvenance {
   readonly interactiveClient: boolean;
   readonly signature: string;
 }
-export const LocalDevRequestKey = new ContextKey<LocalDevRequestProvenance>(
-  "eve.internal.localDevRequest",
-);
-export const OccurrenceIdKey = new ContextKey<string>("eve.scheduleOccurrenceId");
-export const ScheduleIdKey = new ContextKey<string>("eve.scheduleId");
-export const ScheduleInstanceKey = new ContextKey<string>("eve.scheduleInstance");
 export const SessionTitleKey = new ContextKey<string>("eve.sessionTitle");
 export const ChannelDeliveryKey = new ContextKey<ChannelDeliveryMetadata>("eve.channelDelivery");
 export const TurnDeliveryIdsKey = new ContextKey<readonly string[]>("eve.turnDeliveryIds");
@@ -135,8 +137,6 @@ export const EarlierRemoteCallerKey = new ContextKey<number>(
   EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
 );
 
-export const SessionKey = new ContextKey<Session>("eve.session");
-export const SandboxKey = new ContextKey<SandboxAccess>("eve.sandbox");
 export const SandboxTerminalCleanupKey = new ContextKey<
   (reason: SandboxSessionEndReason) => Promise<void>
 >("eve.internal.sandboxTerminalCleanup");
@@ -150,10 +150,6 @@ export interface LiveDynamicModelSelection {
   readonly model?: RuntimeModel;
   readonly reference: RuntimeModelReference;
 }
-
-export const DynamicSubagentAgentConfigKey = new ContextKey<DynamicSubagentAgentConfig>(
-  "eve.dynamicSubagentAgentConfig",
-);
 
 export const AgentSessionRuntimeOverridesKey = new ContextKey<AgentSessionRuntimeOverrides>(
   "eve.agentSessionRuntimeOverrides",
@@ -170,10 +166,6 @@ export interface DurableDynamicSkillMetadata {
 export const DynamicSkillSandboxKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.dynamicSkillSandbox",
 );
-
-export const PendingDataPublicationsKey = new ContextKey<
-  { readonly data: DataEmittedData; readonly scope?: Scope }[]
->("eve.pendingDataPublications");
 
 export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
 export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");

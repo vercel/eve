@@ -1,10 +1,6 @@
+import { AuthKey, LocalDevRequestKey } from "#context/bare-keys.js";
 import { type ContextAccessor, type ContextKey, resolveKey } from "#context/key.js";
-import {
-  AuthKey,
-  LocalDevRequestKey,
-  type LocalDevRequestProvenance,
-  type SessionAuthContext,
-} from "#context/keys.js";
+import type { LocalDevRequestProvenance, SessionAuthContext } from "#context/keys.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { nodeBuiltin } from "#shared/node-runtime.js";
 
@@ -292,7 +288,7 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
   };
 }
 
-export const hasNativeAsyncContext: boolean = (() => {
+export const hasNativeAsyncContext: boolean = /*#__PURE__*/ (() => {
   const globals = globalThis as AsyncContextGlobals;
   return (
     (globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage) !==

@@ -24,7 +24,6 @@ type RepeatSpec = readonly [pred: CharPred, max: number];
 type NfaState = [op: number, out1: number, arg: number, aux?: CharPred | LookSpec | RepeatSpec];
 type NfaProgram = readonly [start: number, startAnchored: boolean, states: readonly NfaState[]];
 type Frag = readonly [entry: number, exits: readonly number[], anchored: boolean];
-type RepQueue = { buf: number[]; head: number };
 
 export type CompiledRegex = readonly [program: NfaProgram, hasLook: boolean];
 export type CompileRegexResult = CompiledRegex | "invalid" | "limit" | "unsupported";
@@ -39,9 +38,6 @@ const isWord = (cp: number): boolean =>
   (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp === 95;
 
 const isWordI = (cp: number): boolean => isWord(cp) || cp === 0x017f || cp === 0x212a;
-
-const DOT_PRED: CharPred = (cp) => !isLineTerm(cp);
-const DOT_ALL_PRED: CharPred = () => true;
 
 export function compileBoundedRegex(source: unknown): CompileRegexResult {
   if (typeof source !== "string") return "invalid";
@@ -63,7 +59,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
   const singleCharPred = (atom: string, ignoreCase: boolean): CharPred => {
     const key = (ignoreCase ? "i" : "u") + atom;
     let fn = predCache.get(key);
-    if (fn === undefined) {
+    if (!fn) {
       const re = new RegExp(`^${atom}$`, ignoreCase ? "iu" : "u");
       fn = (cp) => re.test(String.fromCodePoint(cp));
       predCache.set(key, fn);
@@ -192,7 +188,8 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
       if (tok === "^" || tok === "$") {
         return single(OP_ANCHOR, ((curFlags & 2) !== 0 ? 2 : 0) + (tok === "$" ? 1 : 0));
       }
-      if (tok === ".") return single(OP_MATCH, 0, (curFlags & 4) !== 0 ? DOT_ALL_PRED : DOT_PRED);
+      if (tok === ".")
+        return single(OP_MATCH, 0, curFlags & 4 ? () => true : (cp) => !isLineTerm(cp));
       if (first === "[") return single(OP_MATCH, 0, singleCharPred(tok, ignoreCase));
       if (first === "(") {
         let nextFlags = curFlags;
@@ -206,7 +203,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
         if (lookMode !== -1) {
           const lookKey = `${pos}:${nextFlags}`;
           let cached = lookSpecs.get(lookKey);
-          if (cached === undefined) {
+          if (!cached) {
             const id = lookCount;
             lookCount += 1;
             const sub = compileSub(nextFlags, curDepth + 1);
@@ -307,7 +304,7 @@ export function testBoundedRegex(
     let entry = lookCache!.get(id);
     let raw: boolean | undefined;
     if (!(entry instanceof Uint32Array)) {
-      if (arg < 2 && entry === undefined) {
+      if (arg < 2 && !entry) {
         raw = execNfa(sub, pos, len, true);
         if (raw === undefined) return undefined;
         lookCache!.set(id, [pos, raw]);
@@ -320,7 +317,7 @@ export function testBoundedRegex(
             ? execNfa(sub, 0, len, sub[1], accepts)
             : execNfa(reverseNfa(sub), len, 0, false, accepts, -1);
         if (ok === undefined) return undefined;
-        const max = accepts.length > 0 ? Math.max(accepts[0]!, accepts[accepts.length - 1]!) : -1;
+        const max = accepts.length ? Math.max(accepts[0]!, accepts[accepts.length - 1]!) : -1;
         entry = new Uint32Array(max < 0 ? 0 : (max + 32) >>> 5);
         for (const p of accepts) entry[p >>> 5]! |= 1 << (p & 31);
         lookCache!.set(id, entry);
@@ -339,21 +336,21 @@ export function testBoundedRegex(
     dir = 1,
   ): boolean | undefined => {
     const [start, , states] = program;
-    if (start < 0) return accepts !== undefined;
+    if (start < 0) return Boolean(accepts);
     const seen = new Int32Array(states.length);
     const work: number[] = [];
     const repExits: number[] = [];
-    let repQueues: (RepQueue | undefined)[] | undefined;
+    let repQueues: (number[] | undefined)[] | undefined;
     let cur: number[] = [];
     let next: number[] = [];
     let gen = 0;
     let stepCount = 0;
     let hasAccept = false;
 
-    const addState = (entry: number, pos: number, target: number[] | undefined): boolean => {
+    const addState = (entry: number, pos: number, target?: number[]): boolean => {
       work.length = 0;
       work.push(entry);
-      while (work.length > 0) {
+      while (work.length) {
         const idx = work.pop()!;
         if (idx < 0 || seen[idx] === gen) continue;
         seen[idx] = gen;
@@ -371,32 +368,23 @@ export function testBoundedRegex(
           hasAccept = true;
         } else if (op === OP_REPEAT) {
           if (arg === 0) work.push(o1);
-          if (target !== undefined) {
-            repQueues ??= [];
-            let q = repQueues[idx];
-            if (q === undefined) {
-              q = { buf: [], head: 0 };
-              repQueues[idx] = q;
-            }
-            if (q.head === q.buf.length) {
-              q.buf.push(stepCount);
+          if (target) {
+            const q = ((repQueues ??= [])[idx] ??= [1]);
+            if (q[0]! === q.length) {
+              q.push(stepCount);
               target.push(idx);
             } else if ((aux as RepeatSpec)[1] !== Infinity) {
-              q.buf.push(stepCount);
+              q.push(stepCount);
             }
           }
-        } else if (target !== undefined) {
+        } else if (target) {
           target.push(idx);
         }
       }
       return true;
     };
 
-    const recordAccept = (p: number): boolean => {
-      if (accepts === undefined) return true;
-      accepts.push(p);
-      return false;
-    };
+    const recordAccept = (p: number): boolean => !accepts || (accepts.push(p), false);
 
     gen += 1;
     if (!addState(start, startPos, cur)) return undefined;
@@ -405,10 +393,10 @@ export function testBoundedRegex(
       if (hasAccept && recordAccept(pos)) return true;
       if (
         (dir > 0 ? pos >= endPos : pos <= endPos) ||
-        (cur.length === 0 && anchoredStart) ||
+        (!cur.length && anchoredStart) ||
         isPairAt(pos)
       ) {
-        return accepts !== undefined;
+        return Boolean(accepts);
       }
       const step = isPairAt(pos + dir) ? 2 : 1;
       const nextPos = pos + dir * step;
@@ -417,56 +405,54 @@ export function testBoundedRegex(
         const mid = (pos + nextPos) >> 1;
         hasAccept = false;
         gen += 1;
-        if (!addState(start, mid, undefined)) return undefined;
+        if (!addState(start, mid)) return undefined;
         if (hasAccept && recordAccept(mid)) return true;
       }
       hasAccept = false;
       next.length = 0;
       repExits.length = 0;
       const nextStep = stepCount + 1;
-      if (repQueues !== undefined) {
-        for (let i = 0; i < cur.length; i += 1) {
-          const idx = cur[i]!;
+      if (repQueues) {
+        for (const idx of cur) {
           const st = states[idx]!;
           if (st[0] !== OP_REPEAT) continue;
           if ((budget[0] += 1) > MAX_REGEX_STEPS) return undefined;
           const q = repQueues[idx]!;
           const [pred, max] = st[3] as RepeatSpec;
-          if (!pred(cp)) {
-            q.buf.length = 0;
-            q.head = 0;
-            continue;
-          }
-          const maxCount = nextStep - q.buf[q.head]!;
-          if (maxCount >= st[2]) repExits.push(st[1]);
-          if (maxCount === max) q.head += 1;
-          if (q.head < q.buf.length) {
-            if (q.head >= 1024 && q.head * 2 >= q.buf.length) {
-              q.buf = q.buf.slice(q.head);
-              q.head = 0;
+          const head = q[0]!;
+          if (pred(cp)) {
+            const count = nextStep - q[head]!;
+            if (count >= st[2]) repExits.push(st[1]);
+            const nextHead = count === max ? head + 1 : head;
+            if (nextHead < q.length) {
+              if (nextHead >= 1024 && nextHead * 2 >= q.length) {
+                q.copyWithin(1, nextHead);
+                q.length -= nextHead - 1;
+                q[0] = 1;
+              } else {
+                q[0] = nextHead;
+              }
+              next.push(idx);
+              continue;
             }
-            next.push(idx);
-          } else {
-            q.buf.length = 0;
-            q.head = 0;
           }
+          q.length = 1;
+          q[0] = 1;
         }
       }
       stepCount = nextStep;
       gen += 1;
-      for (let i = 0; i < repExits.length; i += 1) {
-        if (!addState(repExits[i]!, nextPos, next)) return undefined;
+      for (const o1 of repExits) {
+        if (!addState(o1, nextPos, next)) return undefined;
       }
-      for (let i = 0; i < cur.length; i += 1) {
-        const st = states[cur[i]!]!;
+      for (const idx of cur) {
+        const st = states[idx]!;
         if (st[0] === OP_MATCH && (st[3] as CharPred)(cp) && !addState(st[1], nextPos, next)) {
           return undefined;
         }
       }
       if (!anchoredStart && !addState(start, nextPos, next)) return undefined;
-      const swap = cur;
-      cur = next;
-      next = swap;
+      [cur, next] = [next, cur];
       pos = nextPos;
     }
   };

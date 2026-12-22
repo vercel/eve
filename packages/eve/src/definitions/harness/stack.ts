@@ -16,9 +16,9 @@ import {
   type ModelChoice,
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
+import { section, SECTION_ORDER, stackOf } from "#definitions/harness/stack-assembly.js";
 import { announce } from "#definitions/messages.js";
 import type { StackContinuationBuilder } from "#execution/core/continuation-driver.js";
-import { registrationOf } from "#execution/core/tool-registration.js";
 import type { Announcement } from "#harness/announcements.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
@@ -36,8 +36,6 @@ import { definedFields } from "#shared/objects.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { CatalogChannel, CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";
 import { validateHarnessRequest } from "#shared/validate-harness-request.js";
-import type { WebSearchToolDefinition } from "#shared/web-search.js";
-import type { ToolDefinition } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 
 export {
@@ -76,7 +74,7 @@ export {
   type ResolvedModelChoice,
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
-export { DefinitionFailedError };
+export { DefinitionFailedError, section, SECTION_ORDER, stackOf };
 
 const log = /*#__PURE__*/ createLogger("harness.step");
 const blockingFailures = new WeakMap<object, unknown>();
@@ -124,31 +122,6 @@ export type Section = {
   readonly staticPrefix?: true;
   readonly text: string;
 };
-export const SECTION_ORDER = {
-  approvals: 300,
-  dynamicInstructions: 100,
-  instructions: 10,
-  skills: 40,
-  workspace: 20,
-} as const;
-
-export const section = (
-  key: string,
-  text: string,
-  options: {
-    readonly cacheControl?: true;
-    readonly order: number;
-    readonly part?: Section["part"];
-    readonly staticPrefix?: true;
-  },
-): Section => ({
-  ...(options.cacheControl === true && { cacheControl: true }),
-  key,
-  order: options.order,
-  part: options.part ?? "base",
-  ...(options.staticPrefix === true && { staticPrefix: true }),
-  text,
-});
 
 export type StepInfo = {
   readonly backgroundTasks?: BackgroundTasksPort;
@@ -263,43 +236,6 @@ const ctxFor = (run: InternalLayerRun): HD.HarnessContext => ({
   tools: HC.toPublicTools(run.tools, run.where.step?.session.rootSessionId !== undefined),
 });
 
-function publicLayer(
-  definition: HD.HarnessDefinition,
-  label: string,
-  index: number,
-  resolveModel?: ResolveHarnessModel,
-): HarnessLayer {
-  const staticTools =
-    definition.tools === undefined
-      ? undefined
-      : new Map<string, ToolEntry>(
-          Object.entries(definition.tools).flatMap(([name, def]) => {
-            if (def === undefined) return [];
-            const reg = registrationOf(def as object);
-            return [
-              [
-                name,
-                definedFields<ToolEntry>({
-                  definition: HC.coreToolDefinition(
-                    name,
-                    def as ToolDefinition<any, any> | WebSearchToolDefinition,
-                  ),
-                  route: reg?.kind === "route" ? reg.route : undefined,
-                  source: label,
-                }),
-              ] as const,
-            ];
-          }),
-        );
-  return definedFields<HarnessLayer>({
-    definition,
-    id: `harness:${label}:${index}`,
-    label,
-    resolveHarnessModel: resolveModel,
-    staticTools,
-  });
-}
-
 function publicToolsResolver(layer: HarnessLayer): Resolver<ToolTable> | undefined {
   const provided = layer.staticTools;
   const selectTools = layer.definition?.selectTools;
@@ -410,37 +346,6 @@ function layerStageResolver<T>(
         ? publicSystemResolver(layer)
         : undefined;
   return fallback;
-}
-
-export function stackOf(
-  entries: readonly {
-    readonly harness: HD.Harness;
-    readonly implicit?: true;
-    readonly label: string;
-  }[],
-  resolveModel?: ResolveHarnessModel,
-  options?: { readonly replaceDefaults?: boolean },
-): HarnessStack {
-  const replaceDefaults = options?.replaceDefaults === true;
-  const resolved: { readonly definition: HD.HarnessDefinition; readonly label: string }[] = [];
-  let activeStages = 0;
-  for (const { harness, implicit, label } of entries) {
-    if (implicit === true && replaceDefaults) continue;
-    HD.visitHarnessLayers(harness.layers, (definition) => {
-      const stages = HD.stagesOf(definition);
-      if (stages !== 0) {
-        resolved.push({ definition, label });
-        activeStages |= stages;
-      }
-    });
-  }
-  return {
-    activeStages,
-    layers: resolved.map(({ definition, label }, i) =>
-      publicLayer(definition, label, resolved.length - 1 - i, resolveModel),
-    ),
-    naked: replaceDefaults,
-  };
 }
 
 export const hasStage = (stack: HarnessStack, stage: HD.InternalHarnessStage): boolean =>

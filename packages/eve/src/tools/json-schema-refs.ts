@@ -1,6 +1,12 @@
 import { isObject } from "#shared/guards.js";
 import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
+const isRes = (id: unknown): id is string =>
+  typeof id === "string" && id.length > 0 && id[0] !== "#";
+
+export const resourceIdOf = (node: Record<string, unknown>): string | undefined =>
+  isRes(node.$id) ? node.$id : isRes(node.id) ? node.id : undefined;
+
 export function* followRefs(
   root: JsonObject,
   schema: unknown,
@@ -11,12 +17,7 @@ export function* followRefs(
   let activeResource = resource;
   while (isObject(node) && !seen.has(node)) {
     seen.add(node);
-    if (
-      (typeof node.$id === "string" && node.$id.length > 0 && !node.$id.startsWith("#")) ||
-      (typeof node.id === "string" && node.id.length > 0 && !node.id.startsWith("#"))
-    ) {
-      activeResource = node as JsonObject;
-    }
+    if (resourceIdOf(node)) activeResource = node as JsonObject;
     yield node;
     const ref = typeof node.$ref === "string" ? node.$ref : undefined;
     if (ref === undefined) return;
@@ -28,7 +29,7 @@ export function* followRefs(
 }
 
 function resolveUri(ref: string, baseUri?: string): string {
-  if (baseUri === undefined || baseUri.length === 0) return ref;
+  if (!baseUri) return ref;
   try {
     return new URL(ref, baseUri).href;
   } catch {
@@ -37,16 +38,11 @@ function resolveUri(ref: string, baseUri?: string): string {
 }
 
 function resourceBaseUri(resource: JsonObject, fallback?: string): string | undefined {
-  const raw =
-    typeof resource.$id === "string" && resource.$id.length > 0 && !resource.$id.startsWith("#")
-      ? resource.$id
-      : typeof resource.id === "string" && resource.id.length > 0 && !resource.id.startsWith("#")
-        ? resource.id
-        : undefined;
-  return raw === undefined ? fallback : resolveUri(raw, fallback);
+  const raw = resourceIdOf(resource);
+  return raw ? resolveUri(raw, fallback) : fallback;
 }
 
-const DATA_KEYWORDS = new Set(["const", "default", "enum", "examples"]);
+const DATA_KEYWORDS = /*#__PURE__*/ new Set(["const", "default", "enum", "examples"]);
 
 export interface ResolvedLocalRef {
   readonly node: unknown;
@@ -58,22 +54,21 @@ export function resolveLocalRefWithResource(
   ref: unknown,
   resource: JsonObject = root,
 ): ResolvedLocalRef | undefined {
-  if (typeof ref !== "string" || ref.length === 0) return undefined;
-  if (ref.startsWith("#")) {
-    const node = resolveFragment(resource, ref);
-    return node === undefined ? undefined : { node, resource };
-  }
+  if (typeof ref !== "string" || !ref) return undefined;
+  const resolveAt = (target: JsonObject, fragment: string): ResolvedLocalRef | undefined => {
+    const node = resolveFragment(target, fragment);
+    return node === undefined ? undefined : { node, resource: target };
+  };
+  if (ref.startsWith("#")) return resolveAt(resource, ref);
   const hashIndex = ref.indexOf("#");
   const base = hashIndex === -1 ? ref : ref.slice(0, hashIndex);
-  const fragment = hashIndex === -1 ? "#" : ref.slice(hashIndex);
-  const enclosingBase = resourceBaseUri(resource, resourceBaseUri(root));
-  const targetId = resolveUri(base, enclosingBase);
+  const rootBase = resourceBaseUri(root);
+  const targetId = resolveUri(base, resourceBaseUri(resource, rootBase));
   const target =
-    findResourceById(root, targetId, new Set(), resourceBaseUri(root)) ??
-    findResourceById(root, base, new Set(), resourceBaseUri(root));
-  if (target === undefined) return undefined;
-  const node = resolveFragment(target, fragment);
-  return node === undefined ? undefined : { node, resource: target };
+    findResourceById(root, targetId, rootBase) ?? findResourceById(root, base, rootBase);
+  return target === undefined
+    ? undefined
+    : resolveAt(target, hashIndex === -1 ? "#" : ref.slice(hashIndex));
 }
 
 export function resolveLocalRef(
@@ -86,7 +81,7 @@ export function resolveLocalRef(
 
 function resolveFragment(resource: JsonObject, ref: string): unknown {
   if (ref !== "#" && !ref.startsWith("#/")) {
-    return findLocalAnchor(resource, ref.slice(1), new Set(), resource);
+    return findLocalAnchor(resource, ref.slice(1), resource);
   }
   let node: unknown = resource;
   for (const segment of decodeJsonPointer(ref)) {
@@ -98,67 +93,43 @@ function resolveFragment(resource: JsonObject, ref: string): unknown {
   return node;
 }
 
-function findResourceById(
+function walkSchema<T, C>(
   node: unknown,
-  id: string,
-  seen: Set<object>,
-  baseUri?: string,
-): JsonObject | undefined {
+  ctx: C,
+  visit: (obj: Record<string, unknown>, ctx: C) => readonly [0, C] | readonly [1, T] | readonly [2],
+  seen = new Set<object>(),
+): T | undefined {
   if (!isObject(node) || seen.has(node)) return undefined;
   seen.add(node);
-  const rawId =
-    typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
-  const trimmed = rawId.endsWith("#") ? rawId.slice(0, -1) : rawId;
-  const resolvedId =
-    trimmed.length > 0 && !trimmed.startsWith("#") ? resolveUri(trimmed, baseUri) : trimmed;
-  const nextBase = resolvedId.length > 0 && !resolvedId.startsWith("#") ? resolvedId : baseUri;
-  if (resolvedId === id || trimmed === id) {
-    return node as JsonObject;
-  }
+  const res = visit(node, ctx);
+  if (res[0] === 2) return undefined;
+  if (res[0] === 1) return res[1];
   for (const [key, value] of Object.entries(node)) {
     if (DATA_KEYWORDS.has(key)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findResourceById(item, id, seen, nextBase);
-        if (found !== undefined) return found;
-      }
-    } else {
-      const found = findResourceById(value, id, seen, nextBase);
+    for (const item of Array.isArray(value) ? value : [value]) {
+      const found = walkSchema(item, res[1], visit, seen);
       if (found !== undefined) return found;
     }
   }
   return undefined;
 }
 
-function findLocalAnchor(
-  node: unknown,
-  anchor: string,
-  seen: Set<object>,
-  origin: JsonObject,
-): unknown {
-  if (!isObject(node) || seen.has(node)) return undefined;
-  seen.add(node);
-  if (node !== origin) {
-    const nestedId =
-      typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
-    if (nestedId.length > 0 && !nestedId.startsWith("#")) return undefined;
-  }
-  if (node.$anchor === anchor || node.$id === `#${anchor}` || node.id === `#${anchor}`) {
-    return node;
-  }
-  for (const [key, value] of Object.entries(node)) {
-    if (DATA_KEYWORDS.has(key)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findLocalAnchor(item, anchor, seen, origin);
-        if (found !== undefined) return found;
-      }
-    } else {
-      const found = findLocalAnchor(value, anchor, seen, origin);
-      if (found !== undefined) return found;
-    }
-  }
-  return undefined;
+function findResourceById(node: unknown, id: string, baseUri?: string): JsonObject | undefined {
+  return walkSchema<JsonObject, string | undefined>(node, baseUri, (obj, base) => {
+    const raw = resourceIdOf(obj);
+    const trimmed = raw?.endsWith("#") ? raw.slice(0, -1) : raw;
+    const resolved = trimmed ? resolveUri(trimmed, base) : undefined;
+    return resolved === id || trimmed === id ? [1, obj as JsonObject] : [0, resolved ?? base];
+  });
+}
+
+function findLocalAnchor(node: unknown, anchor: string, origin: JsonObject): unknown {
+  return walkSchema<unknown, undefined>(node, undefined, (obj) => {
+    if (obj !== origin && resourceIdOf(obj)) return [2];
+    return obj.$anchor === anchor || obj.$id === `#${anchor}` || obj.id === `#${anchor}`
+      ? [1, obj]
+      : [0, undefined];
+  });
 }
 
 export const SUBSCHEMA_KEYWORDS = [

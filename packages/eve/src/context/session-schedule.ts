@@ -1,6 +1,6 @@
 import type { ContextReader } from "#context/key.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
-import { ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#context/keys.js";
+import { ScheduleIdKey, ScheduleInstanceKey, OccurrenceIdKey } from "#context/bare-keys.js";
 
 /** Framework-owned provenance for the scheduled work that started the current turn. */
 export interface SessionSchedule {

@@ -8,7 +8,7 @@ import type {
 import { readSessionSchedule } from "#context/session-schedule.js";
 import { type AlsContext, loadContext } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
-import { SandboxKey, SessionKey } from "#context/keys.js";
+import { SandboxKey, SessionKey } from "#context/bare-keys.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
 export function buildCallbackContext(

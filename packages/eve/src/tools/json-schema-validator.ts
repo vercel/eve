@@ -11,13 +11,22 @@ import {
 } from "#tools/json-schema-regex.js";
 import {
   followRefs,
+  resourceIdOf,
   resolveLocalRefWithResource,
   SUBSCHEMA_KEYWORDS,
   SUBSCHEMA_LIST_KEYWORDS,
   SUBSCHEMA_MAP_KEYWORDS,
 } from "#tools/json-schema-refs.js";
 
-const JSON_TYPES = new Set(["array", "boolean", "integer", "null", "number", "object", "string"]);
+const JSON_TYPES = /*#__PURE__*/ new Set([
+  "array",
+  "boolean",
+  "integer",
+  "null",
+  "number",
+  "object",
+  "string",
+]);
 const MAX_DEPTH = 64;
 const MAX_ISSUES = 32;
 const BUDGET_ERROR = "Schema validation exceeded maximum complexity budget.";
@@ -129,7 +138,7 @@ export function createJsonSchemaValidator(
         evaluated?: Set<number | string>,
         collected?: StandardSchemaV1.Issue[],
       ): 0 | 1 | 2 => {
-        if (stopReason !== undefined) return 0;
+        if (stopReason) return 0;
         const out: StandardSchemaV1.Issue[] = [];
         const child = evaluated && new Set<number | string>();
         const prevUnknown = hadUnknown;
@@ -137,11 +146,11 @@ export function createJsonSchemaValidator(
         visit(sub, val, path, out, depth, child, resource);
         const unknown = hadUnknown;
         hadUnknown = prevUnknown;
-        if (stopReason !== undefined || out.length > 0) {
-          if (collected !== undefined && collected.length === 0) append(collected, out);
+        if (stopReason || out.length) {
+          if (collected && !collected.length) append(collected, out);
           return 0;
         }
-        if (child !== undefined && evaluated !== undefined) copySet(child, evaluated);
+        if (child && evaluated) copySet(child, evaluated);
         return unknown ? 2 : 1;
       };
 
@@ -171,7 +180,7 @@ export function createJsonSchemaValidator(
         parentEval?: Set<number | string>,
         resource: JsonObject = schema,
       ): void => {
-        if (stopReason !== undefined || out.length >= MAX_ISSUES) return;
+        if (stopReason || out.length >= MAX_ISSUES) return;
         if ((visits += 1) > MAX_TOTAL_VISITS) {
           hitLimit(path, out, BUDGET_ERROR, true);
           return;
@@ -243,7 +252,7 @@ export function createJsonSchemaValidator(
             visit(sub, val, path, out, depth + 1, evaluated, resource);
           const checkExtra = (sub: unknown, skip: ReadonlySet<number | string>): void => {
             for (const key of Object.keys(obj!)) {
-              if (stopReason !== undefined || out.length >= MAX_ISSUES) return;
+              if (stopReason || out.length >= MAX_ISSUES) return;
               if (skip.has(key)) continue;
               evaluated?.add(key);
               if (sub === false) emit(`Unrecognized key: ${stringify(key)}`);
@@ -260,15 +269,15 @@ export function createJsonSchemaValidator(
             let unknown = 0;
             const branchIssues: StandardSchemaV1.Issue[] = [];
             for (const sub of branches) {
-              if (stopReason !== undefined) return;
+              if (stopReason) return;
               const res = subProbe(sub, evaluated, branchIssues);
               if (res === 1) definite += 1;
               else if (res === 2) unknown += 1;
             }
-            if (stopReason !== undefined) return;
+            if (stopReason) return;
             const possible = definite + unknown;
             if (exactOne ? definite > 1 || possible === 0 : possible === 0) {
-              if (possible === 0 && branchIssues.length > 0) append(out, branchIssues);
+              if (possible === 0 && branchIssues.length) append(out, branchIssues);
               else emit(exactOne ? "Must match exactly one schema." : "No matching schema.");
             } else if (unknown > 0 && (exactOne || definite === 0)) {
               hadUnknown = true;
@@ -343,7 +352,7 @@ export function createJsonSchemaValidator(
                 let definite = 0;
                 let unknown = 0;
                 for (let i = 0; i < val.length; i += 1) {
-                  if (stopReason !== undefined) return;
+                  if (stopReason) return;
                   const res = probe(
                     current.contains,
                     val[i],
@@ -351,13 +360,13 @@ export function createJsonSchemaValidator(
                     depth + 1,
                     resource,
                   );
-                  if (res !== 0) {
+                  if (res) {
                     if (res === 1) definite += 1;
                     else unknown += 1;
                     evaluated?.add(i);
                   }
                 }
-                if (stopReason !== undefined) return;
+                if (stopReason) return;
                 const min = isNum(current.minContains) ? current.minContains : 1;
                 const max = current.maxContains;
                 checkBounds(definite + unknown, min, max, definite);
@@ -366,7 +375,7 @@ export function createJsonSchemaValidator(
                 }
               }
             }
-            if (obj !== undefined) {
+            if (obj) {
               const {
                 additionalProperties,
                 patternProperties,
@@ -387,17 +396,17 @@ export function createJsonSchemaValidator(
                 evaluated?.add(key);
               };
               for (const key of keys) {
-                if (stopReason !== undefined || out.length >= MAX_ISSUES) break;
+                if (stopReason || out.length >= MAX_ISSUES) break;
                 if (propertyNames !== undefined) visitChild(propertyNames, key, key);
-                if (props !== undefined && hasOwn(props, key)) {
+                if (props && hasOwn(props, key)) {
                   markProp(key);
                   visitChild(props[key], obj[key], key);
                 }
-                if (patternEntries !== undefined) {
+                if (patternEntries) {
                   for (const [source, sub] of patternEntries) {
-                    if (stopReason !== undefined || out.length >= MAX_ISSUES) break;
+                    if (stopReason || out.length >= MAX_ISSUES) break;
                     const ok = matchPattern(source, key);
-                    if (stopReason !== undefined) break;
+                    if (stopReason) break;
                     if (ok !== false) {
                       markProp(key);
                       if (ok) visitChild(sub, obj[key], key);
@@ -405,7 +414,7 @@ export function createJsonSchemaValidator(
                   }
                 }
               }
-              if (stopReason !== undefined) return;
+              if (stopReason) return;
               if (additionalProperties !== undefined) checkExtra(additionalProperties, matched);
               for (const depMap of [
                 current.dependencies,
@@ -414,7 +423,7 @@ export function createJsonSchemaValidator(
               ]) {
                 if (!isObject(depMap)) continue;
                 for (const [key, dep] of Object.entries(depMap)) {
-                  if (stopReason !== undefined) return;
+                  if (stopReason) return;
                   if (!hasOwn(obj, key)) continue;
                   if (isArr(dep)) checkRequired(dep);
                   else visitSame(dep);
@@ -433,14 +442,14 @@ export function createJsonSchemaValidator(
             }
             if (current.if !== undefined) {
               const res = subProbe(current.if, evaluated);
-              if (stopReason !== undefined) return;
+              if (stopReason) return;
               if (res === 2) {
                 hadUnknown = true;
-                if (evaluated !== undefined) {
-                  if (current.then !== undefined) subProbe(current.then, evaluated);
-                  if (stopReason !== undefined) return;
-                  if (current.else !== undefined) subProbe(current.else, evaluated);
-                  if (stopReason !== undefined) return;
+                if (evaluated) {
+                  for (const branch of [current.then, current.else]) {
+                    if (branch !== undefined) subProbe(branch, evaluated);
+                    if (stopReason) return;
+                  }
                 }
               } else {
                 const branch = res === 1 ? current.then : current.else;
@@ -449,29 +458,29 @@ export function createJsonSchemaValidator(
             }
           }
 
-          if (stopReason !== undefined) return;
+          if (stopReason) return;
           const resolved = isStr(current.$ref)
             ? resolveLocalRefWithResource(schema, current.$ref, resource)
             : undefined;
-          if (evaluated !== undefined) {
-            if (resolved !== undefined) {
+          if (evaluated) {
+            if (resolved) {
               visit(resolved.node, val, path, out, depth + 1, evaluated, resolved.resource);
             }
             if (isArr(val) && unevaluatedItems !== undefined) {
               for (let i = 0; i < val.length; i += 1) {
-                if (stopReason !== undefined) return;
+                if (stopReason) return;
                 if (evaluated.has(i)) continue;
                 evaluated.add(i);
                 visitChild(unevaluatedItems, val[i], i);
               }
             }
-            if (obj !== undefined && unevaluatedProperties !== undefined) {
+            if (obj && unevaluatedProperties !== undefined) {
               checkExtra(unevaluatedProperties, evaluated);
             }
-            if (parentEval !== undefined) copySet(evaluated, parentEval);
-            if (resolved !== undefined) return;
+            if (parentEval) copySet(evaluated, parentEval);
+            if (resolved) return;
           }
-          if (resolved !== undefined) {
+          if (resolved) {
             resource = resolved.resource;
             current = resolved.node;
           } else {
@@ -482,10 +491,10 @@ export function createJsonSchemaValidator(
 
       const issues: StandardSchemaV1.Issue[] = [];
       visit(schema, rootValue, [], issues, 0);
-      if (stopReason !== undefined) {
+      if (stopReason) {
         if (!issues.some((i) => i.message === stopReason))
           push(issues, truncatedPath ?? [], stopReason);
-      } else if (truncatedPath !== undefined && issues.length === 0) {
+      } else if (truncatedPath && !issues.length) {
         push(issues, truncatedPath, DEPTH_ERROR);
       }
       return issues;
@@ -507,9 +516,7 @@ export function createJsonSchemaValidator(
 }
 
 function schemaResourceOf(schema: Record<string, unknown>, current: JsonObject): JsonObject {
-  const id =
-    typeof schema.$id === "string" ? schema.$id : typeof schema.id === "string" ? schema.id : "";
-  return id.length > 0 && !id.startsWith("#") ? (schema as JsonObject) : current;
+  return resourceIdOf(schema) ? (schema as JsonObject) : current;
 }
 
 function validateSchema(
