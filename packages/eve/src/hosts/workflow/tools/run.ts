@@ -149,7 +149,7 @@ function applyControlMessage(started: StartedWorkflowBody, message: unknown): vo
   if (!isWorkflowToolRunControlMessage(message)) return;
   if (isWorkflowToolRunAskDecision(message)) {
     if (message.kind === "answer" && message.responderAuth !== undefined) {
-      started.taintSteeredBy?.(message.responderAuth);
+      started.taintSteeredBy(message.responderAuth);
     }
     started.asks.settle(message);
     return;

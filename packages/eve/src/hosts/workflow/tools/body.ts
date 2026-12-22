@@ -52,7 +52,7 @@ export interface StartedWorkflowBody {
   close(): Promise<void>;
   readonly control: WorkflowBodyControl;
   readonly outcome: Promise<WorkflowToolRunOutcome>;
-  readonly taintSteeredBy?: (responder: SessionAuthContext) => void;
+  readonly taintSteeredBy: (responder: SessionAuthContext) => void;
   readonly usage: RunUsageTally;
 }
 
