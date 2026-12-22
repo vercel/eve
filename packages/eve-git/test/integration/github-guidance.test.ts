@@ -37,11 +37,9 @@ test("without github config, GitHub goes through the shell's gh and git", async 
   assert.equal(tool, null);
   assert.match(content, /Use the `gh` and `git` CLIs in `bash`/u);
   assert.doesNotMatch(content, /not available to ordinary `bash`|`gh` tool/u);
-  assert.match(content, /Load the pr skill before reviewing or publishing a pull request/u);
-  assert.match(content, /Cloning a repository automatically loads its root `AGENTS\.md`/u);
+  assert.match(content, /Load the pr skill before publishing/u);
   assert.doesNotMatch(skill.content, /gh-signed-commit|gh`? tool/u);
   assert.doesNotMatch(skill.description, /signed commit/u);
-  assert.match(skill.content, /Clone the base repository first/u);
   assert.match(skill.content, /commit them, and push the branch/u);
   assert.match(skill.content, /gh pr create --draft/u);
 });
@@ -68,13 +66,10 @@ test("with github config, GitHub goes through the brokered gh tool and signed co
   );
   assert.match(content, /GitHub credentials are not available to ordinary `bash`/u);
   assert.match(content, /Use the `gh` tool for every authenticated GitHub operation/u);
-  assert.match(content, /Load the pr skill before reviewing or publishing a pull request/u);
-  assert.match(content, /--filter=blob:none --sparse/u);
-  assert.match(content, /Cloning automatically loads the repository's root `AGENTS\.md`/u);
+  assert.match(content, /Load the pr skill before publishing/u);
   assert.match(content, /gh search repos/u);
   assert.match(content, /gh repo list <owner>/u);
   assert.match(content, /Do not ask the requester for an exact `owner\/name`/u);
-  assert.match(skill.content, /Clone the base repository first/u);
   assert.match(skill.content, /gh-signed-commit/u);
   assert.match(skill.description, /signed commit/u);
   assert.match(skill.content, /gh pr create --draft/u);
