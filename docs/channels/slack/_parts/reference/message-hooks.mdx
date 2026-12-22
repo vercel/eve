@@ -208,7 +208,7 @@ const threadTs = "1700000000.000001";
 
 export default defineEval({
   async test(t) {
-    const { message } = slackModelTurn({
+    const { content } = slackModelTurn({
       botUserId: "U07654321",
       isMentioned: false,
       guidance: "This reply doesn't mention you. Answer only if it's meant for you.",
@@ -228,7 +228,7 @@ export default defineEval({
         startsSession: false,
       },
     });
-    await t.send(message);
+    await t.send(content);
   },
 });
 ```
@@ -239,15 +239,20 @@ Pass the `guidance` and `history` your hook returns, and `thread` with the messa
 
 To read a raw message from Slack's `conversations.replies` the way the channel reads a thread, use `parseSlackThreadMessage(raw, { threadTs, botUserId })`. It turns Block Kit blocks and legacy attachments into the message text when the top-level `text` is empty or a short fallback, such as for a table an app posted.
 
-The result's `content` is what the channel sends: `message`, followed by a file part for each file eve sends with it. Those are the message's own `attachments`, each with its Slack URL, or, for an `app_mention` in a thread (`isAppMention: true`) that has none, the files of the last 10 `thread.lookBackMessages` back to the previous mention of the app. Read those messages from `conversations.replies` with `parseSlackThreadMessage()`, passing `botUserId`, so they keep Slack's `files` and the app's own messages are skipped. `uploadPolicy` filters the files as the channel's option does. A file part's `data` is the file's Slack URL, which the channel downloads with its bot token, so an eval that sends `content` over another channel replaces each URL with that file's bytes, keyed by URL:
+The result's `content` is what the channel sends: `message`, followed by a file part for each file eve sends with it. Those are the message's own `attachments`, each with its Slack URL, or, for an `app_mention` in a thread (`isAppMention: true`) that has none, the files of the last 10 `thread.lookBackMessages` back to the previous mention of the app. Read those messages from `conversations.replies` with `parseSlackThreadMessage()`, passing `botUserId`, so they keep Slack's `files` and the app's own messages are skipped. `uploadPolicy` filters the files as the channel's option does. A file part's `data` is the file's Slack URL, which the channel downloads with its bot token, so an eval that sends `content` over another channel replaces each URL with that file's bytes, and fails when it has none:
 
 ```ts
+const bytesOf = (url: string) => {
+  const bytes = fileBytes.get(url);
+  if (bytes === undefined) throw new Error(`No bytes for ${url}`);
+  return bytes;
+};
 const { content } = slackModelTurn({ ...options, isAppMention: true });
 const parts =
   typeof content === "string"
     ? content
     : content.map((part) =>
-        part.type === "file" ? { ...part, data: fileBytes[String(part.data)] } : part,
+        part.type === "file" ? { ...part, data: bytesOf(String(part.data)) } : part,
       );
 await t.send(parts);
 ```

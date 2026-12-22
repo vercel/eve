@@ -68,8 +68,8 @@ describe("slackModelTurn", () => {
       },
     });
 
-    expect(input.content).toBe(input.message);
-    expect(input).toMatchObject({
+    expect(input).toEqual({
+      content: input.message,
       message: [
         "<slack_message>",
         "<sender>",

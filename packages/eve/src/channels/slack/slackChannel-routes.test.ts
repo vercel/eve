@@ -2714,6 +2714,72 @@ describe("slackChannel thread context in the model input", () => {
     expect(input).not.toHaveProperty("history");
   });
 
+  it("sends a file posted earlier in the thread with an app mention that has none", async () => {
+    const chartUrl = "https://files.slack.com/files-pri/T01-F01/chart.png";
+    fetchMock.mockImplementation(async (request: string | URL | Request) => {
+      const url = String(request);
+      if (url.includes("conversations.replies"))
+        return Response.json({
+          messages: [
+            { text: "Weekly latency review", thread_ts: rootTs, ts: rootTs, user: "U_ALICE" },
+            {
+              files: [
+                { id: "F01", mimetype: "image/png", name: "chart.png", url_private: chartUrl },
+              ],
+              text: "",
+              thread_ts: rootTs,
+              ts: "1700000000.000002",
+              user: "U_ALICE",
+            },
+            {
+              text: "<@U_BOT> what does the chart say?",
+              thread_ts: rootTs,
+              ts: replyTs,
+              user: "U_BOB",
+            },
+          ],
+          ok: true,
+        });
+      if (url.includes("conversations.info"))
+        return Response.json({ channel: { is_private: false }, ok: true });
+      return Response.json({ ok: true, ts: "1700000001.000001" });
+    });
+    const send = vi.fn().mockResolvedValue({ sessionId: "s1" });
+    await firePost(
+      slackChannel({
+        credentials: { botToken: "xoxb-test" },
+        onAppMention: () => ({ auth: null }),
+        threadContext: {},
+      }),
+      signed(
+        JSON.stringify({
+          api_app_id: "A01",
+          authorizations: [{ is_bot: true, user_id: "U_BOT" }],
+          event: {
+            channel: "C01",
+            text: "<@U_BOT> what does the chart say?",
+            thread_ts: rootTs,
+            ts: replyTs,
+            type: "app_mention",
+            user: "U_BOB",
+          },
+          event_id: "EvMention",
+          team_id: "T01",
+          type: "event_callback",
+        }),
+      ),
+      send,
+      () => Promise.resolve({ id: "s1" }),
+    );
+
+    expect(send).toHaveBeenCalledOnce();
+    const [, input] = send.mock.calls[0]! as [string, ObservedChannelDelivery<SlackChannelState>];
+    expect("message" in input ? input.message : undefined).toEqual([
+      { type: "text", text: expect.stringContaining("what does the chart say?") },
+      { type: "file", mediaType: "image/png", filename: "chart.png", data: new URL(chartUrl) },
+    ]);
+  });
+
   it("keeps a hook's history and puts earlier thread messages before the reply", async () => {
     const history = [{ role: "user" as const, text: "Earlier question" }];
     const input = await delivered(() => ({ auth: null, history }), "new");
