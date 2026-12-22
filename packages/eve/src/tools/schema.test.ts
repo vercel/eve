@@ -1167,4 +1167,12 @@ describe("tool schema conversion", () => {
     });
     expect(validate(negatedUnsupportedPassThrough, "a-a")).toEqual({ value: "a-a" });
   });
+
+  it("validates schemas with large subschema lists without hitting argument-count limits", () => {
+    const schema = defineJsonSchema({
+      prefixItems: Array.from({ length: 150_000 }, () => true),
+      type: "array",
+    });
+    expect(validate(schema, [])).toEqual({ value: [] });
+  });
 });

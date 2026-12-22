@@ -540,15 +540,20 @@ function validateSchema(
     return INVALID_PATTERN;
   }
 
-  const subs: unknown[] = [];
-  for (const key of SUBSCHEMA_KEYWORDS) if (key in schema) subs.push(schema[key]);
-  if (schema.items !== undefined)
-    subs.push(...(isArr(schema.items) ? schema.items : [schema.items]));
+  const check = (sub: unknown): string | undefined =>
+    validateSchema(root, sub, seen, compiledPatterns, activeResource);
+  let err: string | undefined;
+  for (const key of SUBSCHEMA_KEYWORDS) if (key in schema && (err = check(schema[key]))) return err;
+  if (schema.items !== undefined) {
+    for (const sub of isArr(schema.items) ? schema.items : [schema.items]) {
+      if ((err = check(sub))) return err;
+    }
+  }
   for (const key of SUBSCHEMA_LIST_KEYWORDS) {
     const list = schema[key];
     if (list === undefined) continue;
     if (!isArr(list)) return invalid(key);
-    subs.push(...list);
+    for (const sub of list) if ((err = check(sub))) return err;
   }
   for (const key of SUBSCHEMA_MAP_KEYWORDS) {
     const map = schema[key];
@@ -565,7 +570,7 @@ function validateSchema(
         if (!isStringArray(sub)) return invalid(key);
         continue;
       }
-      subs.push(sub);
+      if ((err = check(sub))) return err;
     }
   }
   if (
@@ -574,10 +579,6 @@ function validateSchema(
       !Object.values(schema.dependentRequired).every(isStringArray))
   ) {
     return invalid("dependentRequired");
-  }
-  for (const sub of subs) {
-    const err = validateSchema(root, sub, seen, compiledPatterns, activeResource);
-    if (err !== undefined) return err;
   }
   return undefined;
 }
