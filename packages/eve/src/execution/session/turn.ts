@@ -20,9 +20,14 @@ import type { SessionInputQueue } from "#execution/session/input-queue.js";
 import { taskToolResult, type TaskToolCall } from "#protocol/task-calls.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { resolveTurnPrincipal } from "#execution/session/principal.js";
-import { interactionDeadline, readHitlState } from "#harness/hitl/index.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import { sessionView } from "#harness/session-machine/commit.js";
-import { isBetweenTurns, storedProjection } from "#harness/session-machine/view.js";
+import {
+  isBetweenTurns,
+  ownOpenRequestIds,
+  storedProjection,
+} from "#harness/session-machine/view.js";
+import { earliestInteractionDeadline } from "#kernel/wait.js";
 import { renderTaskWaitResult } from "#execution/tasks/render.js";
 import { answerTaskCancel, cancelWorkingTasks } from "#execution/session/task-steps.js";
 import { sessionTaskTable, sessionTaskWaitResult } from "#execution/tasks/session.js";
@@ -347,14 +352,24 @@ export class SessionExecution {
     };
     const currentInteractionWakeAt = (): number | undefined => {
       if (paused.on === "interaction") return paused.wakeAt;
-      if (paused.on !== "calls" || this.input.host.expireInteractions === undefined)
+      if (
+        (paused.on !== "calls" && paused.on !== "tasks") ||
+        this.input.host.expireInteractions === undefined
+      )
         return undefined;
       const { state } = readDurableSession(this.input.cursor.sessionState);
-      const view = sessionView(storedProjection(state), state);
+      const projection = storedProjection(state);
+      const view = sessionView(projection, state);
+      const expirableOwnIds = new Set(
+        [...ownOpenRequestIds(view)].filter((id) => {
+          const kind = projection.view.interactions[id]?.request.kind;
+          return kind === "approval" || kind === "question";
+        }),
+      );
       const workflowAskIds = [...readHitlState(state).relays]
         .filter(([, route]) => route.workflowAsk !== undefined)
         .map(([requestId]) => requestId);
-      return interactionDeadline(view, workflowAskIds);
+      return earliestInteractionDeadline(projection.view, expirableOwnIds, workflowAskIds);
     };
     try {
       const calls =

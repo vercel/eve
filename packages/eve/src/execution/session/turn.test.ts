@@ -1462,6 +1462,129 @@ describe("SessionExecution checkpoints", () => {
     ]);
   });
 
+  it("arms interaction expiry timers while paused on background tasks", async () => {
+    const deadline = Date.parse("2026-01-01T00:01:00.000Z");
+    let clock = deadline - 30_000;
+    let elapse!: () => void;
+    const waited: number[] = [];
+    const { table, taskId } = workingResearchTask();
+    const baseState = stateWithTasks(table);
+    const proj = storedProjection(baseState.snapshot.session.state);
+    const interactionId = "task-ask-1";
+    const withRelay = writeHitlState(baseState.snapshot.session, {
+      relays: {
+        [interactionId]: {
+          childContinuationToken: interactionId,
+          runId: "research-run",
+          workflowAsk: { control: "research-control" },
+        },
+      },
+    });
+    const openAskState: DurableSessionState = {
+      ...baseState,
+      hasProxyInputRequests: true,
+      snapshot: {
+        session: {
+          ...withRelay,
+          state: {
+            ...withRelay.state,
+            [SESSION_PROJECTION_STATE_KEY]: {
+              ...proj,
+              view: {
+                ...proj.view,
+                interactions: {
+                  ...proj.view.interactions,
+                  [interactionId]: {
+                    interactionId,
+                    introducedAt: 1,
+                    request: {
+                      expiresAt: new Date(deadline).toISOString(),
+                      kind: "question",
+                      prompt: "Continue background task?",
+                    },
+                    startedAt: deadline - 60_000,
+                    status: "open",
+                    subject: { taskId },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const expiredCalls: number[] = [];
+    const settledState = stateWithTasks(
+      settleTaskCalls(table, {
+        callIds: ["research-call"],
+        outcome: { output: "done", status: "completed" },
+        taskId,
+      }).table,
+    );
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => [],
+      hasPending: () => false,
+      whenPending: () => new Promise<void>(() => {}),
+      next: () => new Promise<never>(() => {}),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+      restore: vi.fn(),
+    };
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      expireInteractions: (input) =>
+        withSessionStateDelta(input, async () => {
+          expiredCalls.push(input.now ?? 0);
+          return {
+            serializedContext: input.serializedContext,
+            sessionState: settledState,
+          };
+        }),
+      now: () => clock,
+      until: (at) => {
+        waited.push(at);
+        return new Promise<void>((resolve) => {
+          elapse = resolve;
+        });
+      },
+    };
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          on: "tasks",
+          serializedContext: input.serializedContext,
+          sessionState: openAskState,
+          taskIds: [taskId],
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "Background task finished after question expiry.",
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      );
+
+    const running = createExecution({ host, inbox, sessionState: openAskState }).runTurn(undefined);
+    await vi.waitFor(() => expect(waited).toEqual([deadline]));
+
+    clock = deadline;
+    elapse();
+    await expect(running).resolves.toMatchObject({
+      kind: "done",
+      output: "Background task finished after question expiry.",
+    });
+    expect(expiredCalls).toEqual([deadline]);
+  });
+
   it.each([
     { attemptIds: [], requestIds: ["request_1"] },
     { attemptIds: ["attempt_1"], requestIds: [] },

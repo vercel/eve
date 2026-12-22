@@ -19,7 +19,8 @@ import {
 } from "#harness/hitl/index.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { withdrawInteractions } from "#harness/session-machine/transitions.js";
-import { storedProjection } from "#harness/session-machine/view.js";
+import { ownOpenRequestIds, storedProjection } from "#harness/session-machine/view.js";
+import { isRunTargetGone } from "#shared/run-errors.js";
 
 export const QUESTION_EXPIRED_MESSAGE = "The question expired.";
 
@@ -51,9 +52,21 @@ async function runExpireInteractionsDuringCalls(
   }
   for (const { control, requestId } of expiredAsks) {
     const decision: WorkflowToolRunControlMessage = { kind: "expired", requestId };
-    await resumeRoutedHook(control, decision).catch(() => undefined);
+    try {
+      await resumeRoutedHook(control, decision);
+    } catch (error) {
+      if (!isRunTargetGone(error)) throw error;
+    }
   }
   const initialView = sessionView(projection, state);
+  const expiredOwnQuestionIds: string[] = [];
+  for (const interactionId of ownOpenRequestIds(initialView)) {
+    if (admitted.has(interactionId)) continue;
+    const row = tables.interactions[interactionId];
+    if (row?.request.kind === "question" && isInteractionExpired(row, now)) {
+      expiredOwnQuestionIds.push(interactionId);
+    }
+  }
   const previewSignIns = expireSignIns(initialView, now);
   const previewApprovals = expireApprovals(initialView, now);
   const endingEvents = [...previewSignIns.events, ...previewApprovals.events];
@@ -91,6 +104,16 @@ async function runExpireInteractionsDuringCalls(
         ),
       ],
       { origin: "relayed" },
+    );
+    current = { ...current, ...published };
+  }
+  if (expiredOwnQuestionIds.length > 0) {
+    const published = await commitSessionStep(
+      current,
+      (view) => [
+        withdrawInteractions(view, expiredOwnQuestionIds, QUESTION_EXPIRED_MESSAGE, "expired"),
+      ],
+      { origin: "own" },
     );
     current = { ...current, ...published };
   }
