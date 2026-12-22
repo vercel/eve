@@ -20,6 +20,8 @@ interface StepCounterState {
   readonly turnId: string;
 }
 
+const DEFAULT_MAX_STEPS = 200;
+
 const maxStepsLimitKey = new ContextKey<number>("eve/max-steps:limit");
 
 const maxStepsState = /*#__PURE__*/ defineState<StepCounterState | undefined>(
@@ -35,7 +37,7 @@ export function createMaxStepsHarness(
   const onExceed = options.onExceed ?? "fail";
   const maxOf = (ctx: HarnessObserverContext): number => {
     const raw = typeof limit === "function" ? limit(ctx) : limit;
-    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 50;
+    return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_STEPS;
   };
   const turnCount = (turnId: string | undefined): number => {
     const s = maxStepsState.get();
@@ -49,7 +51,7 @@ export function createMaxStepsHarness(
   return defineHarness({
     next: async (ctx, below) => {
       const turnMax = maxOf(ctx);
-      if (turnMax !== 50) activeAlsContext()?.set(maxStepsLimitKey, turnMax);
+      if (turnMax !== DEFAULT_MAX_STEPS) activeAlsContext()?.set(maxStepsLimitKey, turnMax);
       const action = await below();
       if (ctx.reason !== "model" && ctx.reason !== "call" && ctx.reason !== "tasks") return action;
       const isLimit = typeof action.fail === "object" && action.fail.code === "TURN_STEP_LIMIT";
@@ -98,14 +100,15 @@ export function createMaxStepsHarness(
   });
 }
 
-/** Default core max-steps harness enforcing a 50-step per-turn limit. */
-export const defaultMaxStepsHarness: Harness = /*#__PURE__*/ createMaxStepsHarness(50);
+/** Default core max-steps harness enforcing a 200-step per-turn limit. */
+export const defaultMaxStepsHarness: Harness =
+  /*#__PURE__*/ createMaxStepsHarness(DEFAULT_MAX_STEPS);
 
 export function enforceDurableContinuationStepLimit(
   ctx: AlsContext,
   reentries: number,
 ): string | undefined {
-  const limit = ctx.has(maxStepsLimitKey) ? ctx.require(maxStepsLimitKey) : 50;
+  const limit = ctx.has(maxStepsLimitKey) ? ctx.require(maxStepsLimitKey) : DEFAULT_MAX_STEPS;
   if (reentries > limit) {
     return `Durable tool exceeded the ${limit}-step limit.`;
   }

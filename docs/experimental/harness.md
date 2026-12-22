@@ -112,7 +112,7 @@ export default defineAgent({
 2. **`defaultStructuredOutputHarness`** — enforces per-turn `outputSchema` delivery through `eve__reply`, retrying up to 2 times before failing with `OUTPUT_SCHEMA_NOT_FULFILLED`.
 3. **`defaultContinuationHarness`** — continues a turn up to 3 times when a model stops with `finishReason: "length"` before finishing.
 4. **`defaultCompactionHarness`** — runs compaction before turn model calls (provider-native compaction with text-summary fallback).
-5. **`defaultMaxStepsHarness`** — enforces a 50-step per-turn limit (`createMaxStepsHarness(50)`).
+5. **`defaultMaxStepsHarness`** — enforces a 200-step per-turn limit (`createMaxStepsHarness(200)`).
 6. **`defaultPromptCacheHarness`** — sets `promptCache: { mode: "auto" }` intent and announces Anthropic wait budgets when `modelOptions.experimentalCacheAwareWaits` is enabled.
 
 ### Built-in factories
