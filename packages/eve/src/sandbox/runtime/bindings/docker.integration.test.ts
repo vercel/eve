@@ -237,8 +237,6 @@ describe("Docker provider prewarm", () => {
     await mkdir(join(resourcesPath, "workspace"), { recursive: true });
     await writeFile(join(resourcesPath, "workspace", "README.md"), "immutable seed");
     const materialized = join(appRoot, "docker", "resources", "resources-hash");
-    // A daemon on another host (or reached through a mounted socket from a
-    // container) resolves bind-mount sources on its own filesystem.
     const { calls, cli } = createFakeDockerCli((args) => {
       if (args[0] === "run" && args.some((arg) => arg.startsWith("type=bind,"))) {
         return {
@@ -284,6 +282,54 @@ describe("Docker provider prewarm", () => {
     expect(seedIndex).toBeGreaterThan(copyIndex);
     expect(cleanupIndex).toBeGreaterThan(seedIndex);
     expect(commitIndex).toBeGreaterThan(cleanupIndex);
+  });
+
+  it("assigns copied resources to the container's default non-root user before hydrating", async () => {
+    const appRoot = await createScratchDirectory("eve-docker-sandbox-");
+    const resourcesPath = join(appRoot, "compiled-resources");
+    await mkdir(join(resourcesPath, "workspace"), { recursive: true });
+    await writeFile(join(resourcesPath, "workspace", "README.md"), "immutable seed");
+    const { calls, cli } = createFakeDockerCli((args) => {
+      if (
+        args[0] === "image" &&
+        args[1] === "inspect" &&
+        String(args.at(-1)).startsWith("eve-sandbox-template:")
+      ) {
+        return { exitCode: 1, stderr: "No such image" };
+      }
+      if (args[0] === "exec" && args[2] === "/bin/sh" && String(args[4]).includes("id -u")) {
+        return { exitCode: 0, stdout: "1000:1000" };
+      }
+      return undefined;
+    });
+
+    await createEngine({ cli }).prepare({
+      resourcesKey: "resources-hash",
+      resourcesPath,
+      appRoot,
+    });
+
+    const run = findCall(calls, (args) => args[0] === "run");
+    const identity = fakeDockerContainerIdentity(run?.args[3] ?? "");
+    const order = calls.map(({ args }) => args);
+    const copyIndex = order.findIndex((args) => args[0] === "cp");
+    const chownIndex = order.findIndex(
+      (args) =>
+        args[0] === "exec" &&
+        args[1] === "--user" &&
+        args[2] === "root" &&
+        args[3] === identity &&
+        args[4] === "chown" &&
+        args[5] === "-Rh" &&
+        args[6] === "1000:1000" &&
+        args[7] === "/eve/resources",
+    );
+    const seedIndex = order.findIndex(
+      (args) =>
+        args[0] === "exec" && (args.at(-1) ?? "").includes("cp -a '\\''/eve/resources'\\''"),
+    );
+    expect(chownIndex).toBeGreaterThan(copyIndex);
+    expect(seedIndex).toBeGreaterThan(chownIndex);
   });
 
   it("fails with an actionable error when the daemon is unreachable", async () => {

@@ -68,9 +68,9 @@ export async function copyDockerResources(
       "--user",
       "root",
       containerIdentity,
-      "mkdir",
-      "-p",
-      DOCKER_RESOURCES_MOUNT_PATH,
+      "/bin/sh",
+      "-c",
+      `mkdir -p ${DOCKER_RESOURCES_MOUNT_PATH} && chmod a+rx /eve ${DOCKER_RESOURCES_MOUNT_PATH}`,
     ]),
     `create "${DOCKER_RESOURCES_MOUNT_PATH}" in container "${containerIdentity}"`,
   );
@@ -82,6 +82,29 @@ export async function copyDockerResources(
     ]),
     `copy sandbox resources into container "${containerIdentity}"`,
   );
+  const defaultUser = await cli.run([
+    "exec",
+    containerIdentity,
+    "/bin/sh",
+    "-c",
+    'printf "%s:%s" "$(id -u)" "$(id -g)"',
+  ]);
+  const owner = defaultUser.exitCode === 0 ? defaultUser.stdout.trim() : "";
+  if (/^\d+:\d+$/u.test(owner) && owner !== "0:0") {
+    expectDockerSuccess(
+      await cli.run([
+        "exec",
+        "--user",
+        "root",
+        containerIdentity,
+        "chown",
+        "-Rh",
+        owner,
+        DOCKER_RESOURCES_MOUNT_PATH,
+      ]),
+      `set ownership of "${DOCKER_RESOURCES_MOUNT_PATH}" in container "${containerIdentity}"`,
+    );
+  }
 }
 
 export async function removeDockerResources(
