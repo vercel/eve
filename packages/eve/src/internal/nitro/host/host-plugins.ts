@@ -246,16 +246,18 @@ const WORKFLOW_QUICKJS_STUB_SOURCE = [
   "}",
 ].join("\n");
 
-const WORKFLOW_CORE_IMPORTER_RE =
-  /\/(?:vendor\/(?:workflow-core(?:[^/]*\.m?js|\/)|_chunks\/)|node_modules\/.*@workflow\/core\/)/;
-
 function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
   return {
     name: "eve:workflow-quickjs-stub",
     resolveId: {
       filter: { id: /quickjs-entrypoint/ },
       handler(_id: string, importer?: string) {
-        if (importer !== undefined && WORKFLOW_CORE_IMPORTER_RE.test(normalizePath(importer))) {
+        if (
+          importer !== undefined &&
+          /\/(?:vendor\/(?:workflow-core(?:[./-]|$)|_chunks\/)|node_modules\/.*@workflow\/core\/)/.test(
+            normalizePath(importer),
+          )
+        ) {
           return WORKFLOW_QUICKJS_STUB_ID;
         }
         return null;
