@@ -1,10 +1,15 @@
 // @linux-only: proxied delivery stale child routes
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { SessionIdKey } from "#context/keys.js";
+import {
+  REQUESTER_ONLY_QUESTION_FEEDBACK,
+  UNAUTHENTICATED_QUESTION_FEEDBACK,
+} from "#approval/requester-only.js";
+import { AuthKey, SessionIdKey } from "#context/keys.js";
 import type {
   DeliverHookPayload,
   DeliverPayload,
+  SessionAuthContext,
   SubagentInteractionHookPayload,
 } from "#channel/types.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
@@ -67,11 +72,15 @@ interface RelayedPrompt {
   readonly workflowAsk?: WorkflowAskRoute;
 }
 
-async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
+async function createParentWithRelays(
+  prompts: readonly RelayedPrompt[],
+  options?: { readonly turnAuth?: SessionAuthContext | null },
+) {
   let step = {
     serializedContext: {
       ...buildSerializedContext({ channelKind: "http" }),
       [SessionIdKey.name]: "parent",
+      ...(options?.turnAuth !== undefined && { [AuthKey.name]: options.turnAuth }),
     },
     sessionState: runningCall(),
     sessionWritable: new WritableStream<Uint8Array>(),
@@ -105,9 +114,13 @@ async function createParentWithRelays(prompts: readonly RelayedPrompt[]) {
     step = { ...step, ...published };
   }
 
-  const deliver = async (payloads: readonly DeliverPayload[], deliveryPrefix = "d") => {
+  const deliver = async (
+    payloads: readonly DeliverPayload[],
+    deliveryPrefix = "d",
+    auth: SessionAuthContext | null = null,
+  ) => {
     const delivery: DeliverHookPayload = {
-      auth: null,
+      auth,
       deliveryMetadata: payloads.map((_, payloadIndex) => ({
         channelKind: "http",
         channelName: "test",
@@ -493,6 +506,103 @@ describe("ingestDeliveryStep stale child routes", () => {
       expect(storedProjection(parent.state()).view.interactions["ask-1"]).toMatchObject({
         outcome: "withdrawn",
         reason: "asker-ended",
+        status: "settled",
+      });
+      expect(parent.sessionState().hasProxyInputRequests).toBe(false);
+    });
+  });
+
+  it("enforces requester-only responders on workflow ask relays", async () => {
+    await runtime.run(async () => {
+      const alice: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_ALICE",
+        principalType: "user",
+      };
+      const bob: SessionAuthContext = {
+        attributes: {},
+        authenticator: "slack-webhook",
+        issuer: "slack:T1",
+        principalId: "slack:T1:U_BOB",
+        principalType: "user",
+      };
+      const delivered: unknown[] = [];
+      stubHost(async (_token, payload) => {
+        delivered.push(payload);
+        return "delivered";
+      });
+      const parent = await createParentWithRelays(
+        [
+          {
+            interactionId: "ask-auth-1",
+            kind: "question",
+            prompt: "Target environment?",
+            route: { childContinuationToken: "workflow-control-hook" },
+            workflowAsk: {
+              control: "workflow-control-hook",
+              requester: {
+                authenticator: alice.authenticator,
+                issuer: alice.issuer,
+                principalId: alice.principalId,
+                principalType: alice.principalType,
+              },
+            },
+          },
+        ],
+        { turnAuth: alice },
+      );
+
+      const bobResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-auth-1", text: "prod" }] }],
+        "bob",
+        bob,
+      );
+      expect(bobResult.kind).toBe("consumed");
+      expect(delivered).toEqual([]);
+      const afterBob = storedProjection(parent.state()).view;
+      expect(afterBob.interactions["ask-auth-1"]).toMatchObject({ status: "open" });
+      expect(afterBob.deliveries["bob-0"]).toMatchObject({
+        outcome: "refused",
+        reason: REQUESTER_ONLY_QUESTION_FEEDBACK,
+        status: "settled",
+      });
+      expect(Object.values(afterBob.responses)).toEqual([
+        expect.objectContaining({
+          deliveryId: "bob-0",
+          interactionId: "ask-auth-1",
+          outcome: "refused",
+          reason: REQUESTER_ONLY_QUESTION_FEEDBACK,
+          status: "settled",
+        }),
+      ]);
+      expect(readHitlState(parent.state()).relays.has("ask-auth-1")).toBe(true);
+
+      const anonResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-auth-1", text: "prod" }] }],
+        "anon",
+        null,
+      );
+      expect(anonResult.kind).toBe("consumed");
+      expect(delivered).toEqual([]);
+      const afterAnon = storedProjection(parent.state()).view;
+      expect(afterAnon.interactions["ask-auth-1"]).toMatchObject({ status: "open" });
+      expect(afterAnon.deliveries["anon-0"]).toMatchObject({
+        outcome: "refused",
+        reason: UNAUTHENTICATED_QUESTION_FEEDBACK,
+        status: "settled",
+      });
+
+      const aliceResult = await parent.deliver(
+        [{ answers: [{ interactionId: "ask-auth-1", text: "staging" }] }],
+        "alice",
+        alice,
+      );
+      expect(aliceResult.kind).toBe("consumed");
+      expect(delivered).toHaveLength(1);
+      expect(storedProjection(parent.state()).view.interactions["ask-auth-1"]).toMatchObject({
+        outcome: "accepted",
         status: "settled",
       });
       expect(parent.sessionState().hasProxyInputRequests).toBe(false);
