@@ -359,6 +359,78 @@ describe("projectActiveTurnFromRecord", () => {
       turnId: "turn_0",
     });
   });
+
+  it("reports running with no waitingOn in both record projection and stream fold for a foreground continuation wait", () => {
+    const lines: StoredLine[] = [
+      commit([
+        { data: {}, type: "session.started" },
+        { data: { deliveryId: "d1", principal: ALICE_PRINCIPAL }, type: "delivery.admitted" },
+        {
+          data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn_0" },
+          type: "turn.started",
+        },
+        { data: { owner: { turnId: "turn_0" }, runId: "run_0" }, type: "model.requested" },
+        {
+          data: {
+            callId: "c_sleep",
+            capability: { kind: "tool", name: "sleep" },
+            input: { seconds: 10 },
+            owner: { runId: "run_0" },
+          },
+          scope: { runId: "run_0", turnId: "turn_0" },
+          type: "call.requested",
+        },
+        {
+          data: { callId: "c_sleep" },
+          scope: { runId: "run_0", turnId: "turn_0" },
+          type: "call.started",
+        },
+        { data: { outcome: "completed", runId: "run_0" }, type: "model.settled" },
+      ]),
+    ];
+
+    const record = recordFromLines(lines, {
+      auth: { current: ALICE_AUTH, initiator: ALICE_AUTH },
+      turnState: {
+        batches: [
+          {
+            assistant: [],
+            key: { sequence: 0, stepIndex: 0, turnId: "turn_0" },
+            work: {
+              c_sleep: {
+                call: { input: { seconds: 10 }, toolName: "sleep" },
+                phase: {
+                  driver: {
+                    kind: "builtin-durable",
+                    onSteer: "keep",
+                    state: null,
+                    version: 1,
+                    waiting: { wakeAt: Date.now() + 10_000 },
+                  },
+                  kind: "running_driver",
+                },
+              },
+            },
+          },
+        ],
+        remembered: {},
+      },
+    });
+
+    const expected = {
+      caller: ALICE_PRINCIPAL,
+      status: "running",
+      turnId: "turn_0",
+    };
+
+    const fromRecord = projectActiveTurnFromRecord(record);
+    const fromTail = foldActiveTurnTail(lines, { startIndex: 0 }).snapshot;
+
+    expect(fromRecord).toEqual(expected);
+    expect(fromRecord.waitingOn).toBeUndefined();
+    expect(fromTail).toEqual(expected);
+    expect(fromTail.waitingOn).toBeUndefined();
+  });
 });
 
 describe("foldActiveTurnTail and readActiveTurnFromStream", () => {

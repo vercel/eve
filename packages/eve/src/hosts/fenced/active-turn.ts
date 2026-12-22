@@ -1,8 +1,4 @@
-import {
-  detachedContinuations,
-  foregroundContinuations,
-  storedProjection,
-} from "#harness/session-machine/view.js";
+import { detachedContinuations, storedProjection } from "#harness/session-machine/view.js";
 import { openRunOf, turnCoordinates } from "#protocol/session-projection.js";
 import {
   activeTurn,
@@ -157,14 +153,9 @@ export function projectActiveTurnFromRecord(
 
   const waitingOn = orderWaitKinds(waitKinds);
   const hasOpenModelRun = openRunOf(projection, turnId) !== undefined;
-  const hasForegroundWait = foregroundContinuations(record.state).some(
-    (continuation) => continuation.waiting !== undefined,
-  );
   const status: ActiveTurnSnapshot["status"] =
     hasPersonWait ||
-    ((workingTasks.length > 0 || hasForegroundWait) &&
-      !hasOpenModelRun &&
-      record.hasRunnableWork !== true)
+    (workingTasks.length > 0 && !hasOpenModelRun && record.hasRunnableWork !== true)
       ? "paused"
       : "running";
 
