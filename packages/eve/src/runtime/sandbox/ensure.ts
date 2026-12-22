@@ -28,11 +28,6 @@ import { snapshotValue } from "#shared/value-delta.js";
 import { getRuntimeCompiledArtifactsSandboxAppRoot } from "#runtime/compiled-artifacts-source.js";
 import type { AgentSandboxTemplate } from "#runtime/sessions/session-agent.js";
 import { loadSandboxPreparedArtifact } from "#runtime/sandbox/prepared-artifacts.js";
-import type {
-  SandboxStopReason,
-  SandboxStoppedData,
-  SandboxUsage,
-} from "#protocol/session-events/families/sandbox.js";
 import { owningSandboxDefinition, type RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
 import type {
   SandboxConnection,
@@ -61,7 +56,6 @@ import { ToolSessionSandboxUnsupportedError } from "#shared/sandbox-tool-session
 
 interface EnsureSandboxAccessInput extends AgentSandboxTemplate {
   readonly nodeId: string;
-  readonly onStopped?: (data: SandboxStoppedData) => void;
   readonly ownsSandbox?: boolean;
   readonly pool?: SandboxConnectionPoolScope;
   readonly registry: RuntimeSandboxRegistry;
@@ -72,11 +66,11 @@ interface EnsureSandboxAccessInput extends AgentSandboxTemplate {
 
 export interface EnsuredSandboxAccess extends SandboxAccess {
   readonly idleTimeoutMs: number | undefined;
-  end(reason: SandboxSessionEndReason): Promise<SandboxStoppedData | undefined>;
+  end(reason: SandboxSessionEndReason): Promise<void>;
   markUnhealthy?(): void;
   release(): Promise<void>;
   settle(): Promise<void>;
-  stopIdle(options: { readonly signal: AbortSignal }): Promise<SandboxStoppedData | undefined>;
+  stopIdle(options: { readonly signal: AbortSignal }): Promise<void>;
 }
 
 interface OpenedSandbox {
@@ -145,55 +139,18 @@ export async function ensureSandboxAccess(
   const idleTimeoutMs = idle?.idleTimeoutMs;
   const wasRunning = input.state?.running !== undefined;
   let running = wasRunning;
-  let lastReportedSessionId = input.state?.lastReportedSessionId;
-  let pendingStopReason = input.state?.pendingStopReason;
   let unhealthy = false;
-  const canReportUsage = input.ownsSandbox !== false && !isToolSessionId(input.sessionId);
-  const acceptUsage = (
-    providerName: string,
-    reason: SandboxStopReason,
-    usage: SandboxUsage | void,
-  ): SandboxStoppedData | undefined => {
-    if (!canReportUsage || !isNonEmptySandboxUsage(usage)) return undefined;
-    pendingStopReason = undefined;
-    if (
-      usage.providerSessionId !== undefined &&
-      usage.providerSessionId === lastReportedSessionId
-    ) {
-      return undefined;
-    }
-    if (usage.providerSessionId !== undefined) {
-      lastReportedSessionId = usage.providerSessionId;
-    }
-    return { provider: providerName, reason, usage };
-  };
-  const emitUsage = (
-    providerName: string,
-    reason: SandboxStopReason,
-    usage: SandboxUsage | void,
-  ): SandboxStoppedData | undefined => {
-    const data = acceptUsage(providerName, reason, usage);
-    if (data !== undefined) input.onStopped?.(data);
-    return data;
-  };
-  const captured = (): SandboxState => {
-    const metadata = {
-      ...(lastReportedSessionId !== undefined && { lastReportedSessionId }),
-      ...(pendingStopReason !== undefined && { pendingStopReason }),
-    };
-    return running && idle !== undefined && recordedSandboxStopsIdle(idle.provider, persisted)
-      ? { ...metadata, running: { idleTimeoutMs: idle.idleTimeoutMs }, session: persisted }
-      : { ...metadata, session: persisted };
-  };
+  const captured = (): SandboxState =>
+    running && idle !== undefined && recordedSandboxStopsIdle(idle.provider, persisted)
+      ? { session: persisted, running: { idleTimeoutMs: idle.idleTimeoutMs } }
+      : { session: persisted };
   if (registered === null) {
     return {
       async captureState() {
         return captured();
       },
       currentGeneration: () => null,
-      async end() {
-        return undefined;
-      },
+      async end() {},
       idleTimeoutMs,
       async get() {
         return null;
@@ -207,9 +164,7 @@ export async function ensureSandboxAccess(
       sessionId: input.sessionId,
       async settle() {},
       async stop() {},
-      async stopIdle() {
-        return undefined;
-      },
+      async stopIdle() {},
     };
   }
   const ownerDefinition = owningSandboxDefinition(registered);
@@ -238,7 +193,7 @@ export async function ensureSandboxAccess(
     input.pool?.pool.discardSession({ ownerNodeId, provider, sessionId: input.sessionId });
   }
 
-  function providerContext(turnId: string, resolvedProviderName?: string): SandboxSessionContext {
+  function providerContext(turnId: string): SandboxSessionContext {
     const activeSession =
       contextStorage.getStore() === undefined
         ? {
@@ -249,11 +204,6 @@ export async function ensureSandboxAccess(
         : buildCallbackContext().session;
     return {
       kind: isToolSessionId(input.sessionId) ? "tool-session" : "session",
-      ...(resolvedProviderName !== undefined && {
-        reportStoppedUsage: (usage: SandboxUsage, reason?: SandboxStopReason) => {
-          emitUsage(resolvedProviderName, reason ?? pendingStopReason ?? "stopped", usage);
-        },
-      }),
       resolveProjectPath: (path) => resolve(appRoot, path),
       session: { ...activeSession, id: input.sessionId },
       storagePath: resolveSandboxCacheDirectory(appRoot),
@@ -318,14 +268,7 @@ export async function ensureSandboxAccess(
           `Sandbox provider "${provider.providerName}" returned non-serializable session state.`,
         );
       }
-      const resolved = await recordedProviderForState(provider, result.state);
-      const started = await openSandbox(
-        provider,
-        resolved?.providerName ?? provider.providerName,
-        context,
-        result.connection,
-        result.state,
-      );
+      const started = await openSandbox(provider, context, result.connection, result.state);
       persisted = {
         generation: randomUUID(),
         providerName: provider.providerName,
@@ -344,7 +287,7 @@ export async function ensureSandboxAccess(
   }
 
   async function resumePersisted(
-    _context: SandboxSessionContext,
+    context: SandboxSessionContext,
     reusePooled = idle === undefined || wasRunning,
   ) {
     if (persisted === null) throw new Error("Sandbox session state is missing.");
@@ -361,31 +304,20 @@ export async function ensureSandboxAccess(
       );
     }
     const state = snapshotValue(persisted.state);
-    const resolved = await recordedProvider(provider);
-    const effectiveProviderName = resolved?.providerName ?? provider.providerName;
-    const resumeContext = providerContext("sandbox-initialization", effectiveProviderName);
     const cached = reusePooled ? input.pool?.pool.reopen(poolKey(provider, persisted)) : undefined;
     if (cached !== undefined) {
-      opening = openSandbox(provider, effectiveProviderName, resumeContext, cached, state).catch(
-        (error: unknown) => {
-          opening = undefined;
-          throw error;
-        },
-      );
+      opening = openSandbox(provider, context, cached, state).catch((error: unknown) => {
+        opening = undefined;
+        throw error;
+      });
     } else {
       if (!reusePooled) discardPooled(provider);
       const artifact = await loadArtifact(provider);
       const sessionState = persisted;
       opening = provider.implementation
-        .resume(resumeContext, artifact, state)
+        .resume(context, artifact, state)
         .then(async (connection) => {
-          const started = await openSandbox(
-            provider,
-            effectiveProviderName,
-            resumeContext,
-            connection,
-            state,
-          );
+          const started = await openSandbox(provider, context, connection, state);
           input.pool?.pool.remember(poolKey(provider, sessionState), connection);
           return started;
         })
@@ -538,10 +470,12 @@ export async function ensureSandboxAccess(
     running = false;
   }
 
-  async function recordedProviderForState(
-    provider: SandboxProviderRuntime,
-    state: SandboxJson | null,
-  ) {
+  async function recordedProvider(provider: SandboxProviderRuntime) {
+    const state =
+      persisted?.providerName === provider.providerName &&
+      persisted.stateProtocolVersion === provider.stateProtocolVersion
+        ? snapshotValue(persisted.state)
+        : null;
     return await resolveRecordedSandboxProvider(provider, state, () =>
       loadSandboxPreparedArtifact({
         compiledArtifactsSource: input.compiledArtifactsSource,
@@ -550,15 +484,6 @@ export async function ensureSandboxAccess(
         providerName: provider.providerName,
       }),
     );
-  }
-
-  async function recordedProvider(provider: SandboxProviderRuntime) {
-    const state =
-      persisted?.providerName === provider.providerName &&
-      persisted.stateProtocolVersion === provider.stateProtocolVersion
-        ? snapshotValue(persisted.state)
-        : null;
-    return await recordedProviderForState(provider, state);
   }
 
   return {
@@ -590,7 +515,7 @@ export async function ensureSandboxAccess(
       forgetSandbox(current.providerName);
     },
     async end(reason: SandboxSessionEndReason) {
-      if (input.ownsSandbox === false) return undefined;
+      if (input.ownsSandbox === false) return;
       unhealthy = true;
       await preparations;
       if (requiring !== undefined) await requiring.catch(() => undefined);
@@ -604,9 +529,8 @@ export async function ensureSandboxAccess(
       const provider = getSandboxEnvironmentRuntime(activeDefinition().environment);
       discardPooled(provider);
       const recorded = await recordedProvider(provider);
-      let usage: SandboxUsage | void;
       try {
-        usage = await recorded?.implementation.onSessionEnd(
+        await recorded?.implementation.onSessionEnd(
           providerContext("sandbox-cleanup"),
           recorded.state,
           {
@@ -621,11 +545,6 @@ export async function ensureSandboxAccess(
         });
       }
       forgetSandbox(provider.providerName);
-      return acceptUsage(
-        recorded?.providerName ?? provider.providerName,
-        pendingStopReason ?? "session-end",
-        usage,
-      );
     },
     async get() {
       await preparations;
@@ -701,26 +620,17 @@ export async function ensureSandboxAccess(
       });
     },
     async stopIdle({ signal }) {
-      if (idle === undefined) return undefined;
+      if (idle === undefined) return;
       discardPooled(idle.provider);
       try {
         const recorded = await recordedProvider(idle.provider);
-        const usage = await recorded?.implementation.onSessionIdle?.(
+        await recorded?.implementation.onSessionIdle?.(
           providerContext("sandbox-idle"),
           recorded.state,
           {
             signal,
           },
         );
-        const accepted = acceptUsage(
-          recorded?.providerName ?? idle.provider.providerName,
-          "idle",
-          usage,
-        );
-        if (accepted === undefined && !isNonEmptySandboxUsage(usage)) {
-          pendingStopReason = "idle";
-        }
-        return accepted;
       } finally {
         discardPooled(idle.provider);
       }
@@ -729,7 +639,6 @@ export async function ensureSandboxAccess(
 
   async function openSandbox(
     provider: SandboxProviderRuntime,
-    effectiveProviderName: string,
     context: SandboxSessionContext,
     connection: SandboxConnection<object>,
     state: SandboxJson,
@@ -761,9 +670,8 @@ export async function ensureSandboxAccess(
           await dispose?.();
           await close();
         } finally {
-          let usage: SandboxUsage | void;
           try {
-            usage = await provider.implementation.onSessionEnd(context, state, {
+            await provider.implementation.onSessionEnd(context, state, {
               signal: options?.signal,
               reason: "deleted",
             });
@@ -774,7 +682,6 @@ export async function ensureSandboxAccess(
               sessionId: input.sessionId,
             });
           }
-          emitUsage(effectiveProviderName, "deleted", usage);
         }
       },
       providerName: provider.providerName,
@@ -786,15 +693,10 @@ export async function ensureSandboxAccess(
       async stop() {
         unhealthy = true;
         discardPooled(provider);
-        let usage: SandboxUsage | void;
         try {
-          usage = await stopCompute();
+          await stopCompute();
         } finally {
           await close();
-        }
-        const emitted = emitUsage(effectiveProviderName, "requested", usage);
-        if (emitted === undefined && !isNonEmptySandboxUsage(usage)) {
-          pendingStopReason = "requested";
         }
       },
     };
@@ -802,21 +704,8 @@ export async function ensureSandboxAccess(
   }
 }
 
-function isNonEmptySandboxUsage(usage: SandboxUsage | void): usage is SandboxUsage {
-  if (usage === undefined || usage === null || typeof usage !== "object") return false;
-  return (
-    usage.durationMs !== undefined ||
-    usage.activeCpuMs !== undefined ||
-    usage.vcpus !== undefined ||
-    usage.memoryMb !== undefined ||
-    usage.region !== undefined ||
-    usage.networkIngressBytes !== undefined ||
-    usage.networkEgressBytes !== undefined
-  );
-}
-
-function shared<T>(run: () => Promise<T>): () => Promise<T> {
-  let running: Promise<T> | undefined;
+function shared(run: () => Promise<void>): () => Promise<void> {
+  let running: Promise<void> | undefined;
   return () =>
     (running ??= run().finally(() => {
       running = undefined;

@@ -13,7 +13,6 @@ import {
   LiveCacheScopeKey,
   ParentSessionKey,
   PendingDataPublicationsKey,
-  PendingSandboxStoppedKey,
   SessionIdKey,
   SessionKey,
   SessionPredecessorKey,
@@ -64,7 +63,6 @@ import {
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
-import { commitSandboxStoppedFact } from "#harness/session-machine/sandbox.js";
 import { admitDeliveries, endSession } from "#harness/session-machine/deliveries.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
@@ -236,34 +234,12 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
 
     const flushPendingData = async (messages?: readonly import("ai").ModelMessage[]) => {
       const pendingData = ctx.get(PendingDataPublicationsKey);
-      if (pendingData !== undefined && pendingData.length > 0) {
-        const queued = pendingData.splice(0);
-        if (currentProjection(ctx).view.session.status !== "ended") {
-          for (const { data, scope } of queued) {
-            const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
-            await input.onEvent?.(dataEvent, messages);
-          }
-        }
-      }
-      const pendingSandbox = ctx.get(PendingSandboxStoppedKey);
-      if (pendingSandbox !== undefined && pendingSandbox.length > 0) {
-        const queued = pendingSandbox.splice(0);
-        if (currentProjection(ctx).view.session.status === "open") {
-          for (const data of queued) {
-            const sandboxEvent = foldPublication(ctx, commitSandboxStoppedFact(data));
-            await input.onEvent?.(sandboxEvent, messages);
-            if (stepLifecycle?.onPublish !== undefined) {
-              await stepLifecycle.onPublish({
-                abortSignal: effectiveAbortSignal,
-                ctx,
-                harness: stack,
-                history: currentHistory,
-                publication: sandboxEvent,
-                view: currentProjection(ctx).view,
-              });
-            }
-          }
-        }
+      if (pendingData === undefined || pendingData.length === 0) return;
+      const queued = pendingData.splice(0);
+      if (currentProjection(ctx).view.session.status === "ended") return;
+      for (const { data, scope } of queued) {
+        const dataEvent = foldPublication(ctx, commitDataFact(data, scope));
+        await input.onEvent?.(dataEvent, messages);
       }
     };
 
@@ -727,8 +703,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
         if (lifecycleScope !== undefined) {
           slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
-          await flushPendingData(currentHistory);
-          slice = { ...slice, session: saveSessionProjection(slice.session, ctx) };
           idleWakeAt = lifecycleScope.idleWakeAt?.();
         }
       } catch (error) {

@@ -8,7 +8,7 @@ import { type ContextContainer } from "#context/container.js";
 import { runEffects, type RunEffectsInput } from "#definitions/cached-slot.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { runHarnessObservers } from "#definitions/harness/stack.js";
-import { PendingDataPublicationsKey, PendingSandboxStoppedKey } from "#context/keys.js";
+import { PendingDataPublicationsKey } from "#context/keys.js";
 import { setChannelContext } from "#execution/channel-context.js";
 import { forwardSessionInput } from "#execution/forward-session-input.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
@@ -24,7 +24,6 @@ import { withUsageInEffect } from "#harness/usage-sink.js";
 import { eventsOfLine } from "#protocol/session-lines.js";
 import { type WrittenEvent } from "#protocol/session-event.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
-import { commitSandboxStoppedFact } from "#harness/session-machine/sandbox.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { type SessionView } from "#protocol/session-projection/tables.js";
 import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
@@ -89,29 +88,11 @@ export function openSessionEventPublisher(input: {
     ...input,
     flushPendingData: async () => {
       const pendingData = ctx.get(PendingDataPublicationsKey);
-      if (pendingData !== undefined && pendingData.length > 0) {
-        const queued = pendingData.splice(0);
-        if (currentView(ctx).session.status !== "ended") {
-          for (const { data, scope } of queued) {
-            await emit(commitDataFact(data, scope));
-          }
-        }
-      }
-      const pendingSandbox = ctx.get(PendingSandboxStoppedKey);
-      if (pendingSandbox !== undefined && pendingSandbox.length > 0) {
-        const queued = pendingSandbox.splice(0);
-        if (currentView(ctx).session.status === "open") {
-          for (const data of queued) {
-            const written = await emit(commitSandboxStoppedFact(data));
-            if (written.length > 0) {
-              await runEffects(ctx, { written });
-              const events = written.map(({ event }) => event);
-              await withUsageInEffect(async () =>
-                runHarnessObservers(ctx, await sessionHarness(ctx), events),
-              );
-            }
-          }
-        }
+      if (pendingData === undefined || pendingData.length === 0) return;
+      const queued = pendingData.splice(0);
+      if (currentView(ctx).session.status === "ended") return;
+      for (const { data, scope } of queued) {
+        await emit(commitDataFact(data, scope));
       }
     },
   });
