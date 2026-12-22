@@ -14,7 +14,6 @@ const ATOM_RE =
   /\[(?:\\[\s\S]|[^\]\\])*\]|\\(?:[pP]\{[^}]*\}|u\{[^}]*\}|u[dD][89abAB]..(?:\\u[dD][c-fC-F]..)?|u.{4}|x..|c.|[\s\S])|\(\?(?:<[=!]|<[^>]*>|[ims-]*:|[=!:])|[\s\S]/uy;
 const QUANT_RE = /(?:([*+?])|\{(\d+)(?:(,)(\d*))?\})\??/uy;
 
-const BUDGET_ERR = Symbol();
 const UNSUPPORTED_ERR = Symbol();
 
 type CharPred = (cp: number) => boolean;
@@ -23,7 +22,7 @@ type NfaState = [op: number, out1: number, arg: number, aux?: CharPred | LookSpe
 type NfaProgram = readonly [start: number, startAnchored: boolean, states: readonly NfaState[]];
 type Frag = readonly [entry: number, exits: readonly number[], anchored: boolean];
 
-export type CompiledRegex = readonly [hasLook: boolean, program: NfaProgram] | null;
+export type CompiledRegex = readonly [hasLook: boolean, program: NfaProgram];
 export type CompileRegexResult = CompiledRegex | "invalid" | "unsupported";
 export type RegexBudget = [steps: number];
 
@@ -42,7 +41,7 @@ const DOT_ALL_PRED: CharPred = () => true;
 
 export function compileBoundedRegex(source: unknown): CompileRegexResult {
   if (typeof source !== "string") return "invalid";
-  if (source.length > MAX_PATTERN_LENGTH) return null;
+  if (source.length > MAX_PATTERN_LENGTH) return "unsupported";
   try {
     new RegExp(source, "u");
   } catch {
@@ -69,7 +68,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
   const compileSub = (flags: number, depth: number): NfaProgram => {
     const states: NfaState[] = [];
     const emit = (op: number, o1: number, arg: number, aux?: CharPred | LookSpec): number => {
-      if ((totalStates += 1) > MAX_NFA_STATES) throw BUDGET_ERR;
+      if ((totalStates += 1) > MAX_NFA_STATES) throw UNSUPPORTED_ERR;
       return states.push([op, o1, arg, aux]) - 1;
     };
     const patch = (exits: readonly number[], target: number): void => {
@@ -87,7 +86,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
     };
 
     const parseAlt = (curFlags: number, curDepth: number): Frag => {
-      if (curDepth > MAX_REGEX_DEPTH) throw BUDGET_ERR;
+      if (curDepth > MAX_REGEX_DEPTH) throw UNSUPPORTED_ERR;
       let acc = parseSeq(curFlags, curDepth);
       while (pos < len && source[pos] === "|") {
         pos += 1;
@@ -126,7 +125,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
             atom = EMPTY_FRAG;
           } else {
             if (min > MAX_NFA_STATES || (max !== Infinity && max > MAX_NFA_STATES)) {
-              throw BUDGET_ERR;
+              throw UNSUPPORTED_ERR;
             }
             let used = false;
             const nextCopy = (): Frag => {
@@ -224,7 +223,6 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
     return [lookCount > 0, program];
   } catch (error) {
     if (error === UNSUPPORTED_ERR) return "unsupported";
-    if (error === BUDGET_ERR) return null;
     throw error;
   }
 }
@@ -234,12 +232,14 @@ export function testBoundedRegex(
   value: string,
   budget: RegexBudget,
 ): boolean | undefined {
-  if (compiled === null) return undefined;
   const [hasLook, rootProgram] = compiled;
   const lookCache = hasLook
     ? new Map<number, Uint32Array | readonly [number, boolean]>()
     : undefined;
   const len = value.length;
+
+  const isPairAt = (p: number): boolean =>
+    (value.charCodeAt(p - 1) & 0xfc00) === 0xd800 && (value.charCodeAt(p) & 0xfc00) === 0xdc00;
 
   const matchesAnchor = (anchor: number, pos: number): boolean => {
     if (anchor < 4) {
@@ -354,20 +354,25 @@ export function testBoundedRegex(
         if (accepts !== undefined) accepts.push(pos);
         else return true;
       }
-      if ((dir > 0 ? pos >= endPos : pos <= endPos) || (cur.length === 0 && anchoredStart)) {
+      if (
+        (dir > 0 ? pos >= endPos : pos <= endPos) ||
+        (cur.length === 0 && anchoredStart) ||
+        isPairAt(pos)
+      ) {
         return accepts !== undefined;
       }
-      let cp: number;
-      let nextPos: number;
-      if (dir > 0) {
-        cp = value.codePointAt(pos)!;
-        nextPos = pos + (cp > 0xffff ? 2 : 1);
-      } else {
-        const lo = value.charCodeAt(pos - 1);
-        const hi = pos >= 2 ? value.charCodeAt(pos - 2) : 0;
-        const pair = lo >= 0xdc00 && lo <= 0xdfff && hi >= 0xd800 && hi <= 0xdbff;
-        nextPos = pos - (pair ? 2 : 1);
-        cp = pair ? value.codePointAt(nextPos)! : lo;
+      const step = isPairAt(pos + dir) ? 2 : 1;
+      const nextPos = pos + dir * step;
+      const cp = value.codePointAt(dir > 0 ? pos : nextPos)!;
+      if (!anchoredStart && step === 2) {
+        const mid = (pos + nextPos) >> 1;
+        hasAccept = false;
+        gen += 1;
+        if (!addState(start, mid, next)) return undefined;
+        if (hasAccept) {
+          if (accepts !== undefined) accepts.push(mid);
+          else return true;
+        }
       }
       hasAccept = false;
       next.length = 0;
