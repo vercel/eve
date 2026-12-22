@@ -11,8 +11,7 @@ import {
 } from "#tools/json-schema-regex.js";
 import {
   followRefs,
-  isResourceId,
-  rawSchemaId,
+  resourceIdOf,
   resolveLocalRefWithResource,
   SUBSCHEMA_KEYWORDS,
   SUBSCHEMA_LIST_KEYWORDS,
@@ -509,7 +508,7 @@ export function createJsonSchemaValidator(
 }
 
 function schemaResourceOf(schema: Record<string, unknown>, current: JsonObject): JsonObject {
-  return isResourceId(rawSchemaId(schema)) ? (schema as JsonObject) : current;
+  return resourceIdOf(schema) ? (schema as JsonObject) : current;
 }
 
 function validateSchema(

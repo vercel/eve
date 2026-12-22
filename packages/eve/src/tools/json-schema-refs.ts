@@ -1,11 +1,11 @@
 import { isObject } from "#shared/guards.js";
 import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 
-export function rawSchemaId(node: Record<string, unknown>): string {
-  return typeof node.$id === "string" ? node.$id : typeof node.id === "string" ? node.id : "";
-}
+const isRes = (id: unknown): id is string =>
+  typeof id === "string" && id.length > 0 && id[0] !== "#";
 
-export const isResourceId = (id: string): boolean => id.length > 0 && !id.startsWith("#");
+export const resourceIdOf = (node: Record<string, unknown>): string | undefined =>
+  isRes(node.$id) ? node.$id : isRes(node.id) ? node.id : undefined;
 
 export function* followRefs(
   root: JsonObject,
@@ -17,7 +17,7 @@ export function* followRefs(
   let activeResource = resource;
   while (isObject(node) && !seen.has(node)) {
     seen.add(node);
-    if (isResourceId(rawSchemaId(node))) activeResource = node as JsonObject;
+    if (resourceIdOf(node)) activeResource = node as JsonObject;
     yield node;
     const ref = typeof node.$ref === "string" ? node.$ref : undefined;
     if (ref === undefined) return;
@@ -38,8 +38,8 @@ function resolveUri(ref: string, baseUri?: string): string {
 }
 
 function resourceBaseUri(resource: JsonObject, fallback?: string): string | undefined {
-  const raw = rawSchemaId(resource);
-  return isResourceId(raw) ? resolveUri(raw, fallback) : fallback;
+  const raw = resourceIdOf(resource);
+  return raw ? resolveUri(raw, fallback) : fallback;
 }
 
 const DATA_KEYWORDS = /*#__PURE__*/ new Set(["const", "default", "enum", "examples"]);
@@ -116,18 +116,16 @@ function walkSchema<T, C>(
 
 function findResourceById(node: unknown, id: string, baseUri?: string): JsonObject | undefined {
   return walkSchema<JsonObject, string | undefined>(node, baseUri, (obj, base) => {
-    const rawId = rawSchemaId(obj);
-    const trimmed = rawId.endsWith("#") ? rawId.slice(0, -1) : rawId;
-    const resolvedId = isResourceId(trimmed) ? resolveUri(trimmed, base) : trimmed;
-    return resolvedId === id || trimmed === id
-      ? [1, obj as JsonObject]
-      : [0, isResourceId(resolvedId) ? resolvedId : base];
+    const raw = resourceIdOf(obj);
+    const trimmed = raw?.endsWith("#") ? raw.slice(0, -1) : raw;
+    const resolved = trimmed ? resolveUri(trimmed, base) : undefined;
+    return resolved === id || trimmed === id ? [1, obj as JsonObject] : [0, resolved ?? base];
   });
 }
 
 function findLocalAnchor(node: unknown, anchor: string, origin: JsonObject): unknown {
   return walkSchema<unknown, undefined>(node, undefined, (obj) => {
-    if (obj !== origin && isResourceId(rawSchemaId(obj))) return [2];
+    if (obj !== origin && resourceIdOf(obj)) return [2];
     return obj.$anchor === anchor || obj.$id === `#${anchor}` || obj.id === `#${anchor}`
       ? [1, obj]
       : [0, undefined];
