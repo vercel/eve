@@ -329,7 +329,7 @@ export class SessionExecution {
     if (paused.on !== "calls") callWaitHolder.current = undefined;
     const calls =
       paused.on === "calls"
-        ? !paused.dispatch && callWaitHolder.current?.matches(paused.callIds)
+        ? callWaitHolder.current?.matches(paused.callIds)
           ? callWaitHolder.current
           : (callWaitHolder.current = await this.startCallWait(paused))
         : undefined;
