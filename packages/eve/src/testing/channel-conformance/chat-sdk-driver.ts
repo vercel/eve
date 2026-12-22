@@ -10,9 +10,9 @@ import {
   type WebhookOptions,
   parseMarkdown,
   toPlainText,
-} from "#compiled/chat/index.js";
+} from "chat";
 import type { SessionAuthContext } from "#channel/types.js";
-import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
+import { createMemoryState } from "@chat-adapter/state-memory";
 import {
   type ChannelDriver,
   type Person,

@@ -1,6 +1,3 @@
-import { z } from "#compiled/zod/index.js";
-
-import { conforming, envelopeOf, id, jsonValue } from "../common.js";
 import type { Envelope, JsonValue } from "../envelope.js";
 
 /** Options for emitting app-defined custom data onto a session stream. */
@@ -30,15 +27,3 @@ export type DataEmitted = Envelope<"data.emitted", DataEmittedData>;
 
 /** Any fact in the `data` family. */
 export type DataFact = DataEmitted;
-
-const dataPayloadSchema = conforming<DataEmittedData>()(
-  z.object({
-    id: id.optional(),
-    kind: z.string().min(1),
-    value: jsonValue,
-  }),
-);
-
-export const dataSchemas = {
-  "data.emitted": envelopeOf("data.emitted", dataPayloadSchema),
-};

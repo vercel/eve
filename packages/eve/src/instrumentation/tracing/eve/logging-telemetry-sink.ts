@@ -1,13 +1,13 @@
-import { getErrorMessage } from "#compiled/@ai-sdk/provider/index.js";
+import { getErrorMessage } from "@ai-sdk/provider";
 import {
   type Attributes,
   type AttributeValue,
   type Span,
   SpanStatusCode,
   trace,
-} from "#compiled/@opentelemetry/api/index.js";
-import { currentCapture } from "#compiled/@vercel/agent-runs/index.js";
-import { truncateTelemetryText } from "#compiled/@vercel/agent-runs/otel.js";
+} from "@opentelemetry/api";
+import { currentCapture } from "@vercel/agent-runs";
+import { truncateTelemetryText } from "@vercel/agent-runs/otel";
 
 import { coreHost, type TelemetryHost } from "#context/core-host.js";
 import { renderLogFields } from "#context/logging.js";
@@ -178,6 +178,7 @@ export function recordErrorOnSpan(span: Span, error: unknown): void {
 
 export const eveLoggingTelemetrySink: TelemetryHost = {
   inspectError: inspectErrorDetail,
+  redactsErrorContent: () => currentCapture()?.recordOutputs === false,
   recordErrorOnActiveSpan(message, fields) {
     const span = trace.getActiveSpan();
     if (span === undefined) return;

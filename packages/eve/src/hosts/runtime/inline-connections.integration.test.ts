@@ -20,7 +20,7 @@ import { vercel } from "#hosts/runtime/world-strategy.js";
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const dirs: string[] = [];
 const servers: Server[] = [];

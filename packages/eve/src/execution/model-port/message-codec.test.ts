@@ -5,18 +5,10 @@ import { describe, expect, it } from "vitest";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { moveToolResultFilesToUserMessages } from "#execution/model-port/call/request.js";
 import { encodeSandboxRef } from "#shared/attachments/sandbox-refs.js";
-import {
-  filterConversationHistory,
-  isInjectedMessage,
-  type EveModelMessage,
-} from "#shared/eve-message.js";
+import { isInjectedMessage, type EveModelMessage } from "#shared/eve-message.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { awaitsProviderToolResult } from "#shared/provider-tool-history.js";
-import {
-  decodeStoredMessage,
-  isLegacyAiSdkMessage,
-} from "#backcompat/legacy-message-codec/decode-stored-message.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   foldCompactionSummaryMessages,
@@ -459,9 +451,6 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
       ],
       role: "tool",
     };
-
-    expect(isLegacyAiSdkMessage(legacyToolMsg)).toBe(true);
-    expect(decodeStoredMessage(legacyToolMsg)).toBe(legacyToolMsg);
 
     const eve = fromAiSdkMessage(legacyToolMsg);
     expect(eve).toEqual({
@@ -914,7 +903,9 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     expect(fromAiSdkMessages(sdk)).toEqual(messages);
 
     expect(messages.map(isInjectedMessage)).toEqual([true, true, true, false, true, false, true]);
-    expect(filterConversationHistory(messages)).toEqual([
+    expect(
+      messages.filter((m) => !isInjectedMessage(m) && (m.role !== "user" || m.kind === "user")),
+    ).toEqual([
       { content: "Real user turn", kind: "user", role: "user" },
       { content: "Real assistant reply", role: "assistant" },
     ]);
@@ -966,7 +957,7 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
   it("classifies eve-blob:// image-url and file-url tool content as blob refs", () => {
     const blobUri =
       "eve-blob://attachment/session-1/eve-blob-01j00000000000000000000000?bytes=4&sha256=deadbeef";
-    const toolResult = decodeStoredMessage({
+    const toolResult: ModelMessage = {
       content: [
         {
           output: {
@@ -982,7 +973,7 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
         },
       ],
       role: "tool",
-    });
+    };
 
     expect(fromAiSdkMessage(toolResult)).toEqual({
       content: [
@@ -1155,5 +1146,36 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
       role: "user",
     });
     expect(nonSystem.some((m) => m.role === "assistant")).toBe(false);
+  });
+
+  it("does not fold non-user framework messages into context.compaction summaries", () => {
+    const messages = [
+      toAiSdkMessage({
+        content: "Compacted summary.",
+        kind: "context.compaction",
+        role: "user",
+        summary: true,
+      }),
+      toAiSdkMessage({
+        content: "Client context: page=/settings",
+        kind: "context.instruction",
+        role: "user",
+      }),
+      toAiSdkMessage({ content: "State snapshot", kind: "context.state", role: "user" }),
+      toAiSdkMessage({ content: "Loaded memory", kind: "memory.load", role: "user" }),
+      toAiSdkMessage({ content: "Actual user prompt", kind: "user", role: "user" }),
+    ];
+
+    const folded = foldCompactionSummaryMessages(messages).map(fromAiSdkMessage);
+
+    expect(folded).toHaveLength(5);
+    expect(folded[0]).toMatchObject({ content: "Compacted summary.", kind: "context.compaction" });
+    expect(folded[1]).toMatchObject({
+      content: "Client context: page=/settings",
+      kind: "context.instruction",
+    });
+    expect(folded[2]).toMatchObject({ content: "State snapshot", kind: "context.state" });
+    expect(folded[3]).toMatchObject({ content: "Loaded memory", kind: "memory.load" });
+    expect(folded[4]).toMatchObject({ content: "Actual user prompt", kind: "user" });
   });
 });

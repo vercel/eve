@@ -9,8 +9,8 @@ import {
   SpanKind,
   type Context,
   type TracerProvider,
-} from "#compiled/@opentelemetry/api/index.js";
-import { registerOTel } from "#compiled/@vercel/otel/index.js";
+} from "@opentelemetry/api";
+import { registerOTel } from "@vercel/otel";
 import { coreHost } from "#context/core-host.js";
 import {
   applySpanAttributeRedactor,
@@ -26,9 +26,9 @@ import type {
   SpanProcessorOrName,
 } from "./otel-configuration.js";
 
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import { type Attributes } from "#compiled/@vercel/agent-runs/index.js";
-import { invocationName } from "#compiled/@vercel/agent-runs/otel.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
+import { type Attributes } from "@vercel/agent-runs";
+import { invocationName } from "@vercel/agent-runs/otel";
 export type SamplingOperation = { readonly name: string; readonly attributes?: Attributes };
 
 import {

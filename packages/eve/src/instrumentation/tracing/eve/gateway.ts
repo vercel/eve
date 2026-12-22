@@ -1,11 +1,11 @@
-import type { Attributes } from "#compiled/@vercel/agent-runs/index.js";
+import type { Attributes } from "@vercel/agent-runs";
 import {
   context as otelContext,
   createContextKey,
   propagation,
   trace,
   type TextMapSetter,
-} from "#compiled/@opentelemetry/api/index.js";
+} from "@opentelemetry/api";
 
 import { stripEveTraceBaggage } from "#protocol/baggage.js";
 import { readGatewayRouting } from "#shared/gateway-routing.js";

@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { createBlobSpillStorage } from "#hosts/storage/blob-spill-storage.js";
 import { createChunkedKvBlobStore } from "#hosts/storage/blobs.js";
-import { createMemoryPubSub } from "#hosts/storage/postgres-pubsub.js";
 
 describe("createBlobSpillStorage", () => {
   it("keeps small values inline and spills oversized values into chunked blobs with orphan cleanup on CAS miss", async () => {
@@ -97,26 +96,5 @@ describe("createBlobSpillStorage", () => {
     expect(again).toEqual({ ok: true, version: "4" });
     await storage.delete("session:s-prefix");
     expect(await storage.get("session:s-prefix")).toBeUndefined();
-  });
-});
-
-describe("createMemoryPubSub", () => {
-  it("delivers session notifications only to subscribed listeners and cleans up on unsubscribe", async () => {
-    const pubsub = createMemoryPubSub();
-    let countA = 0;
-    let countB = 0;
-    const unsubA = pubsub.subscribe("s-a", () => {
-      countA += 1;
-    });
-    const unsubB = pubsub.subscribe("s-b", () => {
-      countB += 1;
-    });
-    await pubsub.publish("s-a");
-    expect([countA, countB]).toEqual([1, 0]);
-    unsubA();
-    await pubsub.publish("s-a");
-    await pubsub.publish("s-b");
-    expect([countA, countB]).toEqual([1, 1]);
-    unsubB();
   });
 });

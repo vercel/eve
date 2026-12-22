@@ -1,19 +1,19 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { FactType, ProgressType } from "./catalog.js";
-import { callProgressSchemas, callSchemas } from "./families/call.js";
-import { childSchemas } from "./families/child.js";
-import { contentProgressSchemas, contentSchemas } from "./families/content.js";
-import { contextSchemas } from "./families/context.js";
-import { dataSchemas } from "./families/data.js";
-import { deliverySchemas } from "./families/delivery.js";
-import { interactionSchemas } from "./families/interaction.js";
-import { modelSchemas } from "./families/model.js";
-import { responseSchemas } from "./families/response.js";
-import { sessionSchemas } from "./families/session.js";
-import { taskSchemas } from "./families/task.js";
-import { turnSchemas } from "./families/turn.js";
-import { usageSchemas } from "./families/usage.js";
+import { callProgressSchemas, callSchemas } from "./families/call-schemas.js";
+import { childSchemas } from "./families/child-schemas.js";
+import { contentProgressSchemas, contentSchemas } from "./families/content-schemas.js";
+import { contextSchemas } from "./families/context-schemas.js";
+import { dataSchemas } from "./families/data-schemas.js";
+import { deliverySchemas } from "./families/delivery-schemas.js";
+import { interactionSchemas } from "./families/interaction-schemas.js";
+import { modelSchemas } from "./families/model-schemas.js";
+import { responseSchemas } from "./families/response-schemas.js";
+import { sessionSchemas } from "./families/session-schemas.js";
+import { taskSchemas } from "./families/task-schemas.js";
+import { turnSchemas } from "./families/turn-schemas.js";
+import { usageSchemas } from "./families/usage-schemas.js";
 
 export const FACT_SCHEMAS = {
   ...sessionSchemas,

@@ -9,7 +9,7 @@ import { createGateway, type Telemetry } from "ai";
 import { Experimental_DecisionMockModelV4 } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator, otelTelemetry } from "@vercel/agent-runs";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationContextKey, type ConversationContext } from "#context/conversation-context.js";
 import {

@@ -20,8 +20,8 @@ import { createContext, runInContext } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 import { useScenarioApp } from "#testing/scenario-app.js";
-import { FatalError, RetryableError } from "#compiled/@workflow/errors/index.js";
-import { dehydrateStepError, hydrateStepError } from "#compiled/@workflow/core/serialization.js";
+import { FatalError, RetryableError } from "@workflow/errors";
+import { dehydrateStepError, hydrateStepError } from "@workflow/core/serialization";
 import {
   resolvePackageRoot,
   resolvePackageSourceDirectoryPath,

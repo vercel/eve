@@ -66,6 +66,67 @@ describe("parseTelegramUpdate", () => {
       },
     });
 
+    const video = parseTelegramUpdate({
+      message: {
+        message_id: 12,
+        chat: { id: 42, type: "private" },
+        video: {
+          file_id: "vid-id",
+          file_name: "clip.mp4",
+          file_unique_id: "uv1",
+          width: 1280,
+          height: 720,
+          mime_type: "video/mp4",
+          file_size: 4096,
+        },
+      },
+    });
+    expect(video).toMatchObject({
+      kind: "message",
+      message: {
+        attachments: [
+          {
+            fileId: "vid-id",
+            fileName: "clip.mp4",
+            height: 720,
+            kind: "video",
+            mediaType: "video/mp4",
+            size: 4096,
+            width: 1280,
+          },
+        ],
+      },
+    });
+
+    const videoNote = parseTelegramUpdate({
+      message: {
+        message_id: 13,
+        chat: { id: 42, type: "private" },
+        video_note: {
+          file_id: "vnote-id",
+          file_unique_id: "uvn1",
+          length: 240,
+          file_size: 2048,
+        },
+      },
+    });
+    expect(videoNote).toMatchObject({
+      kind: "message",
+      message: {
+        attachments: [
+          {
+            fileId: "vnote-id",
+            fileName: "video_note.mp4",
+            height: 240,
+            kind: "video_note",
+            mediaType: "video/mp4",
+            size: 2048,
+            width: 240,
+          },
+        ],
+      },
+    });
+
     const callback = parseTelegramUpdate({
       callback_query: {
         id: "cb1",

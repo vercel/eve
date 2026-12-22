@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CancelTurnResponseSchema } from "#protocol/cancel-turn.js";
+import { CancelTurnResponseSchema } from "#protocol/cancel-turn-schema.js";
 
 describe("CancelTurnResponseSchema", () => {
   it("accepts the asynchronous accepted outcome", () => {

@@ -1,4 +1,4 @@
-import type { Adapter, AdapterPostableMessage } from "#compiled/chat/index.js";
+import type { Adapter, AdapterPostableMessage } from "chat";
 import { isNotImplemented } from "#channels/chat-sdk/notImplemented.js";
 
 export interface ChatSdkStreamState {

@@ -7,6 +7,12 @@ const GUARDED_RESOURCES = ["FSEventWrap", "TCPServerWrap"] as const;
 const IGNORED_GLOBAL_NAMES = new Set([
   "AI_SDK_LOG_WARNINGS",
   "AI_SDK_TELEMETRY_INTEGRATIONS",
+  "__clearDevState",
+  "__eve_globals__",
+  "__filePathToConsumerGroup",
+  "__filePathToUrlPath",
+  "__matchesFunctionsPattern",
+  "__stripSrcPrefix",
   "__zod_globalConfig",
   "__zod_globalRegistry",
 ]);
@@ -20,7 +26,7 @@ const MUST_DRAIN_REGISTRIES = [
   "eve.local-worlds",
 ] as const;
 
-const WORKFLOW_VM_KEY = Symbol.for("eve.workflow-vm");
+const WORKFLOW_VM_KEY = "eve.workflow-vm";
 
 const SHARED_SINGLETONS = [
   "console.error",
@@ -123,8 +129,13 @@ function describeChanges(before: Snapshot, after: Snapshot): string[] {
   return changed;
 }
 
+function readEveGlobalSlot(key: string): unknown {
+  const globals = (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__;
+  return globals?.get(key) ?? (globalThis as Record<symbol, unknown>)[Symbol.for(key)];
+}
+
 function registrySize(key: string): number {
-  const value = (globalThis as Record<symbol, unknown>)[Symbol.for(key)];
+  const value = readEveGlobalSlot(key);
   if (value instanceof Map) return value.size;
   if (typeof value === "object" && value !== null) {
     const record = value as { readonly keys?: unknown; readonly leasesByRun?: unknown };
@@ -136,14 +147,14 @@ function registrySize(key: string): number {
 }
 
 function readWorkflowVm(): unknown {
-  const holder = (globalThis as Record<symbol, unknown>)[WORKFLOW_VM_KEY];
+  const holder = readEveGlobalSlot(WORKFLOW_VM_KEY);
   return typeof holder === "object" && holder !== null && "vm" in holder
     ? (holder as { readonly vm: unknown }).vm
     : undefined;
 }
 
 function restoreWorkflowVm(value: unknown): void {
-  const holder = (globalThis as Record<symbol, unknown>)[WORKFLOW_VM_KEY];
+  const holder = readEveGlobalSlot(WORKFLOW_VM_KEY);
   if (typeof holder === "object" && holder !== null && "vm" in holder) {
     (holder as { vm: unknown }).vm = value;
   }

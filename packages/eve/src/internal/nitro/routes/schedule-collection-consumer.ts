@@ -1,9 +1,5 @@
-import {
-  handleCallback,
-  type MessageHandler,
-  type RetryHandler,
-} from "#compiled/@vercel/queue/index.js";
-import { SchedulesApiError, SchedulesClient } from "#compiled/@vercel/schedules/index.js";
+import { handleCallback, type MessageHandler, type RetryHandler } from "@vercel/queue";
+import { SchedulesApiError, SchedulesClient } from "@vercel/schedules";
 
 import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";

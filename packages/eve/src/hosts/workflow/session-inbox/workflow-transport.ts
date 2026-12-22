@@ -1,4 +1,4 @@
-import { createHook, getWorkflowMetadata, type Hook } from "#compiled/@workflow/core/index.js";
+import { createHook, getWorkflowMetadata, type Hook } from "@workflow/core";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionInboxHookToken,

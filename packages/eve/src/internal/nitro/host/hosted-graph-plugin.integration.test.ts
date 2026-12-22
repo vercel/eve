@@ -316,7 +316,7 @@ describe("hosted graph substitutions", () => {
     ).resolves.toContain("resolved-eve-export");
   });
 
-  it("redirects compiled @opentelemetry/api to a compatible app install and skips absent or major-2 installs", async () => {
+  it("redirects framework @opentelemetry/api imports to a compatible app install and skips absent or major-2 installs", async () => {
     const bundleWithAppOtel = async (version: string | undefined) => {
       const appRoot = await createDirectory("eve-hosted-graph-otel-");
       await writeFile(join(appRoot, "package.json"), JSON.stringify({ name: "app" }));
@@ -348,19 +348,22 @@ describe("hosted graph substitutions", () => {
           `module.exports = { marker: ${JSON.stringify(`peer-cjs-${version}`)} };\n`,
         );
       }
-      const entry = join(appRoot, "entry.js");
-      await writeFile(entry, 'export { marker } from "#compiled/@opentelemetry/api/index.js";\n');
-      const fallback = {
-        name: "test:fallback",
-        resolveId(source: string) {
-          return source === "#compiled/@opentelemetry/api/index.js" ? "\0vendored-otel-api" : null;
+      const eveEntry = join(resolvePackageRoot(), "dist", "src", "__otel-test-entry.js");
+      const virtualEveEntry = {
+        name: "test:eve-entry",
+        resolveId(source: string, importer?: string) {
+          if (source === eveEntry) return eveEntry;
+          return source === "@opentelemetry/api" && importer === eveEntry
+            ? "\0default-otel-api"
+            : null;
         },
         load(id: string) {
-          return id === "\0vendored-otel-api" ? 'export const marker = "vendored-1.9.1";\n' : null;
+          if (id === eveEntry) return 'export { marker } from "@opentelemetry/api";\n';
+          return id === "\0default-otel-api" ? 'export const marker = "default-1.9.1";\n' : null;
         },
       };
       const chunk = await buildSingleRolldownChunk("hosted-graph otel peer test", {
-        input: entry,
+        input: eveEntry,
         output: { comments: false, format: "esm" },
         platform: "node",
         plugins: [
@@ -369,14 +372,14 @@ describe("hosted graph substitutions", () => {
             authoredPackageRoot: appRoot,
             externals: NO_EXTERNALS,
           }),
-          fallback,
+          virtualEveEntry,
         ],
       });
       return chunk.code;
     };
 
     expect(await bundleWithAppOtel("1.10.0")).toContain("peer-esm-1.10.0");
-    expect(await bundleWithAppOtel(undefined)).toContain("vendored-1.9.1");
-    expect(await bundleWithAppOtel("2.0.0")).toContain("vendored-1.9.1");
+    expect(await bundleWithAppOtel(undefined)).toContain("default-1.9.1");
+    expect(await bundleWithAppOtel("2.0.0")).toContain("default-1.9.1");
   });
 });

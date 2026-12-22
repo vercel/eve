@@ -626,4 +626,60 @@ describe("policy-as-harness default model-call layers", () => {
     expect(capAttempts).toBe(2);
     expect(cap).toBe(4096);
   });
+
+  it("handles all three finishReason=length empty-response branches and caps consecutive length retries at 1", async () => {
+    const truncatedAttempts: HarnessRequest[] = [];
+    const truncatedErr = new EmptyModelResponseError({
+      finishReason: "length",
+      truncatedToolNames: ["write_file"],
+    });
+    expect(truncatedErr.message).toContain("output length limit while streaming write_file");
+    const wrappedTruncated = createModelCallError({
+      cause: truncatedErr,
+      message: truncatedErr.message,
+      reason: { finishReason: "length", kind: "empty_response" },
+      retryable: true,
+    });
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
+          truncatedAttempts.push(req);
+          throw wrappedTruncated;
+        }),
+      ),
+    ).rejects.toBe(wrappedTruncated);
+    expect(truncatedAttempts).toHaveLength(2);
+    expect(truncatedAttempts[1]?.reasoning).toBe("low");
+    const truncatedNudge = String(truncatedAttempts[1]?.messages.at(-1)?.content);
+    expect(truncatedNudge).toContain("write_file");
+    expect(truncatedNudge).toContain("single-step output length limit");
+    expect(truncatedNudge).toContain("smaller modular files");
+
+    const hiddenAttempts: HarnessRequest[] = [];
+    const hiddenErr = new EmptyModelResponseError({ finishReason: "length" });
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async (req) => {
+          hiddenAttempts.push(req);
+          throw hiddenErr;
+        }),
+      ),
+    ).rejects.toBe(hiddenErr);
+    expect(hiddenAttempts).toHaveLength(2);
+    expect(hiddenAttempts[1]?.reasoning).toBe("low");
+    const hiddenNudge = String(hiddenAttempts[1]?.messages.at(-1)?.content);
+    expect(hiddenNudge).toContain("single-step output length limit before emitting a tool call");
+
+    let nonLengthAttempts = 0;
+    const nonLengthErr = new EmptyModelResponseError({ finishReason: "stop" });
+    await expect(
+      inContext(new ContextContainer(), () =>
+        runCallStage(DEFAULT_STACK, makeTurnCallCtx(), async () => {
+          nonLengthAttempts += 1;
+          throw nonLengthErr;
+        }),
+      ),
+    ).rejects.toBe(nonLengthErr);
+    expect(nonLengthAttempts).toBe(4);
+  });
 });

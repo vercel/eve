@@ -1,8 +1,5 @@
-import { z } from "#compiled/zod/index.js";
-
-import { cause, conforming, envelopeOf, errorInfo, id, jsonObject, known } from "../common.js";
 import type { Cause, Envelope, ErrorInfo, JsonObject } from "../envelope.js";
-import { type TraceContext, traceContext } from "./session.js";
+import type { TraceContext } from "./session.js";
 
 /** The payload of `turn.started`: a turn begins, with what caused it and the turn it follows. */
 export interface TurnStartedData {
@@ -48,36 +45,3 @@ export type TurnSettled = Envelope<"turn.settled", TurnSettledData>;
 export type TurnPaused = Envelope<"turn.paused", TurnPausedData>;
 /** Any fact in the `turn` family. */
 export type TurnFact = TurnStarted | TurnPaused | TurnSettled;
-
-export const turnSchemas = {
-  "turn.paused": envelopeOf(
-    "turn.paused",
-    conforming<TurnPausedData>()(
-      z.object({ awaiting: z.array(z.object({ interactionId: id })), turnId: id }),
-    ),
-  ),
-  "turn.settled": envelopeOf(
-    "turn.settled",
-    conforming<TurnSettledData>()(
-      z.object({
-        cause: cause.optional(),
-        error: errorInfo.optional(),
-        outcome: known<TurnOutcome>(),
-        reply: z.array(id).optional(),
-        turnId: id,
-      }),
-    ),
-  ),
-  "turn.started": envelopeOf(
-    "turn.started",
-    conforming<TurnStartedData>()(
-      z.object({
-        cause,
-        follows: id.nullable(),
-        metadata: jsonObject.optional(),
-        trace: traceContext.optional(),
-        turnId: id,
-      }),
-    ),
-  ),
-};

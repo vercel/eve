@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { cp } from "node:fs/promises";
-import { join, posix, win32 } from "node:path";
+import { dirname, join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -53,6 +53,7 @@ export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
     quickjsAssetsDir === undefined
       ? createWorkflowQuickJSStubPlugin()
       : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
+    createWorkflowWorldFactoryStubPlugin(),
     createSideEffectModulesPlugin(input.appRoot, [
       ...stepTargets,
       stepsPath,
@@ -253,7 +254,9 @@ function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
       handler(_id: string, importer?: string) {
         if (
           importer !== undefined &&
-          /\/compiled\/(?:@workflow\/core|_chunks)\//.test(normalizePath(importer))
+          /\/(?:vendor\/(?:workflow-core|_chunks)|node_modules\/.*@workflow\/core)\//.test(
+            normalizePath(importer),
+          )
         ) {
           return WORKFLOW_QUICKJS_STUB_ID;
         }
@@ -264,6 +267,50 @@ function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
       filter: { id: exactRegex(WORKFLOW_QUICKJS_STUB_ID) },
       handler() {
         return WORKFLOW_QUICKJS_STUB_SOURCE;
+      },
+    },
+  };
+}
+
+const WORKFLOW_WORLD_FACTORY_STUB_ID = "#eve/workflow-world-factory-stub.mjs";
+
+const WORKFLOW_WORLD_FACTORY_STUB_SOURCE = [
+  'export function createWorld() { throw new Error("Unsupported in eve: @workflow/core createWorld()"); }',
+].join("\n");
+
+function createWorkflowWorldFactoryStubPlugin(): NitroBuildPlugin {
+  return {
+    name: "eve:workflow-world-factory-stub",
+    resolveId: {
+      filter: { id: /^@workflow\/world-(?:local|vercel)$/ },
+      handler(_id: string, importer?: string) {
+        if (
+          importer !== undefined &&
+          /\/node_modules\/.*@workflow\/core\//.test(normalizePath(importer))
+        ) {
+          return WORKFLOW_WORLD_FACTORY_STUB_ID;
+        }
+        return null;
+      },
+    },
+    load: {
+      filter: { id: exactRegex(WORKFLOW_WORLD_FACTORY_STUB_ID) },
+      handler() {
+        return WORKFLOW_WORLD_FACTORY_STUB_SOURCE;
+      },
+    },
+    transform: {
+      filter: { id: /@workflow[\\/]world-local[\\/]dist[\\/]init\.js$/ },
+      handler(code: string, id: string) {
+        if (!code.includes("version: 'bundled'")) return null;
+        const manifestPath = join(dirname(id), "..", "package.json");
+        if (!existsSync(manifestPath)) return null;
+        const { version } = JSON.parse(readFileSync(manifestPath, "utf8")) as { version?: string };
+        if (typeof version !== "string" || version.length === 0) return null;
+        return {
+          code: code.replace("version: 'bundled'", `version: ${JSON.stringify(version)}`),
+          map: null,
+        };
       },
     },
   };

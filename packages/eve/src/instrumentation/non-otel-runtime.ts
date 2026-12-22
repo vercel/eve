@@ -1,4 +1,4 @@
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { createLogger, formatError } from "#context/logging.js";
 import {
   createInstrumentationHooks,

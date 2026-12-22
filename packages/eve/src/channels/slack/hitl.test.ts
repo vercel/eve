@@ -806,4 +806,25 @@ describe("buildAnsweredBlocks", () => {
     expect(answer.text.text.length).toBeLessThanOrEqual(SLACK_SECTION_TEXT_MAX_LENGTH);
     expect(answer.text.text).toMatch(/^:white_check_mark: \*x+\.\.\.\*$/u);
   });
+
+  it("converts markdown bold to Slack mrkdwn on HITL prompts while preserving escaping", () => {
+    const freeform = renderInteractionPostParts(
+      makeRequest({ allowFreeform: true, prompt: "Review **report & logs** <urgent>" }),
+    );
+    expect(freeform.controls.text).toBe("Review *report &amp; logs* &lt;urgent&gt;");
+    expect((freeform.controls.blocks[0] as { text: { text: string } }).text.text).toBe(
+      "Review *report &amp; logs* &lt;urgent&gt;",
+    );
+
+    const card = renderInteractionBlocks(
+      makeRequest({
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+        prompt: "Deploy **staging**?",
+      }),
+    );
+    expect((card[0] as { body: { text: string } }).body.text).toBe("Deploy *staging*?");
+  });
 });

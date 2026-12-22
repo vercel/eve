@@ -1,15 +1,15 @@
-import * as workflowRuntime from "#compiled/@workflow/core/runtime.js";
+import * as workflowRuntime from "@workflow/core/runtime";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { configuredWorkflowVm } from "#hosts/workflow/runtime/vm-mode.js";
 import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { parseWorkflowVmEnv } from "#shared/workflow-vm.js";
 
-export * from "#compiled/@workflow/core/runtime.js";
+export * from "@workflow/core/runtime";
 export type {
   StartOptionsWithoutDeploymentId,
   WorkflowFunction,
   WorkflowMetadata,
-} from "#compiled/@workflow/core/runtime/start.js";
+} from "@workflow/core/runtime/start";
 
 async function resolveCurrentDeploymentIdForStart(rawWorld: unknown): Promise<string | undefined> {
   try {
@@ -86,4 +86,4 @@ export function setWorld(world: unknown): void {
   workflowRuntime.setWorld(world as Parameters<typeof workflowRuntime.setWorld>[0]);
 }
 
-export { resolveRunEncryptionKey } from "#compiled/@workflow/core/runtime/helpers.js";
+export { resolveRunEncryptionKey } from "@workflow/core/runtime/helpers";

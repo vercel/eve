@@ -5,6 +5,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { ResponseSegment } from "#client/session-utils.js";
 import { type Channel, defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
+import { defineState } from "#definitions/authoring/state.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
@@ -245,5 +246,43 @@ describe("channel event delivery", () => {
     expect(settledTurns).toHaveLength(2);
     expect(prompts).toHaveLength(2);
     expect(prompts[1]).toContain("Background alert: deployment succeeded.");
+  });
+
+  it("provides active eve context so defineState works inside a channel deliver hook", async () => {
+    const deliveredCount = defineState("test/deliver-count", () => 0);
+    const observedCounts: number[] = [];
+    const channel = defineChannel({
+      deliver: async (payload) => {
+        deliveredCount.update((count) => count + 1);
+        observedCounts.push(deliveredCount.get());
+        return { message: payload.message };
+      },
+      routes,
+    });
+    const readCount = defineTool({
+      description: "Read the delivery count.",
+      inputSchema: z.object({}),
+      execute: async () => ({ count: deliveredCount.get() }),
+    });
+    const toolOutputs: unknown[] = [];
+    const readTurns = new Set<string | null>();
+
+    await converse({
+      channel,
+      followUps: ["Alice: follow-up"],
+      name: "channel-deliver-state-context",
+      respond: ({ lastUserMessage, toolResults }) => {
+        if (!readTurns.has(lastUserMessage)) {
+          readTurns.add(lastUserMessage);
+          return { toolCalls: [{ name: "readCount" }] };
+        }
+        toolOutputs.push(toolResults.at(-1)?.output);
+        return "Done.";
+      },
+      tools: { readCount },
+    });
+
+    expect(observedCounts).toEqual([1, 2]);
+    expect(toolOutputs).toEqual([{ count: 1 }, { count: 2 }]);
   });
 });

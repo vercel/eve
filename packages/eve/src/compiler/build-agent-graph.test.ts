@@ -21,7 +21,7 @@ import { createScheduleCollectionClient } from "#schedules/runtime/collection-cl
 import { ContextContainer } from "#context/container.js";
 import { readScheduleCollectionSource } from "#shared/schedule-collection-definition.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import {
   EVE_NAMESPACE_NAMES,
@@ -446,7 +446,12 @@ describe("buildAgentGraph source graph", () => {
     { provider: "parallel" },
     { provider: "browserbase" },
     { provider: "tako" },
+    {
+      provider: "exa",
+      providerOptions: { exa: { contents: { highlights: { maxCharacters: 200 } }, numResults: 5 } },
+    },
     { fallback: "exa", provider: "native" },
+    { fallback: "exa", provider: "native", providerOptions: { exa: { type: "fast" } } },
   ])(
     "preserves the %o search selection through serialization and runtime preparation",
     async (selection) => {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { getEmoji, Message, type ReactionEvent } from "#compiled/chat/index.js";
+import { getEmoji, Message, type ReactionEvent } from "chat";
 import {
   dispatchIMessageTapbacks,
   iMessageTapbackText,

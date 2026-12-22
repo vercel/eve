@@ -6,7 +6,7 @@ const runtimeStartMock = vi.fn();
 const runtimeGetWorldMock = vi.fn();
 const activeShimMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   getWorld: (...args: unknown[]) => runtimeGetWorldMock(...args),
   start: (...args: unknown[]) => runtimeStartMock(...args),
 }));

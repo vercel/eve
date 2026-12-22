@@ -57,20 +57,28 @@ because Gateway ignores a 1-hour TTL under it, and places its own breakpoints, a
 called model. eve rejects `promptCache` on other
 Gateway models; use `providerOptions.gateway.caching` instead.
 
+Set `modelOptions.experimentalCacheAwareWaits: true` (off by default) to announce the active model's Anthropic prompt-cache wait budget (`~5m` / `<=240s` or `~1h` / `<=3000s`) in user-role context messages whenever model caching state changes. This helps models keep sleeps and polls within a warm cache without shortening user-requested delays. Unlike `promptCache`, `experimentalCacheAwareWaits` is accepted on any model, including non-Anthropic AI Gateway models (announcements emit only while the active model has an Anthropic prompt cache). This option is experimental and may change or be removed in any release.
+
 ## Compaction
 
-Compaction summarizes older turns as the conversation approaches the context window, and is on by default. The token count includes the fixed checkpoint prompt, so compaction starts before the conversation alone reaches the threshold. Lower `compaction.threshold`, a fraction from `0` to `1`, to compact sooner:
+Compaction summarizes older turns as the conversation approaches the context window, and is on by default. The token count includes the fixed checkpoint prompt, so compaction starts before the conversation alone reaches the threshold. Configure `compaction` to lower `threshold` (a fraction from `0` to `1`) or choose a dedicated summary model:
 
 ```ts title="agent/agent.ts"
 export default defineAgent({
   model: "anthropic/claude-opus-5.5",
   compaction: {
     threshold: 0.75, // default 0.9
+    model: "openai/gpt-5.4-mini",
+    // modelContextWindowTokens: 128_000, // optional override for unlisted models
   },
 });
 ```
 
-See [Default harness](/docs/concepts/default-harness#compaction) for how the loop applies it.
+- `compaction.threshold`: fraction of the primary model's context window that triggers compaction (defaults to `0.9`).
+- `compaction.model`: optional static AI Gateway model ID or `EveLanguageModel` used only for generating compaction summaries. Omit it to summarize with the active turn model. Summary calls can't hold a turn for a sign-in, so `compaction.model` does not accept `defineModel` values. On OpenAI Responses models, setting `compaction.model` also switches from OpenAI native compaction to text summaries.
+- `compaction.modelContextWindowTokens`: optional override for the compaction summary model's context window, in tokens. When set, eve uses it verbatim and skips the AI Gateway catalog lookup (same escape hatch as the top-level `modelContextWindowTokens`).
+
+See [Default harness](/docs/concepts/default-harness#compaction) for how the loop applies compaction, and [Harness](/docs/experimental/harness) for custom compaction strategies (`textCompaction`, `nativeCompaction`, `referenceCompaction`).
 
 ## Runtime limits
 
@@ -150,10 +158,31 @@ export default defineAgent({
 ```
 
 Set `sessionUsage: false`, or a callback that always returns `false`, to leave
-sessions uncapped. eve calls a `sessionUsage` callback before each model call
+sessions uncapped. To fail the session immediately instead of asking a person
+for approval, pass the structured form `{ limit, onExceed }` with
+`onExceed: "fail"` (`onExceed` defaults to `"ask"`):
+
+```ts title="agent/agent.ts"
+export default defineAgent({
+  model: "anthropic/claude-opus-5.5",
+  limits: {
+    sessionUsage: {
+      limit: ({ total }) => (total.costUsd ?? 0) >= 5,
+      onExceed: "fail", // default "ask"
+    },
+  },
+});
+```
+
+With `onExceed: "fail"`, eve terminates the session immediately with
+`SESSION_USAGE_LIMIT_REACHED` as soon as `limit` returns `true`—even in
+interactive sessions that can request human input.
+
+eve calls a `sessionUsage` callback before each model call
 once the window has usage. The model call that crosses a limit finishes, because
-exact usage arrives after the call completes. Before the next model call, eve
-pauses the turn (`turn.paused`) and sends a continuation prompt:
+exact usage arrives after the call completes. Under the default `"ask"` policy,
+before the next model call, eve pauses the turn (`turn.paused`) and sends a
+continuation prompt:
 
 | Option       | Result                                                                                                                                                                         |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

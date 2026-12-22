@@ -1,6 +1,6 @@
 import type { ToolResultPart } from "ai";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { Approval } from "#approval/definition.js";
 import type { ContextReader } from "#context/key.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
@@ -57,6 +57,7 @@ export interface RouteContext {
 export interface Route {
   readonly inputSchema: JsonObject;
   readonly prewarmTargetField?: string;
+  normalizeInput?(input: unknown): unknown;
   target(input: unknown, ctx: RouteContext): RouteTarget | RouteMiss;
   repair?(toolName: string, input: JsonObject): JsonObject | undefined;
   explain?(

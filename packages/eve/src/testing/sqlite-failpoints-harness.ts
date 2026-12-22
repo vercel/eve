@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { expect } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession } from "#embed/core-session.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";

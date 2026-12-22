@@ -17,7 +17,7 @@ import { writeAgentReference } from "#runtime/sessions/session-agent-key.js";
 import { withPublished } from "#testing/session-machine.js";
 import { createTestSessionState } from "#testing/session-state.js";
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
+vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getWorkflowMetadata: () => ({}),
 }));

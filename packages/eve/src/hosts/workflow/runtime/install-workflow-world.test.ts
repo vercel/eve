@@ -10,9 +10,9 @@ import {
 import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { trace as vendoredTrace } from "#compiled/@opentelemetry/api/index.js";
-import { registerOTel } from "#compiled/@vercel/otel/index.js";
-import { createWorld } from "#compiled/@workflow/world-local/index.js";
+import { trace as vendoredTrace } from "@opentelemetry/api";
+import { registerOTel } from "@vercel/otel";
+import { createWorld } from "@workflow/world-local";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
   closeWorkflowWorld,

@@ -194,6 +194,10 @@ type SystemModelMessage = {
 type UserModelMessage = {
   role: "user";
   content: UserContent;
+  /** User-message kind set by eve (for example `"user"`, `"task.result"`, or `"context.instruction"`), when present. */
+  readonly kind?: HistoryMessageKind | (string & {});
+  /** Message metadata set by eve (for example `{ "eve.imported": true }`), when present. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
   providerOptions?: ProviderOptions;
 };
 

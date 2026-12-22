@@ -15,10 +15,10 @@ import { messageForRequest } from "#client/file-parts.js";
 import { StreamDelivery, type ClientSendReceipt, type Delivery } from "#client/delivery.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import {
-  DEFAULT_STREAM_RECONNECT_POLICY,
   followStreamIterable,
   openStreamBody,
   openedStreamFromResponse,
+  resolveStreamReconnectPolicy,
   sleep,
   type FollowedEvent,
   type OpenedStream,
@@ -54,6 +54,7 @@ interface FollowSessionOptions extends SessionStreamOptions {
   readonly headers?: Readonly<Record<string, string>>;
   readonly opened?: PendingStream;
   readonly onCaughtUp?: () => void;
+  readonly onPosition?: (position: number) => void;
   readonly resolveReconnectPolicy?: () => SessionStreamOptions["reconnect"];
   readonly resolveHeaders?: () => Readonly<Record<string, string>> | undefined;
 }
@@ -97,6 +98,7 @@ export class ClientSession implements SessionHandle {
       undefined,
       undefined,
       canStreamInline ? 0 : undefined,
+      input.operationId,
     );
     const acceptedAt = Date.now();
     const { deliveryId, early, sessionId } = await acceptTurnResponse(context, response);
@@ -232,7 +234,7 @@ export class ClientSession implements SessionHandle {
         credentials: this.#context.credentials,
         redirect: this.#context.redirect,
         resolveHeaders: () => this.#context.resolveHeaders(input.headers),
-        retryPolicy: { ...DEFAULT_STREAM_RECONNECT_POLICY, maxAttempts: 1 },
+        retryPolicy: { ...resolveStreamReconnectPolicy(input.reconnect), maxAttempts: 1 },
         signal,
         startIndex,
       }),
@@ -370,6 +372,10 @@ export class ClientSession implements SessionHandle {
       headers: options?.headers,
       opened: options?.opened,
       onCaughtUp: options?.onCaughtUp,
+      onPosition: (position) => {
+        this.#advanceStreamIndex(position);
+        options?.onPosition?.(position);
+      },
       resolveHeaders: options?.resolveHeaders,
       resolveReconnectPolicy: options?.resolveReconnectPolicy,
       signal: options?.signal,
@@ -390,6 +396,7 @@ export class ClientSession implements SessionHandle {
 
   #readStream(input: {
     readonly onCaughtUp?: () => void;
+    readonly onPosition?: (position: number) => void;
     readonly opened?: PendingStream;
     readonly resolveReconnectPolicy?: () => SessionStreamOptions["reconnect"];
     readonly follow?: boolean;
@@ -401,6 +408,7 @@ export class ClientSession implements SessionHandle {
   }): AsyncIterable<FollowedEvent> {
     return followStreamIterable({
       onCaughtUp: input.onCaughtUp,
+      onPosition: input.onPosition,
       opened: input.opened,
       follow: input.follow,
       baseUrl: this.#context.baseUrl,
@@ -480,7 +488,10 @@ async function postCreateSession(
   options: CreateSessionOptions,
 ): Promise<Response> {
   const headers = await context.resolveHeaders(options.headers);
-  const body = options.stubs === undefined ? undefined : JSON.stringify({ stubs: options.stubs });
+  const payload: Record<string, unknown> = {};
+  if (options.stubs !== undefined) payload.stubs = options.stubs;
+  if (options.operationId !== undefined) payload.operationId = options.operationId;
+  const body = Object.keys(payload).length === 0 ? undefined : JSON.stringify(payload);
   if (body !== undefined) headers.set("content-type", "application/json");
   const fetchImpl: typeof fetch = context.fetch ?? ((url, init) => globalThis.fetch(url, init));
   const response = await fetchImpl(createClientUrl(context.baseUrl, EVE_SESSION_ROUTE_PATH), {
@@ -511,6 +522,7 @@ async function postTurn(
   inbox?: string,
   onSent?: () => void,
   streamStartIndex?: number,
+  operationId?: string,
 ): Promise<Response> {
   const body = createMessageBody(input, requireMessage);
   if (body === null) {
@@ -521,6 +533,7 @@ async function postTurn(
     );
   }
   if (stubs !== undefined) body.stubs = stubs;
+  if (operationId !== undefined) body.operationId = operationId;
   if (inbox !== undefined) body.inbox = inbox;
 
   const headers = await context.resolveHeaders(input.headers);
@@ -655,7 +668,10 @@ function createMessageBody(
     body.turnPolicy = input.turnPolicy;
   }
   if (input.clientContext !== undefined) body.clientContext = input.clientContext;
-  if ("metadata" in input && input.metadata !== undefined) body.metadata = input.metadata;
+  if (!requireMessage && input.idempotencyKey !== undefined) {
+    body.idempotencyKey = input.idempotencyKey;
+  }
+  if (input.metadata !== undefined) body.metadata = input.metadata;
   const outputSchema = serializeOutputSchema(input.outputSchema);
   if (outputSchema !== undefined) body.outputSchema = outputSchema;
 

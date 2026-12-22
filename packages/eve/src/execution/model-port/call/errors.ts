@@ -142,15 +142,6 @@ export function describeModelCallError(error: unknown, modelErrors?: ModelErrors
   };
 }
 
-export function extractUpstreamRejectionMessage(
-  error: unknown,
-  modelErrors?: ModelErrorsPort,
-): UpstreamRejectionSummary | null {
-  const signals = extractErrorSignals(error);
-  const gw = gwOf(signals, null, modelErrors);
-  return gw ? (gw.rejection ?? null) : coreRejection(signals);
-}
-
 export function extractUnsupportedProviderToolTypes(error: unknown): readonly string[] {
   const found = new Set<string>();
   const scan = (v: unknown): void => {
@@ -223,11 +214,25 @@ export function extractMaxOutputTokensRejection(
 export class EmptyModelResponseError extends Error {
   readonly finishReason?: string;
   readonly reasoningTail?: string;
-  constructor(options?: { cause?: unknown; finishReason?: string; reasoningTail?: string }) {
-    super("The model did not return a response. Please try again.", options);
+  readonly truncatedToolNames?: readonly string[];
+  constructor(options?: {
+    cause?: unknown;
+    finishReason?: string;
+    reasoningTail?: string;
+    truncatedToolNames?: readonly string[];
+  }) {
+    const truncated = options?.truncatedToolNames?.length
+      ? ` while streaming ${options.truncatedToolNames.join(", ")}`
+      : "";
+    const message =
+      options?.finishReason === "length"
+        ? `The model hit the output length limit${truncated} before producing a complete response. Please try again with a smaller or split request.`
+        : "The model did not return a response. Please try again.";
+    super(message, options);
     this.name = "EmptyModelResponseError";
     this.finishReason = options?.finishReason;
     this.reasoningTail = options?.reasoningTail;
+    this.truncatedToolNames = options?.truncatedToolNames;
   }
 }
 
@@ -467,14 +472,6 @@ export function isContextOverflowError(error: unknown): boolean {
   if (isModelCallError(error)) return error.reason.kind === "context_overflow";
   const s = extractErrorSignals(error);
   return summarizeKnownErrorSignals(s)?.id === "model-context-overflow" || isOverflow(s);
-}
-
-export function isImageRejectionError(error: unknown): boolean {
-  if (isModelCallError(error)) {
-    return error.reason.kind === "request_rejected" && error.reason.imageRejected === true;
-  }
-  const s = extractErrorSignals(error);
-  return summarizeKnownErrorSignals(s)?.id === "model-image-rejected" || isImageRejection(s);
 }
 
 export function toModelCallError(error: unknown, modelErrors?: ModelErrorsPort): ModelCallError {

@@ -433,9 +433,9 @@ describe("session inbox and control edge cases", () => {
     );
     expect(received).toHaveLength(3);
     expect(received.map((delivery) => delivery.source)).toEqual([
-      { channel: "subagent" },
-      { channel: "http" },
-      { channel: "subagent" },
+      { channel: "subagent", channelName: "subagent" },
+      { channel: "http", channelName: "test" },
+      { channel: "subagent", channelName: "subagent" },
     ]);
     expect(received.map((delivery) => [delivery.turnId, delivery.outcome])).toEqual([
       ["turn_0", "handled"],

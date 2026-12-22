@@ -248,7 +248,7 @@ const stubs = [
 ];
 ```
 
-`researcher` replaces the whole subagent; `researcher/list_tasks` replaces only that subagent's list tool. The built-in `agent` uses `agent/list_tasks`. The model still sees the usual tool names. A root rule never matches a subagent's tool with the same name.
+`researcher` replaces the whole subagent; `researcher/list_tasks` replaces only that subagent's list tool. Root-copy delegations — the built-in `agent`, `agent({ models })`, `agentRouter()`, and custom workflows — use `agent/<tool>`, such as `agent/list_tasks`. Dynamic tools in extension subagents use their runtime qualified name, such as `core__writer/label_note`. The model still sees the usual tool names. A root rule never matches a subagent's tool with the same name.
 
 Repeated sessions of a subagent at the same path share that rule's sequence. Remote agents don't receive stub rules, so replace the whole remote agent tool.
 

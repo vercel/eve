@@ -20,7 +20,7 @@ import {
 import type { JsonObject } from "#shared/json.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { resolveModelProfile } from "#execution/model-port/model-profile.js";
+import { resolveModelProfile } from "#testing/model-profile.js";
 import {
   decideApproval,
   buildToolSet,
@@ -528,6 +528,88 @@ describe("buildToolSet", () => {
       expect(getOutputJsonSchema(result.web_search)).toEqual(expectedOutputSchema);
     },
   );
+
+  it("forwards Exa options through buildToolSetWithProviderTools for direct and fallback Exa", async () => {
+    const directTools: HarnessToolMap = new Map<string, HarnessToolDefinition>([
+      [
+        "web_search",
+        {
+          behavior: {
+            availability: [],
+            handling: {
+              kind: "provider-tool",
+              provider: "exa",
+              providerOptions: {
+                exa: {
+                  contents: { highlights: { maxCharacters: 200 } },
+                  numResults: 5,
+                  type: "fast",
+                },
+              },
+            },
+          },
+          description: "Web search.",
+          inputSchema: jsonSchema({}),
+          name: "web_search",
+        },
+      ],
+    ]);
+
+    const directResult = await buildToolSetWithProviderTools({
+      profile: resolveModelProfile("openai/gpt-5.4"),
+      describe: describeTool,
+      tools: directTools,
+    });
+    expect(directResult.web_search).toMatchObject({
+      args: {
+        contents: { highlights: { maxCharacters: 200 } },
+        numResults: 5,
+        type: "fast",
+      },
+      id: "gateway.exa_search",
+      type: "provider",
+    });
+
+    const fallbackTools: HarnessToolMap = new Map<string, HarnessToolDefinition>([
+      [
+        "web_search",
+        {
+          behavior: {
+            availability: [],
+            handling: {
+              fallback: "exa",
+              kind: "provider-tool",
+              provider: "native",
+              providerOptions: { exa: { numResults: 3 } },
+            },
+          },
+          description: "Web search.",
+          inputSchema: jsonSchema({}),
+          name: "web_search",
+        },
+      ],
+    ]);
+
+    const xaiResult = await buildToolSetWithProviderTools({
+      profile: resolveModelProfile("xai/grok-4"),
+      describe: describeTool,
+      tools: fallbackTools,
+    });
+    expect(xaiResult.web_search).toMatchObject({
+      args: {
+        contents: { highlights: { maxCharacters: 1_000 } },
+        numResults: 3,
+      },
+      id: "gateway.exa_search",
+    });
+
+    const openaiResult = await buildToolSetWithProviderTools({
+      profile: resolveModelProfile("openai/gpt-5.4"),
+      describe: describeTool,
+      tools: fallbackTools,
+    });
+    expect(openaiResult.web_search).toMatchObject({ id: "openai.web_search" });
+  });
 
   it("injects Parallel when configured for an AI Gateway model", async () => {
     const tools: HarnessToolMap = new Map<string, HarnessToolDefinition>([

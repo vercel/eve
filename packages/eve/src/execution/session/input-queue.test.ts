@@ -241,6 +241,66 @@ describe("SessionInputQueue", () => {
     expect(queue.takeNext()).toMatchObject({ sequences: [thanks] });
   });
 
+  it("keeps queued and steering deliveries separate when auth attributes or subject differ", () => {
+    const base = {
+      attributes: { action_token: "tok-1", ref: "a" },
+      authenticator: "slack",
+      issuer: "slack:T1",
+      principalId: "ALICE",
+      principalType: "user" as const,
+      subject: "sub-1",
+    };
+    const diffAttr = { ...base, attributes: { action_token: "tok-1", ref: "b" } };
+    const diffSubject = { ...base, subject: "sub-2" };
+    const turn = { callerCallId: undefined, principal: principalOf(base) };
+
+    const steerQueue = new SessionInputQueue([]);
+    const s1 = steerQueue.enqueueDelivery({
+      auth: base,
+      kind: "deliver",
+      payloads: [{ message: "first" }],
+    })!.sequence;
+    const s2 = steerQueue.enqueueDelivery({
+      auth: diffAttr,
+      kind: "deliver",
+      payloads: [{ message: "second" }],
+    })!.sequence;
+    const s3 = steerQueue.enqueueDelivery({
+      auth: diffSubject,
+      kind: "deliver",
+      payloads: [{ message: "third" }],
+    })!.sequence;
+    const admitted = new Set([s1, s2, s3]);
+    expect(steerQueue.takeSteering(admitted, turn)?.sequences).toEqual([s1]);
+    expect(steerQueue.takeSteering(admitted, turn)?.sequences).toEqual([s2]);
+    expect(steerQueue.takeSteering(admitted, turn)?.sequences).toEqual([s3]);
+  });
+
+  it("coalesces deliveries whose only difference is a preserved attribute, keeping the latest value", () => {
+    const send = (queue: SessionInputQueue, token: string | undefined, ref = "a") =>
+      queue.enqueueDelivery({
+        auth: {
+          attributes: { ref, ...(token !== undefined && { action_token: token }) },
+          authenticator: "slack",
+          principalId: "ALICE",
+          principalType: "user",
+        },
+        kind: "deliver",
+        payloads: [{ message: "hello" }],
+        preserveAuthAttributes: ["action_token"],
+        turnPolicy: "queue",
+      })!.sequence;
+    const queue = new SessionInputQueue([]);
+    const batch = [undefined, "tok-1", "tok-2", undefined].map((token) => send(queue, token));
+    const otherRef = send(queue, "tok-3", "b");
+
+    expect(queue.takeNext()).toMatchObject({
+      delivery: { auth: { attributes: { action_token: "tok-2", ref: "a" } } },
+      sequences: batch,
+    });
+    expect(queue.takeNext()).toMatchObject({ sequences: [otherRef] });
+  });
+
   describe("deliveries from an outside event source", () => {
     const alice = {
       attributes: {},

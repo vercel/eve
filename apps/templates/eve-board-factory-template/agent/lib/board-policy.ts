@@ -1,0 +1,136 @@
+import type {
+  BoardToolAuthorizeRequest,
+  BoardToolDecision,
+  BoardToolName,
+} from "@eve/board/channel";
+import type { SessionAuthContext } from "eve/context";
+import { factory } from "../../app/api/board/[[...path]]/factory.ts";
+import {
+  githubSender,
+  latestTrigger,
+  type GitHubSender,
+  type ThreadMessage,
+} from "../../lib/github.ts";
+import { agentBoard, threadHasInternalMessages, threadOf } from "./board.ts";
+import { verifyGitHubWriter } from "./credentials.ts";
+import { isAgentOrWatcher } from "./identity.ts";
+
+/** Everyday `@eve/board` tools available on trusted internal turns (never watch, board-discovery, or channel-admin tools). */
+export const TRUSTED_BOARD_TOOLS: ReadonlySet<BoardToolName> = new Set([
+  "actors",
+  "assign_task",
+  "block_task",
+  "cancel_schedule",
+  "channels",
+  "claim_task",
+  "complete_task",
+  "create_task",
+  "download",
+  "fail_task",
+  "label",
+  "note",
+  "post",
+  "react",
+  "read",
+  "release_task",
+  "reply",
+  "schedule",
+  "schedules",
+  "tasks",
+]);
+
+type AuthLike = Pick<SessionAuthContext, "attributes"> | null | undefined;
+type ThreadView = {
+  message: ThreadMessage & { by: { principal: string; profile: string | null } };
+  replies: (ThreadMessage & { by: { principal: string; profile: string | null } })[];
+};
+
+export type TurnBoardTrust =
+  | { readonly kind: "denied" }
+  | { readonly kind: "untrusted-github"; readonly thread: string; readonly canRead: boolean }
+  | { readonly kind: "trusted"; readonly thread: string };
+
+export type BoardPolicyDeps = {
+  readThread(thread: string): Promise<ThreadView | null>;
+  readMe(): Promise<{ principal: string } | null>;
+  isVerifiedWriter(sender: GitHubSender, root: ThreadMessage): Promise<boolean>;
+};
+
+const inFlightLookups = new Map<string, Promise<TurnBoardTrust>>();
+
+function defaultDeps(): BoardPolicyDeps {
+  const board = agentBoard(factory);
+  return {
+    readThread: (thread) => board.thread(thread),
+    readMe: () => board.me(),
+    isVerifiedWriter: (sender, root) => verifyGitHubWriter(sender, root),
+  };
+}
+
+async function resolveLiveTrust(thread: string, deps: BoardPolicyDeps): Promise<TurnBoardTrust> {
+  const [view, me] = await Promise.all([
+    deps.readThread(thread).catch(() => null),
+    deps.readMe().catch(() => null),
+  ]);
+  if (!view || !me) return { kind: "denied" };
+  const trigger = latestTrigger(view, isAgentOrWatcher(me.principal));
+  const sender = githubSender(trigger);
+  if (sender === null) return { kind: "trusted", thread };
+  if (await deps.isVerifiedWriter(sender, view.message).catch(() => false)) {
+    return { kind: "trusted", thread };
+  }
+  return {
+    kind: "untrusted-github",
+    thread,
+    canRead: !threadHasInternalMessages(view, me.principal),
+  };
+}
+
+/**
+ * Resolves the board trust tier directly from live board state without relying on hook ordering
+ * or cross-turn caches. Concurrent calls for the same thread share a single in-flight lookup and
+ * clear it immediately on settlement. Fails closed when thread identity cannot be verified.
+ */
+export async function resolveTurnBoardTrust(
+  auth: AuthLike,
+  deps?: BoardPolicyDeps,
+): Promise<TurnBoardTrust> {
+  const thread = threadOf({ auth: { current: auth, initiator: null } });
+  if (!thread) return { kind: "denied" };
+
+  const activeDeps = deps ?? defaultDeps();
+  const inFlight = inFlightLookups.get(thread);
+  if (inFlight) return inFlight;
+  const promise = resolveLiveTrust(thread, activeDeps).finally(() => {
+    if (inFlightLookups.get(thread) === promise) inFlightLookups.delete(thread);
+  });
+  inFlightLookups.set(thread, promise);
+  return promise;
+}
+
+/**
+ * Factory `authorizeTool` callback for `@eve/board`: gates tool visibility and returns a
+ * thread-level `BoardToolScope` whenever an untrusted GitHub turn must stay confined to its thread.
+ */
+export async function authorizeFactoryBoardTool(
+  request: Pick<BoardToolAuthorizeRequest, "tool" | "auth">,
+  deps?: BoardPolicyDeps,
+): Promise<BoardToolDecision> {
+  const { tool, auth } = request;
+  if (!TRUSTED_BOARD_TOOLS.has(tool)) return false;
+  const trust = await resolveTurnBoardTrust(auth, deps);
+  switch (trust.kind) {
+    case "denied":
+      return false;
+    case "untrusted-github":
+      if (tool === "reply" || tool === "react") {
+        return { thread: trust.thread, attachments: false };
+      }
+      if (tool === "read" && trust.canRead) {
+        return { thread: trust.thread, attachments: false };
+      }
+      return false;
+    case "trusted":
+      return true;
+  }
+}

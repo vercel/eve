@@ -3,11 +3,7 @@ import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
 import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
-import {
-  HookNotFoundError,
-  RunExpiredError,
-  WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError, RunExpiredError, WorkflowRunNotFoundError } from "@workflow/errors";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { readSessionEventStream } from "#execution/session-event-stream.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
@@ -17,7 +13,7 @@ import { sessions } from "#public/server/index.js";
 const getHookByTokenMock = vi.fn();
 const getRunMock = vi.fn();
 const getRunMetadataMock = vi.fn();
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   getHookByToken: (...args: unknown[]) => getHookByTokenMock(...args),
   getRun: (...args: unknown[]) => getRunMock(...args),
   getWorld: async () => ({ runs: { get: getRunMetadataMock } }),

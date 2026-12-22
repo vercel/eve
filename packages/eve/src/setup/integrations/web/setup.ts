@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import semver from "#compiled/semver/index.js";
+import semver from "semver";
 import type { RegistrySetupCompletion } from "#setup/registry-setup-protocol.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
 import type { PackageManagerKind } from "#setup/package-manager.js";

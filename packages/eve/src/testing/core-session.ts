@@ -1,6 +1,6 @@
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { expect, onTestFinished } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { Approval } from "#approval/definition.js";
 import { conversationOf } from "#client/conversation.js";

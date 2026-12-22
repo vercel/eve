@@ -1,5 +1,4 @@
 import { enforceDurableContinuationStepLimit } from "#execution/core/max-steps-harness.js";
-import type { ToolResultPart } from "ai";
 
 import { stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
 import {
@@ -26,10 +25,9 @@ import {
 } from "#execution/core/tool-registration.js";
 import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
 import {
-  projectAndFinalizeToolOutput,
+  projectToolSettlement,
   toolOutputScope,
 } from "#execution/tool-port/project-tool-output.js";
-import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { StepCoordinates } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
@@ -64,7 +62,6 @@ import type { StepCatalog } from "#shared/step-catalog.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import type { ToolSchemaSource } from "#tools/schema.js";
 
-const errorText = (value: string): ToolResultPart["output"] => ({ type: "error-text", value });
 const textEncoder = /*#__PURE__*/ new TextEncoder();
 const NEVER_ABORTED_SIGNAL = /*#__PURE__*/ (() => new AbortController().signal)();
 const parkForever = (): Promise<never> => new Promise<never>(() => {});
@@ -339,16 +336,15 @@ export function createBuiltinDurableDriver(
     toolName: string | undefined,
     message: string,
   ): Promise<void> => {
-    const base = errorText(message);
-    const projected =
-      runtime.config.harness && runtime.hostPorts
-        ? await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
-            authoredProjection: false,
-            callId,
-            output: base,
-            toolName: toolName ?? "",
-          })
-        : base;
+    const projected = await projectToolSettlement({
+      callId,
+      ctx: runtime.ctx,
+      isError: true,
+      output: message,
+      scope:
+        runtime.config.harness && runtime.hostPorts ? toolOutputScope(runtime, store) : undefined,
+      toolName: toolName ?? "",
+    });
     await settleContinuationCall(runtime, store, callId, toolName, projected);
   };
   const settleValue = async (
@@ -360,24 +356,19 @@ export function createBuiltinDurableDriver(
     output: JsonValue,
     isError: boolean,
   ) => {
-    const p = def
-      ? await toolCallModelOutput(runtime.ctx, def, output, callId)
-      : { type: "json" as const, value: output };
-    const rawOutput = isError
-      ? p.type === "text"
-        ? errorText(p.value)
-        : ({ type: "error-json", value: output } as const)
-      : p;
-    const settledOutput =
-      toolName === undefined || !runtime.config?.harness || !runtime.hostPorts
-        ? rawOutput
-        : await projectAndFinalizeToolOutput(toolOutputScope(runtime, store), {
-            authoredProjection: def?.toModelOutput !== undefined,
-            callId,
-            definition: def,
-            output: rawOutput,
-            toolName,
-          });
+    const settledOutput = await projectToolSettlement({
+      callId,
+      ctx: runtime.ctx,
+      definition: def,
+      isError,
+      output,
+      projectErrorOutput: true,
+      scope:
+        toolName !== undefined && runtime.config?.harness && runtime.hostPorts
+          ? toolOutputScope(runtime, store)
+          : undefined,
+      toolName: toolName ?? "",
+    });
     await settleContinuationCall(
       runtime,
       store,

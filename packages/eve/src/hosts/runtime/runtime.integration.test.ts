@@ -4,16 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { MockLanguageModelV3 } from "ai/test";
-import { PGlite } from "@electric-sql/pglite";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import { contextStorage } from "#context/container.js";
 import { installedInProcessRuntime } from "#execution/hosts.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { memory } from "#hosts/runtime/fenced-strategy.js";
+import { memory, storage as kvStorage } from "#hosts/runtime/fenced-strategy.js";
 import { loadAgent } from "#hosts/runtime/load-agent.js";
-import { postgres, sqlite } from "#hosts/runtime/node-strategies.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { registerStreamContractChecker } from "#protocol/session-events/checker.js";
@@ -28,18 +27,12 @@ const mktemp = (prefix: string) => {
   return dir;
 };
 
-const pglite = await PGlite.create();
-
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { force: true, recursive: true });
 });
 
-afterAll(async () => {
-  await pglite.close();
-});
-
 describe("eve/experimental/agent Node & serverless strategies", () => {
-  it("persists across runtime restarts on sqlite(path) with approval and built-in ask_question", async () => {
+  it("persists across runtime restarts on kv(sqlite) with approval and built-in ask_question", async () => {
     const dbPath = join(mktemp("eve-rt-sqlite-"), "sessions.db");
     let step = 0;
     const makeAgent = () => ({
@@ -64,13 +57,13 @@ describe("eve/experimental/agent Node & serverless strategies", () => {
       },
     });
 
-    const rt1 = createAgent(makeAgent(), { storage: sqlite(dbPath) });
+    const rt1 = createAgent(makeAgent(), { storage: kvStorage(createSqliteStorage(dbPath)) });
     const r1 = await (await rt1.session("s-sql").send("Deploy prod")).result();
     expect(r1.status).toBe("awaiting-input");
     const approvalId = r1.interactions[0]!.interactionId;
     await rt1.close();
 
-    const rt2 = createAgent(makeAgent(), { storage: sqlite(dbPath) });
+    const rt2 = createAgent(makeAgent(), { storage: kvStorage(createSqliteStorage(dbPath)) });
     const snap = await rt2.session("s-sql").snapshot();
     expect(snap.pending).toHaveLength(1);
     const r2 = await (
@@ -81,9 +74,10 @@ describe("eve/experimental/agent Node & serverless strategies", () => {
     await rt2.close();
   });
 
-  it("persists encrypted sessions on postgres(pglite)", async () => {
+  it("persists encrypted sessions on kv(sqlite)", async () => {
     const key = new Uint8Array(32).fill(5);
     const secretPrompt = "SUPER-SECRET-ORDER-999";
+    const adapter = createSqliteStorage(":memory:");
     const rt = createAgent(
       {
         instructions: "Echo.",
@@ -91,20 +85,20 @@ describe("eve/experimental/agent Node & serverless strategies", () => {
         modelContextWindowTokens: 128_000,
       },
       {
-        storage: postgres(pglite, {
+        storage: kvStorage(adapter, {
           encryption: { key },
-          table: "eve_rt_pg_test",
         }),
       },
     );
 
-    const res = await (await rt.session("s-pg").send(secretPrompt)).result();
+    const res = await (await rt.session("s-kv").send(secretPrompt)).result();
     expect(res.reply).toBe("Handled secretly.");
-    const raw = await pglite.query<{ value: string }>('SELECT value FROM "eve_rt_pg_test"');
-    expect(raw.rows.length).toBeGreaterThan(0);
-    for (const row of raw.rows) {
-      expect(row.value).not.toContain(secretPrompt);
-      expect(row.value.startsWith("enc1:")).toBe(true);
+    const keys = await adapter.list("");
+    expect(keys.length).toBeGreaterThan(0);
+    for (const storedKey of keys) {
+      const entry = await adapter.get(storedKey);
+      expect(entry?.value).not.toContain(secretPrompt);
+      expect(entry?.value.startsWith("enc1:")).toBe(true);
     }
     await rt.close();
   });
@@ -308,7 +302,9 @@ export default defineTool({
         provider: "test",
       });
       const storage =
-        kind === "memory" ? memory() : sqlite(join(mktemp("eve-rt-live-"), "live.db"));
+        kind === "memory"
+          ? memory()
+          : kvStorage(createSqliteStorage(join(mktemp("eve-rt-live-"), "live.db")));
       const rt = createAgent(
         {
           instructions: "Stream a greeting.",

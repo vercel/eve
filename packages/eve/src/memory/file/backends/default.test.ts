@@ -1,9 +1,9 @@
-import { get, put } from "#compiled/@vercel/blob/index.js";
+import { get, put } from "@vercel/blob";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { defaultFileMemoryBackend } from "#memory/file/backends/default.js";
 
-vi.mock("#compiled/@vercel/blob/index.js", () => ({
+vi.mock("@vercel/blob", () => ({
   BlobPreconditionFailedError: class BlobPreconditionFailedError extends Error {},
   get: vi.fn(),
   put: vi.fn(),

@@ -64,7 +64,7 @@ A `content.completed` handler that posts the reply itself, instead of calling `n
 To keep eve's fallbacks for a reply you render, post it with `postCompletedSlackReply`. eve tries, in order:
 
 1. Your `blocks`, when given, with `text` as the notification text. `text` defaults to `markdown`.
-2. Your `markdown` as one native Markdown message, when it fits in 12,000 characters. eve tries it when you gave no blocks or Slack refused them as too large or malformed.
+2. Your `markdown` as one native Markdown message, when it fits in 12,000 characters. eve tries it when you gave no blocks, Slack refused them as too large or malformed, or Slack returned `fatal_error` (because Slack may have posted the blocks before returning `fatal_error`, the reply can appear twice).
 3. Your `markdown` as the `eve-response.md` snippet, when it's longer or Slack refuses the Markdown message.
 
 Other errors, including a failed upload, go to your handler; if your handler doesn't catch them, eve posts the notice. Slack caps the combined text of all `markdown` blocks in one message at 12,000 characters. A reply that fits in `markdown_text` can still be refused as blocks.
@@ -146,7 +146,7 @@ export default slackChannel({
 
 `status(ctx, next)` controls a turn's Slack status synchronously without side effects. `ctx` carries `turnId`, `phase` (`"working"`, `"paused"`, or `"settled"`), `view`, `codeChannel`, `quiet`, and `audience`. It returns `{ text, session }`: `text` is the thread typing indicator (`assistant.threads.setStatus`) or `null`, and `session` is the Agent Session state (`"processing"`, `"suspended"`, `"active"`) or `null`.
 
-eve diffs updates, owns queueing, keepalives, and backoff, skips `"suspended"`/`"active"` if `"processing"` was never sent, and always clears an opened session to `"active"` when the turn settles. Override `received` as well to suppress initial typing text or prevent a code channel from opening a session before the turn starts. This renderer keeps typing indicators in ordinary threads until a `plan` tool runs, then enables Agent Session status (and Slack's Stop button):
+eve runs it as the turn progresses and on each 75-second refresh of visible text, diffs updates, owns queueing and backoff, skips `"suspended"`/`"active"` if `"processing"` was never sent, and always clears an opened session to `"active"` when the turn settles. Override `received` as well to suppress initial typing text or prevent a code channel from opening a session before the turn starts. This renderer keeps typing indicators in ordinary threads until a `plan` tool runs, then enables Agent Session status (and Slack's Stop button):
 
 ```ts title="agent/channels/slack.ts"
 import { defineSlackRenderer, slackChannel } from "eve/channels/slack";
@@ -176,7 +176,7 @@ export default slackChannel({ renderers: [deferredStop] });
 | `answeredBy`  | The Slack user ID whose answer stands or decided the request, when known.                                                                                                                                                   |
 | `view`        | The session snapshot, for the selectors from `eve/events`.                                                                                                                                                                  |
 
-It returns `controls`, the message with eve's buttons or select, and an optional `details` message that eve posts before the controls. Each is a `SlackCardMessage` with `blocks` and `text`, the shape `taskCard` returns. Slack sends the whole controls message back with every click, so put long content in `details`. eve's default approval card keeps the tool input it shows short: up to 10 top-level fields, 500 characters per value, and 1,500 characters in all. Requests asked together share one details message, which eve deletes once its last open request ends. This renderer shows a `plan-create` tool's steps as the approval's details:
+It returns `controls`, the message with eve's buttons or select, and an optional `details` message that eve posts before the controls. Each is a `SlackCardMessage` with `blocks` and `text`, the shape `taskCard` returns. Slack sends the whole controls message back with every click, so put long content in `details`. eve's default approval card keeps the tool input it shows short: up to 10 top-level fields sharing a 3,000-character fair-share budget (no fixed per-value cap). Requests asked together share one details message, which eve deletes once its last open request ends. This renderer shows a `plan-create` tool's steps as the approval's details:
 
 ```ts title="agent/channels/slack.ts"
 import { defineSlackRenderer, slackChannel } from "eve/channels/slack";

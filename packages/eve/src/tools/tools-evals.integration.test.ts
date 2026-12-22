@@ -1,7 +1,7 @@
 // @linux-only: in-process channel-metadata, dynamic-tool compiler resolver, and web_fetch evals
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { defineChannel, isChannel, POST } from "#channels/index.js";
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";

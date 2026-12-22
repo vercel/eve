@@ -1,7 +1,7 @@
 import { jsonSchema, type TextStreamPart, type ToolSet } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
-import { appendTaskContext, commitCallEntry } from "#execution/tasks/model-step.js";
+import { appendTaskContext, commitCallEntry } from "#execution/core/background-tasks.js";
 import { readTaskTable, writeTaskTable } from "#execution/tasks/table.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { toolOutputContext } from "#testing/tool-output-context.js";

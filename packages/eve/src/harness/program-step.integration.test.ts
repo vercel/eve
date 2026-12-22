@@ -4,13 +4,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
+import { stampedWorkflowBody } from "#testing/workflow-fixtures/stamped-workflow-body.js";
+import {
+  runWorkflowProgram,
+  runWorkflowProgramExecute,
+  runWorkflowProgramTask,
+} from "#hosts/workflow/dynamic-workflow/tool.js";
+import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createStreamChecker, type Violation } from "#protocol/session-events/checker.js";
 import { isStoredLine } from "#protocol/session-events/envelope.js";
@@ -21,10 +29,11 @@ import { defineOpenAPIConnection } from "#definitions/authoring/connections/open
 import agentTool from "#public/tools/agent.js";
 import { workflow } from "#public/tools/workflow.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -316,5 +325,282 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
         expect(await violations(runtime, delivery.sessionId)).toEqual([]);
       },
     );
+  });
+
+  it("gates workflow({ mode: 'execute', tools: true }) dynamically per turn via defineDynamic()", async () => {
+    let offerWorkflow = false;
+    const offeredTools: string[][] = [];
+    const results: ProgramResults = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt, tools }) => {
+          const names = (tools ?? []).map((entry) => entry.name);
+          offeredTools.push(names);
+          const read = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.output] : [],
+                )
+              : [],
+          );
+          if (names.includes("workflow") && read.length === 0) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({ js: 'return await tools.echo({ text: "hello" });' }),
+                toolCallId: "call-dynamic-program",
+                toolName: "workflow",
+              },
+            ]);
+          }
+          if (read.length > 0 && results.length === 0) {
+            const output = read.at(-1)!;
+            results.push("value" in output ? output.value : output);
+          }
+          return textStreamResult(names.includes("workflow") ? "Program done." : "No workflow.");
+        },
+        modelId: "dynamic-program-scripted",
+        provider: "eve-test",
+      }),
+    );
+
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "dynamic-program-session",
+      },
+      tools: {
+        echo: defineTool({
+          description: "Echo a message.",
+          execute: async ({ text }: { text: string }) => ({ echoed: text }),
+          inputSchema: {
+            properties: { text: { type: "string" } },
+            required: ["text"],
+            type: "object",
+          },
+        }),
+        workflow: defineDynamic(() =>
+          offerWorkflow ? workflow({ mode: "execute", tools: true }) : null,
+        ),
+      },
+    });
+
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      try {
+        const alice = address(runtime, "alice-dynamic-program");
+        const first = await alice.send("Turn one without workflow.", { auth: null });
+        expect((await first.result()).reply).toBe("No workflow.");
+        expect(offeredTools[0]).toContain("echo");
+        expect(offeredTools[0]).not.toContain("workflow");
+
+        offerWorkflow = true;
+        const second = await alice.send("Turn two with workflow.", { auth: null });
+        expect((await second.result()).reply).toBe("Program done.");
+        expect(offeredTools.at(-1)).toContain("workflow");
+        expect(results).toEqual([
+          {
+            calls: { completed: 1 },
+            result: { echoed: "hello" },
+          },
+        ]);
+        expect(await violations(runtime, second.sessionId)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    });
+  });
+
+  it("gates workflow({ mode: 'execute' }) dynamically per turn, executes in QuickJS, and enforces maxSubagents", async () => {
+    let offerWorkflow = false;
+    const offeredTools: string[][] = [];
+    const results: ProgramResults = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt, tools }) => {
+          if (JSON.stringify(prompt.at(-1)).includes("Ping child")) {
+            return textStreamResult("Child reply.");
+          }
+          const names = (tools ?? []).map((entry) => entry.name);
+          offeredTools.push(names);
+          const read = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.output] : [],
+                )
+              : [],
+          );
+          if (names.includes("workflow") && read.length === 0) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({
+                  js: "return { answer: 6 * 7, agents: Object.keys(ctx.agents) };",
+                }),
+                toolCallId: "call-dynamic-exec-ok",
+                toolName: "workflow",
+              },
+            ]);
+          }
+          if (names.includes("workflow") && read.length === 1) {
+            results.push("value" in read[0]! ? read[0]!.value : read[0]!);
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({
+                  js: 'const first = await ctx.agent("agent", { message: "Ping child" }); try { await ctx.agent("agent", { message: "Ping child" }); return { first, second: "unexpected" }; } catch (error) { return { first, secondError: error.message }; }',
+                }),
+                toolCallId: "call-dynamic-exec-limit",
+                toolName: "workflow",
+              },
+            ]);
+          }
+          if (read.length === 2 && results.length === 1) {
+            results.push("value" in read[1]! ? read[1]!.value : read[1]!);
+          }
+          return textStreamResult(names.includes("workflow") ? "Execute done." : "No workflow.");
+        },
+        modelId: "dynamic-execute-scripted",
+        provider: "eve-test",
+      }),
+    );
+
+    const workflowBody = stampedWorkflowBody(runWorkflowProgramExecute, runWorkflowProgram);
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "dynamic-execute-session",
+      },
+      tools: {
+        workflow: defineDynamic(() =>
+          offerWorkflow ? workflow({ maxSubagents: 1, mode: "execute" }) : null,
+        ),
+      },
+    });
+
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      runtime.registerWorkflow(workflowBody.workflowId, workflowBody.body);
+      try {
+        const alice = address(runtime, "alice-dynamic-execute");
+        const first = await alice.send("Turn one without workflow.", { auth: null });
+        expect((await first.result()).reply).toBe("No workflow.");
+        expect(offeredTools[0]).not.toContain("workflow");
+
+        offerWorkflow = true;
+        const second = await alice.send("Turn two with execute workflow.", { auth: null });
+        expect((await second.result()).reply).toBe("Execute done.");
+        expect(offeredTools.at(-1)).toContain("workflow");
+        expect(offeredTools.at(-1)).not.toContain(TASK_WAIT_TOOL_NAME);
+        expect(results[0]).toEqual({ agents: ["agent"], answer: 42 });
+        expect(results[1]).toEqual({
+          first: "Child reply.",
+          secondError: expect.stringContaining(
+            'WORKFLOW_PROGRAM_SUBAGENT_LIMIT_REACHED: workflow may invoke at most 1 agents; "agent" was not called.',
+          ),
+        });
+        expect(await violations(runtime, second.sessionId)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    });
+  });
+
+  it("gates workflow({ mode: 'task' }) dynamically per turn and delivers background QuickJS task results", async () => {
+    let offerWorkflow = false;
+    const offeredTools: string[][] = [];
+    const seenTaskResults: string[] = [];
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async ({ prompt, tools }) => {
+          const names = (tools ?? []).map((entry) => entry.name);
+          offeredTools.push(names);
+          const promptJson = JSON.stringify(prompt);
+          if (promptJson.includes('"queued":42') || promptJson.includes('\\"queued\\":42')) {
+            seenTaskResults.push(promptJson);
+            return textStreamResult("Task result received.");
+          }
+          const read = prompt.flatMap((message) =>
+            message.role === "tool"
+              ? message.content.flatMap((part) =>
+                  part.type === "tool-result" ? [part.output] : [],
+                )
+              : [],
+          );
+          if (names.includes("workflow") && read.length === 0) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({ js: "return { queued: 21 * 2 };" }),
+                toolCallId: "call-dynamic-task",
+                toolName: "workflow",
+              },
+            ]);
+          }
+          if (read.length === 1 && names.includes(TASK_WAIT_TOOL_NAME)) {
+            return toolCallsStreamResult([
+              {
+                input: JSON.stringify({}),
+                toolCallId: "call-dynamic-task-wait",
+                toolName: TASK_WAIT_TOOL_NAME,
+              },
+            ]);
+          }
+          return textStreamResult(names.includes("workflow") ? "Waiting." : "No workflow.");
+        },
+        modelId: "dynamic-task-scripted",
+        provider: "eve-test",
+      }),
+    );
+
+    const workflowBody = stampedWorkflowBody(runWorkflowProgramTask, runWorkflowProgram);
+    const test = await createTestRuntime({
+      agent: {
+        definition: defineAgent({
+          defaultTools: false,
+          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+        }),
+        name: "dynamic-task-session",
+      },
+      tools: {
+        workflow: defineDynamic(() =>
+          offerWorkflow ? workflow({ maxSubagents: 2, mode: "task" }) : null,
+        ),
+      },
+    });
+
+    await test.run(async () => {
+      const runtime = createLocalRuntime({
+        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      });
+      runtime.registerWorkflow(workflowBody.workflowId, workflowBody.body);
+      try {
+        const alice = address(runtime, "alice-dynamic-task");
+        const first = await alice.send("Turn one without task workflow.", { auth: null });
+        expect((await first.result()).reply).toBe("No workflow.");
+        expect(offeredTools[0]).not.toContain("workflow");
+        expect(offeredTools[0]).not.toContain(TASK_WAIT_TOOL_NAME);
+        expect(offeredTools[0]).not.toContain(TASK_CANCEL_TOOL_NAME);
+
+        offerWorkflow = true;
+        const second = await alice.send("Turn two with task workflow.", { auth: null });
+        expect((await second.result()).reply).toBe("Task result received.");
+        expect(offeredTools.at(-1)).toContain("workflow");
+        expect(offeredTools.at(-1)).toContain(TASK_WAIT_TOOL_NAME);
+        expect(offeredTools.at(-1)).toContain(TASK_CANCEL_TOOL_NAME);
+        expect(seenTaskResults).toHaveLength(1);
+        const events = await recorded(runtime, second.sessionId);
+        expect(eventData(events, "task.started")).toHaveLength(1);
+        expect(await violations(runtime, second.sessionId)).toEqual([]);
+      } finally {
+        await runtime.dispose();
+      }
+    });
   });
 });

@@ -1,5 +1,5 @@
-import { sendSlackResponseUrl } from "#compiled/@chat-adapter/slack/api.js";
-import { escapeSlackText } from "#compiled/@chat-adapter/slack/format.js";
+import { sendSlackResponseUrl } from "@chat-adapter/slack/api";
+import { escapeSlackText } from "@chat-adapter/slack/format";
 import { callSlackApi } from "#channels/slack/api.js";
 import { buildAnsweredBlocks, isHitlAction } from "#channels/slack/hitl.js";
 import { SLACK_CARD_SUBTEXT_MAX_LENGTH, truncateCardSubtext } from "#channels/slack/limits.js";

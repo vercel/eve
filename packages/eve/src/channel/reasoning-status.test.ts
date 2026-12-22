@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { reasoningStatus } from "#channel/reasoning-status.js";
+import { plainStatusText, reasoningStatus } from "#channel/reasoning-status.js";
 
 describe("reasoningStatus", () => {
   it.each([
@@ -59,5 +59,15 @@ describe("reasoningStatus", () => {
 
   it("returns nothing when no piece reads as prose", () => {
     expect(reasoningStatus("```\n1234\n```", { complete: true, maxLength: 50 })).toBeUndefined();
+  });
+});
+
+describe("plainStatusText", () => {
+  it.each([
+    ["Checking **claim_task** and *open_autofix_pr*", "Checking claim_task and open_autofix_pr"],
+    ["Checking **claim-task** and *open-autofix-pr*", "Checking claim-task and open-autofix-pr"],
+    ["Checking __a*b__ and _c*d_", "Checking a*b and c*d"],
+  ])("strips emphasis from %j", (status, expected) => {
+    expect(plainStatusText(status)).toBe(expected);
   });
 });

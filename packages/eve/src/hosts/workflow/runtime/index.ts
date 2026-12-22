@@ -1,8 +1,8 @@
-import * as core from "#compiled/@workflow/core/index.js";
+import * as core from "@workflow/core";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { lock } from "#hosts/workflow/runtime/lock.js";
 
-export * from "#compiled/@workflow/core/index.js";
+export * from "@workflow/core";
 
 export const createHook = ((...args: Parameters<typeof core.createHook>) => {
   const shim = activeInProcessWorkflowShim();

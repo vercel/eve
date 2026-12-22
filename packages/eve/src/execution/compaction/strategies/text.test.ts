@@ -364,4 +364,22 @@ describe("textCompaction({ placement })", () => {
   it("rejects a placement other than top or bottom", () => {
     expect(() => textCompaction({ placement: "middle" as never })).toThrow("placement");
   });
+
+  it("forwards providerOptions, reasoning, and maxOutputTokens", async () => {
+    const { ctx, requests } = context("manual");
+    const longHistory = [user("First."), answer(filler), user("Latest.")];
+
+    const compacted = await runText({
+      maxOutputTokens: 2048,
+      providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+      reasoning: "low",
+    })(withHistory(ctx, longHistory));
+
+    expect(compacted).toBeDefined();
+    expect(requests[0]).toMatchObject({
+      maxOutputTokens: 2048,
+      providerOptions: { anthropic: { cacheControl: { type: "ephemeral" } } },
+      reasoning: "low",
+    });
+  });
 });

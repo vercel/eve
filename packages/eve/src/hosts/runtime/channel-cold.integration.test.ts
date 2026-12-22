@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";

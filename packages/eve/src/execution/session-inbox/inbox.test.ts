@@ -30,8 +30,8 @@ function hookTokens(inbox: SessionInboxHandle): readonly string[] {
 
 const createHookMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   createHook: (...args: unknown[]) => createHookMock(...args),
   getWritable: vi.fn(),
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),

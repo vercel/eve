@@ -1,8 +1,8 @@
-import { PrewarmResponseSchema, type PrewarmSessionResult } from "#protocol/prewarm-session.js";
+import { parsePrewarmResponse, type PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import { createClientError } from "#client/client-error.js";
 import type { ClientSessionContext } from "#client/session.js";
 import { createClientUrl } from "#client/url.js";
-import { DeliveryResponseSchema, type DeliveryReceipt } from "#protocol/delivery.js";
+import { parseDeliveryResponse, type DeliveryReceipt } from "#protocol/delivery.js";
 import {
   createEveSessionCancelRoutePath,
   createEveSessionClearRoutePath,
@@ -43,9 +43,9 @@ export async function prewarmClientSession(input: {
   } catch {
     throw new Error(`Prewarm route returned invalid JSON (${response.status}).`);
   }
-  const result = PrewarmResponseSchema.safeParse(payload);
-  if (!result.success) throw new Error("Prewarm route returned an invalid response.");
-  return { status: result.data.status };
+  const result = parsePrewarmResponse(payload);
+  if (result === undefined) throw new Error("Prewarm route returned an invalid response.");
+  return { status: result.status };
 }
 
 export async function sendClientControl(input: {
@@ -83,8 +83,8 @@ export async function sendClientControl(input: {
   } catch {
     throw new Error(`${input.kind} route returned invalid JSON (${response.status}).`);
   }
-  const result = DeliveryResponseSchema.safeParse(payload);
-  if (!result.success || result.data.sessionId !== input.sessionId)
+  const result = parseDeliveryResponse(payload);
+  if (result === undefined || result.sessionId !== input.sessionId)
     throw new Error(`${input.kind} route returned an invalid delivery receipt.`);
-  return { sessionId: result.data.sessionId, deliveryId: result.data.deliveryId };
+  return { sessionId: result.sessionId, deliveryId: result.deliveryId };
 }

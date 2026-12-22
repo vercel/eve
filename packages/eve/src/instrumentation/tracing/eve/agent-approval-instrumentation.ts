@@ -7,12 +7,7 @@ import type {
 } from "#instrumentation/lifecycle.js";
 import { resumeTool } from "#instrumentation/tracing/eve/agent-tool-instrumentation.js";
 import type { AgentActionTraceState } from "#instrumentation/tracing/eve/agent-trace-state.js";
-import type {
-  AgentRun,
-  ApprovalOperation,
-  ToolOperation,
-  TurnOperation,
-} from "#compiled/@vercel/agent-runs/index.js";
+import type { AgentRun, ApprovalOperation, ToolOperation, TurnOperation } from "@vercel/agent-runs";
 
 export function createAgentApprovalInstrumentation(input: {
   readonly tracing: AgentRun;

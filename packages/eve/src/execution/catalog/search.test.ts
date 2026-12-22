@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   catalogContext,

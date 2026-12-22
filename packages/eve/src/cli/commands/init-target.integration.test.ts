@@ -83,6 +83,18 @@ describe("resolveInitTarget", () => {
     });
   });
 
+  it("does not misclassify a Next.js project with a bare hooks/ directory as an existing eve project", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-nextjs-hooks-");
+    await mkdir(join(projectPath, "hooks"));
+    await writeFile(join(projectPath, "hooks", "use-auth.ts"), "export {};\n");
+    await writeFile(join(projectPath, "package.json"), "{}\n");
+
+    await expect(resolveTarget(projectPath, ".")).resolves.toEqual({
+      kind: "existing",
+      projectPath,
+    });
+  });
+
   it("stops when the target is already an eve project", async () => {
     const projectPath = await createScratchDirectory("eve-init-target-eve-");
     await mkdir(join(projectPath, "agent"));
@@ -102,6 +114,40 @@ describe("resolveInitTarget", () => {
     await expect(resolveTarget(parentDirectory, "workspace")).rejects.toThrow(
       "An eve project already exists",
     );
+  });
+
+  it("still detects a flat-layout eve project that keeps its prompt in instructions/", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-instructions-dir-");
+    await mkdir(join(projectPath, "instructions"), { recursive: true });
+    await writeFile(join(projectPath, "instructions", "01-intro.md"), "You are helpful.\n");
+    await writeFile(join(projectPath, "package.json"), "{}\n");
+
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("An eve project already exists");
+  });
+
+  it("still detects a flat-layout eve project with package.json eve dependency and tools/ but no prompt files", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-flat-tools-");
+    await writeFile(
+      join(projectPath, "package.json"),
+      JSON.stringify({ dependencies: { eve: "^0.1.0" }, name: "flat-agent" }),
+    );
+    await mkdir(join(projectPath, "tools"));
+
+    await expect(resolveTarget(projectPath, ".")).rejects.toThrow("An eve project already exists");
+  });
+
+  it("allows init in an existing app with eve in package.json and only a root hooks/ directory", async () => {
+    const projectPath = await createScratchDirectory("eve-init-target-nextjs-eve-hooks-");
+    await writeFile(
+      join(projectPath, "package.json"),
+      JSON.stringify({ dependencies: { eve: "^0.1.0", next: "^15.0.0" }, name: "my-next-app" }),
+    );
+    await mkdir(join(projectPath, "hooks"));
+
+    await expect(resolveTarget(projectPath, ".")).resolves.toEqual({
+      kind: "existing",
+      projectPath,
+    });
   });
 
   it("lists arbitrary content with a runnable init hint and caps long entry lists", async () => {

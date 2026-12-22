@@ -15,7 +15,7 @@ import {
   ROOT_CONTEXT,
   SpanKind,
   trace as runtimeTrace,
-} from "#compiled/@opentelemetry/api/index.js";
+} from "@opentelemetry/api";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -23,7 +23,7 @@ import {
   withMcpToolCallSpan,
   withMcpToolsListSpan,
 } from "#connections/runtime/mcp-tracing.js";
-import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { otelTelemetry } from "@vercel/agent-runs";
 
 describe("MCP trace propagation", () => {
   let exporter: InMemorySpanExporter;
