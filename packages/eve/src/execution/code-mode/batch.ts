@@ -1,6 +1,7 @@
 import { asSchema, type ToolCallPart, type ToolResultPart } from "ai";
 
 import { stepCatalog } from "#definitions/harness/stack.js";
+import { parkDetachedStep } from "#execution/core/continuation-driver.js";
 import * as hitl from "#execution/core/hitl-handlers.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import * as TR from "#execution/core/tool-registration.js";
@@ -700,7 +701,7 @@ async function runCallToolsBatch(
   );
   const parkedResult =
     env.detached === true && res.outcome.kind === "waiting"
-      ? DT.parkDetachedStep(runtime, store, res.outcome.wakeAt)
+      ? parkDetachedStep(runtime, store, res.outcome.wakeAt)
       : res;
   return {
     kind: "parked",

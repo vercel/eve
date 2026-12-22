@@ -1,7 +1,12 @@
 import type { ToolResultPart } from "ai";
 
 import { ContextKey } from "#context/key.js";
-import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
+import {
+  parkSession,
+  workingTaskIdsOf,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/core/step-session.js";
 import type { SettledTaskWaitEntry } from "#execution/core/tool-registration.js";
 import { renderModelOutputText, renderTaskResults } from "#execution/tasks/render.js";
 import {
@@ -25,14 +30,19 @@ import {
   withdrawInteractions,
   type ContinuationTransitionHooks,
 } from "#harness/session-machine/transitions.js";
-import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
+import {
+  detachedOwnerOfCall,
+  detachedTreeContinuations,
+  hasForegroundBatches,
+} from "#harness/session-machine/view.js";
 import { isObject } from "#shared/guards.js";
 import type { StepCoordinates, StepResult } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
-import type {
-  ContinuationSummary,
-  ContinuationWakePayload,
-  ToolContinuation,
+import {
+  earliestWakeAt,
+  type ContinuationSummary,
+  type ContinuationWakePayload,
+  type ToolContinuation,
 } from "#kernel/continuation.js";
 import type { ClearedBy } from "#protocol/session-events/families/call-types.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
@@ -396,4 +406,37 @@ export async function completeDetachedContinuation(
     },
   ]);
   await wakeTaskWaiterOrDeliverResult(store, { block, id: existingTaskId, status });
+}
+
+export function parkDetachedStep(
+  rt: StepRuntime,
+  store: SessionStore,
+  wakeAt?: number,
+): StepResult {
+  const view = store.view();
+  const treeWake = earliestWakeAt(detachedTreeContinuations(view.turn));
+  const earliest =
+    wakeAt !== undefined && treeWake !== undefined
+      ? Math.min(wakeAt, treeWake)
+      : (wakeAt ?? treeWake);
+  if (!hasForegroundBatches(view.turn)) {
+    const held = workingTaskIdsOf(rt, store);
+    if (held.length > 0 && nextTaskHold.read(store.session().state) !== undefined) {
+      return {
+        outcome: {
+          kind: "waiting",
+          hold: { kind: "tasks", taskIds: held },
+          ...(earliest !== undefined && { wakeAt: earliest }),
+        },
+        session: store.session(),
+      };
+    }
+    return {
+      outcome: {
+        kind: activeTurnIdOf(view.projection) !== undefined ? "continue" : "idle",
+      },
+      session: store.session(),
+    };
+  }
+  return parkSession(rt, store, earliest);
 }
