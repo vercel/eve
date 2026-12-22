@@ -441,6 +441,7 @@ describe("createBareCoreAgent", () => {
     expect(hasStage(bare.harness, "call")).toBe(false);
     expect(hasStage(bare.harness, "compact")).toBe(false);
     expect(hasStage(bare.harness, "next")).toBe(false);
+    expect(hasStage(bare.harness, "steerWork")).toBe(false);
     expect(bare.tools.size).toBe(0);
 
     const { result } = await runCoreTurn(bare, "Say hello");

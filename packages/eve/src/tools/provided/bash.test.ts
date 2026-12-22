@@ -9,7 +9,7 @@ import { readTurnState } from "#harness/session-machine/state.js";
 import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { BASH_MAX_YIELD_SECONDS, BASH_YIELD_SECONDS } from "#sandbox/runtime/bash.js";
 import {
-  defineInternalHarness,
+  defineHarness,
   type HarnessSteerWorkContext,
   type SteerWorkDecision,
 } from "#shared/harness-definition.js";
@@ -476,13 +476,13 @@ describe("bash detach-on-steer", () => {
     vi.useRealTimers();
   });
 
-  it("does not arm yieldSignal or detach bash early when no steerWork stage is mounted", async () => {
+  it("does not arm yieldSignal or detach bash early when defaults are replaced without a steerWork stage", async () => {
     const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
     const prompts: string[] = [];
     const seenEvents: string[] = [];
     const session = createCoreSession({
       agent: {
-        harness: createBackgroundTasksHarness(),
+        harness: { replace: createBackgroundTasksHarness() },
         instructions: "Run bash.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -536,7 +536,7 @@ describe("bash detach-on-steer", () => {
     const observedSteeredByOnWake: (readonly SessionAuthContext[] | undefined)[] = [];
     const seenEvents: Array<{ readonly data?: Record<string, unknown>; readonly type: string }> =
       [];
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => {
         steerContexts.push(ctx);
         return "background";
@@ -544,7 +544,7 @@ describe("bash detach-on-steer", () => {
     });
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
         instructions: "Run bash.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -636,12 +636,12 @@ describe("bash detach-on-steer", () => {
     let clock = 10_000;
     const prompts: string[] = [];
     const seenEvents: string[] = [];
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => (ctx.isCrossPrincipal ? "keep" : "background"),
     });
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
         instructions: "Run bash.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -697,12 +697,12 @@ describe("bash detach-on-steer", () => {
   it("kills PID cleanly when steerWork returns cancel", async () => {
     const { runCommands, sandbox, spawned } = createControllableBashSandbox();
     const prompts: string[] = [];
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "cancel",
     });
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
         instructions: "Run bash.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -744,7 +744,7 @@ describe("bash detach-on-steer", () => {
     const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
     const seenEvents: string[] = [];
     const steerContexts: HarnessSteerWorkContext[] = [];
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => {
         steerContexts.push(ctx);
         return "background";
@@ -752,7 +752,7 @@ describe("bash detach-on-steer", () => {
     });
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+        harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
         instructions: "Run bash.",
         model: createScriptedModel((_opts, n) => {
           if (n === 1) {
@@ -896,7 +896,7 @@ describe("bash detach-on-steer", () => {
       },
     };
     const prompts: string[] = [];
-    const redactor = defineInternalHarness({
+    const redactor = defineHarness({
       async toolResult(_ctx, below) {
         const out = await below();
         if (out.type === "text") {
@@ -908,13 +908,13 @@ describe("bash detach-on-steer", () => {
         return out;
       },
     });
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
     const storage = memory();
     const session = createCoreSession({
       agent: {
-        harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness, redactor]),
+        harness: defineHarness([createBackgroundTasksHarness(), steerHarness, redactor]),
         instructions: "Run bash.",
         model: createScriptedModel((opts, n) => {
           prompts.push(JSON.stringify(opts.prompt));
@@ -952,5 +952,70 @@ describe("bash detach-on-steer", () => {
     const serializedHistory = JSON.stringify(await session.history());
     expect(serializedHistory).toContain("[REDACTED]");
     expect(serializedHistory).not.toContain("SECRET_DETACH_VALUE_99");
+  });
+
+  it("detaches bash by default via defaultSteeringHarness and lets user steerWork override to cancel", async () => {
+    const runScenario = async (overrideCancel: boolean) => {
+      const { finish, runCommands, sandbox, spawned } = createControllableBashSandbox();
+      const prompts: string[] = [];
+      const seenEvents: string[] = [];
+      const layers = [
+        createBackgroundTasksHarness(),
+        ...(overrideCancel ? [defineHarness({ steerWork: () => "cancel" })] : []),
+      ];
+      const session = createCoreSession({
+        agent: {
+          harness: layers.length === 1 ? layers[0]! : defineHarness(layers),
+          instructions: "Run bash.",
+          model: createScriptedModel((opts, n) => {
+            prompts.push(JSON.stringify(opts.prompt));
+            if (n === 1) {
+              return {
+                toolCall: { id: "bash-default-policy", input: { command: "make" }, name: "bash" },
+              };
+            }
+            return "Handled steer.";
+          }).model,
+          name: overrideCancel ? "bash-override-cancel" : "bash-default-bg",
+          tools: { bash: createBashTool({ yieldSeconds: 60 }) },
+        },
+        hostPorts: {
+          ...coreHost(),
+          host: {
+            ...coreHost().host,
+            stepLifecycle: {
+              openStep: async ({ ctx, session: stepSession }) => {
+                ctx.setVirtualContext(SandboxKey, { get: async () => sandbox as never } as never);
+                return { session: stepSession };
+              },
+            },
+          },
+        },
+        onEvent: (publication) => {
+          if (Array.isArray(publication)) {
+            for (const frame of publication) seenEvents.push(frame.type);
+          }
+        },
+        storage: memory(),
+      });
+
+      const first = session.send("Run build", { auth: aliceAuth });
+      await spawned;
+      const steer = session.send("Stop or answer", { auth: aliceAuth });
+      const [firstResult] = await Promise.all([first, steer]);
+      finish();
+      return { firstResult, prompts, runCommands, seenEvents };
+    };
+
+    const byDefault = await runScenario(false);
+    expect(byDefault.firstResult.status).toBe("parked");
+    expect(byDefault.seenEvents).toContain("task.started");
+    expect(byDefault.prompts[1]).toContain("Started task bash-default-policy");
+    expect(byDefault.runCommands.some((cmd) => cmd.includes("kill -TERM"))).toBe(false);
+
+    const overridden = await runScenario(true);
+    expect(overridden.firstResult.status).toBe("idle");
+    expect(overridden.seenEvents).not.toContain("task.started");
+    expect(overridden.runCommands.some((cmd) => cmd.includes("kill -TERM -- -4242"))).toBe(true);
   });
 });

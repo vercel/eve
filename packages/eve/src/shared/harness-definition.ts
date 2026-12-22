@@ -569,16 +569,28 @@ export interface HarnessDefinition {
     ctx: HarnessToolResultContext,
     below: Below<ToolModelOutput>,
   ) => Maybe<ToolModelOutput>;
+  readonly steerWork?: (
+    ctx: HarnessSteerWorkContext,
+    below: Below<SteerWorkDecision>,
+  ) => Maybe<SteerWorkDecision>;
   readonly next?: (ctx: HarnessNextContext, below: Below<HarnessAction>) => Maybe<HarnessAction>;
   readonly on?: HarnessOn;
 }
 
+/**
+ * Policy decision returned by a harness `steerWork` stage when a steering message arrives
+ * during in-flight foreground work: `"keep"` finishes in the foreground, `"cancel"` aborts
+ * or interrupts it, `"background"` detaches it into a background task (falling back to the
+ * work's default steering policy when detaching is unavailable), or
+ * `{ action: "background", fallback }` specifies the fallback explicitly.
+ */
 export type SteerWorkDecision =
   | "keep"
   | "cancel"
   | "background"
   | { readonly action: "background"; readonly fallback: "keep" | "cancel" };
 
+/** Context passed to a harness `steerWork` stage when a steering message arrives during foreground work. */
 export interface HarnessSteerWorkContext {
   readonly callId: string;
   readonly canBackground: boolean;
@@ -599,10 +611,6 @@ export interface InternalHarnessDefinition extends HarnessDefinition {
     ctx: HarnessToolScheduleContext,
     completeCalls: readonly ScheduledToolCallInput[],
   ) => Maybe<LengthCallAdmissionResult>;
-  readonly steerWork?: (
-    ctx: HarnessSteerWorkContext,
-    below: Below<SteerWorkDecision>,
-  ) => Maybe<SteerWorkDecision>;
 }
 
 /** Compiled, immutable harness value produced by {@link defineHarness}. */
@@ -622,7 +630,6 @@ const STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set(Object.keys(HARNESS_ST
 const INTERNAL_STAGES: ReadonlySet<string> = /*#__PURE__*/ new Set([
   "admitLengthCalls",
   "scheduleToolCalls",
-  "steerWork",
 ]);
 const STAGE_TYPES: Readonly<Record<string, readonly string[]>> = {
   instructions: ["function", "string"],

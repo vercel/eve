@@ -41,7 +41,6 @@ import type { HarnessSession, HarnessStepInput, StepResult } from "#harness/type
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import {
   defineHarness,
-  defineInternalHarness,
   type HarnessSteerWorkContext,
   type SteerWorkDecision,
 } from "#shared/harness-definition.js";
@@ -401,9 +400,10 @@ describe("workflowToolContinuationDriver", () => {
     expect(res.outcome).toMatchObject({ kind: "waiting", hold: { kind: "tasks" } });
   });
 
-  it("cooperatively interrupts foreground execute on steering and preserves steering input until outcome arrives", async () => {
+  it("cooperatively interrupts foreground execute on steering when steerWork cancels and preserves steering input until outcome arrives", async () => {
     const mock = createMockWorkflowRunsPort();
     const { base, drain, scripted, sessionId } = setupRunner({
+      harness: [createBackgroundTasksHarness(), defineHarness({ steerWork: () => "cancel" })],
       port: mock.port,
       tools: [makeWorkflowTool("deploy", "execute")],
       turns: [{ toolCall: { id: "c1", input: {}, name: "deploy" } }, "Updated after steering."],
@@ -949,7 +949,7 @@ describe("workflowToolContinuationDriver", () => {
   it("detaches a running execute workflow without calling interrupt when steerWork returns background, delivers projected task_result on outcome, and supports task_wait and task_cancel", async () => {
     const mock = createMockWorkflowRunsPort();
     const steerCalls: HarnessSteerWorkContext[] = [];
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => {
         steerCalls.push(ctx);
         return "background";
@@ -1047,7 +1047,7 @@ describe("workflowToolContinuationDriver", () => {
 
   it("allows eve__task_wait and eve__task_cancel to control a detached execute workflow", async () => {
     const mock = createMockWorkflowRunsPort();
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
     let detachedTaskId = "";
@@ -1094,12 +1094,12 @@ describe("workflowToolContinuationDriver", () => {
 
   it("stops a detached execute workflow cleanly on session cancel", async () => {
     const mock = createMockWorkflowRunsPort();
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (): SteerWorkDecision => "background",
     });
     const runJobTool = makeWorkflowTool("run_job", "execute");
     const core = createCoreAgent({
-      harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+      harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
       instructions: "Run workflow tools.",
       model: createScriptedModel((_opts, n) =>
         n === 1
@@ -1149,7 +1149,7 @@ describe("workflowToolContinuationDriver", () => {
     const steerCalls: HarnessSteerWorkContext[] = [];
     const postSteerObservedSteeredBy: (readonly SessionAuthContext[] | undefined)[] = [];
     const observedWakeSteeredBy: (readonly SessionAuthContext[] | undefined)[] = [];
-    const steerHarness = defineInternalHarness({
+    const steerHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => {
         steerCalls.push(ctx);
         return "background";
@@ -1166,7 +1166,7 @@ describe("workflowToolContinuationDriver", () => {
     const runJobTool = makeWorkflowTool("run_job", "execute");
     const prompts: string[] = [];
     const core = createCoreAgent({
-      harness: defineInternalHarness([createBackgroundTasksHarness(), steerHarness]),
+      harness: defineHarness([createBackgroundTasksHarness(), steerHarness]),
       instructions: "Run workflow tools.",
       model: createScriptedModel((opts, n) => {
         prompts.push(JSON.stringify(opts.prompt));
@@ -1268,15 +1268,15 @@ describe("workflowToolContinuationDriver", () => {
   it("falls back deterministically when MAX_WORKING_TASKS is reached and when canBackground is false, and composes steerWork layers via below()", async () => {
     const mock = createMockWorkflowRunsPort();
     const order: string[] = [];
-    const inner = defineInternalHarness({
+    const inner = defineHarness({
       steerWork: async (_ctx, below): Promise<SteerWorkDecision> => {
         order.push("inner");
         const baseDecision = await below();
-        expect(baseDecision).toBe("cancel");
+        expect(baseDecision).toBe("background");
         return { action: "background", fallback: "cancel" };
       },
     });
-    const outer = defineInternalHarness({
+    const outer = defineHarness({
       steerWork: async (_ctx, below): Promise<SteerWorkDecision> => {
         order.push("outer");
         return await below();
@@ -1338,7 +1338,7 @@ describe("workflowToolContinuationDriver", () => {
     expect(mock.interrupted[0]!.runId).toBe("wrun_test_2");
 
     const sleepSteerContexts: HarnessSteerWorkContext[] = [];
-    const sleepFallbackHarness = defineInternalHarness({
+    const sleepFallbackHarness = defineHarness({
       steerWork: (ctx): SteerWorkDecision => {
         sleepSteerContexts.push(ctx);
         return { action: "background", fallback: "cancel" };
@@ -1375,10 +1375,36 @@ describe("workflowToolContinuationDriver", () => {
     });
   });
 
-  it("preserves default cooperative interrupt behavior on execute when no steerWork stage is mounted", async () => {
-    const mock = createMockWorkflowRunsPort();
+  it("detaches foreground execute by default via defaultSteeringHarness and falls back to interrupt when defaults are replaced without steerWork", async () => {
+    const defaultMock = createMockWorkflowRunsPort();
+    const defaultRunner = setupRunner({
+      port: defaultMock.port,
+      tools: [makeWorkflowTool("export_report", "execute")],
+      turns: [
+        { toolCall: { id: "exec-default-bg-1", input: {}, name: "export_report" } },
+        "Default background settled.",
+      ],
+    });
+    const defaultParked = await defaultRunner.drain(defaultRunner.base, {
+      message: "Export report.",
+    });
+    const defaultAfterSteer = await defaultRunner.drain(defaultParked.session, {
+      message: "Quick question.",
+    });
+    expect(defaultMock.interrupted).toHaveLength(0);
+    const defaultState = readWorkflowToolContinuations(defaultAfterSteer.session.state);
+    expect(defaultState.detached).toHaveLength(1);
+    expect(defaultState.foreground).toHaveLength(0);
+
+    const noSteerMock = createMockWorkflowRunsPort();
+    const noSteerAgent = createCoreAgent({
+      defaultTools: false,
+      harness: { replace: createBackgroundTasksHarness() },
+      model: "test",
+    });
     const { base, drain } = setupRunner({
-      port: mock.port,
+      harness: noSteerAgent.harness,
+      port: noSteerMock.port,
       tools: [makeWorkflowTool("export_report", "execute")],
       turns: [
         { toolCall: { id: "exec-default-1", input: {}, name: "export_report" } },
@@ -1388,7 +1414,7 @@ describe("workflowToolContinuationDriver", () => {
 
     const parked = await drain(base, { message: "Export report." });
     const afterSteer = await drain(parked.session, { message: "Cancel and switch." });
-    expect(mock.interrupted).toHaveLength(1);
+    expect(noSteerMock.interrupted).toHaveLength(1);
     const { detached, foreground } = readWorkflowToolContinuations(afterSteer.session.state);
     expect(detached).toHaveLength(0);
     expect(foreground).toHaveLength(1);

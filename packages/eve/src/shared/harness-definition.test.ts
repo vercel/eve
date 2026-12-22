@@ -12,7 +12,7 @@ import {
 } from "#shared/harness-definition.js";
 
 describe("defineHarness internal stage gate", () => {
-  it.each(["scheduleToolCalls", "admitLengthCalls", "steerWork"] as const)(
+  it.each(["scheduleToolCalls", "admitLengthCalls"] as const)(
     "rejects internal stage %s in public defineHarness()",
     (stage) => {
       const layer = { [stage]: () => undefined };
@@ -22,11 +22,20 @@ describe("defineHarness internal stage gate", () => {
     },
   );
 
-  it("accepts public toolResult stage in defineHarness()", () => {
+  it("accepts public toolResult and steerWork stages in defineHarness()", () => {
     const layer = defineHarness({
+      steerWork: async (_ctx, below) => await below(),
       toolResult: async (_ctx, below) => await below(),
     });
     expect(activeStagesOf(layer) & HARNESS_STAGE.toolResult).toBe(HARNESS_STAGE.toolResult);
+    expect(activeStagesOf(layer) & HARNESS_STAGE.steerWork).toBe(HARNESS_STAGE.steerWork);
+    expect(() =>
+      defineHarness({
+        steerWork: "background" as never,
+      }),
+    ).toThrow(/Harness layer "steerWork" must be of type function/);
+    const publicStage: HarnessStage = "steerWork";
+    expect(publicStage).toBe("steerWork");
   });
 
   it("accepts scheduleToolCalls and admitLengthCalls in defineInternalHarness() and sets stage bitmasks", () => {
@@ -70,16 +79,6 @@ describe("defineHarness internal stage gate", () => {
         admitLengthCalls: true as never,
       }),
     ).toThrow(/Harness layer "admitLengthCalls" must be of type function/);
-
-    const steering = defineInternalHarness({
-      steerWork: async (_ctx, below) => await below(),
-    });
-    expect(activeStagesOf(steering) & HARNESS_STAGE.steerWork).toBe(HARNESS_STAGE.steerWork);
-    expect(() =>
-      defineInternalHarness({
-        steerWork: "background" as never,
-      }),
-    ).toThrow(/Harness layer "steerWork" must be of type function/);
   });
 
   it("unpacks HarnessMount forms and validates known ModelErrorReason kinds", () => {
