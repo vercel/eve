@@ -29,7 +29,16 @@ import {
   type SlackThreadContextDeliveryState,
 } from "#channels/slack/model-context.js";
 import { compareSlackTs } from "#channels/slack/thread.js";
-import { stopStatusKeepalive } from "#channels/slack/thread-status.js";
+import {
+  hasActiveStatus,
+  markTypingCleared,
+  overdueStatusMs,
+  refreshActiveStatus,
+  settleStatusWrites,
+  STATUS_KEEPALIVE_INTERVAL_MS,
+  STATUS_SUSPENDED_MAX_REFRESHES,
+  stopStatusKeepalive,
+} from "#channels/slack/thread-status.js";
 import { createSlackConversationKindReader } from "#channels/slack/privacy.js";
 import { createSlackUserResolver } from "#channels/slack/user-info.js";
 import { receiveOnSlack } from "#channels/slack/dispatch.js";
@@ -43,7 +52,7 @@ import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { maxBytesOf } from "#attachments/limited-read.js";
 import { slackConversationSpace } from "#channels/slack/space.js";
-import { sessionTables } from "#protocol/session-projection/session-view.js";
+import { sessionTables, snapshotOf } from "#protocol/session-projection/session-view.js";
 import { isCompiledChannel, setChannelBuildMetadata } from "#channel/compiled-channel.js";
 import type {
   SlackAnswerContext,
@@ -53,6 +62,7 @@ import type {
   SlackChannelContext,
   SlackChannelCredentials,
   SlackChannelState,
+  SlackEventContext,
   SlackReceiveTarget,
   SlackInstrumentationMetadata,
 } from "#channels/slack/types.js";
@@ -78,6 +88,7 @@ function rebuildSlackContext(
     teamId: state.teamId ?? undefined,
     onThreadTsChanged(ts) {
       state.threadTs = ts;
+      markTypingCleared(state);
       if (state.channelId) {
         session.continuation?.alias(
           slackContinuationToken({ channelId: state.channelId, threadTs: ts }),
@@ -87,6 +98,7 @@ function rebuildSlackContext(
     threadRootGone: () => checkThreadRootGone({ slack, state }),
     onPosted() {
       state.postedInThread = true;
+      markTypingCleared(state);
     },
     onSessionStatus(status) {
       state.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
@@ -289,6 +301,19 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
   if (isCompiledChannel(channel)) {
     channel.adapter.close = (state) => {
       stopStatusKeepalive(state as SlackChannelState, { close: true });
+    };
+    channel.adapter.settle = (state) => settleStatusWrites(state as SlackChannelState);
+    channel.adapter.statusKeepalive = {
+      firstRefreshMs: (state) => overdueStatusMs(state as SlackChannelState),
+      intervalMs: STATUS_KEEPALIVE_INTERVAL_MS,
+      maxRefreshes: STATUS_SUSPENDED_MAX_REFRESHES,
+      refresh: (ctx, turn) =>
+        refreshActiveStatus(
+          ctx as SlackEventContext,
+          status,
+          turn && { turnId: turn.turnId, view: snapshotOf(turn.view) },
+        ),
+      shouldRefresh: (state) => hasActiveStatus(state as SlackChannelState),
     };
   }
   return channel;

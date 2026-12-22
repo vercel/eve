@@ -7,6 +7,7 @@ import {
   attachSessionStore,
   detachSessionStore,
   SessionStore,
+  type ReplaceSessionOptions,
   type SessionStoreCallbacks,
   type SessionStoreInit,
   type SessionStoreSnapshot,
@@ -23,10 +24,11 @@ import type {
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
+  SessionSnapshot,
   ClientSessionState,
 } from "#client/types.js";
 
-export type { PrepareSend };
+export type { PrepareSend, ReplaceSessionOptions, SessionSnapshot };
 
 /**
  * Outstanding work this binding has observed or still owes. Failures are reported separately in
@@ -70,6 +72,14 @@ export interface UseEveAgentReturn<
   readonly prewarm: () => Promise<void>;
   /** Resets the session: detaches any local stream and clears events and projected data. */
   readonly newSession: () => void;
+  /**
+   * Atomically replaces the bound session in place without remounting the component.
+   * Stops any local stream, hydrates `snapshot`, and optionally resumes from its cursor.
+   */
+  readonly replaceSession: (
+    snapshot: SessionSnapshot,
+    options?: ReplaceSessionOptions,
+  ) => Promise<void>;
   /** Retires the server-side session; call newSession() to prepare a fresh conversation. */
   readonly end: () => Promise<Delivery>;
   readonly clear: () => Promise<Delivery>;
@@ -193,6 +203,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   followWhileRef.current = options.followWhile;
   const mountedRef = useRef(false);
   const resumeOnMountRef = useRef(options.resume ?? false);
+  const mountResumeCancelledRef = useRef(false);
   const [autoResumePending, setAutoResumePending] = useState(resumeOnMountRef.current);
   const [prewarmResetGeneration, setPrewarmResetGeneration] = useState(0);
   const shouldPrewarm = options.prewarm ?? false;
@@ -267,7 +278,13 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     const finish = () => {
       if (active) setAutoResumePending(false);
     };
-    const timeout = setTimeout(() => void store.resume().then(finish, finish), 0);
+    const timeout = setTimeout(() => {
+      if (mountResumeCancelledRef.current) {
+        finish();
+        return;
+      }
+      void store.resume().then(finish, finish);
+    }, 0);
     return () => {
       active = false;
       clearTimeout(timeout);
@@ -279,9 +296,23 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   const clear = useCallback(() => store.clear(), [store]);
   const compact = useCallback(() => store.compact(), [store]);
   const newSession = useCallback(() => {
+    mountResumeCancelledRef.current = true;
+    setAutoResumePending(false);
     store.newSession();
     setPrewarmResetGeneration((generation) => generation + 1);
   }, [store]);
+  const replaceSession = useCallback(
+    (nextSnapshot: SessionSnapshot, replaceOptions?: ReplaceSessionOptions) => {
+      const previous = store.snapshot;
+      const result = store.replaceSession(nextSnapshot, replaceOptions);
+      if (store.snapshot !== previous) {
+        mountResumeCancelledRef.current = true;
+        setAutoResumePending(false);
+      }
+      return result;
+    },
+    [store],
+  );
   const prewarm = useCallback(() => store.prewarm(), [store]);
   const resume = useCallback(() => store.resume(), [store]);
   const follow = useCallback(
@@ -313,6 +344,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       clear,
       compact,
       newSession,
+      replaceSession,
       prewarm,
       end,
       respond,
@@ -326,6 +358,7 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
       compact,
       follow,
       newSession,
+      replaceSession,
       prewarm,
       end,
       respond,

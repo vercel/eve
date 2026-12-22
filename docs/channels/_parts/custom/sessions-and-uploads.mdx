@@ -119,7 +119,7 @@ export default defineChannel({
 });
 ```
 
-- Listed keys carry forward from the active turn's auth only when a same-principal steering message or coalesced delivery omits them; an incoming value still replaces the earlier one.
+- Listed keys carry forward from the active turn's auth only when a same-principal steering message or coalesced delivery omits them; an incoming value still replaces the earlier one. A different value alone doesn't keep queued messages from combining.
 - New turns starting between turns replace `ctx.session.auth.current` whole and do not inherit attributes from earlier turns.
 - List only ephemeral per-event metadata (as `slackChannel` does for `action_token`), never authorization claims such as roles, groups, or tenants.
 - Anonymous callers never inherit attributes, and `defineChannel()` rejects empty strings, `"__proto__"`, and `"eve:forwarded-by"`.
