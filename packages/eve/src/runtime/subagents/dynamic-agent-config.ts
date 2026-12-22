@@ -1,10 +1,14 @@
 import { normalizeAgentDefinition } from "#internal/authored-definition/core.js";
 import { isDefinedAgent } from "#definitions/authoring/agent.js";
 import type { ContextAccessor } from "#context/key.js";
+import { staticMaxStepsHarnessSpecOf } from "#execution/core/max-steps-harness.js";
 import type {
   DynamicSubagentAgentConfig,
+  DynamicSubagentExperimentalConfig,
+  DynamicSubagentHarnessConfig,
   DynamicSubagentModelReference,
 } from "#shared/dynamic-agent-config.js";
+import { isHarness, type HarnessMount } from "#shared/harness-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { currentModel } from "#definitions/harness/stack.js";
 import { inheritsParentModel } from "#runtime/subagents/inherit-parent-model.js";
@@ -49,8 +53,8 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
   if (definition.defaultTools !== undefined) {
     throw new Error(`${message} The "defaultTools" field cannot be selected at runtime.`);
   }
-  if (definition.experimental !== undefined) {
-    throw new Error(`${message} The "experimental" field cannot be selected at runtime.`);
+  if (definition.experimental?.workflow !== undefined) {
+    throw new Error(`${message} The "experimental.workflow" field cannot be selected at runtime.`);
   }
   if (isDynamicModelDefinition(definition.model)) {
     throw new Error(`${message} The returned "model" must be static.`);
@@ -69,6 +73,7 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
   const config: {
     compaction?: DynamicSubagentAgentConfig["compaction"];
     description: string;
+    experimental?: DynamicSubagentExperimentalConfig;
     limits?: DynamicSubagentAgentConfig["limits"];
     model: DynamicSubagentModelReference;
     reasoning?: AgentReasoningDefinition;
@@ -109,6 +114,21 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
     }
     config.compaction = compaction;
   }
+  if (definition.experimental !== undefined) {
+    const experimental: {
+      eagerToolExecution?: boolean;
+      harness?: DynamicSubagentHarnessConfig;
+    } = {};
+    if (definition.experimental.eagerToolExecution !== undefined) {
+      experimental.eagerToolExecution = definition.experimental.eagerToolExecution;
+    }
+    if (definition.experimental.harness !== undefined) {
+      experimental.harness = serializeDynamicSubagentHarness(definition.experimental.harness);
+    }
+    if (Object.keys(experimental).length > 0) {
+      config.experimental = experimental;
+    }
+  }
   if (definition.limits !== undefined) {
     config.limits = definition.limits;
   }
@@ -120,6 +140,26 @@ export async function normalizeDynamicSubagentAgentConfig(input: {
   }
 
   return config;
+}
+
+export function extractDynamicSubagentHarness(input: {
+  readonly name: string;
+  readonly value: unknown;
+}): HarnessMount | undefined {
+  const message = `Dynamic subagent "${input.name}" must return defineAgent(...) with experimental.harness.`;
+  if (!isDefinedAgent(input.value)) {
+    throw new Error(`${message} Wrap a returned agent object in defineAgent({...}) from "eve".`);
+  }
+  return normalizeAgentDefinition(input.value, message).experimental?.harness;
+}
+
+function serializeDynamicSubagentHarness(mount: HarnessMount): DynamicSubagentHarnessConfig {
+  if (mount === false) return false;
+  if (isHarness(mount)) {
+    return staticMaxStepsHarnessSpecOf(mount) ?? { kind: "resolver" };
+  }
+  const spec = staticMaxStepsHarnessSpecOf(mount.replace);
+  return spec !== undefined ? { replace: spec } : { kind: "resolver" };
 }
 
 async function normalizeDurableModelSelection(input: {

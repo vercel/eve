@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -233,6 +234,148 @@ describe("createMaxStepsHarness", () => {
       expect(settled?.outcome).toBe("failed");
       expect(settled?.error?.code).toBe("TURN_STEP_LIMIT");
       expect(settled?.error?.message).toBe("The turn ran 200 steps without settling.");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("does not double-count harness { call } actions when resuming with reason: call", async () => {
+    let modelCalls = 0;
+    let checkCalls = 0;
+    const checkTool = defineTool({
+      description: "Verify output.",
+      execute: async () => {
+        checkCalls += 1;
+        return { ok: true, checkCalls };
+      },
+      inputSchema: z.object({}),
+    });
+    const model = createScriptedModel(() => {
+      modelCalls += 1;
+      return `Draft ${modelCalls}`;
+    }).model;
+    const verifier = defineHarness({
+      next: async (ctx, below) => {
+        if (ctx.reason === "model" && checkCalls < 2) {
+          return { call: [{ input: {}, tool: "check" }] };
+        }
+        return below();
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: { replace: defineHarness({ use: [createMaxStepsHarness(3), verifier] }) },
+        instructions: "Write.",
+        model,
+        modelContextWindowTokens: 128_000,
+        tools: { check: checkTool },
+      },
+      sessionId: "max-steps-harness-call-no-double-count",
+      storage: memory(),
+    });
+    try {
+      const outcome = await session.send("Run.");
+      const settled = await readSettledTurn(session);
+      expect(settled?.outcome).toBe("completed");
+      expect(outcome.settledTurn?.output).toBe("Draft 3");
+      expect(checkCalls).toBe(2);
+      expect(modelCalls).toBe(3);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("counts chained harness { call } steps on reason: call against the step limit", async () => {
+    let checkCalls = 0;
+    const checkTool = defineTool({
+      description: "Looping harness tool.",
+      execute: async () => {
+        checkCalls += 1;
+        return { checkCalls };
+      },
+      inputSchema: z.object({}),
+    });
+    const looper = defineHarness({
+      next: async (ctx, below) => {
+        if (ctx.reason === "model" || ctx.reason === "call") {
+          return { call: [{ input: {}, tool: "check" }] };
+        }
+        return below();
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: { replace: defineHarness({ use: [createMaxStepsHarness(3), looper] }) },
+        instructions: "Write.",
+        model: createScriptedModel(["Draft"]).model,
+        modelContextWindowTokens: 128_000,
+        tools: { check: checkTool },
+      },
+      sessionId: "max-steps-chained-harness-calls",
+      storage: memory(),
+    });
+    try {
+      await session.send("Run.");
+      const settled = await readSettledTurn(session);
+      expect(settled?.outcome).toBe("failed");
+      expect(settled?.error?.code).toBe("TURN_STEP_LIMIT");
+      expect(checkCalls).toBe(2);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("lets an outer createMaxStepsHarness override a tighter inner limit and preserve its underlying action", async () => {
+    let modelCalls = 0;
+    let checkCalls = 0;
+    const checkTool = defineTool({
+      description: "Run once after model.",
+      execute: async () => {
+        checkCalls += 1;
+        return { checkCalls };
+      },
+      inputSchema: z.object({}),
+    });
+    const model = createScriptedModel(() => {
+      modelCalls += 1;
+      if (modelCalls <= 3) {
+        return { toolCalls: [{ id: `o-${modelCalls}`, input: {}, name: "tick" }] };
+      }
+      return "Done after outer override.";
+    }).model;
+    const verifier = defineHarness({
+      next: async (ctx, below) => {
+        if (ctx.reason === "model" && modelCalls === 2 && checkCalls === 0) {
+          return { call: [{ input: {}, tool: "check" }] };
+        }
+        return below();
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: {
+          replace: defineHarness({
+            use: [createMaxStepsHarness(5), createMaxStepsHarness(2), verifier],
+          }),
+        },
+        instructions: "Tick.",
+        model,
+        modelContextWindowTokens: 128_000,
+        tools: { check: checkTool, tick: tickTool },
+      },
+      sessionId: "max-steps-outer-override",
+      storage: memory(),
+    });
+    try {
+      const outcome = await session.send("Run.");
+      const settled = await readSettledTurn(session);
+      expect(settled?.outcome).toBe("completed");
+      expect(outcome.settledTurn?.output).toBe("Done after outer override.");
+      expect(checkCalls).toBe(1);
+      expect(modelCalls).toBe(4);
     } finally {
       await session.close();
     }

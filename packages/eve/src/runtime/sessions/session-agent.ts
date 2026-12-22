@@ -66,7 +66,7 @@ export interface SessionAgent {
   readonly reference: SessionAgentReference;
   readonly nodeId?: string;
   readonly revision: () => Promise<string>;
-  readonly harness: () => Promise<HarnessStack>;
+  readonly harness: (ctx?: Pick<ContextReader, "get">) => Promise<HarnessStack>;
   readonly settings: SessionAgentSettings;
   readonly adapters: RuntimeAdapterRegistry;
   delegates(ctx: ContextReader): Readonly<Record<string, WorkflowAgentMetadata>>;

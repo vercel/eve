@@ -4,6 +4,7 @@ import { defineState } from "#definitions/authoring/state.js";
 import {
   defineHarness,
   type Harness,
+  type HarnessAction,
   type HarnessObserverContext,
 } from "#shared/harness-definition.js";
 
@@ -13,21 +14,36 @@ export interface MaxStepsHarnessOptions {
   readonly onExceed?: "cancel" | "fail" | "wrapUp";
 }
 
+export interface StaticMaxStepsHarnessSpec {
+  readonly kind: "max-steps";
+  readonly limit: number;
+  readonly onExceed?: "cancel" | "fail" | "wrapUp";
+}
+
 interface StepCounterState {
   readonly count: number;
   readonly lastKey: string;
   readonly limit?: number;
+  readonly pendingCall?: true;
   readonly turnId: string;
 }
 
 const DEFAULT_MAX_STEPS = 200;
 
 const maxStepsLimitKey = new ContextKey<number>("eve/max-steps:limit");
+const staticMaxStepsSpecs = new WeakMap<Harness, StaticMaxStepsHarnessSpec>();
+const suppressedLimitActions = new WeakMap<object, HarnessAction>();
 
 const maxStepsState = /*#__PURE__*/ defineState<StepCounterState | undefined>(
   "eve/max-steps",
   () => undefined,
 );
+
+export function staticMaxStepsHarnessSpecOf(
+  harness: Harness,
+): StaticMaxStepsHarnessSpec | undefined {
+  return staticMaxStepsSpecs.get(harness);
+}
 
 /** Creates a harness layer enforcing a per-turn step limit. */
 export function createMaxStepsHarness(
@@ -44,19 +60,26 @@ export function createMaxStepsHarness(
     return s && turnId && s.turnId === turnId ? s.count : 0;
   };
   const exceeded = (count: number) => `The turn ran ${count} steps without settling.`;
-  const failLimit = (count: number) => ({
-    fail: { code: "TURN_STEP_LIMIT", message: exceeded(count) },
-  });
+  const failLimit = (count: number, underlying?: HarnessAction): HarnessAction => {
+    const result: HarnessAction = {
+      fail: { code: "TURN_STEP_LIMIT", message: exceeded(count) },
+    };
+    if (underlying !== undefined) suppressedLimitActions.set(result, underlying);
+    return result;
+  };
 
-  return defineHarness({
+  const harness = defineHarness({
     next: async (ctx, below) => {
-      const turnMax = maxOf(ctx);
-      if (turnMax !== DEFAULT_MAX_STEPS) activeAlsContext()?.set(maxStepsLimitKey, turnMax);
       const action = await below();
+      const max = maxOf(ctx);
+      activeAlsContext()?.set(maxStepsLimitKey, max);
       if (ctx.reason !== "model" && ctx.reason !== "call" && ctx.reason !== "tasks") return action;
       const isLimit = typeof action.fail === "object" && action.fail.code === "TURN_STEP_LIMIT";
-      if (!action.model && !action.call && !isLimit) {
-        if (!action.wait) {
+      const effectiveAction = isLimit
+        ? (suppressedLimitActions.get(action) ?? { model: true })
+        : action;
+      if (!effectiveAction.model && !effectiveAction.call && !isLimit) {
+        if (!effectiveAction.wait) {
           if (maxStepsState.get()) maxStepsState.update(() => undefined);
           activeAlsContext()?.delete(maxStepsLimitKey);
         }
@@ -66,20 +89,31 @@ export function createMaxStepsHarness(
       const key = `${ctx.reason}:${ctx.history.length}:${ctx.calls.length}`;
       const cur = maxStepsState.get();
       let count = cur && cur.turnId === turnId ? cur.count : 0;
+      const continuingFromCountedCall =
+        ctx.reason === "call" &&
+        effectiveAction.call === undefined &&
+        cur?.turnId === turnId &&
+        cur.pendingCall === true;
       if (!cur || cur.turnId !== turnId || cur.lastKey !== key) {
-        count += 1;
-        const max = maxOf(ctx);
-        maxStepsState.update(() => ({ count, lastKey: key, limit: max, turnId }));
+        if (!continuingFromCountedCall) count += 1;
+        const pendingCall = effectiveAction.call !== undefined ? (true as const) : undefined;
+        maxStepsState.update(() => ({
+          count,
+          lastKey: key,
+          limit: max,
+          ...(pendingCall !== undefined && { pendingCall }),
+          turnId,
+        }));
+      } else if (cur.limit !== max) {
+        maxStepsState.update(() => ({ ...cur, limit: max }));
       }
-      const max = maxOf(ctx);
-      if (cur && cur.turnId === turnId && cur.limit !== max) {
-        maxStepsState.update(() => ({ count, lastKey: key, limit: max, turnId }));
-      }
-      if (count < max) return isLimit ? { model: true } : action;
+      if (count < max) return effectiveAction;
       if (onExceed === "wrapUp") {
-        return count === max ? (isLimit ? { model: true } : action) : failLimit(count);
+        return count === max ? effectiveAction : failLimit(count, effectiveAction);
       }
-      return onExceed === "cancel" ? { cancel: exceeded(count) } : failLimit(count);
+      return onExceed === "cancel"
+        ? { cancel: exceeded(count) }
+        : failLimit(count, effectiveAction);
     },
     ...(onExceed === "wrapUp" && {
       request: async (ctx, below) => {
@@ -98,6 +132,14 @@ export function createMaxStepsHarness(
         turnCount(ctx.turn?.id) >= maxOf(ctx) ? {} : await below(),
     }),
   });
+  if (typeof limit === "number") {
+    staticMaxStepsSpecs.set(harness, {
+      kind: "max-steps",
+      limit,
+      ...(options.onExceed !== undefined && { onExceed: options.onExceed }),
+    });
+  }
+  return harness;
 }
 
 /** Default core max-steps harness enforcing a 200-step per-turn limit. */

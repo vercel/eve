@@ -46,6 +46,7 @@ import {
   CapabilitiesKey,
   ChannelDeliveryKey,
   ChannelInstrumentationKey,
+  DynamicSubagentAgentConfigKey,
   HandleEventKey,
   ToolChannelKey,
   ToolStubsKey,
@@ -741,7 +742,7 @@ async function runSessionStepBody(
       nodeId: bundle.nodeId,
     });
     const typedAnswers = !hasDelegatedSessionContext(input.serializedContext);
-    const harness = withCompiledStaticTools(await agent.harness(), nodeTools);
+    const harness = withCompiledStaticTools(await agent.harness(ctx), nodeTools);
 
     const runHarnessStep = async (
       lifecycleSession: HarnessSession,
@@ -768,7 +769,9 @@ async function runSessionStepBody(
           thresholdPercent: agent.settings.compaction?.thresholdPercent,
         },
         deferCallerSteeredClear,
-        eagerToolExecution: agent.settings.eagerToolExecution === true,
+        eagerToolExecution:
+          (ctx.get(DynamicSubagentAgentConfigKey)?.experimental?.eagerToolExecution ??
+            agent.settings.eagerToolExecution) === true,
         environment: process.env.NODE_ENV ?? "unknown",
         eveVersion: resolveInstalledPackageInfo().version,
         handleEvent,

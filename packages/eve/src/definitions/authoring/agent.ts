@@ -54,6 +54,17 @@ export type DefinedAgent<TAgent extends object = AgentDefinition> = TAgent & {
   readonly [DEFINED_AGENT]: true;
 };
 
+type HasWorkflow<T> = "workflow" extends keyof T
+  ? [Exclude<T["workflow"], undefined>] extends [never]
+    ? false
+    : true
+  : false;
+
+type NamedExperimental<T> =
+  HasWorkflow<NonNullable<T>> extends true
+    ? AgentExperimentalDefinition
+    : Omit<AgentExperimentalDefinition, "workflow"> & { readonly workflow?: never };
+
 /**
  * `TAgent` with its `experimental` field typed as {@link AgentExperimentalDefinition}, so a
  * declaration file for `export default defineAgent({ ...base, experimental: { ...base.experimental } })`
@@ -62,13 +73,15 @@ export type DefinedAgent<TAgent extends object = AgentDefinition> = TAgent & {
 type WithNamedExperimental<TAgent extends object> = "experimental" extends keyof TAgent
   ? {
       [K in keyof TAgent as K extends "experimental" ? never : K]: TAgent[K];
-    } & (TAgent extends { readonly experimental: unknown }
+    } & (TAgent extends { readonly experimental: infer E }
       ? {
           readonly experimental:
-            | (TAgent["experimental"] extends undefined ? never : AgentExperimentalDefinition)
-            | Extract<TAgent["experimental"], undefined>;
+            | (E extends undefined ? never : NamedExperimental<E>)
+            | Extract<E, undefined>;
         }
-      : { readonly experimental?: AgentExperimentalDefinition })
+      : TAgent extends { readonly experimental?: infer E }
+        ? { readonly experimental?: NamedExperimental<E> }
+        : { readonly experimental?: AgentExperimentalDefinition })
   : TAgent;
 
 /**
@@ -81,7 +94,9 @@ export type DynamicLocalSubagentDefinition = DefinedAgent<
     readonly build?: never;
     readonly defaultTools?: never;
     readonly description: string;
-    readonly experimental?: never;
+    readonly experimental?: Omit<AgentExperimentalDefinition, "workflow"> & {
+      readonly workflow?: never;
+    };
     readonly limits?: { readonly sessionUsage?: never };
   }
 >;

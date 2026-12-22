@@ -1,3 +1,5 @@
+import type { ContextReader } from "#context/key.js";
+import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import type { RuntimeAdapterRegistry } from "#runtime/channels/registry.js";
 import type { AgentNodeBundle } from "#runtime/graph-types.js";
 import type {
@@ -5,6 +7,7 @@ import type {
   SessionAgentReference,
   SessionAgentSettings,
 } from "#runtime/sessions/session-agent.js";
+import type { DynamicSubagentAgentConfig } from "#shared/dynamic-agent-config.js";
 import type { HarnessStack } from "./harness/stack.js";
 
 export interface SessionAgentInput {
@@ -12,7 +15,7 @@ export interface SessionAgentInput {
   readonly name?: () => string | undefined;
   readonly nodeId?: () => string | undefined;
   readonly reference: () => SessionAgentReference;
-  readonly harness: () => Promise<HarnessStack>;
+  readonly harness: (ctx?: Pick<ContextReader, "get">) => Promise<HarnessStack>;
   readonly settings: () => SessionAgentSettings;
   readonly revision: SessionAgent["revision"];
   readonly adapters: RuntimeAdapterRegistry;
@@ -27,12 +30,28 @@ export function createSessionAgent(input: SessionAgentInput): SessionAgent {
   let reference: SessionAgentReference | undefined;
   let settings: SessionAgentSettings | undefined;
   let harness: Promise<HarnessStack> | undefined;
+  const dynamicHarnesses = new WeakMap<DynamicSubagentAgentConfig, Promise<HarnessStack>>();
   return {
     adapters: input.adapters,
     ...(input.compiled !== undefined && { compiled: input.compiled }),
     connections: input.connections,
     delegates: input.delegates,
-    harness: () => {
+    harness: (ctx) => {
+      const dynamicConfig = ctx?.get(DynamicSubagentAgentConfigKey);
+      if (dynamicConfig?.experimental?.harness !== undefined) {
+        let cached = dynamicHarnesses.get(dynamicConfig);
+        if (cached === undefined) {
+          const building = input.harness(ctx);
+          dynamicHarnesses.set(dynamicConfig, building);
+          building.catch(() => {
+            if (dynamicHarnesses.get(dynamicConfig) === building) {
+              dynamicHarnesses.delete(dynamicConfig);
+            }
+          });
+          cached = building;
+        }
+        return cached;
+      }
       if (harness === undefined) {
         const building = input.harness();
         harness = building;

@@ -78,10 +78,29 @@ export function readDynamicSubagentSelections(
     const selection = slot.value as Selection | null;
     if (selection === null) continue;
     const nodeId = id.slice("subagent:".length);
-    selections[nodeId] =
-      selection.kind === "remote" && selection.remoteAgent.credentials === true
-        ? { ...selection, binding: bindingOf(ctx, nodeId) }
-        : selection;
+    if (selection.kind === "remote" && selection.remoteAgent.credentials === true) {
+      selections[nodeId] = { ...selection, binding: bindingOf(ctx, nodeId) };
+    } else if (
+      selection.kind === "subagent" &&
+      typeof selection.agentConfig.experimental?.harness === "object" &&
+      selection.agentConfig.experimental.harness !== null &&
+      "kind" in selection.agentConfig.experimental.harness &&
+      selection.agentConfig.experimental.harness.kind === "resolver"
+    ) {
+      const binding = parseJsonValue(JSON.parse(JSON.stringify(bindingOf(ctx, nodeId))));
+      selections[nodeId] = {
+        ...selection,
+        agentConfig: {
+          ...selection.agentConfig,
+          experimental: {
+            ...selection.agentConfig.experimental,
+            harness: { binding, kind: "resolver" },
+          },
+        },
+      };
+    } else {
+      selections[nodeId] = selection;
+    }
   }
   return selections;
 }

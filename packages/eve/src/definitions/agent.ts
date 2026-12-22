@@ -10,4 +10,4 @@ export function sessionAgent(ctx: Pick<ContextReader, "get">): SessionAgent {
 }
 
 export const sessionHarness = async (ctx: Pick<ContextReader, "get">): Promise<HarnessStack> =>
-  (await ctx.get(SessionAgentKey)?.harness()) ?? EMPTY_STACK;
+  (await ctx.get(SessionAgentKey)?.harness(ctx)) ?? EMPTY_STACK;

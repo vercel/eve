@@ -10,6 +10,8 @@ import {
 } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
+import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { defineDynamic as defineDynamicTools, defineTool } from "#public/tools/index.js";
 import {
   assertDynamicSentinelKeys,
@@ -91,13 +93,40 @@ describe("defineDynamic", () => {
       ctx.turn
         ? defineAgent({
             ...child,
-            experimental: undefined,
+            experimental: {
+              eagerToolExecution: true,
+              harness: createMaxStepsHarness(500),
+            },
             model: ctx.model.id,
             limits: { sessionTimeoutMs: false },
           })
         : null,
     );
     expectTypeOf(selected).toExtend<DynamicSentinel<DynamicSubagentResult>>();
+
+    const disabledHarness = defineDynamicAgent(() =>
+      defineAgent({
+        ...child,
+        experimental: { harness: false },
+      }),
+    );
+    expectTypeOf(disabledHarness).toExtend<DynamicSentinel<DynamicSubagentResult>>();
+
+    const replacedHarness = defineDynamicAgent(() =>
+      defineAgent({
+        ...child,
+        experimental: { harness: { replace: defineHarness({ instructions: "Custom." }) } },
+      }),
+    );
+    expectTypeOf(replacedHarness).toExtend<DynamicSentinel<DynamicSubagentResult>>();
+
+    const undefinedExperimental = defineDynamicAgent(() =>
+      defineAgent({
+        ...child,
+        experimental: undefined,
+      }),
+    );
+    expectTypeOf(undefinedExperimental).toExtend<DynamicSentinel<DynamicSubagentResult>>();
   });
 
   it("types the parent lineage for every kind, including connections and model selection", () => {
