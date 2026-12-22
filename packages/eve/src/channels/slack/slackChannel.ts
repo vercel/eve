@@ -216,6 +216,7 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         ...(state.codeChannel === true &&
           typeof state.replyThreadTs === "string" &&
           state.replyThreadTs !== "" && { replyThreadTs: state.replyThreadTs }),
+        ...(state.postedInThread === true && { postedInThread: true }),
       };
     },
     audience: ({ state }) => state.audience ?? "unknown",

@@ -188,7 +188,7 @@ function parseRetryAfterMs(header: string | null): number {
   return DEFAULT_SLACK_RETRY_AFTER_MS;
 }
 
-function waitWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
+export function waitWithSignal(ms: number, signal: AbortSignal | undefined): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {

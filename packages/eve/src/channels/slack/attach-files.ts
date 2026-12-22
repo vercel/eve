@@ -1,17 +1,22 @@
 import { posix } from "node:path";
-import { setTimeout as wait } from "node:timers/promises";
 
 import { isChannel } from "#channel/instrumentation.js";
 import { callSlackApi, type SlackApiResponse } from "#channels/slack/api.js";
-import { SLACK_UPLOAD_TIMEOUT_MS, type SlackTransportOptions } from "#channels/slack/transport.js";
+import {
+  SLACK_UPLOAD_TIMEOUT_MS,
+  waitWithSignal,
+  type SlackTransportOptions,
+} from "#channels/slack/transport.js";
 import type {
   SlackChannel,
   SlackChannelCredentials,
   SlackInstrumentationMetadata,
 } from "#channels/slack/types.js";
 import type { DynamicContext, DynamicSentinel } from "#dynamic/definition.js";
+import { isCanonicalSandboxPath, runInternalCommand } from "#sandbox/runtime/internal-shell.js";
 import { isObject } from "#shared/guards.js";
 import type { SandboxEnvironment, SandboxSession } from "#shared/sandbox-session.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { defineTool, type ToolContext } from "#tools/definition.js";
 import { defineDynamic, type DynamicToolResult } from "#tools/dynamic.js";
 import { defineJsonSchema } from "#tools/schema.js";
@@ -133,6 +138,8 @@ interface AttachFilesToolInput {
 
 interface SlackFileDestination {
   readonly channelId: string;
+  readonly codeChannel: boolean;
+  readonly postedInThread: boolean;
   readonly threadTs?: string;
   readonly teamId?: string;
 }
@@ -161,12 +168,6 @@ type DeliveryCheck =
   | { readonly status: "delivered" }
   | { readonly status: "missing" }
   | { readonly status: "unreadable"; readonly error?: string };
-
-export type SlackDeliveryCheckPause = (signal: AbortSignal, delayMs: number) => Promise<void>;
-
-const defaultDeliveryCheckPause: SlackDeliveryCheckPause = async (signal, delayMs) => {
-  await wait(delayMs, undefined, { signal });
-};
 
 function isPlainFilename(name: string): boolean {
   const trimmed = name.trim();
@@ -222,6 +223,8 @@ function resolveSlackDestination(
         : undefined;
     return {
       channelId: metadata.channelId,
+      codeChannel: true,
+      postedInThread: false,
       ...(replyThreadTs !== undefined && { threadTs: replyThreadTs }),
       ...(teamId !== undefined && { teamId }),
     };
@@ -231,6 +234,8 @@ function resolveSlackDestination(
   }
   return {
     channelId: metadata.channelId,
+    codeChannel: false,
+    postedInThread: metadata.postedInThread === true,
     threadTs: metadata.threadTs,
     ...(teamId !== undefined && { teamId }),
   };
@@ -239,10 +244,6 @@ function resolveSlackDestination(
 function isStrictlyInsideRoot(resolved: string, root: string): boolean {
   const prefix = root.endsWith("/") ? root : `${root}/`;
   return resolved.startsWith(prefix) && resolved.length > prefix.length;
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 async function verifyCanonicalWorkspaceFile(
@@ -254,20 +255,35 @@ async function verifyCanonicalWorkspaceFile(
   | { readonly status: "outside_workspace" | "not_regular_file" | "missing" }
 > {
   const root = posix.normalize(sandbox.resolvePath("."));
+  if (root === "/" || !isCanonicalSandboxPath(root)) {
+    return { status: "outside_workspace" };
+  }
   const command = [
-    `root=$(realpath -e -- ${shellQuote(root)}) || exit 10`,
-    `target=$(realpath -e -- ${shellQuote(resolvedPath)}) || exit 11`,
-    'if [ ! -f "$target" ]; then exit 12; fi',
-    'printf "%s\\n%s" "$root" "$target"',
+    `if ! IFS= read -r -d '' _eve_root < <(realpath -e -z -- ${shellQuote(root)} 2>/dev/null) || [ -z "$_eve_root" ]; then exit 10; fi`,
+    `if ! IFS= read -r -d '' _eve_target < <(realpath -e -z -- ${shellQuote(resolvedPath)} 2>/dev/null) || [ -z "$_eve_target" ]; then exit 11; fi`,
+    'if [ ! -d "$_eve_root" ] || [ "$_eve_root" = "/" ]; then exit 10; fi',
+    'if [ ! -f "$_eve_target" ] || [ -L "$_eve_target" ]; then exit 12; fi',
+    'printf \'%s\\0%s\\0\' "$_eve_root" "$_eve_target"',
   ].join("\n");
 
-  const result = await sandbox.run({ command, signal });
+  const result = await runInternalCommand(sandbox, { command, readOnly: true, signal });
   if (result.exitCode === 11) return { status: "missing" };
   if (result.exitCode === 12) return { status: "not_regular_file" };
   if (result.exitCode !== 0) return { status: "outside_workspace" };
 
-  const [canonicalRoot, canonicalTarget] = result.stdout.split("\n");
-  if (!canonicalRoot || !canonicalTarget || !isStrictlyInsideRoot(canonicalTarget, canonicalRoot)) {
+  const parts = result.stdout.split("\0");
+  if (parts.length !== 3 || parts[2] !== "") {
+    return { status: "outside_workspace" };
+  }
+  const [canonicalRoot, canonicalTarget] = parts;
+  if (
+    !canonicalRoot ||
+    !canonicalTarget ||
+    canonicalRoot === "/" ||
+    !isCanonicalSandboxPath(canonicalRoot) ||
+    !isCanonicalSandboxPath(canonicalTarget) ||
+    !isStrictlyInsideRoot(canonicalTarget, canonicalRoot)
+  ) {
     return { status: "outside_workspace" };
   }
   return { status: "ok", canonicalPath: canonicalTarget };
@@ -281,7 +297,9 @@ async function readWorkspaceFile(
 ): Promise<WorkspaceFileRead> {
   const root = posix.normalize(sandbox.resolvePath("."));
   const resolved = posix.normalize(sandbox.resolvePath(filePath));
-  if (!isStrictlyInsideRoot(resolved, root)) return { status: "outside_workspace" };
+  if (root === "/" || !isCanonicalSandboxPath(root) || !isStrictlyInsideRoot(resolved, root)) {
+    return { status: "outside_workspace" };
+  }
 
   const canonical = await verifyCanonicalWorkspaceFile(sandbox, resolved, signal);
   if (canonical.status !== "ok") return { status: canonical.status };
@@ -332,13 +350,11 @@ function allowedCustomOrigins(api: SlackTransportOptions | undefined): Set<strin
 
 function isTrustedUploadUrl(uploadUrl: string, customOrigins: ReadonlySet<string>): boolean {
   const parsed = URL.parse(uploadUrl);
-  if (parsed === null) return false;
+  if (parsed === null || parsed.username !== "" || parsed.password !== "") return false;
   if (customOrigins.has(parsed.origin)) return true;
   return (
     parsed.protocol === "https:" &&
     parsed.port === "" &&
-    parsed.username === "" &&
-    parsed.password === "" &&
     TRUSTED_SLACK_UPLOAD_HOSTS.has(parsed.hostname.toLowerCase())
   );
 }
@@ -471,10 +487,37 @@ function formatSlackRefusal(code: string | undefined): SlackAttachFilesResult {
       error: "The files were not attached: the Slack app is missing the files:write permission.",
     };
   }
+  if (code === "message_not_found") {
+    return {
+      success: false,
+      error: "The files were not attached: the Slack thread root was deleted (message_not_found).",
+    };
+  }
   return {
     success: false,
     error: `The files were not attached: Slack refused them (${code ?? "unknown error"}).`,
   };
+}
+
+async function isThreadRootGone(
+  request: (operation: string, body: Record<string, string | number>) => Promise<SlackApiResponse>,
+  destination: SlackFileDestination,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (destination.codeChannel || destination.postedInThread || destination.threadTs === undefined) {
+    return false;
+  }
+  try {
+    const response = await request("chat.getPermalink", {
+      channel: destination.channelId,
+      message_ts: destination.threadTs,
+    });
+    signal.throwIfAborted();
+    return response.ok !== true && response.error === "message_not_found";
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
 }
 
 function extractPostedFileIds(response: SlackApiResponse): readonly string[] | null {
@@ -554,10 +597,9 @@ async function waitForConversationDelivery(
   fileIds: readonly string[],
   oldest: string,
   signal: AbortSignal,
-  pause: SlackDeliveryCheckPause,
 ): Promise<boolean> {
   for (const delayMs of DELIVERY_CHECK_DELAYS_MS) {
-    if (delayMs > 0) await pause(signal, delayMs);
+    if (delayMs > 0) await waitWithSignal(delayMs, signal);
     signal.throwIfAborted();
     const delivery = await checkConversationDelivery(request, destination, fileIds, oldest, signal);
     signal.throwIfAborted();
@@ -573,12 +615,19 @@ async function waitForConversationDelivery(
   return false;
 }
 
-export async function attachSlackFilesWithPause(
+/**
+ * Uploads one to five workspace files from the session's sandbox to the Slack
+ * conversation serving the current turn. Resolves channel, thread, bot token,
+ * and transport overrides directly from `ctx.channel` and `slack`, verifies
+ * canonical workspace containment and cumulative byte limits before calling
+ * Slack, posts bytes without the bot token to Slack's presigned upload host,
+ * and polls the conversation to confirm delivery before reporting success.
+ */
+export async function attachSlackFiles(
   ctx: Pick<ToolContext, "abortSignal" | "channel" | "getSandbox">,
   slack: SlackChannel,
   files: readonly SlackAttachFileInput[],
   options: SlackAttachFilesOptions = {},
-  pause: SlackDeliveryCheckPause = defaultDeliveryCheckPause,
 ): Promise<SlackAttachFilesResult> {
   const maxFiles = resolveUploadLimit(options.maxFiles, DEFAULT_MAX_UPLOAD_FILES, "maxFiles");
   const maxBytes = resolveUploadLimit(options.maxBytes, DEFAULT_MAX_UPLOAD_BYTES, "maxBytes");
@@ -651,6 +700,11 @@ export async function attachSlackFilesWithPause(
   let completionSent = false;
 
   try {
+    ctx.abortSignal.throwIfAborted();
+    if (await isThreadRootGone(request, destination, ctx.abortSignal)) {
+      return formatSlackRefusal("message_not_found");
+    }
+
     for (const file of uploads) {
       ctx.abortSignal.throwIfAborted();
       const grant = await request("files.getUploadURLExternal", {
@@ -714,7 +768,6 @@ export async function attachSlackFilesWithPause(
       uploaded.map((file) => file.id),
       oldest,
       ctx.abortSignal,
-      pause,
     );
     if (delivered) {
       return { success: true, attached: uploaded.map((file) => file.title) };
@@ -742,23 +795,6 @@ export async function attachSlackFilesWithPause(
         : "The files were not attached: Slack could not be reached.",
     };
   }
-}
-
-/**
- * Uploads one to five workspace files from the session's sandbox to the Slack
- * conversation serving the current turn. Resolves channel, thread, bot token,
- * and transport overrides directly from `ctx.channel` and `slack`, verifies
- * canonical workspace containment and cumulative byte limits before calling
- * Slack, posts bytes without the bot token to Slack's presigned upload host,
- * and polls the conversation to confirm delivery before reporting success.
- */
-export async function attachSlackFiles(
-  ctx: Pick<ToolContext, "abortSignal" | "channel" | "getSandbox">,
-  slack: SlackChannel,
-  files: readonly SlackAttachFileInput[],
-  options: SlackAttachFilesOptions = {},
-): Promise<SlackAttachFilesResult> {
-  return attachSlackFilesWithPause(ctx, slack, files, options);
 }
 
 function createAttachFilesInputSchema(maxFiles: number) {

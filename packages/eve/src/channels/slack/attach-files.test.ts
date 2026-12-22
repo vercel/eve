@@ -1,14 +1,18 @@
 import { posix } from "node:path";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isCompiledChannel, setChannelInstrumentationKind } from "#channel/compiled-channel.js";
-import { attachSlackFilesWithPause, slackAttachFilesTool } from "#channels/slack/attach-files.js";
+import { attachSlackFiles, slackAttachFilesTool } from "#channels/slack/attach-files.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import type { SlackChannel } from "#channels/slack/types.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { ToolDefinition } from "#tools/definition.js";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function stampSlackChannel(channel: SlackChannel, kind = "channel:slack"): SlackChannel {
   if (isCompiledChannel(channel)) {
@@ -23,6 +27,7 @@ function createFakeSandbox(
     readonly root?: string;
     readonly symlinks?: Record<string, string>;
     readonly directories?: readonly string[];
+    readonly stdoutOverride?: (target: string) => string | undefined;
   } = {},
 ): SandboxSession {
   const root = options.root ?? "/workspace";
@@ -41,14 +46,18 @@ function createFakeSandbox(
       return posix.isAbsolute(target) ? target : posix.join(root, target);
     },
     async run({ command }) {
-      const quoted = [...command.matchAll(/'((?:[^']|'\\'')*)'/gu)].map((m) =>
+      const quoted = [...command.matchAll(/realpath -e -z -- '((?:[^']|'\\'')*)'/gu)].map((m) =>
         (m[1] ?? "").replaceAll("'\\''", "'"),
       );
       const target = quoted[1] ?? "";
+      const overridden = options.stdoutOverride?.(target);
+      if (overridden !== undefined) {
+        return { exitCode: 0, stdout: overridden, stderr: "" };
+      }
       const canonical = symlinks[target] ?? target;
       if (directories.has(canonical)) return { exitCode: 12, stdout: "", stderr: "" };
       if (!encoded.has(canonical)) return { exitCode: 11, stdout: "", stderr: "" };
-      return { exitCode: 0, stdout: `${root}\n${canonical}`, stderr: "" };
+      return { exitCode: 0, stdout: `${root}\0${canonical}\0`, stderr: "" };
     },
     async readFile({ path }) {
       const bytes = encoded.get(path);
@@ -86,6 +95,7 @@ function createChannelContext(
 }
 
 function createMockSlackFetch(handlers: {
+  readonly getPermalink?: (params: URLSearchParams) => Record<string, unknown>;
   readonly getUploadUrl?: (params: URLSearchParams, index: number) => Record<string, unknown>;
   readonly upload?: (
     url: string,
@@ -106,6 +116,12 @@ function createMockSlackFetch(handlers: {
     const headers = new Headers(init?.headers);
     const bodyText = typeof init?.body === "string" ? init.body : undefined;
     calls.push({ url, method: init?.method, auth: headers.get("authorization"), body: bodyText });
+
+    if (url.endsWith("/chat.getPermalink")) {
+      const params = new URLSearchParams(bodyText ?? "");
+      const payload = handlers.getPermalink?.(params) ?? { ok: true };
+      return Response.json(payload);
+    }
 
     if (url.endsWith("/files.getUploadURLExternal")) {
       const params = new URLSearchParams(bodyText ?? "");
@@ -159,8 +175,6 @@ function createMockSlackFetch(handlers: {
   return { calls, mockFetch };
 }
 
-const noPause = async () => {};
-
 describe("attachSlackFiles", () => {
   it("uploads files in order, preserves extensions, omits bot auth on upload URL, and confirms delivery", async () => {
     const uploadedPayloads: { url: string; auth: string | null; bytes: number[] }[] = [];
@@ -195,16 +209,10 @@ describe("attachSlackFiles", () => {
       sandbox,
     );
 
-    const result = await attachSlackFilesWithPause(
-      ctx,
-      channel,
-      [
-        { path: "outputs/report.csv", filename: "Q4 Report" },
-        { path: "/workspace/chart.png", altText: "Latency chart" },
-      ],
-      {},
-      noPause,
-    );
+    const result = await attachSlackFiles(ctx, channel, [
+      { path: "outputs/report.csv", filename: "Q4 Report" },
+      { path: "/workspace/chart.png", altText: "Latency chart" },
+    ]);
 
     expect(result).toEqual({
       success: true,
@@ -232,7 +240,8 @@ describe("attachSlackFiles", () => {
 
   it("posts top-level in code channels without replyThreadTs and into replyThreadTs when present", async () => {
     const completeBodies: URLSearchParams[] = [];
-    const { mockFetch } = createMockSlackFetch({
+    const { calls, mockFetch } = createMockSlackFetch({
+      getPermalink: () => ({ ok: false, error: "message_not_found" }),
       complete(params) {
         completeBodies.push(params);
         return { ok: true };
@@ -250,7 +259,7 @@ describe("attachSlackFiles", () => {
     });
     const sandbox = createFakeSandbox({ "a.txt": "hello" });
 
-    const topLevel = await attachSlackFilesWithPause(
+    const topLevel = await attachSlackFiles(
       createChannelContext(
         channel,
         { channelId: "C_CODE", codeChannel: true, threadTs: null },
@@ -258,13 +267,11 @@ describe("attachSlackFiles", () => {
       ),
       channel,
       [{ path: "a.txt" }],
-      {},
-      noPause,
     );
     expect(topLevel).toEqual({ success: true, attached: ["a.txt"] });
     expect(completeBodies[0]?.get("thread_ts")).toBeNull();
 
-    const threaded = await attachSlackFilesWithPause(
+    const threaded = await attachSlackFiles(
       createChannelContext(
         channel,
         {
@@ -277,14 +284,49 @@ describe("attachSlackFiles", () => {
       ),
       channel,
       [{ path: "a.txt" }],
-      {},
-      noPause,
     );
     expect(threaded).toEqual({ success: true, attached: ["a.txt"] });
     expect(completeBodies[1]?.get("thread_ts")).toBe("1700000000.000999");
+    expect(calls.filter((c) => c.url.endsWith("/chat.getPermalink"))).toHaveLength(0);
   });
 
-  it("blocks outside-workspace paths, symlink escapes, directories, empty/oversized files, bidi names, and non-image altText", async () => {
+  it("refuses to share files when a normal thread root was deleted before posting, but allows tombstoned threads after posting", async () => {
+    const sandbox = createFakeSandbox({ "a.txt": "hello" });
+    const gone = createMockSlackFetch({
+      getPermalink: () => ({ ok: false, error: "message_not_found" }),
+    });
+    const channel = slackChannel({
+      api: { apiBaseUrl: "https://slack-test.local/api/", fetch: gone.mockFetch },
+      credentials: { botToken: "xoxb-test" },
+    });
+
+    await expect(
+      attachSlackFiles(
+        createChannelContext(channel, { channelId: "C01", threadTs: "1700000000.000100" }, sandbox),
+        channel,
+        [{ path: "a.txt" }],
+      ),
+    ).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("message_not_found"),
+    });
+    expect(gone.calls.map((c) => c.url.split("/").at(-1))).toEqual(["chat.getPermalink"]);
+
+    await expect(
+      attachSlackFiles(
+        createChannelContext(
+          channel,
+          { channelId: "C01", threadTs: "1700000000.000100", postedInThread: true },
+          sandbox,
+        ),
+        channel,
+        [{ path: "a.txt" }],
+      ),
+    ).resolves.toEqual({ success: true, attached: ["a.txt"] });
+    expect(gone.calls.filter((c) => c.url.endsWith("/chat.getPermalink"))).toHaveLength(1);
+  });
+
+  it("blocks outside-workspace paths, symlink escapes, newline/stdout spoofing, directories, empty/oversized files, bidi names, and non-image altText", async () => {
     const { calls, mockFetch } = createMockSlackFetch({});
     const channel = slackChannel({
       api: { apiBaseUrl: "https://slack-test.local/api/", fetch: mockFetch },
@@ -295,10 +337,15 @@ describe("attachSlackFiles", () => {
         "empty.txt": new Uint8Array(0),
         "big.bin": new Uint8Array(12),
         "note.txt": "secret",
+        "real\nfoo": "benign-newline-file",
         "/etc/passwd": "root:x:0:0",
       },
       {
-        symlinks: { "/workspace/escape.txt": "/etc/passwd" },
+        symlinks: {
+          "/workspace/escape.txt": "/etc/passwd",
+          "/workspace/real": "/etc/passwd",
+          "/workspace/newline-link.txt": "/workspace/real\nfoo",
+        },
         directories: ["/workspace/subdir"],
       },
     );
@@ -308,66 +355,115 @@ describe("attachSlackFiles", () => {
       sandbox,
     );
 
+    await expect(attachSlackFiles(ctx, channel, [{ path: "/etc/passwd" }])).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("outside the sandbox"),
+    });
+
+    await expect(attachSlackFiles(ctx, channel, [{ path: "escape.txt" }])).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("outside the sandbox"),
+    });
+
+    const spoofedRootSandbox = createFakeSandbox(
+      { "note.txt": "safe", "/etc/passwd": "root:x:0:0" },
+      { stdoutOverride: () => "/\0/etc/passwd\0" },
+    );
     await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "/etc/passwd" }], {}, noPause),
+      attachSlackFiles(
+        createChannelContext(
+          channel,
+          { channelId: "C01", threadTs: "1700000000.000100" },
+          spoofedRootSandbox,
+        ),
+        channel,
+        [{ path: "note.txt" }],
+      ),
     ).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("outside the sandbox"),
     });
 
+    const extraStdoutSandbox = createFakeSandbox(
+      { "note.txt": "safe", "/etc/passwd": "root:x:0:0" },
+      { stdoutOverride: () => "/workspace\0/workspace/note.txt\0extra" },
+    );
     await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "escape.txt" }], {}, noPause),
+      attachSlackFiles(
+        createChannelContext(
+          channel,
+          { channelId: "C01", threadTs: "1700000000.000100" },
+          extraStdoutSandbox,
+        ),
+        channel,
+        [{ path: "note.txt" }],
+      ),
     ).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("outside the sandbox"),
     });
 
-    await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "subdir" }], {}, noPause),
-    ).resolves.toMatchObject({
+    await expect(attachSlackFiles(ctx, channel, [{ path: "subdir" }])).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("not a regular file"),
     });
 
-    await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "missing.txt" }], {}, noPause),
-    ).resolves.toMatchObject({ success: false, error: expect.stringContaining("not found") });
+    await expect(attachSlackFiles(ctx, channel, [{ path: "missing.txt" }])).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("not found"),
+    });
+
+    await expect(attachSlackFiles(ctx, channel, [{ path: "empty.txt" }])).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("empty"),
+    });
 
     await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "empty.txt" }], {}, noPause),
-    ).resolves.toMatchObject({ success: false, error: expect.stringContaining("empty") });
-
-    await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "big.bin" }], { maxBytes: 10 }, noPause),
+      attachSlackFiles(ctx, channel, [{ path: "big.bin" }], { maxBytes: 10 }),
     ).resolves.toMatchObject({ success: false, error: expect.stringContaining("limit") });
 
     await expect(
-      attachSlackFilesWithPause(
-        ctx,
-        channel,
-        [{ path: "note.txt", filename: "bad\u202Ename.txt" }],
-        {},
-        noPause,
-      ),
+      attachSlackFiles(ctx, channel, [{ path: "note.txt", filename: "bad\u202Ename.txt" }]),
     ).resolves.toMatchObject({ success: false, error: expect.stringContaining("usable filename") });
 
     await expect(
-      attachSlackFilesWithPause(
-        ctx,
-        channel,
-        [{ path: "note.txt", filename: "fake.png", altText: "spoofed" }],
-        {},
-        noPause,
-      ),
+      attachSlackFiles(ctx, channel, [
+        { path: "note.txt", filename: "fake.png", altText: "spoofed" },
+      ]),
     ).resolves.toMatchObject({
       success: false,
       error: expect.stringContaining("alt_text is only for images"),
     });
 
     expect(calls).toHaveLength(0);
+
+    const uploadedBytes: string[] = [];
+    const newlineFetch = createMockSlackFetch({
+      upload(_url, bytes) {
+        uploadedBytes.push(new TextDecoder().decode(bytes));
+        return new Response("OK", { status: 200 });
+      },
+    });
+    const newlineChannel = slackChannel({
+      api: { apiBaseUrl: "https://slack-test.local/api/", fetch: newlineFetch.mockFetch },
+      credentials: { botToken: "xoxb-test" },
+    });
+    await expect(
+      attachSlackFiles(
+        createChannelContext(
+          newlineChannel,
+          { channelId: "C01", threadTs: "1700000000.000100" },
+          sandbox,
+        ),
+        newlineChannel,
+        [{ path: "newline-link.txt" }],
+      ),
+    ).resolves.toEqual({ success: true, attached: ["newline-link.txt"] });
+    expect(uploadedBytes).toEqual(["benign-newline-file"]);
   });
 
   it("rejects untrusted upload URLs, retries transient replies errors, follows pagination, and reports uncertain completion", async () => {
+    vi.useFakeTimers();
     const sandbox = createFakeSandbox({ "a.txt": "hello" });
 
     const untrusted = createMockSlackFetch({
@@ -382,7 +478,7 @@ describe("attachSlackFiles", () => {
       credentials: { botToken: "xoxb-test" },
     });
     await expect(
-      attachSlackFilesWithPause(
+      attachSlackFiles(
         createChannelContext(
           untrustedChannel,
           { channelId: "C01", threadTs: "1700000000.000100" },
@@ -390,8 +486,6 @@ describe("attachSlackFiles", () => {
         ),
         untrustedChannel,
         [{ path: "a.txt" }],
-        {},
-        noPause,
       ),
     ).resolves.toMatchObject({ success: false, error: expect.stringContaining("not trusted") });
 
@@ -410,19 +504,17 @@ describe("attachSlackFiles", () => {
       api: { apiBaseUrl: "https://slack-test.local/api/", fetch: paginated.mockFetch },
       credentials: { botToken: "xoxb-test" },
     });
-    await expect(
-      attachSlackFilesWithPause(
-        createChannelContext(
-          paginatedChannel,
-          { channelId: "C01", threadTs: "1700000000.000100" },
-          sandbox,
-        ),
+    const paginatedPromise = attachSlackFiles(
+      createChannelContext(
         paginatedChannel,
-        [{ path: "a.txt" }],
-        {},
-        noPause,
+        { channelId: "C01", threadTs: "1700000000.000100" },
+        sandbox,
       ),
-    ).resolves.toEqual({ success: true, attached: ["a.txt"] });
+      paginatedChannel,
+      [{ path: "a.txt" }],
+    );
+    await vi.runAllTimersAsync();
+    await expect(paginatedPromise).resolves.toEqual({ success: true, attached: ["a.txt"] });
     expect(pollCount).toBe(3);
 
     let permanentPolls = 0;
@@ -438,7 +530,7 @@ describe("attachSlackFiles", () => {
       credentials: { botToken: "xoxb-test" },
     });
     await expect(
-      attachSlackFilesWithPause(
+      attachSlackFiles(
         createChannelContext(
           permanentChannel,
           { channelId: "C01", threadTs: "1700000000.000100" },
@@ -446,8 +538,6 @@ describe("attachSlackFiles", () => {
         ),
         permanentChannel,
         [{ path: "a.txt" }],
-        {},
-        noPause,
       ),
     ).resolves.toMatchObject({
       success: false,
@@ -456,15 +546,16 @@ describe("attachSlackFiles", () => {
     expect(permanentPolls).toBe(1);
   });
 
-  it("enforces explicit outbound limits independent of inbound uploadPolicy, uses fetch-only transport overrides, reconciles thrown completion calls, and propagates abort signals", async () => {
+  it("enforces explicit outbound limits independent of inbound uploadPolicy, uses fetch-only transport overrides, reconciles thrown completion calls, and aborts in-flight API requests", async () => {
     const sandbox = createFakeSandbox({ "a.txt": "hello world" });
 
     const seenUrls: string[] = [];
-    const seenSignals: AbortSignal[] = [];
-    const fetchOnly: typeof fetch = async (input, init) => {
+    const fetchOnly: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       seenUrls.push(url);
-      if (init?.signal) seenSignals.push(init.signal);
+      if (url.endsWith("/chat.getPermalink")) {
+        return Response.json({ ok: true });
+      }
       if (url.endsWith("/files.getUploadURLExternal")) {
         return Response.json({
           ok: true,
@@ -495,37 +586,51 @@ describe("attachSlackFiles", () => {
       sandbox,
     );
 
-    await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "a.txt" }], {}, noPause),
-    ).resolves.toEqual({ success: true, attached: ["a.txt"] });
+    await expect(attachSlackFiles(ctx, channel, [{ path: "a.txt" }])).resolves.toEqual({
+      success: true,
+      attached: ["a.txt"],
+    });
     expect(seenUrls).toContain("https://files.slack.com/upload/v1/F_ONLY");
-    expect(seenSignals.length).toBeGreaterThanOrEqual(3);
 
     await expect(
-      attachSlackFilesWithPause(ctx, channel, [{ path: "a.txt" }], { maxBytes: 0 }, noPause),
+      attachSlackFiles(ctx, channel, [{ path: "a.txt" }], { maxBytes: 0 }),
     ).rejects.toThrow(RangeError);
     await expect(
-      attachSlackFilesWithPause(
-        ctx,
-        channel,
-        [{ path: "a.txt" }],
-        { maxBytes: 26 * 1024 * 1024 },
-        noPause,
-      ),
+      attachSlackFiles(ctx, channel, [{ path: "a.txt" }], { maxBytes: 26 * 1024 * 1024 }),
     ).rejects.toThrow(RangeError);
     expect(() => slackAttachFilesTool(channel, { maxFiles: 6 })).toThrow(RangeError);
 
     const controller = new AbortController();
-    let pageCalls = 0;
-    const aborting = createMockSlackFetch({
-      replies() {
-        pageCalls += 1;
-        controller.abort(new Error("turn cancelled"));
-        return { ok: true, messages: [], response_metadata: { next_cursor: "page_2" } };
-      },
-    });
+    const enteredGrant = Promise.withResolvers<void>();
+    let observedAbortInFetch = false;
+    const hangingFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith("/chat.getPermalink")) {
+        return Response.json({ ok: true });
+      }
+      if (url.endsWith("/files.getUploadURLExternal")) {
+        enteredGrant.resolve();
+        return await new Promise<Response>((_resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            observedAbortInFetch = true;
+            reject(signal.reason);
+            return;
+          }
+          signal?.addEventListener(
+            "abort",
+            () => {
+              observedAbortInFetch = true;
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
     const abortChannel = slackChannel({
-      api: { apiBaseUrl: "https://slack-test.local/api/", fetch: aborting.mockFetch },
+      api: { apiBaseUrl: "https://slack-test.local/api/", fetch: hangingFetch },
       credentials: { botToken: "xoxb-test" },
     });
     const abortCtx = {
@@ -537,10 +642,11 @@ describe("attachSlackFiles", () => {
       abortSignal: controller.signal,
     };
 
-    await expect(
-      attachSlackFilesWithPause(abortCtx, abortChannel, [{ path: "a.txt" }], {}, noPause),
-    ).rejects.toThrow("turn cancelled");
-    expect(pageCalls).toBe(1);
+    const inFlight = attachSlackFiles(abortCtx, abortChannel, [{ path: "a.txt" }]);
+    await enteredGrant.promise;
+    controller.abort(new Error("turn cancelled"));
+    await expect(inFlight).rejects.toThrow("turn cancelled");
+    expect(observedAbortInFetch).toBe(true);
   });
 });
 
