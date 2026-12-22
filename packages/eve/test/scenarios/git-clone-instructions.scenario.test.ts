@@ -359,13 +359,71 @@ export default defineSandbox(() => environment.open());
       `rm -rf project && git clone file://${upstream}/second project`,
     ]);
 
-    const withdrawn = `A different checkout is now at ${workspace}/project, so the repository instructions given earlier for that path no longer apply.`;
-    expect(userTexts(3).at(-1)).toBe(
-      `${withdrawn} The new checkout has no AGENTS.md or CLAUDE.md.`,
-    );
+    const withdrawn = `The repository instructions given earlier for ${workspace}/project no longer apply.`;
+    expect(userTexts(3).at(-1)).toBe(`${withdrawn} That path now has no AGENTS.md or CLAUDE.md.`);
     expect(userTexts(4).at(-1)).toContain(withdrawn);
     expect(userTexts(4).at(-1)).toContain("links outside its repository");
     expect(matching(userTexts(4), "OUTSIDE_TEXT")).toEqual([]);
     expect(userTexts(5).at(-1)).toContain("SECOND_RULE");
+  });
+
+  it("replaces and withdraws a path's instructions when Git records no reflog", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+    const clone = "git clone -c core.logAllRefUpdates=false";
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `${clone} file://${upstream}/first project`,
+      `mv project ../saved && ${clone} file://${upstream}/second project`,
+      `rm -rf project && ${clone} file://${upstream}/plain project`,
+      `test ! -e project/.git/logs/HEAD && echo NO_REFLOG`,
+    ]);
+
+    expect(matching(userTexts(2), "FIRST_RULE")).toHaveLength(1);
+    expect(userTexts(3).at(-1)).toContain("SECOND_RULE");
+    expect(userTexts(3).at(-1)).toContain("These instructions replace");
+    expect(userTexts(4).at(-1)).toContain(
+      `The repository instructions given earlier for ${workspace}/project no longer apply.`,
+    );
+  });
+
+  it("reloads edited instructions at the next clone, for a loaded file and for a skipped copy", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first project && git clone file://${upstream}/first zcopy`,
+      `echo EDITED_RULE > project/AGENTS.md && git clone file://${upstream}/plain`,
+      `echo COPY_RULE > zcopy/AGENTS.md && git clone file://${upstream}/plain plain-again`,
+    ]);
+
+    expect(matching(userTexts(2), "zcopy/AGENTS.md has the same content")).toHaveLength(1);
+    const edited = matching(userTexts(3), "EDITED_RULE");
+    expect(edited).toHaveLength(1);
+    expect(edited[0]).toContain("These instructions replace");
+    const copy = matching(userTexts(3), `path="${workspace}/zcopy/AGENTS.md"`);
+    expect(copy).toHaveLength(1);
+    expect(copy[0]).toContain("FIRST_RULE");
+    expect(userTexts(4).at(-1)).toContain("COPY_RULE");
+    expect(matching(userTexts(4), "EDITED_RULE")).toHaveLength(1);
+  });
+
+  it("keeps the notes for a skipped copy accurate as its file changes at the limit", async () => {
+    const { agentRoot, upstream, workspace } = await setupReplacement();
+    for (const name of ["r2", "r3", "r4", "r5"]) {
+      await createRepository(join(upstream, name), { "AGENTS.md": `RULE_${name}\n` });
+    }
+
+    const { userTexts } = await runCommands(agentRoot, [
+      `git clone file://${upstream}/first project; for n in 2 3 4 5; do git clone file://${upstream}/r$n; done; git clone file://${upstream}/first zcopy`,
+      `echo COPY_RULE > zcopy/AGENTS.md && git clone file://${upstream}/plain`,
+      `git -C zcopy checkout -q -- AGENTS.md && git clone file://${upstream}/plain plain-again`,
+    ]);
+
+    const same = `${workspace}/zcopy/AGENTS.md has the same content`;
+    const limit = `${workspace}/zcopy/AGENTS.md was not loaded because the limit`;
+    expect(userTexts(2).at(-1)).toContain(same);
+    expect(userTexts(3).at(-1)).toContain(limit);
+    expect(userTexts(3).at(-1)).not.toContain(same);
+    expect(userTexts(4).at(-1)).toContain(same);
+    expect(userTexts(4).at(-1)).not.toContain(limit);
   });
 });

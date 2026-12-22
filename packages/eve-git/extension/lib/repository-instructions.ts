@@ -56,14 +56,14 @@ async function listCheckouts(sandbox: InstructionsSandbox): Promise<readonly Che
       `  for r in "$d" "$d"/* "$d"/.[!.]* "$d"/..?*; do`,
       `    [ -e "$r/.git" ] || continue`,
       `    created=$(head -n 1 "$r/.git/logs/HEAD" 2>/dev/null | cksum)`,
-      `    escapes=`,
+      `    rules= escapes=`,
       `    for n in AGENTS.md CLAUDE.md; do`,
       `      [ -f "$r/$n" ] && [ -s "$r/$n" ] || continue`,
       `      t=$(realpath -- "$r/$n") || exit 1`,
-      `      case "$t" in "$r"/*) ;; *) escapes="$r/$n" ;; esac`,
+      `      case "$t" in "$r"/*) rules="$n $(cksum < "$t" 2>/dev/null || echo unreadable)" ;; *) escapes="$r/$n" rules="$n escapes" ;; esac`,
       `      break`,
       `    done`,
-      `    printf '%s\\0%s\\0%s\\0' "$r" "$created" "$escapes"`,
+      `    printf '%s\\0%s\\0%s\\0' "$r" "$created $rules" "$escapes"`,
       `  done`,
       `done`,
     ].join("\n"),
@@ -111,7 +111,8 @@ function markSeen(
   { id, root }: Checkout,
   sameAs?: string,
 ): RepositoryInstructions {
-  return { ...state, seen: [...(state.seen ?? []), { id, root, sameAs }] };
+  const others = (state.seen ?? []).filter((seen) => seen.root !== root);
+  return { ...state, seen: [...others, { id, root, sameAs }] };
 }
 
 function replaceSlot(state: RepositoryInstructions, next: InstructionSlot): RepositoryInstructions {
@@ -135,7 +136,7 @@ function withoutFile(
   return replaceSlot(state, {
     file: null,
     id,
-    notice: `A different checkout is now at ${root}, so the repository instructions given earlier for that path no longer apply. ${reason ?? "The new checkout has no AGENTS.md or CLAUDE.md."}`,
+    notice: `The repository instructions given earlier for ${root} no longer apply. ${reason ?? "That path now has no AGENTS.md or CLAUDE.md."}`,
     root,
   });
 }
@@ -179,7 +180,7 @@ function withFile(
   return replaceSlot(state, {
     file,
     id,
-    notice: `A different checkout is now at ${root}. These instructions replace the ones given earlier for that path, which no longer apply.`,
+    notice: `The repository instructions at ${root} have changed. These instructions replace the ones given earlier for that path, which no longer apply.`,
     root,
   });
 }
