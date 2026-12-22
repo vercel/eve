@@ -19,7 +19,7 @@ import {
   settleMirroredInteractions,
   startChildTask,
 } from "#harness/session-machine/transitions.js";
-import { storedProjection } from "#harness/session-machine/view.js";
+import { detachedContinuations, storedProjection } from "#harness/session-machine/view.js";
 import { SessionLimitDeclinedError, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import { hasActiveUsageSink, recordUsage } from "#harness/usage-sink.js";
 import type {
@@ -363,7 +363,13 @@ async function stopChild(child: CoreActorRuntime, cid: string, parentCtx?: StepR
   const run = async (): Promise<boolean> => {
     const nested = await child.stopTasks(cid);
     const r = await child.getRecord(cid);
-    if (r && (r.pendingInputs.length || r.ownerId || activeTurnIdOf(storedProjection(r.state))))
+    if (
+      r &&
+      (r.pendingInputs.length ||
+        r.ownerId ||
+        activeTurnIdOf(storedProjection(r.state)) ||
+        detachedContinuations(r.state).length > 0)
+    )
       if ((await child.cancel(cid))?.status === "running") return false;
     return nested;
   };
@@ -774,7 +780,7 @@ export function createChildSessionsHost<
     if (rec.closed) return { ...base, state: "closed" };
     if (err) return { ...base, error: err, state: "failed" };
     const child = runtimeFor(rec.target);
-    if (!child) return { ...base, state: "idle" };
+    if (!child) return { ...base, error: `Unknown subagent "${rec.target}".`, state: "failed" };
     if (running.has(rec.childSessionId)) return { ...base, state: "working" };
     const cr = await child.getRecord(rec.childSessionId);
     const view = viewOf(cr);
@@ -1223,7 +1229,7 @@ export function createChildSessionsHost<
               races.push(
                 new Promise<"timeout">((r) => {
                   const arm = () => {
-                    const left = wait.wakeAt! - Date.now();
+                    const left = wait.wakeAt! - now();
                     if (left <= 0) return r("timeout");
                     timer = setTimeout(arm, Math.min(left, 2_147_483_647));
                     (timer as { unref?: () => void }).unref?.();

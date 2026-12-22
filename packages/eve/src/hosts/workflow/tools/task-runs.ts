@@ -48,6 +48,7 @@ import type { SessionView as ProjectionView } from "#protocol/session-projection
 import { isWorking, tasks as selectTasks } from "#protocol/session-projection/ui-selectors.js";
 import { TOO_MANY_TASKS_CODE, UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
 import type { RuntimeWorkflowTaskRequest, WorkflowToolRunEntry } from "#shared/action-types.js";
+import { isRunTargetGone } from "#shared/run-errors.js";
 import { usageSince } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -71,6 +72,7 @@ export async function ignoreGoneTarget(pending: Promise<unknown>): Promise<void>
   try {
     await pending;
   } catch (error) {
+    if (isRunTargetGone(error)) return;
     const status =
       typeof error === "object" && error !== null ? Reflect.get(error, "status") : undefined;
     if (status === 404 || status === 409 || status === 410) return;

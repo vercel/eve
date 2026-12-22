@@ -464,9 +464,10 @@ const resumableSpecOf = (
   name: string,
   def?: HarnessToolDefinition,
 ): ResumableToolSpec<any, any, any> | undefined => {
-  if (Object.hasOwn(specs, name)) return specs[name];
   const reg = def && registrationOf(def);
-  return reg?.kind === "durable" && !reg.external ? reg.spec : undefined;
+  if (def && (reg?.kind !== "durable" || reg.external)) return undefined;
+  if (reg?.kind === "durable" && reg.spec) return reg.spec;
+  return Object.hasOwn(specs, name) ? specs[name] : undefined;
 };
 
 const isCancelProjection = (v: unknown): v is DurableCancelProjection =>
@@ -512,9 +513,8 @@ export function createResumableToolDriver(
         : undefined;
     const def = !name
       ? undefined
-      : regDefs && Object.hasOwn(regDefs, name)
-        ? regDefs[name]
-        : catalog?.resolve({ input, toolName: name })?.definition;
+      : (catalog?.resolve({ input, toolName: name })?.definition ??
+        (regDefs && Object.hasOwn(regDefs, name) ? regDefs[name] : undefined));
     return { catalog, def };
   };
 
@@ -826,7 +826,8 @@ export function createResumableToolDriver(
     start(input) {
       const { callId, definition, event, excludedTools, input: rawInput, toolName } = input;
       const reg = definition && registrationOf(definition);
-      const spec = reg?.kind === "durable" && !reg.external ? reg.spec : undefined;
+      if (reg?.kind !== "durable" || reg.external) return undefined;
+      const spec = reg.spec;
       if (Object.hasOwn(specs, toolName) ? spec && spec.start !== specs[toolName]!.start : !spec)
         return undefined;
       const state = {
@@ -840,7 +841,7 @@ export function createResumableToolDriver(
       return {
         callId,
         kind: KIND,
-        onSteer: (reg?.kind === "durable" ? reg.onSteer : undefined) ?? "cancel",
+        onSteer: reg.onSteer ?? "cancel",
         state,
         version: 1,
       };
@@ -859,6 +860,15 @@ export function createResumableToolDriver(
       );
       if ("done" in tr)
         return { ...(tr.isError && { isError: true }), kind: "done", output: tr.done };
+      if (opts.abortSignal?.aborted) {
+        if (spec.onCancel) {
+          const state = "detach" in tr ? tr.detach.state : tr.state;
+          await Promise.resolve(
+            spec.onCancel(state, ctxOf(c.callId, opts.ctx, opts.abortSignal, opts.toolDirectory)),
+          ).catch(() => {});
+        }
+        return { isError: true, kind: "done", output: DURABLE_CALL_CANCELLED };
+      }
       const continuation = packResumableContinuation(
         c.callId,
         c.onSteer ?? "cancel",

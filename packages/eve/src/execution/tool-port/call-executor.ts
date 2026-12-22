@@ -435,7 +435,9 @@ export async function runClearedToolCall(
             invoked = true;
             try {
               if (input.inlineStart) {
-                const res = await raceAbort(input.inlineStart(), abandon);
+                const startedInline = input.inlineStart();
+                startedInline.catch(() => {});
+                const res = await raceAbort(startedInline, abandon);
                 if (res.kind === "continuation") {
                   inlineContinuation = res.continuation;
                   inlineParked = true;

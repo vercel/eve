@@ -86,7 +86,7 @@ function createDetachedTaskControlDriver(now: () => number): ContinuationDriver 
         if (!target)
           return await done({ code: UNKNOWN_TASK_CODE, message: `No active task "${id}".` }, true);
         const owner = rt.config.continuations?.find((d) => d.kind === target.kind);
-        if (owner) await owner.cancel(rt, store, id);
+        if (owner) await owner.cancel(rt, store, target.callId);
         return await done(`Cancelled background task "${id}".`);
       }
       if (typeof state.completed === "string") return await done(state.completed);

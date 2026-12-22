@@ -208,6 +208,7 @@ export class SessionExecution {
   ): Promise<TurnOutcome> {
     let nextStepInput: TurnStepPayload | TaskWake | undefined = delivery;
     let bindCaller = turn.caller;
+    const callWaitHolder: { current?: CallWait } = {};
 
     while (true) {
       const { cursor } = this.input;
@@ -278,12 +279,13 @@ export class SessionExecution {
         case "parked":
           return { kind: "park", settled: result.settled };
         case "paused": {
-          const resumed = await this.resume(turn, result, stepAdmission);
+          const resumed = await this.resume(turn, result, stepAdmission, callWaitHolder);
           if (resumed === "cancelled") return await this.finishCancelledTurn(turn);
           nextStepInput = resumed;
           continue;
         }
         case "continue":
+          callWaitHolder.current = undefined;
           nextStepInput = this.withSteering(turn, {});
           continue;
       }
@@ -303,6 +305,7 @@ export class SessionExecution {
     turn: ActiveTurn,
     paused: TurnPause & { readonly statusKeepalive?: SuspendedStatusKeepalive },
     heldSince: number,
+    callWaitHolder: { current?: CallWait },
   ): Promise<TurnStepPayload | TaskWake | undefined | "cancelled"> {
     const earlierCaller = earlierRemoteCaller(this.input.cursor.serializedContext);
     if (paused.on === "interaction" && earlierCaller !== undefined) {
@@ -323,7 +326,13 @@ export class SessionExecution {
       paused.on === "interaction"
         ? { attemptIds: new Set(paused.attemptIds), requestIds: new Set(paused.requestIds) }
         : undefined;
-    const calls = paused.on === "calls" ? await this.startCallWait(paused) : undefined;
+    if (paused.on !== "calls") callWaitHolder.current = undefined;
+    const calls =
+      paused.on === "calls"
+        ? !paused.dispatch && callWaitHolder.current?.matches(paused.callIds)
+          ? callWaitHolder.current
+          : (callWaitHolder.current = await this.startCallWait(paused))
+        : undefined;
     const CONTINUATION_WAKE_ID = "__continuation_wake__";
     const continuationWakeAt = paused.wakeAt;
     let continuationTimer: Promise<string> | undefined =
@@ -369,7 +378,10 @@ export class SessionExecution {
         }
       }
       const runtimeResults = await calls?.ready(interrupted);
-      if (runtimeResults !== undefined) return this.withSteering(turn, { runtimeResults });
+      if (runtimeResults !== undefined) {
+        callWaitHolder.current = undefined;
+        return this.withSteering(turn, { runtimeResults });
+      }
 
       if (keepalive !== undefined) {
         if (turn.awaitsPerson || keepaliveRefreshes >= keepalive.maxRefreshes) {
@@ -508,6 +520,13 @@ class CallWait {
     this.callIds = callIds;
     const acceptedAtMs = Date.now();
     for (const result of dispatched) this.accept(result, acceptedAtMs);
+  }
+
+  matches(callIds: readonly string[]): boolean {
+    return (
+      this.callIds.length === callIds.length &&
+      this.callIds.every((id, index) => id === callIds[index])
+    );
   }
 
   async ready(interrupted: boolean): Promise<RuntimeActionResultStepInput | undefined> {
