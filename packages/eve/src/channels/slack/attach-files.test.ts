@@ -770,4 +770,35 @@ describe("slackAttachFilesTool", () => {
     });
     expect(beforeAttach).toHaveBeenCalledTimes(2);
   });
+
+  it("formats sub-MiB byte caps accurately in both tool descriptions and size errors", async () => {
+    const channel = stampSlackChannel(
+      slackChannel({ credentials: { botToken: "xoxb-test" } }),
+      "channel:slack",
+    );
+    const kibTool = await dynamicEvaluate(slackAttachFilesTool(channel, { maxBytes: 50_000 }))({
+      channel: { kind: "channel:slack", metadata: { channelId: "C01", threadTs: "1.1" } },
+    } as never);
+    expect(kibTool).not.toBeNull();
+    expect((kibTool as ToolDefinition).description).toContain("at most 48.8 KiB");
+    expect((kibTool as ToolDefinition).description).not.toContain("0 MiB");
+
+    const sandbox = createFakeSandbox({ "over.bin": new Uint8Array(50_001) });
+    const ctx = createChannelContext(channel, { channelId: "C01", threadTs: "1.1" }, sandbox);
+    await expect(
+      (kibTool as ToolDefinition<any, any>).execute(
+        { files: [{ path: "over.bin" }] },
+        ctx as never,
+      ),
+    ).resolves.toEqual({
+      success: false,
+      error:
+        "The files were not attached: they exceed the 48.8 KiB limit per call. Compress or split them first.",
+    });
+
+    const bytesTool = await dynamicEvaluate(slackAttachFilesTool(channel, { maxBytes: 500 }))({
+      channel: { kind: "channel:slack", metadata: { channelId: "C01", threadTs: "1.1" } },
+    } as never);
+    expect((bytesTool as ToolDefinition).description).toContain("at most 500 bytes");
+  });
 });

@@ -58,9 +58,18 @@ const UNCERTAIN_COMPLETION_ERRORS = new Set([
   "fatal_error",
 ]);
 
+function formatByteLimit(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${Math.round((bytes / (1024 * 1024)) * 10) / 10} MiB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.round((bytes / 1024) * 10) / 10} KiB`;
+  }
+  return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+}
+
 function createDefaultToolDescription(maxFiles: number, maxBytes: number): string {
-  const maxMiB = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
-  return `Attach one to ${maxFiles} files from this conversation's sandbox workspace to this Slack conversation, where your reply goes. Any file type works: CSV, JSON, text, images, PDFs, archives. Write the file inside the sandbox workspace first, then pass its path; a file you only describe never reaches the conversation. Files in one call post together as one message, in order, totaling at most ${maxMiB} MiB. Give each file a clear name with the right extension so Slack can preview it, and alt_text only for images (PNG, JPEG, GIF, or WebP). Everyone in the conversation can open what you attach. Keep your written reply brief without repeating the file's contents. If success is false, report what went wrong and do not claim the files were attached.`;
+  return `Attach one to ${maxFiles} files from this conversation's sandbox workspace to this Slack conversation, where your reply goes. Any file type works: CSV, JSON, text, images, PDFs, archives. Write the file inside the sandbox workspace first, then pass its path; a file you only describe never reaches the conversation. Files in one call post together as one message, in order, totaling at most ${formatByteLimit(maxBytes)}. Give each file a clear name with the right extension so Slack can preview it, and alt_text only for images (PNG, JPEG, GIF, or WebP). Everyone in the conversation can open what you attach. Keep your written reply brief without repeating the file's contents. If success is false, report what went wrong and do not claim the files were attached.`;
 }
 
 interface SlackChannelAttachRuntime {
@@ -459,7 +468,6 @@ function formatReadError(
   filePath: string,
   maxBytes: number,
 ): SlackAttachFilesResult {
-  const maxMiB = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
   switch (status) {
     case "outside_workspace":
       return {
@@ -484,7 +492,7 @@ function formatReadError(
     case "too_large":
       return {
         success: false,
-        error: `The files were not attached: they exceed the ${maxMiB} MiB limit per call. Compress or split them first.`,
+        error: `The files were not attached: they exceed the ${formatByteLimit(maxBytes)} limit per call. Compress or split them first.`,
       };
   }
 }
