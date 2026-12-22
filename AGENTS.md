@@ -130,18 +130,10 @@ integration or scenario runs.
     budget, and banned type-import ceiling. `HostPorts` are narrow core-owned
     interfaces—never `typeof <non-core impl>`, new ambient globals, or
     `StepRuntime`/`SessionStore` callbacks that let hosts drive core transitions.
-13. **Single source of truth.** Every fact has one authoritative home. In the
-    kernel, `CallReceipt` owns call settlement, `kernel/wait.ts`
-    (`sessionWait()`) is the sole wait authority, and `kernel/decide.ts`
-    (`decideNext()`) drives a straight-line host loop—no shadow ledgers,
-    duplicate wait predicates, or phase-machine ping-pong. On model-facing
-    surfaces, extension instructions carry only behavioral guidance and runtime
-    configuration not already in the catalog: never enumerate eager tools,
-    deferred tools, or non-deferred skills—the session's active tool list,
-    eve's catalog announcement, and `Available skills` are the source of truth
-    (enforced by `pnpm guard:invariants`, Rule 96). Never add dynamic
-    instruction-sync plumbing whose only job is mirroring tool registration or
-    authorization into prose.
+13. **One fact, one home.** `CallReceipt` owns call settlement,
+    `kernel/wait.ts` (`sessionWait()`) is the sole wait authority, and
+    `kernel/decide.ts` (`decideNext()`) drives a straight-line host loop—no
+    shadow ledgers, duplicate wait predicates, or phase-machine ping-pong.
 14. **Intent before effect.** Durable hosts persist intent before irreversible
     local side effects, publish each commit as an atomic prefix, and scope
     reply/waiter ownership to the active fence (generation) and `deliveryId`.
