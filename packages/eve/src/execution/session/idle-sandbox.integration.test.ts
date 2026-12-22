@@ -824,4 +824,171 @@ describe("idle sandbox stop step", () => {
       },
     );
   });
+
+  it("blocks terminal sandbox.stopped hooks from recreating a deleted sandbox at session end", async () => {
+    const endUsage = {
+      activeCpuMs: 65,
+      durationMs: 2_100,
+      providerSessionId: "sbx_end_no_recreate",
+    };
+    let hookError: unknown;
+
+    await withSession(
+      {
+        input: { message: "Alice finishes the job." },
+        hooks: {
+          "finish-now": defineHook({
+            events: {
+              "turn.settled"(event, ctx) {
+                if (event.data.outcome === "completed") ctx.end("Finished.");
+              },
+            },
+          }),
+          "reopen-on-end": defineHook({
+            events: {
+              async "sandbox.stopped"(_event, ctx) {
+                try {
+                  await ctx.getSandbox();
+                } catch (error) {
+                  hookError = error;
+                }
+              },
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        name: "sandbox-end-hook-no-recreate-in-process",
+        sandboxIdle: {
+          idleTimeoutMs: false,
+          onSessionEnd: async () => endUsage,
+        },
+      },
+      async (session) => {
+        const ending = await session.nextUntil((event) => event.type === "session.ended");
+        const stoppedEvents = ending
+          .filter((event) => event.type === "sandbox.stopped")
+          .map((event) => event.data);
+
+        expect(hookError).toBeInstanceOf(Error);
+        expect(session.events()).toEqual(["definition", "start", "end"]);
+        expect(stoppedEvents).toEqual([
+          { provider: "eve-test-memory", reason: "session-end", usage: endUsage },
+        ]);
+      },
+    );
+  });
+
+  it("rearms idle cleanup when a one-shot idle sandbox.stopped hook resumes compute", async () => {
+    let idleCount = 0;
+    let resumedOnce = false;
+
+    await withSession(
+      {
+        input: { message: "Alice opens the project notes." },
+        hooks: {
+          "audit-on-idle": defineHook({
+            events: {
+              async "sandbox.stopped"(event, ctx) {
+                if (event.data.reason !== "idle" || resumedOnce) return;
+                resumedOnce = true;
+                const sandbox = await ctx.getSandbox();
+                await sandbox.writeTextFile({ content: "audit\n", path: "audit.txt" });
+              },
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        name: "sandbox-idle-hook-rearm-in-process",
+        sandboxIdle: {
+          idleTimeoutMs: 0,
+          onSessionIdle: async () => {
+            idleCount += 1;
+            return {
+              activeCpuMs: 50 * idleCount,
+              durationMs: 1_000 * idleCount,
+              providerSessionId: `sbx_idle_rearm_${idleCount}`,
+            };
+          },
+        },
+      },
+      async (session) => {
+        await session.nextTurn();
+        const firstStop = await session.nextUntil((event) => event.type === "sandbox.stopped");
+        const secondStop = await session.nextUntil((event) => event.type === "sandbox.stopped");
+
+        expect(resumedOnce).toBe(true);
+        await vi.waitFor(() =>
+          expect(session.events()).toEqual(["definition", "start", "idle", "resume", "idle"]),
+        );
+        expect(firstStop.at(-1)).toMatchObject({
+          data: {
+            provider: "eve-test-memory",
+            reason: "idle",
+            usage: { providerSessionId: "sbx_idle_rearm_1" },
+          },
+          type: "sandbox.stopped",
+        });
+        expect(secondStop.at(-1)).toMatchObject({
+          data: {
+            provider: "eve-test-memory",
+            reason: "idle",
+            usage: { providerSessionId: "sbx_idle_rearm_2" },
+          },
+          type: "sandbox.stopped",
+        });
+      },
+    );
+  });
+
+  it("bounds idle rearm when an idle sandbox.stopped hook always resumes compute", async () => {
+    let idleCount = 0;
+    let hookResumes = 0;
+
+    await withSession(
+      {
+        input: { message: "Alice opens the project notes." },
+        hooks: {
+          "always-resume-on-idle": defineHook({
+            events: {
+              async "sandbox.stopped"(event, ctx) {
+                if (event.data.reason !== "idle") return;
+                hookResumes += 1;
+                await ctx.getSandbox();
+              },
+            },
+          }),
+          sandbox: sandboxOnTurns(),
+        },
+        name: "sandbox-idle-hook-bounded-rearm-in-process",
+        sandboxIdle: {
+          idleTimeoutMs: 0,
+          onSessionIdle: async () => {
+            idleCount += 1;
+            return {
+              activeCpuMs: 25 * idleCount,
+              durationMs: 500 * idleCount,
+              providerSessionId: `sbx_idle_bounded_${idleCount}`,
+            };
+          },
+        },
+      },
+      async (session) => {
+        await session.nextTurn();
+        await session.nextUntil((event) => event.type === "sandbox.stopped");
+        await session.nextUntil((event) => event.type === "sandbox.stopped");
+        await settle();
+
+        expect(idleCount).toBe(2);
+        expect(hookResumes).toBe(2);
+        expect(session.events()).toEqual([
+          "definition",
+          "start",
+          "idle",
+          "resume",
+          "idle",
+          "resume",
+        ]);
+      },
+    );
+  });
 });

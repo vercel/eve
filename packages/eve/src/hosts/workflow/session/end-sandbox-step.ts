@@ -1,7 +1,11 @@
 import { SandboxTerminalCleanupKey } from "#context/keys.js";
 import { withContextScope } from "#execution/session/step-scope/run-step.js";
 import { deserializeContext } from "#runtime/sessions/serialize-context.js";
-import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
+import {
+  readDurableSession,
+  replaceDurableSessionSnapshot,
+  type DurableSessionState,
+} from "#execution/durable-session-store.js";
 import { enterSessionStep, publishSessionEvents } from "#execution/publish-session-events.js";
 import { hydrateDurableSession } from "#execution/session.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -43,7 +47,7 @@ export async function endSessionSandboxStep(input: {
   const durable = readDurableSession(input.sessionState);
   const session = hydrateDurableSession(durable);
   let stopped: readonly SandboxStoppedData[] = [];
-  await withContextScope(ctx, session, async (enrichedSession) => {
+  const cleaned = await withContextScope(ctx, session, async (enrichedSession) => {
     stopped = (await ctx.get(SandboxTerminalCleanupKey)?.(input.reason)) ?? [];
     return { result: undefined, session: enrichedSession };
   });
@@ -52,14 +56,19 @@ export async function endSessionSandboxStep(input: {
     input.sessionWritable !== undefined &&
     storedProjection(durable.state).view.session.status === "open"
   ) {
+    const cleanedState = replaceDurableSessionSnapshot({
+      session: { ...durable, sandboxState: cleaned.session.sandboxState },
+      state: input.sessionState,
+    });
     try {
       const published = await publishSessionEvents(
         enterSessionStep({
           serializedContext: input.serializedContext,
-          sessionState: input.sessionState,
+          sessionState: cleanedState,
           sessionWritable: input.sessionWritable,
         }),
         stopped.map((data) => commitSandboxStoppedFact(data)),
+        { sandbox: false },
       );
       return {
         serializedContext: published.serializedContext,
