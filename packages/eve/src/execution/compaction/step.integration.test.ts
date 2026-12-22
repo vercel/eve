@@ -31,11 +31,9 @@ import {
 } from "#public/experimental/compaction/index.js";
 import {
   isRecompacting,
-  nativeCompactionOf,
   type CompactionContext,
   type CompactionStrategy,
 } from "#shared/compaction-strategy.js";
-import { defineHarness } from "#shared/harness-definition.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import type { RuntimeModelReference } from "#runtime/agent/bootstrap.js";
@@ -2324,52 +2322,6 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     expect(turnModel.doStreamCalls).toHaveLength(0);
     expect(compactionModel.doStreamCalls).toHaveLength(2);
     expect(explicitModel.doStreamCalls).toHaveLength(1);
-  });
-
-  it("honors defineHarness({ model }) overrides when resolving between-turn compaction identity", async () => {
-    const turnModel = new MockLanguageModelV4({
-      doStream: async () => summaryStream(),
-      modelId: "gpt-5.4",
-      provider: "openai.responses",
-    });
-    const compactionModel = new MockLanguageModelV4({
-      doStream: async () => summaryStream(),
-      modelId: "compaction-model",
-    });
-    const seen: { readonly modelId: string; readonly hasNative: boolean }[] = [];
-    const strategy: CompactionStrategy = async (ctx) => {
-      seen.push({
-        hasNative: nativeCompactionOf(ctx) !== undefined,
-        modelId: ctx.model.modelId,
-      });
-      return undefined;
-    };
-
-    await contextStorage.run(new ContextContainer(), () =>
-      createTestKernel({
-        agent: {
-          compactionModel: { id: "compaction-model", sourceField: "compaction.model" },
-          compactionStrategy: strategy,
-          model: { id: "openai/gpt-5.4" },
-        },
-        compactOnly: true,
-        handleEvent: foldingHandler(async () => {}),
-        harness: [
-          defineHarness({
-            model: (modelCtx, below) =>
-              modelCtx.purpose === "compaction" ? modelCtx.turnModel!.id : below(),
-          }),
-        ],
-        resolveModel: async (reference) =>
-          reference.id === "compaction-model" ? compactionModel : turnModel,
-        tools: new Map(),
-      })(
-        { compaction: {}, continuationToken: "http:override", history, sessionId: "override" },
-        {},
-      ),
-    );
-
-    expect(seen).toEqual([{ hasNative: true, modelId: "gpt-5.4" }]);
   });
 
   it("runs the built-in summary once however many times the strategy calls below()", async () => {

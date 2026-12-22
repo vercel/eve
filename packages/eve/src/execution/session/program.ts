@@ -624,11 +624,7 @@ async function runSessionLoop(
           action = await runTurn(
             next.origin === undefined
               ? { control: next.kind }
-              : {
-                  control: next.kind,
-                  controlDelivery: controlDeliveryOf(next.origin),
-                  ...(next.kind === "compact" && { controlAuth: next.origin.auth }),
-                },
+              : { control: next.kind, controlDelivery: controlDeliveryOf(next.origin) },
           );
           continue;
         case "cancel-turn":

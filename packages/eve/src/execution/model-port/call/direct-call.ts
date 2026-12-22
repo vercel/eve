@@ -106,9 +106,8 @@ export async function createDirectModelCaller(
     which === undefined &&
     (reference === turnReference ||
       (reference?.id === turnReference.id &&
-        (defaultChoice?.model !== undefined
-          ? defaultChoice.model === turnLiveModel
-          : reference.sourceField !== "compaction.model" || reference.credentialed === true)));
+        reference.sourceField !== "compaction.model" &&
+        (defaultChoice?.model === undefined || defaultChoice.model === turnLiveModel)));
   const { model, renew, scoped } =
     which !== undefined && typeof which !== "string"
       ? { model: which as LanguageModel, renew: undefined, scoped: undefined }
@@ -247,13 +246,6 @@ export async function createDirectModelCaller(
           session,
           suppressGatewayTranscripts: runtime.instrumentation?.suppressGatewayTranscripts,
         }) as Record<string, JsonObject> | undefined;
-        if (
-          !active.profile.gateway &&
-          (resolvedProviderOptions?.gateway as { readonly zeroDataRetention?: unknown } | undefined)
-            ?.zeroDataRetention === true
-        ) {
-          throw new Error("Use AI Gateway for zero-data-retention compaction.");
-        }
         const cleanedProviderOptions =
           removedTools !== undefined
             ? stripDisabledProviderToolOptions(resolvedProviderOptions, removedTools)

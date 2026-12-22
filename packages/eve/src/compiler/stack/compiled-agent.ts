@@ -20,7 +20,6 @@ import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 import {
   buildAgentStack,
   compactionModelLayer,
-  dynamicCompactionModelLayer,
   loadDynamicModelLayer,
   resolveEveDynamicModel,
   settingsOf,
@@ -184,8 +183,7 @@ export async function agentContentsOf(bundle: CompiledBundle): Promise<AgentLaye
   const agent = bundle.resolvedAgent;
   const model = await loadDynamicModelLayer(bundle);
   const staticModel = staticModelLayer(bundle);
-  const compactionModel =
-    compactionModelLayer(bundle.turnAgent.compactionModel) ?? dynamicCompactionModelLayer(bundle);
+  const compactionModel = compactionModelLayer(bundle.turnAgent.compactionModel);
   const compaction = agent.config?.experimental?.compaction;
   const harness = stackOf(
     [
