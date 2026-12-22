@@ -1,4 +1,4 @@
-import type { ModelMessage } from "ai";
+import type { AssistantModelMessage, ModelMessage } from "ai";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -10,9 +10,10 @@ import {
 } from "#execution/compaction/anthropic.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
+import { withClientContext } from "#execution/step/prompt.js";
 import type { HarnessCompactContext } from "#shared/harness-definition.js";
 
-function signedBlock(text = "Compacted summary."): ModelMessage {
+function signedBlock(text = "Compacted summary."): AssistantModelMessage {
   return {
     content: [
       {
@@ -166,6 +167,171 @@ describe("anthropic native compaction", () => {
         providerOptions: { gateway: { only: ["bedrock"] } },
       }),
     ).toThrow("excludes anthropic");
+  });
+
+  it("sends the compaction block first when client context lands ahead of it", () => {
+    const after: AssistantModelMessage = { content: "Tool output.", role: "assistant" };
+    const messages = withClientContext({
+      clientContext: { insertionIndex: 0, messages: ["Client context."], turnId: "t1" },
+      messages: [signedBlock(), after],
+    });
+    const prepared = anthropicNativeCompaction.prepare({
+      gateway: false,
+      messages,
+      providerOptions: undefined,
+    });
+    expect(holdsAnthropicCompaction(prepared.messages[0])).toBe(true);
+    expect(prepared.messages.slice(1)).toEqual([
+      expect.objectContaining({ content: "Client context.", role: "user" }),
+      { content: "Continue.", role: "user" },
+      after,
+    ]);
+  });
+
+  it("still sends Continue when client context alone precedes the compaction block", () => {
+    const messages = withClientContext({
+      clientContext: { insertionIndex: 0, messages: ["Client context."], turnId: "t1" },
+      messages: [signedBlock()],
+    });
+    const prepared = anthropicNativeCompaction.prepare({
+      gateway: false,
+      messages,
+      providerOptions: undefined,
+    });
+    expect(holdsAnthropicCompaction(prepared.messages[0])).toBe(true);
+    expect(prepared.messages.slice(1)).toEqual([
+      expect.objectContaining({ content: "Client context.", role: "user" }),
+      { content: "Continue.", role: "user" },
+    ]);
+  });
+
+  it("keeps leading system messages ahead of a relocated compaction block", () => {
+    const sys1: ModelMessage = { content: "System 1.", role: "system" };
+    const sys2: ModelMessage = { content: "System 2.", role: "system" };
+    const context: ModelMessage = { content: "Client context.", role: "user" };
+    const user: ModelMessage = { content: "Next.", role: "user" };
+    const after: AssistantModelMessage = { content: "Tool output.", role: "assistant" };
+    const block = signedBlock();
+
+    expect(
+      anthropicNativeCompaction.prepare({
+        gateway: false,
+        messages: [sys1, sys2, context, block, user],
+        providerOptions: undefined,
+      }).messages,
+    ).toEqual([sys1, sys2, block, context, user]);
+
+    expect(
+      anthropicNativeCompaction.prepare({
+        gateway: false,
+        messages: [sys1, context, block, after],
+        providerOptions: undefined,
+      }).messages,
+    ).toEqual([sys1, block, context, { content: "Continue.", role: "user" }, after]);
+
+    const streamedBlock: AssistantModelMessage = {
+      content: [
+        {
+          kind: "anthropic.message_start",
+          providerOptions: { anthropic: { id: "msg_1", model: "claude" } },
+          type: "custom",
+        },
+        ...(block.content as Exclude<AssistantModelMessage["content"], string>),
+      ],
+      role: "assistant",
+    };
+    expect(
+      anthropicNativeCompaction.prepare({
+        gateway: false,
+        messages: [sys1, context, streamedBlock, user],
+        providerOptions: undefined,
+      }).messages,
+    ).toEqual([sys1, streamedBlock, context, user]);
+  });
+
+  it("leaves unsigned threshold compaction blocks unrotated and unsplit while still pinning gateway.only", () => {
+    const unsigned = unsignedBlock();
+    const messages: ModelMessage[] = [
+      { content: "Earlier.", role: "user" },
+      unsigned,
+      { content: "Follow-up.", role: "assistant" },
+    ];
+    const prepared = anthropicNativeCompaction.prepare({
+      gateway: true,
+      messages,
+      providerOptions: undefined,
+    });
+    expect(prepared.messages).toEqual(messages);
+    expect(prepared.providerOptions).toEqual({ gateway: { only: ["anthropic"] } });
+
+    const solo = anthropicNativeCompaction.prepare({
+      gateway: true,
+      messages: [unsigned],
+      providerOptions: undefined,
+    });
+    expect(solo.messages).toEqual([unsigned]);
+    expect(solo.providerOptions).toEqual({ gateway: { only: ["anthropic"] } });
+  });
+
+  it("leaves mixed compaction and tool-call messages and histories with earlier non-user turns unrotated while pinning gateway.only", () => {
+    const mixed: AssistantModelMessage = {
+      content: [
+        {
+          providerOptions: { anthropic: { signature: "sig_123", type: "compaction" } },
+          text: "Compacted summary.",
+          type: "text",
+        },
+        { input: {}, toolCallId: "call_1", toolName: "lookup", type: "tool-call" },
+      ],
+      role: "assistant",
+    };
+    const toolResult: ModelMessage = {
+      content: [
+        {
+          output: { type: "text", value: "ok" },
+          toolCallId: "call_1",
+          toolName: "lookup",
+          type: "tool-result",
+        },
+      ],
+      role: "tool",
+    };
+    const mixedHistory: ModelMessage[] = [{ content: "Ask.", role: "user" }, mixed, toolResult];
+    const preparedMixed = anthropicNativeCompaction.prepare({
+      gateway: true,
+      messages: mixedHistory,
+      providerOptions: undefined,
+    });
+    expect(preparedMixed.messages).toEqual(mixedHistory);
+    expect(preparedMixed.providerOptions).toEqual({ gateway: { only: ["anthropic"] } });
+
+    const midConversation: ModelMessage[] = [
+      { content: "System.", role: "system" },
+      { content: "Earlier.", role: "user" },
+      { content: "Earlier reply.", role: "assistant" },
+      signedBlock(),
+      { content: "After.", role: "assistant" },
+    ];
+    const preparedMid = anthropicNativeCompaction.prepare({
+      gateway: true,
+      messages: midConversation,
+      providerOptions: undefined,
+    });
+    expect(preparedMid.messages).toEqual(midConversation);
+    expect(preparedMid.providerOptions).toEqual({ gateway: { only: ["anthropic"] } });
+
+    const twoRecords: ModelMessage[] = [
+      signedBlock("First."),
+      { content: "Middle.", role: "user" },
+      signedBlock("Second."),
+    ];
+    const preparedTwo = anthropicNativeCompaction.prepare({
+      gateway: true,
+      messages: twoRecords,
+      providerOptions: undefined,
+    });
+    expect(preparedTwo.messages).toEqual(twoRecords);
+    expect(preparedTwo.providerOptions).toEqual({ gateway: { only: ["anthropic"] } });
   });
 
   it("keeps an existing compaction block ahead of a fallback text summary", async () => {

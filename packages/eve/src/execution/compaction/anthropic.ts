@@ -46,6 +46,23 @@ export function holdsAnthropicCompaction(message: ModelMessage | undefined): boo
   return message !== undefined && compactionOf(message) !== undefined;
 }
 
+function isAnthropicMessageMetadataPart(
+  part: Exclude<ModelMessage["content"], string>[number],
+): boolean {
+  return part.type === "custom" && part.kind === "anthropic.message_start";
+}
+
+function isStandaloneAnthropicCompaction(message: ModelMessage): boolean {
+  if (message.role !== "assistant" || !Array.isArray(message.content)) return false;
+  let hasSigned = false;
+  for (const part of message.content) {
+    if (isAnthropicMessageMetadataPart(part)) continue;
+    if (compactionPartOf(part)?.signed !== true) return false;
+    hasSigned = true;
+  }
+  return hasSigned;
+}
+
 function lastCompactionIndex(messages: readonly ModelMessage[]): number {
   return messages.findLastIndex(holdsAnthropicCompaction);
 }
@@ -82,6 +99,7 @@ export const anthropicNativeCompaction: NativeCompactionProfile = createNativeCo
   gatewayOnlyError: (configured) =>
     `Anthropic compaction, a compaction request or a stored compaction block, only works on Anthropic, and this agent's gateway.only (${configured.join(", ")}) excludes anthropic, so eve did not send the history.`,
   gatewayVendor: "anthropic",
+  isStandaloneRecord: isStandaloneAnthropicCompaction,
   isTrigger: (providerOptions) => providerOptions?.anthropic?.compaction !== undefined,
   recordAt: lastCompactionIndex,
   triggerOptions: () => ({ anthropic: { compaction: { type: "summarize" } } }),
