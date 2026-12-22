@@ -1,6 +1,8 @@
 import { defineAgent, type AgentReasoningDefinition } from "eve";
 import {
   createCompactionHarness,
+  createCompletionReviewHarness,
+  defineHarness,
   nativeCompaction,
   referenceCompaction,
   textCompaction,
@@ -81,5 +83,10 @@ export default defineAgent({
   reasoning: rawReasoning as AgentReasoningDefinition,
   modelContextWindowTokens: contextWindowTokens,
   compaction: threshold === undefined ? undefined : { threshold },
-  ...(compactionHarness !== undefined && { experimental: { harness: compactionHarness } }),
+  experimental: {
+    harness: defineHarness([
+      createCompletionReviewHarness(),
+      ...(compactionHarness === undefined ? [] : [compactionHarness]),
+    ]),
+  },
 });

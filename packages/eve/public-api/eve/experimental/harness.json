@@ -58,6 +58,7 @@
   "ToolDirectoryNamespace",
   "ToolVisibility",
   "createCompactionHarness",
+  "createCompletionReviewHarness",
   "createMaxStepsHarness",
   "createPromptCacheHarness",
   "createStructuredOutputHarness",
