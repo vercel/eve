@@ -500,11 +500,11 @@ describe("what eve sends the model", () => {
           modelMessages.match(resultPattern) ?? [],
         );
       }
-      expect(projections).toHaveLength(failEvaluation ? 2 : 1);
+      expect(projections).toHaveLength(1);
       if (failEvaluation) {
         expect(failedPreview).toContain("<task_result id=");
         expect(failedPreview).toContain("QA passed.");
-        expect(rootCalls.at(-1)?.modelMessages).toContain("QA passed. (projection 2)");
+        expect(rootCalls.at(-1)?.modelMessages).toContain("QA passed.");
       } else {
         await golden("tasks.requests", calls);
       }

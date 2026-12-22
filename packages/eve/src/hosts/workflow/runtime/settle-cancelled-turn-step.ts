@@ -1,7 +1,6 @@
 import { resolveCoreHost } from "#context/core-host.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
@@ -69,7 +68,7 @@ export async function settleCancelledTurn(
       try {
         const harness = await sessionAgent(step.ctx).harness();
         return {
-          drivers: withAttachedStackContinuations(defaultContinuationDrivers(), harness),
+          drivers: defaultContinuationDrivers(),
           harness,
         };
       } catch {

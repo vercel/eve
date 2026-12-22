@@ -69,7 +69,11 @@ function activeTurnIdFromProjection(projection: unknown): string | undefined {
         : undefined;
   if (turns === undefined) return undefined;
   for (const [turnId, row] of Object.entries(turns)) {
-    if (isObject(row) && (row.status === "open" || row.status === "active")) return turnId;
+    if (
+      isObject(row) &&
+      (row.status === "running" || row.status === "open" || row.status === "active")
+    )
+      return turnId;
   }
   return undefined;
 }
