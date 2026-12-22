@@ -2,6 +2,7 @@ import type { ChannelContext } from "#shared/channel-context.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { SessionAuthContext } from "#channel/types.js";
+import { registerSlackChannelAttachRuntime } from "#channels/slack/attach-files.js";
 import { createSlackFetchFile } from "#channels/slack/attachments.js";
 import {
   buildSlackBinding,
@@ -212,6 +213,9 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
         installationTeamId: state.installationTeamId ?? null,
         triggeringMessageTs: state.triggeringMessageTs ?? null,
         ...(state.codeChannel === true && { codeChannel: true }),
+        ...(state.codeChannel === true &&
+          typeof state.replyThreadTs === "string" &&
+          state.replyThreadTs !== "" && { replyThreadTs: state.replyThreadTs }),
       };
     },
     audience: ({ state }) => state.audience ?? "unknown",
@@ -316,6 +320,11 @@ export function slackChannel(config: SlackChannelConfig = {}): SlackChannel {
       shouldRefresh: (state) => hasActiveStatus(state as SlackChannelState),
     };
   }
+  registerSlackChannelAttachRuntime(channel, {
+    api,
+    credentials: config.credentials,
+    maxBytes: maxBytesOf(uploadPolicy),
+  });
   return channel;
 }
 

@@ -302,6 +302,8 @@ export interface SlackInstrumentationMetadata extends Record<string, unknown> {
   readonly triggeringUserId: string | null;
   /** `true` in a code channel session; absent elsewhere. */
   readonly codeChannel?: true;
+  /** Thread ts a code-channel turn replies in, when replying inside a thread; absent elsewhere. */
+  readonly replyThreadTs?: string | null;
 }
 
 /**
