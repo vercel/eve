@@ -511,10 +511,13 @@ export function createResumableToolDriver(
       rt.ctx && typeof store.session === "function"
         ? await stepCatalog(stepSourceOf(rt, store))
         : undefined;
-    const def = !name
-      ? undefined
-      : (catalog?.resolve({ input, toolName: name })?.definition ??
-        (regDefs && Object.hasOwn(regDefs, name) ? regDefs[name] : undefined));
+    const catalogDef = !name ? undefined : catalog?.resolve({ input, toolName: name })?.definition;
+    const registeredDef =
+      name && regDefs && Object.hasOwn(regDefs, name) ? regDefs[name] : undefined;
+    const def =
+      catalogDef && registrationOf(catalogDef)?.kind === "durable"
+        ? catalogDef
+        : (registeredDef ?? catalogDef);
     return { catalog, def };
   };
 
