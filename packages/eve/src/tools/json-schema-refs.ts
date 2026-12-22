@@ -29,7 +29,7 @@ export function* followRefs(
 }
 
 function resolveUri(ref: string, baseUri?: string): string {
-  if (baseUri === undefined || baseUri.length === 0) return ref;
+  if (!baseUri) return ref;
   try {
     return new URL(ref, baseUri).href;
   } catch {
@@ -54,22 +54,21 @@ export function resolveLocalRefWithResource(
   ref: unknown,
   resource: JsonObject = root,
 ): ResolvedLocalRef | undefined {
-  if (typeof ref !== "string" || ref.length === 0) return undefined;
-  if (ref.startsWith("#")) {
-    const node = resolveFragment(resource, ref);
-    return node === undefined ? undefined : { node, resource };
-  }
+  if (typeof ref !== "string" || !ref) return undefined;
+  const resolveAt = (target: JsonObject, fragment: string): ResolvedLocalRef | undefined => {
+    const node = resolveFragment(target, fragment);
+    return node === undefined ? undefined : { node, resource: target };
+  };
+  if (ref.startsWith("#")) return resolveAt(resource, ref);
   const hashIndex = ref.indexOf("#");
   const base = hashIndex === -1 ? ref : ref.slice(0, hashIndex);
-  const fragment = hashIndex === -1 ? "#" : ref.slice(hashIndex);
   const rootBase = resourceBaseUri(root);
   const targetId = resolveUri(base, resourceBaseUri(resource, rootBase));
   const target =
-    findResourceById(root, targetId, new Set(), rootBase) ??
-    findResourceById(root, base, new Set(), rootBase);
-  if (target === undefined) return undefined;
-  const node = resolveFragment(target, fragment);
-  return node === undefined ? undefined : { node, resource: target };
+    findResourceById(root, targetId, rootBase) ?? findResourceById(root, base, rootBase);
+  return target === undefined
+    ? undefined
+    : resolveAt(target, hashIndex === -1 ? "#" : ref.slice(hashIndex));
 }
 
 export function resolveLocalRef(
@@ -82,7 +81,7 @@ export function resolveLocalRef(
 
 function resolveFragment(resource: JsonObject, ref: string): unknown {
   if (ref !== "#" && !ref.startsWith("#/")) {
-    return findLocalAnchor(resource, ref.slice(1), new Set(), resource);
+    return findLocalAnchor(resource, ref.slice(1), resource);
   }
   let node: unknown = resource;
   for (const segment of decodeJsonPointer(ref)) {
@@ -96,9 +95,9 @@ function resolveFragment(resource: JsonObject, ref: string): unknown {
 
 function walkSchema<T, C>(
   node: unknown,
-  seen: Set<object>,
   ctx: C,
   visit: (obj: Record<string, unknown>, ctx: C) => readonly [0, C] | readonly [1, T] | readonly [2],
+  seen = new Set<object>(),
 ): T | undefined {
   if (!isObject(node) || seen.has(node)) return undefined;
   seen.add(node);
@@ -108,20 +107,15 @@ function walkSchema<T, C>(
   for (const [key, value] of Object.entries(node)) {
     if (DATA_KEYWORDS.has(key)) continue;
     for (const item of Array.isArray(value) ? value : [value]) {
-      const found = walkSchema(item, seen, res[1], visit);
+      const found = walkSchema(item, res[1], visit, seen);
       if (found !== undefined) return found;
     }
   }
   return undefined;
 }
 
-function findResourceById(
-  node: unknown,
-  id: string,
-  seen: Set<object>,
-  baseUri?: string,
-): JsonObject | undefined {
-  return walkSchema<JsonObject, string | undefined>(node, seen, baseUri, (obj, base) => {
+function findResourceById(node: unknown, id: string, baseUri?: string): JsonObject | undefined {
+  return walkSchema<JsonObject, string | undefined>(node, baseUri, (obj, base) => {
     const rawId = rawSchemaId(obj);
     const trimmed = rawId.endsWith("#") ? rawId.slice(0, -1) : rawId;
     const resolvedId = isResourceId(trimmed) ? resolveUri(trimmed, base) : trimmed;
@@ -131,13 +125,8 @@ function findResourceById(
   });
 }
 
-function findLocalAnchor(
-  node: unknown,
-  anchor: string,
-  seen: Set<object>,
-  origin: JsonObject,
-): unknown {
-  return walkSchema<unknown, undefined>(node, seen, undefined, (obj) => {
+function findLocalAnchor(node: unknown, anchor: string, origin: JsonObject): unknown {
+  return walkSchema<unknown, undefined>(node, undefined, (obj) => {
     if (obj !== origin && isResourceId(rawSchemaId(obj))) return [2];
     return obj.$anchor === anchor || obj.$id === `#${anchor}` || obj.id === `#${anchor}`
       ? [1, obj]

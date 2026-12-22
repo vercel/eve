@@ -7,6 +7,7 @@ import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 import {
   emitJsonSchema,
   getStandardSchemaProperties,
+  readJsonSchemaEmitter,
   type SchemaDirection,
   type SchemaResult,
   type ToolSchemaSource,
@@ -52,15 +53,11 @@ export function serializeModelInputSchema<T extends ToolSchemaSource | null | un
 
 export function isToolSchema(value: unknown): value is ToolSchema {
   const properties = getStandardSchemaProperties(value);
-  if (properties === undefined) return false;
-
-  const jsonSchema = properties.jsonSchema;
   return (
+    properties !== undefined &&
     typeof properties.validate === "function" &&
-    typeof jsonSchema === "object" &&
-    jsonSchema !== null &&
-    typeof (jsonSchema as Record<string, unknown>).input === "function" &&
-    typeof (jsonSchema as Record<string, unknown>).output === "function"
+    readJsonSchemaEmitter(properties, "input") !== undefined &&
+    readJsonSchemaEmitter(properties, "output") !== undefined
   );
 }
 

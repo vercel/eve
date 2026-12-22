@@ -79,104 +79,82 @@ export interface AgentIdentity {
   readonly nodeId?: string;
 }
 
-export const AgentIdentityKey = /*#__PURE__*/ new ContextKey<AgentIdentity>("eve.agentIdentity");
-export const AuthKey = /*#__PURE__*/ new ContextKey<SessionAuthContext | null>("eve.auth");
-export const ToolStubsKey = /*#__PURE__*/ new ContextKey<StubScope>(STUB_CONTEXT_KEY);
+const eveKey = <T>(name: string): ContextKey<T> => new ContextKey<T>(`eve.${name}`);
+const internalKey = <T>(name: string): ContextKey<T> => eveKey<T>(`internal.${name}`);
 
-export const TaskOutputObserverKey = /*#__PURE__*/ new ContextKey<TaskOutputObserver>(
-  "eve.taskOutputObserver",
-);
-export const InitiatorAuthKey = /*#__PURE__*/ new ContextKey<SessionAuthContext | null>(
-  "eve.initiatorAuth",
-);
-export const SteeredByKey = /*#__PURE__*/ new ContextKey<readonly SessionAuthContext[]>(
-  "eve.steeredBy",
-);
-export const SessionIdKey = /*#__PURE__*/ new ContextKey<string>("eve.sessionId");
-export const LiveCacheScopeKey = /*#__PURE__*/ new ContextKey<string>("eve.liveCacheScope");
-export const ConversationIdKey = /*#__PURE__*/ new ContextKey<string>("eve.conversationId");
-export const SessionInboxKey = /*#__PURE__*/ new ContextKey<SessionInboxAddress>(
-  SESSION_INBOX_CONTEXT_KEY,
-);
-export const ContinuationTokenKey = /*#__PURE__*/ new ContextKey<string>("eve.continuationToken");
-export const ContinuationHookTokensKey = /*#__PURE__*/ new ContextKey<readonly string[]>(
-  "eve.continuationHookTokens",
-);
-export const ChannelRequestIdKey = /*#__PURE__*/ new ContextKey<string>("eve.channelRequestId");
+export const AgentIdentityKey = eveKey<AgentIdentity>("agentIdentity");
+export const AuthKey = eveKey<SessionAuthContext | null>("auth");
+export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
+
+export const TaskOutputObserverKey = eveKey<TaskOutputObserver>("taskOutputObserver");
+export const InitiatorAuthKey = eveKey<SessionAuthContext | null>("initiatorAuth");
+export const SteeredByKey = eveKey<readonly SessionAuthContext[]>("steeredBy");
+export const SessionIdKey = eveKey<string>("sessionId");
+export const LiveCacheScopeKey = eveKey<string>("liveCacheScope");
+export const ConversationIdKey = eveKey<string>("conversationId");
+export const SessionInboxKey = new ContextKey<SessionInboxAddress>(SESSION_INBOX_CONTEXT_KEY);
+export const ContinuationTokenKey = eveKey<string>("continuationToken");
+export const ContinuationHookTokensKey = eveKey<readonly string[]>("continuationHookTokens");
+export const ChannelRequestIdKey = eveKey<string>("channelRequestId");
 export interface LocalDevRequestProvenance {
   readonly address: string;
   readonly interactiveClient: boolean;
   readonly signature: string;
 }
-export const LocalDevRequestKey = /*#__PURE__*/ new ContextKey<LocalDevRequestProvenance>(
-  "eve.internal.localDevRequest",
-);
-export const OccurrenceIdKey = /*#__PURE__*/ new ContextKey<string>("eve.scheduleOccurrenceId");
-export const ScheduleIdKey = /*#__PURE__*/ new ContextKey<string>("eve.scheduleId");
-export const ScheduleInstanceKey = /*#__PURE__*/ new ContextKey<string>("eve.scheduleInstance");
-export const SessionTitleKey = /*#__PURE__*/ new ContextKey<string>("eve.sessionTitle");
-export const ChannelDeliveryKey = /*#__PURE__*/ new ContextKey<ChannelDeliveryMetadata>(
-  "eve.channelDelivery",
-);
-export const TurnDeliveryIdsKey = /*#__PURE__*/ new ContextKey<readonly string[]>(
-  "eve.turnDeliveryIds",
-);
+export const LocalDevRequestKey = internalKey<LocalDevRequestProvenance>("localDevRequest");
+export const OccurrenceIdKey = eveKey<string>("scheduleOccurrenceId");
+export const ScheduleIdKey = eveKey<string>("scheduleId");
+export const ScheduleInstanceKey = eveKey<string>("scheduleInstance");
+export const SessionTitleKey = eveKey<string>("sessionTitle");
+export const ChannelDeliveryKey = eveKey<ChannelDeliveryMetadata>("channelDelivery");
+export const TurnDeliveryIdsKey = eveKey<readonly string[]>("turnDeliveryIds");
 export interface HistoryState {
   readonly announcements?: Readonly<Record<string, string>>;
   readonly messages?: Readonly<Record<string, string>>;
 }
-export const HistoryStateKey = /*#__PURE__*/ new ContextKey<HistoryState>("eve.historyState");
+export const HistoryStateKey = eveKey<HistoryState>("historyState");
 export const ChannelInstrumentationKey =
-  /*#__PURE__*/ new ContextKey<ChannelInstrumentationProjection>("eve.channelInstrumentation");
-export const ParentSessionKey = /*#__PURE__*/ new ContextKey<SessionParent>("eve.parentSession");
-export const SessionPredecessorKey = /*#__PURE__*/ new ContextKey<SessionPredecessor>(
-  "eve.sessionPredecessor",
-);
-export const TraceRootKey = /*#__PURE__*/ new ContextKey<SessionTraceRoot>("eve.traceRoot");
-export const ParentTraceContextKey = /*#__PURE__*/ new ContextKey<SessionTraceSeed>(
-  "eve.parentTraceContext",
-);
+  eveKey<ChannelInstrumentationProjection>("channelInstrumentation");
+export const ParentSessionKey = eveKey<SessionParent>("parentSession");
+export const SessionPredecessorKey = eveKey<SessionPredecessor>("sessionPredecessor");
+export const TraceRootKey = eveKey<SessionTraceRoot>("traceRoot");
+export const ParentTraceContextKey = eveKey<SessionTraceSeed>("parentTraceContext");
 
-export const SessionTraceSeedKey = /*#__PURE__*/ new ContextKey<SessionTraceSeed>(
-  "eve.sessionTraceSeed",
-);
-export const OtelTraceEnabledKey = /*#__PURE__*/ new ContextKey<boolean>("eve.otelTraceEnabled");
+export const SessionTraceSeedKey = eveKey<SessionTraceSeed>("sessionTraceSeed");
+export const OtelTraceEnabledKey = eveKey<boolean>("otelTraceEnabled");
 
-export const CapabilitiesKey = /*#__PURE__*/ new ContextKey<SessionCapabilities>(
-  "eve.capabilities",
-);
+export const CapabilitiesKey = eveKey<SessionCapabilities>("capabilities");
 
-export const SessionCallbackKey = /*#__PURE__*/ new ContextKey<SessionCallback>(
+export const SessionCallbackKey = new ContextKey<SessionCallback>(
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
 );
 
-export const EarlierRemoteCallerKey = /*#__PURE__*/ new ContextKey<number>(
+export const EarlierRemoteCallerKey = new ContextKey<number>(
   EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
 );
 
-export const SessionKey = /*#__PURE__*/ new ContextKey<Session>("eve.session");
-export const SandboxKey = /*#__PURE__*/ new ContextKey<SandboxAccess>("eve.sandbox");
-export const SandboxTerminalCleanupKey = /*#__PURE__*/ new ContextKey<
-  (reason: SandboxSessionEndReason) => Promise<void>
->("eve.internal.sandboxTerminalCleanup");
-export const HandleEventKey = /*#__PURE__*/ new ContextKey<HandleEventFn>(
-  "eve.internal.handleEvent",
-);
-export const ToolChannelKey = /*#__PURE__*/ new ContextKey<{
+export const SessionKey = eveKey<Session>("session");
+export const SandboxKey = eveKey<SandboxAccess>("sandbox");
+export const SandboxTerminalCleanupKey =
+  internalKey<(reason: SandboxSessionEndReason) => Promise<void>>("sandboxTerminalCleanup");
+export const HandleEventKey = internalKey<HandleEventFn>("handleEvent");
+export const ToolChannelKey = internalKey<{
   readonly channel: InstrumentationChannel;
   readonly to: CrossChannelToFn;
-}>("eve.internal.toolChannel");
+}>("toolChannel");
 
 export interface LiveDynamicModelSelection {
   readonly model?: RuntimeModel;
   readonly reference: RuntimeModelReference;
 }
 
-export const DynamicSubagentAgentConfigKey =
-  /*#__PURE__*/ new ContextKey<DynamicSubagentAgentConfig>("eve.dynamicSubagentAgentConfig");
+export const DynamicSubagentAgentConfigKey = eveKey<DynamicSubagentAgentConfig>(
+  "dynamicSubagentAgentConfig",
+);
 
-export const AgentSessionRuntimeOverridesKey =
-  /*#__PURE__*/ new ContextKey<AgentSessionRuntimeOverrides>("eve.agentSessionRuntimeOverrides");
+export const AgentSessionRuntimeOverridesKey = eveKey<AgentSessionRuntimeOverrides>(
+  "agentSessionRuntimeOverrides",
+);
 
 export interface DurableDynamicSkillMetadata {
   readonly name: string;
@@ -186,18 +164,13 @@ export interface DurableDynamicSkillMetadata {
   readonly revision?: string;
 }
 
-export const DynamicSkillSandboxKey = /*#__PURE__*/ new ContextKey<
-  Readonly<Record<string, string>>
->("eve.dynamicSkillSandbox");
+export const DynamicSkillSandboxKey =
+  eveKey<Readonly<Record<string, string>>>("dynamicSkillSandbox");
 
-export const PendingDataPublicationsKey = /*#__PURE__*/ new ContextKey<
-  { readonly data: DataEmittedData; readonly scope?: Scope }[]
->("eve.pendingDataPublications");
+export const PendingDataPublicationsKey =
+  eveKey<{ readonly data: DataEmittedData; readonly scope?: Scope }[]>("pendingDataPublications");
 
-export const ConnectionRegistryKey = /*#__PURE__*/ new ContextKey<ConnectionRegistry>(
-  "eve.connectionRegistry",
-);
-export const UploadPolicyKey = /*#__PURE__*/ new ContextKey<UploadPolicy>("eve.uploadPolicy");
-export const AnswerRespondersKey = /*#__PURE__*/ new ContextKey<
-  Readonly<Record<string, SessionAuthContext | null>>
->("eve.answerResponders");
+export const ConnectionRegistryKey = eveKey<ConnectionRegistry>("connectionRegistry");
+export const UploadPolicyKey = eveKey<UploadPolicy>("uploadPolicy");
+export const AnswerRespondersKey =
+  eveKey<Readonly<Record<string, SessionAuthContext | null>>>("answerResponders");

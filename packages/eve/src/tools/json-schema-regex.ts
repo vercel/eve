@@ -22,7 +22,7 @@ type NfaState = [op: number, out1: number, arg: number, aux?: CharPred | LookSpe
 type NfaProgram = readonly [start: number, startAnchored: boolean, states: readonly NfaState[]];
 type Frag = readonly [entry: number, exits: readonly number[], anchored: boolean];
 
-export type CompiledRegex = readonly [hasLook: boolean, program: NfaProgram];
+export type CompiledRegex = readonly [program: NfaProgram, hasLook: boolean];
 export type CompileRegexResult = CompiledRegex | "invalid" | "unsupported";
 export type RegexBudget = [steps: number];
 
@@ -112,14 +112,14 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
         if (qm !== null) {
           pos = QUANT_RE.lastIndex;
           const [, simple, lo, comma, hi] = qm;
-          const min = simple ? (simple === "+" ? 1 : 0) : Number(lo);
+          const min = simple ? (simple === "+" ? 1 : 0) : +lo!;
           const max = simple
             ? simple === "?"
               ? 1
               : Infinity
             : comma
               ? hi
-                ? Number(hi)
+                ? +hi
                 : Infinity
               : min;
           if (max === 0 || atom[0] === -1) {
@@ -156,7 +156,8 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
                 skips.push(s * 2 + 1);
                 cur = concat(cur, [s, copy[1], false]);
               }
-              atom = [cur[0], [...cur[1], ...skips], cur[2]];
+              skips.push(...cur[1]);
+              atom = [cur[0], skips, cur[2]];
             }
           }
         }
@@ -220,8 +221,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
   };
 
   try {
-    const program = compileSub(0, 0);
-    return [lookCount > 0, program];
+    return [compileSub(0, 0), lookCount > 0];
   } catch (error) {
     if (error === UNSUPPORTED_ERR) return "unsupported";
     throw error;
@@ -233,7 +233,7 @@ export function testBoundedRegex(
   value: string,
   budget: RegexBudget,
 ): boolean | undefined {
-  const [hasLook, rootProgram] = compiled;
+  const [rootProgram, hasLook] = compiled;
   const lookCache = hasLook
     ? new Map<number, Uint32Array | readonly [number, boolean]>()
     : undefined;
@@ -257,22 +257,20 @@ export function testBoundedRegex(
     const [subStart, , states] = sub;
     const n = states.length;
     const preds: number[][] = Array.from({ length: n }, () => []);
-    for (let i = 0; i < n; i += 1) {
-      const [op, o1, arg] = states[i]!;
+    const rev: NfaState[] = states.map(([op, o1, arg, aux], i) => {
       if (op !== OP_ACCEPT && o1 >= 0) preds[o1]!.push(i);
       if (op === OP_SPLIT && arg >= 0) preds[arg]!.push(i);
-    }
-    const rev: NfaState[] = states.map(([op, , arg, aux]) => [
-      op,
-      -1,
-      op === OP_SPLIT ? -1 : arg,
-      aux,
-    ]);
+      return [op, -1, op === OP_SPLIT ? -1 : arg, aux];
+    });
     preds[subStart]!.push(rev.push([OP_ACCEPT, -1, -1]) - 1);
-    const after = preds.map((list) =>
-      list.reduce((cur, next) => (cur < 0 ? next : rev.push([OP_SPLIT, cur, next]) - 1), -1),
-    );
-    for (let i = 0; i < n - 1; i += 1) rev[i]![1] = after[i]!;
+    const after = preds.map((list, i) => {
+      const target = list.reduce(
+        (cur, next) => (cur < 0 ? next : rev.push([OP_SPLIT, cur, next]) - 1),
+        -1,
+      );
+      if (i < n - 1) rev[i]![1] = target;
+      return target;
+    });
     return [after[n - 1]!, false, rev];
   };
 
@@ -347,14 +345,17 @@ export function testBoundedRegex(
       return true;
     };
 
+    const recordAccept = (p: number): boolean => {
+      if (accepts === undefined) return true;
+      accepts.push(p);
+      return false;
+    };
+
     gen += 1;
     if (!addState(start, startPos, cur)) return undefined;
 
     for (let pos = startPos; ;) {
-      if (hasAccept) {
-        if (accepts !== undefined) accepts.push(pos);
-        else return true;
-      }
+      if (hasAccept && recordAccept(pos)) return true;
       if (
         (dir > 0 ? pos >= endPos : pos <= endPos) ||
         (cur.length === 0 && anchoredStart) ||
@@ -370,10 +371,7 @@ export function testBoundedRegex(
         hasAccept = false;
         gen += 1;
         if (!addState(start, mid, next)) return undefined;
-        if (hasAccept) {
-          if (accepts !== undefined) accepts.push(mid);
-          else return true;
-        }
+        if (hasAccept && recordAccept(mid)) return true;
       }
       hasAccept = false;
       next.length = 0;
