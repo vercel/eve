@@ -1,7 +1,7 @@
+import type { ModelMessage, ToolCallPart } from "ai";
 import { describe, expect, it } from "vitest";
 
 import { createCoreAgent } from "#embed/core-agent.js";
-import { batchCall, batchMessages } from "#execution/code-mode/programs.js";
 import { runCoreStep } from "#execution/core/core-step.js";
 import { approvalOpened } from "#harness/interaction-facts.js";
 import { writeTurnState } from "#harness/session-machine/state.js";
@@ -10,6 +10,17 @@ import { storedProjection } from "#harness/session-machine/view.js";
 import { TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { withOpenTurn, withPublished } from "#testing/session-machine.js";
+
+const batchCall = (callId: string, toolName: string, input: unknown): ToolCallPart => ({
+  input,
+  toolCallId: callId,
+  toolName,
+  type: "tool-call",
+});
+
+const batchMessages = (calls: readonly ToolCallPart[]): ModelMessage[] => [
+  { content: [...calls], role: "assistant" },
+];
 
 describe("kernel continuation dispatch", () => {
   it.each([

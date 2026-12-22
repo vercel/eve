@@ -436,6 +436,7 @@ function connectionApproval(
   const response = approval.response;
   return {
     request,
+    ...(approval.expiresAfterMs !== undefined && { expiresAfterMs: approval.expiresAfterMs }),
     prompt: approval.prompt,
     response:
       response === undefined

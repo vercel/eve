@@ -11,7 +11,7 @@ export type { RunnableCall } from "./interaction-ledger.js";
 
 import { transition } from "#harness/session-machine/commit.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { ModelMessage } from "ai";
+import type { ModelMessage, ToolResultPart } from "ai";
 import {
   type ApprovalDecisionRecord,
   type ApprovalMemory,
@@ -291,7 +291,7 @@ function deniedCall(request: ApprovalAsk, output: ReturnType<typeof approvalDeni
 interface ApprovalClosing {
   readonly outcome: InteractionOutcome;
   readonly reason: string;
-  readonly result: Parameters<typeof settledPhase>[0];
+  readonly result: ToolResultPart["output"];
   readonly settled: SessionEvent;
 }
 

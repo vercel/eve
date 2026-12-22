@@ -21,6 +21,7 @@ import {
   type SignInInterruptInput,
 } from "#execution/core/hitl-handlers.js";
 import {
+  nowOf,
   parkSession,
   stepSourceOf,
   type SessionStore,
@@ -47,6 +48,7 @@ import {
   clearQueuedInput,
   compactInput,
   dispatch,
+  expireApprovals,
   isEmptyInput,
   openDeferredApprovals,
   openLimit,
@@ -158,7 +160,7 @@ export async function admitHumanInput(
   }
   const weighed = await weighResponders(view(), {
     ctx,
-    now: Date.now(),
+    now: nowOf(runtime),
     tools: () => toolsOf(runtime, store),
   });
   await apply(weighed);
@@ -201,7 +203,7 @@ export async function admitHumanInput(
   const answered = steer
     ? await withdrawSteeredSignIns(runtime, store, intake.input)
     : intake.input;
-  const check = checkResponders(view(), answered, Date.now(), ctx);
+  const check = checkResponders(view(), answered, nowOf(runtime), ctx);
   const consumedMessage = answered?.messageConsumed === true;
   const answerOnly =
     input !== undefined &&
@@ -272,9 +274,18 @@ export async function settleHumanInput(
   if (limit.events.length) await store.apply(limit);
   const priorBatches = store.view().turn.batches;
   const tools = priorBatches.length ? await toolsOf(runtime, store) : undefined;
+  const expired = expireApprovals(store.view(), nowOf(runtime));
+  if (expired.events.length > 0) {
+    await store.apply(
+      tools ? await projectSettledDenials(runtime, store, priorBatches, expired, tools) : expired,
+    );
+  }
+  const afterExpiryBatches = store.view().turn.batches;
   const settled = settleApprovals(store.view(), { steer: intake.steer });
   await store.apply(
-    tools ? await projectSettledDenials(runtime, store, priorBatches, settled, tools) : settled,
+    tools
+      ? await projectSettledDenials(runtime, store, afterExpiryBatches, settled, tools)
+      : settled,
   );
   const view = store.view();
   const approved = view.turn.batches.flatMap((batch) =>
@@ -712,6 +723,10 @@ export const defaultHitlHandlers: HitlExecutionHandlers = {
     return await admitHumanInput(runtime, store, input, options);
   },
   applyHumanDecisions,
+  expireInteractions: async (runtime, store) => {
+    const expired = expireApprovals(store.view(), nowOf(runtime));
+    if (expired.events.length > 0) await store.apply(expired);
+  },
   humanInputContext,
   parkBatch,
   requestBudgetContinuation,

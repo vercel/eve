@@ -9,6 +9,7 @@ export {
   askApprovals,
   askRecheckedApprovals,
   dispatch,
+  expireApprovals,
   openDeferredApprovals,
   responsePolicyRequestIds,
   settleApprovals,

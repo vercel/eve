@@ -92,6 +92,7 @@ export interface HitlExecutionHandlers {
     store: SessionStore,
     decided: HumanDecisions,
   ) => Promise<StepResult | undefined>;
+  readonly expireInteractions?: (runtime: StepRuntime, store: SessionStore) => Promise<void>;
   readonly humanInputContext: (store: Pick<SessionStore, "view">) => {
     readonly approvalMemory: ApprovalMemory;
   };

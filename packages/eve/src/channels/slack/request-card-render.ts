@@ -59,7 +59,13 @@ export function endingOf(interaction: Interaction): {
     return { label, text: `Answered: ${escapeSlackText(label)}` };
   }
   const label =
-    outcome === "accepted" ? "Accepted" : outcome === "declined" ? "Declined" : "No longer needed";
+    outcome === "accepted"
+      ? "Accepted"
+      : outcome === "declined"
+        ? "Declined"
+        : outcome === "expired"
+          ? "Expired"
+          : "No longer needed";
   return { label, text: label };
 }
 
