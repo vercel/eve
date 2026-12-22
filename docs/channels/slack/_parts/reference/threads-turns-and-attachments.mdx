@@ -178,7 +178,7 @@ export default slackChannel({
 });
 ```
 
-When following a thread without mentions and using `no_reply`, return `principal: "retain"` only on messages directed at the agent (such as mentions). Setting channel-level `principal: "retain"` lets unmentioned side-chat interrupt a running turn, hold the caller's identity, or end the turn if the model calls `no_reply`.
+When following a thread without mentions and using `no_reply`, return `principal: "retain"` only on messages directed at the agent (such as mentions), or screen other participants' replies in `onMessage` using `ctx.activeTurn()`. Setting channel-level `principal: "retain"` lets unmentioned side-chat interrupt a running turn, hold the caller's identity, or end the turn if the model calls `no_reply`. See [Triage messages during an active turn](/docs/patterns/ambient-listening#triage-messages-during-an-active-turn).
 
 Message and interaction hooks expose the thread's session operations on `ctx`:
 
@@ -193,11 +193,12 @@ async onAppMention(ctx) {
   await ctx.clear();
   await ctx.end({ reason: "Start over" });
   const session = await ctx.resolveSession(); // pin later work to the current session ID
+  const active = await ctx.activeTurn(); // read active turn state without waking or creating a session
   return { auth: null };
 }
 ```
 
-`ctx.send()` uses the Slack sender's auth unless you pass `auth`. Each operation returns a `Delivery` receipt. `ctx.cancel()` does nothing on an idle session and throws `SessionNotActiveError` on a thread without a session.
+`ctx.send()` uses the Slack sender's auth unless you pass `auth`. Each operation returns a `Delivery` receipt. `ctx.cancel()` does nothing on an idle session and throws `SessionNotActiveError` on a thread without a session. `ctx.activeTurn()` returns a server-side, token-free `ActiveTurnSnapshot` without waking the session, or `undefined` when no session owns the thread; see [Active turn snapshots](/docs/channels/custom#active-turn-snapshots).
 
 <a id="reset-a-conversation" />
 
