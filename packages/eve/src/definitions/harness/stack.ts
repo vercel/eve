@@ -31,7 +31,6 @@ import { DefinitionFailedError } from "#shared/definition-error.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import * as HD from "#shared/harness-definition.js";
-import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
 import type { CatalogChannel, CatalogSkill, Route, StepCatalog } from "#shared/step-catalog.js";

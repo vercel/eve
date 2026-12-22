@@ -905,7 +905,7 @@ async function launchStartingBatch(
     }
     if (outcome.kind === "started" && op.kind === "execute") {
       const startedAtMs = op.entry.startedAtMs ?? runtime.config.now?.() ?? Date.now();
-      const runAuthSnapshot = op.entry.authSnapshot ?? authSnapshot;
+      const runAuthSnapshot = op.entry.authSnapshot ?? op.auth;
       const canBackground = !op.inOwnedBatch && op.entry.canBackground !== false;
       const runningState: WorkflowToolExecuteRunningState = {
         ...(runAuthSnapshot !== undefined && { authSnapshot: runAuthSnapshot }),
@@ -1022,7 +1022,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     const raw = resolveToolCallInputObject(input, { callId, toolName });
     const auth = captureCallAuth(ctx);
     const isAgent = isAgentTool(definition) || isAgentModelsWorkflowId(definition.workflowId);
-    const authSnapshot = authSnapshotOf(ctx);
+    const authSnapshot = auth;
     if (programCall === true) {
       const { executeInput, workflowId } = programAgentExecuteInput(definition, toolName, raw);
       const state: WorkflowToolStartingState = {
@@ -1232,7 +1232,7 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
       taskKind,
       toolName: state.toolName,
     };
-    const authSnapshot = state.authSnapshot ?? authSnapshotOf(runtime.ctx);
+    const authSnapshot = state.authSnapshot ?? captureCallAuth(runtime.ctx);
     const receipt = renderTaskReceipt({
       id: taskId,
       resumable: false,

@@ -451,7 +451,8 @@ function packResumableContinuation(
   assertJournalLimit(record, maxBytes);
   let task: DetachedTaskMeta | undefined;
   if ("detach" in tr) {
-    const authSnapshot = readAuthSnapshot(storedAuth) ?? authSnapshotOf(als);
+    const authSnapshot =
+      (isObject(storedAuth) ? readAuthSnapshot(storedAuth) : undefined) ?? authSnapshotOf(als);
     const waitingOn = tr.detach.waitingOn ?? waitingOnOfWait(wait);
     task = {
       ...(authSnapshot !== undefined && { authSnapshot }),

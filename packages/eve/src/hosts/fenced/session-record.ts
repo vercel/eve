@@ -57,6 +57,7 @@ export function canAdmitDuringActiveTurn(
   fallbackTurnAuth?: PrincipalAuth | null,
   recordAuth?: SessionAuthRecord,
 ): boolean {
+  if (entry.continuationWakes !== undefined && entry.continuationWakes.length > 0) return true;
   const turnAuth = recordAuth === undefined ? fallbackTurnAuth : recordAuth.current;
   return (
     activeStepAdmission(
@@ -359,6 +360,7 @@ const PENDING_DELIVERY_KEYS = [
   "outputSchema",
   "answers",
   "authorizationCallbacks",
+  "continuationWakes",
   "runtimeActionResults",
   "delegatedUsage",
   "deliveries",

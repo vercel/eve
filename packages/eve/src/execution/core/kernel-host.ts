@@ -3,11 +3,7 @@ import type { AlsContext } from "#context/container.js";
 import { AuthKey, SteeredByKey } from "#context/keys.js";
 import { runOutsideWorkflowStep } from "#context/workflow-step.js";
 import { evaluateSteerWork, hasSteerWorkStage } from "#definitions/harness/stack.js";
-import {
-  ContinuationWakesKey,
-  inspectContinuations,
-  withAttachedStackContinuations,
-} from "#execution/core/continuation-driver.js";
+import { ContinuationWakesKey, inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
 import { withCoreHost, type HostPorts } from "#context/core-host.js";
 import {
