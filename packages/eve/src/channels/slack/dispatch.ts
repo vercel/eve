@@ -555,6 +555,7 @@ export async function deliverSlackMessage(input: {
       edit === undefined
         ? {
             ...shared,
+            isAppMention: input.kind === "app_mention",
             message: { ...message, attachments: files.attachments },
             history: input.result.history,
             thread: {

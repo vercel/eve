@@ -108,6 +108,11 @@ export type SlackModelTurnOptions = {
   readonly botUserId?: string | undefined;
   /** Whether the message mentions the receiving app. */
   readonly isMentioned: boolean;
+  /**
+   * Whether Slack delivered the message as an `app_mention` event. Only then does the channel look
+   * back in `thread.lookBackMessages` for files.
+   */
+  readonly isAppMention?: boolean | undefined;
   /** The `guidance` from the message hook's result. */
   readonly guidance?: string | undefined;
   /** The channel's `uploadPolicy`, which decides which files go into `content`. */
@@ -134,12 +139,11 @@ export type SlackModelTurnOptions = {
              */
             readonly startsSession: boolean;
             /**
-             * Where the channel looks for files when the message has none of its own: the thread
-             * messages before it, oldest first, read with `parseSlackThreadMessage()` from
-             * `conversations.replies` so their `raw` keeps Slack's `files`. eve sends the files of
-             * the last 10, back to the previous mention of the app, skipping the app's own messages.
-             * The channel looks back only for an `app_mention` event in a thread, so leave them out
-             * for any other message.
+             * Where the channel looks for files when an `app_mention` in a thread has none of its
+             * own: the thread messages before it, oldest first, read with
+             * `parseSlackThreadMessage()` from `conversations.replies` so their `raw` keeps Slack's
+             * `files`. eve sends the files of the last 10, back to the previous mention of the app,
+             * skipping the app's own messages.
              */
             readonly lookBackMessages?:
               | readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text">[]
@@ -191,7 +195,9 @@ export function slackModelTurn(input: SlackModelTurnOptions): SlackModelTurn {
   const files = selectSlackFileParts({
     attachments: input.message.attachments ?? [],
     botUserId: input.botUserId,
+    isAppMention: input.isAppMention ?? false,
     lookBackMessages: input.thread?.lookBackMessages ?? [],
+    mention: input.message,
     policy: mergeUploadPolicy(input.uploadPolicy),
   });
 

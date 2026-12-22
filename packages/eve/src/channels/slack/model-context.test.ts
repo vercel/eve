@@ -405,6 +405,7 @@ describe("slackModelTurn files", () => {
   it("sends files posted earlier in the thread with a mention that has none", () => {
     const turn = slackModelTurn({
       botUserId: "U_BOT",
+      isAppMention: true,
       isMentioned: true,
       message: { ...message("<@U_BOT> what does the chart say?"), threadTs: "1.0", ts: "1.4" },
       thread: {
@@ -428,6 +429,32 @@ describe("slackModelTurn files", () => {
         data: new URL("https://files.slack.com/files-pri/T01-F1/chart.png"),
       },
     ]);
+  });
+
+  it("looks back only for an app mention in a thread", () => {
+    const thread = {
+      messages: [],
+      startsSession: false,
+      lookBackMessages: earlier([{ text: "", files: [png("F1", "chart.png")] }]),
+    };
+    const ask = (input: { isAppMention: boolean; threadTs: string }) =>
+      slackModelTurn({
+        botUserId: "U_BOT",
+        isAppMention: input.isAppMention,
+        isMentioned: true,
+        message: {
+          ...message("<@U_BOT> what does the chart say?"),
+          threadTs: input.threadTs,
+          ts: "1.4",
+        },
+        thread,
+      });
+
+    const directMessage = ask({ isAppMention: false, threadTs: "1.0" });
+    const topLevel = ask({ isAppMention: true, threadTs: "1.4" });
+
+    expect(directMessage.content).toBe(directMessage.message);
+    expect(topLevel.content).toBe(topLevel.message);
   });
 
   it("sends no files when the upload policy disables uploads", () => {
