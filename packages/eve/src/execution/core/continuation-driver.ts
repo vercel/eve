@@ -202,6 +202,7 @@ export async function settleContinuationCall(
   output: ToolResultPart["output"],
   usage?: TokenUsage,
   result?: RuntimeActionResult,
+  options?: { readonly endsTurn?: true },
 ): Promise<void> {
   await store.apply(endContinuation(store.view(), callId));
   if (toolName === undefined) return;
@@ -210,6 +211,7 @@ export async function settleContinuationCall(
     settle(
       store.view(),
       {
+        ...(options?.endsTurn === true && { endsTurn: true as const }),
         results: [
           {
             part,

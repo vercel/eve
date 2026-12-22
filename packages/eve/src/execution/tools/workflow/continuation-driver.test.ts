@@ -928,4 +928,139 @@ describe("workflowToolContinuationDriver", () => {
     expect(mock.started).toHaveLength(0);
     expect(readWorkflowToolContinuations(next.session.state).foreground).toHaveLength(0);
   });
+
+  it("preserves endsTurn when an ending foreground workflow completes before its ordinary sibling", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain, scripted, step } = setupRunner({
+      port: mock.port,
+      tools: [
+        makeWorkflowTool("finish_turn", "execute", { endsTurn: true }),
+        makeWorkflowTool("ordinary_work", "execute"),
+      ],
+      turns: [
+        {
+          toolCalls: [
+            { id: "c-end", input: {}, name: "finish_turn" },
+            { id: "c-other", input: {}, name: "ordinary_work" },
+          ],
+        },
+        "Should not run a follow-up model call.",
+      ],
+    });
+
+    const launched = await drain(base, { message: "Run both." });
+    expect(launched.outcome.kind).toBe("waiting");
+    const fgs = readWorkflowToolContinuations(launched.session.state).foreground;
+    const endState = fgs.find((e) => e.state.callId === "c-end")?.state;
+    const otherState = fgs.find((e) => e.state.callId === "c-other")?.state;
+    if (endState?.phase !== "running" || otherState?.phase !== "running") {
+      throw new Error("Expected running foreground workflow continuations.");
+    }
+
+    const afterFirst = await step(
+      launched.session,
+      wakeInput(endState.hookToken, {
+        from: {
+          callId: "c-end",
+          input: {},
+          runId: endState.runId,
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "finish_turn",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: "done-first", status: "completed" },
+      }),
+    );
+    expect(afterFirst.outcome.kind).toBe("waiting");
+
+    const afterSecond = await step(
+      afterFirst.session,
+      wakeInput(otherState.hookToken, {
+        from: {
+          callId: "c-other",
+          input: {},
+          runId: otherState.runId,
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "ordinary_work",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: "done-second", status: "completed" },
+      }),
+    );
+    expect(afterSecond.outcome.kind).toBe("settled");
+    expect(scripted.calls).toHaveLength(1);
+  });
+
+  it("holds on working detached tasks instead of settling immediately when an endsTurn foreground workflow completes", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain, step } = setupRunner({
+      port: mock.port,
+      tools: [
+        makeWorkflowTool("bg_job", "task"),
+        makeWorkflowTool("finish_turn", "execute", { endsTurn: true }),
+      ],
+      turns: [
+        { toolCall: { id: "c-bg", input: {}, name: "bg_job" } },
+        { toolCall: { id: "c-end", input: {}, name: "finish_turn" } },
+      ],
+    });
+
+    const afterBgAndEnd = await drain(base, { message: "Start bg then end." });
+    expect(afterBgAndEnd.outcome.kind).toBe("waiting");
+    const [detached] = readWorkflowToolContinuations(afterBgAndEnd.session.state).detached;
+    const fgEndState = readWorkflowToolContinuations(afterBgAndEnd.session.state).foreground[0]
+      ?.state;
+    expect(detached?.state.taskId).toBeDefined();
+    if (fgEndState?.phase !== "running") {
+      throw new Error("Expected running foreground endsTurn workflow continuation.");
+    }
+    expect(fgEndState.callId).toBe("c-end");
+
+    const afterEndOutcome = await step(
+      afterBgAndEnd.session,
+      wakeInput(fgEndState.hookToken, {
+        from: {
+          callId: "c-end",
+          input: {},
+          runId: fgEndState.runId,
+          sequence: 0,
+          stepIndex: 1,
+          toolName: "finish_turn",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: "done", status: "completed" },
+      }),
+    );
+    expect(afterEndOutcome.outcome).toMatchObject({
+      hold: { kind: "tasks", taskIds: [detached!.state.taskId] },
+      kind: "waiting",
+    });
+  });
+
+  it("launches sibling workflow tasks before running eve__task_wait in the same batch", async () => {
+    const mock = createMockWorkflowRunsPort();
+    const { base, drain, scripted } = setupRunner({
+      port: mock.port,
+      tools: [makeWorkflowTool("bg_job", "task")],
+      turns: [
+        {
+          toolCalls: [
+            { id: "c-wait", input: { timeoutSeconds: 30 }, name: "eve__task_wait" },
+            { id: "c-bg", input: {}, name: "bg_job" },
+          ],
+        },
+        "Should not run before task completes.",
+      ],
+    });
+
+    const parked = await drain(base, { message: "Start and wait." });
+    expect(mock.started).toHaveLength(1);
+    expect(parked.outcome.kind).toBe("waiting");
+    expect(scripted.calls).toHaveLength(1);
+  });
 });

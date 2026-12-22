@@ -304,7 +304,7 @@ export function recordDelegatedUsage(
 
 export function settle(
   view: SessionView,
-  input: { readonly results: readonly CallReceipt[] },
+  input: { readonly endsTurn?: true; readonly results: readonly CallReceipt[] },
   continuations?: readonly ContinuationTransitionHooks[],
 ) {
   const events: SessionEvent[] = [];
@@ -317,9 +317,13 @@ export function settle(
       "skillLoad" in part
         ? (part as { readonly skillLoad?: SkillLoadProvenance }).skillLoad
         : undefined;
-    batches[index] = setWorkPhase(batch, part.toolCallId, (work) =>
+    const settledBatch = setWorkPhase(batch, part.toolCallId, (work) =>
       reduceWorkPhase(work.phase, { result: part.output, skillLoad, type: "settle" }),
     );
+    batches[index] =
+      input.endsTurn === true && settledBatch.endsTurn !== true
+        ? { ...settledBatch, endsTurn: true }
+        : settledBatch;
     const recorded = view.projection.view.calls[result.callId];
     if (recorded !== undefined && recorded.taskId === undefined && recorded.status !== "settled") {
       events.push(callSettledFrom(result));

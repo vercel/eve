@@ -107,22 +107,25 @@ async function handleForegroundWake(
     catalog.get(state.toolName),
     inOwnedBatch,
   );
+  const callEndsTurn =
+    batch !== undefined &&
+    batch.owner === undefined &&
+    (await callsEndTurn(
+      [
+        {
+          failed: result.isError === true,
+          output: result.output,
+          toolCallId: state.callId,
+          toolName: state.toolName,
+        },
+      ],
+      endsTurnTools(catalog, runtime.endsTurn),
+    ));
   const shouldEndTurn =
     batch !== undefined &&
     batch.owner === undefined &&
     remainingUnsettled === 0 &&
-    (batch.endsTurn === true ||
-      callsEndTurn(
-        [
-          {
-            failed: result.isError === true,
-            output: result.output,
-            toolCallId: state.callId,
-            toolName: state.toolName,
-          },
-        ],
-        endsTurnTools(catalog, runtime.endsTurn),
-      ));
+    (batch.endsTurn === true || callEndsTurn);
   await settleContinuationCall(
     runtime,
     store,
@@ -131,6 +134,7 @@ async function handleForegroundWake(
     output,
     message.usage,
     result,
+    callEndsTurn ? { endsTurn: true } : undefined,
   );
   return shouldEndTurn;
 }
@@ -445,11 +449,21 @@ export const workflowToolContinuationDriver: ContinuationDriver = {
     }
 
     await launchStartingBatch(runtime, store, getCatalog);
+    const activeTurnId = activeTurnIdOf(store.view().projection);
     if (endedTurn && store.view().turn.batches.length === 0 && !hasQueuedTurnInput(store.view())) {
-      return await settleTurn(runtime, store, { stepOutput: "" });
+      const workingIds = workingTaskIdsOf(runtime, store);
+      if (workingIds.length === 0) {
+        return await settleTurn(runtime, store, { stepOutput: "" });
+      }
+      if (activeTurnId !== undefined) {
+        const cur = store.session();
+        store.setSession({
+          ...cur,
+          state: nextTaskHold.write(cur.state, { taskIds: workingIds, turnId: activeTurnId }),
+        });
+      }
     }
 
-    const activeTurnId = activeTurnIdOf(store.view().projection);
     if (activeTurnId === undefined) {
       return hasQueuedTurnInput(store.view())
         ? { outcome: { kind: "continue" }, session: store.session() }

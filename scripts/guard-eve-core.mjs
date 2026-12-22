@@ -476,7 +476,7 @@ if (unbundledPrefixFiles.length > MAX_UNBUNDLED_PREFIX_FILES) {
   );
 }
 
-// Coarse dependency-leak alarm (not a tight byte ratchet; bare-core 40 KB is the tight kernel ratchet).
+// Coarse dependency-leak alarm (not a tight byte ratchet; bare-core 36 KB is the tight kernel ratchet).
 const MAX_MIN_BYTES = 550 * 1024;
 if (min.bytes > MAX_MIN_BYTES) {
   violations.push(
@@ -486,7 +486,7 @@ if (min.bytes > MAX_MIN_BYTES) {
 
 const BARE_CORE_ENTRY = "\0bare-core-entry";
 const BARE_CORE_TARGET = path.join(SRC, "embed/bare-core-agent.ts");
-const BARE_CORE_MAX_MIN_BYTES = 40 * 1024;
+const BARE_CORE_MAX_MIN_BYTES = 36 * 1024;
 const BARE_CORE_BANNED = [
   "default-harness",
   "compaction-harness",
