@@ -43,6 +43,7 @@ interface StreamWriter extends SessionEventWriter {
 
 export interface SessionEventDispatcher {
   readonly adapterCtx: ChannelAdapterContext;
+  saveChannelState(): void;
   react(
     written: readonly WrittenEvent[],
     options?: Omit<RunEffectsInput, "written">,
@@ -226,6 +227,7 @@ function createSessionEventDispatcher(input: {
 
   return {
     adapterCtx,
+    saveChannelState,
     deliver: adapterDispatcher.deliver,
     async settle() {
       await reacting;

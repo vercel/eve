@@ -3,9 +3,10 @@ import { posix } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { isCompiledChannel, setChannelInstrumentationKind } from "#channel/compiled-channel.js";
+import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { attachSlackFiles, slackAttachFilesTool } from "#channels/slack/attach-files.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
-import type { SlackChannel } from "#channels/slack/types.js";
+import type { SlackChannel, SlackChannelState } from "#channels/slack/types.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import type { ToolDefinition } from "#tools/definition.js";
@@ -324,6 +325,95 @@ describe("attachSlackFiles", () => {
       ),
     ).resolves.toEqual({ success: true, attached: ["a.txt"] });
     expect(gone.calls.filter((c) => c.url.endsWith("/chat.getPermalink"))).toHaveLength(1);
+  });
+
+  it("rechecks the thread root right before files.completeUploadExternal when deleted during byte upload", async () => {
+    const sandbox = createFakeSandbox({ "a.txt": "hello" });
+    let rootDeleted = false;
+    const midUpload = createMockSlackFetch({
+      getPermalink: () => (rootDeleted ? { ok: false, error: "message_not_found" } : { ok: true }),
+      upload() {
+        rootDeleted = true;
+        return new Response("OK", { status: 200 });
+      },
+    });
+    const channel = slackChannel({
+      api: { apiBaseUrl: "https://slack-test.local/api/", fetch: midUpload.mockFetch },
+      credentials: { botToken: "xoxb-test" },
+    });
+
+    await expect(
+      attachSlackFiles(
+        createChannelContext(channel, { channelId: "C01", threadTs: "1700000000.000100" }, sandbox),
+        channel,
+        [{ path: "a.txt" }],
+      ),
+    ).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("message_not_found"),
+    });
+    expect(midUpload.calls.map((c) => c.url.split("/").at(-1))).toEqual([
+      "chat.getPermalink",
+      "files.getUploadURLExternal",
+      "F_1",
+      "chat.getPermalink",
+    ]);
+  });
+
+  it("updates live Slack channel postedInThread and typing state only after delivery is confirmed", async () => {
+    const sandbox = createFakeSandbox({ "a.txt": "hello" });
+    let confirmDelivery = false;
+    let rootDeleted = false;
+    const mock = createMockSlackFetch({
+      getPermalink: () => (rootDeleted ? { ok: false, error: "message_not_found" } : { ok: true }),
+      replies: () =>
+        confirmDelivery
+          ? { ok: true, messages: [{ files: [{ id: "F_2" }, { id: "F_3" }] }] }
+          : { ok: false, error: "missing_scope" },
+    });
+    const channel = stampSlackChannel(
+      slackChannel({
+        api: { apiBaseUrl: "https://slack-test.local/api/", fetch: mock.mockFetch },
+        credentials: { botToken: "xoxb-test" },
+      }),
+      "channel:slack",
+    );
+    const state: SlackChannelState = {
+      channelId: "C01",
+      teamId: "T01",
+      threadStatus: { atMs: Date.now(), text: "Attaching files" },
+      threadTs: "1700000000.000100",
+    };
+    const persist = vi.fn();
+    const ctx = createChannelContext(
+      channel,
+      { channelId: "C01", threadTs: "1700000000.000100" },
+      sandbox,
+    );
+    withLiveChannelState(ctx.channel, {
+      getState: () => state,
+      persist,
+    });
+
+    const unconfirmed = await attachSlackFiles(ctx, channel, [{ path: "a.txt" }]);
+    expect(unconfirmed.success).toBe(false);
+    expect(state.postedInThread).toBeUndefined();
+    expect(persist).not.toHaveBeenCalled();
+
+    confirmDelivery = true;
+    const confirmed = await attachSlackFiles(ctx, channel, [{ path: "a.txt" }]);
+    expect(confirmed).toEqual({ success: true, attached: ["a.txt"] });
+    expect(state.postedInThread).toBe(true);
+    expect(state.threadStatus?.cleared).toBe(true);
+    expect(persist).toHaveBeenCalledTimes(1);
+
+    rootDeleted = true;
+    const permalinksBefore = mock.calls.filter((c) => c.url.endsWith("/chat.getPermalink")).length;
+    const afterRootDelete = await attachSlackFiles(ctx, channel, [{ path: "a.txt" }]);
+    expect(afterRootDelete).toEqual({ success: true, attached: ["a.txt"] });
+    expect(mock.calls.filter((c) => c.url.endsWith("/chat.getPermalink")).length).toBe(
+      permalinksBefore,
+    );
   });
 
   it("blocks outside-workspace paths, symlink escapes, newline/stdout spoofing, directories, empty/oversized files, bidi names, and non-image altText", async () => {

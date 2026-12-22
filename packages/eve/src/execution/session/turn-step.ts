@@ -17,6 +17,7 @@ import type { Commit, HandleEventFn } from "#harness/types.js";
 import { deriveSessionTitle } from "#execution/eve-workflow-attributes.js";
 import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
+import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { type ContextContainer, contextStorage } from "#context/container.js";
 import { startSessionPrewarmers } from "#execution/session/step-scope/prewarm.js";
 import { readSessionSchedule, turnCapabilities } from "#context/session-schedule.js";
@@ -813,7 +814,12 @@ async function runSessionStepBody(
                 ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
               }
               ctx.setVirtualContext(ToolChannelKey, {
-                channel: channelOf(ctx),
+                get channel() {
+                  return withLiveChannelState(channelOf(ctx), {
+                    getState: () => adapterCtx.state,
+                    persist: publisher.dispatcher.saveChannelState,
+                  });
+                },
                 to: createToolChannelTo({
                   createRuntime: host.createRuntime,
                   delegated: hasDelegatedSessionContext(input.serializedContext),

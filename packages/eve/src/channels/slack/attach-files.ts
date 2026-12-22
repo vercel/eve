@@ -1,7 +1,9 @@
 import { posix } from "node:path";
 
 import { isChannel } from "#channel/instrumentation.js";
+import { getLiveChannelState } from "#channel/live-channel-state.js";
 import { callSlackApi, type SlackApiResponse } from "#channels/slack/api.js";
+import { markTypingCleared } from "#channels/slack/thread-status.js";
 import {
   SLACK_UPLOAD_TIMEOUT_MS,
   waitWithSignal,
@@ -10,10 +12,15 @@ import {
 import type {
   SlackChannel,
   SlackChannelCredentials,
+  SlackChannelState,
   SlackInstrumentationMetadata,
 } from "#channels/slack/types.js";
 import type { DynamicContext, DynamicSentinel } from "#dynamic/definition.js";
-import { isCanonicalSandboxPath, runInternalCommand } from "#sandbox/runtime/internal-shell.js";
+import {
+  isCanonicalSandboxPath,
+  resolveCanonicalWorkspaceFileFastPath,
+  runInternalCommand,
+} from "#sandbox/runtime/internal-shell.js";
 import { isObject } from "#shared/guards.js";
 import type { SandboxEnvironment, SandboxSession } from "#shared/sandbox-session.js";
 import { shellQuote } from "#shared/shell-quote.js";
@@ -153,6 +160,11 @@ interface SlackFileDestination {
   readonly teamId?: string;
 }
 
+interface LiveSlackState {
+  readonly persist: () => void;
+  readonly state: SlackChannelState;
+}
+
 interface ValidatedFileRequest {
   readonly path: string;
   readonly filename: string;
@@ -261,6 +273,24 @@ function isLosslessCanonicalPath(path: string): boolean {
   );
 }
 
+function validateCanonicalWorkspacePaths(
+  canonicalRoot: string | undefined,
+  canonicalTarget: string | undefined,
+):
+  | { readonly status: "ok"; readonly canonicalPath: string }
+  | { readonly status: "outside_workspace" } {
+  if (
+    !canonicalRoot ||
+    !canonicalTarget ||
+    !isLosslessCanonicalPath(canonicalRoot) ||
+    !isLosslessCanonicalPath(canonicalTarget) ||
+    !isStrictlyInsideRoot(canonicalTarget, canonicalRoot)
+  ) {
+    return { status: "outside_workspace" };
+  }
+  return { status: "ok", canonicalPath: canonicalTarget };
+}
+
 async function verifyCanonicalWorkspaceFile(
   sandbox: Pick<SandboxSession, "resolvePath" | "run">,
   resolvedPath: string,
@@ -272,6 +302,15 @@ async function verifyCanonicalWorkspaceFile(
   const root = posix.normalize(sandbox.resolvePath("."));
   if (!isLosslessCanonicalPath(root)) {
     return { status: "outside_workspace" };
+  }
+  const fast = await resolveCanonicalWorkspaceFileFastPath(sandbox, {
+    path: resolvedPath,
+    root,
+    signal,
+  });
+  if (fast !== undefined) {
+    if (fast.status !== "ok") return { status: fast.status };
+    return validateCanonicalWorkspacePaths(fast.canonicalRoot, fast.canonicalTarget);
   }
   const command = [
     `if ! IFS= read -r -d '' _eve_root < <(realpath -e -z -- ${shellQuote(root)} 2>/dev/null) || [ -z "$_eve_root" ]; then exit 10; fi`,
@@ -290,17 +329,7 @@ async function verifyCanonicalWorkspaceFile(
   if (parts.length !== 3 || parts[2] !== "") {
     return { status: "outside_workspace" };
   }
-  const [canonicalRoot, canonicalTarget] = parts;
-  if (
-    !canonicalRoot ||
-    !canonicalTarget ||
-    !isLosslessCanonicalPath(canonicalRoot) ||
-    !isLosslessCanonicalPath(canonicalTarget) ||
-    !isStrictlyInsideRoot(canonicalTarget, canonicalRoot)
-  ) {
-    return { status: "outside_workspace" };
-  }
-  return { status: "ok", canonicalPath: canonicalTarget };
+  return validateCanonicalWorkspacePaths(parts[0], parts[1]);
 }
 
 async function readWorkspaceFile(
@@ -516,13 +545,56 @@ function formatSlackRefusal(code: string | undefined): SlackAttachFilesResult {
   };
 }
 
+function resolveLiveSlackState(
+  channel: object,
+  destination: SlackFileDestination,
+): LiveSlackState | undefined {
+  const live = getLiveChannelState(channel);
+  if (live === undefined) return undefined;
+  const candidate = live.getState() as SlackChannelState | undefined;
+  if (!isObject(candidate)) return undefined;
+  if (candidate.channelId !== destination.channelId) return undefined;
+  if (
+    !destination.codeChannel &&
+    destination.threadTs !== undefined &&
+    candidate.threadTs !== destination.threadTs
+  ) {
+    return undefined;
+  }
+  return {
+    persist: live.persist,
+    state: candidate,
+  };
+}
+
+function markSlackThreadPosted(
+  live: LiveSlackState | undefined,
+  destination: SlackFileDestination,
+): void {
+  if (live === undefined || destination.codeChannel || destination.threadTs === undefined) {
+    return;
+  }
+  live.state.postedInThread = true;
+  markTypingCleared(live.state);
+  live.persist();
+}
+
 async function isThreadRootGone(
   request: (operation: string, body: Record<string, string | number>) => Promise<SlackApiResponse>,
   destination: SlackFileDestination,
   signal: AbortSignal,
+  live: LiveSlackState | undefined,
 ): Promise<boolean> {
-  if (destination.codeChannel || destination.postedInThread || destination.threadTs === undefined) {
+  if (
+    destination.codeChannel ||
+    destination.postedInThread ||
+    live?.state.postedInThread === true ||
+    destination.threadTs === undefined
+  ) {
     return false;
+  }
+  if (live?.state.deletedThreadTs === destination.threadTs) {
+    return true;
   }
   try {
     const response = await request("chat.getPermalink", {
@@ -530,7 +602,14 @@ async function isThreadRootGone(
       message_ts: destination.threadTs,
     });
     signal.throwIfAborted();
-    return response.ok !== true && response.error === "message_not_found";
+    if (response.ok !== true && response.error === "message_not_found") {
+      if (live !== undefined) {
+        live.state.deletedThreadTs = destination.threadTs;
+        live.persist();
+      }
+      return true;
+    }
+    return false;
   } catch {
     signal.throwIfAborted();
     return false;
@@ -711,6 +790,7 @@ export async function attachSlackFiles(
       signal: ctx.abortSignal,
     });
 
+  const live = resolveLiveSlackState(ctx.channel, destination);
   const customOrigins = allowedCustomOrigins(runtime?.api);
   const oldest = (Date.now() / 1000 - 60).toFixed(6);
   const uploaded: { id: string; title: string }[] = [];
@@ -718,7 +798,7 @@ export async function attachSlackFiles(
 
   try {
     ctx.abortSignal.throwIfAborted();
-    if (await isThreadRootGone(request, destination, ctx.abortSignal)) {
+    if (await isThreadRootGone(request, destination, ctx.abortSignal, live)) {
       return formatSlackRefusal("message_not_found");
     }
 
@@ -758,6 +838,10 @@ export async function attachSlackFiles(
     }
 
     ctx.abortSignal.throwIfAborted();
+    if (await isThreadRootGone(request, destination, ctx.abortSignal, live)) {
+      return formatSlackRefusal("message_not_found");
+    }
+
     completionSent = true;
     let uncertainError: string | undefined;
     let completionThrew = false;
@@ -787,6 +871,7 @@ export async function attachSlackFiles(
       ctx.abortSignal,
     );
     if (delivered) {
+      markSlackThreadPosted(live, destination);
       return { success: true, attached: uploaded.map((file) => file.title) };
     }
     if (completionThrew) {
