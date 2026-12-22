@@ -37,7 +37,7 @@ import {
   strandedIfDeploymentDeleted,
 } from "#hosts/workflow/session-inbox/owner.js";
 import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
   getHookByToken,
   getWorld,

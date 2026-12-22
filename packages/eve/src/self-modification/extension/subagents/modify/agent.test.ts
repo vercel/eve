@@ -13,7 +13,7 @@ import {
 } from "#compiler/stack/compiled-stack.js";
 import { readDynamicSubagentSelections, subagentLayerFor } from "#compiler/stack/subagents.js";
 import { staticToolsLayer } from "#compiler/stack/tools.js";
-import { evaluateStepValues } from "#definitions/harness/stack.js";
+import { resolveStep } from "#definitions/harness/stack.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
@@ -231,14 +231,14 @@ describe("self-modification local agent on a parent's provider model", () => {
         tools: { dynamic: [], staticLayer: staticToolsLayer },
       });
       await contextStorage.run(ctx, () =>
-        evaluateStepValues(
+        resolveStep(
           {
             config: { harness },
             ctx,
             finalReplyOnly: false,
             session: { rootSessionId: "self-mod-session" },
           },
-          { conversation: [] },
+          { evaluate: { conversation: [] } },
         ),
       );
 

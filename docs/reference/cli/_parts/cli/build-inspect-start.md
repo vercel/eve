@@ -104,7 +104,7 @@ eve writes the profile only after a successful build. It records total time, pha
 
 Builds can run while a dev server is active and alongside other builds. A failed build leaves the last successful `.output/` and agent summary untouched.
 
-Inspection and development flows write these stable artifacts under `.eve/`:
+Build and inspection flows (`eve build` and `eve info`) write these stable artifacts under `.eve/`:
 
 | Artifact                                       | Description                                   |
 | ---------------------------------------------- | --------------------------------------------- |

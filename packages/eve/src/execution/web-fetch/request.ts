@@ -6,6 +6,11 @@ const WEB_FETCH_DESTINATION_POLICY = { allowLoopback: false } as const;
 interface PublicUrlRequestOptions {
   readonly headers: Readonly<Record<string, string>>;
   readonly maxResponseSize: number;
+  readonly onRedirect?: (redirect: {
+    readonly from: URL;
+    readonly redirectCount: number;
+    readonly to: URL;
+  }) => Promise<void> | void;
   readonly signal: AbortSignal;
 }
 
@@ -27,7 +32,11 @@ export async function requestPublicUrl(
     const location = response.headers.get("location");
 
     if (location !== null && REDIRECT_STATUSES.has(response.status) && canFollowRedirect) {
-      url = parseHttpsUrl(new URL(location, url).toString());
+      const nextUrl = parseHttpsUrl(new URL(location, url).toString());
+      if (options.onRedirect !== undefined) {
+        await options.onRedirect({ from: url, redirectCount: redirectCount + 1, to: nextUrl });
+      }
+      url = nextUrl;
       continue;
     }
 
@@ -35,7 +44,7 @@ export async function requestPublicUrl(
   }
 }
 
-function parseHttpsUrl(urlText: string): URL {
+export function parseHttpsUrl(urlText: string): URL {
   let url: URL;
 
   try {

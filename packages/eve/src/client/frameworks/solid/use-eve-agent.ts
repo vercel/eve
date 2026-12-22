@@ -8,6 +8,7 @@ import {
   attachSessionStore,
   detachSessionStore,
   SessionStore,
+  type ReplaceSessionOptions,
   type SessionStoreCallbacks,
   type SessionStoreInit,
   type SessionStoreSnapshot,
@@ -19,13 +20,15 @@ import type { ClientSession } from "#client/session.js";
 import type {
   ClientAuth,
   ClientCredentialsPolicy,
+  ClientRedirectPolicy,
   HeadersValue,
   RespondTurnOptions,
   SendTurnOptions,
+  SessionSnapshot,
   ClientSessionState,
 } from "#client/types.js";
 
-export type { PrepareSend };
+export type { PrepareSend, ReplaceSessionOptions, SessionSnapshot };
 
 /**
  * Outstanding work this binding has observed or still owes. Failures are reported separately in
@@ -80,6 +83,14 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
   readonly prewarm: () => Promise<void>;
   /** Clear all state and start a new session. */
   readonly newSession: () => void;
+  /**
+   * Atomically replaces the bound session in place without remounting the component.
+   * Stops any local stream, hydrates `snapshot`, and optionally resumes from its cursor.
+   */
+  readonly replaceSession: (
+    snapshot: SessionSnapshot,
+    options?: ReplaceSessionOptions,
+  ) => Promise<void>;
   /** Retires the server-side session; call newSession() to prepare a fresh conversation. */
   readonly end: () => Promise<Delivery>;
   readonly clear: () => Promise<Delivery>;
@@ -132,6 +143,10 @@ export interface UseEveAgentOptions<
   readonly headers?: HeadersValue;
   /** Fetch credentials mode for agent requests, including stream reconnects. */
   readonly credentials?: ClientCredentialsPolicy;
+  /** Redirect policy for agent requests, including stream reconnects. Defaults to `"error"`. */
+  readonly redirect?: ClientRedirectPolicy;
+  /** Stable operation identifier for idempotent session creation on authenticated requests. */
+  readonly operationId?: string;
   /**
    * Base URL for eve client requests. Do not combine with `agent`. Empty targets same-origin eve routes
    * such as `/eve/v1/...`; a same-origin prefix like `/api` routes through an
@@ -198,6 +213,8 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     auth: options.auth,
     credentials: options.credentials,
     headers: options.headers,
+    redirect: options.redirect,
+    operationId: options.operationId,
     baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
     fetch: options.fetch,
     initialEvents: options.initialEvents,
@@ -221,13 +238,14 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   const [snapshot, setSnapshot] = createSignal(store.snapshot, { ownedWrite: true });
   const unsubscribe = store.subscribe(() => setSnapshot(store.snapshot));
 
+  let mountResumeCancelled = false;
   onCleanup(() => {
     unsubscribe();
     detachSessionStore(store);
   });
   onSettled(() => {
     attachSessionStore(store);
-    if (options.resume) void store.resume().catch(() => {});
+    if (options.resume && !mountResumeCancelled) void store.resume().catch(() => {});
   });
 
   return {
@@ -240,7 +258,16 @@ export function useEveAgent<TData extends AppDataMap = AppDataMap>(
     events: createMemo(() => snapshot().events),
     prewarm: () => store.prewarm(),
     end: () => store.end(),
-    newSession: () => store.newSession(),
+    newSession: () => {
+      mountResumeCancelled = true;
+      store.newSession();
+    },
+    replaceSession: (nextSnapshot, replaceOptions) => {
+      const previous = store.snapshot;
+      const result = store.replaceSession(nextSnapshot, replaceOptions);
+      if (store.snapshot !== previous) mountResumeCancelled = true;
+      return result;
+    },
     clear: () => store.clear(),
     compact: () => store.compact(),
     respond: <TOutput = unknown>(

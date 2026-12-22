@@ -265,7 +265,10 @@ export function commitTask(
 ): CommittedCallEntry {
   const created = createTask(readTaskTable(session.state), {
     callId: call.callId,
-    kind: isAgentTool(call.definition) ? "agent" : "tool",
+    kind:
+      isAgentTool(call.definition) || isAgentModelsWorkflowId(call.definition?.workflowId)
+        ? "agent"
+        : "tool",
     name: call.toolName,
     resumable: entryPoint === "serve",
     turnId: call.turnId,

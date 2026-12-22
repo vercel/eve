@@ -19,7 +19,10 @@ import {
   parseTurnMetadataValue,
 } from "#protocol/session-http.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
+import {
+  createJsonSchemaValidator,
+  JsonSchemaValidationLimitError,
+} from "#tools/json-schema-validator.js";
 
 interface Rng {
   next(): number;
@@ -316,6 +319,42 @@ describe("compact JSON Schema validator & HTTP/multipart boundary property fuzze
     );
     const invalidRegexRes = invalidRegex("abc");
     expect("issues" in invalidRegexRes && (invalidRegexRes.issues?.length ?? 0) > 0).toBe(true);
+
+    const arrayDefaultSchema: JsonObject = {
+      items: { properties: { fill: { default: { nested: "x" } } }, type: "object" },
+      type: "array",
+    };
+    const validateOnly = createJsonSchemaValidator(arrayDefaultSchema, undefined, {
+      applyDefaults: false,
+      failClosed: true,
+    });
+    const validateOnlyInput = [{}];
+    const validateOnlyRes = validateOnly(validateOnlyInput);
+    expect("value" in validateOnlyRes && validateOnlyRes.value === validateOnlyInput).toBe(true);
+    expect(validateOnlyInput).toEqual([{}]);
+
+    const withDefaults = createJsonSchemaValidator(arrayDefaultSchema, undefined, {
+      failClosed: true,
+    });
+    const withDefaultsRes = withDefaults([{}]);
+    expect("value" in withDefaultsRes && withDefaultsRes.value).toEqual([
+      { fill: { nested: "x" } },
+    ]);
+
+    const throwingDeep = createJsonSchemaValidator(deepSchema, undefined, {
+      failClosed: true,
+      throwOnLimit: true,
+    });
+    expect(() => throwingDeep(deepValue)).toThrow(JsonSchemaValidationLimitError);
+
+    const throwingBudget = createJsonSchemaValidator(
+      { items: { type: "integer" }, type: "array" },
+      undefined,
+      { applyDefaults: false, failClosed: true, throwOnLimit: true },
+    );
+    expect(() => throwingBudget(Array.from({ length: 100_000 }, () => 1))).toThrow(
+      JsonSchemaValidationLimitError,
+    );
 
     assertNoPrototypePollution();
   });

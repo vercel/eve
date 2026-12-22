@@ -53,7 +53,7 @@ export function createUserMessage(
 
 export const IMPORTED_MESSAGE_METADATA_KEY = "eve.imported";
 
-const IMPORTED_CALL_ID_PREFIX = "imported_";
+export const IMPORTED_CALL_ID_PREFIX = "imported_";
 
 export function createImportedHistoryMessages(
   history: readonly SessionHistoryMessage[],
@@ -204,10 +204,6 @@ export function isUserModelMessage(message: ModelMessage): message is UserModelM
   if (message.role !== "user") return false;
   const { kind } = message as ModelMessage & { readonly kind?: unknown };
   return isUserMessageKind(kind);
-}
-
-export function isFrameworkUserMessage(message: ModelMessage): message is FrameworkUserMessage {
-  return isUserModelMessage(message) && message.kind !== "user";
 }
 
 export function validateHarnessModelMessages(

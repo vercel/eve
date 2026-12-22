@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { buildDirectoryHarness, catalogFloorLayer } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/catalog.js";
 import { memory } from "#embed/core-session.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import {
@@ -22,7 +22,8 @@ import {
 } from "#harness/session-machine/transitions.js";
 import { sessionStorageKey } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
@@ -32,7 +33,7 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 async function requestedCallIds(session: CoreTestSession): Promise<string[]> {
   return ofType(await session.readEvents(), "call.requested").map((event) => event.data.callId);
@@ -352,7 +353,7 @@ describe("program step crash recovery", () => {
       harness: defineHarness([buildDirectoryHarness(), codeModeHarness()]),
       model: scripted.model,
       name: sessionId,
-      postLayers: [catalogFloorLayer],
+      postLayers: [catalogFloorLayerFor()],
       tools: {
         secret_billing: defineTool({
           deferred: true,

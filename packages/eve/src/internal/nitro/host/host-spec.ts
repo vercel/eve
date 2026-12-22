@@ -136,6 +136,7 @@ export function createHostSpec(
 function hasWorkflowProgram(graph: ResolvedAgentGraphBundle): boolean {
   for (const node of graph.nodesByNodeId.values()) {
     if (node.agent.tools.some((tool) => tool.workflowProgram !== undefined)) return true;
+    if (node.agent.definitions.some((definition) => definition.kind === "tool")) return true;
   }
   return false;
 }

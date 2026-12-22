@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
 import { withCoreHost } from "#context/core-host.js";
 import { contentFilteringProcessor } from "./content-span-processor.js";
@@ -10,7 +11,7 @@ vi.mock("@vercel/otel", () => ({ registerOTel }));
 
 describe("OTel registration", () => {
   beforeEach(() => {
-    delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.otel.replay-deduplication")];
+    eveGlobalRegistry().delete("eve.otel.replay-deduplication");
   });
 
   it("maps eve's option names onto the ones @vercel/otel accepts", () => {

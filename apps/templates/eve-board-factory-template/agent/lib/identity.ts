@@ -60,6 +60,13 @@ export const byAgent = (
 ): boolean =>
   by.principal === principal && profiles.has(by.profile === null ? null : by.profile.toLowerCase());
 
+/** Whether a message was written by the agent itself or its watcher (`wake`). */
+export const isAgentOrWatcher =
+  (principal: string) =>
+  (message: { by: Author }): boolean =>
+    byAgent(message.by, principal) ||
+    (message.by.principal === principal && message.by.profile === WATCHER);
+
 /** Profiles nobody posts under from the board page, lowercase: the agent's, its watcher's, and the launcher's. */
 export const reservedProfiles = (
   env: Record<string, string | undefined> = process.env,

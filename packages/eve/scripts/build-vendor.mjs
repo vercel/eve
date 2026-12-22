@@ -10,25 +10,16 @@ import {
   isBareSpecifier,
   loadRolldownParseAst,
   parsePackageName,
+  specifierToFacadeId,
 } from "./rolldown.mjs";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
+
+export { specifierToFacadeId };
 
 const VIRTUAL_FACADE_PREFIX = "\0eve-vendor-facade:";
 const ESM_INTEROP_PREFIX = "\0eve-vendor-esm-interop:";
 const REPLACE_PREFIX = "\0eve-vendor-replace:";
 const NEUTRAL_REF_PREFIX = "__EVE_NEUTRAL_VENDOR_REF__/";
-
-export function specifierToFacadeId(specifier, extraEntries = []) {
-  for (const entry of extraEntries) {
-    if (entry.input === specifier) return entry.id;
-  }
-  const pkg = parsePackageName(specifier);
-  const subpath = specifier.length > pkg.length ? specifier.slice(pkg.length + 1) : "";
-  const normalizedPkg = pkg.replace(/^@/u, "").replaceAll("/", "-");
-  if (subpath.length === 0) return normalizedPkg;
-  const normalizedSub = subpath.replace(/\.js$/u, "").replaceAll("/", "-");
-  return `${normalizedPkg}--${normalizedSub}`;
-}
 
 function matchesPackageOrSubpath(specifier, packageSet) {
   const pkg = parsePackageName(specifier);
@@ -218,8 +209,21 @@ function resolvePolicyPackageFile(pkgName, file, packageRoot) {
 
 function createPolicyReplacePlugin(policy, packageRoot) {
   const rules = policy.replace ?? [];
+  const validKinds = new Set([
+    "module",
+    "package-file",
+    "stamp-package-version",
+    "throw-on-call",
+    "throw-on-import",
+  ]);
+  for (const rule of rules) {
+    if (!validKinds.has(rule.kind)) {
+      throw new Error(`Unknown vendor policy replace rule kind: "${String(rule.kind)}".`);
+    }
+  }
   const virtualModules = new Map();
-  const stampedRules = new Set();
+  const matchedSpecifiers = new Set();
+  const matchedStampedRules = new Set();
 
   return {
     name: "eve:vendor-policy-replace",
@@ -236,6 +240,7 @@ function createPolicyReplacePlugin(policy, packageRoot) {
           const normalized = importer.replaceAll("\\", "/");
           if (!normalized.includes(`/${rule.importer}/`)) continue;
         }
+        matchedSpecifiers.add(`${index}:${source}`);
         if (rule.kind === "module") {
           return resolve(packageRoot, rule.with);
         }
@@ -281,7 +286,7 @@ function createPolicyReplacePlugin(policy, packageRoot) {
             `Expected "${rule.find}" in "${rule.package}/${rule.file}" for stamp-package-version rule.`,
           );
         }
-        stampedRules.add(index);
+        matchedStampedRules.add(index);
         return {
           code: code.replace(rule.find, `version: ${JSON.stringify(info.version)}`),
           map: null,
@@ -293,10 +298,26 @@ function createPolicyReplacePlugin(policy, packageRoot) {
       if (error !== undefined) return;
       for (let index = 0; index < rules.length; index += 1) {
         const rule = rules[index];
-        if (rule.kind === "stamp-package-version" && !stampedRules.has(index)) {
-          throw new Error(
-            `stamp-package-version rule for "${rule.package}/${rule.file}" was not applied.`,
-          );
+        if (rule.kind === "stamp-package-version") {
+          if (!matchedStampedRules.has(index)) {
+            throw new Error(
+              `Vendor policy replace rule (stamp-package-version: ${rule.package}/${rule.file}) was not applied.`,
+            );
+          }
+          continue;
+        }
+        if (
+          rule.kind === "package-file" ||
+          rule.kind === "module" ||
+          rule.kind === "throw-on-call"
+        ) {
+          for (const specifier of rule.specifiers ?? []) {
+            if (!matchedSpecifiers.has(`${index}:${specifier}`)) {
+              throw new Error(
+                `Vendor policy replace rule (${rule.kind}: ${specifier}) was not applied.`,
+              );
+            }
+          }
         }
       }
     },
@@ -677,6 +698,35 @@ async function runStagedVendorBuild({
             }
             for (const file of collectBundlePackages(bundle, passName, packagesByName)) {
               expectedFiles.add(file);
+            }
+            if (passName === "node" && bundle["vercel-oidc.js"]?.type === "chunk") {
+              const visited = new Set();
+              const queue = ["vercel-oidc.js"];
+              let hasDynamicImport = false;
+              while (queue.length > 0) {
+                const fileName = queue.pop();
+                if (visited.has(fileName)) continue;
+                visited.add(fileName);
+                const chunk = bundle[fileName];
+                if (chunk?.type !== "chunk") continue;
+                const moduleIds = chunk.moduleIds ?? Object.keys(chunk.modules ?? {});
+                for (const moduleId of moduleIds) {
+                  if (findOwningPackageInfo(moduleId)?.name === "@vercel/cli-exec") {
+                    throw new Error(
+                      `Static closure of dist/vendor/vercel-oidc.js inlines @vercel/cli-exec via "${fileName}".`,
+                    );
+                  }
+                }
+                if (chunk.dynamicImports.length > 0) hasDynamicImport = true;
+                for (const imported of chunk.imports) {
+                  if (!visited.has(imported)) queue.push(imported);
+                }
+              }
+              if (!hasDynamicImport) {
+                throw new Error(
+                  "Expected dist/vendor/vercel-oidc.js static closure to keep token-util lazily imported.",
+                );
+              }
             }
           },
         },

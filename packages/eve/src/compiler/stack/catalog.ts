@@ -56,5 +56,3 @@ export function catalogFloorLayerFor(options?: CatalogFloorOptions): HarnessLaye
     },
   };
 }
-
-export const catalogFloorLayer: HarnessLayer = /*#__PURE__*/ catalogFloorLayerFor();

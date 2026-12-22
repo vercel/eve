@@ -8,8 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { memory } from "#hosts/runtime/fenced-strategy.js";
-import { sqlite } from "#hosts/runtime/node-strategies.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
+import { memory, storage as kvStorage } from "#hosts/runtime/fenced-strategy.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
@@ -130,7 +130,7 @@ describe("agent.run() headless durable execution", () => {
         },
       }) satisfies RuntimeAgentDefinition;
 
-    const rt1 = createAgent(makeAgent(), { storage: sqlite(dbPath) });
+    const rt1 = createAgent(makeAgent(), { storage: kvStorage(createSqliteStorage(dbPath)) });
     const first = await rt1.run("Charge $25", {
       deliveryId: "idem-charge-1",
       sessionId: "billing-job-1",
@@ -144,7 +144,7 @@ describe("agent.run() headless durable execution", () => {
     await (await rt1.session("billing-job-1").end()).result();
     await rt1.close();
 
-    const rt2 = createAgent(makeAgent(), { storage: sqlite(dbPath) });
+    const rt2 = createAgent(makeAgent(), { storage: kvStorage(createSqliteStorage(dbPath)) });
     const replayed = await rt2.run("Charge $25", {
       deliveryId: "idem-charge-1",
       sessionId: "billing-job-1",
@@ -196,7 +196,7 @@ describe("agent.run() headless durable execution", () => {
         modelContextWindowTokens: 128_000,
         tools: { run_job: makeTool() },
       },
-      { storage: sqlite(dbPath, { leaseMs: 100 }) },
+      { storage: kvStorage(createSqliteStorage(dbPath), { leaseMs: 100 }) },
     );
 
     const callerAbort = new AbortController();
@@ -220,7 +220,7 @@ describe("agent.run() headless durable execution", () => {
         modelContextWindowTokens: 128_000,
         tools: { run_job: makeTool() },
       },
-      { storage: sqlite(dbPath, { leaseMs: 100 }) },
+      { storage: kvStorage(createSqliteStorage(dbPath), { leaseMs: 100 }) },
     );
 
     try {

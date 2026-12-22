@@ -1,5 +1,1 @@
-[
-  "HostSandbox",
-  "HostSandboxEnvironmentOptions",
-  "HostSandboxRuntimeOptions"
-]
+["HostSandbox", "HostSandboxEnvironmentOptions", "HostSandboxRuntimeOptions"]

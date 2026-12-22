@@ -1,10 +1,24 @@
 import { createLogger } from "#context/logging.js";
-import { belowThreshold, thresholdTokens } from "#execution/compaction/strategies/budget.js";
-import { textCompactionStrategy } from "#execution/compaction/strategies/text.js";
+import {
+  assertThreshold,
+  belowThreshold,
+  thresholdTokens,
+} from "#execution/compaction/strategies/budget.js";
+import {
+  textCompactionStrategy,
+  type TextCompactionOptions,
+} from "#execution/compaction/strategies/text.js";
 import { DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
-import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import {
+  defineHarness,
+  type Harness,
+  type HarnessCompactionStrategy,
+} from "#shared/harness-definition.js";
 
 const log = /*#__PURE__*/ createLogger("harness.compaction");
+
+/** Options for {@link createCompactionHarness}. */
+export type CompactionHarnessOptions = Omit<TextCompactionOptions, "placement">;
 
 export async function nativeThenText<T>(
   ctx: {
@@ -41,6 +55,29 @@ export async function nativeThenText<T>(
   return kept === undefined && (ctx.overflow || ctx.requested) ? await fallback() : kept;
 }
 
+export function defaultCompactionStrategy(
+  options: CompactionHarnessOptions = {},
+): HarnessCompactionStrategy {
+  if (options.threshold !== undefined) assertThreshold(options.threshold);
+  const text = textCompactionStrategy(options);
+  const summarizesAsText = options.model !== undefined || options.instructions !== undefined;
+
+  return async (ctx, below) => {
+    const threshold = options.threshold ?? ctx.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
+    assertThreshold(threshold);
+    const { native } = ctx;
+    if (summarizesAsText || native === undefined) return await text(ctx, below);
+    return await nativeThenText(
+      ctx,
+      threshold,
+      () => native.compact({ threshold }),
+      () => text(ctx, below),
+      () => native.preserveNativeRecords((sub) => text(sub, below)),
+      () => native.isEnabled(),
+    );
+  };
+}
+
 /** Default compaction harness included in {@link defaultCoreHarness}. */
 export const defaultCompactionHarness: Harness = /*#__PURE__*/ defineHarness({
   call: async (ctx, below) => {
@@ -49,18 +86,5 @@ export const defaultCompactionHarness: Harness = /*#__PURE__*/ defineHarness({
     }
     return await below();
   },
-  compact: async (ctx, below) => {
-    const threshold = ctx.threshold;
-    const runText = textCompactionStrategy(threshold === undefined ? undefined : { threshold });
-    const { native } = ctx;
-    if (native === undefined) return await runText(ctx, below);
-    return await nativeThenText(
-      ctx,
-      threshold ?? DEFAULT_COMPACTION_THRESHOLD,
-      () => native.compact(threshold === undefined ? undefined : { threshold }),
-      () => runText(ctx, below),
-      () => native.preserveNativeRecords((sub) => runText(sub, below)),
-      () => native.isEnabled(),
-    );
-  },
+  compact: /*#__PURE__*/ defaultCompactionStrategy(),
 });

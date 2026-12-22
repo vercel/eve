@@ -1,5 +1,6 @@
 import { isTerminalType } from "./catalog.js";
 import type { FactOf } from "./facts.js";
+import type { DeliverySource } from "./families/delivery.js";
 
 type TerminalFact = FactOf<
   | "session.ended"
@@ -21,4 +22,26 @@ export function isTerminal(fact: { readonly type: string }): fact is TerminalFac
 /** True for a terminal fact that ended its entity normally. */
 export function isCompleted(fact: { readonly type: string }): boolean {
   return isTerminal(fact) && "outcome" in fact.data && fact.data.outcome === "completed";
+}
+
+/**
+ * Returns `true` when a delivery originated from `experimental.subscriptions`
+ * (`source.channel === "channel-subscriptions"`).
+ */
+export function isSubscriptionDelivery(
+  delivery: { readonly source?: DeliverySource } | DeliverySource | undefined,
+): boolean {
+  const source = delivery !== undefined && "source" in delivery ? delivery.source : delivery;
+  return source !== undefined && "channel" in source && source.channel === "channel-subscriptions";
+}
+
+/**
+ * Returns `true` when a delivery originated from an MCP connection event
+ * (`source.channel === "mcp-events"`).
+ */
+export function isConnectionEventDelivery(
+  delivery: { readonly source?: DeliverySource } | DeliverySource | undefined,
+): boolean {
+  const source = delivery !== undefined && "source" in delivery ? delivery.source : delivery;
+  return source !== undefined && "channel" in source && source.channel === "mcp-events";
 }

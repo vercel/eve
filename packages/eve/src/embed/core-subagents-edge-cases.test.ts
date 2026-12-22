@@ -70,7 +70,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy it."},
+            input: { prompt: "Deploy it." },
             name: "deployer",
           },
         },
@@ -132,12 +132,12 @@ describe("core subagent edge cases", () => {
           toolCalls: [
             {
               id: "call_bg_slow",
-              input: { background: true, prompt: "Keep working."},
+              input: { background: true, prompt: "Keep working." },
               name: "slow_worker",
             },
             {
               id: "call_fg_approval",
-              input: { prompt: "Deploy it."},
+              input: { prompt: "Deploy it." },
               name: "gated_worker",
             },
           ],
@@ -203,7 +203,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_bg",
-            input: { background: true, prompt: "Wait then deploy."},
+            input: { background: true, prompt: "Wait then deploy." },
             name: "child",
           },
         },
@@ -250,7 +250,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy and publish."},
+            input: { prompt: "Deploy and publish." },
             name: "releaser",
           },
         },
@@ -320,7 +320,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Ask to apply."},
+            input: { prompt: "Ask to apply." },
             name: "asker",
           },
         },
@@ -359,12 +359,12 @@ describe("core subagent edge cases", () => {
           toolCalls: [
             {
               id: "call_a",
-              input: { background: true, prompt: "Deploy a."},
+              input: { background: true, prompt: "Deploy a." },
               name: "a",
             },
             {
               id: "call_b",
-              input: { background: true, prompt: "Deploy b."},
+              input: { background: true, prompt: "Deploy b." },
               name: "b",
             },
           ],
@@ -423,7 +423,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_a",
-            input: { background: true, prompt: "Deploy a."},
+            input: { background: true, prompt: "Deploy a." },
             name: "worker",
           },
         },
@@ -465,7 +465,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy it."},
+            input: { prompt: "Deploy it." },
             name: "deployer",
           },
         },
@@ -517,7 +517,7 @@ describe("core subagent edge cases", () => {
         {
           toolCall: {
             id: "call_agent",
-            input: { prompt: "Deploy and publish."},
+            input: { prompt: "Deploy and publish." },
             name: "releaser",
           },
         },

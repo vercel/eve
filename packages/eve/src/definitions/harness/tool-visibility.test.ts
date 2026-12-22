@@ -13,7 +13,8 @@ import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { repairDeferredToolCall } from "#execution/model-port/call/tools.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import type { HarnessSession } from "#harness/types.js";
-import { installWorkflowSandboxRuntime } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { defineDurableTool } from "#public/internal/index.js";
 import { defineHarness } from "#shared/harness-definition.js";
@@ -22,7 +23,7 @@ import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 import { UNSPECIFIED_INPUT_SCHEMA } from "#tools/schema.js";
 
-installWorkflowSandboxRuntime();
+installWorkflowSandboxModule(workflowSandboxModule);
 
 const MODEL_OPTIONS = { modelId: "claude-sonnet-4-5", provider: "anthropic" } as const;
 
@@ -713,7 +714,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
 
     const { ContextContainer, contextStorage } = await import("#context/container.js");
     const { SessionIdKey, SessionKey } = await import("#context/keys.js");
-    const { catalogFloorLayer } = await import("#compiler/stack/catalog.js");
+    const { catalogFloorLayerFor } = await import("#compiler/stack/catalog.js");
     const { harnessStepDraft, stackOf, stepCatalogFromTable } =
       await import("#definitions/harness/stack.js");
     const { enterSessionProjection } = await import("#harness/session-machine/current.js");
@@ -748,7 +749,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     ]);
     const stack = {
       ...policy,
-      layers: [...policy.layers, catalogFloorLayer, connSeed],
+      layers: [...policy.layers, catalogFloorLayerFor(), connSeed],
     };
     const catalog = await contextStorage.run(container, async () => {
       const draft = harnessStepDraft(stack, {
@@ -777,7 +778,7 @@ describe("3-state tool visibility, finalized ToolDirectory, lazy activation, and
     const directPolicy = stackOf([{ harness: promoteThenDrop, label: "test" }]);
     const directStack = {
       ...directPolicy,
-      layers: [...directPolicy.layers, catalogFloorLayer, connSeed],
+      layers: [...directPolicy.layers, catalogFloorLayerFor(), connSeed],
     };
     const directCatalog = await contextStorage.run(container, async () => {
       const draft = harnessStepDraft(directStack, {

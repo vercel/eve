@@ -53,6 +53,7 @@ import {
   preserveHostedWebConfig,
   readRegistryConfig,
   resolveWebChatFramework,
+  webRegistrySnapshotTargets,
 } from "./registry-project.js";
 export { runRegistryAddCommand } from "./registry-add-command.js";
 export type { RegistryCommandLogger } from "./registry-recovery.js";
@@ -595,28 +596,31 @@ export async function runAddCommand(
     });
     if (!installReady) return false;
 
-    let restoreHostedWebConfig = async () => {};
-    if (webChatFramework !== undefined) {
-      await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(
-        projectRoot,
-        webChatFramework,
-      );
-      restoreHostedWebConfig = await (
-        dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
-      )(projectRoot, webChatFramework);
-    }
     await installRegistryItemTransaction({
       appRoot: projectRoot,
       item,
       registryItem,
+      plannedTargets:
+        webChatFramework !== undefined ? webRegistrySnapshotTargets(webChatFramework) : [],
       nonInteractive: options.nonInteractive,
       logger,
-      install: async () => {
+      install: async (snapshotTargets) => {
+        let restoreHostedWebConfig = async () => {};
+        if (webChatFramework !== undefined) {
+          await (dependencies.prepareWebRegistryProject ?? prepareWebRegistryProject)(
+            projectRoot,
+            webChatFramework,
+          );
+          restoreHostedWebConfig = await (
+            dependencies.preserveHostedWebConfig ?? preserveHostedWebConfig
+          )(projectRoot, webChatFramework);
+        }
         await addRegistryItems([installAddress], {
           config,
           cwd: projectRoot,
           overwrite: options.overwrite,
           silent: options.silent,
+          onPlannedTargets: snapshotTargets,
         });
         await restoreHostedWebConfig();
       },

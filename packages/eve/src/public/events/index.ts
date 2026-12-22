@@ -34,7 +34,12 @@ export {
   type ProgressLine,
 } from "#protocol/session-events/envelope.js";
 
-export { isTerminal, isCompleted } from "#protocol/session-events/guards.js";
+export {
+  isTerminal,
+  isCompleted,
+  isSubscriptionDelivery,
+  isConnectionEventDelivery,
+} from "#protocol/session-events/guards.js";
 
 export { createStreamChecker } from "#protocol/stream-checker.js";
 

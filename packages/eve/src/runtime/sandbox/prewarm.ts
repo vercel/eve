@@ -5,7 +5,7 @@ import { copyDirectoryAtomically } from "#sandbox/runtime/bindings/local-provide
 import { createLoggingSandboxSession } from "#sandbox/runtime/logging-session.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { createConnectionSession } from "#sandbox/runtime/session.js";
-import { shellQuote } from "#sandbox/runtime/shell-quote.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import { loadAuthoredModuleNamespace } from "#internal/authored-module-loader.js";

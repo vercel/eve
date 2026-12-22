@@ -1,5 +1,6 @@
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
 import { turnIdempotencyKey } from "#instrumentation/lifecycle.js";
 import {
@@ -21,7 +22,7 @@ import {
   type InstrumentationSetupContext,
 } from "#public/instrumentation/provider.js";
 
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
+const REGISTRY_GLOBAL_KEY = "eve.harness-instrumentation-providers";
 const RUNTIME_GLOBAL_KEY = Symbol.for("eve.instrumentation-runtime");
 
 const traceContext = (audience: "public" | "private" | "unknown") => ({
@@ -39,7 +40,7 @@ function register(slot: string, value: unknown): Promise<void> {
 describe("registerInstrumentationProvider", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
+    eveGlobalRegistry().delete(REGISTRY_GLOBAL_KEY);
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
   });
 
@@ -142,7 +143,7 @@ describe("registerInstrumentationProvider", () => {
 describe("seedInstrumentationProviders", () => {
   beforeEach(() => {
     vi.unstubAllEnvs();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
+    eveGlobalRegistry().delete(REGISTRY_GLOBAL_KEY);
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
     vi.stubEnv("EVE_TRACES", "off");
     vi.stubEnv("VERCEL_ENV", undefined);
@@ -223,7 +224,7 @@ describe("finalizeInstrumentationProviders", () => {
 
   beforeEach(() => {
     vi.unstubAllEnvs();
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
+    eveGlobalRegistry().delete(REGISTRY_GLOBAL_KEY);
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
   });
 

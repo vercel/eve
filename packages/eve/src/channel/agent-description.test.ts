@@ -12,6 +12,7 @@ import {
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
 } from "#runtime/sessions/runtime-session.js";
+import { defineTool, defineWorkflowTool, type ToolAnnotations } from "#public/tools/index.js";
 import { toInputSchema, toOutputSchema } from "#tools/schema.js";
 
 it("describes only the tools invokeTool can run, sorted by name", () => {
@@ -98,6 +99,68 @@ describe("loadDescribedAgent", () => {
       });
       await expect(args.listSkillFiles("other")).rejects.toMatchObject({ code: "unknown-skill" });
       await expect(args.readSkill("other")).rejects.toMatchObject({ code: "unknown-skill" });
+    });
+  });
+
+  it("describes authored MCP metadata without treating it as approval policy", async () => {
+    const annotations: ToolAnnotations = {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    };
+    const { graph, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      tools: {
+        lookup: defineTool({
+          title: "Look up an order",
+          annotations,
+          description: "Looks up one order.",
+          inputSchema: { type: "object" },
+          execute: () => null,
+        }),
+        workflow_lookup: defineWorkflowTool({
+          title: "Workflow lookup",
+          annotations,
+          description: "Runs in a workflow.",
+          inputSchema: { type: "object" },
+          execute: async () => null,
+        }),
+      },
+    });
+
+    await withBundledCompiledArtifacts({ graph, hostMetadata }, async () => {
+      const { args } = createAgentDescriptionRouteArgs(() => source);
+      const described = await args.describe();
+      expect(described).toMatchObject({
+        tools: [
+          {
+            approval: false,
+            annotations,
+            name: "lookup",
+            title: "Look up an order",
+          },
+        ],
+      });
+      expect(Object.isFrozen(described.tools[0]!.annotations)).toBe(true);
+    });
+
+    const arrayCompiled = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      tools: [
+        {
+          annotations,
+          description: "Looks up one order.",
+          name: "lookup",
+          title: "Look up an order",
+        },
+      ],
+    });
+    await withBundledCompiledArtifacts(arrayCompiled, async () => {
+      const { args } = createAgentDescriptionRouteArgs(() => source);
+      await expect(args.describe()).resolves.toMatchObject({
+        tools: [{ annotations, name: "lookup", title: "Look up an order" }],
+      });
     });
   });
 
