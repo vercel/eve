@@ -48,8 +48,7 @@ export async function deleteNamedVercelSandbox(input: {
           : extractVercelSessionUsage(sandbox, stopResult);
     } else {
       const priorUsage =
-        input.pollUsage === true &&
-        (sandbox.status === "stopping" || sandbox.status === "snapshotting")
+        input.pollUsage === true
           ? await readVercelStoppedSessionUsage({
               createOptions: input.createOptions,
               sandbox,

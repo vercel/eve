@@ -39,6 +39,7 @@ afterEach(() => {
 function createInMemorySandboxFixture(options?: {
   readonly idleTimeoutMs?: number;
   readonly onSessionEndUsage?: (instanceId: string) => SandboxUsage | void;
+  readonly onSessionIdleUsage?: (instanceId: string) => SandboxUsage | void;
 }) {
   const instances = new Map<string, Map<string, Uint8Array>>();
   const starts: string[] = [];
@@ -120,6 +121,7 @@ function createInMemorySandboxFixture(options?: {
         async onSessionIdle(_ctx, state: { readonly instanceId: string } | null) {
           if (state?.instanceId) {
             idleStopped.push(state.instanceId);
+            return options.onSessionIdleUsage?.(state.instanceId);
           }
         },
       }),
@@ -1299,6 +1301,77 @@ describe("inline server capabilities on defineAgent + createRuntime", () => {
     } finally {
       await rtControl.close();
       await rtHook.close();
+    }
+  });
+
+  it("retains and flushes sandbox.stopped usage from a positive-delay inline idle timer", async () => {
+    const idleUsage: SandboxUsage = {
+      activeCpuMs: 70,
+      durationMs: 2_200,
+      providerSessionId: "run_idle_timer_1",
+    };
+    let idleReturned = false;
+    const fixture = createInMemorySandboxFixture({
+      idleTimeoutMs: 25,
+      onSessionIdleUsage: () => {
+        if (idleReturned) return undefined;
+        idleReturned = true;
+        return idleUsage;
+      },
+    });
+    const hookEvents: unknown[] = [];
+    let step = 0;
+    const rt = createAgent(
+      {
+        hooks: [
+          defineHook({
+            events: {
+              "sandbox.stopped"(event) {
+                hookEvents.push(event.data);
+              },
+            },
+          }),
+        ],
+        instructions: "Use sandbox tools.",
+        model: createScriptedModel(() => {
+          step += 1;
+          if (step === 1) {
+            return {
+              toolCall: {
+                id: "w-timer-1",
+                input: { content: "timer\n", filePath: "timer.txt" },
+                name: "write_file",
+              },
+            };
+          }
+          return `reply-${step}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        sandbox: fixture.environment,
+      },
+      { storage: memory() },
+    );
+
+    try {
+      await (await rt.session("sb-inline-timer").send("Write timer file")).result();
+      await expect.poll(() => fixture.idleStopped.length).toBe(1);
+
+      await (await rt.session("sb-inline-timer").end()).result();
+      const snap = await rt.session("sb-inline-timer").snapshot();
+      const stoppedEvents = snap.events
+        .filter((ev) => ev.type === "sandbox.stopped")
+        .map((ev) => ev.data);
+      expect(stoppedEvents).toEqual([
+        {
+          provider: "in-memory-test",
+          reason: "idle",
+          usage: idleUsage,
+        },
+      ]);
+      expect(hookEvents).toEqual(stoppedEvents);
+      expect(fixture.idleStopped).toEqual(["sb_1"]);
+    } finally {
+      await rt.close();
     }
   });
 });

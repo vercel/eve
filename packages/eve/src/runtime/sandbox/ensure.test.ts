@@ -1261,7 +1261,7 @@ describe("idle stop marker", () => {
       {
         sandboxState: {
           lastReportedSessionId: "sbx_prev",
-          pendingStopReason: "requested",
+          pendingStopReason: "idle",
           session: afterStopping.session,
         },
       },
@@ -1269,8 +1269,25 @@ describe("idle stop marker", () => {
     );
     expect(markedRunning.sandboxState).toEqual({
       lastReportedSessionId: "sbx_prev",
+      pendingStopReason: "idle",
       running: { idleTimeoutMs: 30_000 },
       session: afterStopping.session,
     });
+
+    const recoveredReported: unknown[] = [];
+    const recovered = await ensureSandboxAccess({
+      nodeId: "root",
+      onStopped: (data) => recoveredReported.push(data),
+      registry,
+      sessionId: "session-pending-recovered",
+      state: markedRunning.sandboxState ?? null,
+    });
+    resumeBehavior = "report-timeout";
+    await recovered.get();
+    expect(recoveredReported).toEqual([
+      { provider: "test-pending-reason", reason: "idle", usage: timeoutUsage },
+    ]);
+    await expect(recovered.captureState()).resolves.not.toHaveProperty("pendingStopReason");
+    await recovered.release();
   });
 });

@@ -1540,6 +1540,61 @@ describe("createVercelSandbox", () => {
           },
         ]);
         expect(stoppingAtEnd.delete).toHaveBeenCalledTimes(1);
+
+        const stoppedWithoutMetrics = createMockSandbox({
+          name: state.sandboxName,
+          status: "stopped",
+        });
+        stoppedWithoutMetrics.currentSession = vi.fn(() => ({
+          sessionId: "sbx_stopped_delayed_metrics",
+          status: "stopped" as const,
+        })) as never;
+        const stoppedWithMetrics = createMockSandbox({
+          name: state.sandboxName,
+          status: "stopped",
+        });
+        stoppedWithMetrics.currentSession = vi.fn(() => ({
+          activeCpuUsageMs: 88,
+          duration: 2_900,
+          memory: 2048,
+          region: "iad1",
+          sessionId: "sbx_stopped_delayed_metrics",
+          status: "stopped" as const,
+          vcpus: 1,
+        })) as never;
+        fake.seedTemplate(state.sandboxName, stoppedWithoutMetrics);
+        let delayedGetCalls = 0;
+        fake.sandboxModule.Sandbox.get.mockImplementation(async () => {
+          delayedGetCalls += 1;
+          return delayedGetCalls === 1 ? stoppedWithoutMetrics : stoppedWithMetrics;
+        });
+
+        const delayedReported: unknown[] = [];
+        const delayedEndPromise = implementation.onSessionEnd(
+          {
+            ...sessionContext,
+            reportStoppedUsage: (usage, reason) => delayedReported.push({ reason, usage }),
+          },
+          state,
+          { reason: "completed" },
+        );
+        await vi.advanceTimersByTimeAsync(1_000);
+        await expect(delayedEndPromise).resolves.toBeUndefined();
+        expect(delayedGetCalls).toBe(2);
+        expect(delayedReported).toEqual([
+          {
+            reason: undefined,
+            usage: {
+              activeCpuMs: 88,
+              durationMs: 2_900,
+              memoryMb: 2048,
+              providerSessionId: "sbx_stopped_delayed_metrics",
+              region: "iad1",
+              vcpus: 1,
+            },
+          },
+        ]);
+        expect(stoppedWithoutMetrics.delete).toHaveBeenCalledTimes(1);
       } finally {
         vi.useRealTimers();
       }
