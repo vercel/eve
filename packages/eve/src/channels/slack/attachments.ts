@@ -118,7 +118,7 @@ export async function loadSlackTurnFiles(input: {
     input.fetchFileInfo,
   );
   const noLookBack = { attachments, replies: [] };
-  if (!looksBackForFiles(input) || hasAcceptedFile(attachments, input.policy)) return noLookBack;
+  if (!looksBackForFiles({ ...input, attachments })) return noLookBack;
 
   if (input.thread.recentMessages.length === 0) {
     try {
@@ -133,6 +133,7 @@ export async function loadSlackTurnFiles(input: {
 }
 
 function looksBackForFiles(input: {
+  readonly attachments: readonly SlackAttachment[];
   readonly mention: Pick<SlackMessage, "threadTs" | "ts">;
   readonly policy: UploadPolicy;
   readonly isAppMention: boolean;
@@ -140,7 +141,8 @@ function looksBackForFiles(input: {
   return (
     input.isAppMention &&
     input.mention.threadTs !== input.mention.ts &&
-    !isUploadsDisabled(input.policy)
+    !isUploadsDisabled(input.policy) &&
+    !hasAcceptedFile(input.attachments, input.policy)
   );
 }
 
@@ -153,7 +155,7 @@ export function selectSlackFileParts(input: {
   readonly botUserId: string | undefined;
 }): MessageFilePart[] {
   const fromMention = collectSlackFileParts(input.attachments, input.policy);
-  if (fromMention.length > 0 || !looksBackForFiles(input)) return fromMention;
+  if (!looksBackForFiles(input)) return fromMention;
 
   const trigger = input.replies.findIndex((message) => message.ts === input.mention.ts);
   const before = trigger === -1 ? [] : input.replies.slice(0, trigger);
