@@ -10,9 +10,10 @@ export type RepoConfig = {
   /** Board channel for this repo's issues (and PRs unless `prs` overrides it). */
   channel: string;
   /**
-   * Opt-in public-repo protections: captures issue bodies, rate-limits and LLM-triages strangers'
-   * issues, runs confirmed bugs in an isolated read-only `public-issue` session, and exposes the
-   * host-reviewed `open_autofix_pr` tool on those turns. Omit for private repos.
+   * Opt-in public-repo protections: rate-limits and LLM-triages strangers' issues (fetching the
+   * issue body from GitHub rather than dumping it into the board/Slack thread root), runs confirmed
+   * bugs in an isolated read-only `public-issue` session, and exposes the host-reviewed
+   * `open_autofix_pr` tool on those turns. Omit for private repos.
    */
   public?: boolean;
   /**

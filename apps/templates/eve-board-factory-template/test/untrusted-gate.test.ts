@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gateMessage, NOTES, RATE_LIMITS, type GateDeps } from "../agent/lib/untrusted-gate.ts";
+import {
+  gateMessage,
+  MAX_ISSUE_CHARS,
+  NOTES,
+  RATE_LIMITS,
+  type GateDeps,
+} from "../agent/lib/untrusted-gate.ts";
 import { send, wakeAgent, type AgentMessage } from "../agent/lib/wake.ts";
 
 const DEPLOYMENT = "vercel:project:prj_factory:production";
 const NOW = Date.parse("2026-06-01T12:00:00Z");
 
+const ISSUE_REPORT =
+  "Crash when input is empty\nhttps://github.com/acme/web/issues/7\n\nCalling parse('') throws TypeError.";
+
 const strangerIssue = (overrides: Record<string, unknown> = {}) => ({
   id: "10",
   re: null as string | null,
   channel: "project-factory/web",
-  text: "Crash when input is empty\nhttps://github.com/acme/web/issues/7\n\nCalling parse('') throws TypeError.",
+  text: "Issue #7: Crash when input is empty\nhttps://github.com/acme/web/issues/7",
   by: { principal: DEPLOYMENT, profile: "github:user:99" as string | null },
   author: { id: `${DEPLOYMENT}+github:user:99`, name: "stranger", platform: "github" },
   origin: { thread: "github:acme/web:issue:7" as string | null },
@@ -27,6 +36,7 @@ function makeGate(overrides: Partial<GateDeps> = {}) {
     prChannels: ["project-factory/web-prs"],
     readRoot: async () => strangerIssue(),
     readToken: async () => "ghs_read",
+    readIssue: async () => ISSUE_REPORT,
     checkWritePermission: async () => false,
     recent: async () => [],
     classify: async () => ({
@@ -103,12 +113,25 @@ test("gateMessage drops strangers' replies and routes strangers' PRs read-only",
 });
 
 test("gateMessage triages public issues, enforces rate limits, and starts isolated public-issue sessions for bugs", async () => {
-  // Bug -> labels gate=autofix, autofix=started, wakes isolated public-issue session.
-  const bug = makeGate();
+  // Bug -> fetches issue body from GitHub, classifies it, labels gate=autofix, and forwards the
+  // exact fetched snapshot to an isolated public-issue session without putting it in the root.
+  let classifiedInput = "";
+  const bug = makeGate({
+    classify: async (text) => {
+      classifiedInput = text;
+      return {
+        verdict: "bug",
+        reason: "Concrete crash with repro.",
+        summary: "parse throws on empty input",
+      };
+    },
+  });
   const bugDecision = await gateMessage(strangerIssue(), bug.deps);
   assert.equal(bugDecision.wake, true);
   assert.equal(bugDecision.publicIssue, true);
+  assert.equal(classifiedInput, ISSUE_REPORT);
   assert.match(bugDecision.text ?? "", /open_autofix_pr/);
+  assert.match(bugDecision.text ?? "", /Calling parse\(''\) throws TypeError/);
   assert.deepEqual(bug.labels, [
     { thread: "10", set: { gate: "autofix", autofix: "started", autofix_author: "99" } },
   ]);
@@ -145,12 +168,14 @@ test("gateMessage triages public issues, enforces rate limits, and starts isolat
   assert.equal(limited.replies[0]?.text, NOTES.rateLimited);
   assert.deepEqual(limited.labels[0]?.set, { gate: "rate_limited" });
 
-  // Oversized truncated report (>= 10,000 chars) fails closed.
-  const oversized = makeGate();
-  assert.deepEqual(await gateMessage(strangerIssue({ text: "x".repeat(10_000) }), oversized.deps), {
-    wake: false,
-  });
+  // Oversized fetched report (> MAX_ISSUE_CHARS) or failed GitHub fetch fails closed.
+  const oversized = makeGate({ readIssue: async () => "x".repeat(MAX_ISSUE_CHARS + 1) });
+  assert.deepEqual(await gateMessage(strangerIssue(), oversized.deps), { wake: false });
   assert.equal(oversized.replies[0]?.text, NOTES.error);
+
+  const missing = makeGate({ readIssue: async () => null });
+  assert.deepEqual(await gateMessage(strangerIssue(), missing.deps), { wake: false });
+  assert.equal(missing.replies[0]?.text, NOTES.error);
 });
 
 test("wakeAgent opens isolated public-issue session and ignores watcher notes", async () => {
@@ -173,6 +198,7 @@ test("wakeAgent opens isolated public-issue session and ignores watcher notes", 
       configuredRepos: ["acme/web"],
       publicRepos: ["acme/web"],
       readToken: async () => "ghs_read",
+      readIssue: async () => ISSUE_REPORT,
       checkWritePermission: async () => false,
       classify: async () => ({ verdict: "bug", reason: "repro", summary: "crash" }),
     },

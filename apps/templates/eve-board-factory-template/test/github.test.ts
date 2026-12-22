@@ -93,7 +93,7 @@ test("nothing goes back to GitHub", async () => {
   assert.deepEqual(await imported({ type: "pr.opened", raw: pr("acme/web") }, "out"), []);
 });
 
-test("RepoConfig supports prs: board-only, prs: ignore, and public: true issue-body capture", async () => {
+test("RepoConfig supports prs: board-only, prs: ignore, and keeps issue roots concise", async () => {
   const routes = withoutForksOrOwn(
     {
       "acme/web": { channel: "web", public: true, prs: "board-only" },
@@ -117,12 +117,12 @@ test("RepoConfig supports prs: board-only, prs: ignore, and public: true issue-b
       type: "issue.opened",
       title: "Bug title",
       url: "https://github.com/acme/web/issues/7",
-      raw: { issue: { body: "Repro steps here" } },
+      raw: { issue: { body: "Huge repro steps that should not pollute the thread root" } },
     }),
   );
   await oss(makeSync({ type: "pr.opened", raw: pr("acme/oss") }));
   assert.deepEqual(calls, [
     { channel: "web-prs", text: undefined },
-    { channel: "web", text: "Bug title\nhttps://github.com/acme/web/issues/7\n\nRepro steps here" },
+    { channel: "web", text: undefined },
   ]);
 });
