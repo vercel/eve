@@ -6,13 +6,18 @@ import { AuthKey } from "#context/keys.js";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { readTaskResults } from "#execution/tasks/render.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
-import { defineHarness, EMPTY_TOOL_DIRECTORY } from "#shared/harness-definition.js";
+import {
+  defineHarness,
+  defineInternalHarness,
+  EMPTY_TOOL_DIRECTORY,
+} from "#shared/harness-definition.js";
 import { defineTool } from "#tools/definition.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -909,5 +914,185 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
     expect(settled.openInteractionIds).toEqual([]);
     expect(settled.settledTurn?.output).toBe("Handled unavailable ask.");
     expect(JSON.stringify(seenToolResults)).toContain("unavailable");
+  });
+
+  it("does not exhaust max-steps during foreground timer polling wakes for a detaches: true tool under steerWork keep", async () => {
+    let clock = 10_000;
+    let pollCount = 0;
+    let cancelCalls = 0;
+    let startedResolve!: () => void;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    const pollingTool = defineResumableTool<
+      Record<string, never>,
+      { readonly polls: number; readonly yieldDeadlineMs: number },
+      string
+    >({
+      canBackground: true,
+      description: "Foreground timer-polling detaching tool.",
+      detaches: true,
+      inputSchema: z.object({}),
+      onCancel: () => {
+        cancelCalls += 1;
+      },
+      onDetach: (state, ctx) => ({
+        receipt: "detached early",
+        state,
+        wait: { wakeAt: ctx.now() + 2_000 },
+      }),
+      onSteer: "keep",
+      resume: (state, _event, ctx) => {
+        pollCount += 1;
+        const nextPolls = state.polls + 1;
+        if (ctx.now() >= state.yieldDeadlineMs) {
+          return {
+            detach: {
+              receipt: `promoted after ${nextPolls} polls`,
+              state: { polls: nextPolls, yieldDeadlineMs: state.yieldDeadlineMs },
+              wait: { wakeAt: ctx.now() + 2_000 },
+            },
+          };
+        }
+        return {
+          state: { polls: nextPolls, yieldDeadlineMs: state.yieldDeadlineMs },
+          wait: { wakeAt: Math.min(ctx.now() + 5_000, state.yieldDeadlineMs) },
+        };
+      },
+      start: async (_input, ctx) => {
+        startedResolve();
+        await new Promise<void>((resolve) => {
+          if (ctx.yieldSignal?.aborted) {
+            resolve();
+            return;
+          }
+          ctx.yieldSignal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        const yieldDeadlineMs = ctx.now() + 30_000;
+        return {
+          state: { polls: 0, yieldDeadlineMs },
+          wait: { wakeAt: ctx.now() + 5_000 },
+        };
+      },
+    });
+
+    const prompts: string[] = [];
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: {
+          replace: defineInternalHarness([
+            createMaxStepsHarness(3),
+            createBackgroundTasksHarness(),
+            defineInternalHarness({ steerWork: () => "keep" }),
+          ]),
+        },
+        instructions: "Poll.",
+        model: createScriptedModel((opts, n) => {
+          prompts.push(JSON.stringify(opts.prompt));
+          if (n === 1) {
+            return { toolCall: { id: "poll-1", input: {}, name: "poller" } };
+          }
+          return "Promoted cleanly after foreground polls.";
+        }).model,
+        name: "detaching-poll-max-steps",
+        tools: { poller: pollingTool },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    try {
+      const first = session.send("start polling");
+      await started;
+      const steer = session.send("still working?");
+      const [firstRes, steerRes] = await Promise.all([first, steer]);
+      expect(firstRes.status).toBe("parked");
+      expect(steerRes.status).toBe("parked");
+
+      for (let i = 0; i < 5; i += 1) {
+        clock += 5_000;
+        const woke = await session.wake();
+        expect(woke?.status).toBe("parked");
+      }
+
+      clock += 5_000;
+      const promoted = await session.wake();
+      expect(promoted?.status).toBe("parked");
+      expect(pollCount).toBe(6);
+      expect(cancelCalls).toBe(0);
+      expect(prompts[1]).toContain("promoted after 6 polls");
+      expect(prompts[1]).not.toContain("step limit");
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("invokes spec.onCancel before settling a durable continuation step-limit error", async () => {
+    let clock = 1_000;
+    const cancelledStates: unknown[] = [];
+    const looper = defineResumableTool<
+      Record<string, never>,
+      { readonly step: number },
+      { readonly done: boolean }
+    >({
+      description: "Non-detaching resumable tool that exceeds max steps.",
+      inputSchema: z.object({}),
+      onCancel: (state) => {
+        cancelledStates.push(state);
+      },
+      resume: (state, _event, ctx) => ({
+        state: { step: state.step + 1 },
+        wait: { wakeAt: ctx.now() + 1_000 },
+      }),
+      start: (_input, ctx) => ({
+        state: { step: 1 },
+        wait: { wakeAt: ctx.now() + 1_000 },
+      }),
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: { replace: createMaxStepsHarness(2) },
+        instructions: "Loop.",
+        model: createScriptedModel([
+          { toolCall: { id: "loop-cancel-1", input: {}, name: "looper" } },
+          "Handled limit error.",
+        ]).model,
+        name: "durable-limit-cancel",
+        tools: { looper },
+      },
+      now: () => clock,
+      storage: memory(),
+    });
+
+    try {
+      const first = await session.send("Go");
+      expect(first.status).toBe("parked");
+
+      let settledOutput: unknown;
+      for (let i = 0; i < 5; i += 1) {
+        clock += 1_000;
+        const woke = await session.wake();
+        if (woke?.settledTurn !== undefined) {
+          settledOutput = woke.settledTurn.output;
+          break;
+        }
+      }
+
+      let settledCallData = "";
+      for await (const ev of session.stream({ follow: false })) {
+        if (ev.type === "call.settled" && ev.data.callId === "loop-cancel-1") {
+          settledCallData = JSON.stringify(ev.data);
+        }
+      }
+
+      expect(settledOutput).toBe("Handled limit error.");
+      expect(settledCallData).toContain("2-step limit");
+      expect(cancelledStates).toEqual([{ step: 3 }]);
+    } finally {
+      await session.close();
+    }
   });
 });
