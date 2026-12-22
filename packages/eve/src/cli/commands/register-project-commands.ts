@@ -1,4 +1,4 @@
-import type { Command } from "#compiled/commander/index.js";
+import type { Command } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { findEveProjectContext } from "#internal/project-context.js";
 

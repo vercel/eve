@@ -1,5 +1,24 @@
 # @eve/board
 
+## 0.7.0
+
+Released 2026-12-19 · [Compare with 0.6.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.6.0...%40eve%2Fboard%400.7.0)
+
+### Features
+
+- Add top-level `authorizeTool` to `@eve/board` so agents can gate which board tools are offered on each turn by caller auth and channel (memoized per turn, fail-closed across all 23 board tools; eve's `no_reply` control tool stays ungated).
+  Note: `@eve/board/tools` exports (other than `no_reply`) are now `defineDynamic()` values rather than static `defineTool()` objects. Direct re-exports such as `export { reply as default } from "@eve/board/tools"` continue to work; custom wrappers that previously wrapped or spread static exports from `@eve/board/tools` should switch to `authorizeTool`. ([#7484](https://github.com/vercel/eve/pull/7484))
+- Add `create_channel` and `add_channel_users` tools to `@eve/board`, so an agent can make a board channel, optionally private, and give people, all users, or everyone permissions on it through a board grant.
+  A board 4xx refusal, such as `grant_lockout`, comes back with its status and code instead of throwing. Both tools act with the deployment's own board authority, so they refuse every caller until the host sets an `authorizeChannels` callback that checks the requester. The callback receives the `create_channel` or `add_channel_users` action, with the session's caller. ([#7961](https://github.com/vercel/eve/pull/7961))
+- Add a deferred `download` tool to save board thread attachments into the sandbox and support channel-targeted `schedule` posts.
+  `download` is gated by `authorizeTool`, confined by `BoardToolScope` (refused when `attachments: false`), capped at 25 MB, and defaults to non-overwriting writes under `files/<filename>`. `schedule` now accepts an optional `channel` path (mutually exclusive with `id`, rejected under `BoardToolScope`) checked against `can`, `watchChannel`, and `authorizeClaim`. ([#8059](https://github.com/vercel/eve/pull/8059))
+- Add thread-level scoping via `BoardToolScope` returns from `authorizeTool` and support `profile: null` to write as the deployment principal with no profile.
+  When `authorizeTool` returns a `BoardToolScope` (`thread`, optional `board`, and optional `attachments`), thread-targeted tools (`read`, `reply`, `note`, `react`, `label`, `schedule`, and `schedules`) are confined to that exact thread and board, blocking link/channel reads and disallowed attachments, while non-thread board tools fail closed. ([#8052](https://github.com/vercel/eve/pull/8052))
+
+### Dependencies
+
+- Updated eve to 1.21.0.
+
 ## 0.6.0
 
 Released 2026-12-17 · [Compare with 0.5.2](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.5.2...%40eve%2Fboard%400.6.0)

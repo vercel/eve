@@ -7,10 +7,8 @@ import { ensureDevelopmentSandboxesPrepared } from "#runtime/sandbox/development
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { createLogger } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";
-import {
-  buildCallbackContext,
-  withRuntimeSandboxLifecycle,
-} from "#context/build-callback-context.js";
+import { buildCallbackContext } from "#context/build-callback-context.js";
+import { withRuntimeSandboxLifecycle } from "#sandbox/runtime/lifecycle-proxy.js";
 import {
   trackActiveSandboxConnection,
   untrackActiveSandboxConnection,

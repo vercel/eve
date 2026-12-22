@@ -51,7 +51,7 @@ MCP clients receive four tools:
 | `agent_update` | `{ invocationId, responses }` | Answer every open question or approval in the invocation together. |
 | `agent_cancel` | `{ invocationId }`            | Ask unfinished work to stop.                                       |
 
-`initialize` and `server/discover` also return `instructions` that describe these tools to the connecting model.
+By default, `initialize` and `server/discover` include instructions for these tools. You can [add or replace that guidance](#set-server-instructions).
 
 `agent_start` creates one eve session and returns once eve has saved the request. Keep its `invocationId`, and call `agent_get` until the invocation finishes. While the status is `working`, wait at least `pollAfterMs` between calls.
 
@@ -94,15 +94,18 @@ With `none()`, every caller is the same anonymous user, so the random invocation
 
 ## Options
 
-| Option              | Default                       | What it does                                                                        |
-| ------------------- | ----------------------------- | ----------------------------------------------------------------------------------- |
-| `auth`              | Required                      | One auth strategy or an ordered array. Use `none()` for public access.              |
-| `route`             | `/eve/v1/mcp`                 | Path of the MCP endpoint.                                                           |
-| `agent`             | `true`                        | Serves the `agent_*` tools and their instructions.                                  |
-| `tools`             | `false`                       | Also [publishes the agent's tools](#publish-the-agents-tools).                      |
-| `skills`            | `false`                       | Also [publishes the agent's skills](#publish-the-agents-skills).                    |
-| `trustedForwarders` | Refuses the header with `403` | Lets a [router name the user](#forwarded-principals) that a published tool runs as. |
-| `plainHttp`         | `"loopback"`                  | When a plain HTTP request is accepted; see [HTTP security](#http-security).         |
+| Option              | Default                       | What it does                                                                                                                |
+| ------------------- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `auth`              | Required                      | One auth strategy or an ordered array. Use `none()` for public access.                                                      |
+| `route`             | `/eve/v1/mcp`                 | Path of the MCP endpoint.                                                                                                   |
+| `agent`             | `true`                        | Serves the `agent_*` tools and their instructions. Pass `{ meta }` to attach per-tool MCP `_meta`.                          |
+| `instructions`      | None                          | Custom [server instructions](#set-server-instructions) as text or a resolver.                                               |
+| `instructionsMode`  | `"append"`                    | Use `"replace"` to omit the built-in `agent_*` guidance.                                                                    |
+| `tools`             | `false`                       | Publishes the agent's tools. Pass `{ include, filter, meta }` to [configure them](#choose-which-tools-to-publish).          |
+| `skills`            | `false`                       | Also [publishes the agent's skills](#publish-the-agents-skills).                                                            |
+| `resources`         | None                          | Custom MCP resources for `resources/list` and `resources/read`, including `ui://` [MCP Apps](#tool-metadata-and-resources). |
+| `trustedForwarders` | Refuses the header with `403` | Lets a [router name the user](#forwarded-principals) that a published tool runs as.                                         |
+| `plainHttp`         | `"loopback"`                  | When a plain HTTP request is accepted; see [HTTP security](#http-security).                                                 |
 
 ## Interactive OAuth
 

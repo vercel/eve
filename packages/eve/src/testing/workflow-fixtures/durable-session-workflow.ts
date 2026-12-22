@@ -1,4 +1,4 @@
-import { getStepMetadata, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import { getStepMetadata, getWorkflowMetadata } from "@workflow/core";
 
 import {
   createDurableSessionValues,

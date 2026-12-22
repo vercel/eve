@@ -1,18 +1,17 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { AI_GATEWAY_MODELS_CATALOG_URL, vercelGatewayFetch } from "#internal/gateway.js";
 import {
-  catalogModelSchema,
   createModelMetadata,
   lookupCatalogModelByProviderModelId,
   lookupCatalogModelBySlug,
-  modelCatalogResponseSchema,
   type ModelCatalog,
   type ModelCatalogEntry,
   type ModelMetadata,
 } from "#internal/model-catalog.js";
+import { catalogModelSchema, modelCatalogResponseSchema } from "#internal/model-catalog-schemas.js";
 
 const MODEL_CATALOG_CACHE_KIND = "eve-model-catalog-cache";
 const MODEL_CATALOG_CACHE_VERSION = 2;

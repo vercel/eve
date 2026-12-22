@@ -9,6 +9,7 @@ export {
   type AgentStaticModelDefinition,
   type AgentWorkflowDefinition,
   type AgentWorkflowRetentionDefinition,
+  type AgentWorkflowVmDefinition,
   type AgentWorkflowWorldDefinition,
   type DefinedAgent,
   type SessionUsageLimit,

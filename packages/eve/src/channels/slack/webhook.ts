@@ -1,5 +1,5 @@
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
-import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
+import { parseSlackWebhookBody } from "@chat-adapter/slack/webhook";
 import type { SlackThreadCache } from "#channels/slack/api.js";
 import type { SlackTransportOptions } from "#channels/slack/transport.js";
 import { isSlackCodeChannelOriginContext } from "#channels/slack/code-channel.js";

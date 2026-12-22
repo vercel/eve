@@ -1,6 +1,24 @@
+import http from "node:http";
+import https from "node:https";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { requestPublicDestination } from "#execution/public-destination.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
+
+const actualPublicDestination = vi.hoisted(() => ({
+  requestPublicDestination: undefined as typeof requestPublicDestination | undefined,
+}));
+
+vi.mock("#execution/public-destination.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("#execution/public-destination.js")>();
+  actualPublicDestination.requestPublicDestination = actual.requestPublicDestination;
+  return {
+    ...actual,
+    requestPublicDestination: vi.fn(),
+  };
+});
+
+const requestPublicDestinationMock = vi.mocked(requestPublicDestination);
 
 const callbackUrl = "https://agent.example.com/eve/v1/activity/opaque-token";
 const requestContextSymbol = Symbol.for("@vercel/request-context");
@@ -12,12 +30,12 @@ describe("postSessionCallbackRequest", () => {
   beforeEach(() => {
     vi.stubEnv("EVE_LOG_LEVEL", "error");
     errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    requestPublicDestinationMock.mockReset();
   });
 
   afterEach(() => {
     delete requestContextGlobal[requestContextSymbol];
     vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -25,7 +43,7 @@ describe("postSessionCallbackRequest", () => {
     "logs %s HTTP failures with correlation fields and a redacted destination",
     async (kind) => {
       const response = new Response("private response body", { status: 404 });
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response));
+      requestPublicDestinationMock.mockResolvedValue(response);
 
       const delivered = await postSessionCallbackRequest({
         body: {
@@ -72,7 +90,7 @@ describe("postSessionCallbackRequest", () => {
       if (failure === "timeout") {
         vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
       }
-      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(error));
+      requestPublicDestinationMock.mockRejectedValue(error);
 
       await expect(
         postSessionCallbackRequest({
@@ -97,14 +115,15 @@ describe("postSessionCallbackRequest", () => {
     requestContextGlobal[requestContextSymbol] = {
       get: () => ({ headers: { "x-vercel-oidc-token": " trusted-token " } }),
     };
-    const fetchMock = stubFetch();
+    const requestMock = stubPublicRequest();
 
     await postSessionCallbackRequest({ body: { ok: true }, url: callbackUrl });
 
     expect(errorSpy).not.toHaveBeenCalled();
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      callbackUrl,
+    expect(requestMock).toHaveBeenCalledWith(
+      new URL(callbackUrl),
+      expect.any(Object),
       expect.objectContaining({
         headers: {
           "content-type": "application/json",
@@ -135,7 +154,7 @@ describe("postSessionCallbackRequest", () => {
         "EVE_CALLBACK_TRUSTED_ORIGINS",
         "https://parent.example.com, https://*.preview.example.com, https://*.example.org",
       );
-      const fetchMock = stubFetch();
+      const requestMock = stubPublicRequest();
 
       await postSessionCallbackRequest({
         body: { ok: true },
@@ -143,7 +162,7 @@ describe("postSessionCallbackRequest", () => {
       });
 
       expect(
-        new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("x-vercel-trusted-oidc-idp-token"),
+        new Headers(requestMock.mock.calls[0]?.[2]?.headers).get("x-vercel-trusted-oidc-idp-token"),
       ).toBe(attached ? "test-only-child-oidc" : null);
     },
   );
@@ -161,12 +180,12 @@ describe("postSessionCallbackRequest", () => {
     vi.stubEnv("VERCEL_URL", "child.example.com");
     vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "child.example.com");
     vi.stubEnv("EVE_CALLBACK_TRUSTED_ORIGINS", entry);
-    const fetchMock = stubFetch();
+    const requestMock = stubPublicRequest();
 
     await expect(postSessionCallbackRequest({ body: {}, url: callbackUrl })).rejects.toThrow(
       "EVE_CALLBACK_TRUSTED_ORIGINS",
     );
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(requestMock).not.toHaveBeenCalled();
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
@@ -175,12 +194,12 @@ describe("postSessionCallbackRequest", () => {
     vi.stubEnv("VERCEL_URL", "agent.example.com");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "test-only-oidc");
     vi.stubEnv("EVE_CALLBACK_TRUSTED_ORIGINS", "invalid-config,");
-    const fetchMock = stubFetch();
+    const requestMock = stubPublicRequest();
 
     await postSessionCallbackRequest({ body: {}, url: callbackUrl });
 
     expect(
-      new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("x-vercel-trusted-oidc-idp-token"),
+      new Headers(requestMock.mock.calls[0]?.[2]?.headers).get("x-vercel-trusted-oidc-idp-token"),
     ).toBe("test-only-oidc");
   });
 
@@ -188,12 +207,12 @@ describe("postSessionCallbackRequest", () => {
     vi.stubEnv("VERCEL", "1");
     vi.stubEnv("VERCEL_URL", "agent.example.com");
     vi.stubEnv("VERCEL_OIDC_TOKEN", "environment-token");
-    const fetchMock = stubFetch();
+    const requestMock = stubPublicRequest();
 
     await postSessionCallbackRequest({ body: { ok: true }, url: callbackUrl });
 
     expect(
-      new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("x-vercel-trusted-oidc-idp-token"),
+      new Headers(requestMock.mock.calls[0]?.[2]?.headers).get("x-vercel-trusted-oidc-idp-token"),
     ).toBe("environment-token");
   });
 
@@ -212,12 +231,12 @@ describe("postSessionCallbackRequest", () => {
   ])("does not attach ambient credentials for %s", async (_name, env, url) => {
     vi.stubEnv("VERCEL_OIDC_TOKEN", "ambient-token");
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-    const fetchMock = stubFetch();
+    const requestMock = stubPublicRequest();
 
     await postSessionCallbackRequest({ body: { ok: true }, url });
 
     expect(
-      new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has("x-vercel-trusted-oidc-idp-token"),
+      new Headers(requestMock.mock.calls[0]?.[2]?.headers).has("x-vercel-trusted-oidc-idp-token"),
     ).toBe(false);
   });
 
@@ -231,14 +250,19 @@ describe("postSessionCallbackRequest", () => {
   ])("rejects %s before connecting without retries", async (_name, env, url) => {
     stubProductionServer();
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-    const fetchMock = stubFetch();
+    const httpSpy = vi.spyOn(http, "request");
+    const httpsSpy = vi.spyOn(https, "request");
+    requestPublicDestinationMock.mockImplementation((...args) =>
+      actualPublicDestination.requestPublicDestination!(...args),
+    );
 
     await expect(postSessionCallbackRequest({ body: { ok: true }, url })).rejects.toMatchObject({
       message: expect.stringMatching(/must not target localhost, private|must use http or https/),
       name: "FatalError",
     });
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(httpSpy).not.toHaveBeenCalled();
+    expect(httpsSpy).not.toHaveBeenCalled();
     expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
       "[eve:execution.session-callback] callback delivery failed",
       expect.objectContaining({ failure: "blocked-destination" }),
@@ -247,14 +271,18 @@ describe("postSessionCallbackRequest", () => {
 
   it("allows loopback callbacks on a local development server", async () => {
     vi.stubEnv("EVE_DEV", "1");
-    const fetchMock = stubFetch();
+    const requestMock = stubPublicRequest();
     const url = "http://127.0.0.1:3000/eve/v1/callback/token";
 
     const delivered = await postSessionCallbackRequest({ body: { ok: true }, url });
 
     expect(delivered.status).toBe(202);
 
-    expect(fetchMock).toHaveBeenCalledWith(url, expect.objectContaining({ method: "POST" }));
+    expect(requestMock).toHaveBeenCalledWith(
+      new URL(url),
+      { allowLoopback: true },
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 });
 
@@ -264,11 +292,7 @@ function stubProductionServer(): void {
   vi.stubEnv("VERCEL_ENV", "");
 }
 
-function stubFetch() {
-  const fetchMock = vi.fn(
-    async (_url: string | URL | Request, _init?: RequestInit) =>
-      new Response(null, { status: 202 }),
-  );
-  vi.stubGlobal("fetch", fetchMock);
-  return fetchMock;
+function stubPublicRequest() {
+  requestPublicDestinationMock.mockResolvedValue(new Response(null, { status: 202 }));
+  return requestPublicDestinationMock;
 }

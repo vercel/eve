@@ -5,6 +5,8 @@ import { INACTIVE_REQUEST_NOTICE } from "#channel/inactive-prompt.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js";
 import type {
   Adapter,
   AdapterPostableMessage,
@@ -14,10 +16,12 @@ import type {
   FormattedContent,
   RawMessage,
   StateAdapter,
+  StreamChunk,
+  StreamOptions,
   ThreadInfo,
   WebhookOptions,
-} from "#compiled/chat/index.js";
-import { Message, parseMarkdown } from "#compiled/chat/index.js";
+} from "chat";
+import { Message, parseMarkdown } from "chat";
 import { captureLogRecords } from "#testing/log-records.js";
 import {
   callChannelEvent,
@@ -27,6 +31,7 @@ import {
 } from "#testing/mocks/mock-channel-calls.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
+import { encodeChatSdkFileRef } from "#attachments/chat-sdk-file-ref.js";
 import { chatSdkChannel, type ChatSdkChannelState } from "#channels/chat-sdk/index.js";
 
 const THREAD_ID = "test:C01:1700000000.000001";
@@ -191,6 +196,45 @@ describe("chatSdkChannel typed answers", () => {
   });
 });
 
+describe("chatSdkChannel pressed card buttons", () => {
+  it("resolves a pressed button's key against the card it was posted on", async () => {
+    const bridge = chatSdkChannel({
+      adapters: { test: testAdapter() },
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    if (!isCompiledChannel(bridge.channel)) throw new Error("Expected a compiled channel.");
+    const interactionId = "e216a297-6d46-43dc-9274-d84e9c0e8371";
+    const state: Pick<ChatSdkChannelState, "pendingInputCards"> = {
+      pendingInputCards: {
+        "message-1": {
+          requests: [
+            {
+              interactionId,
+              request: {
+                kind: "approval",
+                options: [
+                  { id: "approve", label: "Approve" },
+                  { id: "deny", label: "Deny" },
+                ],
+              },
+            } as never,
+          ],
+          resolved: {},
+        },
+      },
+    };
+
+    const delivered = await bridge.channel.adapter.deliver?.(
+      { answers: [{ interactionId: "chat_sdk_card:0.1:message-1", optionId: "0.1" }] },
+      { session: { auth: { current: null } }, state } as never,
+    );
+
+    expect(delivered).toMatchObject({ answers: [{ interactionId, optionId: "deny" }] });
+  });
+});
+
 describe("chatSdkChannel completing a streamed reply", () => {
   function streamingReply(streamingEditIntervalMs = 0) {
     const adapter = testAdapter();
@@ -334,6 +378,170 @@ describe("chatSdkChannel completing a streamed reply", () => {
     expect(reply.state.undeliveredReplyErrorId).toBeUndefined();
     expect(reply.state.editSupported).toBe(false);
   });
+
+  function nativeStreamingReply(
+    streamImpl: (
+      threadId: string,
+      textStream: AsyncIterable<string | StreamChunk>,
+      options?: StreamOptions,
+    ) => Promise<RawMessage | null>,
+    options?: { readonly streamingEditIntervalMs?: number },
+  ) {
+    const adapter = testAdapter();
+    adapter.stream = streamImpl;
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      logger: "warn",
+      state: memoryState(),
+      streamingEditIntervalMs: options?.streamingEditIntervalMs ?? 750,
+      userName: "bot",
+    });
+    const compiled = compiledChannel<ChatSdkChannelState>(bridge.channel);
+    const currentMessage = new Message({
+      attachments: [],
+      author: author(),
+      formatted: parseMarkdown("hi"),
+      id: "message-1",
+      isMention: true,
+      metadata: { dateSent: new Date("2026-01-01T00:00:00.000Z"), edited: false },
+      raw: { team_id: "T01", text: "hi" },
+      text: "hi",
+      threadId: THREAD_ID,
+    }).toJSON();
+    const state: ChatSdkChannelState = {
+      thread: {
+        _type: "chat:Thread",
+        adapterName: "test",
+        channelId: CHANNEL_ID,
+        currentMessage,
+        id: THREAD_ID,
+        isDM: false,
+      },
+    };
+    const channel = { ...compiled.adapter, state };
+    const ctx = buildAdapterContext(channel, stubSessionAccessor());
+    return {
+      adapter,
+      channel,
+      state,
+      async delta(delta: string, first = false) {
+        await callChannelEvent(
+          channel,
+          channelEvent("content.delta", {
+            delta,
+            partId: "part-1",
+            ...(first && { kind: "text" }),
+          }),
+          ctx,
+        );
+      },
+      async complete(value: string, phase: "narration" | "reply" = "reply") {
+        await callChannelEvent(
+          channel,
+          channelEvent("content.completed", {
+            kind: "text",
+            partId: "part-1",
+            phase,
+            runId: "run-1",
+            value,
+          }),
+          ctx,
+        );
+      },
+      async settleModel(outcome: "abandoned" | "completed" | "failed" | "interrupted") {
+        await callChannelEvent(
+          channel,
+          channelEvent("model.settled", { outcome, runId: "run-1" }),
+          ctx,
+        );
+      },
+    };
+  }
+
+  it("streams through adapter.stream with recipient and interval options when supported", async () => {
+    const receivedChunks: string[] = [];
+    let receivedOptions: StreamOptions | undefined;
+    const reply = nativeStreamingReply(async (threadId, textStream, options) => {
+      receivedOptions = options;
+      for await (const chunk of textStream) {
+        receivedChunks.push(typeof chunk === "string" ? chunk : chunk.type);
+      }
+      return { id: "streamed-1", raw: {}, threadId };
+    });
+
+    await reply.delta("not ", true);
+    await reply.delta("a broken notification");
+    await reply.complete("not a broken notification!");
+
+    expect(receivedChunks).toEqual(["not ", "a broken notification", "!"]);
+    expect(receivedOptions).toMatchObject({
+      recipientTeamId: "T01",
+      recipientUserId: "user-1",
+      updateIntervalMs: 750,
+    });
+    expect(reply.adapter.posted).toEqual([]);
+    expect(reply.adapter.edited).toEqual([]);
+    expect(reply.state.streamPartId).toBeNull();
+  });
+
+  it("falls back without posting a placeholder when adapter.stream returns null", async () => {
+    const reply = nativeStreamingReply(async () => null, { streamingEditIntervalMs: 60_000 });
+
+    await reply.delta("Hello", true);
+    await reply.delta(" world");
+    await reply.complete("Hello world");
+
+    expect(reply.adapter.posted).toEqual([{ message: { markdown: "Hello" }, threadId: THREAD_ID }]);
+    expect(reply.adapter.edited).toEqual([
+      { message: { markdown: "Hello world" }, messageId: "posted-1", threadId: THREAD_ID },
+    ]);
+  });
+
+  it("reports an undelivered reply when adapter.stream fails", async () => {
+    const logs = captureLogRecords();
+    const reply = nativeStreamingReply(async () => {
+      throw new Error("Slack chatStream failed");
+    });
+
+    await reply.delta("Hel", true);
+    await reply.delta("lo");
+    await reply.complete("Hello");
+
+    const errorId = reply.state.undeliveredReplyErrorId;
+    expect(errorId).toEqual(expect.any(String));
+    expect(reply.adapter.posted).toEqual([
+      {
+        message: `I finished, but couldn't deliver my answer in this chat (error id \`${errorId}\`). Please ask me to resend it.`,
+        threadId: THREAD_ID,
+      },
+    ]);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        fields: expect.objectContaining({ turnId: "test-turn" }),
+        level: "error",
+        message: "final reply was not delivered to this chat",
+      }),
+    );
+  });
+
+  it("closes an active native stream when model.settled arrives without content.completed", async () => {
+    const receivedChunks: string[] = [];
+    let closed = false;
+    const reply = nativeStreamingReply(async (threadId, textStream) => {
+      for await (const chunk of textStream) {
+        receivedChunks.push(typeof chunk === "string" ? chunk : chunk.type);
+      }
+      closed = true;
+      return { id: "streamed-1", raw: {}, threadId };
+    });
+
+    await reply.delta("Partial", true);
+    await reply.settleModel("interrupted");
+
+    expect(closed).toBe(true);
+    expect(receivedChunks).toEqual(["Partial"]);
+    expect(reply.state.streamPartId).toBeNull();
+  });
 });
 
 describe("chatSdkChannel call status", () => {
@@ -369,6 +577,76 @@ describe("chatSdkChannel call status", () => {
   });
 });
 
+describe("chatSdkChannel prompts the platform did not post", () => {
+  it("posts the prompt again at the next commit when the post came back without an id", async () => {
+    const adapter = testAdapter();
+    const ids = ["", "posted-card"];
+    adapter.postMessage = async (threadId, message) => {
+      adapter.posted.push({ message, threadId });
+      return { id: ids.shift() ?? "posted-extra", raw: message, threadId };
+    };
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      logger: "warn",
+      state: memoryState(),
+      userName: "bot",
+    });
+    const compiled = compiledChannel<ChatSdkChannelState>(bridge.channel);
+    const channel = { ...compiled.adapter, state: { thread: THREAD } };
+    const view = emptySessionView();
+    foldLine(
+      view,
+      {
+        at: "2026-01-01T00:00:00.000Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          { data: { deliveryId: "d_0" }, type: "delivery.admitted" },
+          {
+            data: {
+              cause: { deliveryId: "d_0" },
+              follows: null,
+              turnId: "turn_0",
+            },
+            type: "turn.started",
+          },
+          {
+            data: {
+              interactionId: "q_1",
+              request: { kind: "approval", prompt: "Deploy?" },
+              subject: { turnId: "turn_0" },
+            },
+            type: "interaction.opened",
+          } as SessionEvent,
+        ],
+      },
+      0,
+    );
+    const ctx = {
+      ...buildAdapterContext(channel, stubSessionAccessor()),
+      view,
+    };
+    const commit = () =>
+      callChannelEvent(
+        channel,
+        { at: "2026-01-01T00:00:00.000Z", facts: [] } as never,
+        ctx as never,
+      );
+
+    await commit();
+    expect(adapter.posted).toHaveLength(1);
+    expect(channel.state).not.toHaveProperty("shownPromptId");
+
+    await commit();
+    expect(adapter.posted).toHaveLength(2);
+    expect(channel.state).toMatchObject({
+      pendingInputCards: {
+        "posted-card": { requests: [{ interactionId: "q_1" }] },
+      },
+      shownPromptId: "q_1",
+    });
+  });
+});
+
 function testAdapter(): TestAdapter & Adapter {
   return new TestAdapter() as TestAdapter & Adapter;
 }
@@ -395,6 +673,11 @@ class TestAdapter {
     userId: string,
     message: AdapterPostableMessage,
   ) => Promise<EphemeralMessage | null>;
+  stream?: (
+    threadId: string,
+    textStream: AsyncIterable<string | StreamChunk>,
+    options?: StreamOptions,
+  ) => Promise<RawMessage | null>;
 
   async initialize(chat: ChatInstance): Promise<void> {
     this.chat = chat;
@@ -558,3 +841,46 @@ function memoryState(): StateAdapter {
     },
   };
 }
+
+describe("chatSdkChannel uploadPolicy and fetchFile", () => {
+  it("forwards uploadPolicy and delegates non-Chat-SDK URLs to config.fetchFile", async () => {
+    const adapter = testAdapter();
+    adapter.rehydrateAttachment = (serialized) => ({
+      ...serialized,
+      fetchData: async () => Buffer.from("01234567890"),
+    });
+    const customFetchFile = vi.fn(async (url: string) => ({
+      bytes: Buffer.from(`fetched:${url}`),
+      mediaType: "text/plain",
+    }));
+    const bridge = chatSdkChannel({
+      adapters: { test: adapter },
+      concurrency: "concurrent",
+      fetchFile: customFetchFile,
+      logger: "warn",
+      state: memoryState(),
+      uploadPolicy: { allowedMediaTypes: ["text/plain"], maxBytes: 10 },
+      userName: "bot",
+    });
+
+    const compiled = compiledChannel(bridge.channel);
+    expect(compiled.adapter.uploadPolicy).toEqual({
+      allowedMediaTypes: ["text/plain"],
+      maxBytes: 10,
+    });
+
+    const custom = await compiled.adapter.fetchFile!("https://cdn.example.com/a.txt");
+    expect(customFetchFile).toHaveBeenCalledWith("https://cdn.example.com/a.txt", undefined);
+    expect(custom).toEqual({
+      bytes: Buffer.from("fetched:https://cdn.example.com/a.txt"),
+      mediaType: "text/plain",
+    });
+
+    const ref = encodeChatSdkFileRef({
+      adapter: "test",
+      attachment: { mimeType: "text/plain", name: "big.txt", size: 11, type: "file" },
+    });
+    await expect(compiled.adapter.fetchFile!(ref.toString())).rejects.toThrow("upload limit");
+    expect(customFetchFile).toHaveBeenCalledTimes(1);
+  });
+});

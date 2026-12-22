@@ -22,12 +22,13 @@ const traceContext = (audience: "public" | "private" | "unknown") => ({
 describe("writeCompiledArtifactsFiles", () => {
   afterEach(() => {
     delete (globalThis as Record<string, unknown>).__eveChannelFactoryCalls;
+    delete (globalThis as Record<string, unknown>).__eveMountCalls;
     delete (globalThis as Record<string, unknown>).__eveToolLoaded;
     delete (globalThis as Record<string, unknown>).__eveInstrumentationLoaded;
     delete (globalThis as Record<string, unknown>).__eveProviderSetups;
-    delete (globalThis as Record<symbol, unknown>)[
-      Symbol.for("eve.harness-instrumentation-providers")
-    ];
+    (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__?.delete(
+      "eve.harness-instrumentation-providers",
+    );
   });
 
   it("writes instrumentation into a dedicated Nitro plugin instead of inlining it", async () => {
@@ -409,6 +410,138 @@ describe("writeCompiledArtifactsFiles", () => {
 
     expect(graph.root.channels.some((channel) => channel.name === "hook")).toBe(true);
     expect((globalThis as Record<string, unknown>).__eveChannelFactoryCalls).toBe(1);
+    expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(true);
+  });
+
+  it("binds mounted extension config when a root channel imports an extension subpath before the agent entry loads", async () => {
+    const channelApiPath = resolvePackageSourceFilePath("src/public/channels/index.ts").replaceAll(
+      "\\",
+      "/",
+    );
+    const toolApiPath = resolvePackageSourceFilePath("src/public/tools/index.ts").replaceAll(
+      "\\",
+      "/",
+    );
+    const extensionApiPath = resolvePackageSourceFilePath(
+      "src/public/extension/index.ts",
+    ).replaceAll("\\", "/");
+    const { appRoot } = await createAppRoot("eve-compiled-artifacts-channel-extension-config-", {
+      packageName: "compiled-artifacts-channel-extension-config-test-agent",
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+        "agent/instructions.md": "Help Alice.\n",
+        "agent/extensions/review.ts": [
+          'import review from "@acme/review";',
+          "const g = globalThis as Record<string, unknown>;",
+          "g.__eveMountCalls = ((g.__eveMountCalls as number | undefined) ?? 0) + 1;",
+          'export default review({ team: "vercel/eve" });',
+          "",
+        ].join("\n"),
+        "agent/channels/github.ts": [
+          `import { defineChannel, GET } from ${JSON.stringify(channelApiPath)};`,
+          'import { readTeam } from "@acme/review/handlers";',
+          'export default defineChannel({ routes: [GET("/github", async () => new Response(readTeam()))] });',
+          "",
+        ].join("\n"),
+        "agent/tools/check.ts": [
+          `import { defineTool } from ${JSON.stringify(toolApiPath)};`,
+          "(globalThis as Record<string, unknown>).__eveToolLoaded = true;",
+          'export default defineTool({ description: "Check", inputSchema: { type: "object" }, execute: async () => "ok" });',
+          "",
+        ].join("\n"),
+        "node_modules/@acme/review/package.json": JSON.stringify({
+          name: "@acme/review",
+          type: "module",
+          eve: { extension: { source: "source", dist: "extension" } },
+          exports: {
+            ".": "./index.mjs",
+            "./handlers": "./extension/handlers.mjs",
+          },
+        }),
+        "node_modules/@acme/review/index.mjs":
+          'export { default } from "./extension/extension.mjs";\n',
+        "node_modules/@acme/review/extension/_manifest.json": JSON.stringify({
+          kind: "eve-extension",
+          formatVersion: 3,
+          builtWithEve: "0.0.0",
+          contractMajor: 0,
+        }),
+        "node_modules/@acme/review/extension/extension.mjs": [
+          `import { defineExtension } from ${JSON.stringify(extensionApiPath)};`,
+          "const config = {",
+          '  "~standard": {',
+          "    version: 1,",
+          '    vendor: "test",',
+          "    validate(value) {",
+          '      if (typeof value?.team === "string" && value.team.length > 0) return { value };',
+          '      return { issues: [{ path: ["team"], message: "expected string, received undefined" }] };',
+          "    },",
+          "  },",
+          "};",
+          "export default defineExtension({ config });",
+          "",
+        ].join("\n"),
+        "node_modules/@acme/review/extension/handlers.mjs": [
+          'import extension from "./extension.mjs";',
+          "export function readTeam() {",
+          "  return extension.config.team;",
+          "}",
+          "",
+        ].join("\n"),
+      },
+    });
+    const outDir = join(appRoot, ".workflow-build");
+
+    const compileResult = await compileAgent({ startPath: appRoot });
+    await writeCompiledArtifactsFiles({
+      compileResult,
+      defaultWorkflowWorld: "local",
+      outDir,
+    });
+    (globalThis as Record<string, unknown>).__eveMountCalls = 0;
+    (globalThis as Record<string, unknown>).__eveToolLoaded = false;
+
+    const { agentEntryData } = JSON.parse(
+      await readFile(join(outDir, "compiled-artifacts-data.json"), "utf8"),
+    );
+    const channelsEntry = (await import(
+      pathToFileURL(join(outDir, "compiled-artifacts-channels-entry.mjs")).href
+    )) as {
+      createRootChannels: (data: unknown) => Promise<
+        readonly {
+          readonly name: string;
+          readonly definition?: {
+            readonly routes?: readonly {
+              readonly handler: (request: Request, args: unknown) => Promise<Response>;
+            }[];
+          };
+        }[]
+      >;
+    };
+    const rootChannels = await channelsEntry.createRootChannels(agentEntryData);
+    const github = rootChannels.find((channel) => channel.name === "github");
+    expect(github).toBeDefined();
+
+    const response = await github!.definition!.routes![0]!.handler(
+      new Request("https://example.com/github"),
+      {},
+    );
+    expect(await response.text()).toBe("vercel/eve");
+    expect((globalThis as Record<string, unknown>).__eveMountCalls).toBe(1);
+    expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(false);
+
+    const agentEntry = (await import(
+      pathToFileURL(join(outDir, "compiled-artifacts-agent-entry.mjs")).href
+    )) as {
+      createAgentEntry: (data: unknown) => {
+        buildGraph: () => Promise<{ root: { channels: readonly { readonly name: string }[] } }>;
+      };
+    };
+    const graph = await agentEntry.createAgentEntry(agentEntryData).buildGraph();
+
+    expect(graph.root.channels.some((channel) => channel.name === "github")).toBe(true);
+    expect((globalThis as Record<string, unknown>).__eveMountCalls).toBe(1);
     expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(true);
   });
 });

@@ -8,6 +8,8 @@ minimumReleaseAgeExclude:
   - "@vercel/connect"
   - ai
   - "@ai-sdk/*"
+  - "typescript@7.1.2"
+  - "@typescript/*@7.1.2"
 
 permissions:
   esbuild:

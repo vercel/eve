@@ -9,13 +9,13 @@ description: "Use local or deployed eve agents from Agent Client Protocol client
 eve acp
 ```
 
-Without a URL, the client starts one `eve acp` process from the eve application root. That process runs a local development server until the ACP connection closes. To connect ACP to a deployed eve agent, pass its URL:
+Without a URL, the client starts one `eve acp` process from the eve application root. That process runs a local development server until the ACP connection closes. To connect ACP to a deployed eve agent, pass `-u, --url <url>`:
 
 ```sh
-eve acp --url https://agent.example.com
+eve acp --url https://agent.example.com [--scope <team>] [-H "Name: value"]
 ```
 
-For a recognized Vercel deployment, eve verifies the exact origin and gets a short-lived OIDC token for that project from the local Vercel session. Remote access requires an existing authorized Vercel session; account login runs during local deployment. Configure any required Trusted Sources access in the target project before launching ACP. For a deployment with a Protection Bypass for Automation token, set `VERCEL_AUTOMATION_BYPASS_SECRET`.
+Pass `--scope <team>` (or set `EVE_VERCEL_SCOPE`) to specify the Vercel team that owns the deployment, and repeat `-H, --header <header>` to send custom request headers such as bearer tokens. For a recognized Vercel deployment, eve verifies the exact origin and gets a short-lived OIDC token for that project from the local Vercel session. Remote access requires an existing authorized Vercel session; account login runs during local deployment. Configure any required Trusted Sources access in the target project before launching ACP. For a deployment with a Protection Bypass for Automation token, set `VERCEL_AUTOMATION_BYPASS_SECRET`.
 
 ## Configure Zed
 

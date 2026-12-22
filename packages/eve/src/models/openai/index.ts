@@ -1,4 +1,4 @@
-import { createOpenAI } from "#compiled/@ai-sdk/openai/index.js";
+import { createOpenAI } from "@ai-sdk/openai";
 import { createDirectModelFetch } from "#models/auth/transport.js";
 import type { LanguageModel } from "ai";
 import { DEFAULT_CHATGPT_MODEL_ID, normalizeChatGptModelId } from "#shared/chatgpt-model.js";

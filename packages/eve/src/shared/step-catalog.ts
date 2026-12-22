@@ -1,12 +1,19 @@
 import type { ToolResultPart } from "ai";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
-import type { ApprovalPolicy } from "#approval/definition.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
+import type { Approval } from "#approval/definition.js";
+import type { ContextReader } from "#context/key.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { CallResolver, HarnessToolLookup, HarnessToolMap } from "#harness/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
+import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";
+
+export interface CatalogChannel {
+  readonly name: string;
+  readonly definition?: unknown;
+}
 
 export interface CatalogSkill {
   readonly deferred: boolean;
@@ -41,20 +48,47 @@ export interface RouteMiss {
 
 export type RouteIssue = StandardSchemaV1.Issue;
 
+export interface RouteContext {
+  readonly catalog: StepCatalog;
+  readonly callable: Callable;
+  readonly advertisedNames: ReadonlySet<string>;
+}
+
 export interface Route {
   readonly inputSchema: JsonObject;
-  target(input: unknown): RouteTarget | RouteMiss;
-  explain?(entry: HarnessToolDefinition, issues: readonly RouteIssue[]): readonly RouteIssue[];
+  readonly prewarmTargetField?: string;
+  normalizeInput?(input: unknown): unknown;
+  target(input: unknown, ctx: RouteContext): RouteTarget | RouteMiss;
+  repair?(toolName: string, input: JsonObject): JsonObject | undefined;
+  explain?(
+    entry: HarnessToolDefinition,
+    issues: readonly RouteIssue[],
+    ctx: RouteContext,
+  ): readonly RouteIssue[];
+  build?(
+    shown: HarnessToolDefinition,
+    route: Route,
+    catalog: StepCatalog,
+    ctx: RouteContext,
+  ): HarnessToolDefinition;
 }
+
+export interface RouteToolConfig {
+  readonly description: string;
+  readonly frameworkTool?: boolean;
+  readonly inputSchema: JsonObject;
+  readonly route: Route;
+}
+
 export interface Callable {
-  readonly agentApproval: ApprovalPolicy | undefined;
+  readonly agentApproval: Approval | undefined;
   readonly entries: HarnessToolMap;
   readonly deferred: HarnessToolMap;
   readonly connections: readonly ResolvedConnectionDefinition[];
   readonly skills: ReadonlyMap<string, CatalogSkill>;
   readonly registry: ConnectionRegistry | undefined;
   readonly subagent: boolean;
-  get(name: string): HarnessToolDefinition | undefined;
+  get(name: string, excluded?: ReadonlySet<string>): HarnessToolDefinition | undefined;
   describe(definition: HarnessToolDefinition): string;
 }
 
@@ -62,9 +96,14 @@ export interface StepCatalog extends HarnessToolLookup {
   readonly advertised: HarnessToolMap;
   readonly callable: Callable;
   readonly connections: readonly ResolvedConnectionDefinition[];
+  readonly ctx?: ContextReader;
   readonly deferred: HarnessToolMap;
+  readonly directory: ToolDirectory;
   readonly entries: HarnessToolMap;
+  readonly excluded?: ReadonlySet<string>;
+  readonly routes?: ReadonlyMap<string, Route>;
   readonly skills: ReadonlyMap<string, CatalogSkill>;
+  readonly sources?: ReadonlyMap<string, string>;
   readonly subagent: boolean;
   describe(definition: HarnessToolDefinition): string;
   narrow(excluded: ReadonlySet<string>): StepCatalog;

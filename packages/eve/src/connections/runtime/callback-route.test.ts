@@ -7,7 +7,7 @@ import { registerHost } from "#execution/hosts.js";
 
 const resumeHookMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   getHookByToken: async (token: string) => ({ runId: "owner", specVersion: 6, token }),
   getWorld: async () => ({ capabilities: { deploymentAffinity: true } }),
   resumeHook: (token: string, payload: unknown) => resumeHookMock(token, payload),
@@ -272,4 +272,20 @@ describe("handleConnectionCallbackRequest", () => {
       expect(resumeHookMock).not.toHaveBeenCalled();
     },
   );
+
+  it("rejects POST callback bodies exceeding 64 KiB with 413 without resuming the hook", async () => {
+    const url = `https://app.example.com${createEveConnectionCallbackRoutePath("linear", "attempt-1", INBOX)}`;
+    const oversized = "a".repeat(65 * 1024);
+    const response = await handleConnectionCallbackRequest(
+      new Request(url, {
+        body: oversized,
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        method: "POST",
+      }),
+      buildRouteContext({ attemptId: "attempt-1", name: "linear", token: INBOX }),
+    );
+    expect(response.status).toBe(413);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(resumeHookMock).not.toHaveBeenCalled();
+  });
 });

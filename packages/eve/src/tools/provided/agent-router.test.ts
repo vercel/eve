@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { coreTestSession } from "#testing/core-session.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
 import { agentRouter } from "#tools/provided/agent-router.js";
 import { runAgentRouterTask } from "#execution/tools/agent-router.js";
 import { decideFor } from "#ai/decide.js";
@@ -112,6 +115,61 @@ describe("agentRouter", () => {
     await expect(runAgentRouterTask({ message: "Investigate" }, ctx)).rejects.toThrow(
       'Agent "researcher" was cancelled before completing.',
     );
+  });
+
+  it("hides root-only router tools from delegated subagents in coreTestSession", async () => {
+    const childToolNames: string[][] = [];
+    const workerModel = createScriptedModel((options) => {
+      childToolNames.push((options.tools ?? []).map((tool) => tool.name));
+      return "AGENT-ROUTER-ROOT-COPY-OK";
+    });
+
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        subagents: {
+          worker: {
+            defaultTools: false,
+            description: "Handle delegated work without recursive router access.",
+            model: workerModel.model,
+            tools: {
+              router_only: defineTool({
+                availableInSubagents: false,
+                description: "Root-only tool.",
+                execute: () => "root-only",
+                inputSchema: { properties: {}, type: "object" },
+              }),
+            },
+          },
+        },
+        tools: {
+          router_only: defineTool({
+            availableInSubagents: false,
+            description: "Root-only tool.",
+            execute: () => "root-only",
+            inputSchema: { properties: {}, type: "object" },
+          }),
+        },
+      },
+      sessionId: "agent-router-root-only",
+      steps: [
+        {
+          toolCall: {
+            id: "route-1",
+            input: { prompt: "Return the root-copy marker." },
+            name: "worker",
+          },
+        },
+        "AGENT-ROUTER-ROOT-COPY-OK",
+      ],
+    });
+
+    const result = await session.send("Route this task.");
+    expect(result.status).toBe("idle");
+    expect(result.settledTurn?.output).toBe("AGENT-ROUTER-ROOT-COPY-OK");
+    expect(session.calls[0]?.tools?.some((tool) => tool.name === "router_only")).toBe(true);
+    expect(childToolNames).toHaveLength(1);
+    expect(childToolNames[0]).not.toContain("router_only");
   });
 });
 

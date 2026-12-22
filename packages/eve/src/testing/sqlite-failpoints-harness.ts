@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { expect } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession } from "#embed/core-session.js";
 import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
@@ -44,6 +44,8 @@ export function createFailpointCounters(): FailpointScenarioCounters {
   return { approveRuns: 0, stepCommitted: false, stepRuns: 0 };
 }
 
+const openFailpointClosers = new Map<string, Set<() => void>>();
+
 export function withCrashFailpoint(
   dbPath: string,
   crashAtWrite: number | undefined,
@@ -56,8 +58,12 @@ export function withCrashFailpoint(
   const closeOnce = () => {
     if (closed) return;
     closed = true;
+    openFailpointClosers.get(dbPath)?.delete(closeOnce);
     inner.close?.();
   };
+  let closers = openFailpointClosers.get(dbPath);
+  if (closers === undefined) openFailpointClosers.set(dbPath, (closers = new Set()));
+  closers.add(closeOnce);
 
   const crashError = (detail: string) => new Error(`simulated SQLite crash (${detail})`);
 
@@ -111,9 +117,15 @@ export async function withFailpointDatabase<T>(
   run: (dbPath: string) => Promise<T>,
 ): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), prefix));
+  const dbPath = join(dir, "sessions.sqlite");
   try {
-    return await run(join(dir, "sessions.sqlite"));
+    return await run(dbPath);
   } finally {
+    const closers = openFailpointClosers.get(dbPath);
+    if (closers !== undefined) {
+      for (const close of closers) close();
+      openFailpointClosers.delete(dbPath);
+    }
     rmSync(dir, { force: true, recursive: true });
   }
 }

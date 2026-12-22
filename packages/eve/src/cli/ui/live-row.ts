@@ -1,4 +1,4 @@
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import { sliceVisible, visibleLength } from "#shared/terminal-text.js";
 import { LiveRegion } from "#shared/live-region.js";

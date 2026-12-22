@@ -70,7 +70,7 @@ export default defineAgent({
   model: defineDynamic((ctx) =>
     ctx.session.auth.current?.attributes
       .plan === "enterprise"
-      ? "openai/gpt-6-luna-fast"
+      ? "google/gemini-helium"
       : "zai/glm-5.2",
   ),
 });`,
@@ -167,8 +167,8 @@ export default defineMcpClientConnection({
 
 export default defineAgent({
   description: "Answer billing questions",
-  model: "openai/gpt-6-luna-fast",
-  reasoning: "high",
+  model: "google/gemini-helium",
+  reasoning: "medium",
 });`,
   },
   {

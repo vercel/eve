@@ -360,6 +360,33 @@ describe("MCP skills catalog", () => {
     expect((await read("x.__proto__"))?.mimeType).toBe("application/octet-stream");
     expect((await read("y.hasOwnProperty"))?.mimeType).toBe("text/plain");
   });
+
+  it("maps namespaced extension skills (<ext>__<skill>) to valid served names while reading from sourceName", async () => {
+    const call = handler({
+      "graph__company-graph": {
+        "SKILL.md": "---\nname: company-graph\ndescription: Query the company graph.\n---\nBody\n",
+        "references/schema.md": "Schema notes\n",
+      },
+    });
+    const list = await call("skills/list");
+    expect(list.result?.skills).toHaveLength(1);
+    expect(list.result?.skills[0]).toMatchObject({
+      frontmatter: { description: "Query the company graph.", name: "graph-company-graph" },
+      uri: "skill://graph-company-graph/SKILL.md",
+    });
+
+    const get = await call("skills/get", { uri: "skill://graph-company-graph/SKILL.md" });
+    expect(get.result?.skill?.uri).toBe("skill://graph-company-graph/SKILL.md");
+
+    const ref = await call("resources/read", {
+      uri: "skill://graph-company-graph/references/schema.md",
+    });
+    expect(ref.result?.contents[0]).toEqual({
+      mimeType: "text/markdown",
+      text: "Schema notes\n",
+      uri: "skill://graph-company-graph/references/schema.md",
+    });
+  });
 });
 
 async function sha256(text: string): Promise<string> {

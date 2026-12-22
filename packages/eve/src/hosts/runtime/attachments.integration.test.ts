@@ -1,3 +1,4 @@
+import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,24 +6,24 @@ import { DatabaseSync } from "node:sqlite";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { defineInlineAgent as defineAgent } from "#hosts/runtime/blueprint.js";
 import { createFetchHandler } from "#hosts/runtime/fetch-handler.js";
-import { sqlite } from "#hosts/runtime/node-strategies.js";
-import { createRuntime } from "#hosts/runtime/server-runtime.js";
+import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
+import { storage as kvStorage } from "#hosts/runtime/fenced-strategy.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import type { PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { bytesToBase64 } from "#shared/bytes.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 
 const dirs: string[] = [];
-const runtimes: ReturnType<typeof createRuntime>[] = [];
+const runtimes: ReturnType<typeof createAgent>[] = [];
 const mktemp = (prefix: string) => {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   dirs.push(dir);
   return dir;
 };
 
-function trackRuntime(runtime: ReturnType<typeof createRuntime>): void {
+function trackRuntime(runtime: ReturnType<typeof createAgent>): void {
   runtimes.push(runtime);
 }
 
@@ -81,18 +82,18 @@ function createSpyBlobStore() {
 }
 
 async function waitForSettled(
-  runtime: ReturnType<typeof createRuntime>,
+  runtime: ReturnType<typeof createAgent>,
   sessionId: string,
   afterTurnId?: string,
 ): Promise<void> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     const snap = await runtime.session(sessionId).snapshot();
-    const latest = snap.view.session.latestTurnId;
+    const latest = sessionTables(snap.view).session.latestTurnId;
     if (
       latest !== undefined &&
       latest !== afterTurnId &&
-      snap.view.turns[latest]?.status === "settled"
+      sessionTables(snap.view).turns[latest]?.status === "settled"
     ) {
       return;
     }
@@ -110,14 +111,14 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     const spyBlobs = createSpyBlobStore();
     const scripted = createScriptedModel(["Received your image attachment."]);
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Inspect uploaded attachments.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: sqlite(dbPath, { blobs: spyBlobs.store }),
-    });
+      },
+      { storage: kvStorage(createSqliteStorage(dbPath), { blobs: spyBlobs.store }) },
+    );
     trackRuntime(rt);
 
     const handler = createFetchHandler(rt, {
@@ -235,18 +236,19 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
       ref: expect.stringMatching(/^eve-blob:\/\/attachment\/alice-s1\//),
     });
 
-    const turn1Id = (await rt.session("alice-s1").snapshot()).view.session.latestTurnId;
+    const turn1Id = sessionTables((await rt.session("alice-s1").snapshot()).view).session
+      .latestTurnId;
     await rt.close();
 
     const reloadedScripted = createScriptedModel(["Still have your diagram."]);
-    const reloadedRt = createRuntime({
-      agent: defineAgent({
+    const reloadedRt = createAgent(
+      {
         instructions: "Inspect uploaded attachments.",
         model: reloadedScripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: sqlite(dbPath, { blobs: spyBlobs.store }),
-    });
+      },
+      { storage: kvStorage(createSqliteStorage(dbPath), { blobs: spyBlobs.store }) },
+    );
     trackRuntime(reloadedRt);
     const reloadedHandler = createFetchHandler(reloadedRt, { public: true });
     const turn2Res = await reloadedHandler(
@@ -278,14 +280,14 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
     bigPdf.fill(0x25);
     const scripted = createScriptedModel(["Summarized your PDF."]);
 
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Summarize uploaded PDFs.",
         model: scripted.model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: vercel({ dataDir }),
-    });
+      },
+      { storage: vercel({ dataDir }) },
+    );
     trackRuntime(rt);
 
     const handler = createFetchHandler(rt, {
@@ -389,13 +391,13 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
   });
 
   it("sandboxes active HTML/SVG blob responses as attachments to prevent stored XSS", async () => {
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         model: createScriptedModel(["Got SVG."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: sqlite(":memory:"),
-    });
+      },
+      { storage: kvStorage(createSqliteStorage(":memory:")) },
+    );
     trackRuntime(rt);
     const handler = createFetchHandler(rt, { public: true });
 
@@ -419,14 +421,14 @@ describe("binary attachments, PlatformBlobStore spill, and IDOR-gated blob reads
   });
 
   it("rejects remote URL attachments on createFetchHandler so attachment byte limits cannot be bypassed", async () => {
-    const rt = createRuntime({
-      agent: defineAgent({
+    const rt = createAgent(
+      {
         instructions: "Receive files.",
         model: createScriptedModel(["Never called."]).model,
         modelContextWindowTokens: 128_000,
-      }),
-      sessions: sqlite(":memory:"),
-    });
+      },
+      { storage: kvStorage(createSqliteStorage(":memory:")) },
+    );
     trackRuntime(rt);
     const handler = createFetchHandler(rt, {
       attachments: { maxFileBytes: 128, maxTotalBytes: 256 },

@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   BasicTracerProvider,
+  InMemorySpanExporter,
+  SimpleSpanProcessor,
   type SpanProcessor as OpenTelemetrySpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 
-import type { SpanProcessor } from "#compiled/@vercel/otel/index.js";
+import type { SpanProcessor } from "#instrumentation/tracing/eve/otel-configuration.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { setLogRecordSubscriber, type LogRecord } from "#context/logging.js";
 import {
   AuthKey,
   InitiatorAuthKey,
@@ -618,5 +621,157 @@ describe("contentFilteringProcessor", () => {
       id: "sess-real",
     });
     expect(downstream.ended).toHaveLength(1);
+  });
+
+  it("replaces and drops span attributes via redactSpanAttributes, preserving falsy replacements", () => {
+    const downstream = recordingProcessor();
+    const calls: string[] = [];
+    const processor = contentFilteringProcessor(downstream, undefined, {
+      redactSpanAttributes: (key, value) => {
+        calls.push(key);
+        if (key === "secret.token") return undefined;
+        if (key === "user.email") return "[redacted]";
+        if (key === "count") return 0;
+        if (key === "flag") return false;
+        if (key === "empty") return "";
+        if (key === "tags" && Array.isArray(value)) return value.map(() => "***");
+        return value;
+      },
+    });
+
+    processor.onEnd({
+      ...(span({
+        count: 42,
+        empty: "non-empty",
+        flag: true,
+        kept: "ok",
+        "secret.token": "sk-live-secret",
+        tags: ["a", "b"],
+        "user.email": "ada@example.com",
+      }) as object),
+      name: "tool.call",
+    } as never);
+
+    expect(calls).toHaveLength(7);
+    expect((downstream.ended[0] as { attributes: Record<string, unknown> }).attributes).toEqual({
+      count: 0,
+      empty: "",
+      flag: false,
+      kept: "ok",
+      tags: ["***", "***"],
+      "user.email": "[redacted]",
+    });
+  });
+
+  it("scopes redaction by spanName, including spans renamed before end", async () => {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      spanProcessors: [
+        contentFilteringProcessor(new SimpleSpanProcessor(exporter) as SpanProcessor, undefined, {
+          redactSpanAttributes: (key, value, { spanName }) => {
+            if (spanName === "tool.secret" && key === "payload") return "[redacted]";
+            if (spanName === "tool.drop" && key === "payload") return undefined;
+            return value;
+          },
+        }) as OpenTelemetrySpanProcessor,
+      ],
+    });
+    const tracer = provider.getTracer("redaction-test");
+    try {
+      const publicSpan = tracer.startSpan("tool.public", {
+        attributes: { payload: "visible" },
+      });
+      publicSpan.end();
+
+      const secretSpan = tracer.startSpan("tool.secret", {
+        attributes: { payload: "sensitive" },
+      });
+      secretSpan.end();
+
+      const renamedSpan = tracer.startSpan("tool.initial", {
+        attributes: { payload: "should-drop" },
+      });
+      renamedSpan.updateName("tool.drop");
+      renamedSpan.end();
+
+      await provider.forceFlush();
+
+      const exported = exporter.getFinishedSpans();
+      expect(exported.map((entry) => [entry.name, entry.attributes])).toEqual([
+        ["tool.public", { payload: "visible" }],
+        ["tool.secret", { payload: "[redacted]" }],
+        ["tool.drop", {}],
+      ]);
+    } finally {
+      await provider.shutdown();
+    }
+  });
+
+  it("composes exportPolicy before redactSpanAttributes", () => {
+    const downstream = recordingProcessor();
+    const seenKeys: string[] = [];
+    const processor = contentFilteringProcessor(
+      downstream,
+      { span: () => ({ redact: true, inputs: true }) },
+      {
+        redactSpanAttributes: (key, value) => {
+          seenKeys.push(key);
+          return key === "ai.response.text" ? "[masked]" : value;
+        },
+      },
+    );
+
+    processor.onEnd({
+      ...(span({
+        "ai.response.text": "assistant reply",
+        "gen_ai.input.messages": "user prompt",
+        "service.name": "weather",
+      }) as object),
+      name: "model.call",
+    } as never);
+
+    expect(seenKeys).not.toContain("gen_ai.input.messages");
+    expect((downstream.ended[0] as { attributes: Record<string, unknown> }).attributes).toEqual({
+      "ai.response.text": "[masked]",
+      "service.name": "weather",
+    });
+  });
+
+  it("fails closed when redactSpanAttributes throws, dropping the attribute without logging its value", () => {
+    const downstream = recordingProcessor();
+    const records: LogRecord[] = [];
+    setLogRecordSubscriber((record) => {
+      records.push(record);
+    });
+    try {
+      contentFilteringProcessor(downstream, undefined, {
+        redactSpanAttributes: (key, value) => {
+          if (key === "secret.key") throw new Error("redactor exploded");
+          return value;
+        },
+      }).onEnd({
+        ...(span({
+          safe: "kept",
+          "secret.key": "super-secret-value-999",
+        }) as object),
+        name: "agent.step",
+      } as never);
+    } finally {
+      setLogRecordSubscriber(undefined);
+    }
+
+    expect((downstream.ended[0] as { attributes: Record<string, unknown> }).attributes).toEqual({
+      safe: "kept",
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      fields: expect.objectContaining({
+        attributeKey: "secret.key",
+        spanName: "agent.step",
+      }),
+      level: "warn",
+      namespace: "tracing.redaction",
+    });
+    expect(JSON.stringify(records)).not.toContain("super-secret-value-999");
   });
 });

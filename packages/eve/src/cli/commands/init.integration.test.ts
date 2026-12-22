@@ -17,7 +17,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestAgentInfoResult } from "#testing/channel-fixtures/agent-info-fixture.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { stripAnsi } from "#shared/terminal-text.js";
 import {
@@ -47,7 +47,7 @@ import {
   type InitCommandDependencies,
 } from "./init.js";
 
-const DEFAULT_AGENT_MODEL_ID = "openai/gpt-6-luna-fast";
+const DEFAULT_AGENT_MODEL_ID = "google/gemini-helium";
 
 const BASE_VERSIONS = {
   aiPackageVersion: "7.0.0",
@@ -460,8 +460,8 @@ describe("runInitCommand", () => {
     const projectRoot = join(parentDirectory, "operations");
     for (const name of ["foreman", "researcher"]) {
       const source = await readFile(join(projectRoot, "agents", name, "agent", "agent.ts"), "utf8");
-      expect(source).toContain('model: "openai/gpt-6-luna-fast"');
-      expect(source).toContain('reasoning: "high"');
+      expect(source).toContain('model: "google/gemini-helium"');
+      expect(source).toContain('reasoning: "medium"');
     }
     await expect(pathExists(join(projectRoot, "agent"))).resolves.toBe(false);
     await expect(readFile(join(projectRoot, "tsconfig.json"), "utf8")).resolves.toContain(
@@ -477,22 +477,22 @@ describe("runInitCommand", () => {
   });
 
   it.each([
-    { options: {}, model: "openai/gpt-6-luna-fast", reasoning: "high" },
+    { options: {}, model: "google/gemini-helium", reasoning: "medium" },
     {
       options: { model: "anthropic/claude-sonnet-5" },
       model: "anthropic/claude-sonnet-5",
       reasoning: undefined,
     },
-    { options: { reasoning: "low" as const }, model: "openai/gpt-6-luna-fast", reasoning: "low" },
+    { options: { reasoning: "low" as const }, model: "google/gemini-helium", reasoning: "low" },
     {
       options: { reasoning: "provider-default" as const },
-      model: "openai/gpt-6-luna-fast",
+      model: "google/gemini-helium",
       reasoning: undefined,
     },
     {
       options: { nonInteractive: true },
-      model: "openai/gpt-6-luna-fast",
-      reasoning: "high",
+      model: "google/gemini-helium",
+      reasoning: "medium",
     },
   ])(
     "adds only agent files to an existing workspace with $options",
@@ -600,8 +600,8 @@ describe("runInitCommand", () => {
 
     const projectPath = join(parentDirectory, "my-agent");
     const agentSource = await readFile(join(projectPath, "agent/agent.ts"), "utf8");
-    expect(agentSource).toContain('model: "openai/gpt-6-luna-fast"');
-    expect(agentSource).toContain('reasoning: "high"');
+    expect(agentSource).toContain('model: "google/gemini-helium"');
+    expect(agentSource).toContain('reasoning: "medium"');
     const manifest = await readFile(join(projectPath, "package.json"), "utf8");
     expect(manifest).toContain('"eve": "^0.6.0"');
     const packageJson: unknown = JSON.parse(manifest);
@@ -665,18 +665,18 @@ describe("runInitCommand", () => {
   it.each([
     {
       options: { reasoning: "provider-default" as const },
-      model: "openai/gpt-6-luna-fast",
+      model: "google/gemini-helium",
       reasoning: undefined,
     },
-    { options: { reasoning: "low" as const }, model: "openai/gpt-6-luna-fast", reasoning: "low" },
+    { options: { reasoning: "low" as const }, model: "google/gemini-helium", reasoning: "low" },
     {
       options: { model: "anthropic/claude-sonnet-5" },
       model: "anthropic/claude-sonnet-5",
       reasoning: undefined,
     },
     {
-      options: { model: "openai/gpt-6-luna-fast" },
-      model: "openai/gpt-6-luna-fast",
+      options: { model: "google/gemini-helium" },
+      model: "google/gemini-helium",
       reasoning: undefined,
     },
   ])("preserves explicit init settings $options", async ({ options, model, reasoning }) => {
@@ -1249,8 +1249,8 @@ describe("runInitCommand", () => {
     await runInitCommand(output, projectRoot, ".", {}, deps);
 
     const agentSource = await readFile(join(projectRoot, "agent/agent.ts"), "utf8");
-    expect(agentSource).toContain('model: "openai/gpt-6-luna-fast"');
-    expect(agentSource).toContain('reasoning: "high"');
+    expect(agentSource).toContain('model: "google/gemini-helium"');
+    expect(agentSource).toContain('reasoning: "medium"');
     await expect(pathExists(join(projectRoot, "agent/instructions.md"))).resolves.toBe(true);
     await expect(pathExists(join(projectRoot, "agent/channels/eve.ts"))).resolves.toBe(true);
     expect(JSON.parse(await readFile(join(projectRoot, "package.json"), "utf8"))).toMatchObject({

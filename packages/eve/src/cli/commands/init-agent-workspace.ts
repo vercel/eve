@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import { eveCliBanner } from "#cli/banner.js";
 

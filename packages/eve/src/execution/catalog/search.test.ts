@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   catalogContext,
@@ -33,7 +33,13 @@ async function searchFor(
   const { catalog, run } = await catalogContext({ ...options, tools });
   const search = catalog.advertised.get(SEARCH_TOOL_NAME)!;
   return (input: Record<string, unknown>) =>
-    run(async () => (await search.execute!(input, OPTIONS)) as SearchOutput);
+    run(
+      async () =>
+        (await search.execute!(input, {
+          ...OPTIONS,
+          toolDirectory: catalog.directory,
+        })) as SearchOutput,
+    );
 }
 
 const OPTIONS = { messages: [], toolCallId: "call-1" };
@@ -85,11 +91,31 @@ describe("search", () => {
     });
   });
 
+  it("keeps both a hidden tool and a deferred skill when they share the exact same name", async () => {
+    const output = await (
+      await searchFor(
+        [inlineTool("refund_invoice", { deferred: true, description: "Refund tool." })],
+        {
+          skills: [{ deferred: true, description: "Refund skill.", name: "refund_invoice" }],
+        },
+      )
+    )({ query: "refund_invoice" });
+
+    expect(output.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ tool: "refund_invoice" }),
+        expect.objectContaining({ skill: "refund_invoice" }),
+      ]),
+    );
+  });
+
   it("labels a search with its query, then with how much it found", async () => {
     const { catalog, run } = await catalogContext({ skills, tools });
     const search = catalog.advertised.get(SEARCH_TOOL_NAME)!;
     const label = labelCallbacks(search.label)!;
-    const found = await run(() => search.execute!({ query: "refund" }, OPTIONS));
+    const found = await run(() =>
+      search.execute!({ query: "refund" }, { ...OPTIONS, toolDirectory: catalog.directory }),
+    );
 
     expect(label.start!({ query: "refund" })).toBe("Search tools for “refund”");
     expect(label.complete!({ query: "refund" }, found)).toBe(

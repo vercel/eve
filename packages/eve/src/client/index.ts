@@ -48,6 +48,7 @@ export type {
 
 export type {
   CustomDataEvent,
+  ReplaceSessionOptions,
   SessionStoreCallbacks,
   SessionStoreInit,
   SessionStoreSnapshot,

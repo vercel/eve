@@ -1,9 +1,12 @@
-import { globSync, readFileSync } from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "vitest/config";
+
+import { isBareSpecifier, parsePackageName, specifierToFacadeId } from "./scripts/rolldown.mjs";
+import vendorPolicy from "./vendor.policy.mjs";
 
 import { SHARED_STATE_USE_FORKS } from "./test/setup/shared-state-use.js";
 import { isWorkflowIntegrationTest } from "./test/setup/workflow-use.js";
@@ -28,16 +31,12 @@ const HEAVY_INTEGRATION_WEIGHTS_MS: Readonly<Record<string, number>> = {
   "src/embed/load-agent.integration.test.ts": 22_000,
   "src/embed/watch-agent.integration.test.ts": 11_000,
   "src/execution/session-stranded.integration.test.ts": 18_000,
-  "src/execution/session/edge-cases.integration.test.ts": 30_000,
   "src/execution/session/entry-prewarm.integration.test.ts": 9_000,
-  "src/harness/hitl/hitl-evals.integration.test.ts": 22_000,
   "src/hosts/fenced/storage.integration.test.ts": 15_000,
-  "src/hosts/local/cancellation-evals.integration.test.ts": 19_000,
-  "src/hosts/local/subagents-evals.integration.test.ts": 23_000,
-  "src/hosts/local/subagents-hitl-evals.integration.test.ts": 18_000,
-  "src/hosts/local/workflow-tools-evals.integration.test.ts": 20_000,
+  "src/hosts/local/cancellation-evals.integration.test.ts": 4_000,
+  "src/hosts/local/subagents-evals.integration.test.ts": 5_000,
+  "src/hosts/local/workflow-tools-evals.integration.test.ts": 4_000,
   "src/internal/portable/portable.integration.test.ts": 16_000,
-  "src/models/decide-evals.integration.test.ts": 13_000,
   "src/testing/session-host/workflow.integration.test.ts": 9_000,
   "test/channels/recall/conformance.integration.test.ts": 13_000,
 };
@@ -124,14 +123,70 @@ const PROJECT_SPECS: ReadonlyArray<readonly [string, string[], boolean, boolean]
   ["integration-workflow-shared", SHARD_WORKFLOW_SHARED, false, true],
 ];
 
+const VENDOR_DIST_EXCLUDED_SPECIFIERS = new Set([
+  "@ai-sdk/provider",
+  "@modelcontextprotocol/server",
+  "@photon-ai/chat-adapter-imessage",
+  "@workflow/core/serialization",
+  "@workflow/world",
+  "jose",
+]);
+
+function normalizeFilesystemPath(rawPath: string): string {
+  const withoutQuery = rawPath.split(/[?#]/u, 1)[0] ?? rawPath;
+  const slashed = withoutQuery.replaceAll("\\", "/");
+  const normalized = /^\/[A-Za-z]:\//u.test(slashed) ? slashed.slice(1) : slashed;
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function createVendorDistParityPlugin() {
+  if (process.env.EVE_TEST_VENDOR_DIST !== "1") return [];
+  const vendorDir = join(ROOT, "dist", "vendor");
+  if (!existsSync(vendorDir)) {
+    throw new Error(
+      `EVE_TEST_VENDOR_DIST=1 requires ${vendorDir}. Run "pnpm --filter eve build" first.`,
+    );
+  }
+  const emittedFacades = new Set(readdirSync(vendorDir).filter((file) => file.endsWith(".js")));
+  if (emittedFacades.size === 0) {
+    throw new Error(
+      `EVE_TEST_VENDOR_DIST=1 found no facades in ${vendorDir}. Run "pnpm --filter eve build" first.`,
+    );
+  }
+  const vendoredPackages = new Set<string>(vendorPolicy.vendored);
+  const rootNormalized = `${normalizeFilesystemPath(ROOT).replace(/\/$/u, "")}/`;
+  const vendorRootNormalized = `${normalizeFilesystemPath(vendorDir).replace(/\/$/u, "")}/`;
+  return [
+    {
+      name: "eve:test-vendor-dist-parity",
+      enforce: "pre" as const,
+      resolveId(source: string, importer: string | undefined) {
+        if (!isBareSpecifier(source) || VENDOR_DIST_EXCLUDED_SPECIFIERS.has(source)) return null;
+        if (!vendoredPackages.has(parsePackageName(source))) return null;
+        const facadeFile = `${specifierToFacadeId(source, vendorPolicy.extraEntries)}.js`;
+        if (!emittedFacades.has(facadeFile)) return null;
+        if (importer !== undefined) {
+          const normalizedImporter = normalizeFilesystemPath(importer);
+          if (
+            normalizedImporter.startsWith(vendorRootNormalized) ||
+            normalizedImporter.includes("/node_modules/") ||
+            !normalizedImporter.startsWith(rootNormalized)
+          ) {
+            return null;
+          }
+        }
+        return join(vendorDir, facadeFile).replaceAll("\\", "/");
+      },
+    },
+  ];
+}
+
+const vendorDistPlugins = createVendorDistParityPlugin();
+
 export default defineConfig({
   resolve: {
     alias: [
       ...workspaceChannelPackages,
-      {
-        find: /^#compiled\/(.+)\.js$/,
-        replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
-      },
       {
         find: /^#(.+)\.js$/,
         replacement: new URL("./src/$1.ts", import.meta.url).pathname,
@@ -160,7 +215,7 @@ export default defineConfig({
       const baseSetup = isolated ? ISOLATED_SETUP_FILES : SHARED_SETUP_FILES;
       return {
         extends: true as const,
-        plugins: useWorkflow ? [workflow()] : [],
+        plugins: [...vendorDistPlugins, ...(useWorkflow ? [workflow()] : [])],
         test: {
           name,
           include,

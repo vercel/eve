@@ -1,4 +1,3 @@
-import { z } from "#compiled/zod/index.js";
 import type { JsonValue } from "#shared/json.js";
 
 export const A2A_PROTOCOL_VERSION = "1.0";
@@ -103,34 +102,6 @@ export function isSettledForBlocking(state: TaskState): boolean {
   );
 }
 
-const MAX_ID_CHARS = 256;
-const MAX_TASK_ID_CHARS = 2048;
-const MAX_PARTS = 64;
-
-const metadataSchema = z.record(z.string(), z.json());
-
-const int32 = z.preprocess(
-  (value) => (typeof value === "string" && /^-?\d+$/u.test(value) ? Number(value) : value),
-  z.number().int(),
-);
-
-export const partSchema = z
-  .object({
-    text: z.string().optional(),
-    raw: z.base64().optional(),
-    url: z.url({ protocol: /^https?$/u }).optional(),
-    data: z.json().optional(),
-    metadata: metadataSchema.optional(),
-    filename: z.string().max(MAX_ID_CHARS).optional(),
-    mediaType: z.string().max(MAX_ID_CHARS).optional(),
-  })
-  .refine(
-    (part) =>
-      [part.text, part.raw, part.url, part.data].filter((value) => value !== undefined).length ===
-      1,
-    { message: "A part must set exactly one of text, raw, url, or data." },
-  );
-
 export interface Part {
   readonly text?: string;
   readonly raw?: string;
@@ -141,20 +112,16 @@ export interface Part {
   readonly mediaType?: string;
 }
 
-export const messageSchema = z.object({
-  messageId: z.string().min(1).max(MAX_ID_CHARS),
-  contextId: z.string().min(1).max(MAX_ID_CHARS).optional(),
-  taskId: z.string().min(1).max(MAX_TASK_ID_CHARS).optional(),
-  role: z.enum(["ROLE_USER", "ROLE_AGENT", "ROLE_UNSPECIFIED"]).default("ROLE_UNSPECIFIED"),
-  parts: z.array(partSchema).min(1).max(MAX_PARTS),
-  metadata: metadataSchema.optional(),
-  extensions: z.array(z.string()).optional(),
-  referenceTaskIds: z.array(z.string().max(MAX_TASK_ID_CHARS)).optional(),
-});
-
-export type Message = Omit<z.infer<typeof messageSchema>, "parts"> & {
+export interface Message {
+  messageId: string;
+  contextId?: string | undefined;
+  taskId?: string | undefined;
+  role: "ROLE_USER" | "ROLE_AGENT" | "ROLE_UNSPECIFIED";
   readonly parts: readonly Part[];
-};
+  metadata?: Record<string, JsonValue> | undefined;
+  extensions?: string[] | undefined;
+  referenceTaskIds?: string[] | undefined;
+}
 
 export interface Artifact {
   readonly artifactId: string;
@@ -206,9 +173,6 @@ export type StreamResponse =
       };
     };
 
-const tenantSchema = z.string().max(MAX_ID_CHARS).optional();
-const historyLengthSchema = int32.pipe(z.number().nonnegative()).optional();
-
 export const TASK_STATES = [
   "TASK_STATE_SUBMITTED",
   "TASK_STATE_WORKING",
@@ -220,60 +184,47 @@ export const TASK_STATES = [
   "TASK_STATE_AUTH_REQUIRED",
 ] as const satisfies readonly TaskState[];
 
-export const sendMessageRequestSchema = z.object({
-  tenant: tenantSchema,
-  message: messageSchema,
-  configuration: z
-    .object({
-      acceptedOutputModes: z.array(z.string()).optional(),
-      taskPushNotificationConfig: z.unknown().optional(),
-      historyLength: historyLengthSchema,
-      returnImmediately: z.boolean().optional(),
-    })
-    .optional(),
-  metadata: metadataSchema.optional(),
-});
+export interface SendMessageRequest {
+  tenant?: string | undefined;
+  message: Message;
+  configuration?:
+    | {
+        acceptedOutputModes?: string[] | undefined;
+        taskPushNotificationConfig?: unknown;
+        historyLength?: number | undefined;
+        returnImmediately?: boolean | undefined;
+      }
+    | undefined;
+  metadata?: Record<string, JsonValue> | undefined;
+}
 
-export const getTaskRequestSchema = z.object({
-  tenant: tenantSchema,
-  id: z.string().min(1).max(MAX_TASK_ID_CHARS),
-  historyLength: historyLengthSchema,
-});
+export interface SubscribeToTaskRequest {
+  tenant?: string | undefined;
+  id: string;
+}
 
-export const cancelTaskRequestSchema = z.object({
-  tenant: tenantSchema,
-  id: z.string().min(1).max(MAX_TASK_ID_CHARS),
-  metadata: metadataSchema.optional(),
-});
+export interface GetTaskRequest {
+  tenant?: string | undefined;
+  id: string;
+  historyLength?: number | undefined;
+}
 
-export const listTasksRequestSchema = z.object({
-  tenant: tenantSchema,
-  contextId: z.string().min(1).max(MAX_ID_CHARS).optional(),
-  status: z.enum([...TASK_STATES, "TASK_STATE_UNSPECIFIED"]).optional(),
-  pageSize: int32.pipe(z.number().min(1).max(100)).optional(),
-  pageToken: z.string().max(1_024).optional(),
-  historyLength: historyLengthSchema,
-  statusTimestampAfter: z.iso.datetime().optional(),
-  includeArtifacts: z.boolean().optional(),
-});
+export interface CancelTaskRequest {
+  tenant?: string | undefined;
+  id: string;
+  metadata?: Record<string, JsonValue> | undefined;
+}
 
-export const subscribeToTaskRequestSchema = z.object({
-  tenant: tenantSchema,
-  id: z.string().min(1).max(MAX_TASK_ID_CHARS),
-});
-
-export type SendMessageRequest = z.infer<typeof sendMessageRequestSchema>;
-export type SubscribeToTaskRequest = z.infer<typeof subscribeToTaskRequestSchema>;
-export type GetTaskRequest = z.infer<typeof getTaskRequestSchema>;
-export type CancelTaskRequest = z.infer<typeof cancelTaskRequestSchema>;
-export type ListTasksRequest = z.infer<typeof listTasksRequestSchema>;
-
-export const jsonRpcRequestSchema = z.object({
-  jsonrpc: z.literal("2.0"),
-  id: z.union([z.string(), z.number(), z.null()]).optional(),
-  method: z.string().min(1),
-  params: z.unknown().optional(),
-});
+export interface ListTasksRequest {
+  tenant?: string | undefined;
+  contextId?: string | undefined;
+  status?: TaskState | "TASK_STATE_UNSPECIFIED" | undefined;
+  pageSize?: number | undefined;
+  pageToken?: string | undefined;
+  historyLength?: number | undefined;
+  statusTimestampAfter?: string | undefined;
+  includeArtifacts?: boolean | undefined;
+}
 
 export type JsonRpcId = string | number | null;
 

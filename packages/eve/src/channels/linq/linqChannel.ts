@@ -9,7 +9,7 @@ import {
   type ChatSdkInstrumentationMetadata,
   type ChatSdkReceiveTarget,
 } from "#channels/chat-sdk/index.js";
-import { createMemoryState } from "#compiled/@chat-adapter/state-memory/index.js";
+import { createMemoryState } from "@chat-adapter/state-memory";
 import type { Channel } from "#definitions/authoring/channel.js";
 import {
   dispatchIMessageTapbacks,
@@ -20,19 +20,56 @@ import {
   type IMessageTapbackToolInput,
 } from "#channels/imessage/tapbacks.js";
 import type { ToolDefinition } from "#tools/definition.js";
+import type { LinqAPIV3 } from "@linqapp/sdk";
 import {
   createLinqAdapter,
   type LinqAdapterConfig,
   type LinqCredentialProvider,
   type LinqCredentials,
-} from "#compiled/@linqapp/chat-sdk-adapter/index.js";
-import type { Message, StateAdapter, Thread } from "#compiled/chat/index.js";
+} from "@linqapp/chat-sdk-adapter";
+import type {
+  Adapter,
+  AdapterPostableMessage,
+  Attachment,
+  Message,
+  RawMessage,
+  StateAdapter,
+  StreamChunk,
+  Thread,
+} from "chat";
 import { formatReplyContext } from "#channels/chat-sdk/reply-context.js";
 import {
   linqInboundContent,
   linqQuotedMessage,
   rehydrateLinqAttachment,
 } from "#channels/linq/inboundContent.js";
+
+type LinqMessageSendResponse = Awaited<ReturnType<LinqAPIV3["chats"]["messages"]["send"]>>;
+type LinqRawMessage =
+  | LinqAPIV3.UnwrapWebhookEvent["data"]
+  | LinqMessageSendResponse
+  | LinqAPIV3.Message;
+type LinqThreadId = {
+  chatId: string;
+  isGroup?: boolean;
+  pendingHandle?: string;
+};
+
+interface LinqDeliveryStatusEvent {
+  readonly status: "sent" | "delivered" | "read" | "failed";
+  readonly threadId: string;
+  readonly messageId: string;
+  readonly error?: {
+    readonly code?: number;
+    readonly message?: string;
+  };
+  readonly raw: unknown;
+}
+
+interface LinqSendOptions {
+  readonly textDecorations?: LinqAPIV3.TextDecoration[];
+  readonly idempotencyKey?: string;
+}
 
 /** Context passed to {@link LinqChannelConfig.onMessage}. */
 export interface LinqInboundMessageContext {
@@ -44,7 +81,24 @@ export interface LinqInboundMessageContext {
 export type LinqInboundResult = ChannelInboundResult;
 
 /** The Chat SDK adapter eve builds for Linq. */
-export type LinqAdapter = ReturnType<typeof createLinqAdapter>;
+export interface LinqAdapter extends Adapter<LinqThreadId, LinqRawMessage> {
+  fetchMessage(threadId: string, messageId: string): Promise<Message<LinqRawMessage> | null>;
+  postMessage(
+    threadId: string,
+    message: AdapterPostableMessage,
+    options?: LinqSendOptions,
+  ): Promise<RawMessage<LinqRawMessage>>;
+  openDM(handle: string): Promise<string>;
+  markRead(threadId: string, messageId?: string): Promise<void>;
+  stream(
+    threadId: string,
+    textStream: AsyncIterable<string | StreamChunk>,
+  ): Promise<RawMessage<LinqRawMessage>>;
+  onDeliveryStatus(listener: (event: LinqDeliveryStatusEvent) => void): () => void;
+  rehydrateAttachment(attachment: Attachment): Attachment;
+  channelIdFromThreadId(threadId: string): string;
+  isDM(threadId: string): boolean;
+}
 
 /** A direct value or lazy resolver for a Linq credential. */
 export type LinqCredentialValue = string | (() => string | Promise<string>);

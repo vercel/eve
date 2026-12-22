@@ -1,11 +1,6 @@
 import { traceStepIndex } from "#instrumentation/scope.js";
 import { attemptIdempotencyKey } from "#instrumentation/lifecycle.js";
-import {
-  ROOT_CONTEXT,
-  type Context,
-  type SpanContext,
-  trace,
-} from "#compiled/@opentelemetry/api/index.js";
+import { ROOT_CONTEXT, type Context, type SpanContext, trace } from "@opentelemetry/api";
 
 import type {
   InstrumentationScope,
@@ -29,7 +24,7 @@ import type {
   CaptureDecision,
   ToolInput,
   ToolOperation,
-} from "#compiled/@vercel/agent-runs/index.js";
+} from "@vercel/agent-runs";
 
 export interface AgentToolContext {
   readonly context: Context;

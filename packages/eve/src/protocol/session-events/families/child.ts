@@ -1,6 +1,3 @@
-import { z } from "#compiled/zod/index.js";
-
-import { conforming, envelopeOf, id } from "../common.js";
 import type { Envelope } from "../envelope.js";
 
 /** The payload of `child.opened`: a call or task opened a child session, such as a subagent's. */
@@ -32,21 +29,3 @@ export type ChildOpened = Envelope<"child.opened", ChildOpenedData>;
 export type ChildSent = Envelope<"child.sent", ChildSentData>;
 /** Any fact in the `child` family. */
 export type ChildFact = ChildOpened | ChildSent;
-
-export const childSchemas = {
-  "child.opened": envelopeOf(
-    "child.opened",
-    conforming<ChildOpenedData>()(
-      z.object({
-        name: z.string(),
-        owner: z.union([z.object({ callId: id }), z.object({ taskId: id })]),
-        sessionId: id,
-        stream: z.string(),
-      }),
-    ),
-  ),
-  "child.sent": envelopeOf(
-    "child.sent",
-    conforming<ChildSentData>()(z.object({ callId: id, childDeliveryId: id, sessionId: id })),
-  ),
-};

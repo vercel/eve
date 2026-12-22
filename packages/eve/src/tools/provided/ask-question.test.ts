@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import {
   ASK_QUESTION_INPUT_SCHEMA,
   ASK_QUESTION_TOOL_DESCRIPTION,
@@ -53,7 +54,19 @@ describe("askQuestion", () => {
     ).toBe(false);
     expect(
       accepts({
-        options: colorQuestion.options.map((option, index) => ({ ...option, id: `${index}` })),
+        options: colorQuestion.options.map((option, index) => ({ ...option, id: `opt_${index}` })),
+        question: colorQuestion.question,
+      }),
+    ).toBe(true);
+    expect(
+      accepts({
+        options: colorQuestion.options.map((option) => ({ ...option, id: "dup" })),
+        question: colorQuestion.question,
+      }),
+    ).toBe(false);
+    expect(
+      accepts({
+        options: colorQuestion.options.map((option) => ({ ...option, extra: "nope" })),
         question: colorQuestion.question,
       }),
     ).toBe(false);
@@ -64,6 +77,39 @@ describe("askQuestion", () => {
         question: "Blue or blue?",
       }),
     ).toBe(false);
+  });
+
+  it("keeps portable DEFAULT_ASK_QUESTION schema validation in sync with optional option ids", () => {
+    const schema = DEFAULT_ASK_QUESTION.inputSchema as {
+      "~standard": { validate(value: unknown): { issues?: readonly unknown[] } };
+    };
+    expect(
+      schema["~standard"].validate({
+        options: [
+          { description: "Warm and bold.", id: "red", label: "Red (Recommended)" },
+          { description: "Calm and cool.", id: "blue", label: "Blue" },
+        ],
+        question: colorQuestion.question,
+      }).issues,
+    ).toBeUndefined();
+    expect(
+      schema["~standard"].validate({
+        options: [
+          { description: "Warm and bold.", id: "dup", label: "Red (Recommended)" },
+          { description: "Calm and cool.", id: "dup", label: "Blue" },
+        ],
+        question: colorQuestion.question,
+      }).issues,
+    ).toBeDefined();
+    expect(
+      schema["~standard"].validate({
+        options: [
+          { description: "Warm and bold.", id: "Blue", label: "Red (Recommended)" },
+          { description: "Calm and cool.", label: "Blue" },
+        ],
+        question: colorQuestion.question,
+      }).issues,
+    ).toBeDefined();
   });
 });
 
@@ -82,6 +128,23 @@ describe("toAskQuestionRequest", () => {
       allowFreeform: true,
       display: "text",
       prompt: "What should we call it?",
+    });
+    expect(
+      toAskQuestionRequest({
+        options: [
+          { description: "Rewrite.", id: "rewrite", label: "Rewrite the plan" },
+          { description: "Keep.", label: "Keep as is" },
+        ],
+        question: "How should we proceed?",
+      }),
+    ).toEqual({
+      allowFreeform: true,
+      display: "select",
+      options: [
+        { description: "Rewrite.", id: "rewrite", label: "Rewrite the plan" },
+        { description: "Keep.", id: "Keep as is", label: "Keep as is" },
+      ],
+      prompt: "How should we proceed?",
     });
   });
 });

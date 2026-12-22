@@ -1,10 +1,21 @@
 import type { MessageValidationIssue, ModelMessage } from "ai";
 import { isSummaryMessage, splitMessages, validateModelMessages } from "ai";
 
-import { holdsAnthropicCompaction } from "#execution/compaction/anthropic.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import { CompactionResultOverLimitError } from "#shared/compaction-over-limit-error.js";
+import { isObject } from "#shared/guards.js";
+
+function holdsNativeCompactionHead(message: ModelMessage | undefined): boolean {
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return false;
+  return message.content.some(
+    (part) =>
+      part.type === "text" &&
+      isObject(part.providerOptions) &&
+      isObject(part.providerOptions.anthropic) &&
+      part.providerOptions.anthropic.type === "compaction",
+  );
+}
 
 const KEEP_PAIR = "Keep or remove a call together with its result.";
 
@@ -41,7 +52,7 @@ export function checkHistory(
   );
   const { custom, system } = splitMessages({ keepRecentExchanges: 0, messages });
   let head = system.length + custom.length;
-  while (head < messages.length && holdsAnthropicCompaction(messages[head])) head += 1;
+  while (head < messages.length && holdsNativeCompactionHead(messages[head])) head += 1;
   const atTail = (index: number) =>
     index + 1 === messages.length ||
     (index + 2 === messages.length && messages.at(-1)?.role === "user");

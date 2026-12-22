@@ -1,10 +1,18 @@
 import { resetAuthoredDefinitionSources } from "#internal/authored-definition/source-identity.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
-const REALM_KEYS = [Symbol.for("eve.hosts"), Symbol.for("eve.instrumentation-runtime")] as const;
+const REALM_KEYS = [Symbol.for("eve.instrumentation-runtime")] as const;
+const WORKFLOW_VM_KEY = "eve.workflow-vm";
 
 export function resetTestRealm(): void {
+  const registry = eveGlobalRegistry();
+  registry.delete("eve.hosts");
   for (const key of REALM_KEYS) {
     delete (globalThis as Record<symbol, unknown>)[key];
+  }
+  const workflowVm = registry.get(WORKFLOW_VM_KEY);
+  if (typeof workflowVm === "object" && workflowVm !== null && "vm" in workflowVm) {
+    (workflowVm as { vm: unknown }).vm = undefined;
   }
   resetAuthoredDefinitionSources();
 }

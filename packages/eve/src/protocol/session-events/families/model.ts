@@ -1,6 +1,3 @@
-import { z } from "#compiled/zod/index.js";
-
-import { conforming, envelopeOf, errorInfo, id, known } from "../common.js";
 import type { Envelope, ErrorInfo } from "../envelope.js";
 
 /** What a model run belongs to: a turn, or a context change's summary. */
@@ -44,6 +41,7 @@ export interface ModelSettledData {
   /** The provider's finish reason, as an open string: `stop`, `tool-calls`, `length`, …. */
   readonly finishReason?: string;
   readonly generationId?: string;
+  readonly providerMetadata?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly responseModelId?: string;
   readonly error?: ErrorInfo;
 }
@@ -58,37 +56,3 @@ export type ModelRetried = Envelope<"model.retried", ModelRetriedData>;
 export type ModelSettled = Envelope<"model.settled", ModelSettledData>;
 /** Any fact in the `model` family. */
 export type ModelFact = ModelRequested | ModelStarted | ModelRetried | ModelSettled;
-
-const attempt = z.number().int().nonnegative();
-
-const owner = conforming<ModelOwner>()(
-  z.union([z.object({ turnId: id }), z.object({ changeId: id })]),
-);
-
-export const modelSchemas = {
-  "model.requested": envelopeOf(
-    "model.requested",
-    conforming<ModelRequestedData>()(z.object({ owner, runId: id })),
-  ),
-  "model.retried": envelopeOf(
-    "model.retried",
-    conforming<ModelRetriedData>()(z.object({ attempt, error: errorInfo, runId: id })),
-  ),
-  "model.settled": envelopeOf(
-    "model.settled",
-    conforming<ModelSettledData>()(
-      z.object({
-        error: errorInfo.optional(),
-        finishReason: z.string().optional(),
-        generationId: z.string().optional(),
-        outcome: known<ModelOutcome>(),
-        responseModelId: z.string().optional(),
-        runId: id,
-      }),
-    ),
-  ),
-  "model.started": envelopeOf(
-    "model.started",
-    conforming<ModelStartedData>()(z.object({ attempt, modelId: z.string(), runId: id })),
-  ),
-};

@@ -180,12 +180,7 @@ describe("Docker provider compatibility with the previous release", () => {
       artifact: "eve-sandbox-template:8022e5c008de8d0002ed9faf-9f22a0e294ab3200fb39",
       baseImage: "alpine:3.21",
       materialized: true,
-      runOptions: (appRoot: string) => [
-        "-e",
-        "AI_AGENT=eve",
-        "--mount",
-        `type=bind,src=${join(appRoot, "docker", "resources", "golden-resources")},dst=/eve/resources,readonly`,
-      ],
+      runOptions: () => ["-e", "AI_AGENT=eve"],
       templateKey: "8022e5c008de8d0002ed9faf",
     },
   ])("builds the template image with $name under the same references", async (golden) => {
@@ -235,7 +230,7 @@ describe("Docker provider compatibility with the previous release", () => {
       "eve.sandbox=1",
       "--label",
       "eve.sandbox.role=template-build",
-      ...golden.runOptions(appRoot),
+      ...golden.runOptions(),
       "--workdir",
       "/workspace",
       "--entrypoint",

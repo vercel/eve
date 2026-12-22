@@ -1,6 +1,6 @@
 // @linux-only: workflow-tool hook cancellation; in-process
 import { describe, expect, it, vi } from "vitest";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
@@ -38,7 +38,7 @@ describe("workflow hook cancellation", () => {
           principalType: "user" as const,
           issuer: "test",
         };
-        const run = await startInProcessTestSession(
+        const run = await startInProcessEntry(
           {
             kind: "initial",
             ownerDeploymentId: "dpl_inline",
@@ -130,7 +130,7 @@ describe("workflow hook cancellation", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startInProcessTestSession(
+      const run = await startInProcessEntry(
         {
           kind: "initial",
           ownerDeploymentId: "dpl_inline",
@@ -188,7 +188,7 @@ describe("workflow hook cancellation", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startInProcessTestSession(
+      const run = await startInProcessEntry(
         {
           kind: "initial",
           ownerDeploymentId: "dpl_inline",
@@ -255,7 +255,7 @@ describe("workflow hook cancellation", () => {
     });
 
     await runtime.run(async () => {
-      const run = await startInProcessTestSession(
+      const run = await startInProcessEntry(
         {
           kind: "initial",
           ownerDeploymentId: "dpl_inline",
@@ -317,7 +317,7 @@ describe("workflow typed answers", () => {
       });
 
       await runtime.run(async () => {
-        const run = await startInProcessTestSession(
+        const run = await startInProcessEntry(
           {
             kind: "initial",
             ownerDeploymentId: "dpl_inline",
@@ -405,7 +405,7 @@ describe("workflow typed answers", () => {
       });
 
       await runtime.run(async () => {
-        const run = await startInProcessTestSession(
+        const run = await startInProcessEntry(
           {
             kind: "initial",
             ownerDeploymentId: "dpl_inline",

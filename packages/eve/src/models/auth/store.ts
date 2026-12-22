@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { secrets } from "#compiled/just-secrets/index.js";
+import { secrets } from "just-secrets";
 import { isObject } from "#shared/guards.js";
 
 export interface VercelSession {

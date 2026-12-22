@@ -1,4 +1,4 @@
-import { getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import { getWorkflowMetadata } from "@workflow/core";
 
 import {
   cancelSessionTimeoutStep,

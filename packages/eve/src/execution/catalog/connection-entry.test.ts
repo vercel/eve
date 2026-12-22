@@ -503,4 +503,49 @@ describe("cached tool metadata refresh on schema or tool mismatch", () => {
     expect(getToolMetadata).toHaveBeenLastCalledWith({ refresh: true });
     expect(executeTool).toHaveBeenCalledWith("new_tool", { q: "hello" }, expect.any(Object));
   });
+
+  it("forwards options.onProgress to client.executeTool", async () => {
+    const received: unknown[] = [];
+    const executeTool = vi.fn(async (_name, _args, options) => {
+      options.onProgress?.({ message: "halfway", progress: 50, total: 100 });
+      return { content: [{ text: "ok", type: "text" }] };
+    });
+    const client: ConnectionClient = {
+      close: async () => {},
+      connect: async () => {},
+      executeTool,
+      getToolMetadata: async () => [
+        { description: "Run", inputSchema: { type: "object" }, name: "run_job" },
+      ],
+    };
+    const connection = {
+      connectionName: "tracker",
+      description: "Tracker",
+      protocol: "mcp" as const,
+      url: "https://tracker.example.com/mcp",
+    } as ResolvedConnectionDefinition;
+    const registry: ConnectionRegistry = {
+      dispose: async () => {},
+      getClient: () => client,
+      getConnectionApproval: () => undefined,
+      getConnectionNames: () => ["tracker"],
+      getConnections: () => [connection],
+    };
+
+    const entry = connectionEntry(registry, connection, "run_job");
+    const result = await contextStorage.run(new ContextContainer(), () =>
+      entry.execute!(
+        {},
+        {
+          messages: [],
+          onProgress: (partial) => {
+            received.push(partial);
+          },
+          toolCallId: "call-progress-2",
+        },
+      ),
+    );
+    expect(result).toBe("ok");
+    expect(received).toEqual([{ message: "halfway", progress: 50, total: 100 }]);
+  });
 });

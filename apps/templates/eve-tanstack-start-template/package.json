@@ -43,7 +43,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.1.1",
-    "eve": "1.18.0",
+    "eve": "1.21.0",
     "lucide-react": "^1.16.0",
     "motion": "^12.40.0",
     "nanoid": "^5.1.11",
@@ -73,7 +73,7 @@
     "oxlint": "^1.87.0",
     "oxlint-plugin-react-doctor": "^0.9.17",
     "oxlint-tsgolint": "^7.0.2004",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "ultracite": "^8.0.0",
     "vitest": "^5.1.0"
   },

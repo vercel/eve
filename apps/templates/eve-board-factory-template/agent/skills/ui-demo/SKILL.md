@@ -44,6 +44,4 @@ Do the flow once without recording, so the take has no dead ends: `browser__open
 
 ## 3. Attach it
 
-Attach it to the reply that links the PR: `vb reply <id> "<the PR link, and a line on what the
-video shows>" --attach /tmp/<thread>-<flow>.mp4`. A screenshot works the same way
-(`browser__screenshot`, then `--attach`). Never attach test logs: the tests are in the PR.
+Attach it to the reply that links the PR: `board__reply({ id: "<thread>", text: "<the PR link, and a line on what the video shows>", attach: ["/tmp/<thread>-<flow>.mp4"] })`. A screenshot works the same way (`browser__screenshot`, then `attach`). Never attach test logs: the tests are in the PR.

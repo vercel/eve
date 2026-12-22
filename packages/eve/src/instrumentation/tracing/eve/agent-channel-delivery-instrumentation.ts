@@ -1,5 +1,5 @@
 import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
-import { contentAttribute } from "#compiled/@vercel/agent-runs/otel.js";
+import { contentAttribute } from "@vercel/agent-runs/otel";
 import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { isSampledTrace } from "#shared/trace-policy.js";
 import { enteredView } from "#harness/session-machine/current.js";

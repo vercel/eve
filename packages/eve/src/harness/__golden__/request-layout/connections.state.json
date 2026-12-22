@@ -81,7 +81,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "fsJa19T6ND9T_J2OMTIVeG"
+      "shape": "msSbHsTGi0WsLo2TsWzNjA"
     },
     "eve.historyState": {
       "announcements": {
@@ -132,17 +132,6 @@
             }
           ]
         },
-        "eve.catalog": {
-          "digest": "qJ6zQjJGLHCRqWpxH8O_Aq",
-          "since": 1,
-          "value": {
-            "connections": true,
-            "searchableSkills": false,
-            "skills": false,
-            "subscriptions": false,
-            "tools": true
-          }
-        },
         "model:agent": {
           "digest": "1qJ47UPfGIJVLn1ESASMhk",
           "live": true,
@@ -164,7 +153,17 @@
     "eve.stateLayout": 1,
     "eve.turnDeliveryIds": [
       "<uuid1>"
-    ]
+    ],
+    "eve/tasks-offered": {
+      "statusAnnounced": false,
+      "toolsOffered": true
+    },
+    "tool-catalog.offered": {
+      "connections": true,
+      "kinds": [],
+      "search": true,
+      "tools": true
+    }
   },
   "sessionState": {
     "continuationToken": "http:layout-connections",
@@ -173,17 +172,17 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.00046446818392940084,
+          "estimateRatio": 0.000462962962962963,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 4,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
               "promptMessageCount": 4,
-              "requestEnvelopeTokens": 1969
+              "requestEnvelopeTokens": 1976
             }
           },
-          "requestEnvelopeTokens": 1969
+          "requestEnvelopeTokens": 1976
         },
         "continuationToken": "http:layout-connections",
         "sandboxState": {
@@ -223,7 +222,8 @@
                     }
                   ],
                   "source": {
-                    "channel": "channel:http"
+                    "channel": "channel:http",
+                    "channelName": "http"
                   },
                   "startedAt": "<time>",
                   "status": "settled",

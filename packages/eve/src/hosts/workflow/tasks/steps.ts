@@ -42,7 +42,6 @@ import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type {
   WorkflowToolRunControlMessage,
-  WorkflowToolRunMessage,
   WorkflowToolRunOutcomeMessage,
 } from "#execution/tools/workflow/messages.js";
 import { workflowToolRunFailureOutput } from "#hosts/workflow/tools/owner-inbox.js";
@@ -60,10 +59,9 @@ import { stopRuns, waitedCallRuns, type RunStopTarget } from "#execution/stop-ru
 import { resumeRoutedHook } from "#execution/hosts.js";
 import type { TaskCancelReason } from "#execution/tasks/table.js";
 
-export type TaskRunMessage = Extract<
-  WorkflowToolRunMessage,
-  { readonly kind: "outcome" | "reply" | "started" | "usage" }
->;
+import type { TaskRunMessage } from "#execution/tasks/session.js";
+
+export type { TaskRunMessage };
 
 export const TASK_CANCEL_REASON = "The task was cancelled.";
 export const DEPLOYMENT_HANDOFF_TASK_END_REASON = "The session moved to a new deployment.";

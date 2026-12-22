@@ -8,8 +8,8 @@ import {
 } from "#hosts/workflow/session-inbox/handle.js";
 import type { SessionPrewarmPayload } from "#execution/session-inbox/prewarm-payload.js";
 import type { SessionFailurePayload } from "#execution/session-inbox/inbox.js";
-import { HookNotFoundError, WorkflowWorldError } from "#compiled/@workflow/errors/index.js";
-import { startHookId } from "#compiled/@workflow/world/index.js";
+import { HookNotFoundError, WorkflowWorldError } from "@workflow/errors";
+import { startHookId } from "@workflow/world";
 import type {
   DeliverHookPayload,
   SessionCommand,
@@ -37,7 +37,7 @@ import {
   strandedIfDeploymentDeleted,
 } from "#hosts/workflow/session-inbox/owner.js";
 import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
   getHookByToken,
   getWorld,

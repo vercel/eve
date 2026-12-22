@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import {
   BOOTSTRAP_RUNTIME_MODEL_ID,

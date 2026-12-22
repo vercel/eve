@@ -213,36 +213,34 @@ function createLineState(storage: SessionStorage) {
     progress: readonly StagedLineProgress[] | undefined,
     createLive: boolean,
   ): Promise<void> => {
-    const { sessionId } = record;
-    if (record.pendingLines?.length || record.linesClosed === true) {
+    const { linesClosed, nextLineSeq, pendingLines, sessionId } = record;
+    if (pendingLines?.length || linesClosed === true) {
       try {
         await drainPendingLines(storage, sessionId, record);
       } catch (error) {
         const existing = live.get(sessionId);
         if (existing !== undefined)
-          existing.recoverThrough = Math.max(existing.recoverThrough ?? 0, record.nextLineSeq ?? 0);
+          existing.recoverThrough = Math.max(existing.recoverThrough ?? 0, nextLineSeq ?? 0);
         throw error;
       }
     }
     let tail = live.get(sessionId);
     if (tail?.expired === true) return;
     if (tail === undefined) {
-      if (!createLive || record.nextLineSeq === undefined) return;
+      if (!createLive || nextLineSeq === undefined) return;
       tail = newTail();
-      touchLive(sessionId, tail);
-    } else {
-      touchLive(sessionId, tail);
     }
-    if (tail.recoverThrough !== undefined && (record.nextLineSeq ?? 0) >= tail.recoverThrough)
+    touchLive(sessionId, tail);
+    if (tail.recoverThrough !== undefined && (nextLineSeq ?? 0) >= tail.recoverThrough)
       tail.recoverThrough = undefined;
-    cachePending(tail, record.pendingLines);
+    cachePending(tail, pendingLines);
     if (progress !== undefined && !tail.closed) {
       for (const { after, events } of progress) {
         if (events.length === 0) continue;
         for (const listener of tail.listeners) listener(after, events);
       }
     }
-    advance(tail, record.nextLineSeq ?? 0, record.linesClosed === true);
+    advance(tail, nextLineSeq ?? 0, linesClosed === true);
   };
 
   const drain = (record: SessionRecord, progress?: readonly StagedLineProgress[]): Promise<void> =>
@@ -252,15 +250,16 @@ function createLineState(storage: SessionStorage) {
     const entry = await storage.get(sessionStorageKey(sessionId));
     if (entry === undefined) return undefined;
     const record = parseSessionRecord(entry.value);
-    if (record.nextLineSeq === undefined) return undefined;
+    const { linesClosed, nextLineSeq, pendingLines } = record;
+    if (nextLineSeq === undefined) return undefined;
     const tail = live.get(sessionId);
     if (
       tail !== undefined &&
       tail.recoverThrough === undefined &&
-      tail.count >= record.nextLineSeq &&
-      (!record.linesClosed || tail.closed) &&
-      (record.pendingLines === undefined ||
-        record.pendingLines.every(({ seq, encoded }) => tail.cache.get(seq) === encoded))
+      tail.count >= nextLineSeq &&
+      (!linesClosed || tail.closed) &&
+      (pendingLines === undefined ||
+        pendingLines.every(({ seq, encoded }) => tail.cache.get(seq) === encoded))
     )
       return record;
     await drainInto(record, undefined, false);

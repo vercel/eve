@@ -1,45 +1,38 @@
 import type { AwaitingTask, TaskCancelResult, TaskWaitResult } from "#protocol/task-calls.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
+import {
+  TASK_CANCEL_DESCRIPTION,
+  TASK_CANCEL_TOOL_NAME,
+  TASK_WAIT_TIMEOUT_DESCRIPTION,
+  TASK_WAIT_TOOL_NAME,
+} from "#protocol/task-tools.js";
 import { formatDuration } from "#shared/format-duration.js";
 
+export { TASK_CANCEL_DESCRIPTION, TASK_WAIT_TIMEOUT_DESCRIPTION };
+
 export const TASK_WAIT_DESCRIPTION = `Wait silently until a running task produces a <task_result>, a new message arrives, or timeoutSeconds pass (never stops a task). Call sparingly—only when withholding a reply while waiting; otherwise reply now and results still arrive automatically.`;
-
-export const TASK_WAIT_TIMEOUT_DESCRIPTION =
-  "Optional max wait in seconds (default 1800, no upper limit). Omit unless waiting >30m; don't poll with short timeouts.";
-
-export const TASK_CANCEL_DESCRIPTION =
-  "Stop a task's current work (any already-finished result still arrives). Ends agent/one-shot tasks; resumable tasks stay callable by taskId.";
 
 const TASK_ID_SOURCE = 'from its "Started task" receipt or [Tasks] note';
 
 export const TASK_CANCEL_TASK_ID_DESCRIPTION = `Task id to stop, ${TASK_ID_SOURCE}.`;
 
-const TASK_SYSTEM_BLOCK_OPENING = [
-  "Tasks",
-  '- A call that returns "Started task <id>" is a task: it keeps working while you continue. Every agent call is a task.',
-  "- Each result arrives once, in a <task_result> message. Until then you know nothing about it, so don't guess or report its result.",
-  "- Ending your reply doesn't end your turn. While tasks work, eve holds your turn and calls you again with each result.",
-];
+const TASK_SYSTEM_BLOCK_OPENING = `Tasks
+- A call that returns "Started task <id>" is a task: it keeps working while you continue. Every agent call is a task.
+- Each result arrives once, in a <task_result> message. Until then you know nothing about it, so don't guess or report its result.
+- Ending your reply doesn't end your turn. While tasks work, eve holds your turn and calls you again with each result.`;
 
-const TASK_SYSTEM_BLOCK_CLOSING = [
-  "- Don't redo work you delegated. Never use sleep or shell commands to wait for a task.",
-  `- To correct or continue an agent, or any task that accepts more input, call its tool again with its taskId. A new message never stops your tasks: answer it if it asks you something, decide whether it changes the work, then keep each task, correct an agent by taskId, or stop a task with ${TASK_CANCEL_TOOL_NAME}.`,
-  '- status="waiting_on_person" means the task is paused on a request the person answers in their own card (waitingOn names its kind). Don\'t redo or re-ask it; if the person asks about that work, tell them it is waiting on their answer.',
-];
+const TASK_SYSTEM_BLOCK_CLOSING = `- Don't redo work you delegated. Never use sleep or shell commands to wait for a task.
+- To correct or continue an agent, or any task that accepts more input, call its tool again with its taskId. A new message never stops your tasks: answer it if it asks you something, decide whether it changes the work, then keep each task, correct an agent by taskId, or stop a task with ${TASK_CANCEL_TOOL_NAME}.
+- status="waiting_on_person" means the task is paused on a request the person answers in their own card (waitingOn names its kind). Don't redo or re-ask it; if the person asks about that work, tell them it is waiting on their answer.`;
 
-export const TASK_SYSTEM_BLOCK = [
-  ...TASK_SYSTEM_BLOCK_OPENING,
-  `- If the person asked for the result, or you have nothing to tell them until it arrives, call ${TASK_WAIT_TOOL_NAME}. Start every independent task first, then wait; do not send an interim confirmation in place of the requested result.`,
-  "- If the person should hear from you now, for example to confirm work is underway when they don't need the result yet, reply. When results arrive, report them without repeating yourself.",
-  ...TASK_SYSTEM_BLOCK_CLOSING,
-].join("\n");
+export const TASK_SYSTEM_BLOCK = `${TASK_SYSTEM_BLOCK_OPENING}
+- If the person asked for the result, or you have nothing to tell them until it arrives, call ${TASK_WAIT_TOOL_NAME}. Start every independent task first, then wait; do not send an interim confirmation in place of the requested result.
+- If the person should hear from you now, for example to confirm work is underway when they don't need the result yet, reply. When results arrive, report them without repeating yourself.
+${TASK_SYSTEM_BLOCK_CLOSING}`;
 
-export const FINAL_REPLY_TASK_SYSTEM_BLOCK = [
-  ...TASK_SYSTEM_BLOCK_OPENING,
-  `- Only your final reply reaches your caller. While tasks work, call ${TASK_WAIT_TOOL_NAME} instead of replying. Start every independent task first, then wait.`,
-  ...TASK_SYSTEM_BLOCK_CLOSING,
-].join("\n");
+export const FINAL_REPLY_TASK_SYSTEM_BLOCK = `${TASK_SYSTEM_BLOCK_OPENING}
+- Only your final reply reaches your caller. While tasks work, call ${TASK_WAIT_TOOL_NAME} instead of replying. Start every independent task first, then wait.
+${TASK_SYSTEM_BLOCK_CLOSING}`;
 
 export const TASK_TOOL_DESCRIPTION =
   "Runs asynchronously as a task (start independent calls together).";
@@ -211,10 +204,8 @@ export function renderTaskResults(results: readonly TaskResultBlock[]): string {
     .join("\n");
 }
 
-const TASK_RESULT_BLOCK = new RegExp(
-  `${TASK_RESULT_TAG} id="([^"]*)" tool="([^"]*)" status="(completed|failed)">([\\s\\S]*?)</task_result>`,
-  "g",
-);
+const TASK_RESULT_BLOCK =
+  /<task_result id="([^"]*)" tool="([^"]*)" status="(completed|failed)">([\s\S]*?)<\/task_result>/g;
 
 export function readTaskResults(message: string): TaskResultBlock[] {
   return [...message.matchAll(TASK_RESULT_BLOCK)].map(([, taskId, tool, status, body]) => ({

@@ -6,6 +6,10 @@ vi.mock("#hosts/workflow/dynamic-workflow/workflow.js", async (importOriginal) =
   runJsProgram: mocks.runJsProgram,
 }));
 
+import { toolsLayer } from "#compiler/stack/tools.js";
+import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
+import { registrationOf } from "#execution/core/tool-registration.js";
+import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
@@ -101,35 +105,53 @@ describe("workflow", () => {
     );
   });
 
+  it("accepts exclusions only for tool-calling programs and requires exact names", () => {
+    expect(() =>
+      // @ts-expect-error: agent-only programs cannot exclude tools.
+      workflow({ mode: "execute", exclude: ["reviewer"] }),
+    ).toThrow("tools: true");
+    for (const exclude of ["reviewer", [42], [""], [" reviewer"], ["desk__*"]]) {
+      expect(() => workflow({ mode: "execute", tools: true, exclude: exclude as never })).toThrow(
+        "exclude",
+      );
+    }
+  });
+
   it("supports opt-in tool calling with mode: execute and tools: true", () => {
-    const definition = workflow({ maxSubagents: 6, mode: "execute", tools: true });
+    const exclude = ["reviewer", "desk__record", "reviewer"];
+    const definition = workflow({ maxSubagents: 6, mode: "execute", tools: true, exclude });
+    exclude.length = 0;
 
     expect(isWorkflowToolDefinition(definition)).toBe(true);
-    expect(definition.execute).toBe(runWorkflowProgramExecute);
+    expect(typeof definition.execute).toBe("function");
+    const reg = registrationOf(definition);
+    expect(reg?.kind === "durable" && reg.mode === "full" ? reg.build : undefined).toBe(
+      withStackDurableBatchContinuation,
+    );
     expect(definition.description).toContain("tools.<name>(input)");
     expect(definition.description).toContain("search({ query })");
     expect(definition.description).toContain("ctx.agent(name, { message, outputSchema? })");
     expect(definition.description).toContain("at most 6 agents");
-    expect(readWorkflowProgramOptions(definition)).toEqual({ maxSubagents: 6, tools: true });
+    expect(
+      readWorkflowProgramOptions(workflow({ mode: "execute", tools: true, exclude: [] })),
+    ).toEqual({ maxSubagents: 100, tools: true });
 
-    const previousWorkflowId = Reflect.get(runWorkflowProgramExecute, "workflowId");
-    Reflect.set(runWorkflowProgramExecute, "workflowId", "workflow//test//execute-tools");
-    try {
-      const normalized = normalizeToolDefinition(definition, "Invalid workflow.");
-      expect(normalized).toMatchObject({
-        kind: "tool",
-        definition: {
-          workflow: { entryPoint: "execute" },
-          workflowProgram: { maxSubagents: 6, tools: true },
-        },
-      });
-    } finally {
-      if (previousWorkflowId === undefined) {
-        Reflect.deleteProperty(runWorkflowProgramExecute, "workflowId");
-      } else {
-        Reflect.set(runWorkflowProgramExecute, "workflowId", previousWorkflowId);
-      }
-    }
+    const normalized = normalizeToolDefinition(definition, "Invalid workflow.");
+    expect(normalized).toMatchObject({
+      kind: "tool",
+      definition: {
+        hasExecute: true,
+        workflowProgram: { maxSubagents: 6, tools: true, exclude: ["reviewer", "desk__record"] },
+      },
+    });
+
+    const dynamicLayer = toolsLayer({ logicalPath: "tools/dyn.ts", slug: "dyn" }, () => definition);
+    const attached = withAttachedStackContinuations(undefined, {
+      activeStages: 0,
+      layers: [dynamicLayer],
+      naked: false,
+    });
+    expect(attached?.some((driver) => driver.kind === "builtin-durable")).toBe(true);
   });
 
   it("caps model-facing outputs over 10,000 estimated tokens while leaving smaller outputs untouched", async () => {
@@ -183,5 +205,35 @@ describe("workflow", () => {
     ).resolves.toEqual({ ok: true });
     expect(mocks.runJsProgram).toHaveBeenNthCalledWith(1, "return 1", ctx, { maxSubagents: 3 });
     expect(mocks.runJsProgram).toHaveBeenNthCalledWith(2, "return 2", ctx, { maxSubagents: 5 });
+  });
+
+  it("uses custom toModelOutput when configured and preserves program options across object spread", async () => {
+    const custom = () => ({ type: "text" as const, value: "custom-output" });
+    const taskTool = workflow({ maxSubagents: 7, toModelOutput: custom });
+    const execTool = workflow({ maxSubagents: 8, mode: "execute", toModelOutput: custom });
+    const codeTool = workflow({
+      maxSubagents: 9,
+      mode: "execute",
+      toModelOutput: custom,
+      tools: true,
+    });
+
+    expect(await taskTool.toModelOutput!({ ok: true })).toEqual({
+      type: "text",
+      value: "custom-output",
+    });
+    expect(await execTool.toModelOutput!({ ok: true })).toEqual({
+      type: "text",
+      value: "custom-output",
+    });
+    expect(await codeTool.toModelOutput!({ ok: true })).toEqual({
+      type: "text",
+      value: "custom-output",
+    });
+
+    const spreadTask = { ...taskTool, description: "Overridden description" };
+    expect(readWorkflowProgramOptions(spreadTask)).toEqual({ maxSubagents: 7 });
+    const spreadExec = { ...execTool, description: "Overridden execute" };
+    expect(readWorkflowProgramOptions(spreadExec)).toEqual({ maxSubagents: 8 });
   });
 });

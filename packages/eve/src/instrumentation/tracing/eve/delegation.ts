@@ -1,4 +1,4 @@
-import { createAgentDelegationTransport } from "#compiled/@vercel/agent-runs/delegation.js";
+import { createAgentDelegationTransport } from "@vercel/agent-runs/delegation";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { SessionParent, SessionTraceSeed } from "#channel/types.js";
 import { resolveConversationId } from "#context/conversation-identity.js";

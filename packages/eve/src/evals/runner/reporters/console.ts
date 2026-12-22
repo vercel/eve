@@ -1,4 +1,4 @@
-import picocolors from "#compiled/picocolors/index.js";
+import picocolors from "picocolors";
 
 import type {
   AssertionResult,
