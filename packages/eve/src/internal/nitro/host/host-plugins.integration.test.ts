@@ -176,6 +176,36 @@ describe("createHostPlugins", () => {
     expect(code).not.toContain("other kept");
   });
 
+  it("stubs quickjs-entrypoint imports from vendored workflow-core entrypoints and chunks when QuickJS is disabled", async () => {
+    const list = plugins();
+    const vendorRoot = "/tmp/eve/dist/vendor";
+    const runtimeEntry = `${vendorRoot}/workflow-core-runtime.js`;
+    const deliveryChunk = `${vendorRoot}/_chunks/delivery-test.js`;
+    const userModule = `${APP_ROOT}/agent/custom.js`;
+    const realEntrypoint = `${vendorRoot}/_chunks/quickjs-entrypoint-test.js`;
+    const userEntrypoint = `${APP_ROOT}/agent/quickjs-entrypoint.js`;
+
+    const code = await bundleThroughPlugins({
+      files: {
+        [runtimeEntry]:
+          'export async function fromRuntime() { return (await import("./_chunks/quickjs-entrypoint-test.js")).runWorkflowWithQuickJS(); }\n',
+        [deliveryChunk]:
+          'export async function fromChunk() { return (await import("./quickjs-entrypoint-test.js")).runWorkflowWithQuickJS(); }\n',
+        [userModule]:
+          'export async function fromUser() { return (await import("./quickjs-entrypoint.js")).customMarker(); }\n',
+        [realEntrypoint]:
+          'export async function runWorkflowWithQuickJS() { return "REAL_QUICKJS_LEAKED"; }\n',
+        [userEntrypoint]: 'export function customMarker() { return "USER_MODULE_KEPT"; }\n',
+      },
+      reexports: [runtimeEntry, deliveryChunk, userModule],
+      plugins: list,
+    });
+
+    expect(code).toContain("QuickJS workflow VM is not bundled in this build.");
+    expect(code).not.toContain("REAL_QUICKJS_LEAKED");
+    expect(code).toContain("USER_MODULE_KEPT");
+  });
+
   it("binds mounted handle config when a step target is itself a chunk-hoisted handle file", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "eve-host-step-handle-")));
     try {
