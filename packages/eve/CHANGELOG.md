@@ -1,5 +1,23 @@
 # eve
 
+## 1.24.0
+
+Released 2026-12-22 · [Compare with 1.23.0](https://github.com/vercel/eve/compare/eve%401.23.0...eve%401.24.0)
+
+### Features
+
+- Support returning `workflow()` from `eve/tools/workflow` (`mode: "execute"` with or without `tools: true`, and `mode: "task"`) inside `defineDynamic()` so agents can gate runtime workflow programs per turn or surface, deferring the isolated QuickJS workflow sandbox in Nitro builds through the lazy sandbox loader when dynamic tools are declared. ([#8129](https://github.com/vercel/eve/pull/8129))
+
+### Bug Fixes
+
+- Send the native compaction block first for Anthropic and OpenAI: recalled memory and other client context placed ahead of it now follow it, so Anthropic requests after a native compaction no longer fail with "`compaction` block must be sent first". ([#8185](https://github.com/vercel/eve/pull/8185))
+- Fix builds failing with a missing export error when an extension imports `getCurrentAuth` from `eve/context`. ([#8190](https://github.com/vercel/eve/pull/8190))
+- MCP `tools/list` pagination now follows an empty-string `nextCursor` instead of stopping early and dropping tools on later pages.
+  Only an omitted or `null` `nextCursor` ends pagination, as the MCP specification requires. ([#8089](https://github.com/vercel/eve/pull/8089))
+- Raise the default per-turn step limit from 50 to 200 steps so long multi-step turns do not fail prematurely with `TURN_STEP_LIMIT`. ([#8191](https://github.com/vercel/eve/pull/8191))
+- Linear and Chat SDK channels now post an approval or question again at the next commit when the platform did not accept it, instead of treating it as shown and leaving the session waiting on a prompt nobody can see. ([#8126](https://github.com/vercel/eve/pull/8126))
+- Strip `**bold**` and `*italic*` markers from reasoning status text when the emphasized span contains an underscore, such as a snake_case tool name. ([#8091](https://github.com/vercel/eve/pull/8091))
+
 ## 1.23.0
 
 Released 2026-12-21 · [Compare with 1.22.0](https://github.com/vercel/eve/compare/eve%401.22.0...eve%401.23.0)
