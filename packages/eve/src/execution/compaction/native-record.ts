@@ -55,7 +55,6 @@ export function createNativeCompactionProfile(spec: {
   readonly recordAt: (messages: readonly ModelMessage[]) => number;
   readonly triggerOptions: () => Readonly<Record<string, JsonObject>>;
 }): NativeCompactionProfile {
-  const blockFirst = spec.gatewayVendor === "anthropic";
   return {
     compact: async (ctx, fraction) => {
       if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, fraction))) {
@@ -95,7 +94,7 @@ export function createNativeCompactionProfile(spec: {
           ? [...messages]
           : [...messages.slice(0, at + 1), CONTINUATION, ...messages.slice(at + 1)];
       return {
-        messages: at !== -1 && blockFirst ? recordFirst(continued, at) : continued,
+        messages: at === -1 ? continued : recordFirst(continued, at),
         providerOptions: gateway
           ? {
               ...providerOptions,
