@@ -134,7 +134,8 @@ export type SlackModelTurnOptions = {
              * The thread's recent messages through the inbound message, as
              * {@link SlackThread.recentMessages} holds them. When the message mentions the app and
              * has no files, eve sends the files of up to 10 messages before it, back to the
-             * previous mention of the app.
+             * previous mention of the app. The channel looks back only for an `app_mention` event,
+             * so leave them out for a direct message.
              */
             readonly recentMessages?:
               | readonly Pick<SlackThreadMessage, "isMe" | "raw" | "text" | "ts">[]
