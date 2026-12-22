@@ -850,7 +850,7 @@ describe("migrateSessionCheckpoint from an owner before v27", () => {
         [PROJECTION]: {
           nextSequence: 1,
           started: true,
-          view: { turns: { turn_0: { status: "open" } } },
+          view: { turns: { turn_0: { status: "running" } } },
         },
         "eve.work": legacyWork,
       }),

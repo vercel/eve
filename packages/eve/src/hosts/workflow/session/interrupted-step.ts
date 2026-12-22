@@ -254,6 +254,7 @@ export async function recoverInterruptedStep(input: {
     .filter((entry) => entry.kind === LEGACY_CODE_MODE_CONTINUATION_KIND)
     .map(({ callId }) => callId);
   const programs = [...durablePrograms, ...legacyPrograms];
+  const liveDrivers = new Set(batchContinuations(stop.turn.batches).map(({ callId }) => callId));
   const programCall = (callId: string) =>
     durablePrograms.some((program) => isDurableChildCall(program, callId)) ||
     legacyPrograms.some((program) => callId.startsWith(`${program}/`));
@@ -276,7 +277,7 @@ export async function recoverInterruptedStep(input: {
       case "change":
         return introduced(row);
       case "call":
-        if (row.taskId !== undefined || programs.includes(id)) return false;
+        if (row.taskId !== undefined || programs.includes(id) || liveDrivers.has(id)) return false;
         return (
           attempt.calls.get(id)?.started === true ||
           stoppedCalls.has(id) ||

@@ -346,6 +346,11 @@ async function driveKernel(
   };
   switch (next.kind) {
     case "resume_continuation": {
+      if (decided.settledApprovals && next.continuationKind === "workflow-tool") {
+        if (next.requeueTurnInput) await requeue();
+        else await requeueClientContext();
+        return { outcome: { kind: "continue" }, session: store.session() };
+      }
       const driver = driverFor(next.continuationKind, next.callId);
       if (next.requeueTurnInput) await requeue();
       else await requeueClientContext();
